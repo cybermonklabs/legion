@@ -1,31 +1,65 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { exists, lstat, mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { buildLegionPlugin, claudeAgent } from "../scripts/build"
+import { ROLE_SKILL_ROWS, roleSkills } from "@legion/pi-shared/role-skills"
+import { buildLegionPlugins, claudeAgent } from "../scripts/build"
 
-// The daemon's boot requires legion/.claude-plugin/plugin.json under LEGION_CLAUDE_PLUGIN_DIR
-// (packages/daemon/internal/daemon/tools.go), and a Claude Code pane loads the directory with
-// --plugin-dir. It is generated from the repository's skills/ and pi-legion's agents, and nothing
-// commits it, so the test below reads a fresh generation.
-test("the Legion plugin is named legion, so its skills and agents load as legion:<name>", async () => {
+// The daemon's boot requires legion/roles/<role>/.claude-plugin/plugin.json under
+// LEGION_CLAUDE_PLUGIN_DIR (packages/daemon/internal/daemon/tools.go), and a Claude Code pane
+// loads the role's own directory with --plugin-dir (claudelaunch.RolePluginDir). Each is generated
+// from the repository's skills/, the pinned community packages and pi-legion's agents, and nothing
+// commits them, so the test below reads a fresh generation.
+test("each role gets a plugin named legion holding the skills of its row, and no other role's", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-legion-"))
   try {
-    await buildLegionPlugin(scratch)
-    const manifest = JSON.parse(
-      await readFile(join(scratch, ".claude-plugin", "plugin.json"), "utf8"),
-    ) as { readonly name: string }
-    expect(manifest.name).toBe("legion")
+    await buildLegionPlugins(scratch)
+    expect((await readdir(join(scratch, "roles"))).sort()).toEqual([...ROLE_SKILL_ROWS].sort())
+    for (const row of ROLE_SKILL_ROWS) {
+      const root = join(scratch, "roles", row)
+      const manifest = JSON.parse(
+        await readFile(join(root, ".claude-plugin", "plugin.json"), "utf8"),
+      ) as { readonly name: string }
+      // Named `legion` in every row, so a prompt's `skill://<name>` is `legion:<name>` whatever
+      // the role and whichever package ships the skill.
+      expect(manifest.name).toBe("legion")
+      const skills = Object.values(roleSkills(row)).flat().sort()
+      expect((await readdir(join(root, "skills"))).sort()).toEqual(skills)
+      for (const skill of skills) {
+        expect((await lstat(join(root, "skills", skill))).isDirectory()).toBe(true)
+        expect((await lstat(join(root, "skills", skill, "SKILL.md"))).isFile()).toBe(true)
+      }
+    }
+    // Only the architect's row holds brainstorming, and the tester's holds ce-dogfood whole.
+    expect(await exists(join(scratch, "roles", "architect", "skills", "brainstorming"))).toBe(true)
+    expect(await exists(join(scratch, "roles", "tester", "skills", "brainstorming"))).toBe(false)
+    expect(
+      await exists(
+        join(scratch, "roles", "tester", "skills", "ce-dogfood", "references", "phases.md"),
+      ),
+    ).toBe(true)
+    // Nothing of a community package's own plugin: no extension, no hook, no command of theirs,
+    // so neither its start text nor its code reaches a role. The hooks are Legion's own.
+    const hooks = JSON.parse(
+      await readFile(join(scratch, "roles", "tester", "hooks", "hooks.json"), "utf8"),
+    ) as { readonly description: string }
+    expect(hooks.description).toContain("Legion")
+    for (const stray of [".pi", "hooks/session-start", "commands", "node_modules"]) {
+      expect(await exists(join(scratch, "roles", "tester", stray))).toBe(false)
+    }
     // The reviewer's pair ships in this package, not in the generated plugin, so its agents must
     // name the rubric as claude-envoy:<skill>: a legion:<skill> there resolves to nothing.
     for (const agent of ["thermonuclear-deep-review", "thermonuclear-code-quality"]) {
-      const text = await readFile(join(scratch, "agents", `${agent}.md`), "utf8")
+      const text = await readFile(
+        join(scratch, "roles", "reviewer", "agents", `${agent}.md`),
+        "utf8",
+      )
       expect(text).toContain(`skills: [claude-envoy:${agent}]`)
     }
   } finally {
     await rm(scratch, { recursive: true, force: true })
   }
-}, 30_000)
+}, 120_000)
 
 test("an agent's tools take Claude Code's names, and its autoloaded skills its skills field", () => {
   const source = [

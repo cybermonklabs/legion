@@ -1157,7 +1157,7 @@ func TestProbeImageRunsTheClaudeLaneOnThePluginAndThePin(t *testing.T) {
 		t.Fatalf("probe-image = %d %q %q, want exit 0 and the OK line %q", code, stdout, stderr, okLine)
 	}
 	row := "probe-image: capability claude-code: " + capabilities.StatusPresent + " (" +
-		img.claude + " holds dist/envoy-channel.js and legion/.claude-plugin/plugin.json; " +
+		img.claude + " holds dist/envoy-channel.js and legion/roles/<role>/.claude-plugin/plugin.json for each role; " +
 		img.pin + " pins @anthropic-ai/claude-code " + capabilitiestest.ClaudeCodeVersion + " with the sha512 integrity of @anthropic-ai/claude-code-linux-x64; " +
 		"on PATH: " + filepath.Join(img.bin, "npm") + ", " + filepath.Join(img.bin, "node") + ")"
 	if !slices.Contains(tableLines(stdout), row) {
@@ -1183,16 +1183,16 @@ func TestProbeImageRefusesABrokenClaudeRootOrPin(t *testing.T) {
 	}{
 		"no built channel server": {func(t *testing.T, img image) {
 			remove(t, filepath.Join(img.claude, "dist", "envoy-channel.js"))
-		}, "the claude-envoy root {{root}} holds no envoy-channel.js (stat {{root}}/dist/envoy-channel.js: no such file or directory): a worker on the `claude` backend loads it as Claude Code's plugin directory; build the worker image from this daemon's commit"},
-		"no generated Legion plugin": {func(t *testing.T, img image) {
-			remove(t, filepath.Join(img.claude, "legion", ".claude-plugin", "plugin.json"))
-		}, "holds no plugin.json"},
+		}, "the claude-envoy root {{root}} holds no dist/envoy-channel.js (stat {{root}}/dist/envoy-channel.js: no such file or directory): a worker on the `claude` backend loads it as Claude Code's plugin directory; build the worker image from this daemon's commit"},
+		"no generated Legion plugin for a role": {func(t *testing.T, img image) {
+			remove(t, filepath.Join(img.claude, "legion", "roles", "tester", ".claude-plugin", "plugin.json"))
+		}, "holds no legion/roles/tester/.claude-plugin/plugin.json"},
 		"a directory for the built channel server": {func(t *testing.T, img image) {
 			directoryFor(t, filepath.Join(img.claude, "dist", "envoy-channel.js"))
-		}, "holds no envoy-channel.js ({{root}}/dist/envoy-channel.js is not a regular file (mode d"},
-		"a directory for the generated Legion plugin": {func(t *testing.T, img image) {
-			directoryFor(t, filepath.Join(img.claude, "legion", ".claude-plugin", "plugin.json"))
-		}, "holds no plugin.json ({{root}}/legion/.claude-plugin/plugin.json is not a regular file (mode d"},
+		}, "holds no dist/envoy-channel.js ({{root}}/dist/envoy-channel.js is not a regular file (mode d"},
+		"a directory for a role's generated Legion plugin": {func(t *testing.T, img image) {
+			directoryFor(t, filepath.Join(img.claude, "legion", "roles", "merger", ".claude-plugin", "plugin.json"))
+		}, "holds no legion/roles/merger/.claude-plugin/plugin.json ({{root}}/legion/roles/merger/.claude-plugin/plugin.json is not a regular file (mode d"},
 		"another daemon API contract": {func(t *testing.T, img image) {
 			rewrite(t, filepath.Join(img.claude, "package.json"), `"daemonApiVersion":`+thisBinarysContract, `"daemonApiVersion":2`)
 		}, "claude-envoy at {{root}}/package.json (package 1.0.0) speaks daemon API contract 2; this daemon requires " + thisBinarysContract + ". Build the worker image from this daemon's commit."},

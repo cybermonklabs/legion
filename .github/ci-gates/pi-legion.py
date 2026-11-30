@@ -64,6 +64,7 @@ GATE = gate("pi_legion", "pi-legion", runs=[
     ("scripts/pi-plugin-prepack.sh", "`packages/pi-shared/test/skills-guard.ts#PREPACK_SCRIPT` and `packages/pi-shared/test/skills-guard.ts#stageSkills`; `packages/pi-legion/package.json#prepack`, which the pack of `packages/pi-legion/scripts/prepack.test.ts#packs from a copy` runs"),
     ("scripts/daemon-contract.sh", "`scripts/e2e/lib/pack-plugin.sh#$root/scripts/daemon-contract.sh` writes its number into the packed manifest, which `packages/pi-legion/scripts/prepack.test.ts#packs from a copy` holds to `daemonContract`"),
     ("scripts/third-party-notices.ts", "`scripts/pi-plugin-prepack.sh#$root/scripts/third-party-notices.ts`"),
+    ("scripts/bundled-dependencies.ts", "`scripts/pi-plugin-prepack.sh#$root/scripts/bundled-dependencies.ts` lists the packages the tarball bundles whole, for the notices and the modes, in the pack of `packages/pi-legion/scripts/prepack.test.ts#packs from a copy`"),
     (f"{DAEMON}/internal/prompts/**/*.md", "`packages/pi-legion/src/skills-guard.test.ts#promptsRoot` is a root of the skill:// links `packages/pi-legion/src/skills-guard.test.ts#skillLinks` reads"),
     ("docs/site/src/content/docs/legion/concepts.md", "`packages/pi-legion/src/skills-guard.test.ts#the guides say only a review that requests changes counts a round` reads it"),
     ("docs/site/src/content/docs/legion/troubleshooting.md", "`packages/pi-legion/src/skills-guard.test.ts#the guides say only a review that requests changes counts a round` reads it"),

@@ -40,7 +40,7 @@ var promptKinds = [len(promptrefs.Kinds)]promptKind{
 }
 
 // promptReferences are the task agents and skills the Legion plugin's own files name: every
-// reference in a Markdown file under its skills directories (the manifest's `omp.skills`, read with
+// reference in a Markdown file under its skills directories (the manifest's `legion.skills`, read with
 // its contract, readPluginManifest) and its `agents/` directory, the agent definitions Oh My Pi
 // discovers there, each named relative to the plugin. The Envoy plugin's skills are every
 // session's, not the prompts a Legion pane is handed, so only pi-legion's files are read, and the

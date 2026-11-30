@@ -152,7 +152,7 @@ func TestCheckImageRendersEveryRowWhenEveryImageRowIsPresent(t *testing.T) {
 		LSP:        s.onPATH("gopls", "typescript-language-server", "pyright-langserver"),
 		CodeGraph:  filepath.Join(s.bin, "codegraph") + " on PATH; @bopstack/pi-codegraph enabled in " + s.lock(),
 		Toolchain:  s.onPATH("go", "gcc", "curl", "wget", "python3", "node", "bun", "uv", "kubectl", "jq", "ssh-keygen", "flock", "psql", "redis-cli", "sqlite3", "nc", "dig") + "; go version go1.27.3 linux/amd64",
-		ClaudeCode: s.claude + " holds dist/envoy-channel.js and legion/.claude-plugin/plugin.json; " +
+		ClaudeCode: s.claude + " holds dist/envoy-channel.js and legion/roles/<role>/.claude-plugin/plugin.json for each role; " +
 			s.pin + " pins @anthropic-ai/claude-code " + capabilitiestest.ClaudeCodeVersion + " with the sha512 integrity of @anthropic-ai/claude-code-linux-x64; " +
 			s.onPATH("npm", "node"),
 		RepositoryExtensions: "a claimed session reports it while it runs, so the probe cannot check it; `legion state` renders it: loads the Oh My Pi extensions the repository it works carries",
@@ -404,15 +404,15 @@ func TestCheckImageNeedsTheClaudePluginThePinAndWhatInstallsFromIt(t *testing.T)
 		"npm off PATH":  {func(s *stubs) { s.remove("npm") }, "npm is not on PATH"},
 		"no channel server": {func(s *stubs) {
 			os.Remove(filepath.Join(s.claude, "dist", "envoy-channel.js"))
-		}, "holds no envoy-channel.js"},
+		}, "holds no dist/envoy-channel.js"},
 		"no lockfile": {func(s *stubs) {
 			os.Remove(filepath.Join(s.pin, "package-lock.json"))
 		}, "the Claude Code pin cannot be read: open "},
 		"all three at once": {func(s *stubs) {
-			os.Remove(filepath.Join(s.claude, "legion", ".claude-plugin", "plugin.json"))
+			os.Remove(filepath.Join(s.claude, "legion", "roles", "architect", ".claude-plugin", "plugin.json"))
 			os.Remove(filepath.Join(s.pin, "package.json"))
 			s.remove("node")
-		}, "holds no plugin.json"},
+		}, "holds no legion/roles/architect/.claude-plugin/plugin.json"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newStubs(t)

@@ -391,9 +391,11 @@ COPY packages/pi-envoy packages/pi-envoy
 COPY packages/pi-legion packages/pi-legion
 COPY skills skills
 # Each plugin's prepack (scripts/pi-plugin-prepack.sh) builds its one bundle, stages its skills from
-# skills/ into dist/skills, and writes its dist/THIRD_PARTY_NOTICES with scripts/third-party-notices.ts.
+# skills/ into dist/skills, and writes its dist/THIRD_PARTY_NOTICES with scripts/third-party-notices.ts,
+# which reads the packages pi-legion's tarball carries whole with scripts/bundled-dependencies.ts.
 COPY scripts/pi-plugin-prepack.sh scripts/pi-plugin-prepack.sh
 COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
+COPY scripts/bundled-dependencies.ts scripts/bundled-dependencies.ts
 # The contract number pi-legion's manifest declares, which its committed manifest does not:
 # scripts/daemon-contract.sh counts it from packages/contracts' fixtures, as release.yaml's
 # pi_legion_build does, and reads no history, which this context has not got (.dockerignore
@@ -438,13 +440,19 @@ RUN contract="$(bash /repo/scripts/daemon-contract.sh)" \
 # The copy drops group and other write, which a checkout's umask may have left, since the runtime
 # stage's final step refuses a plugin file anyone but root can write.
 COPY .bun-version /repo/.bun-version
+# The build reports bun.lock as the read behind each community skill it copies into a role's plugin
+# (buildLegionPlugins), since the lockfile decides which release the install put in node_modules.
+# plugin-deps already installed from this same file; this copy names it in the stage that reads it.
+COPY bun.lock /repo/bun.lock
 COPY packages/claude-envoy /repo/packages/claude-envoy
 WORKDIR /repo/packages/claude-envoy
 RUN set -eu; \
     bun scripts/build.ts --out /out/claude-envoy; \
     chmod -R go-w /out/claude-envoy; \
     test -f /out/claude-envoy/dist/envoy-channel.js; \
-    test -f /out/claude-envoy/legion/.claude-plugin/plugin.json
+    for role in architect planner implementer tester reviewer merger; do \
+      test -f "/out/claude-envoy/legion/roles/$role/.claude-plugin/plugin.json"; \
+    done
 
 # ------------------------------------------------------------------------------------------------
 # tools: mise, and the pinned OMP fork build, jj and gh. mise is checked against MISE_SHA256 before
@@ -1754,13 +1762,14 @@ ARG GH_STACK_TOOL
 # repository's own extensions load beside the two roots; a pi-envoy that loaded twice, a profile
 # link beside the explicit root, is refused), holds the Legion plugin to the daemon
 # API contract this binary speaks and to the Envoy plugin's interface, and resolves by name every
-# task agent and skill Legion's prompts name (shipped in the Legion plugin's agents/ and the two
-# plugins' dist/skills directories). It leaves those agents' models unresolved
+# task agent and skill Legion's prompts name (shipped in the Legion plugin's agents/, the Envoy
+# plugin's dist/skills, and the Legion plugin's own collection of each role's row, which its
+# extension makes). It leaves those agents' models unresolved
 # (--skip-agent-models): the build has none of the operator's model configuration, which the pod
 # brings. --claude-root and --claude-code-pin name the Claude lane's two paths — the image's own,
 # which they default to, named here so this line says what it checks: the claude-envoy root's
-# built channel server (dist/envoy-channel.js) and generated Legion plugin
-# (legion/.claude-plugin/plugin.json), each a regular file, and that root's manifest held to the
+# built channel server (dist/envoy-channel.js) and each role's generated Legion plugin
+# (legion/roles/<role>/.claude-plugin/plugin.json), each a regular file, and that root's manifest held to the
 # same daemon API contract the Legion plugin is; and Claude Code's pin at /opt/legion/claude-code,
 # which must pin one exact version and lock it and its linux-x64 package with the sha512 integrity
 # `npm ci` holds each tarball to — so an image whose Claude worker could not start fails here

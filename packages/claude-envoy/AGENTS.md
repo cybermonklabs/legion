@@ -37,5 +37,5 @@
 
 - Every message into a terminal session goes through the mod's `session.message`.
 
-- The Legion hook entries go in `legion/hooks/hooks.json` (`LEGION_HOOKS` in `scripts/build.ts`), never `hooks/hooks.json`:
+- The Legion hook entries go in each role's `legion/roles/<role>/hooks/hooks.json` (`LEGION_HOOKS` in `scripts/build.ts`), never `hooks/hooks.json`:
   a plain install has no `legion` server, so each would fail on every turn.

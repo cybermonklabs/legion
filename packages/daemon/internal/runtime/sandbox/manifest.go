@@ -1013,8 +1013,8 @@ func (l launch) agentArgv(agent []string) []string {
 func (l launch) claudeArgv() []string {
 	claude := claudeCodeBinary(roleStateHome(l.spec.Role), l.spec.Generation)
 	paths := claudelaunch.Paths{Legion: l.claude.legion, Claude: claude, PluginDir: claudePluginDir}
-	return claudelaunch.Argv(paths, generationDir(l.spec.Generation)+"/"+claudeMCPFile, l.claude.session, l.claude.resume,
-		systemPromptPath(l.spec.Generation))
+	return claudelaunch.Argv(paths, l.spec.Role, generationDir(l.spec.Generation)+"/"+claudeMCPFile,
+		l.claude.session, l.claude.resume, systemPromptPath(l.spec.Generation))
 }
 
 // labels are the pod's resource labels, as its kind gives them (podKind.labels).

@@ -630,6 +630,7 @@ export function spawnRpc(
     readonly bin?: string;
     readonly env: Record<string, string>;
     readonly args?: readonly string[];
+    readonly skills?: boolean;
     readonly onFrame: (frame: object) => void;
   },
   cleanup: Cleanup
@@ -681,16 +682,18 @@ export function spawnRpc(
   };
 }
 
-/** The flags `spawnRpc` and `spawnInteractive` start omp with: only `extensions` loaded. */
+/** The flags `spawnRpc` and `spawnInteractive` start omp with: only `extensions` loaded, and
+ *  skills off unless `skills` asks for the real discovery. */
 function ompFlags(options: {
   readonly extensions: readonly string[];
   readonly workspace: string;
   readonly sessions: string;
+  readonly skills?: boolean;
 }): string[] {
   return [
     "--no-extensions",
     ...options.extensions.flatMap((file) => ["-e", file]),
-    "--no-skills",
+    ...(options.skills === true ? [] : ["--no-skills"]),
     "--no-rules",
     "--no-lsp",
     "--no-title",
@@ -1224,6 +1227,9 @@ export interface LegionPaneOptions {
   readonly dispatch?: boolean;
   /** Static extras spread into the pane's environment, last. */
   readonly env?: Readonly<Record<string, string>>;
+  /** Extra words on the pane's own command line, before the resume a second life adds: where a
+   * case names the daemon's settings overlay (`--config <file>`), as a launch does. */
+  readonly args?: readonly string[];
   /** Extensions the pane loads before the Envoy and Legion entries: the tests' timer record
    *  (`@legion/test-fixtures/timer-record-preload`), first so it holds every timer they arm. */
   readonly extensions?: readonly string[];
@@ -1262,6 +1268,12 @@ export interface LegionPaneOptions {
   };
   /** The one word the gateway answers the run-end self-check with; `PROCEEDING` by default. */
   readonly selfCheck?: string;
+  /**
+   * Lets the pane's omp discover skills, which `--no-skills` otherwise turns off for every test
+   * here: a case about what the role's own plugin gives its session needs the real discovery
+   * (`pi-legion/extensions/legion-role-skills-omp.test.ts`).
+   */
+  readonly skills?: boolean;
   /** Gets each RPC frame omp prints, in order, in every life of the pane, for a case that waits on
    * a frame of its own (a model change, a run's end that the host marks as not terminal). */
   readonly onFrame?: (frame: object) => void;
@@ -1521,6 +1533,7 @@ export async function runLegionPane(
         sessions,
         bin,
         args,
+        skills: options.skills,
         env: {
           ENVOY_URL: base,
           ENVOY_NATS_URL: options.nats,
@@ -1581,7 +1594,7 @@ export async function runLegionPane(
     await rpc.end();
   };
   const prompts = typeof options.prompt === "string" ? [options.prompt] : options.prompt;
-  await live(prompts, [], options.whileUp);
+  await live(prompts, [...(options.args ?? [])], options.whileUp);
 
   // Every line is parsed, the last one included: `rpc.end()` above awaited the child's exit,
   // so nothing is still appending and a trailing fragment is a defect that must throw rather

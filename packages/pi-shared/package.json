@@ -61,6 +61,10 @@
       "types": "./src/dispatch-session-id.ts",
       "bun": "./src/dispatch-session-id.ts"
     },
+    "./daemon-launched": {
+      "types": "./src/daemon-launched.ts",
+      "bun": "./src/daemon-launched.ts"
+    },
     "./daemon-client": {
       "types": "./src/daemon-client.ts",
       "bun": "./src/daemon-client.ts"
@@ -112,6 +116,10 @@
     "./provider-refusal": {
       "types": "./src/provider-refusal.ts",
       "bun": "./src/provider-refusal.ts"
+    },
+    "./role-skills": {
+      "types": "./src/role-skills.ts",
+      "bun": "./src/role-skills.ts"
     },
     "./fallback-cooldown": {
       "types": "./src/fallback-cooldown.ts",

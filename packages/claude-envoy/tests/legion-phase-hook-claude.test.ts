@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { owedReminder } from "@legion/pi-shared/phase-stall"
+import { type RoleSkillRow as Role, roleSkills } from "@legion/pi-shared/role-skills"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
@@ -133,21 +134,21 @@ function serveStandin(answer: (url: URL, body: Record<string, unknown>) => Respo
 }
 
 // The phase reminder's Claude Code half on the real Claude Code binary (src/legion-phase-hook.ts,
-// legion/hooks/hooks.json): only the real binary shows that Claude Code arms the generated plugin's
-// `mcp_tool` hook entries at all under Legion's own invocation shape
+// legion/roles/<role>/hooks/hooks.json): only the real binary shows that Claude Code arms the
+// generated plugin's `mcp_tool` hook entries at all under Legion's own invocation shape
 // (`packages/daemon/internal/claudelaunch`), that such a hook reaches the pane's own MCP server
 // under the bare name `--mcp-config` registers it as, that a `Stop` answered
 // `{"decision":"block","reason":…}` turns into one more turn of the same session, and which of the
 // model's calls `PostToolUse` fires for. Every other test of this path drives the endpoint
-// directly and would pass just as well if Claude Code armed nothing.
+// directly and would pass just as well if Claude Code armed nothing. The last case reads what
+// each role's own generated plugin gives that role: the skills of its row, and no question tool.
 //
 // LEGION_TEST_CLAUDE names the binary: the one the worker image installs from this branch's
 // `packages/daemon/docker/claude-code/package-lock.json`
 // (`node_modules/@anthropic-ai/claude-code-linux-x64/claude`; the `node_modules/.bin/claude`
-// symlink is a `.exe` shim that does not exec on Linux). A run without one skips the whole file.
-// Unlike `packages/pi-legion/extensions/legion-phase-stall-omp.test.ts`, which also runs on
-// GitHub Actions because CI's pi-envoy job installs the Oh My Pi pin, nothing in CI installs the
-// Claude Code binary, so there is no host where a skip here would hide the only run of the check.
+// symlink is a `.exe` shim that does not exec on Linux), or the `.claude-code-pin` release CI's
+// claude-envoy job installs (.github/actions/install-claude-code). A run without one skips the
+// whole file.
 //
 // What runs is real: a fresh `scripts/build.ts --out` build of this tree, whose generated `legion/`
 // plugin tree and built `dist/envoy-channel.js` (the pane's `legion` MCP server) are what main's
@@ -314,7 +315,8 @@ interface WorkerRun {
  * Legion's own agent command (`claudelaunch.Argv`, less the `legion claude-bridge` wrapper, which
  * is transport and launches this same command), the fresh build's `dist/envoy-channel.js` as the
  * one `--mcp-config` server under the name every generated hook entry names, and both plugin
- * directories a worker loads.
+ * directories a worker loads: the claude-envoy root and the generated Legion plugin of `role`
+ * (`claudelaunch.RolePluginDir`, the implementer's unless a case names another).
  *
  * The prompts arrive on stdin as the bridge's do. The first is the seeding turn (the bridge's
  * `/rename`): Claude Code writes the session transcript only for a turn, and the transcript is
@@ -332,6 +334,8 @@ async function runWorker(options: {
    * session — asks for more, so stdin stays open until that run has ended too.
    */
   readonly runs?: number
+  /** The role whose generated Legion plugin the worker loads; the claim stays the implementer's. */
+  readonly role?: Role
 }): Promise<WorkerRun> {
   const plugin = await builtPlugin()
   const root = await mkdtemp(join(tmpdir(), "claude-envoy-phase-hook-"))
@@ -445,7 +449,7 @@ async function runWorker(options: {
       "--plugin-dir",
       plugin,
       "--plugin-dir",
-      join(plugin, "legion"),
+      join(plugin, "legion", "roles", options.role ?? "implementer"),
       "--session-id",
       SESSION,
       // Not Legion's: the log this file reads its hook observations out of.
@@ -597,7 +601,7 @@ test.skipIf(claude === undefined)(
 
     // 1. Claude Code armed the generated plugin's hook entries, from the tree that ships.
     expect(run.debug).toContain(
-      `Read hooks.json for plugin legion (enabled=true): ${join(await builtPlugin(), "legion", "hooks", "hooks.json")}`,
+      `Read hooks.json for plugin legion (enabled=true): ${join(await builtPlugin(), "legion", "roles", "implementer", "hooks", "hooks.json")}`,
     )
     expect(run.hooks.map(({ event }) => event)).toEqual([
       "UserPromptSubmit",
@@ -753,6 +757,68 @@ test.skipIf(claude === undefined)(
       reported: false,
       lastMessage: "WAITING on nothing more.",
     })
+  },
+  180_000,
+)
+
+// What each role's own generated Legion plugin gives that role on the real binary, read as Claude
+// Code states it in the run's `init` event and in the first model request: the skills of its row
+// (Claude Code names a plugin's skill `<plugin>:<skill>`, and every role's plugin is named
+// `legion`), every other source's skills unchanged, and no `AskUserQuestion`. The skills read has
+// its control in the same runs: the architect lists brainstorming and the tester does not. Claude
+// Code offers no question tool to a `-p` session (measured on 2.1.310 with this launch and no
+// flag against it), and every role runs `-p`, so a role reaches its person through Dispatch alone.
+// No `-p` launch can offer the tool, so that absence has no control here: the row reads it again
+// at each Claude Code pin.
+test.skipIf(claude === undefined)(
+  "each role loads its own generated plugin: the skills of its row, and no question tool",
+  async () => {
+    if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset")
+    const offered = async (role: Role) => {
+      const run = await runWorker({
+        binary: claude,
+        role,
+        prompts: ["Seed the session."],
+        replies: [[{ type: "text", text: "WAITING on the daemon's assignment." }]],
+      })
+      const init = run.events.find((event) => event["subtype"] === "init")
+      const first = run.turns[0]
+      if (init === undefined || first === undefined) {
+        throw new Error(`the ${role} run wrote no init event or sent no model request`)
+      }
+      const tools = Array.isArray(first.body["tools"]) ? first.body["tools"] : []
+      const skills = (Array.isArray(init["skills"]) ? init["skills"] : []).map(String)
+      return {
+        legion: skills.filter((name) => name.startsWith("legion:")).sort(),
+        others: skills.filter((name) => !name.startsWith("legion:")).sort(),
+        initTools: (Array.isArray(init["tools"]) ? init["tools"] : []).map(String),
+        requestTools: tools.map((tool: unknown) =>
+          typeof tool === "object" && tool !== null && "name" in tool ? String(tool.name) : "",
+        ),
+        request: JSON.stringify(first.body),
+      }
+    }
+
+    const architect = await offered("architect")
+    const tester = await offered("tester")
+    for (const [role, seen] of [
+      ["architect", architect],
+      ["tester", tester],
+    ] as const) {
+      expect(seen.legion, role).toEqual(
+        Object.values(roleSkills(role))
+          .flat()
+          .map((name) => `legion:${name}`)
+          .sort(),
+      )
+      expect(seen.initTools, role).not.toContain("AskUserQuestion")
+      expect(seen.requestTools, role).not.toContain("AskUserQuestion")
+    }
+    expect(architect.request).toContain("legion:brainstorming")
+    expect(tester.request).not.toContain("legion:brainstorming")
+    // Every other source's skills stay: claude-envoy's own, and Claude Code's built-in ones.
+    expect(tester.others).toEqual(architect.others)
+    expect(tester.others).toContain("claude-envoy:dispatch-first")
   },
   180_000,
 )

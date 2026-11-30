@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
@@ -297,7 +299,7 @@ func claudeCode(_ context.Context, img Image) (string, bool) {
 	} else if err := CheckClaudePlugin(img.ClaudeRoot); err != nil {
 		why = append(why, err.Error())
 	} else {
-		evidence = append(evidence, img.ClaudeRoot+" holds "+strings.Join(claudePluginFiles, " and "))
+		evidence = append(evidence, img.ClaudeRoot+" holds "+claudePluginEvidence)
 	}
 	if img.ClaudeCodePin == "" {
 		why = append(why, "no Claude Code pin was given to check")
@@ -317,17 +319,27 @@ func claudeCode(_ context.Context, img Image) (string, bool) {
 	return strings.Join(evidence, "; "), true
 }
 
-// claudePluginFiles are the two files under the claude-envoy root a worker on the `claude` backend
+// claudePluginEvidence is what the Claude Code capability reports of a root that holds every file
+// ClaudePluginFiles names.
+const claudePluginEvidence = "dist/envoy-channel.js and legion/roles/<role>/.claude-plugin/plugin.json for each role"
+
+// ClaudePluginFiles are the files under the claude-envoy root a worker on the `claude` backend
 // loads (packages/daemon/internal/claudelaunch), slash-separated: the built channel server, the
-// worker's one MCP server, and the generated Legion plugin's manifest, which makes `legion/` the
-// second plugin directory Claude Code loads.
-var claudePluginFiles = []string{"dist/envoy-channel.js", "legion/.claude-plugin/plugin.json"}
+// worker's one MCP server, and each role's generated Legion plugin manifest, which makes that
+// role's directory the second plugin directory Claude Code loads (claudelaunch.RolePluginDir).
+func ClaudePluginFiles() []string {
+	files := []string{"dist/envoy-channel.js"}
+	for _, role := range claim.Roles {
+		files = append(files, filepath.ToSlash(filepath.Join(claudelaunch.RolePluginDir("", role), ".claude-plugin", "plugin.json")))
+	}
+	return files
+}
 
 // CheckClaudePlugin holds the claude-envoy root to the files a worker on the `claude` backend
-// loads from it (claudePluginFiles), each a regular file: a directory at either path is no file a
-// worker could load. The error names the first that is not, and why.
+// loads from it (ClaudePluginFiles), each a regular file: a directory at any of those paths is no
+// file a worker could load. The error names the first that is not, and why.
 func CheckClaudePlugin(root string) error {
-	for _, name := range claudePluginFiles {
+	for _, name := range ClaudePluginFiles() {
 		file := filepath.Join(root, filepath.FromSlash(name))
 		info, err := os.Stat(file)
 		if err == nil && !info.Mode().IsRegular() {
@@ -335,7 +347,7 @@ func CheckClaudePlugin(root string) error {
 		}
 		if err != nil {
 			return fmt.Errorf("the claude-envoy root %s holds no %s (%v): a worker on the `claude` backend loads it as Claude Code's plugin directory",
-				root, filepath.Base(file), err)
+				root, name, err)
 		}
 	}
 	return nil

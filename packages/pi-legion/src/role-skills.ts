@@ -1,0 +1,158 @@
+/**
+ * The skills Oh My Pi gives a session from this plugin: its row of the role skill table
+ * (`@legion/pi-shared/role-skills`), as one directory of links that the extension's
+ * `resources_discover` hook returns.
+ *
+ * Oh My Pi scans a directory a hook returns for the skill directories below it, and never reads
+ * a `SKILL.md` of that directory itself, so a skill directory returned alone would give nothing,
+ * and a package's whole `skills/` would give every skill it holds. So the collection is a private
+ * directory holding one link for each skill of the row, each to that skill's whole directory:
+ * Legion's own in the skills this plugin ships, and a community package's in the release this
+ * plugin bundles under its own `node_modules/`. Nothing of a package is imported or run, and no
+ * package is registered as a plugin, so neither its extension nor its start text reaches the
+ * session. A hook adds directories and removes none, so every skill the session finds from
+ * another source stays.
+ */
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import {
+  everyRowSkills,
+  type RoleSkills,
+  roleSkills,
+  SKILL_SOURCES,
+  type SkillSource,
+} from "@legion/pi-shared/role-skills";
+import type { LegionSessionKind } from "./classify";
+
+/** The row a session takes, and the key its collection is kept under. */
+export interface SessionSkills {
+  readonly key: string;
+  readonly skills: RoleSkills;
+}
+
+/**
+ * The skills a session of `kind` takes: the controller's row for the controller of either launch,
+ * the architect's for a root architect and a sub-architect, and each phase worker's own role's,
+ * a retro's being the implementer's claim. A session that is no Legion role (a person's own, with
+ * this plugin installed) takes every Legion skill a row names, which is what this plugin's
+ * manifest gave every session before the skills moved into rows, and no community skill: Legion
+ * ships those to its roles alone.
+ */
+export function sessionSkills(kind: LegionSessionKind): SessionSkills {
+  switch (kind.kind) {
+    case "controller":
+      return { key: "controller", skills: roleSkills("controller") };
+    case "root-architect":
+      return { key: "architect", skills: roleSkills("architect") };
+    case "phase-worker":
+      return { key: kind.role, skills: roleSkills(kind.role) };
+    case "not-legion":
+      return {
+        key: "session",
+        skills: {
+          legion: everyRowSkills().legion,
+          superpowers: [],
+          "compound-engineering": [],
+        },
+      };
+  }
+}
+
+/**
+ * Where this plugin's own skills are, under its root: `dist/skills`, which the prepack stages and
+ * the tarball ships; or, in a checkout, where nothing is staged, the repository's `skills/`, two
+ * directories above the package, which the prepack stages from.
+ */
+export function legionSkillsRoot(pluginRoot: string): string {
+  const staged = path.join(pluginRoot, "dist", "skills");
+  return existsSync(staged) ? staged : path.resolve(pluginRoot, "..", "..", "skills");
+}
+
+/** One skill of a row and the directory it is in. */
+export interface SkillDirectory {
+  readonly name: string;
+  readonly source: SkillSource;
+  readonly dir: string;
+}
+
+/**
+ * The directory of each skill of `skills`, by source in `SKILL_SOURCES`' order: a Legion skill's
+ * under `legionSkillsRoot`, a package's under `node_modules/<package>/skills` of `pluginRoot`, the
+ * copy this plugin bundles and never one another plugin or the deployment installed. A skill
+ * whose `SKILL.md` is not there is refused, naming it and the path.
+ */
+export function skillDirectories(pluginRoot: string, skills: RoleSkills): SkillDirectory[] {
+  const found: SkillDirectory[] = [];
+  for (const source of SKILL_SOURCES) {
+    const root =
+      source === "legion"
+        ? legionSkillsRoot(pluginRoot)
+        : path.join(pluginRoot, "node_modules", source, "skills");
+    for (const name of skills[source]) {
+      const dir = path.join(root, name);
+      const file = path.join(dir, "SKILL.md");
+      if (!existsSync(file)) {
+        throw new Error(
+          `${source} skill "${name}" is not at ${file}; the role skill table names it, and this plugin must ship it`
+        );
+      }
+      found.push({ name, source, dir });
+    }
+  }
+  return found;
+}
+
+/**
+ * Each row's collection for one process: one private directory made below `parent` (the system's
+ * temporary directory) the first time a collection is asked for, and in it one directory per key,
+ * made once and given again to every session and `task` subagent of the process that asks for it.
+ * `dispose` removes them all; the extension calls it as the process exits.
+ */
+export class SkillCollections {
+  readonly #pluginRoot: string;
+  readonly #parent: string;
+  #root: string | undefined;
+  readonly #made = new Map<string, string>();
+
+  constructor(pluginRoot: string, parent: string = tmpdir()) {
+    this.#pluginRoot = pluginRoot;
+    this.#parent = parent;
+  }
+
+  /** The collection of `skills` under `key`: a directory whose entries are exactly the row's
+   *  skills, each a link to its directory (`skillDirectories`). */
+  collection(key: string, skills: RoleSkills): string {
+    const made = this.#made.get(key);
+    if (made !== undefined) return made;
+    const sources = new Map<string, SkillSource>();
+    for (const source of SKILL_SOURCES) {
+      for (const name of skills[source]) {
+        const first = sources.get(name);
+        if (first !== undefined) {
+          throw new Error(
+            `the row "${key}" names the skill "${name}" twice, from ${first} and from ${source}`
+          );
+        }
+        sources.set(name, source);
+      }
+    }
+    const directories = skillDirectories(this.#pluginRoot, skills);
+    if (this.#root === undefined) {
+      mkdirSync(this.#parent, { recursive: true });
+      this.#root = mkdtempSync(path.join(this.#parent, "legion-role-skills-"));
+    }
+    const collection = path.join(this.#root, key);
+    mkdirSync(collection);
+    for (const { name, dir } of directories) symlinkSync(dir, path.join(collection, name), "dir");
+    this.#made.set(key, collection);
+    return collection;
+  }
+
+  /** Removes every collection made, and none of the directories the links name. */
+  dispose(): void {
+    if (this.#root !== undefined) rmSync(this.#root, { recursive: true, force: true });
+    this.#root = undefined;
+    this.#made.clear();
+  }
+}

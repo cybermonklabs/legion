@@ -11,7 +11,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -43,6 +43,7 @@ import {
   type EnvoyPluginInterface,
   envoyPluginInterface,
   LEGACY_LEGION_LOADED_KEY,
+  LEGION_PLUGIN_LOADED_KEY,
   LOCAL_ENVOY_NOTICE,
   resetEnvoyPluginInterfaceForTests,
 } from "@legion/pi-shared/interface";
@@ -62,6 +63,7 @@ import type {
   SessionContext,
   ZodNumberProperty,
 } from "@legion/pi-shared/pi-types";
+import { everyRowSkills, roleSkills } from "@legion/pi-shared/role-skills";
 import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity";
 import { DEFAULT_STALL_LIMITS } from "@legion/pi-shared/stall-limits";
 import {
@@ -9746,5 +9748,65 @@ describe("the stall watch the plugin's entry arms", () => {
       ["step", "toolu_open"],
     ]);
     expect(ended.map((call) => call.toolCallId)).toEqual(["toolu_open"]);
+  });
+});
+
+// The skills Oh My Pi finds through this entry's `resources_discover` hook: one directory of links,
+// the row of the session's role (src/role-skills.ts), and nothing of a community package outside
+// that row. Oh My Pi scans the directory's children, so its entries are what the session finds.
+describe("the skills of the session's row", () => {
+  const entries = (directory: unknown): string[] => {
+    if (typeof directory !== "string") throw new Error(`no collection directory: ${directory}`);
+    return readdirSync(directory).sort();
+  };
+  const discovered = async (sessionId: string): Promise<unknown> => {
+    const fixture = await createPi({ bindEnvoy: false });
+    legionExtension(fixture.pi);
+    const result = await hook(fixture.handlers, "resources_discover")(
+      { reason: "startup" },
+      sessionContext(sessionId)
+    );
+    if (typeof result !== "object" || result === null || !("skillPaths" in result)) {
+      throw new Error(`resources_discover answered no skillPaths: ${JSON.stringify(result)}`);
+    }
+    const paths = result.skillPaths;
+    if (!Array.isArray(paths)) throw new Error(`skillPaths is no list: ${JSON.stringify(paths)}`);
+    expect(paths).toHaveLength(1);
+    return paths[0];
+  };
+
+  test("a tester discovers the tester's row: ce-dogfood, and no brainstorming", async () => {
+    process.env.LEGION_ROLE = "tester";
+    process.env.LEGION_TREE = "OMP-1";
+    process.env.LEGION_ISSUE = "OMP-2";
+    const found = entries(await discovered("ses_tester_skills"));
+    expect(found).toEqual(Object.values(roleSkills("tester")).flat().sort());
+    expect(found).toContain("ce-dogfood");
+    expect(found).not.toContain("brainstorming");
+  });
+
+  test("a root architect discovers the architect's row, brainstorming among it", async () => {
+    process.env.LEGION_ROLE = "architect";
+    process.env.LEGION_TREE = "OMP-1";
+    process.env.LEGION_ISSUE = "OMP-1";
+    const found = entries(await discovered("ses_architect_skills"));
+    expect(found).toEqual(Object.values(roleSkills("architect")).flat().sort());
+    expect(found).toContain("brainstorming");
+  });
+
+  test("a person's own session discovers Legion's own skills and no community skill", async () => {
+    expect(entries(await discovered("ses_person_skills"))).toEqual([...everyRowSkills().legion]);
+  });
+
+  test("the load marker hands the daemon's probe every row's skills", async () => {
+    const fixture = await createPi({ bindEnvoy: false });
+    legionExtension(fixture.pi);
+    const marker: unknown = (globalThis as Record<symbol, unknown>)[LEGION_PLUGIN_LOADED_KEY];
+    if (typeof marker !== "object" || marker === null || !("everyRowSkills" in marker)) {
+      throw new Error("the load marker carries no everyRowSkills");
+    }
+    const every = marker.everyRowSkills;
+    if (typeof every !== "function") throw new Error("the marker's everyRowSkills is no function");
+    expect(entries(every())).toEqual(Object.values(everyRowSkills()).flat().sort());
   });
 });

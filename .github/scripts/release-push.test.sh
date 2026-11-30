@@ -1700,12 +1700,17 @@ pb="$work/built"
 tars="$pb/trees"
 mkdir -p "$tars"
 # plugin_tree <dir> <marker>: the files a build of the plugin holds, under <dir>/dist and
-# <dir>/legion, each naming itself and <marker>.
+# <dir>/legion, each naming itself and <marker>. Each role has a generated Legion plugin of its
+# own under legion/roles/<role>.
 plugin_tree() {
-  local dir=$1 marker=$2 file
-  for file in dist/envoy-channel.js dist/session-hook.js dist/session-title-hook.js dist/dispatch.js \
-    dist/THIRD_PARTY_NOTICES legion/.claude-plugin/plugin.json legion/skills/legion-worker/SKILL.md \
-    legion/agents/oracle.md legion/agents/deep-worker.md; do
+  local dir=$1 marker=$2 file role
+  local files=(dist/envoy-channel.js dist/session-hook.js dist/session-title-hook.js dist/dispatch.js
+    dist/THIRD_PARTY_NOTICES)
+  for role in architect planner implementer tester reviewer merger; do
+    files+=("legion/roles/$role/.claude-plugin/plugin.json" "legion/roles/$role/skills/legion-worker/SKILL.md"
+      "legion/roles/$role/agents/oracle.md" "legion/roles/$role/agents/deep-worker.md")
+  done
+  for file in "${files[@]}"; do
     mkdir -p "$dir/$(dirname "$file")"
     printf '%s %s\n' "$file" "$marker" > "$dir/$file"
   done
@@ -1777,21 +1782,21 @@ check_refused "a member whose name holds another character, a space" 'member .\{
 built_tar executable rebuilt 'chmod +x dist/envoy-channel.js'
 check_built "$tars/executable.tar"
 check_refused "an executable member" "member dist/envoy-channel\.js of .*executable\.tar has the mode -rwx[-rwx]*, with an execute"
-built_tar skill-script rebuilt 'mkdir legion/skills/legion-worker/scripts && printf "x\n" > legion/skills/legion-worker/scripts/x.sh && chmod 755 legion/skills/legion-worker/scripts/x.sh'
+built_tar skill-script rebuilt 'mkdir legion/roles/tester/skills/legion-worker/scripts && printf "x\n" > legion/roles/tester/skills/legion-worker/scripts/x.sh && chmod 755 legion/roles/tester/skills/legion-worker/scripts/x.sh'
 check_built "$tars/skill-script.tar"
-check_refused "an executable skill script" "member legion/skills/legion-worker/scripts/x\.sh of .* has the mode -rwxr-xr-x, with an execute"
+check_refused "an executable skill script" "member legion/roles/tester/skills/legion-worker/scripts/x\.sh of .* has the mode -rwxr-xr-x, with an execute"
 built_tar no-channel rebuilt 'rm dist/envoy-channel.js'
 check_built "$tars/no-channel.tar"
 check_refused "a tar missing dist/envoy-channel.js" ".*no-channel\.tar lacks dist/envoy-channel\.js, a file every build of the plugin holds"
 built_tar no-dispatch rebuilt 'rm dist/dispatch.js'
 check_built "$tars/no-dispatch.tar"
 check_refused "a tar missing dist/dispatch.js" ".*no-dispatch\.tar lacks dist/dispatch\.js, a file every build of the plugin holds"
-built_tar no-manifest rebuilt 'rm legion/.claude-plugin/plugin.json'
+built_tar no-manifest rebuilt 'rm legion/roles/merger/.claude-plugin/plugin.json'
 check_built "$tars/no-manifest.tar"
-check_refused "a tar missing legion/.claude-plugin/plugin.json" ".*no-manifest\.tar lacks legion/\.claude-plugin/plugin\.json"
-built_tar no-agents rebuilt 'rm -r legion/agents'
+check_refused "a tar missing a role's plugin manifest" ".*no-manifest\.tar lacks legion/roles/merger/\.claude-plugin/plugin\.json"
+built_tar no-agents rebuilt 'rm -r legion/roles/planner/agents'
 check_built "$tars/no-agents.tar"
-check_refused "a tar with no file under legion/agents/" ".*no-agents\.tar holds no file under legion/agents/"
+check_refused "a tar with no file under a role's agents/" ".*no-agents\.tar holds no file under legion/roles/planner/agents/"
 check_built "$tars/no-such.tar"
 check_refused "a tar that does not exist" "listing .*no-such\.tar failed"
 check_built "$tars/good.tar" extra
@@ -1814,7 +1819,7 @@ git -C "$xa" commit -q -m "seed"
 xbase=$(git -C "$xa" rev-parse HEAD)
 plugin_tree "$xa/packages/claude-envoy" seed
 printf 'stale\n' > "$xa/packages/claude-envoy/dist/stale.js"
-built_tar land rebuilt 'rm legion/agents/deep-worker.md && mkdir legion/skills/new-skill && printf "new\n" > legion/skills/new-skill/SKILL.md'
+built_tar land rebuilt 'rm legion/roles/tester/agents/deep-worker.md && mkdir legion/roles/tester/skills/new-skill && printf "new\n" > legion/roles/tester/skills/new-skill/SKILL.md'
 # extract_built <tar> [<arg>...]: runs `release-push.sh extract-built <tar> [<arg>...]` from
 # $xa/packages; leaves its exit code in rc and its combined output in out.
 extract_built() {

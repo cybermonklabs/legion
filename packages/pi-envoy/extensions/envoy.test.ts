@@ -5124,6 +5124,47 @@ describe("envoy OMP extension", () => {
       );
     });
 
+    // A role the daemon launched carries the daemon's boot token beside its role marker, and its
+    // own prompt says what dispatch-first says a person's session must learn, so the text is cut
+    // there. The control is the same configuration without the role's markers, which keeps it.
+    test("envoy.json: a role the daemon launched carries no dispatch-first text", async () => {
+      delete process.env.ENVOY_URL;
+      delete process.env.ENVOY_NATS_URL;
+      const handed = join(configDirectory, "daemon-launched.json");
+      writeFileSync(
+        handed,
+        JSON.stringify({
+          dispatch: {
+            enabled: true,
+            serverUrl: "https://dispatch.example",
+            token: FILE_DISPATCH_TOKEN,
+          },
+        })
+      );
+      process.env.ENVOY_CONFIG_FILE = handed;
+      process.env.LEGION_BOOT_TOKEN = "boot-token"; // fixture-secret: a pane's boot token, which the daemon hands every role it launches
+      process.env.LEGION_ROLE = "tester";
+      const { default: role }: EnvoyModule = await import("./envoy.ts?envoy-json-role");
+      const roleFixture = createPi();
+      await role(roleFixture.pi);
+      const roleContext = roleFixture.handlers.get("context");
+      if (roleContext === undefined) throw new Error("the role's Dispatch was not read");
+      expect(JSON.stringify(await roleContext(userTurn, sessionContext()))).not.toContain(
+        "<dispatch-first-skill>"
+      );
+
+      delete process.env.LEGION_BOOT_TOKEN;
+      delete process.env.LEGION_ROLE;
+      const { default: person }: EnvoyModule = await import("./envoy.ts?envoy-json-person");
+      const personFixture = createPi();
+      await person(personFixture.pi);
+      const personContext = personFixture.handlers.get("context");
+      if (personContext === undefined) throw new Error("the person's Dispatch was not read");
+      expect(JSON.stringify(await personContext(userTurn, sessionContext()))).toContain(
+        "<dispatch-first-skill>"
+      );
+    });
+
     test("envoy.json: a relative XDG_CONFIG_HOME still loads the plugin, with both sections off and said once", async () => {
       delete process.env.ENVOY_CONFIG_FILE;
       process.env.XDG_CONFIG_HOME = "relative/config";

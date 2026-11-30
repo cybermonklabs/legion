@@ -148,3 +148,51 @@ test("the command lists every package any of its metafiles names, one bundle's a
   expect(notices).toContain("cli-only@1.0.0\nLicense: MIT");
   expect(notices).toContain("shared@1.0.0\nLicense: MIT");
 });
+
+test("--input lists each named package beside what a bundle inlines, and nothing else installed", async () => {
+  // A plugin that bundles a dependency ships that package's files, so its license must be in the
+  // notices although no bundle inlines a module of it (packages/pi-legion's community packages,
+  // which scripts/pi-plugin-prepack.sh names by their manifests).
+  const root = await mkdtemp(join(tmpdir(), "third-party-notices-"));
+  scratchDirectories.push(root);
+  for (const [name, manifest] of [
+    [
+      "carried",
+      { name: "carried", version: "2.0.0", license: "MIT", dependencies: { below: "^1" } },
+    ],
+    ["below", { name: "below", version: "1.0.0", license: "ISC" }],
+    ["inlined", { name: "inlined", version: "1.0.0", license: "MIT" }],
+    ["unbundled", { name: "unbundled", version: "1.0.0", license: "MIT" }],
+  ] as const) {
+    const pkgDir = join(root, "node_modules", name);
+    await mkdir(pkgDir, { recursive: true });
+    await writeFile(join(pkgDir, "package.json"), JSON.stringify(manifest));
+    await writeFile(join(pkgDir, "index.js"), "export {}\n");
+  }
+  await writeFile(
+    join(root, "bundle.json"),
+    JSON.stringify({ inputs: { [join("node_modules", "inlined", "index.js")]: {} } })
+  );
+
+  const run = Bun.spawnSync(
+    [
+      process.execPath,
+      join(import.meta.dir, "third-party-notices.ts"),
+      "--input",
+      join(root, "node_modules", "carried", "package.json"),
+      "--input",
+      join(root, "node_modules", "below", "package.json"),
+      "bundle.json",
+      "NOTICES",
+    ],
+    { cwd: root, stderr: "pipe" }
+  );
+  expect({ exit: run.exitCode, stderr: run.stderr.toString() }).toEqual({ exit: 0, stderr: "" });
+  const notices = await readFile(join(root, "NOTICES"), "utf8");
+  expect(notices).toContain("carried@2.0.0\nLicense: MIT");
+  expect(notices).toContain("below@1.0.0\nLicense: ISC");
+  expect(notices).toContain("inlined@1.0.0\nLicense: MIT");
+  // The control: a package neither named nor inlined stays out, so the list is not everything
+  // installed.
+  expect(notices).not.toContain("unbundled@1.0.0");
+});

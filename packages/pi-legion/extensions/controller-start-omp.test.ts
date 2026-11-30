@@ -849,6 +849,15 @@ function conversation(request: Request): string {
 }
 
 /**
+ * The tool list of a Messages request. The two controllers below read it as a pair, on one
+ * stand-in with the same plugins: the operator's controller has a terminal, so Oh My Pi builds its
+ * interactive `ask` tool, and the controller the daemon launches runs `--mode rpc`, as every role
+ * the daemon launches does, so it has none. Each half is the other's control: the read that finds
+ * no `ask` for a daemon role finds it where the host offers it.
+ */
+const ToolListSchema = z.looseObject({ tools: z.array(z.looseObject({ name: z.string() })) });
+
+/**
  * Whether the session has settled on `reply`: the screen shows the reply and no busy row, and the
  * transcript's last message is the assistant's, ended normally.
  */
@@ -1547,6 +1556,7 @@ test.skipIf(skip)(
     const session = await startController();
     const start = await session.nextTurn("the start turn's model request");
     expect(newestMessage(start.request.body)).toContain(START_MESSAGE_JSON);
+    expect(ToolListSchema.parse(start.request.body).tools.map(({ name }) => name)).toContain("ask");
     start.reply("Start procedure done.");
     await settledOn(session, "Start procedure done.");
 
@@ -2092,6 +2102,9 @@ test.skipIf(skip)(
 
     const start = await session.nextTurn("the first model request");
     expect(newestMessage(start.request.body)).toContain(START_MESSAGE_JSON);
+    expect(ToolListSchema.parse(start.request.body).tools.map(({ name }) => name)).not.toContain(
+      "ask"
+    );
     const first = conversation(start.request);
     expect(first).not.toMatch(WAKE_TEXT);
     expect(first.indexOf(card.summary)).toBeGreaterThanOrEqual(0);

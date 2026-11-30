@@ -23,6 +23,8 @@ GATE = gate("test", "test", runs=[
      "`scripts/third-party-notices.test.ts#lists the typeface the Dispatch web app ships, with the SIL Open Font License's text` "
      "resolves the font file's path, lists that directory and reads the package.json and LICENSE.txt in it"),
     ("scripts/third-party-notices.ts", "`scripts/third-party-notices.test.ts#thirdPartyNotices` and `scripts/third-party-notices.test.ts#the command lists every package any of its metafiles names, one bundle's alone included` imports it and runs it"),
+    ("scripts/bundled-dependencies.test.ts", at("test", "Test third-party notices")),
+    ("scripts/bundled-dependencies.ts", "`scripts/bundled-dependencies.test.ts#bundledDependencyRoots` imports it"),
     ("scripts/semantic-line-breaks.test.ts", at("test", "Test the semantic line-break checker")),
     ("scripts/semantic-line-breaks.ts", "`scripts/semantic-line-breaks.test.ts#Bun.spawnSync` spawns it as `scripts/semantic-line-breaks.test.ts#SCRIPT`"),
     ("scripts/e2e/**", f"{at('test', E2E_LIB_TESTS)} (`scripts/e2e/lib/script-functions.test.ts#readers` scans scripts/e2e/*.sh and lib/*); "

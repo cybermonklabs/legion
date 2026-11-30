@@ -23,6 +23,7 @@ GATE = gate("pi_legion_build", "pi-legion-build", reads=reads(
     ("scripts/daemon-contract.sh", f"{at('pi-legion-build', 'Pack pi-legion')} writes the number it prints into the packed manifest"),
     (f"{FIX}/daemon-api/**", "scripts/daemon-contract.sh reads released-contracts.json and lists contracts/*.json for the number the pack writes"),
     ("scripts/third-party-notices.ts", "`scripts/pi-plugin-prepack.sh#dist/THIRD_PARTY_NOTICES` writes that file with it"),
+    ("scripts/bundled-dependencies.ts", f"`scripts/pi-plugin-prepack.sh#$root/scripts/bundled-dependencies.ts` lists the packages the tarball bundles whole, run by {at('pi-legion-build', 'Pack pi-legion')}"),
     ("scripts/e2e/lib/**", "`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#scriptFunctions` imports scripts/e2e/lib/script-functions, and the typecheck includes scripts/skill-scenarios/*.ts"),
     # What the skills' guard reads beside the skills and the package, run by
     # "Check the skills against their guard": the daemon's prompts, whose skill:// links it

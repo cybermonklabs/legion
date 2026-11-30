@@ -31,8 +31,10 @@ on:
       - "packages/pi-legion/**"
       - "packages/pi-shared/**"
       - "skills/**"
-      # The two plugins' shared prepack, which stages each one's skills and writes its notices.
+      # The two plugins' shared prepack, which stages each one's skills and writes its notices, and
+      # the module it runs to list the packages a plugin's tarball bundles whole.
       - "scripts/pi-plugin-prepack.sh"
+      - "scripts/bundled-dependencies.ts"
       # The notices each artifact ships: the bundles', the Go binaries' and the worker image's, and
       # the Go archives' target list.
       - "scripts/third-party-notices.ts"
@@ -68,39 +70,40 @@ env:
     --patch-path skills/dispatch-writing-specs/ --patch-path skills/envoy/
     --patch-path skills/outside-message/ --patch-path skills/plain-words/
     --patch-path skills/thermonuclear-code-quality/ --patch-path skills/thermonuclear-deep-review/
-    --patch-path scripts/third-party-notices.ts --patch-path scripts/pi-plugin-prepack.sh
-    --patch-path patches/
+    --patch-path scripts/third-party-notices.ts --patch-path scripts/bundled-dependencies.ts
+    --patch-path scripts/pi-plugin-prepack.sh --patch-path patches/
     -- packages/pi-envoy/ packages/pi-shared/ packages/envoy-client/ packages/contracts/
     packages/cipher-client/
     skills/agent-secrets/ skills/approval-review/ skills/asd-ste100/ skills/dispatch/
     skills/dispatch-first/ skills/dispatch-writing-specs/ skills/envoy/
     skills/outside-message/ skills/plain-words/
     skills/thermonuclear-code-quality/ skills/thermonuclear-deep-review/
-    scripts/third-party-notices.ts scripts/pi-plugin-prepack.sh patches/
+    scripts/third-party-notices.ts scripts/bundled-dependencies.ts scripts/pi-plugin-prepack.sh
+    patches/
   # why: .github/ci-notes/release.md#the-legion-plugins-version-arguments
   PI_LEGION_VERSION_ARGS: >-
     --first-npm @sjawhar/pi-legion-envoy
     --patch-path skills/legion-architect/ --patch-path skills/legion-controller/
     --patch-path skills/legion-oracle/ --patch-path skills/legion-retro/
     --patch-path skills/legion-worker/ --patch-path skills/simplify-settled-diff/
-    --patch-path scripts/third-party-notices.ts --patch-path scripts/pi-plugin-prepack.sh
-    --patch-path patches/
+    --patch-path scripts/third-party-notices.ts --patch-path scripts/bundled-dependencies.ts
+    --patch-path scripts/pi-plugin-prepack.sh --patch-path patches/
     -- packages/pi-legion/ packages/pi-shared/ packages/envoy-client/ packages/contracts/
     packages/cipher-client/
     skills/legion-architect/ skills/legion-controller/ skills/legion-oracle/ skills/legion-retro/
     skills/legion-worker/ skills/simplify-settled-diff/
-    scripts/third-party-notices.ts scripts/pi-plugin-prepack.sh patches/
+    scripts/third-party-notices.ts scripts/bundled-dependencies.ts scripts/pi-plugin-prepack.sh
+    patches/
   # why: .github/ci-notes/release.md#the-claude-plugins-version-arguments-and-the-list-they-come-from
   CLAUDE_ENVOY_VERSION_ARGS: >-
     --first-npm @sjawhar/claude-envoy
     --patch-path packages/pi-shared/ --patch-path packages/envoy-client/
     --patch-path packages/contracts/ --patch-path packages/cipher-client/
     --patch-path packages/pi-legion/agents/ --patch-path skills/
-    --patch-path scripts/third-party-notices.ts --patch-path scripts/pi-plugin-prepack.sh
-    --patch-path patches/
+    --patch-path scripts/third-party-notices.ts --patch-path patches/
     -- packages/claude-envoy/ packages/pi-shared/ packages/envoy-client/ packages/contracts/
     packages/cipher-client/ packages/pi-legion/agents/ skills/
-    scripts/third-party-notices.ts scripts/pi-plugin-prepack.sh patches/
+    scripts/third-party-notices.ts patches/
   # why: .github/ci-notes/release.md#the-go-legions-version-arguments-and-the-command-that-prints-its-envoy-packages
   LEGION_VERSION_ARGS: >-
     --patch-path packages/daemon/internal/prompts/roles/ --patch-path packages/daemon/internal/prompts/go/

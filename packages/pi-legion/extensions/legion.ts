@@ -49,6 +49,7 @@ import type {
   SessionStopEventResult,
 } from "@legion/pi-shared/pi-types";
 import { legionRoleClaimBridge } from "@legion/pi-shared/role-claim-bridge";
+import { everyRowSkills } from "@legion/pi-shared/role-skills";
 import {
   asyncJobKinds,
   reportActivityBetweenTurns,
@@ -85,6 +86,7 @@ import { createControllerSession } from "../src/controller-session";
 import { createCyberPolicyLadder, cyberPolicyLadderSettings } from "../src/cyber-policy-ladder";
 import { ompHostStop } from "../src/host-stop";
 import { createModelFallback, fallbackCheckRecord, fallbackClock } from "../src/model-fallback";
+import { SkillCollections, sessionSkills } from "../src/role-skills";
 import { applySessionTitle, legionSessionTitle } from "../src/session-title";
 import { controllerProcess, daemonLaunchedController } from "../src/slack-channels";
 import { createStallAborter } from "../src/stall-abort";
@@ -110,6 +112,13 @@ const PI_LEGION_USER_AGENT = `pi-legion/${pkg.version}`;
 // checkout's own fixtures decide it for a plugin run from the checkout. A bundle installed with
 // neither refuses to load here rather than speak a number it guessed.
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir);
+
+// The skills this plugin gives each session (src/role-skills.ts): its row, as links collected in
+// one private directory per row, made the first time a session of the process asks and removed as
+// the process exits. The plugin's root is one directory above this module in both layouts
+// (`<pkg>/dist/legion.js` packed, `<pkg>/extensions/legion.ts` in the repository).
+const skillCollections = new SkillCollections(path.resolve(import.meta.dir, ".."));
+process.once("exit", () => skillCollections.dispose());
 
 // Fatal bootstrap failures call this instead of `process.exit` directly, so a
 // test can substitute a throwing stand-in without killing the test runner. The stall watch's
@@ -203,11 +212,29 @@ export default function legionExtension(pi: PiApi): void {
   // Read by the daemon's boot gate to prove this extension actually loaded from an ambient
   // installed-plugin discovery -- not just that a manifest file exists, which stays true even when
   // the plugin is disabled or unregistered in OMP's own plugin registry -- and which interface
-  // version it speaks.
+  // version it speaks. `everyRowSkills` is the collection of every skill some row names, which
+  // the gate's probe resolves the skills Legion's prompts name against, since this plugin's
+  // manifest declares no skill directory of its own.
   (globalThis as Record<symbol, unknown>)[LEGION_PLUGIN_LOADED_KEY] = {
     from: import.meta.url,
     envoyInterface: ENVOY_PLUGIN_INTERFACE_VERSION,
+    everyRowSkills: () => skillCollections.collection("every", everyRowSkills()),
   };
+  // The skills of the session's row (src/role-skills.ts), which Oh My Pi asks for after
+  // session_start and on every reload, for a `task` subagent's session too. A session whose
+  // collection cannot be made gets none of this plugin's skills and the reason in the log; the
+  // daemon's boot gate refuses a plugin missing a skill a row names before any role launches.
+  pi.on("resources_discover", async () => {
+    try {
+      const { key, skills } = sessionSkills(classifySession(process.env));
+      return { skillPaths: [skillCollections.collection(key, skills)] };
+    } catch (error) {
+      logger.error("Legion gives this session none of its role's skills", {
+        error: messageFor(error),
+      });
+      return {};
+    }
+  });
   // Whether this is the daemon-launched controller, whose Slack subscriptions its role owns, and
   // whether it is a controller of either launch form, whose watched workflows' topics its role
   // owns: the Envoy entry's recovery of a resumed session's registered interests then drops every

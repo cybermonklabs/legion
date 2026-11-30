@@ -2,6 +2,7 @@ import { beforeAll, expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { temporaryTmpdir } from "@legion/test-fixtures/temporary-tmpdir";
+import { COMMUNITY_PACKAGES, everyRowSkills } from "../src/role-skills";
 import { REPO_ROOT, stageSkills } from "./skills-guard";
 
 // scripts/pi-plugin-prepack.sh holds the two lists that say which of the repository's skills each
@@ -62,11 +63,16 @@ test("a package this repository does not ship has no partition", () => {
 });
 
 // Every `skill://<name>` a shipped skill or a daemon prompt names, bare or with a path, must be a
-// skill one of the two plugins ships. A bare name escapes the link guard (skills-guard.ts checks
-// only `skill://<name>/<path>`), so a skill could tell its reader to load one nothing ships. Code
-// fences are examples and are skipped.
-test("every skill:// name a shipped skill or a daemon prompt uses is a shipped skill", () => {
-  const shipped = new Set([...envoySkills, ...legionSkills]);
+// skill some session can load: one of the two plugins' partitions of this repository's skills/, or
+// one a role's row names in a community package pi-legion ships (../src/role-skills.ts). A bare
+// name escapes the link guard (skills-guard.ts checks only `skill://<name>/<path>`), so a skill
+// could tell its reader to load one nothing ships. Code fences are examples and are skipped.
+test("every skill:// name a shipped skill or a daemon prompt uses is a skill some role can load", () => {
+  const every = everyRowSkills();
+  const community = COMMUNITY_PACKAGES.flatMap((name) => [...every[name]]);
+  // Not vacuous: the community packages give the set names of their own.
+  expect(community.length).toBeGreaterThan(0);
+  const shipped = new Set([...envoySkills, ...legionSkills, ...community]);
   const roots = [envoy, legion, path.join(REPO_ROOT, "packages/daemon/internal/prompts")];
   const missing = roots.flatMap((root) =>
     readdirSync(root, { recursive: true })

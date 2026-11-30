@@ -5,9 +5,10 @@
 lifecycle, which boots a root architect or a phase worker from the daemon's pane environment
 (`LEGION_TREE`/`LEGION_ROLE`), registers the controller (`LEGION_CONTROLLER`), registers the
 `legion` tool, whose operations mint their own daemon grants in-process, and holds the phase a
-worker is in open until its `handoff_complete`. A session without that environment gets nothing from
-it. The Envoy messaging and Dispatch tools every session uses are `@sjawhar/pi-envoy`'s, and this
-plugin reaches them through the in-process interface that package publishes
+worker is in open until its `handoff_complete`. A session without that environment gets only
+Legion's own skills from it. The Envoy messaging and Dispatch tools every session uses are
+`@sjawhar/pi-envoy`'s, and this plugin reaches them through the in-process interface that package
+publishes
 (`packages/pi-shared/src/interface.ts`): in a Legion session the entry refuses to run, naming the
 remedy, when no `@sjawhar/pi-envoy` is loaded, when the loaded one speaks another interface
 version, or when the pre-split package is still installed beside it (`envoyPluginRefusal` in
@@ -37,10 +38,11 @@ controller, installs both the same way.
 
 Released installs come from npm as `@sjawhar/pi-legion`. The tarball ships `dist/legion.js`, which
 bundles every dependency except the Oh My Pi host packages (`@legion/pi-shared`, `@legion/contracts`
-and `@legion/envoy-client` are inlined), `dist/THIRD_PARTY_NOTICES`, the six Legion skills staged at
-`dist/skills` (`legion-architect`, `legion-controller`, `legion-oracle`, `legion-retro`,
-`legion-worker`, `simplify-settled-diff`;
-the manifest's `omp.skills: ["dist/skills"]` is what lets Oh My Pi discover them), and `agents/`,
+and `@legion/envoy-client` are inlined), `dist/THIRD_PARTY_NOTICES`, the Legion skills staged at
+`dist/skills` (each Legion skill a row of the role skill table names, today `legion-architect`,
+`legion-controller`, `legion-oracle`, `legion-retro`, `legion-worker` and `simplify-settled-diff`),
+the two community skill packages it bundles whole under `node_modules/` (`superpowers` and
+`compound-engineering`, each at the release tag its `dependencies` pin), and `agents/`,
 the task agents Legion's prompts and skills dispatch (`oracle`; the reviewer's pair
 `thermonuclear-deep-review` and `thermonuclear-code-quality`; `deep-worker`; the architect's
 `design-outsider`, which reads no file of the repository, and `goal-red-team`, which judges a
@@ -53,10 +55,22 @@ and Envoy skills, the text skills and the secrets broker's client (`agent-secret
 `plain-words`) ship in `@sjawhar/pi-envoy`; a link from a Legion skill into one of them is written
 `skill://dispatch/...`, which resolves by name once both are installed.
 
+The manifest names no `omp.skills`, because Oh My Pi gives every session each skill such a
+directory holds. The extension's `resources_discover` hook gives each session the skills of its
+own row instead (`src/role-skills.ts`, from the table in `packages/pi-shared/src/role-skills.json`):
+a role the daemon launched gets its row, so only the architect sees `brainstorming`, and a person's
+own session gets Legion's own skills and no community skill. The hook adds a directory of links to
+the bundled skill directories. It imports and runs nothing of a community package, so neither
+package's extension nor its start text reaches a session. Every skill a session gets from another
+source (pi-envoy, the repository, the deployment) stays. `legion.skills: ["dist/skills"]` tells the
+daemon's boot gate where the shipped Legion skills are.
+
 `scripts/pi-plugin-prepack.sh` at the repository root is both plugins' `prepack`: it builds the one
-entry, writes the notices, stages this package's partition of `skills/`, and takes group and other
-write from every path the pack ships (each `files` entry, the manifest and the root's README and
-licence files), so the tarball's modes do not depend on the packer's umask. It refuses to pack
+entry, writes the notices (for pi-legion, also the licence of each package the tarball bundles
+whole, `scripts/bundled-dependencies.ts`), stages this package's partition of `skills/`, and takes
+group and other write from every path the pack ships (each `files` entry, each bundled package,
+the manifest and the root's README and licence files), so the tarball's modes do not depend on
+the packer's umask. It refuses to pack
 with the committed manifest, whose `omp.extensions` names `extensions/legion.ts`; the release
 workflow's `pi_legion_build` job (`.github/workflows/release.yaml`) and the worker image rewrite it
 to `["dist/legion.js"]` before `bun pm pack`, in a tree they then discard, and the e2e pack step

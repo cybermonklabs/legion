@@ -40,7 +40,9 @@
     "@legion/test-fixtures": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.30.0",
     "bun-types": "latest",
+    "compound-engineering": "github:EveryInc/compound-engineering-plugin#compound-engineering-v3.39.0",
     "nats": "^2.29.2",
+    "superpowers": "github:obra/superpowers#v7.0.2",
     "typescript": "^5.3.0",
     "zod": "4.3.6"
   }

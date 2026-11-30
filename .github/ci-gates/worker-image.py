@@ -61,6 +61,7 @@ EXCLUDED = excluded('worker_image', "gates worker-image.yaml's image build; .git
     '.bun-version',
     '.dockerignore',
     'scripts/pi-plugin-prepack.sh',
+    'scripts/bundled-dependencies.ts',
     'scripts/third-party-notices.ts',
     'scripts/go-third-party-notices.sh',
     'scripts/assemble-third-party-notices.sh',

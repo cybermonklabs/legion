@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testfifo"
@@ -19,22 +20,22 @@ var testClaude = ClaudeLaunch{Binary: "/opt/claude/bin/claude", PluginDir: "/opt
 // The inner command of a Claude Code role: the bridge around `claude -p` in stream-json both ways
 // (--verbose, which stream-json output requires) re-emitting each user message it takes, its
 // thinking summarized so the pane is shown it, every permission granted, only the configured MCP
-// server, both plugin directories, the session, and last `--append-system-prompt-file` on the
-// claim's prompt file, a path, never the prompt's text.
+// server, the claude-envoy plugin and the role's own generated Legion plugin, the session, and
+// last `--append-system-prompt-file` on the claim's prompt file, a path, never the prompt's text.
 func TestClaudeInnerCommand(t *testing.T) {
 	const promptFile = "/state/secrets/c-system-prompt.md"
-	got := claudeInnerCommand("/opt/legion/legion", testClaude, "/state/claude/c/mcp.json", "11111111-2222-4333-8444-555555555555", false, promptFile)
+	got := claudeInnerCommand("/opt/legion/legion", testClaude, claim.RoleImplementer, "/state/claude/c/mcp.json", "11111111-2222-4333-8444-555555555555", false, promptFile)
 	want := "/opt/legion/legion claude-bridge -- /opt/claude/bin/claude -p --input-format stream-json --output-format stream-json --verbose" +
 		" --replay-user-messages" +
 		" --thinking-display summarized" +
 		" --permission-mode bypassPermissions --strict-mcp-config --mcp-config /state/claude/c/mcp.json" +
-		" --plugin-dir /opt/legion/claude-envoy --plugin-dir /opt/legion/claude-envoy/legion" +
+		" --plugin-dir /opt/legion/claude-envoy --plugin-dir /opt/legion/claude-envoy/legion/roles/implementer" +
 		" --session-id 11111111-2222-4333-8444-555555555555" +
 		" --append-system-prompt-file /state/secrets/c-system-prompt.md"
 	if got != want {
 		t.Errorf("fresh:\n%s\nwant\n%s", got, want)
 	}
-	resumed := claudeInnerCommand("/opt/legion/legion", testClaude, "/m.json", "11111111-2222-4333-8444-555555555555", true, "/state dir/p.md")
+	resumed := claudeInnerCommand("/opt/legion/legion", testClaude, claim.RoleTester, "/m.json", "11111111-2222-4333-8444-555555555555", true, "/state dir/p.md")
 	if !strings.Contains(resumed, " --resume 11111111-2222-4333-8444-555555555555 ") || strings.Contains(resumed, "--session-id") ||
 		!strings.HasSuffix(resumed, " --append-system-prompt-file '/state dir/p.md'") {
 		t.Errorf("resumed: %s", resumed)

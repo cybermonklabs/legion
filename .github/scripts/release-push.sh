@@ -181,8 +181,9 @@
 #            sticky bit; and the files every build holds present:
 #            dist/envoy-channel.js, dist/session-hook.js,
 #            dist/session-title-hook.js, dist/dispatch.js,
-#            dist/THIRD_PARTY_NOTICES, legion/.claude-plugin/plugin.json and a
-#            file under each of legion/skills/ and legion/agents/. Each refusal
+#            dist/THIRD_PARTY_NOTICES, and, for each role,
+#            legion/roles/<role>/.claude-plugin/plugin.json and a file under
+#            each of its skills/ and agents/. Each refusal
 #            is an ::error:: naming the member, and exit 1.
 # extract-built: put <tar>, a build of the Claude Envoy plugin, into this
 #            checkout, holding no credential. The tar is checked as
@@ -641,19 +642,26 @@ check_built() {
     fi
   done
   for need in dist/envoy-channel.js dist/session-hook.js dist/session-title-hook.js dist/dispatch.js \
-    dist/THIRD_PARTY_NOTICES legion/.claude-plugin/plugin.json; do
+    dist/THIRD_PARTY_NOTICES; do
     if [ -z "${regular[$need]:-}" ]; then
       fail_error "$shown_tar lacks $need, a file every build of the plugin holds"
     fi
   done
-  for dir in legion/skills legion/agents; do
-    found=false
-    for member in "${!regular[@]}"; do
-      if [[ $member == "$dir"/* ]]; then found=true; break; fi
-    done
-    if ! "$found"; then
-      fail_error "$shown_tar holds no file under $dir/, which every build of the plugin fills"
+  # One generated Legion plugin per role (legion/roles/<role>), each with its manifest, its own
+  # row's skills and the task agents: a role whose plugin the build left out could not start.
+  for role in architect planner implementer tester reviewer merger; do
+    if [ -z "${regular[legion/roles/$role/.claude-plugin/plugin.json]:-}" ]; then
+      fail_error "$shown_tar lacks legion/roles/$role/.claude-plugin/plugin.json, a file every build of the plugin holds"
     fi
+    for dir in "legion/roles/$role/skills" "legion/roles/$role/agents"; do
+      found=false
+      for member in "${!regular[@]}"; do
+        if [[ $member == "$dir"/* ]]; then found=true; break; fi
+      done
+      if ! "$found"; then
+        fail_error "$shown_tar holds no file under $dir/, which every build of the plugin fills"
+      fi
+    done
   done
 }
 

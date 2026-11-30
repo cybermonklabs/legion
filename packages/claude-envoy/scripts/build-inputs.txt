@@ -17,11 +17,11 @@
 # - tests/build-inputs.test.ts, which runs the build and fails when a file the bundles or the
 #   Legion plugin read is not matched: each bundle's sources, the manifest, tsconfig and license
 #   files of each workspace package they reach, the lockfile, root manifest and patches that decide
-#   what bun install puts in node_modules, and the skills and agents buildLegionPlugin reads. The
+#   what bun install puts in node_modules, and the skills and agents buildLegionPlugins reads. The
 #   rest is listed by hand and no test checks it: .bun-version, bunfig.toml, the
 #   .gitattributes files, scripts/third-party-notices.ts (and any other module build.ts imports
-#   from outside the packages below), scripts/pi-plugin-prepack.sh and the two .github paths at
-#   the end. A change that makes build.ts or verify-build.sh read a new file adds it here.
+#   from outside the packages below) and the two .github paths at the end. A change that makes
+#   build.ts or verify-build.sh read a new file adds it here.
 #
 # The rule: whole package directories are listed and only known non-inputs are excluded, so a file
 # nobody thought of counts as an input. That is the safe direction: a false "changed" costs one
@@ -67,16 +67,17 @@ packages/cipher-client
 :(exclude,glob)packages/**/__tests__/**
 :(exclude,glob)packages/**/*.test.ts
 
-# build.ts buildLegionPlugin converts these into legion/agents.
+# build.ts buildLegionPlugins converts these into each role's legion/roles/<role>/agents.
 packages/pi-legion/agents
 
-# scripts/pi-plugin-prepack.sh --stage-skills stages pi-legion's skills into legion/skills. All of
-# skills/ rather than pi-legion's share, so the partition is kept in that script alone.
+# build.ts buildLegionPlugins copies each role's Legion skills from skills/ into
+# legion/roles/<role>/skills, and its community skills from the releases this package pins, which
+# bun.lock and this package's manifest above decide. All of skills/ rather than one role's share,
+# since the role skill table (packages/pi-shared) names them and every role's row is generated.
 skills
 
-# build.ts runs these: the notices of the inlined packages, and the skill staging.
+# build.ts imports this: the notices of the inlined packages.
 scripts/third-party-notices.ts
-scripts/pi-plugin-prepack.sh
 
 # The build jobs run these through verify-build.sh, which runs check-built.
 .github/scripts/release-push.sh
