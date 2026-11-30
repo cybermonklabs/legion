@@ -2,11 +2,11 @@
 // priorities read's one statement (priorityReadQuery) that reads it (priorityNewestEventCTE), to
 // what it reads and to what it answers. It reads the event of last_seq of each member issue
 // through the unique (issue_key, seq) of events, and no other event, and every read it makes is
-// through an index. The statement's walk, main's with its step taken through the children term
-// (priorityReadWalk), reads issues once and no more shared buffers than main's walk. Its time is
-// main's (mainPriorityNewestEventQuery) where no two writes of an issue overlap. Where a write of
-// an issue began before another write of that issue committed, its time can be earlier, but by
-// less than the time from that start to that commit.
+// through an index. The statement's walk (priorityMemberWalk), main's with its step taken
+// through the children term, reads issues once and no more shared buffers than main's walk. Its
+// time is main's (mainPriorityNewestEventQuery) where no two writes of an issue overlap. Where a
+// write of an issue began before another write of that issue committed, its time can be earlier,
+// but by less than the time from that start to that commit.
 package api
 
 import (
@@ -57,10 +57,10 @@ const mainPriorityNewestEventQuery = `with recursive members_seed as (
 // of main's plans (requireWalkWithinMains) are this walk's. Each step joins issues on parent_key,
 // and the planner hashes issues for it from one read of the table where it sizes the walk from
 // the relations, which is what the bound on the read's walk is read against. The read's own walk
-// is priorityReadWalk, this walk with its step taken through the children term; the plan test
-// (TestThePrioritiesReadWalksIssuesOnceOnTheCorpus) holds that the read carries that text, so the
-// walk holds read the walk the read runs. The walk keyed through issues_parent_key
-// (priorityNewestEventKeyedWalkQuery) is the control both walk holds must fail.
+// is priorityMemberWalk, this walk with its step taken through the children term, which the
+// statements themselves splice, so the walk holds read the walk the read runs. The walk keyed
+// through issues_parent_key (priorityNewestEventKeyedWalkQuery) is the control both walk holds
+// must fail.
 const mainNewestEventWalk = `members_spread as (
 		select s.key, s.priority, 0 as depth from members_seed s
 		union all
@@ -68,15 +68,6 @@ const mainNewestEventWalk = `members_spread as (
 		from members_spread m join issues c on c.parent_key = m.key
 		where m.depth < 32
 	)`
-
-// priorityReadWalk is the walk the priorities read runs now (priorityMemberTerms): main's walk
-// with its step taken through the children term (priorityMemberChildrenTerm) in the place of
-// issues. It is derived from main's rather than written out, so the read's walk differs from
-// main's in that step alone, and the buffers the plan test holds the read's walk to, main's
-// walk's, are a bound on the same walk over the same rows. The plan test requires this text of
-// priorityReadQuery before it reads anything of the walk's plan.
-var priorityReadWalk = strings.Replace(mainNewestEventWalk,
-	"join issues c on c.parent_key = m.key", "join "+priorityMemberChildrenTerm+" c on c.parent_key = m.key", 1)
 
 // newestEventIndex is the unique (issue_key, seq) of events: the one index the newest event under
 // a priority reads, once for each member issue.

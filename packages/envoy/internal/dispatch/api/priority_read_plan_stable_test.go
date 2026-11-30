@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
@@ -93,7 +92,7 @@ func TestThePrioritiesReadKeepsItsPlansWithAProjectNamed(t *testing.T) {
 
 // TestThePrioritiesReadWalksIssuesOnceOnTheCorpus holds the walk over the members that the full
 // read's statement (priorityReadQuery) takes, main's walk with its step taken through the
-// children term (priorityReadWalk) seeded from the relations the statement reads itself, on the
+// children term (priorityMemberWalk) seeded from the relations the statement reads itself, on the
 // corpus of production's counts (seedPrioritiesReadCorpus), with no project named and with the
 // largest project named, under the generic plan a prepared statement settles on and under the
 // plan made for its values, each run at the planner's default settings:
@@ -136,9 +135,6 @@ func TestThePrioritiesReadWalksIssuesOnceOnTheCorpus(t *testing.T) {
 	// (TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan and
 	// TestThePrioritiesReadKeepsItsPlansWithAProjectNamed) are not; the merge base's comparison
 	// holds none and runs in parallel.
-	if !strings.Contains(priorityReadQuery, priorityReadWalk) {
-		t.Fatalf("the priorities read's statement does not carry its walk as priorityReadWalk freezes it, so the walk holds hold no text the read runs")
-	}
 	corpus := seedPrioritiesReadCorpus(t)
 	t.Log(corpus.census)
 	corpus.census.hold(t)

@@ -94,13 +94,13 @@ const (
 // own row states a live priority, which is what the second fault climbs from
 // (priorityBacklogTerms).
 //
-// `members_spread` descends from each stated issue down the parent links: an issue advances a
-// priority when its own row names it or when any issue on its parent chain does, written as one
-// descent per request rather than one climb per issue, which is the shape issueAdvancesFilterTerms
-// gives the same rule for the listing. A relation on a child places nothing above it, so nothing
-// climbs. The descent is bounded by parentDepthCap, which no chain passes (refuseParentTooDeep), so
-// a descendant the cap cuts off is one no chain could have reached anyway, and a raced reparent
-// that ever committed a cycle still terminates.
+// `members_spread` (priorityMemberWalk) descends from each stated issue down the parent links:
+// an issue advances a priority when its own row names it or when any issue on its parent chain
+// does, written as one descent per request rather than one climb per issue, which is the shape
+// issueAdvancesFilterTerms gives the same rule for the listing. A relation on a child places
+// nothing above it, so nothing climbs. The descent is bounded by parentDepthCap, which no chain
+// passes (refuseParentTooDeep), so a descendant the cap cuts off is one no chain could have
+// reached anyway, and a raced reparent that ever committed a cycle still terminates.
 //
 // Each step steps through `member_children` (priorityMemberChildrenTerm), the (parent, child)
 // pair of every issue that has a parent, read once and materialized, rather than through issues
@@ -133,14 +133,20 @@ var priorityMemberTerms = priorityMemberChildrenTerm + ` as materialized (
 			` + prioritystore.AdvancesTupleRead(`, t.asserted`, `and t.to_id = any($1::text[])`) + `
 		) newest
 		where newest.asserted
-	), members_spread as (
+	), ` + priorityMemberWalk + `, members as materialized (
+		select distinct key, priority from members_spread
+	)`
+
+// priorityMemberWalk is that descent on its own, the recursive term `members_spread` the terms
+// above splice: one value, which both statements send. The plan tests read the walk from the plan
+// of the statement the server sent, by the term's name, so they hold the walk the read runs and no
+// copy of its text.
+var priorityMemberWalk = `members_spread as (
 		select s.key, s.priority, 0 as depth from members_seed s
 		union all
 		select c.key, m.priority, m.depth + 1
 		from members_spread m join ` + priorityMemberChildrenTerm + ` c on c.parent_key = m.key
 		where m.depth < ` + parentDepthCapSQL + `
-	), members as materialized (
-		select distinct key, priority from members_spread
 	)`
 
 // priorityProjectFilter narrows a read to the projects the request named ($2), over the issue
