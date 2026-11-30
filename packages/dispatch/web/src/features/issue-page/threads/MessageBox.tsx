@@ -117,6 +117,7 @@ export function MessageBox({
   const body = unsent.useUnsent(name)?.body ?? "";
   const field = useRef<HTMLTextAreaElement>(null);
   const { sending, sendingNow } = useSending(sendKey);
+  const { sendingNow: escapeHeld } = useSending(sendKey, { untilDeadline: true });
   const held = useHeldThroughAnswer(sending);
   const sendHeld = () => held || sendingNow();
   // R10 and R15: the registry as the cache holds it, never read here, and only a current list.
@@ -171,12 +172,12 @@ export function MessageBox({
           }}
           onKeyDown={(event) => {
             if (submitOnModifiedEnter(event)) return;
-            if (event.key !== "Escape" || onLeave === undefined || event.nativeEvent.isComposing)
-              return;
-            if (sendHeld()) return;
+            if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+            const blocked = escapeHeld();
+            if (onLeave === undefined && !blocked) return;
             event.preventDefault();
             event.stopPropagation();
-            onLeave();
+            if (!blocked) onLeave?.();
           }}
           ref={field}
           rows={1}

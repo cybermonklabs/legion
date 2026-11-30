@@ -334,7 +334,7 @@ test.each([
 
 // The same close as Save's, by the reader's Escape or Cancel: the editor goes, and the focus goes
 // back to the button that opened it rather than to the page body (WAI-ARIA Authoring Practices,
-// the dialog pattern's "Keyboard Interaction", which the spec's R2 names for Save).
+// the dialog pattern's "Keyboard Interaction").
 test.each([
   {
     title: "Escape in the route editor gives the focus to the route button once the editor closes",

@@ -2977,6 +2977,41 @@ test("IssuePage lets a human move a Todo issue to In progress", async () => {
   }
 });
 
+test.each([
+  { state: "held", closed: false },
+  { state: "closed", closed: true },
+])("Escape takes focus out of the $state Status select", async ({ closed }) => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(
+    closed ? { ...issue, closed_at: "2026-09-12T10:00:00Z", status: "done" } : issue
+  );
+  const save = Promise.withResolvers<IssueDetails>();
+  const patchIssue = answerIssuePatches().mockReturnValue(save.promise);
+  const view = renderIssuePage("/issues/CORE-1/conversation");
+
+  try {
+    const status = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Status" });
+    act(() => status.focus());
+    if (!closed) {
+      await user.selectOptions(status, "in_progress");
+      await waitFor(() =>
+        expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "in_progress" }, keyedAttempt)
+      );
+    }
+    expect(heldNotDisabled(status, "Status")).toBe(true);
+    expect(status).toHaveFocus();
+
+    await user.keyboard("{Escape}");
+
+    expect(document.body).toHaveFocus();
+  } finally {
+    await act(async () => save.resolve({ ...issue, status: "in_progress" }));
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
 test("IssuePage reports a failed issue read on an item deep link instead of loading forever", async () => {
   // The landing waits on the issue to tell it which document an anchor names, so a page that
   // read the landing's pending state before the issue's error showed "Loading issue…" for good.

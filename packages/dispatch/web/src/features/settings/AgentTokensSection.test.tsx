@@ -1174,7 +1174,10 @@ test("Enter in a scope box of a new token keeps the focus in the box while the t
     expect(checkbox).toBeChecked();
     await user.keyboard(" ");
     expect(checkbox).toBeChecked();
-    expect(checkbox).toHaveAccessibleName("Act as you (Creating token…)");
+    expect(checkbox).toHaveAccessibleName("Act as you (new token)");
+    expect(screen.getByRole("button", { name: "Creating token…" })).toHaveTextContent(
+      "Creating token…"
+    );
   } finally {
     await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
     cleanup();

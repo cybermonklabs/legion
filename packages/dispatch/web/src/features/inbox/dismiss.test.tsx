@@ -243,12 +243,6 @@ test.each([
   }
 });
 
-// The rows above keep `DismissControl` mounted on purpose. On the Inbox itself the press takes
-// the row out at once, with the control the reader pressed, so the focus falls to the page body
-// while the dismissal runs: measured in Chromium against the real server, `document.activeElement`
-// is BODY after a keyboard Dismiss, whether the list empties or another thread stays. R1 of the
-// spec asks that the reader's focus survive the press; with the control gone, it has to land
-// somewhere in the Inbox, not on the body.
 test.each([
   { action: "Dismiss", address: "/", restore: false },
   { action: "Move to Inbox", address: "/?show=dismissed", restore: true },
@@ -357,12 +351,6 @@ test("below 1280 px a dismiss refused from the reading view's head is said where
   expect(screen.getByTestId("inbox-reading-view")).toBeTruthy();
 });
 
-// R2 of the spec: once Dismiss takes its thread off the page, the focus goes to the control now
-// at that thread's place, and only where none stands there to the Inbox's fallback. Below 1280 px
-// the reading view's own Dismiss leaves the view open on the next thread, with that thread's
-// Dismiss where the pressed one stood, but the focus goes to the Inbox section, the fallback:
-// measured in Chromium at 1024 px against the real server (activeElement SECTION "Inbox", the
-// view showing the other thread with its Dismiss).
 test("below 1280 px a keyboard Dismiss in the reading view gives the focus to the Dismiss of the thread the view moves to", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<{ dismissed: number }>();
@@ -688,10 +676,6 @@ test("`e` dismisses the thread row in hand and does nothing on an ask", async ()
   });
 });
 
-// R2 of the spec: "A press or a key that takes its own control off the page gives the focus to a
-// control that stays, never to the page body." `e` on a focused thread row takes that row off
-// the page and moves the selection on, but the focus falls to the body: measured in Chromium
-// against the real server, with another thread left and with the list emptied.
 test.each([
   {
     hasNext: true,
@@ -730,12 +714,6 @@ test.each([
   }
 });
 
-// R2 of the spec, the same key as above with the focus where opening a thread puts it: the
-// reading pane's own focus stop. `e` there takes the thread, and the stop with it, off the page,
-// and the focus falls to the body: measured in Chromium against the real server with the keyboard
-// alone (a row focused, Enter, then `l` at 1280 px), at 1280 px and at 1024 px, with another
-// thread left and with the list emptied. With another thread left the view moves to it, so the
-// focus belongs in the view it now shows.
 test.each([
   {
     hasNext: true,

@@ -111,10 +111,6 @@ test("Retry keeps the focus while the references are read again", async () => {
   }
 });
 
-// R1 of the spec: a held control "says that it is busy". Every other read button this change
-// holds says so in its own words while its read is out ("Loading…", "Retrying…"); Retry here is
-// held with nothing that says the references are being read again: its text, name and
-// description stay "Retry".
 test("Retry says it is busy while the references are read again", async () => {
   const unavailable = new Error("References unavailable.");
   const answer = Promise.withResolvers<GraphReferences>();

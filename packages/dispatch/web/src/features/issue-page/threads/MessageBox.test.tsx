@@ -207,3 +207,40 @@ test.each([
     window.restore();
   }
 });
+
+test.each([
+  ["under the root", ROOT.id],
+  ["at the foot", "foot"],
+] as const)(
+  "Escape keeps focus in the message box %s while its send is held",
+  async (_where, which) => {
+    const window = stubWindow(1440);
+    answerThreads();
+    const user = userEvent.setup();
+    const answer = Promise.withResolvers<Message>();
+    const create = spyOn(api, "createMessage").mockReturnValue(answer.promise);
+    const client = signedInAsReader(newQueryClient());
+    const drawn = drawThreads(threadsAt(ROOT.id), { client });
+    try {
+      await openBoxes(user);
+      const composer = within(box(which) as HTMLElement);
+      const field = composer.getByRole("textbox");
+      await user.type(field, WORDS);
+      await user.keyboard("{Meta>}{Enter}{/Meta}");
+      await waitFor(() =>
+        expect(composer.getByRole("button", { name: "Sending…" })).toBeInTheDocument()
+      );
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(field).toHaveFocus();
+
+      await user.keyboard("{Escape}");
+
+      expect(field).toHaveFocus();
+    } finally {
+      await act(async () => answer.resolve(CREATED));
+      drawn.done();
+      create.mockRestore();
+      window.restore();
+    }
+  }
+);

@@ -324,7 +324,8 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       // `s` and `p` put focus in a native select, where every single-key binding is suspended
       // and the next keystroke is the select's own type-ahead - `t` would pick Todo or Testing
       // rather than start the tab chord. Escape is the way back out, as it is on the Inbox
-      // rows, the board's cards and the architecture rows.
+      // rows, the board's cards and the architecture rows. Status can hold focus even when
+      // it refuses changes.
       id: "back",
       inEditable: true,
       keys: "Escape",
@@ -332,7 +333,8 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       run: () => (document.activeElement as HTMLElement | null)?.blur(),
       when: () => {
         const active = document.activeElement;
-        return active === usableControl(STATUS_SELECT) || active === usableControl(PRIORITY_SELECT);
+        const status = document.querySelector(HEADER)?.querySelector(STATUS_SELECT);
+        return active === status || active === usableControl(PRIORITY_SELECT);
       },
     },
     ...tabChords.map(({ keys, label, tab }) => ({

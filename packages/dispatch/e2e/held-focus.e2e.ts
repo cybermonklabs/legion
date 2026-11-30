@@ -1,9 +1,7 @@
 /**
  * The rows drive controls through real Dispatch reads and writes while the harness holds
- * their responses. INFRA-5612's Verification check `c-r1`
- * (dispatch://INFRA-5612/artifact/verification-md#b-c-r1) and the deployment rule for Dispatch
- * page changes require driving each control in Chromium against the real server and showing
- * the rows fail on a build of the merge-base, not testing against recorded answers.
+ * their responses. The deployment rule for Dispatch page changes requires driving each
+ * control in Chromium against the real server, not testing against recorded answers.
  */
 import { INBOX_DISMISSED_PAGE } from "@legion/contracts";
 import type { RecordResponse } from "../web/src/api/types";
@@ -778,15 +776,14 @@ for (const scope of [
     await page.goto("/settings");
     await page.getByLabel("Token label").fill("Replay reader");
     const box = page.getByRole("checkbox", { exact: true, name: `${scope} (new token)` });
+    const form = page.locator("form").filter({ has: box });
     await checkPress(
       box,
       `${scope} scope`,
       /Creating token/,
       "POST",
       /\/api\/v1\/me\/agent-tokens$/,
-      {
-        busyIn: button(page, "Creating token…"),
-      }
+      { busyIn: button(form, "Creating token…") }
     );
   });
 }

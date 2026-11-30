@@ -1,8 +1,8 @@
-import { type FormEvent, type ReactNode, useCallback, useEffect, useRef } from "react";
+import { type FormEvent, type ReactNode, type Ref, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 
-import { focusOnMount } from "../../components/focus-place";
 import { TruncatedText } from "../../components/TruncatedText";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { inputMethodKey } from "../../lib/input-method-key";
 import {
   borderTransparent,
@@ -36,6 +36,7 @@ const fieldBox = `w-full rounded px-2 py-1 text-sm outline-none md:w-64 ${inputC
 
 interface HeaderFormProps {
   drafts: IssueDrafts;
+  formRef: Ref<HTMLFormElement>;
   isClosed: boolean;
   /** Gives the edit up and closes the editor: its Cancel and its Escape. */
   onCancel: () => void;
@@ -64,6 +65,7 @@ function useFocusOnOpen() {
  */
 export function IssueRouteForm({
   drafts,
+  formRef,
   isClosed,
   onCancel,
   onSaved,
@@ -75,7 +77,7 @@ export function IssueRouteForm({
     if (drafts.requestRouteSubmit()) onSaved();
   };
   return (
-    <form className="flex flex-wrap items-center gap-2" onSubmit={save}>
+    <form className="flex flex-wrap items-center gap-2" onSubmit={save} ref={formRef}>
       <input
         aria-label="Message route"
         aria-describedby={`${routeHintId} issue-route-help`}
@@ -123,6 +125,7 @@ export function IssueRouteForm({
  */
 export function IssueParentForm({
   drafts,
+  formRef,
   isClosed,
   onCancel,
   onSaved,
@@ -135,7 +138,7 @@ export function IssueParentForm({
     if (drafts.requestParentSubmit()) onSaved();
   };
   return (
-    <form className="flex flex-wrap items-center gap-2" onSubmit={save}>
+    <form className="flex flex-wrap items-center gap-2" onSubmit={save} ref={formRef}>
       <label className="sr-only" htmlFor="issue-parent">
         Parent
       </label>
@@ -170,33 +173,9 @@ export function IssueParentForm({
 }
 
 /** Whether an editor of Details is open, held by the header, which closes it with Details. */
-interface DetailsEditorProps extends Omit<HeaderFormProps, "onSaved"> {
+interface DetailsEditorProps extends Omit<HeaderFormProps, "formRef" | "onSaved"> {
   editing: boolean;
   onEditingChange: (editing: boolean) => void;
-}
-
-/** Focus the returning opener once, only when the editor closes itself. */
-function useFocusOnClose(
-  onEditingChange: DetailsEditorProps["onEditingChange"],
-  onCancel: DetailsEditorProps["onCancel"]
-) {
-  const returning = useRef(false);
-  const openerRef = useCallback((button: HTMLButtonElement | null) => {
-    if (button === null || !returning.current) return;
-    returning.current = false;
-    focusOnMount(button);
-  }, []);
-  return {
-    openerRef,
-    onCancel: () => {
-      returning.current = true;
-      onCancel();
-    },
-    onSaved: () => {
-      returning.current = true;
-      onEditingChange(false);
-    },
-  };
 }
 
 /**
@@ -212,7 +191,9 @@ export function IssueRouteDetails({
 }: DetailsEditorProps): ReactNode {
   const { drafts, isClosed } = form;
   const agentText = useAgentText();
-  const { onCancel, onSaved, openerRef } = useFocusOnClose(onEditingChange, form.onCancel);
+  const opener = useRef<HTMLButtonElement>(null);
+  const pressed = useRef(false);
+  const formRef = useFocusHandOff(() => opener.current, pressed);
   // A `session:` route is an agent: its button names it as `AgentName` does, with the agent's own
   // live link beside it. A role route is its address.
   const routeSession = sessionOfAddress(drafts.route);
@@ -230,7 +211,7 @@ export function IssueRouteDetails({
       className={`inline-flex min-h-11 min-w-0 max-w-full items-center truncate rounded-full px-3 py-2 text-left text-sm outline-none focus-visible:ring-2 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
       disabled={isClosed}
       onClick={() => onEditingChange(true)}
-      ref={openerRef}
+      ref={opener}
       title={drafts.route === "" ? undefined : drafts.route}
       type="button"
     >
@@ -240,7 +221,18 @@ export function IssueRouteDetails({
   return (
     <>
       {editing ? (
-        <IssueRouteForm {...form} onCancel={onCancel} onSaved={onSaved} />
+        <IssueRouteForm
+          {...form}
+          formRef={formRef}
+          onCancel={() => {
+            pressed.current = true;
+            form.onCancel();
+          }}
+          onSaved={() => {
+            pressed.current = true;
+            onEditingChange(false);
+          }}
+        />
       ) : routeSession === undefined ? (
         routeButton(drafts.route === "" ? "No route" : drafts.route)
       ) : (
@@ -271,9 +263,25 @@ export function IssueParentDetails({
   project,
   ...form
 }: DetailsEditorProps & { parent: string | null; project: string }): ReactNode {
-  const { onCancel, onSaved, openerRef } = useFocusOnClose(onEditingChange, form.onCancel);
+  const opener = useRef<HTMLButtonElement>(null);
+  const pressed = useRef(false);
+  const formRef = useFocusHandOff(() => opener.current, pressed);
   if (editing) {
-    return <IssueParentForm {...form} onCancel={onCancel} onSaved={onSaved} project={project} />;
+    return (
+      <IssueParentForm
+        {...form}
+        formRef={formRef}
+        onCancel={() => {
+          pressed.current = true;
+          form.onCancel();
+        }}
+        onSaved={() => {
+          pressed.current = true;
+          onEditingChange(false);
+        }}
+        project={project}
+      />
+    );
   }
   return (
     <span className="flex min-w-0 flex-wrap items-center gap-2">
@@ -293,7 +301,7 @@ export function IssueParentDetails({
         className={`inline-flex min-h-11 shrink-0 items-center rounded-full px-3 py-2 text-left text-sm outline-none focus-visible:ring-2 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
         disabled={form.isClosed}
         onClick={() => onEditingChange(true)}
-        ref={openerRef}
+        ref={opener}
         type="button"
       >
         {parent === null ? "None" : "Edit"}

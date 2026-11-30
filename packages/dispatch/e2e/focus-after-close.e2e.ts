@@ -1,9 +1,8 @@
 /**
  * The real Dispatch server supplies the issues and Inbox threads and takes the writes whose
- * responses the rows hold while checking where focus goes. INFRA-5612's Verification check
- * `c-r2` (dispatch://INFRA-5612/artifact/verification-md#b-c-r2) and the deployment rule for
- * Dispatch page changes require driving each control in Chromium against the real server and
- * showing the rows fail on a build of the merge-base, not testing against recorded answers.
+ * responses the rows hold while checking where focus goes. The deployment rule for Dispatch
+ * page changes requires driving each control in Chromium against the real server, not
+ * testing against recorded answers.
  */
 import { inboxThreadRow } from "@legion/contracts";
 

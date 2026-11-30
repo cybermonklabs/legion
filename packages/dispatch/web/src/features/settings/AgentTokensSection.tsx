@@ -162,10 +162,9 @@ function scopesAfterChoice<Id extends DispatchTokenScope>(
 }
 
 /** The scope boxes `offered`, for a token's row and for the mint form. `subject` distinguishes
- *  each token's boxes by name and says when a new token is being created. `disabled` is for
- *  revoked tokens. `held` is for a row's scope change or the new token's mint. A held box keeps
- *  the focus, refuses changes and is dimmed by `aria-disabled`. A revoked token's box keeps
- *  the browser's own disabled look. */
+ *  each token's boxes by name. `disabled` is for revoked tokens. `held` is for a row's scope
+ *  change or the new token's mint. A held box keeps the focus, refuses changes and is dimmed
+ *  by `aria-disabled`. A revoked token's box keeps the browser's own disabled look. */
 function TokenScopeChoices<Id extends DispatchTokenScope>({
   chosen,
   disabled = false,
@@ -539,7 +538,7 @@ export function AgentTokensSection(): ReactNode {
           held={createToken.isPending}
           offered={mintScopes}
           onChoose={setNewScopes}
-          subject={mintBusyLabel ?? "new token"}
+          subject="new token"
         />
       </form>
       {lost === null ? null : (

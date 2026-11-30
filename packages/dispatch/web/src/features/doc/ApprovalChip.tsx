@@ -339,7 +339,7 @@ function RequestChangesDialog({
               // Inside `NoTooltips`, while the write is out, this button reads Close and closes the
               // dialog as Escape and the backdrop do: `onClose` leaves the write going, and the
               // dialog gives the focus back to the button that opened it. Once the write has ended
-              // it is Cancel again. Outside it stays Cancel and is disabled while the write is out.
+              // it is Cancel again.
               className={`rounded-lg border px-3 py-1.5 text-sm font-medium ${page === null ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}` : ON_PAGE.action}`}
               disabled={page === null && saving}
               onClick={onClose}
@@ -557,8 +557,12 @@ export function ApprovalChip({
 
   const approveLabel =
     approval.state === "stale" ? `Approve v${approval.latest_version}` : "Approve";
-  const submittingChanges =
-    page === null && review.isPending && review.variables?.input.state === "changes_requested";
+  const isChangeRequest = review.variables?.input.state === "changes_requested";
+  const changeRequestRefused = isChangeRequest && review.isError;
+  const clearChangeRequestRefusal = () => {
+    if (changeRequestRefused && !submitGuard.held()) review.reset();
+  };
+  const submittingChanges = page === null && review.isPending && isChangeRequest;
   const requestChangesLabel = submittingChanges ? "Submitting…" : "Request changes";
   // Each name begins with the words its action draws (`actionsDocument` says why it is given).
   const actionNames =
@@ -637,13 +641,7 @@ export function ApprovalChip({
             // focus to it. Pressing it again only opens a dialog once the review has ended.
             {...heldPress(review.isPending, () => {
               // A refusal after closing the dialog is the shell's alone outside `NoTooltips`.
-              if (
-                page === null &&
-                review.isError &&
-                review.variables?.input.state === "changes_requested"
-              ) {
-                review.reset();
-              }
+              if (page === null) clearChangeRequestRefusal();
               setRequestChangesOpen(true);
             })}
             aria-label={submittingChanges ? requestChangesLabel : actionNames?.requestChanges}
@@ -679,18 +677,14 @@ export function ApprovalChip({
         <RequestChangesDialog
           // Only a failed request for changes is the dialog's to report: a refused Approve, the
           // other press this write makes, is reported under the actions or by the shell.
-          error={
-            review.isError && review.variables?.input.state === "changes_requested"
-              ? review.error
-              : null
-          }
+          error={changeRequestRefused ? review.error : null}
           initialReason={formRefusal?.changesReason}
           issueKey={artifact.issue_key ?? undefined}
           onClose={() => {
             // Closing the dialog leaves a pending review attached, so its opener cannot
             // reopen while the write is out. A refusal that comes later appears in the shell's
             // write indicator. With no review pending, closing clears the dialog's refusal.
-            if (!submitGuard.held() && !review.isPending) review.reset();
+            clearChangeRequestRefusal();
             setRequestChangesOpen(false);
           }}
           onSubmit={(reason) =>

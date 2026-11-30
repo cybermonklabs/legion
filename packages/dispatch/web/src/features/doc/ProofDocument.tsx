@@ -1146,7 +1146,6 @@ export function ProofDocument({
             version.
           </p>
           <button
-            // Keep the focus on Rebuild and refuse a second confirmation while its write is out.
             className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${tooltips ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}` : controlOnPage}`}
             {...heldPress(rebuild.isPending, () => {
               if (

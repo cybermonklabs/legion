@@ -423,9 +423,6 @@ test("outside NoTooltips, a modified Enter in the Reason box keeps the focus in 
 test("outside NoTooltips, Request changes on the chip keeps the focus once its dialog closes while the review is sent", () =>
   heldChangeRequest("opener"));
 
-// R1 of the spec: an opener held while its dialog's write runs "says that it is busy". Once the
-// dialog is closed with the review out, Request changes is held, but its text, name and
-// description still read the idle words.
 test("outside NoTooltips, Request changes on the chip says it is busy once its dialog closes while the review is sent", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<ArtifactReview>();
