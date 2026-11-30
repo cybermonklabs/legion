@@ -602,8 +602,10 @@ func plainStartRefusal(name string, entry, given int64) string {
 
 // boot boots the whole daemon over the local runtime, in the base arm after writing the base
 // commit's prompt files over the snapshot the boot wrote, then runs the run's beforePanes where it
-// has one, and waits for every seeded claim's pane to report ready. The seed is checked before the
-// daemon starts (standAtTheirEntries). The run's bound (sessionsLive.bound) starts at the boot.
+// has one, and waits for every seeded claim's pane to report ready. The daemon's token source is
+// the run's workflowTokens where it sets one, else a workflowTokenRecorder. The seed is checked
+// before the daemon starts (standAtTheirEntries). The run's bound (sessionsLive.bound) starts at
+// the boot.
 func (r *sessionsRun) boot() {
 	t := r.t
 	t.Helper()
@@ -629,7 +631,10 @@ func (r *sessionsRun) boot() {
 		}
 		return wired(ctx, listener, address, apps, repository, st, cached)
 	}
-	o.workflowTokens = &workflowTokenRecorder{}
+	o.workflowTokens = r.workflowTokens
+	if o.workflowTokens == nil {
+		o.workflowTokens = &workflowTokenRecorder{}
+	}
 	r.d = startDaemonLogging(t, r.cfg, o, slog.New(r.daemon))
 	r.deadline = time.Now().Add(r.s.bound)
 	for _, member := range r.members {

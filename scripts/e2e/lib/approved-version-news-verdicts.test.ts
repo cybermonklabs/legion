@@ -45,8 +45,9 @@ import {
 
 const assignment = scriptAssignments(script);
 const fn = scriptFunctions(script);
-const note = scriptFunctions(join(import.meta.dir, "live-daemon-proof.sh"))("note");
-const fail = scriptFunctions(join(import.meta.dir, "live-daemon-proof.sh"))("fail");
+const lib = scriptFunctions(join(import.meta.dir, "live-daemon-proof.sh"));
+const note = lib("note");
+const fail = lib("fail");
 const helperGuard = nameMissingHelpers(script);
 const dir = temporaryDirectory("approved-version-news-verdicts-test");
 const scratch = temporaryDirectories("approved-version-news-verdicts-jj");
@@ -463,9 +464,9 @@ function fakeJJ(said: string) {
   return bin;
 }
 
-/** check_jj with PATH holding a jj that prints SAID for `jj --version`, or no jj at all for null,
- * and LEGION_JJ_PATH naming a jj that prints OVERRIDE where it is given: its exit status and what
- * it printed on stderr. */
+/** The lib's check_jj, which the script's arguments check calls, with PATH holding a jj that prints
+ * SAID for `jj --version`, or no jj at all for null, and LEGION_JJ_PATH naming a jj that prints
+ * OVERRIDE where it is given: its exit status and what it printed on stderr. */
 function checkJJ(said: string | null, override?: string) {
   const bin = said === null ? scratch() : fakeJJ(said);
   const env: Record<string, string> = { PATH: `${bin}:/usr/bin:/bin` };
@@ -480,7 +481,7 @@ function checkJJ(said: string | null, override?: string) {
 ${helperGuard}
 check=arguments
 ${fail}
-${fn("check_jj")}
+${lib("check_jj")}
 check_jj`,
     ],
     { env }

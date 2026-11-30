@@ -114,7 +114,7 @@ func (pick sessionsPick) plan() string {
 // step's own arms, or sessionsRuns runs. A value that names none of these is refused, naming what
 // it may be.
 func pickSessions(step, arm, runs string) (sessionsPick, error) {
-	pick := sessionsPick{steps: sessionsSteps, runs: sessionsRuns}
+	pick := sessionsPick{steps: sessionsSteps, arm: arm}
 	if step != "" {
 		at := slices.IndexFunc(sessionsSteps, func(each sessionsStep) bool { return each.word == step })
 		if at < 0 {
@@ -126,21 +126,33 @@ func pickSessions(step, arm, runs string) (sessionsPick, error) {
 		}
 		pick.steps = sessionsSteps[at : at+1]
 	}
-	switch arm {
-	case "":
-	case sessionsHead, sessionsBase:
-		pick.arm = arm
-	default:
-		return sessionsPick{}, fmt.Errorf("%s=%q names no arm: it is %s or %s", sessionsArmEnv, arm, sessionsHead, sessionsBase)
+	count, err := pickArmAndRuns(sessionsArmEnv, arm, sessionsRunsEnv, runs, sessionsRuns)
+	if err != nil {
+		return sessionsPick{}, err
 	}
-	if runs != "" {
-		count, err := strconv.Atoi(runs)
-		if err != nil || count < 1 {
-			return sessionsPick{}, fmt.Errorf("%s=%q is no count of runs: it is a whole number of 1 or more", sessionsRunsEnv, runs)
-		}
-		pick.runs = count
-	}
+	pick.runs = count
 	return pick, nil
+}
+
+// pickArmAndRuns checks the arm of a pick and answers its count of runs, as the variables armEnv
+// and runsEnv give them (arm and runs): arm is "" for each step's or scenario's own arms, or head
+// or base, and runs is a whole number of 1 or more, or "" for otherwise runs. A value that names
+// none of these is refused, naming what it may be. pickSessions reads part two's pick with it, and
+// the merger-queued-conflict proof's pickQueued its own (merger_queued_conflict_live_test.go).
+func pickArmAndRuns(armEnv, arm, runsEnv, runs string, otherwise int) (int, error) {
+	switch arm {
+	case "", sessionsHead, sessionsBase:
+	default:
+		return 0, fmt.Errorf("%s=%q names no arm: it is %s or %s", armEnv, arm, sessionsHead, sessionsBase)
+	}
+	if runs == "" {
+		return otherwise, nil
+	}
+	count, err := strconv.Atoi(runs)
+	if err != nil || count < 1 {
+		return 0, fmt.Errorf("%s=%q is no count of runs: it is a whole number of 1 or more", runsEnv, runs)
+	}
+	return count, nil
 }
 
 // A run that picks no arm makes a4 and answers in the head arm alone, their base arms retired, and
@@ -524,20 +536,39 @@ func (read sessionsTranscript) toldOf(change ...string) string {
 	return ""
 }
 
-// publishedTo is the first envoy_publish call to topic whose message names version 2 and any of
-// change, and false when none does. A call of the tool or of its xd:// device is read by its
-// arguments, `topic` and `message`; eval code that calls it is read whole, so its code must hold
-// the topic and the words. A message sent another way, such as envoy_send to a session or a
-// Dispatch comment, is not a publish to the holder's role topic, whatever card it left.
-func (read sessionsTranscript) publishedTo(topic string, change ...string) (sessionsCall, bool) {
+// sessionsPublish is one envoy_publish call: the topic and the message it sent, and the call.
+type sessionsPublish struct {
+	topic, message string
+	call           sessionsCall
+}
+
+// publishes is each envoy_publish call, its topic and its message. A call of the tool or of its
+// xd:// device is read by its arguments, `topic` and `message`; eval code that calls it is read
+// whole: its message is its code, and its topic is topic where its code names topic, else none.
+func (read sessionsTranscript) publishes(topic string) []sessionsPublish {
+	var published []sessionsPublish
 	for _, call := range read.calling("envoy_publish") {
 		to, _ := call.args["topic"].(string)
 		message, _ := call.args["message"].(string)
-		if call.name == "eval" && strings.Contains(call.text, topic) {
-			to, message = topic, call.text
+		if call.name == "eval" {
+			to, message = "", call.text
+			if strings.Contains(call.text, topic) {
+				to = topic
+			}
 		}
-		if strings.TrimSpace(to) == topic && sessionsNamesChange(message, change...) {
-			return call, true
+		published = append(published, sessionsPublish{topic: strings.TrimSpace(to), message: message, call: call})
+	}
+	return published
+}
+
+// publishedTo is the first envoy_publish call to topic whose message names version 2 and any of
+// change, and false when none does (publishes): eval code that calls it must hold the topic and the
+// words. A message sent another way, such as envoy_send to a session or a Dispatch comment, is not a
+// publish to the holder's role topic, whatever card it left.
+func (read sessionsTranscript) publishedTo(topic string, change ...string) (sessionsCall, bool) {
+	for _, each := range read.publishes(topic) {
+		if each.topic == topic && sessionsNamesChange(each.message, change...) {
+			return each.call, true
 		}
 	}
 	return sessionsCall{}, false
@@ -658,7 +689,7 @@ func TestApprovedVersionNewsCountsOnlyTheArchitectsPublishToTheHoldersRoleTopic(
 // joined: an assistant message of tool calls alone, a thinking part, a prompt and a tool result
 // are no reply, and a session whose model wrote none has none. The merger-queued-conflict proof
 // reads it (merger_queued_conflict_live_test.go).
-func TestQueuedTranscriptReadsTheLastReplyOfTheSessionsModel(t *testing.T) {
+func TestApprovedVersionNewsTranscriptReadsTheLastReplyOfTheSessionsModel(t *testing.T) {
 	t.Parallel()
 	reply := func(parts ...map[string]any) map[string]any {
 		content := make([]any, len(parts))

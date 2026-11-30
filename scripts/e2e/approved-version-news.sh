@@ -386,21 +386,6 @@ control_verdict() {
   return 1
 }
 
-# check_jj fails the run unless the jj the daemon runs is 0.38 or later: LEGION_JJ_PATH where it is
-# set, which the daemon reads first (packages/daemon/internal/daemon/tools.go, toolEnv), and the jj
-# on PATH otherwise. Both parts boot the whole daemon over the tmux runtime with a project, and its
-# boot refuses a jj older than that (tools.go, minimumJJ), deep inside a driver this run has built
-# by then. The release is read as the daemon reads it: `jj <major>.<minor>.<patch>` opening the
-# first line of `jj --version`, a build's suffix after it ignored.
-check_jj() {
-  local jj=${LEGION_JJ_PATH:-jj} said
-  said=$("$jj" --version 2>/dev/null) || fail "$jj --version failed, so this run cannot tell its jj is 0.38 or later"
-  [[ "$said" =~ ^jj\ ([0-9]+)\.([0-9]+)\.[0-9]+ ]] ||
-    fail "$jj --version printed '${said%%$'\n'*}', which names no release, so this run cannot tell its jj is 0.38 or later"
-  ((BASH_REMATCH[1] > 0 || BASH_REMATCH[2] >= 38)) ||
-    fail "$jj is jj ${BASH_REMATCH[1]}.${BASH_REMATCH[2]}, below 0.38, the oldest jj the daemon's boot starts with"
-}
-
 # news_base sets base_sha to the base where no --base-commit names one: the first parent of the
 # first commit, in HEAD's history, that adds a news mark to prompts_dir, which is the newest commit
 # that carries none. The news marks are the text between the quotes of every sessions…Mark

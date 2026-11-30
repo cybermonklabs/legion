@@ -31,7 +31,8 @@
 //
 // What is stood in for lies outside what a session decides. GitHub is the package's
 // repositoriesGitHub, and no session has a GitHub credential. The two Apps' tokens are
-// workflowTokenRecorder's placeholders. The daemon's own notices go to the package's
+// workflowTokenRecorder's placeholders, or those of a token source a run gives in their place
+// (sessionsRun.workflowTokens). The daemon's own notices go to the package's
 // noticeListener, so a session hears what the daemon sends only as a task on its worker stream,
 // and what it hears over Envoy is another session's message. The runtime launches only the claims
 // a run seeds: a phase the daemon starts beyond them (the implementer a stale reviewer's move back
@@ -166,6 +167,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -237,8 +239,9 @@ const (
 // sessionsLive is what every run of part two shares: the broker, the listener and Dispatch, the
 // `legion` and the Oh My Pi profile every pane runs, the model's way in, and the base prompts.
 // Another proof of real sessions shares it too (merger_queued_conflict_live_test.go): what names
-// one proof's runs is given to newSessionsLive, and the rest it fills in.
+// one proof's runs (sessionsProof) is given to newSessionsLive, and the rest it fills in.
 type sessionsLive struct {
+	sessionsProof
 	t        *testing.T
 	natsURL  string
 	listener string
@@ -258,11 +261,13 @@ type sessionsLive struct {
 	base, baseCommit string
 	// evidence is the directory each run's transcripts are copied into.
 	evidence string
+}
 
-	// What names one proof's runs, which its test gives newSessionsLive. keyFileEnv, modelEnv,
-	// basePromptsEnv and baseCommitEnv are the variables its script sets: the model key file, the
-	// model, the base commit's prompt files and that commit. script is that script, which the
-	// test's skip and refusals name. profile is the Oh My Pi profile every pane runs.
+// sessionsProof is what names one proof's runs, which its test gives newSessionsLive. keyFileEnv,
+// modelEnv, basePromptsEnv and baseCommitEnv are the variables its script sets: the model key file,
+// the model, the base commit's prompt files and that commit. script is that script, which the
+// test's skip and refusals name. profile is the Oh My Pi profile every pane runs.
+type sessionsProof struct {
 	keyFileEnv, modelEnv, basePromptsEnv, baseCommitEnv string
 	script                                              string
 	profile                                             string
@@ -297,7 +302,7 @@ func TestRealSessionsTellAndAnswerANewVersionLive(t *testing.T) {
 	if *sessionsPlanOnly {
 		return
 	}
-	s := newSessionsLive(t, sessionsLive{
+	s := newSessionsLive(t, sessionsProof{
 		keyFileEnv: sessionsKeyFileEnv, modelEnv: sessionsModelEnv, basePromptsEnv: sessionsBasePromptsEnv, baseCommitEnv: sessionsBaseCommitEnv,
 		script: "scripts/e2e/approved-version-news.sh", profile: "legion-approved-version-news",
 		database: "legion_version_sessions", prefix: "AS", project: "Approved version news sessions", bound: sessionsRunBound,
@@ -324,17 +329,16 @@ func TestRealSessionsTellAndAnswerANewVersionLive(t *testing.T) {
 
 // newSessionsLive starts what every run shares: natsd and the listener on it, Dispatch on that
 // broker, the `legion` and the two plugins built from this checkout in a profile of the run's
-// own, routed to the real model through the counting proxy. named is what names the proof's runs
-// (sessionsLive's last fields), and the variables it names are read here. Unset, the key file
-// skips the test: only the script names one.
-func newSessionsLive(t *testing.T, named sessionsLive) *sessionsLive {
+// own, routed to the real model through the counting proxy. proof is what names the proof's runs,
+// and the variables it names are read here. Unset, the key file skips the test: only the script
+// names one.
+func newSessionsLive(t *testing.T, proof sessionsProof) *sessionsLive {
 	t.Helper()
-	keyFile := os.Getenv(named.keyFileEnv)
+	keyFile := os.Getenv(proof.keyFileEnv)
 	if keyFile == "" {
-		t.Skipf("%s is unset, so there is no model key for a session; %s names it", named.keyFileEnv, named.script)
+		t.Skipf("%s is unset, so there is no model key for a session; %s names it", proof.keyFileEnv, proof.script)
 	}
-	s := &named
-	s.t, s.client = t, &http.Client{Timeout: 30 * time.Second}
+	s := &sessionsLive{sessionsProof: proof, t: t, client: &http.Client{Timeout: 30 * time.Second}}
 	for name, into := range map[string]*string{
 		liveOmpPathEnv: &s.omp, s.basePromptsEnv: &s.base, s.baseCommitEnv: &s.baseCommit,
 	} {
@@ -459,6 +463,11 @@ type sessionsRun struct {
 	// panes' launcher directory and its prompt snapshot, and the base arm's prompts over it, and
 	// before any pane starts: a stand-in a pane must find first on its PATH goes in there.
 	beforePanes func(stateDir string) error
+	// workflowTokens, where a run sets it, is the token source boot gives the run's daemon in place
+	// of a workflowTokenRecorder, whose leases name each App's bot with no email: a run whose
+	// sessions commit and push gives one whose leases carry an identity a commit can be authored by
+	// (merger_queued_conflict_live_test.go's queuedTokens).
+	workflowTokens appauth.Source
 }
 
 // sessionsMember is one issue of a run's trees: its key, its tree's root, its parent ("" for a

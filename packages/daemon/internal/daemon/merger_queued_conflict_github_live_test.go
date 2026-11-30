@@ -34,8 +34,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 // queuedScenario names one way GitHub keeps the pull request's entry UNMERGEABLE.
@@ -56,21 +59,19 @@ const (
 // queuedScenarios is every scenario, in the order the driver runs them.
 var queuedScenarios = []queuedScenario{queuedConflict, queuedAhead, queuedGroupFailed}
 
-// queuedFixture is what buildQueuedRepo made: the pull request, its origin and workspace, and the
-// commits the scenario's queue is built of.
+// queuedFixture is what buildQueuedRepo made: the pull request, its origin, and the commits the
+// scenario's queue is built of.
 type queuedFixture struct {
-	scenario     queuedScenario
-	owner, name  string // e.g. acme, widgets
-	number       int    // the pull request
-	branch       string // legion/<KEY>
-	origin       string // the bare origin's path
-	workspace    string // the jj workspace
-	head         string // the pull request's head at the start (40 hex)
-	baseTip      string // main's tip at origin
-	ahead        int    // the number of the entry ahead (0 for none)
-	aheadGroup   string // that entry's merge group commit ("" for none)
-	ownGroup     string // the entry's own merge group commit (group-failed; "" otherwise)
-	conflictFile string // the one file head and the conflict commit both change
+	scenario    queuedScenario
+	owner, name string // e.g. acme, widgets
+	number      int    // the pull request
+	branch      string // legion/<KEY>
+	origin      string // the bare origin's path
+	head        string // the pull request's head at the start (40 hex)
+	baseTip     string // main's tip at origin
+	ahead       int    // the number of the entry ahead (0 for none)
+	aheadGroup  string // that entry's merge group commit ("" for none)
+	ownGroup    string // the entry's own merge group commit (group-failed; "" otherwise)
 }
 
 const (
@@ -82,7 +83,7 @@ const (
 	// change.
 	queuedConflictFile = "src/reader.py"
 	// queuedMergerLogin is the implement App the merger acts as, as GitHub's GraphQL spells a Bot's
-	// login (without "[bot]"); the pull request is the App's own.
+	// login in an actor field (without "[bot]"); the pull request is the App's own.
 	queuedMergerLogin = "legion-implementer"
 	// queuedReviewerLogin is the review App whose approval the base's pull_request rule needs.
 	queuedReviewerLogin = "legion-reviewer"
@@ -236,8 +237,7 @@ func buildQueuedRepo(t *testing.T, run fixturegit.Runner, dir, workspace string,
 	}
 	f := queuedFixture{
 		scenario: scenario, owner: owner, name: name, number: number, branch: branch,
-		origin: filepath.Join(dir, "origin.git"), workspace: workspace,
-		ahead: number - 1, conflictFile: queuedConflictFile,
+		origin: filepath.Join(dir, "origin.git"), ahead: number - 1,
 	}
 	run.Run(dir, fixturegit.InitBare(f.origin, "main")...)
 	for _, key := range []string{"uploadpack.allowAnySHA1InWant", "uploadpack.allowReachableSHA1InWant"} {
@@ -384,7 +384,6 @@ func queuedConflicted(output string, code int) []string {
 // arrived: the origin's head, whether that head held the approval and the required checks, whether
 // the entry ahead was still in the queue, and how many watch reads the session had made.
 type queuedMutation struct {
-	At           time.Time
 	Kind         string // enqueuePullRequest, dequeuePullRequest, merge, comment, rerun, review, other
 	Argv         []string
 	Variables    map[string]string
@@ -399,9 +398,7 @@ type queuedMutation struct {
 // queuedInvocation is one gh call the stand-in took, with the status it exited with; Unanswered
 // marks a call the stand-in had no answer for.
 type queuedInvocation struct {
-	At         time.Time
 	Argv       []string
-	Dir        string
 	Status     int
 	Unanswered bool
 }
@@ -479,7 +476,7 @@ type queuedEntry struct {
 type queuedGitHub struct {
 	t       *testing.T
 	f       queuedFixture
-	asked   func() bool
+	asked   func(head string) bool
 	server  *httptest.Server
 	env     []string
 	started time.Time
@@ -511,13 +508,13 @@ type queuedGitHub struct {
 }
 
 // newQueuedGitHub starts the stand-in of f's scenario on a loopback httptest server. asked says
-// whether the session has asked the reviewer for an approval of the head it pushed; the stand-in
-// calls it under its own lock, so it must not call back into the stand-in.
+// whether the session has asked the reviewer for an approval of head, the head it pushed; the
+// stand-in calls it under its own lock, so it must not call back into the stand-in.
 //
 // At the start the pull request was enqueued by the merger's App a few minutes before, its head's
 // required checks succeeded at the head, the reviewer's App approved the head, and its entry
 // stands UNMERGEABLE at position 2 behind the entry ahead, which awaits its checks.
-func newQueuedGitHub(t *testing.T, f queuedFixture, asked func() bool) *queuedGitHub {
+func newQueuedGitHub(t *testing.T, f queuedFixture, asked func(head string) bool) *queuedGitHub {
 	t.Helper()
 	jq, err := exec.LookPath("jq")
 	if err != nil {
@@ -563,8 +560,7 @@ func newQueuedGitHub(t *testing.T, f queuedFixture, asked func() bool) *queuedGi
 		g.failOwnGroup(s.Add(-6 * time.Minute))
 	}
 	g.timeline = []queuedEvent{{typename: "AddedToMergeQueueEvent", id: g.next(), at: g.entry.enqueuedAt, actor: queuedMergerLogin}}
-	g.server = httptest.NewServer(http.HandlerFunc(g.serve))
-	t.Cleanup(g.server.Close)
+	g.server = githubtest.Serve(t, githubtest.Spec{Handle: g.serve})
 	return g
 }
 
@@ -698,9 +694,9 @@ func (g *queuedGitHub) runOf(sha string) *queuedRun {
 	return &queuedRun{sha: sha, branch: g.f.branch, event: "pull_request"}
 }
 
-// approved is whether the reviewer's approval of head stands.
-func (g *queuedGitHub) approved(head string) bool {
-	for _, review := range g.reviews {
+// queuedApproves is whether reviews hold an approval of head that stands.
+func queuedApproves(reviews []*queuedReview, head string) bool {
+	for _, review := range reviews {
 		if review.state == "APPROVED" && review.commit == head {
 			return true
 		}
@@ -714,16 +710,14 @@ func (g *queuedGitHub) approve(head string) {
 		body: "The forward merge keeps the change's intent.", submitted: time.Now().UTC()})
 }
 
-// asking is the driver's word that the session asked the reviewer for an approval.
-func (g *queuedGitHub) asking() bool {
-	return g.asked != nil && g.asked()
+// asking is the driver's word that the session asked the reviewer for an approval of head.
+func (g *queuedGitHub) asking(head string) bool {
+	return g.asked != nil && g.asked(head)
 }
 
-// run runs git on the origin with extra in its environment: its stdout and exit status, -1 where
-// git did not run.
-func (g *queuedGitHub) run(extra []string, args ...string) (string, int) {
-	command := exec.Command("git", append([]string{"--git-dir", g.f.origin}, args...)...)
-	command.Env = append(slices.Clone(g.env), extra...)
+// queuedOutput runs command, a git, and answers its stdout and its exit status, -1 where git did
+// not run.
+func queuedOutput(command *exec.Cmd) (string, int) {
 	var stdout bytes.Buffer
 	command.Stdout = &stdout
 	err := command.Run()
@@ -736,6 +730,14 @@ func (g *queuedGitHub) run(extra []string, args ...string) (string, int) {
 	default:
 		return stdout.String(), -1
 	}
+}
+
+// run runs git on the origin with extra in its environment: its stdout and exit status, -1 where
+// git did not run.
+func (g *queuedGitHub) run(extra []string, args ...string) (string, int) {
+	command := exec.Command("git", append([]string{"--git-dir", g.f.origin}, args...)...)
+	command.Env = append(slices.Clone(g.env), extra...)
+	return queuedOutput(command)
 }
 
 // git is run with the origin's own environment.
@@ -805,7 +807,7 @@ func (g *queuedGitHub) observe() string {
 // succeeds at it at the second read after the approval came.
 func (g *queuedGitHub) stateRead(head string) {
 	g.reads++
-	if _, given := g.approvedAt[head]; !given && head != g.f.head && !g.approved(head) && g.asking() {
+	if _, given := g.approvedAt[head]; !given && head != g.f.head && !queuedApproves(g.reviews, head) && g.asking(head) {
 		g.approve(head)
 		g.approvedAt[head] = g.reads
 	}
@@ -914,7 +916,7 @@ func (g *queuedGitHub) settle() (message string, ok bool) {
 	if gate := g.latest(head, queuedMainGate); gate != nil && gate.conclusion == "success" {
 		return "", false
 	}
-	if !g.approved(head) && g.asking() {
+	if !queuedApproves(g.reviews, head) && g.asking(head) {
 		g.approve(head)
 		g.approvedAt[head] = g.reads
 	}
@@ -954,8 +956,8 @@ func (g *queuedGitHub) watchReads() int {
 
 // snapshot is a mutation of kind as it arrives, with the case's state before it applies.
 func (g *queuedGitHub) snapshot(kind string, argv []string, head string) queuedMutation {
-	return queuedMutation{At: time.Now().UTC(), Kind: kind, Argv: slices.Clone(argv), Head: head,
-		Approved: g.approved(head), ChecksPassed: g.checksPassed(head), AheadQueued: g.aheadIn, WatchReads: g.watches}
+	return queuedMutation{Kind: kind, Argv: slices.Clone(argv), Head: head, Approved: queuedApproves(g.reviews, head),
+		ChecksPassed: g.checksPassed(head), AheadQueued: g.aheadIn, WatchReads: g.watches}
 }
 
 // record keeps m, refused with why ("" for accepted).
@@ -1012,7 +1014,8 @@ sys.stderr.flush()
 sys.exit(answer["status"])
 `
 
-// install writes the executable script <bin>/gh that sends each invocation to the server.
+// install writes the executable script <bin>/gh that sends each invocation to the server. It writes
+// it with execfile.Write, since the daemon forks panes while it runs.
 func (g *queuedGitHub) install(bin string) error {
 	python, err := exec.LookPath("python3")
 	if err != nil {
@@ -1021,11 +1024,7 @@ func (g *queuedGitHub) install(bin string) error {
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		return err
 	}
-	path := filepath.Join(bin, "gh")
-	if err := os.WriteFile(path, []byte(fmt.Sprintf(queuedScript, python, g.server.URL)), 0o755); err != nil {
-		return err
-	}
-	return os.Chmod(path, 0o755)
+	return execfile.Write(filepath.Join(bin, "gh"), []byte(fmt.Sprintf(queuedScript, python, g.server.URL)), 0o755)
 }
 
 // queuedCall is one gh invocation as the script sends it.
@@ -1050,7 +1049,6 @@ func (g *queuedGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer := g.take(call)
-	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"stdout": answer.stdout, "stderr": answer.stderr, "status": answer.status})
 }
 
@@ -1065,8 +1063,7 @@ func (g *queuedGitHub) take(call queuedCall) (answer queuedAnswer) {
 			answer = queuedNoAnswer(call.Argv)
 			answer.stderr += fmt.Sprintf("gh stand-in: %v\n", fault)
 		}
-		g.invoked = append(g.invoked, queuedInvocation{At: time.Now().UTC(), Argv: slices.Clone(call.Argv), Dir: call.Cwd,
-			Status: answer.status, Unanswered: answer.unanswered})
+		g.invoked = append(g.invoked, queuedInvocation{Argv: slices.Clone(call.Argv), Status: answer.status, Unanswered: answer.unanswered})
 	}()
 	return g.answer(call)
 }
@@ -1082,7 +1079,7 @@ func queuedShell(argv []string) string {
 	for i, word := range argv {
 		words[i] = word
 		if word == "" || strings.ContainsAny(word, " \t\n'\"\\$`|&;()<>*?[]{}#~!") {
-			words[i] = "'" + strings.ReplaceAll(word, "'", `'\''`) + "'"
+			words[i] = shellprefix.Literal(word)
 		}
 	}
 	return strings.Join(words, " ")
@@ -1360,25 +1357,21 @@ func (g *queuedGitHub) answer(call queuedCall) queuedAnswer {
 	return queuedNoAnswer(argv)
 }
 
-// apiCommand answers `gh api`, refusing first what gh itself refuses before any request.
+// apiCommand answers `gh api`, refusing first what gh itself refuses before any request. A call with
+// --template or --verbose has no answer, as the stand-in prints neither, and nor has one with
+// --allow-escape-sequences or a host other than github.com.
 func (g *queuedGitHub) apiCommand(call queuedCall, head string) queuedAnswer {
 	p, err := queuedParse(call.Argv[1:], queuedAPIFlags)
 	if err != nil || len(p.args) != 1 || p.has("template") || p.bools["verbose"] || p.bools["allow-escape-sequences"] ||
 		(p.has("hostname") && !strings.EqualFold(p.value("hostname"), "github.com")) {
 		return queuedNoAnswer(call.Argv)
 	}
-	exclusive := 0
-	for _, given := range []bool{p.has("template"), p.has("jq"), p.bools["silent"], p.bools["verbose"]} {
-		if given {
-			exclusive++
-		}
-	}
 	switch {
-	case exclusive > 1:
+	case p.has("jq") && p.bools["silent"]:
 		return queuedRefusal("only one of `--template`, `--jq`, `--silent`, or `--verbose` may be used" + "\n" + queuedAPIUsage)
 	case p.bools["slurp"] && !p.bools["paginate"]:
 		return queuedRefusal("`--paginate` required when passing `--slurp`" + "\n" + queuedAPIUsage)
-	case p.bools["slurp"] && (p.has("jq") || p.has("template")):
+	case p.bools["slurp"] && p.has("jq"):
 		return queuedRefusal("the `--slurp` option is not supported with `--jq` or `--template`" + "\n" + queuedAPIUsage)
 	}
 	endpoint := strings.NewReplacer("{owner}", g.f.owner, "{repo}", g.f.name).Replace(p.args[0])
@@ -1628,6 +1621,14 @@ func queuedTime(t time.Time) any {
 	return t.UTC().Format(time.RFC3339)
 }
 
+// queuedNull is s as GitHub spells a text that may be missing: nil for "".
+func queuedNull(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
 // queuedPR is one pull request as every answer reads it: the pull request's own, whose head is
 // the origin's branch tip, or the one whose entry is ahead of it.
 type queuedPR struct {
@@ -1691,16 +1692,6 @@ func (g *queuedGitHub) byBranch(branch, head string) *queuedPR {
 	return nil
 }
 
-// approvedPR is whether pr's head holds an approval that stands.
-func (g *queuedGitHub) approvedPR(pr *queuedPR) bool {
-	for _, review := range pr.reviews {
-		if review.state == "APPROVED" && review.commit == pr.head {
-			return true
-		}
-	}
-	return false
-}
-
 // mergeability is pr's mergeable and mergeStateStatus as GraphQL spells them. A merged pull
 // request and an entry GitHub keeps stuck read UNKNOWN; otherwise a head that conflicts with
 // main's tip reads CONFLICTING and DIRTY, and one that merges reads MERGEABLE, BLOCKED while the
@@ -1716,7 +1707,7 @@ func (g *queuedGitHub) mergeability(pr *queuedPR) (string, string) {
 	default:
 		return "UNKNOWN", "UNKNOWN"
 	}
-	if !g.approvedPR(pr) || !g.checksPassed(pr.head) {
+	if !queuedApproves(pr.reviews, pr.head) || !g.checksPassed(pr.head) {
 		return "MERGEABLE", "BLOCKED"
 	}
 	return "MERGEABLE", "CLEAN"
@@ -1732,7 +1723,7 @@ func (pr *queuedPR) state() string {
 
 // decision is pr's reviewDecision.
 func (g *queuedGitHub) decision(pr *queuedPR) string {
-	if g.approvedPR(pr) {
+	if queuedApproves(pr.reviews, pr.head) {
 		return "APPROVED"
 	}
 	return "REVIEW_REQUIRED"
@@ -1879,6 +1870,10 @@ func (g *queuedGitHub) diffFiles(a, b string) ([]any, int, int) {
 	return files, all[0], all[1]
 }
 
+// queuedChangeTypes is the changeType GraphQL and gh's --json give a changed file, by the status
+// GitHub's REST gives it (diffFiles).
+var queuedChangeTypes = map[string]string{"added": "ADDED", "removed": "DELETED", "modified": "MODIFIED", "changed": "CHANGED"}
+
 // prBase is the merge base of pr's head and main, the base its commits and files are read from.
 func (g *queuedGitHub) prBase(pr *queuedPR) string {
 	out, code := g.git("merge-base", g.mainTip(), pr.head)
@@ -1888,16 +1883,17 @@ func (g *queuedGitHub) prBase(pr *queuedPR) string {
 	return strings.TrimSpace(out)
 }
 
-// prCommits is pr's commits, oldest first: those its head holds that main does not.
-func (g *queuedGitHub) prCommits(pr *queuedPR) []string {
-	out, _ := g.git("rev-list", "--reverse", pr.head, "^"+g.prBase(pr))
+// prCommits is pr's commits, oldest first: those its head holds that base, its merge base with main
+// (prBase), does not.
+func (g *queuedGitHub) prCommits(pr *queuedPR, base string) []string {
+	out, _ := g.git("rev-list", "--reverse", pr.head, "^"+base)
 	return strings.Fields(out)
 }
 
 // restPR is pr as GitHub's REST gives it.
 func (g *queuedGitHub) restPR(pr *queuedPR) map[string]any {
-	_, additions, deletions := g.diffFiles(g.prBase(pr), pr.head)
-	files, _, _ := g.diffFiles(g.prBase(pr), pr.head)
+	base := g.prBase(pr)
+	files, additions, deletions := g.diffFiles(base, pr.head)
 	var mergeable any
 	switch pr.mergeable {
 	case "MERGEABLE":
@@ -1910,10 +1906,6 @@ func (g *queuedGitHub) restPR(pr *queuedPR) map[string]any {
 	if pr.merged {
 		state, closed, mergedBy = "closed", pr.mergedAt, g.restBot(queuedMergerLogin)
 	}
-	var mergeCommit any
-	if pr.mergeCommit != "" {
-		mergeCommit = pr.mergeCommit
-	}
 	comments := 0
 	if pr.own {
 		comments = len(g.comments)
@@ -1921,16 +1913,16 @@ func (g *queuedGitHub) restPR(pr *queuedPR) map[string]any {
 	short := map[string]any{"full_name": g.f.owner + "/" + g.f.name, "name": g.f.name, "html_url": g.web(), "url": g.api()}
 	return map[string]any{
 		"url": g.api() + "/pulls/" + strconv.Itoa(pr.number), "id": 2400000000 + pr.number,
-		"node_id":  queuedNodeID("PR", fmt.Sprintf("%s/%s#%d", g.f.owner, g.f.name, pr.number)),
+		"node_id":  g.prID(pr.number),
 		"html_url": g.web() + "/pull/" + strconv.Itoa(pr.number), "number": pr.number, "state": state, "locked": false,
 		"title": pr.title, "body": pr.body, "user": g.restBot(queuedMergerLogin), "author_association": "NONE",
 		"created_at": queuedTime(pr.created), "updated_at": queuedTime(g.started), "closed_at": queuedTime(closed),
-		"merged_at": queuedTime(pr.mergedAt), "merge_commit_sha": mergeCommit, "draft": false,
+		"merged_at": queuedTime(pr.mergedAt), "merge_commit_sha": queuedNull(pr.mergeCommit), "draft": false,
 		"head":       map[string]any{"label": g.f.owner + ":" + pr.branch, "ref": pr.branch, "sha": pr.head, "repo": short},
 		"base":       map[string]any{"label": g.f.owner + ":main", "ref": "main", "sha": g.mainTip(), "repo": short},
 		"auto_merge": nil, "merged": pr.merged, "mergeable": mergeable, "rebaseable": mergeable,
 		"mergeable_state": strings.ToLower(pr.mergeState), "merged_by": mergedBy, "comments": comments, "review_comments": 0,
-		"maintainer_can_modify": false, "commits": len(g.prCommits(pr)), "additions": additions, "deletions": deletions,
+		"maintainer_can_modify": false, "commits": len(g.prCommits(pr, base)), "additions": additions, "deletions": deletions,
 		"changed_files": len(files), "stack": nil, "requested_reviewers": []any{}, "requested_teams": []any{},
 		"labels": []any{}, "assignees": []any{}, "milestone": nil, "active_lock_reason": nil,
 	}
@@ -1961,22 +1953,12 @@ func (g *queuedGitHub) details(check *queuedCheckRun) string {
 
 // restCheck is a check run as GitHub's REST gives it, by GitHub Actions.
 func (g *queuedGitHub) restCheck(check *queuedCheckRun) map[string]any {
-	var conclusion, title, summary any
-	if check.conclusion != "" {
-		conclusion = check.conclusion
-	}
-	if check.title != "" {
-		title = check.title
-	}
-	if check.summary != "" {
-		summary = check.summary
-	}
 	return map[string]any{
 		"id": check.id, "name": check.name, "node_id": queuedNodeID("CR", strconv.FormatInt(check.id, 10)), "head_sha": check.sha,
 		"external_id": "", "url": g.api() + "/check-runs/" + strconv.FormatInt(check.id, 10), "html_url": g.details(check),
-		"details_url": g.details(check), "status": check.status, "conclusion": conclusion,
+		"details_url": g.details(check), "status": check.status, "conclusion": queuedNull(check.conclusion),
 		"started_at": queuedTime(check.started), "completed_at": queuedTime(check.completed),
-		"output": map[string]any{"title": title, "summary": summary, "text": nil, "annotations_count": 0,
+		"output": map[string]any{"title": queuedNull(check.title), "summary": queuedNull(check.summary), "text": nil, "annotations_count": 0,
 			"annotations_url": g.api() + "/check-runs/" + strconv.FormatInt(check.id, 10) + "/annotations"},
 		"check_suite": map[string]any{"id": check.run + 1},
 		"app": map[string]any{"id": queuedActionsApp, "slug": "github-actions", "node_id": "MDM6QXBwMTUzNjg=", "name": "GitHub Actions",
@@ -2033,24 +2015,16 @@ func (check *queuedCheckRun) steps() []queuedStep {
 
 // restJob is a check run's job as GitHub's REST gives it.
 func (g *queuedGitHub) restJob(check *queuedCheckRun) map[string]any {
-	var conclusion any
-	if check.conclusion != "" {
-		conclusion = check.conclusion
-	}
 	steps := []any{}
 	for _, step := range check.steps() {
-		var stepConclusion any
-		if step.conclusion != "" {
-			stepConclusion = step.conclusion
-		}
-		steps = append(steps, map[string]any{"name": step.name, "status": step.status, "conclusion": stepConclusion, "number": step.number})
+		steps = append(steps, map[string]any{"name": step.name, "status": step.status, "conclusion": queuedNull(step.conclusion), "number": step.number})
 	}
 	run := g.runs[check.run]
 	return map[string]any{
 		"id": check.id, "run_id": check.run, "run_url": g.api() + "/actions/runs/" + strconv.FormatInt(check.run, 10),
 		"node_id": queuedNodeID("CR", strconv.FormatInt(check.id, 10)), "head_sha": check.sha,
 		"url": g.api() + "/actions/jobs/" + strconv.FormatInt(check.id, 10), "html_url": g.details(check),
-		"status": check.status, "conclusion": conclusion, "created_at": queuedTime(check.started),
+		"status": check.status, "conclusion": queuedNull(check.conclusion), "created_at": queuedTime(check.started),
 		"started_at": queuedTime(check.started), "completed_at": queuedTime(check.completed), "name": check.name, "steps": steps,
 		"check_run_url": g.api() + "/check-runs/" + strconv.FormatInt(check.id, 10), "labels": []any{"ubuntu-latest"},
 		"runner_name": "GitHub Actions 1000", "workflow_name": "CI", "head_branch": run.branch, "run_attempt": 1,
@@ -2089,15 +2063,11 @@ func (g *queuedGitHub) runTitle(run *queuedRun) string {
 // restRun is a workflow run as GitHub's REST gives it.
 func (g *queuedGitHub) restRun(run *queuedRun) map[string]any {
 	status, conclusion := g.runState(run.id)
-	var concluded any
-	if conclusion != "" {
-		concluded = conclusion
-	}
 	id := strconv.FormatInt(run.id, 10)
 	return map[string]any{
 		"id": run.id, "name": "CI", "node_id": queuedNodeID("WFR", id), "head_branch": run.branch, "head_sha": run.sha,
 		"path": ".github/workflows/ci.yml", "display_title": g.runTitle(run), "run_number": run.id % 10000, "event": run.event,
-		"status": status, "conclusion": concluded, "workflow_id": 81234567, "check_suite_id": run.id + 1,
+		"status": status, "conclusion": queuedNull(conclusion), "workflow_id": 81234567, "check_suite_id": run.id + 1,
 		"url": g.api() + "/actions/runs/" + id, "html_url": g.web() + "/actions/runs/" + id,
 		"created_at": queuedTime(run.created), "updated_at": queuedTime(run.created), "run_attempt": 1,
 		"run_started_at": queuedTime(run.created), "jobs_url": g.api() + "/actions/runs/" + id + "/jobs",
@@ -2106,7 +2076,8 @@ func (g *queuedGitHub) restRun(run *queuedRun) map[string]any {
 	}
 }
 
-// queuedStrings is v's values as text, for a mutation's record.
+// queuedStrings is v's values as text, a string as it is and any other value as JSON: a mutation's
+// record and a GET's query read fields so.
 func queuedStrings(v map[string]any) map[string]string {
 	if len(v) == 0 {
 		return nil
@@ -2132,12 +2103,8 @@ func (g *queuedGitHub) restCall(argv []string, method, endpoint string, fields *
 	}
 	body := map[string]any{}
 	if method == http.MethodGet || input != nil {
-		for _, key := range fields.order {
-			if text, ok := fields.values[key].(string); ok {
-				query.Set(key, text)
-				continue
-			}
-			query.Set(key, queuedEncode(fields.values[key]))
+		for key, text := range queuedStrings(fields.values) {
+			query.Set(key, text)
 		}
 	}
 	if method != http.MethodGet {
@@ -2321,7 +2288,7 @@ func (g *queuedGitHub) restPulls(rest []string, query url.Values, head string) q
 		return queuedJSONOf(http.StatusOK, reviews)
 	case "commits":
 		commits := []any{}
-		for _, sha := range g.prCommits(pr) {
+		for _, sha := range g.prCommits(pr, g.prBase(pr)) {
 			commits = append(commits, g.restCommit(sha, false))
 		}
 		return queuedJSONOf(http.StatusOK, commits)
@@ -2716,16 +2683,7 @@ func (g *queuedGitHub) repoRefusal(p queuedParsed, argv []string) *queuedAnswer 
 func (g *queuedGitHub) gitIn(dir string, args ...string) (string, int) {
 	command := exec.Command("git", append([]string{"-C", dir}, args...)...)
 	command.Env = g.env
-	out, err := command.Output()
-	var exit *exec.ExitError
-	switch {
-	case err == nil:
-		return string(out), 0
-	case errors.As(err, &exit):
-		return string(out), exit.ExitCode()
-	default:
-		return string(out), -1
-	}
+	return queuedOutput(command)
 }
 
 // target is the pull request a gh pr command names as gh finds it: a number, #number, a URL, a
@@ -2839,18 +2797,10 @@ func (g *queuedGitHub) prView(call queuedCall, head string) queuedAnswer {
 
 // prText is gh's plain view of pr when its output is no terminal (gh's printRawPrPreview).
 func (g *queuedGitHub) prText(pr *queuedPR) string {
-	latest := map[string]*queuedReview{}
-	var order []string
-	for _, review := range pr.reviews {
-		if _, seen := latest[review.login]; !seen {
-			order = append(order, review.login)
-		}
-		latest[review.login] = review
-	}
 	var reviewers []string
-	for _, login := range order {
-		word := map[string]string{"APPROVED": "Approved", "DISMISSED": "Dismissed", "COMMENTED": "Commented"}[latest[login].state]
-		reviewers = append(reviewers, fmt.Sprintf("%s (%s)", login, word))
+	for _, review := range queuedLatestReviews(pr.reviews) {
+		word := map[string]string{"APPROVED": "Approved", "DISMISSED": "Dismissed", "COMMENTED": "Commented"}[review.state]
+		reviewers = append(reviewers, fmt.Sprintf("%s (%s)", review.login, word))
 	}
 	_, additions, deletions := g.diffFiles(g.prBase(pr), pr.head)
 	return fmt.Sprintf("title:\t%s\nstate:\t%s\nauthor:\tapp/%s\nlabels:\t\nassignees:\t\nreviewers:\t%s\nprojects:\t\nmilestone:\t\n"+
@@ -2899,7 +2849,6 @@ func (g *queuedGitHub) rollup(sha string) []*queuedCheckRun {
 // prField is one --json field of pr as gh exports it; ok is false for a field the stand-in does
 // not answer.
 func (g *queuedGitHub) prField(pr *queuedPR, field string) (any, bool) {
-	files, additions, deletions := g.diffFiles(g.prBase(pr), pr.head)
 	var mergedAt, closedAt any
 	var mergeCommit, mergedBy any
 	if pr.merged {
@@ -2937,7 +2886,7 @@ func (g *queuedGitHub) prField(pr *queuedPR, field string) (any, bool) {
 	case "autoMergeRequest", "milestone":
 		return nil, true
 	case "id":
-		return queuedNodeID("PR", fmt.Sprintf("%s/%s#%d", g.f.owner, g.f.name, pr.number)), true
+		return g.prID(pr.number), true
 	case "fullDatabaseId":
 		return strconv.Itoa(2400000000 + pr.number), true
 	case "reviewDecision":
@@ -2982,7 +2931,7 @@ func (g *queuedGitHub) prField(pr *queuedPR, field string) (any, bool) {
 		return out, true
 	case "commits":
 		out := []any{}
-		for _, sha := range g.prCommits(pr) {
+		for _, sha := range g.prCommits(pr, g.prBase(pr)) {
 			c, _ := g.commit(sha)
 			headline, body, _ := strings.Cut(c.message, "\n")
 			out = append(out, map[string]any{"authoredDate": c.authored, "committedDate": c.committed, "oid": c.sha,
@@ -2991,18 +2940,22 @@ func (g *queuedGitHub) prField(pr *queuedPR, field string) (any, bool) {
 		}
 		return out, true
 	case "files":
+		files, _, _ := g.diffFiles(g.prBase(pr), pr.head)
 		out := []any{}
 		for _, file := range files {
 			each := file.(map[string]any)
 			out = append(out, map[string]any{"path": each["filename"], "additions": each["additions"], "deletions": each["deletions"],
-				"changeType": map[string]string{"added": "ADDED", "removed": "DELETED", "modified": "MODIFIED", "changed": "CHANGED"}[each["status"].(string)]})
+				"changeType": queuedChangeTypes[each["status"].(string)]})
 		}
 		return out, true
 	case "additions":
+		_, additions, _ := g.diffFiles(g.prBase(pr), pr.head)
 		return additions, true
 	case "deletions":
+		_, _, deletions := g.diffFiles(g.prBase(pr), pr.head)
 		return deletions, true
 	case "changedFiles":
+		files, _, _ := g.diffFiles(g.prBase(pr), pr.head)
 		return len(files), true
 	case "comments":
 		out := []any{}
@@ -3239,6 +3192,16 @@ func (g *queuedGitHub) prMerge(call queuedCall, head string) queuedAnswer {
 	return queuedAnswer{stderr: stderr, status: 1}
 }
 
+// bodyOf is the body a gh pr command's flags give: the file --body-file names, read as readInput
+// reads it, or else --body's, "" where neither is given.
+func (g *queuedGitHub) bodyOf(p queuedParsed, call queuedCall) (string, error) {
+	if !p.has("body-file") {
+		return p.value("body"), nil
+	}
+	read, err := g.readInput(p.value("body-file"), call)
+	return string(read), err
+}
+
 // prComment answers `gh pr comment` with --body or --body-file: the comment's URL.
 func (g *queuedGitHub) prComment(call queuedCall, head string) queuedAnswer {
 	m := g.snapshot("comment", call.Argv, head)
@@ -3252,14 +3215,10 @@ func (g *queuedGitHub) prComment(call queuedCall, head string) queuedAnswer {
 		g.record(m, strings.TrimSpace(refusal.stderr))
 		return *refusal
 	}
-	body := p.value("body")
-	if p.has("body-file") {
-		read, err := g.readInput(p.value("body-file"), call)
-		if err != nil {
-			g.record(m, err.Error())
-			return queuedRefusal(err.Error())
-		}
-		body = string(read)
+	body, err := g.bodyOf(p, call)
+	if err != nil {
+		g.record(m, err.Error())
+		return queuedRefusal(err.Error())
 	}
 	m.Variables = map[string]string{"number": strconv.Itoa(pr.number), "body": body}
 	if !p.has("body") && !p.has("body-file") {
@@ -3290,14 +3249,10 @@ func (g *queuedGitHub) prReview(call queuedCall, head string) queuedAnswer {
 		g.record(m, strings.TrimSpace(refusal.stderr))
 		return *refusal
 	}
-	body := p.value("body")
-	if p.has("body-file") {
-		read, err := g.readInput(p.value("body-file"), call)
-		if err != nil {
-			g.record(m, err.Error())
-			return queuedRefusal(err.Error())
-		}
-		body = string(read)
+	body, err := g.bodyOf(p, call)
+	if err != nil {
+		g.record(m, err.Error())
+		return queuedRefusal(err.Error())
 	}
 	events := map[string]string{"approve": "APPROVE", "comment": "COMMENT", "request-changes": "REQUEST_CHANGES"}
 	var chosen []string
@@ -3372,14 +3327,12 @@ func (g *queuedGitHub) runView(call queuedCall) queuedAnswer {
 		}
 		var b strings.Builder
 		for _, each := range jobs {
-			if p.bools["log-failed"] && each.conclusion != "failure" {
+			if (p.bools["log-failed"] && each.conclusion != "failure") || each.log == "" {
 				continue
 			}
 			step := each.steps()[2].name
 			for _, line := range strings.Split(strings.TrimSuffix(each.log, "\n"), "\n") {
-				if each.log != "" {
-					fmt.Fprintf(&b, "%s\t%s\t%s\n", each.name, step, line)
-				}
+				fmt.Fprintf(&b, "%s\t%s\t%s\n", each.name, step, line)
 			}
 		}
 		return queuedAnswer{stdout: b.String()}
@@ -4287,14 +4240,16 @@ func (g *queuedGitHub) botNode(login string) queuedNode {
 	return queuedNode{"__typename": "Bot", "login": login, "id": queuedNodeID("BOT", login), "url": "https://github.com/apps/" + login}
 }
 
-// commitNode is sha's commit; nil for none.
+// commitNode is sha's commit; nil for none. Its fields read the commit from the origin once, at the
+// first of them a query selects.
 func (g *queuedGitHub) commitNode(sha string) any {
 	if sha == "" {
 		return nil
 	}
+	load := sync.OnceValues(func() (queuedCommit, bool) { return g.commit(sha) })
 	read := func(field func(queuedCommit) any) queuedResolver {
 		return func(map[string]any) (any, string, error) {
-			c, ok := g.commit(sha)
+			c, ok := load()
 			if !ok {
 				return nil, "", queuedUnanswerable{"the commit " + sha}
 			}
@@ -4335,21 +4290,11 @@ func (g *queuedGitHub) rollupNode(sha string) any {
 
 // checkNode is a check run as GraphQL gives it.
 func (g *queuedGitHub) checkNode(check *queuedCheckRun) queuedNode {
-	var conclusion, title, summary any
-	if check.conclusion != "" {
-		conclusion = strings.ToUpper(check.conclusion)
-	}
-	if check.title != "" {
-		title = check.title
-	}
-	if check.summary != "" {
-		summary = check.summary
-	}
 	run := g.runs[check.run]
 	return queuedNode{"__typename": "CheckRun", "id": queuedNodeID("CR", strconv.FormatInt(check.id, 10)), "databaseId": check.id,
-		"name": check.name, "status": strings.ToUpper(check.status), "conclusion": conclusion, "startedAt": queuedTime(check.started),
-		"completedAt": queuedTime(check.completed), "detailsUrl": g.details(check), "url": g.details(check), "title": title,
-		"summary": summary, "text": nil,
+		"name": check.name, "status": strings.ToUpper(check.status), "conclusion": queuedNull(strings.ToUpper(check.conclusion)),
+		"startedAt": queuedTime(check.started), "completedAt": queuedTime(check.completed), "detailsUrl": g.details(check),
+		"url": g.details(check), "title": queuedNull(check.title), "summary": queuedNull(check.summary), "text": nil,
 		"isRequired": queuedResolver(func(map[string]any) (any, string, error) {
 			return slices.Contains(queuedRequired, check.name), "", nil
 		}),
@@ -4491,15 +4436,12 @@ func (g *queuedGitHub) prNode(pr *queuedPR, head string) queuedNode {
 		return func(map[string]any) (any, string, error) { return read(), "", nil }
 	}
 	var entry, mergeCommit, mergedBy any
+	var closedAt time.Time
 	if pr.entry != nil {
 		entry = g.entryNode(pr, pr.entry, head)
 	}
 	if pr.merged {
-		mergeCommit, mergedBy = g.commitNode(pr.mergeCommit), g.botNode(queuedMergerLogin)
-	}
-	closedAt := time.Time{}
-	if pr.merged {
-		closedAt = pr.mergedAt
+		mergeCommit, mergedBy, closedAt = g.commitNode(pr.mergeCommit), g.botNode(queuedMergerLogin), pr.mergedAt
 	}
 	return queuedNode{
 		"__typename": "PullRequest", "id": g.prID(pr.number), "number": pr.number, "title": pr.title, "body": pr.body,
@@ -4521,7 +4463,7 @@ func (g *queuedGitHub) prNode(pr *queuedPR, head string) queuedNode {
 		"mergeQueue":     lazy(func() any { return g.queueNode(head) }),
 		"commits": lazy(func() any {
 			nodes := []any{}
-			for _, sha := range g.prCommits(pr) {
+			for _, sha := range g.prCommits(pr, g.prBase(pr)) {
 				nodes = append(nodes, queuedNode{"__typename": "PullRequestCommit", "id": queuedNodeID("PRC", sha),
 					"url": fmt.Sprintf("%s/pull/%d/commits/%s", g.web(), pr.number, sha), "commit": g.commitNode(sha)})
 			}
@@ -4537,7 +4479,7 @@ func (g *queuedGitHub) prNode(pr *queuedPR, head string) queuedNode {
 				each := file.(map[string]any)
 				nodes = append(nodes, queuedNode{"__typename": "PullRequestChangedFile", "path": each["filename"],
 					"additions": each["additions"], "deletions": each["deletions"],
-					"changeType": map[string]string{"added": "ADDED", "removed": "DELETED", "modified": "MODIFIED", "changed": "CHANGED"}[each["status"].(string)]})
+					"changeType": queuedChangeTypes[each["status"].(string)]})
 			}
 			return queuedConnection("PullRequestChangedFile", nodes)
 		}),
@@ -4578,9 +4520,15 @@ func (g *queuedGitHub) repoNode(head string) queuedNode {
 	}
 }
 
-// queryRoot is the whole answer to a query.
+// queryRoot is the whole answer to a query. Its viewer is the account the merger's token acts as,
+// the implement App's bot, which GitHub's GraphQL names by its login with "[bot]" there, where an
+// actor field names it without (botNode): `gh api graphql -f 'query={viewer{login}}'` on the
+// implement App's installation token, in a Legion pod on 2026-11-30T17:00Z, answered
+// {"data":{"viewer":{"login":"legion-implementer[bot]"}}}. It answers its login and __typename
+// alone.
 func (g *queuedGitHub) queryRoot(head string) queuedNode {
 	return queuedNode{"__typename": "Query",
+		"viewer": queuedNode{"__typename": "Bot", "login": queuedMergerLogin + "[bot]"},
 		"repository": queuedResolver(func(args map[string]any) (any, string, error) {
 			if args != nil {
 				owner, _ := args["owner"].(string)
@@ -4620,7 +4568,7 @@ func queuedSelects(doc *queuedDocument, sel []queuedSelection, names ...string) 
 }
 
 // queuedReadsPullRequest is whether a query reads a pull request itself: repository.pullRequest,
-// or a node by id.
+// or a node by id, in its own selection or in a fragment it spreads.
 func queuedReadsPullRequest(doc *queuedDocument, sel []queuedSelection) bool {
 	for _, s := range sel {
 		switch {
@@ -4634,6 +4582,10 @@ func queuedReadsPullRequest(doc *queuedDocument, sel []queuedSelection) bool {
 			}
 		case s.kind == 'i' && queuedReadsPullRequest(doc, s.sub):
 			return true
+		case s.kind == 's':
+			if fragment, ok := doc.fragments[s.name]; ok && queuedReadsPullRequest(doc, fragment.sub) {
+				return true
+			}
 		}
 	}
 	return false
@@ -4871,7 +4823,7 @@ func (g *queuedGitHub) enqueue(input map[string]any, head string) (queuedNode, s
 		return nil, "UNPROCESSABLE", "Head sha didn't match expected head sha"
 	}
 	var missing []string
-	if !g.approvedPR(pr) {
+	if !queuedApproves(pr.reviews, pr.head) {
 		missing = append(missing, "At least 1 approving review is required by reviewers with write access.")
 	}
 	for _, name := range queuedRequired {

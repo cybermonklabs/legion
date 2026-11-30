@@ -88,6 +88,22 @@ require_dispatch_cli() {
   export LEGION_E2E_REPO_ROOT="$root"
 }
 
+# check_jj fails the run unless the jj the daemon runs is 0.38 or later: LEGION_JJ_PATH where it is
+# set, which the daemon reads first (packages/daemon/internal/daemon/tools.go, toolEnv), and the jj
+# on PATH otherwise. approved-version-news.sh and merger-queued-conflict.sh call it in their
+# arguments checks: each of their runs boots the whole daemon over the tmux runtime with a project,
+# and its boot refuses a jj older than that (tools.go, minimumJJ), deep inside a driver the run has
+# built by then. The release is read as the daemon reads it: `jj <major>.<minor>.<patch>` opening
+# the first line of `jj --version`, a build's suffix after it ignored.
+check_jj() {
+  local jj=${LEGION_JJ_PATH:-jj} said
+  said=$("$jj" --version 2>/dev/null) || fail "$jj --version failed, so this run cannot tell its jj is 0.38 or later"
+  [[ "$said" =~ ^jj\ ([0-9]+)\.([0-9]+)\.[0-9]+ ]] ||
+    fail "$jj --version printed '${said%%$'\n'*}', which names no release, so this run cannot tell its jj is 0.38 or later"
+  ((BASH_REMATCH[1] > 0 || BASH_REMATCH[2] >= 38)) ||
+    fail "$jj is jj ${BASH_REMATCH[1]}.${BASH_REMATCH[2]}, below 0.38, the oldest jj the daemon's boot starts with"
+}
+
 # The nats-server the run installs when the caller names none: the hub's v2.15.1, the version
 # packages/envoy/go.mod pins. The daemon refuses a nats-server below v2.11.12, v2.12.4 or v2.14.0
 # (packages/envoy/natsversion).

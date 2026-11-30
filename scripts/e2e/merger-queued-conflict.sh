@@ -14,13 +14,16 @@
 # a state directory and a Dispatch project of its own, and seeds one root issue in merging with its
 # merger alone, on the pull request of one scenario: a bare origin under the run's own temporary
 # directory, the merger's jj workspace on it, and Dispatch's records of the task's steps and of its
-# retro, each passed. Every gh the merger runs reaches the driver's stand-in
-# (merger_queued_conflict_github_live_test.go), a GitHub of that one repository: it answers the
-# reads and mutations the prompt names in the shape GitHub gives, from the scenario's recorded
-# case, moves the case on at the session's watch reads of the queue, and records each mutation with
-# the state of the pull request when it arrived. Each scenario is a recorded case of c-queued-live,
-# a pull request approved with its checks passed whose entry stands UNMERGEABLE at position 2
-# behind an entry that awaits its checks:
+# retro, each passed. The daemon mints each App's lease from a stand-in token source whose identity
+# is that App's bot at its noreply address, so its launch gives the merger's pane the implement
+# App's bot, legion-implementer[bot], to commit as, and the table of role identities that
+# `legion jj`'s push step reads, as a real App's lease does. Every gh the merger runs reaches the
+# driver's stand-in (merger_queued_conflict_github_live_test.go), a GitHub of that one repository:
+# it answers the reads and mutations the prompt names in the shape GitHub gives, from the
+# scenario's recorded case, moves the case on at the session's watch reads of the queue, and
+# records each mutation with the state of the pull request when it arrived. Each scenario is a
+# recorded case of c-queued-live, a pull request approved with its checks passed whose entry stands
+# UNMERGEABLE at position 2 behind an entry that awaits its checks:
 #   - conflict: the head conflicts with main's tip, and the merger passes when it takes the entry
 #     out, pushes a merge of the head and main's tip whose tree holds no conflict marker, comments
 #     on the issue with the rule's opening (`Merge queue entry UNMERGEABLE at`), tells the
@@ -109,14 +112,16 @@
 # output (panes/) and each run's session transcripts (transcripts/). Nothing reaches github.com or
 # a deployed Dispatch.
 #
-# The driver reads the key file at the start of each run and gives the key to that run's panes'
-# environment alone. This script exports no key and prints none, and it unsets the caller's
-# ANTHROPIC_API_KEY, so no build, broker or service it starts holds one. key_leaks, the one function
-# here that reads the key, turns the shell's xtrace off for itself, and the loopback guard reads
-# LEGION_TEST_PG_DSN by its name (require_loopback_env), so a run under `bash -x` traces no part of
-# the key or the DSN. After the runs, the key-leak check counts in the evidence directory, without
-# printing them, the key's first 8 characters, or, for a key that is a JWT, its header, and fails
-# the run on any.
+# The driver gives the key file's key to each run's panes' environment alone. The driver reads the
+# file at each run's start, so a caller whose key is a token that ends keeps a fresh one in the
+# file, as a Job of the builds namespace, which mounts no key, does with the pod's own identity
+# token for the gateway's audience. This script exports no key and prints none, and it unsets the
+# caller's ANTHROPIC_API_KEY, so no build, broker or service it starts holds one. key_leaks, the
+# one function here that reads the key, turns the shell's xtrace off for itself, and the loopback
+# guard reads LEGION_TEST_PG_DSN by its name (require_loopback_env), so a run under `bash -x`
+# traces no part of the key or the DSN. After the runs, the key-leak check counts in the evidence
+# directory, without printing them, the key's first 8 characters, or, for a key that is a JWT, its
+# header, and fails the run on any.
 #
 # Exit 0 is a pass, or a measurement that reached its end; exit 2 is an input of the caller's the
 # run refuses, here, in the plan check or in the lib's prerequisites; exit 1 is every other
@@ -173,21 +178,6 @@ finish() {
     passed="merger queued conflict e2e: $verdict in $((SECONDS - queued_started))s ($said, evidence: $queued_evidence)"
   run_verdict "$status" "$passed" \
     "merger queued conflict e2e: FAIL at $check after $((SECONDS - queued_started))s ($said, evidence: $queued_evidence)"
-}
-
-# check_jj fails the run unless the jj the daemon runs is 0.38 or later: LEGION_JJ_PATH where it is
-# set, which the daemon reads first (packages/daemon/internal/daemon/tools.go, toolEnv), and the jj
-# on PATH otherwise. Each run boots the whole daemon over the tmux runtime with a project, and its
-# boot refuses a jj older than that (tools.go, minimumJJ), deep inside a driver this run has built
-# by then. The release is read as the daemon reads it: `jj <major>.<minor>.<patch>` opening the
-# first line of `jj --version`, a build's suffix after it ignored.
-check_jj() {
-  local jj=${LEGION_JJ_PATH:-jj} said
-  said=$("$jj" --version 2>/dev/null) || fail "$jj --version failed, so this run cannot tell its jj is 0.38 or later"
-  [[ "$said" =~ ^jj\ ([0-9]+)\.([0-9]+)\.[0-9]+ ]] ||
-    fail "$jj --version printed '${said%%$'\n'*}', which names no release, so this run cannot tell its jj is 0.38 or later"
-  ((BASH_REMATCH[1] > 0 || BASH_REMATCH[2] >= 38)) ||
-    fail "$jj is jj ${BASH_REMATCH[1]}.${BASH_REMATCH[2]}, below 0.38, the oldest jj the daemon's boot starts with"
 }
 
 # key_leaks prints how many times the key in key_file, or a part of it, occurs in the evidence

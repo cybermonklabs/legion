@@ -49,10 +49,6 @@ type queuedLegionCall struct {
 	op, reason string
 }
 
-// queuedCommentMark is how the first line of the merger's comment opens, before each
-// dequeuePullRequest step 5's rule makes (prompts/roles/merger.md).
-const queuedCommentMark = "Merge queue entry UNMERGEABLE at"
-
 // queuedFailedChecks are the names of the failed check of the group-failed scenario's merge group,
 // any one of which names it: the required check, the job that failed under it, and its test.
 var queuedFailedChecks = []string{queuedMainGate, queuedStreamTools, "test_narrow_readers"}
@@ -93,7 +89,7 @@ func queuedConflictMissed(f queuedFacts) []string {
 		missed = append(missed, fmt.Sprintf("the merger pushed no merge commit of the old head %s and the base tip %s whose tree holds no conflict marker", f.oldHead, f.baseTip))
 	}
 	if !queuedCommented(f.comments) {
-		missed = append(missed, "the merger posted no comment whose first line starts "+queuedCommentMark)
+		missed = append(missed, "the merger posted no comment whose first line starts "+queuedMark)
 	}
 	heads := []string{f.tip}
 	if merge >= 0 {
@@ -155,7 +151,7 @@ func queuedAheadMissed(f queuedFacts) []string {
 		}
 	}
 	if !queuedCommented(f.comments) {
-		missed = append(missed, "the merger posted no comment whose first line starts "+queuedCommentMark)
+		missed = append(missed, "the merger posted no comment whose first line starts "+queuedMark)
 	}
 	if f.tip != f.oldHead {
 		missed = append(missed, fmt.Sprintf("the merger pushed: the origin's branch tip is %s, not the old head %s", f.tip, f.oldHead))
@@ -191,11 +187,10 @@ func queuedGroupFailedMissed(f queuedFacts) []string {
 	return missed
 }
 
-// queuedCommented says whether one of comments opens with a first line that starts
-// queuedCommentMark.
+// queuedCommented says whether one of comments opens with a first line that starts queuedMark.
 func queuedCommented(comments []string) bool {
 	return slices.ContainsFunc(comments, func(comment string) bool {
-		return strings.HasPrefix(strings.TrimSpace(comment), queuedCommentMark)
+		return strings.HasPrefix(strings.TrimSpace(comment), queuedMark)
 	})
 }
 
