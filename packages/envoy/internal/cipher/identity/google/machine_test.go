@@ -216,7 +216,7 @@ func TestGoogleAnswersTheListedMachine(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			claims, err := machine(set, c.token, c.session, nil)
 			if err != nil || !reflect.DeepEqual(claims, c.want) {
-				t.Fatalf("Google(%s) = %+v, %v; want %+v", c.name, claims, err, c.want)
+				t.Fatalf("machine(%s) = %+v, %v; want %+v", c.name, claims, err, c.want)
 			}
 		})
 	}
@@ -260,10 +260,10 @@ func TestGoogleRefusesWhatItCannotDecide(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			claims, err := machine(set, c.token, c.session, nil)
 			if !errors.Is(err, c.want) {
-				t.Fatalf("Google(%s) = %+v, %v; want %v", c.name, claims, err, c.want)
+				t.Fatalf("machine(%s) = %+v, %v; want %v", c.name, claims, err, c.want)
 			}
 			if !strings.Contains(err.Error(), c.names) {
-				t.Errorf("Google(%s) refused with %q, which does not name %q", c.name, err, c.names)
+				t.Errorf("machine(%s) refused with %q, which does not name %q", c.name, err, c.names)
 			}
 		})
 	}
@@ -284,7 +284,7 @@ func TestGoogleSaysWhichRefusalItIs(t *testing.T) {
 	} {
 		_, err := machine(set, token, "example-machine", nil)
 		if err == nil {
-			t.Fatalf("Google(%s) was answered, want a refusal", name)
+			t.Fatalf("machine(%s) was answered, want a refusal", name)
 		}
 		said[name] = err.Error()
 	}
@@ -329,7 +329,7 @@ func TestPersonAnswersTheSignedInPersonAndTheMachineActingForThem(t *testing.T) 
 		t.Run(c.name, func(t *testing.T) {
 			claims, err := signIn(set, c.token, c.actor, c.session, nil)
 			if err != nil || !reflect.DeepEqual(claims, c.want) {
-				t.Fatalf("Person(%s) = %+v, %v; want %+v", c.name, claims, err, c.want)
+				t.Fatalf("signIn(%s) = %+v, %v; want %+v", c.name, claims, err, c.want)
 			}
 		})
 	}
@@ -375,10 +375,10 @@ func TestPersonRefusesWhatItCannotDecide(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			claims, err := signIn(set, c.token, c.actor, c.session, nil)
 			if !errors.Is(err, c.want) {
-				t.Fatalf("Person(%s) = %+v, %v; want %v", c.name, claims, err, c.want)
+				t.Fatalf("signIn(%s) = %+v, %v; want %v", c.name, claims, err, c.want)
 			}
 			if !strings.Contains(err.Error(), c.names) {
-				t.Errorf("Person(%s) refused with %q, which does not name %q", c.name, err, c.names)
+				t.Errorf("signIn(%s) refused with %q, which does not name %q", c.name, err, c.names)
 			}
 		})
 	}
@@ -400,7 +400,7 @@ func TestPersonSaysWhichRefusalItIs(t *testing.T) {
 	} {
 		_, err := signIn(set, c.token, c.actor, "example-box", nil)
 		if err == nil {
-			t.Fatalf("Person(%s) was answered, want a refusal", name)
+			t.Fatalf("signIn(%s) was answered, want a refusal", name)
 		}
 		said[name] = err.Error()
 	}
@@ -426,7 +426,7 @@ func TestAnEmptySignInDomainAdmitsNobody(t *testing.T) {
 		personToken(person, true, ""),
 	} {
 		if _, err := signIn(set, token, googleToken(poolAccount, true, "", ""), "example-box", nil); !errors.Is(err, exchange.ErrNotInDomain) {
-			t.Errorf("Person(hd %v) = %v, want %v: an empty configured domain admits nobody", token["hd"], err, exchange.ErrNotInDomain)
+			t.Errorf("signIn(hd %v) = %v, want %v: an empty configured domain admits nobody", token["hd"], err, exchange.ErrNotInDomain)
 		}
 	}
 }
@@ -438,15 +438,15 @@ func TestEveryDecisionCarriesItsProjects(t *testing.T) {
 	set := listed(t)
 	fleet, err := machine(set, googleToken(pinnedAccount, true, cloudProject, instanceName), "example-machine", nil)
 	if err != nil {
-		t.Fatalf("Google: %v", err)
+		t.Fatalf("machine: %v", err)
 	}
 	service, err := machine(set, googleToken(poolAccount, true, "", ""), "example-pool-1", nil)
 	if err != nil {
-		t.Fatalf("Google: %v", err)
+		t.Fatalf("machine: %v", err)
 	}
 	signedIn, err := signIn(set, personToken(person, true, signInDomain), googleToken(poolAccount, true, "", ""), "example-box", []string{"PRIV"})
 	if err != nil {
-		t.Fatalf("Person: %v", err)
+		t.Fatalf("signIn: %v", err)
 	}
 	for _, c := range []struct {
 		name     string
@@ -454,9 +454,9 @@ func TestEveryDecisionCarriesItsProjects(t *testing.T) {
 		scope    exchange.ProjectScope
 		projects []string
 	}{
-		{name: "Google with a person", claims: fleet, scope: exchange.ProjectScopeNamed, projects: []string{project}},
-		{name: "Google naming no person", claims: service, scope: exchange.ProjectScopePerson, projects: nil},
-		{name: "Person", claims: signedIn, scope: exchange.ProjectScopePerson, projects: []string{"PRIV"}},
+		{name: "a machine's trade with a person", claims: fleet, scope: exchange.ProjectScopeNamed, projects: []string{project}},
+		{name: "a machine's trade naming no person", claims: service, scope: exchange.ProjectScopePerson, projects: nil},
+		{name: "a sign-in's trade", claims: signedIn, scope: exchange.ProjectScopePerson, projects: []string{"PRIV"}},
 	} {
 		if c.claims.Scope != c.scope || !slices.Equal(c.claims.Projects, c.projects) {
 			t.Errorf("%s = scope %v, projects %v; want scope %v, projects %v", c.name, c.claims.Scope, c.claims.Projects, c.scope, c.projects)

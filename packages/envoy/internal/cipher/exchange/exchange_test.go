@@ -322,12 +322,12 @@ func TestAnAccountEntryMayNameNoPerson(t *testing.T) {
 	claims, err := set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(workerAccount, podUID), Session: "public-session-1", Projects: nil})
 	want := exchange.Claims{Session: "public-session-1", Service: workerAccount, Scope: exchange.ProjectScopeNamed, Principal: workerPrincipal, Instance: podUID}
 	if err != nil || !reflect.DeepEqual(claims, want) {
-		t.Fatalf("Pod under an entry naming no person = %+v, %v; want %+v: named, no person, no project, the account as its service", claims, err, want)
+		t.Fatalf("decide(a pod's trade under an entry naming no person) = %+v, %v; want %+v: named, no person, no project, the account as its service", claims, err, want)
 	}
 	fixed, err := set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(daemonAccount, podUID), Session: "", Projects: nil})
 	wantFixed := exchange.Claims{Session: fixedSession, Service: daemonAccount, Scope: exchange.ProjectScopeNamed, Principal: daemonPrincipal}
 	if err != nil || !reflect.DeepEqual(fixed, wantFixed) {
-		t.Fatalf("Pod under an entry naming no person that fixes its session = %+v, %v; want %+v", fixed, err, wantFixed)
+		t.Fatalf("decide(a pod's trade under an entry naming no person that fixes its session) = %+v, %v; want %+v", fixed, err, wantFixed)
 	}
 	if got := set.Reservations(); !reflect.DeepEqual(got, []exchange.Reservation{{Session: fixedSession, Principal: daemonPrincipal}}) {
 		t.Fatalf("Reservations = %v, want the fixed session held for %s", got, daemonPrincipal)
@@ -509,8 +509,8 @@ func TestMachineActsForTheApproverAndWritesEveryProjectThePersonMay(t *testing.T
 // is. A read entry's decision says that it writes nothing, carries no project, and reads apart
 // from the zero value in a refusal or a log line too. A job entry's decision carries its entry's
 // scope and whole list, the public scope included, which reads apart from every other in a
-// refusal or a log line. A person's own credential (Machine of a member not restricted, and
-// Person here) is never named: a restricted member's machine login is the one person's
+// refusal or a log line. A person's own credential (Set.Machine of a member not restricted, and a
+// sign-in's trade here) is never named: a restricted member's machine login is the one person's
 // credential decided named (TestARestrictedMembersMachineLoginIsNamedToItsOneProject), and
 // Dispatch holds such a token to its account as it holds the person scope's, telling it from an
 // operator entry's by the credential its trade recorded.
@@ -518,23 +518,23 @@ func TestEveryDecisionCarriesItsProjects(t *testing.T) {
 	set := listed(t)
 	pod, err := set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(workerAccount, podUID), Session: "implementer-g1", Projects: nil})
 	if err != nil {
-		t.Fatalf("Pod: %v", err)
+		t.Fatalf("decide(a pod's trade): %v", err)
 	}
 	run, err := set.decide(identity.Trade{TokenType: github.SubjectTokenType, Subject: workflowToken(repository, runRef(workflow), runRef(workflow), ref), Session: "release-bot", Projects: nil})
 	if err != nil {
-		t.Fatalf("Workflow: %v", err)
+		t.Fatalf("decide(a run's trade): %v", err)
 	}
 	read, err := set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(readerAccount, podUID), Session: "", Projects: nil})
 	if err != nil {
-		t.Fatalf("Pod of the read account: %v", err)
+		t.Fatalf("decide(a pod's trade of the read account): %v", err)
 	}
 	fleet, err := set.decide(identity.Trade{TokenType: google.SubjectTokenType, Subject: googleToken(pinnedAccount, true, cloudProject, instanceName), Session: "example-machine", Projects: nil})
 	if err != nil {
-		t.Fatalf("Google: %v", err)
+		t.Fatalf("decide(a machine's trade): %v", err)
 	}
 	service, err := set.decide(identity.Trade{TokenType: google.SubjectTokenType, Subject: googleToken(poolAccount, true, "", ""), Session: "example-pool-1", Projects: nil})
 	if err != nil {
-		t.Fatalf("Google: %v", err)
+		t.Fatalf("decide(a machine's trade): %v", err)
 	}
 	machine, err := set.Machine(credentialID, person, "ada-devbox", []string{"PRIV", "PUB"}, exchange.ApproverUnrestricted, nil)
 	if err != nil {
@@ -542,23 +542,23 @@ func TestEveryDecisionCarriesItsProjects(t *testing.T) {
 	}
 	signIn, err := set.decide(identity.Trade{TokenType: google.PersonTokenType, Subject: personToken(person, true, signInDomain), Actor: googleToken(poolAccount, true, "", ""), Session: "example-box", Projects: []string{"PRIV"}})
 	if err != nil {
-		t.Fatalf("Person: %v", err)
+		t.Fatalf("decide(a sign-in's trade): %v", err)
 	}
 	jobPod, err := set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(jobAccount, podUID), Session: "example-job-1", Projects: nil})
 	if err != nil {
-		t.Fatalf("Pod of a named job account: %v", err)
+		t.Fatalf("decide(a pod's trade of a named job account): %v", err)
 	}
 	publicPod, err := set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(publicJobAccount, podUID), Session: "example-job-2", Projects: nil})
 	if err != nil {
-		t.Fatalf("Pod of a public job account: %v", err)
+		t.Fatalf("decide(a pod's trade of a public job account): %v", err)
 	}
 	jobRun, err := set.decide(identity.Trade{TokenType: github.SubjectTokenType, Subject: actionsToken(repository, jobWorkflow, ref), Session: "example-run-1", Projects: nil})
 	if err != nil {
-		t.Fatalf("Workflow of a public job: %v", err)
+		t.Fatalf("decide(a run's trade of a public job): %v", err)
 	}
 	jobMachine, err := set.decide(identity.Trade{TokenType: google.SubjectTokenType, Subject: googleToken(fixedJobMachineAccount, true, cloudProject, instanceName), Session: "", Projects: nil})
 	if err != nil {
-		t.Fatalf("Google of a named job: %v", err)
+		t.Fatalf("decide(a machine's trade of a named job): %v", err)
 	}
 	for _, c := range []struct {
 		name     string
@@ -566,17 +566,17 @@ func TestEveryDecisionCarriesItsProjects(t *testing.T) {
 		scope    exchange.ProjectScope
 		projects []string
 	}{
-		{name: "Pod", claims: pod, scope: exchange.ProjectScopeNamed, projects: []string{project}},
-		{name: "Workflow", claims: run, scope: exchange.ProjectScopeNamed, projects: []string{project}},
-		{name: "Google with a person", claims: fleet, scope: exchange.ProjectScopeNamed, projects: []string{project}},
-		{name: "Google naming no person", claims: service, scope: exchange.ProjectScopePerson, projects: nil},
-		{name: "Machine", claims: machine, scope: exchange.ProjectScopePerson, projects: []string{"PRIV", "PUB"}},
-		{name: "Person", claims: signIn, scope: exchange.ProjectScopePerson, projects: []string{"PRIV"}},
-		{name: "Pod of the read account", claims: read, scope: exchange.ProjectScopeNone, projects: nil},
-		{name: "Pod of a named job account", claims: jobPod, scope: exchange.ProjectScopeNamed, projects: []string{project}},
-		{name: "Pod of a public job account", claims: publicPod, scope: exchange.ProjectScopePublic, projects: []string{privA, privB}},
-		{name: "Workflow of a public job", claims: jobRun, scope: exchange.ProjectScopePublic, projects: []string{privA, privB}},
-		{name: "Google of a named job", claims: jobMachine, scope: exchange.ProjectScopeNamed, projects: []string{project}},
+		{name: "a pod's trade", claims: pod, scope: exchange.ProjectScopeNamed, projects: []string{project}},
+		{name: "a run's trade", claims: run, scope: exchange.ProjectScopeNamed, projects: []string{project}},
+		{name: "a machine's trade with a person", claims: fleet, scope: exchange.ProjectScopeNamed, projects: []string{project}},
+		{name: "a machine's trade naming no person", claims: service, scope: exchange.ProjectScopePerson, projects: nil},
+		{name: "Set.Machine", claims: machine, scope: exchange.ProjectScopePerson, projects: []string{"PRIV", "PUB"}},
+		{name: "a sign-in's trade", claims: signIn, scope: exchange.ProjectScopePerson, projects: []string{"PRIV"}},
+		{name: "a pod's trade of the read account", claims: read, scope: exchange.ProjectScopeNone, projects: nil},
+		{name: "a pod's trade of a named job account", claims: jobPod, scope: exchange.ProjectScopeNamed, projects: []string{project}},
+		{name: "a pod's trade of a public job account", claims: publicPod, scope: exchange.ProjectScopePublic, projects: []string{privA, privB}},
+		{name: "a run's trade of a public job", claims: jobRun, scope: exchange.ProjectScopePublic, projects: []string{privA, privB}},
+		{name: "a machine's trade of a named job", claims: jobMachine, scope: exchange.ProjectScopeNamed, projects: []string{project}},
 	} {
 		if c.claims.Scope != c.scope || !slices.Equal(c.claims.Projects, c.projects) {
 			t.Errorf("%s = scope %v, projects %v; want scope %v, projects %v", c.name, c.claims.Scope, c.claims.Projects, c.scope, c.projects)

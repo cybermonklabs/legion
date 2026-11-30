@@ -157,7 +157,7 @@ func TestNewSetTakesTheSameAccountAndWorkflowKeyTwiceApart(t *testing.T) {
 	}{{ref, project}, {"refs/heads/release", "OTHER"}} {
 		claims, err := decide(set, workflowToken(repository, repository+"/"+workflow+"@"+c.gitRef, repository+"/"+workflow+"@"+c.gitRef, c.gitRef), "release-bot", nil)
 		if err != nil || !slices.Equal(claims.Projects, []string{c.want}) {
-			t.Errorf("Workflow(on %s) = %+v, %v; want the projects [%s]", c.gitRef, claims, err, c.want)
+			t.Errorf("decide(a run's trade, on %s) = %+v, %v; want the projects [%s]", c.gitRef, claims, err, c.want)
 		}
 	}
 }
@@ -174,7 +174,7 @@ func TestNewSetTakesAManagedUsersRepository(t *testing.T) {
 	run := managed + "/" + workflow + "@" + ref
 	claims, err := decide(set, workflowToken(managed, run, run, ref), "release-bot", nil)
 	if err != nil || !slices.Equal(claims.Projects, []string{project}) || claims.Person != person {
-		t.Errorf("Workflow(a run of %s) = %+v, %v; want the projects [%s] for %s", managed, claims, err, project, person)
+		t.Errorf("decide(a run's trade, a run of %s) = %+v, %v; want the projects [%s] for %s", managed, claims, err, project, person)
 	}
 }
 
@@ -209,7 +209,7 @@ func TestWorkflowAnswersTheListedRun(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			claims, err := decide(set, c.token, c.session, nil)
 			if err != nil || !reflect.DeepEqual(claims, c.want) {
-				t.Fatalf("Workflow(%s) = %+v, %v; want %+v", c.name, claims, err, c.want)
+				t.Fatalf("decide(a run's trade, %s) = %+v, %v; want %+v", c.name, claims, err, c.want)
 			}
 		})
 	}
@@ -254,10 +254,10 @@ func TestWorkflowRefusesWhatItCannotDecide(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			claims, err := decide(set, c.token, c.session, nil)
 			if !errors.Is(err, c.want) {
-				t.Fatalf("Workflow(%s) = %+v, %v; want %v", c.name, claims, err, c.want)
+				t.Fatalf("decide(a run's trade, %s) = %+v, %v; want %v", c.name, claims, err, c.want)
 			}
 			if !strings.Contains(err.Error(), c.names) {
-				t.Errorf("Workflow(%s) refused with %q, which does not name %q", c.name, err, c.names)
+				t.Errorf("decide(a run's trade, %s) refused with %q, which does not name %q", c.name, err, c.names)
 			}
 		})
 	}
@@ -268,9 +268,9 @@ func TestWorkflowRefusesWhatItCannotDecide(t *testing.T) {
 func TestEveryDecisionCarriesItsProjects(t *testing.T) {
 	run, err := decide(listed(t), workflowToken(repository, runRef(workflow), runRef(workflow), ref), "release-bot", nil)
 	if err != nil {
-		t.Fatalf("Workflow: %v", err)
+		t.Fatalf("decide(a run's trade): %v", err)
 	}
 	if run.Scope != exchange.ProjectScopeNamed || !slices.Equal(run.Projects, []string{project}) {
-		t.Errorf("Workflow = scope %v, projects %v; want scope %v, projects %v", run.Scope, run.Projects, exchange.ProjectScopeNamed, []string{project})
+		t.Errorf("decide(a run's trade) = scope %v, projects %v; want scope %v, projects %v", run.Scope, run.Projects, exchange.ProjectScopeNamed, []string{project})
 	}
 }

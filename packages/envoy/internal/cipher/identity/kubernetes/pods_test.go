@@ -167,7 +167,7 @@ func TestAnAccountEntryWithNoProjectNamesNone(t *testing.T) {
 	claims, err := decide(p, podToken(workerAccount, podUID), "public-session-1", nil)
 	want := exchange.Claims{Session: "public-session-1", Person: person, Scope: exchange.ProjectScopeNamed, Principal: workerPrincipal, Instance: podUID}
 	if err != nil || !reflect.DeepEqual(claims, want) {
-		t.Fatalf("Pod under an entry naming no project = %+v, %v; want %+v: named, its person, no project", claims, err, want)
+		t.Fatalf("decide(a pod's trade under an entry naming no project) = %+v, %v; want %+v: named, its person, no project", claims, err, want)
 	}
 	if _, err := decide(p, podToken(workerAccount, podUID), "public-session-1", []string{project}); !errors.Is(err, exchange.ErrProjectsFixed) {
 		t.Fatalf("a request naming %s under an entry naming none = %v, want ErrProjectsFixed", project, err)
@@ -235,7 +235,7 @@ func TestPodAnswersTheListedAccount(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			claims, err := decide(set, c.token, c.session, nil)
 			if err != nil || !reflect.DeepEqual(claims, c.want) {
-				t.Fatalf("Pod(%s) = %+v, %v; want %+v", c.name, claims, err, c.want)
+				t.Fatalf("decide(a pod's trade, %s) = %+v, %v; want %+v", c.name, claims, err, c.want)
 			}
 		})
 	}
@@ -273,10 +273,10 @@ func TestPodRefusesWhatItCannotDecide(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			claims, err := decide(set, c.token, c.session, nil)
 			if !errors.Is(err, c.want) {
-				t.Fatalf("Pod(%s) = %+v, %v; want %v", c.name, claims, err, c.want)
+				t.Fatalf("decide(a pod's trade, %s) = %+v, %v; want %v", c.name, claims, err, c.want)
 			}
 			if !strings.Contains(err.Error(), c.names) {
-				t.Errorf("Pod(%s) refused with %q, which does not name %q", c.name, err, c.names)
+				t.Errorf("decide(a pod's trade, %s) refused with %q, which does not name %q", c.name, err, c.names)
 			}
 		})
 	}
@@ -333,10 +333,10 @@ func TestPodNeverRepeatsAnUnusableSessionName(t *testing.T) {
 	const unusable = "implementer\x00g1"
 	_, err := decide(set, podToken(workerAccount, podUID), unusable, nil)
 	if !errors.Is(err, exchange.ErrSessionInvalid) {
-		t.Fatalf("Pod(an unprintable session) = %v, want ErrSessionInvalid", err)
+		t.Fatalf("decide(a pod's trade, an unprintable session) = %v, want ErrSessionInvalid", err)
 	}
 	if strings.Contains(err.Error(), unusable) {
-		t.Errorf("Pod refused with %q, which repeats what the request sent", err)
+		t.Errorf("decide(a pod's trade) refused with %q, which repeats what the request sent", err)
 	}
 }
 
@@ -347,11 +347,11 @@ func TestEveryDecisionCarriesItsProjects(t *testing.T) {
 	set := listed(t)
 	pod, err := decide(set, podToken(workerAccount, podUID), "implementer-g1", nil)
 	if err != nil {
-		t.Fatalf("Pod: %v", err)
+		t.Fatalf("decide(a pod's trade): %v", err)
 	}
 	read, err := decide(set, podToken(readerAccount, podUID), "", nil)
 	if err != nil {
-		t.Fatalf("Pod of the read account: %v", err)
+		t.Fatalf("decide(a pod's trade of the read account): %v", err)
 	}
 	for _, c := range []struct {
 		name     string
@@ -359,8 +359,8 @@ func TestEveryDecisionCarriesItsProjects(t *testing.T) {
 		scope    exchange.ProjectScope
 		projects []string
 	}{
-		{name: "Pod", claims: pod, scope: exchange.ProjectScopeNamed, projects: []string{project}},
-		{name: "Pod of the read account", claims: read, scope: exchange.ProjectScopeNone, projects: nil},
+		{name: "a pod's trade", claims: pod, scope: exchange.ProjectScopeNamed, projects: []string{project}},
+		{name: "a pod's trade of the read account", claims: read, scope: exchange.ProjectScopeNone, projects: nil},
 	} {
 		if c.claims.Scope != c.scope || !slices.Equal(c.claims.Projects, c.projects) {
 			t.Errorf("%s = scope %v, projects %v; want scope %v, projects %v", c.name, c.claims.Scope, c.claims.Projects, c.scope, c.projects)
@@ -373,6 +373,6 @@ func TestSessionAtTheCapIsUsable(t *testing.T) {
 	name := strings.Repeat("s", exchange.MaxSessionBytes)
 	claims, err := decide(set, podToken(workerAccount, podUID), name, nil)
 	if err != nil || claims.Session != name {
-		t.Fatalf("Pod(a session of exactly %d bytes) = %+v, %v; want it answered", exchange.MaxSessionBytes, claims, err)
+		t.Fatalf("decide(a pod's trade, a session of exactly %d bytes) = %+v, %v; want it answered", exchange.MaxSessionBytes, claims, err)
 	}
 }
