@@ -668,10 +668,10 @@ func (e *executor) environment(js *jobState, s *Step, actionPath string, files, 
 func readFileCommands(files map[string]string) (stepEffect, error) {
 	var effect stepEffect
 	var err error
-	if effect.outputs, err = readKeyValues(files["GITHUB_OUTPUT"]); err != nil {
+	if effect.outputs, err = ReadKeyValues(files["GITHUB_OUTPUT"]); err != nil {
 		return effect, err
 	}
-	if effect.env, err = readKeyValues(files["GITHUB_ENV"]); err != nil {
+	if effect.env, err = ReadKeyValues(files["GITHUB_ENV"]); err != nil {
 		return effect, err
 	}
 	raw, err := os.ReadFile(files["GITHUB_PATH"])
@@ -686,9 +686,10 @@ func readFileCommands(files map[string]string) (stepEffect, error) {
 	return effect, nil
 }
 
-// readKeyValues reads a file command's `name=value` and `name<<DELIMITER` lines:
+// ReadKeyValues reads a file command's `name=value` and `name<<DELIMITER` lines, as a runner
+// reads GITHUB_OUTPUT and GITHUB_ENV:
 // https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#multiline-strings.
-func readKeyValues(path string) (map[string]string, error) {
+func ReadKeyValues(path string) (map[string]string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err

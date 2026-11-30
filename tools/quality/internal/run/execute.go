@@ -424,6 +424,8 @@ func (e *executor) runNode(ctx context.Context, n *node) {
 // needs and inputs, in the local view and in CI's.
 func (e *executor) jobContexts(n *node) (Contexts, Contexts, error) {
 	c := e.sel.Contexts.Clone()
+	c.Github = maps.Clone(c.Github)
+	c.Github["job"] = n.job.ID
 	c.Env = map[string]string{}
 	c.Needs = map[string]Need{}
 	c.Steps = map[string]StepState{}
