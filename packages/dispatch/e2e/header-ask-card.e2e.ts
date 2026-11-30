@@ -44,10 +44,12 @@ import {
   retractAsk,
   SETTLED_WORDS,
   SHORT_QUESTION,
+  seedAnsweredQuestion,
   seedApprovalOfTwo,
   seedApprovalWithReplies,
   seedCardShapes,
   seedCardState,
+  seedDecisionBlock,
   seedEachStatus,
   seedEightOptions,
   seedHeaderState,
@@ -58,6 +60,7 @@ import {
   seedR1Shapes,
   seedRootIssue,
   seedRootWithLinks,
+  seedThreeOpenQuestions,
 } from "./header-ask-card-seed";
 import {
   dragDividerTo,
@@ -640,6 +643,527 @@ test("row 10: in the Inbox's reading pane the card takes the pane's whole width 
         seed.askId,
         `at ${width} px with the divider dragged to ${place}`
       );
+    }
+  }
+});
+
+/** The parts of a card, in the order they must stand: each is drawn, and each stands at or
+ *  under the top of the one before it. */
+async function expectStacked(
+  parts: readonly (readonly [string, Locator])[],
+  named: string
+): Promise<void> {
+  const boxes: { bottom: number; name: string; top: number }[] = [];
+  for (const [name, part] of parts) {
+    await expect(part, `${named}: ${name}`).toBeVisible();
+    const box = await boxOf(part, `${named}: ${name}`);
+    boxes.push({ bottom: box.y + box.height, name, top: box.y });
+  }
+  for (let at = 1; at < boxes.length; at += 1) {
+    const above = boxes[at - 1];
+    const below = boxes[at];
+    if (above === undefined || below === undefined) continue;
+    expect(
+      below.top,
+      `${named}: ${below.name} does not stand under ${above.name}, which ends at ${Math.round(above.bottom)} px`
+    ).toBeGreaterThanOrEqual(above.bottom - 1);
+  }
+}
+
+/** The card the Inbox's reading column draws for `askId`. */
+function inboxCard(page: Page, askId: string): Locator {
+  return page.locator(`[data-ask-card="${askId}"]`).filter({ visible: true }).first();
+}
+
+/** Every ask body the page draws stands inside a card that draws the new head: the old card
+ *  drew the body with no frame of its own around it (c-fixes row 11). */
+async function expectEveryBodyInACard(page: Page, named: string): Promise<void> {
+  const loose = await page.evaluate(() =>
+    [...document.querySelectorAll("[data-ask-body]")]
+      .filter((body) => {
+        if (body.getClientRects().length === 0) return false;
+        const card = body.closest("[data-ask-card]");
+        return card === null || card.querySelector("[data-ask-card-head]") === null;
+      })
+      .map((body) => body.textContent?.trim().slice(0, 40) ?? "")
+  );
+  expect(loose, `${named}: an ask body drawn outside the new card`).toEqual([]);
+}
+
+test("row 11: every open question in the Inbox draws the new card @phone", async ({ page }) => {
+  // Three questions opened in turn at each of two widths.
+  test.slow();
+  const seed = await seedThreeOpenQuestions();
+  const made = [
+    ["the route dispatch ask uses", seed.toldAskId],
+    ["a document's ask block", seed.blockAskId],
+    ["a load's own seeding", seed.loadedAskId],
+  ] as const;
+  for (const width of inboxWidths([1440, 390])) {
+    await at(page, width);
+    for (const [way, askId] of made) {
+      const named = `${way} at ${width} px`;
+      await openInboxItem(page, askId);
+      const card = inboxCard(page, askId);
+      const head = card.locator("[data-ask-card-head]").first();
+      await expect(head, `${named}: the card's head`).toBeVisible();
+      const kind = head.locator("[data-ask-kind]").first();
+      const urgency = head.locator("[data-ask-urgency]").first();
+      const issue = head.locator("[data-issue-unit]").first();
+      for (const [part, what] of [
+        [kind, "the kind"],
+        [urgency, "the urgency"],
+        [issue, "the issue"],
+      ] as const) {
+        await expect(part, `${named}: ${what} in the card's head`).toBeVisible();
+      }
+      // The kind and the urgency stand on the head's first line; the issue stands on that line
+      // or, where the head is too narrow for it, on a line of its own under it.
+      const kindBox = await boxOf(kind, `${named}: the kind`);
+      const urgencyBox = await boxOf(urgency, `${named}: the urgency`);
+      const issueBox = await boxOf(issue, `${named}: the issue`);
+      expect(
+        Math.abs(urgencyBox.y - kindBox.y),
+        `${named}: the urgency stands on the head's first line, beside the kind`
+      ).toBeLessThanOrEqual(2);
+      expect(
+        issueBox.y,
+        `${named}: the issue stands on the head's first line or under it`
+      ).toBeGreaterThanOrEqual(kindBox.y - 2);
+      await expectEveryBodyInACard(page, named);
+    }
+  }
+});
+
+/** The thread order the card reads in, set through the thread's own control. */
+async function readInOrder(card: Locator, order: "newest" | "oldest", named: string) {
+  const control = card.locator("[data-thread-order]").first();
+  await expect(control, `${named}: the thread's order control`).toBeVisible();
+  if ((await control.getAttribute("data-thread-order")) !== order) await control.click();
+  await expect(control, `${named}: the thread reads ${order} first`).toHaveAttribute(
+    "data-thread-order",
+    order
+  );
+}
+
+/** How far the box may stand from the newest reply beside it: one spacing step of the design
+ *  language (24 px, Part 3), which is the room the thread leaves between its own parts. Nothing
+ *  of the card stands in it. */
+const BESIDE = 24;
+
+/** The box the reader writes in, as it stands in the card: the answer box of an open question
+ *  (`[data-ask-answer]`), and the thread's own reply box once the question is settled. */
+function writingBoxOf(card: Locator, settled: boolean): Locator {
+  return settled
+    ? card.getByRole("textbox", { name: "Reply" }).first()
+    : card.locator("[data-ask-answer]").first();
+}
+
+test("row 12: the card draws the question, its options, the thread and then the box @phone", async ({
+  page,
+}) => {
+  // Two questions on five surfaces, each read in both thread orders.
+  test.slow();
+  const open = await seedOpenAsk({ replies: 3 });
+  const settled = await seedAnsweredQuestion(3);
+  const newestReply = "Reply 3: the floor was measured again this week.";
+  const question = "Do we buy the flat commitment now, or hold until the vendor's offers settle?";
+  /** Reads one card whole, in both thread orders: the open question's parts, or the settled
+   *  question's record and its reply box. */
+  const readCard = async (askId: string, where: string): Promise<void> => {
+    const card = inboxCard(page, askId);
+    const settledHere = askId === settled.askId;
+    for (const order of ["oldest", "newest"] as const) {
+      const named = `${where}, ${settledHere ? "the settled question" : "the open question"}, ${order} first`;
+      await readInOrder(card, order, named);
+      const first: readonly [string, Locator] = settledHere
+        ? ["the record", card.getByText(ASK_RECORD_WORDS.answered_by).first()]
+        : ["the question", card.getByText(question, { exact: true }).first()];
+      const box: readonly [string, Locator] = [
+        settledHere ? "the reply box" : "the answer box",
+        writingBoxOf(card, settledHere),
+      ];
+      const newest: readonly [string, Locator] = [
+        "the newest reply",
+        card.getByText(newestReply, { exact: true }).first(),
+      ];
+      const options: readonly [string, Locator] = [
+        "its options",
+        card.locator("[data-ask-options]").first(),
+      ];
+      const thread = order === "oldest" ? [newest, box] : [box, newest];
+      await expectStacked(settledHere ? [first, ...thread] : [first, options, ...thread], named);
+      // The box stands next to the newest reply, with nothing of the card's between them.
+      const boxBox = await boxOf(box[1], `${named}: ${box[0]}`);
+      const replyBox = await boxOf(newest[1], `${named}: the newest reply`);
+      const gap =
+        order === "oldest"
+          ? boxBox.y - (replyBox.y + replyBox.height)
+          : replyBox.y - (boxBox.y + boxBox.height);
+      expect(
+        gap,
+        `${named}: ${box[0]} stands ${Math.round(gap)} px from the newest reply`
+      ).toBeLessThanOrEqual(BESIDE);
+      if (settledHere) continue;
+      // Answer, Ask back and Decline stand under the box, in the thread's slot with it.
+      for (const [what, control] of [
+        [
+          ASK_FORM_WORDS.answer,
+          card.getByRole("button", { exact: true, name: ASK_FORM_WORDS.answer }),
+        ],
+        [
+          ASK_FORM_WORDS.ask_back,
+          card.getByRole("button", { exact: true, name: ASK_FORM_WORDS.ask_back }),
+        ],
+        [
+          ASK_DECLINE_WORDS.decline,
+          card.getByRole("button", { exact: true, name: ASK_DECLINE_WORDS.decline }),
+        ],
+      ] as const) {
+        await expect(control.first(), `${named}: ${what} under the box`).toBeVisible();
+        const own = await boxOf(control.first(), `${named}: ${what}`);
+        expect(own.y, `${named}: ${what} stands under the box`).toBeGreaterThanOrEqual(boxBox.y);
+      }
+    }
+  };
+  await at(page, 1440);
+  await openInboxItem(page, open.askId);
+  await readCard(open.askId, "the Inbox's reading pane at 1440 px");
+  // The settled question in the same pane: its record over the thread and its reply box, and a
+  // reply sent from that box drawn next to it.
+  await openInboxItem(page, settled.askId);
+  await readCard(settled.askId, "the Inbox's reading pane at 1440 px");
+  const settledCard = inboxCard(page, settled.askId);
+  await readInOrder(settledCard, "oldest", "the reply sent from the box");
+  const sent = "The cap moved on Tuesday, so this is settled.";
+  await writingBoxOf(settledCard, true).fill(sent);
+  await settledCard.getByRole("button", { exact: true, name: "Reply" }).click();
+  const drawn = settledCard.getByText(sent, { exact: true }).first();
+  await expect(drawn, "the reply sent from the box is drawn").toBeVisible();
+  const sentBox = await boxOf(drawn, "the reply sent from the box");
+  const boxAfter = await boxOf(writingBoxOf(settledCard, true), "the reply box");
+  expect(
+    boxAfter.y - (sentBox.y + sentBox.height),
+    "the reply sent from the box is drawn next to it"
+  ).toBeLessThanOrEqual(BESIDE);
+  // The reading view at 390 px and the issue page's Conversation draw the same order; Threads
+  // and Dashboard draw it once builds (b) and (a) make their question the card.
+  await at(page, 390);
+  await openInboxItem(page, open.askId);
+  await readCard(open.askId, "the Inbox's reading view at 390 px");
+  await at(page, 1440);
+  await page.goto(`/issues/${open.issueKey}/conversation`);
+  await page.waitForLoadState("networkidle");
+  await readCard(open.askId, "the issue page's Conversation at 1440 px");
+  await page.goto(`/issues/${open.issueKey}/threads/${open.askId}?issue_page=new`);
+  await page.waitForLoadState("networkidle");
+  await readCard(open.askId, "Threads at 1440 px");
+  await page.goto(`/issues/${open.issueKey}/dashboard?issue_page=new`);
+  await page.waitForLoadState("networkidle");
+  await readCard(open.askId, "the new page's Dashboard at 1440 px");
+});
+
+/** The kind's word, as the card's head draws it (`AskFrameHead`'s `KIND_WORDS`); the one the
+ *  field rows read further down is keyed by the shape they seed. */
+const CARD_KINDS = { approval: "Approval request", decision: "Decision", question: "Question" };
+
+/** The card's first line: the line that holds the ask's time, as the first-line rows of
+ *  `ask-body-today.e2e.ts` read it. */
+function firstLineOf(card: Locator): Locator {
+  return card
+    .locator("[data-ask-body] time")
+    .first()
+    .locator("xpath=ancestor::*[self::p or self::div][1]");
+}
+
+test("row 13: the card draws its kind once @phone", async ({ page }) => {
+  // Three asks on six surfaces.
+  test.slow();
+  const question = await seedOpenAsk({ replies: 1 });
+  const approval = await seedApprovalWithReplies(1);
+  const decision = await seedDecisionBlock({ replies: 1 });
+  const asks = [
+    [question, CARD_KINDS.question, "the open question"],
+    [approval, CARD_KINDS.approval, "the approval request"],
+    [decision, CARD_KINDS.decision, "the decision block's ask"],
+  ] as const;
+  /** The kind is drawn once in the head and the first line together, in the head; the first
+   *  line holds the asker and the time, above the question and at its left edge. */
+  const readCard = async (card: Locator, word: string, named: string): Promise<void> => {
+    const head = card.locator("[data-ask-card-head]").first();
+    await expect(head, `${named}: the card's head`).toBeVisible();
+    await expect(head.locator("[data-ask-kind]").first(), `${named}: the kind`).toContainText(word);
+    const line = firstLineOf(card);
+    await expect(line, `${named}: the first line`).toBeVisible();
+    expect(
+      (await line.innerText()).includes(word),
+      `${named}: the first line draws the kind a second time`
+    ).toBe(false);
+    await expect(
+      line.locator("time").first(),
+      `${named}: the time in the first line`
+    ).toBeVisible();
+    const lineBox = await boxOf(line, `${named}: the first line`);
+    const body = card.locator("[data-ask-body]").first();
+    const bodyBox = await boxOf(body, `${named}: the ask body`);
+    expect(
+      Math.abs(lineBox.x - bodyBox.x),
+      `${named}: the first line starts at the question's left edge`
+    ).toBeLessThanOrEqual(2);
+    const headBox = await boxOf(head, `${named}: the card's head`);
+    expect(lineBox.y, `${named}: the first line stands under the head`).toBeGreaterThanOrEqual(
+      headBox.y + headBox.height - 1
+    );
+  };
+  for (const width of inboxWidths([1440, 390])) {
+    await at(page, width);
+    for (const [seed, word, what] of asks) {
+      await openInboxAt(
+        page,
+        seed.askId,
+        page.locator(`[data-ask-card="${seed.askId}"] [data-ask-card-head]`).first()
+      );
+      await readCard(inboxCard(page, seed.askId), word, `${what} in the Inbox at ${width} px`);
+    }
+  }
+  // The Inbox drawer, Threads, the Conversation and Dashboard, each at 1440 px: a surface whose
+  // head a later build draws fails here until it does.
+  if (test.info().project.name === "iphone") return;
+  await at(page, 1440);
+  await page.goto(`/issues/${question.issueKey}`);
+  await page.waitForLoadState("networkidle");
+  await page.keyboard.press("i");
+  const drawer = page.locator('[data-testid="inbox-drawer"]');
+  await expect(drawer.locator("[data-inbox-row]").first()).toBeVisible();
+  await readCard(
+    drawer.locator(`[data-ask-card="${question.askId}"]`).first(),
+    CARD_KINDS.question,
+    "the open question in the Inbox drawer"
+  );
+  for (const [address, where] of [
+    [`/issues/${question.issueKey}/conversation`, "the issue page's Conversation"],
+    [`/issues/${question.issueKey}/threads/${question.askId}?issue_page=new`, "Threads"],
+    [`/issues/${question.issueKey}/dashboard?issue_page=new`, "the new page's Dashboard"],
+  ] as const) {
+    await page.goto(address);
+    await page.waitForLoadState("networkidle");
+    await readCard(
+      inboxCard(page, question.askId),
+      CARD_KINDS.question,
+      `the open question on ${where}`
+    );
+  }
+});
+
+/** Where the words of the card's body start, against the card's own content edge, and where its
+ *  bullet stands: both read in the page, so the card's padding is read as it is drawn. */
+async function wordsAtContentEdge(page: Page, askId: string) {
+  return page.evaluate((id) => {
+    const card = document.querySelector(`[data-ask-card="${id}"]`);
+    const body = card?.querySelector("[data-ask-body]");
+    if (card === null || body === null || body === undefined) {
+      throw new Error("the card draws no ask body");
+    }
+    const padded = body.parentElement;
+    if (padded === null) throw new Error("the ask body stands in no box of the card's");
+    const style = getComputedStyle(padded);
+    const contentLeft =
+      padded.getBoundingClientRect().left +
+      padded.clientLeft +
+      Number.parseFloat(style.paddingLeft);
+    // The column the body's words stand in: the box beside the bullet, which every surface
+    // draws (`expectWholeColumn` in `ask-body-today.e2e.ts` reads the same one).
+    const bullet = card.querySelector("[data-ask-bullet]");
+    const column = bullet?.nextElementSibling ?? body;
+    const bulletBox = bullet?.getBoundingClientRect();
+    return {
+      bullet:
+        bulletBox === undefined
+          ? null
+          : { left: bulletBox.left, right: bulletBox.right, width: bulletBox.width },
+      cardLeft: card.getBoundingClientRect().left,
+      contentLeft,
+      wordsLeft: column.getBoundingClientRect().left,
+    };
+  }, askId);
+}
+
+test("row 14: the question's words start at the card's content edge @phone", async ({ page }) => {
+  // Two asks at five widths, in the Inbox and on the issue page.
+  test.slow();
+  const question = await seedOpenAsk();
+  const approval = await seedApprovalWithReplies(1);
+  for (const width of inboxWidths([390, SPLIT_WIDTH, 1146, 1440, 2560])) {
+    await at(page, width);
+    for (const [seed, what] of [[question, "the open question"]] as const) {
+      const named = `${what} at ${width} px`;
+      await openInboxAt(
+        page,
+        seed.askId,
+        page.locator(`[data-ask-card="${seed.askId}"] [data-ask-body]`).first()
+      );
+      const place = await wordsAtContentEdge(page, seed.askId);
+      expect(
+        Math.abs(place.wordsLeft - place.contentLeft),
+        `${named}: the words start ${Math.round(place.wordsLeft - place.contentLeft)} px right of the card's content edge`
+      ).toBeLessThanOrEqual(1);
+      if (place.bullet === null) continue;
+      expect(
+        place.bullet.right,
+        `${named}: the bullet stands in the card's padding, left of its content edge`
+      ).toBeLessThanOrEqual(place.contentLeft + 1);
+      expect(
+        place.bullet.left,
+        `${named}: the bullet stands inside the card's own edge`
+      ).toBeGreaterThanOrEqual(place.cardLeft - 1);
+    }
+  }
+  // The same card on the issue page's Conversation, where it is at most 760 px wide, and the
+  // approval request's card there: in the Inbox the approval is still the approval pane, whose
+  // card build (c) draws.
+  if (test.info().project.name === "iphone") return;
+  await at(page, 1440);
+  for (const [seed, what] of [
+    [question, "the open question"],
+    [approval, "the approval request"],
+  ] as const) {
+    await page.goto(`/issues/${seed.issueKey}/conversation`);
+    await page.waitForLoadState("networkidle");
+    await expect(inboxCard(page, seed.askId)).toBeVisible();
+    const onPage = await wordsAtContentEdge(page, seed.askId);
+    expect(
+      Math.abs(onPage.wordsLeft - onPage.contentLeft),
+      `${what} on the issue page's Conversation: the words start at the card's content edge`
+    ).toBeLessThanOrEqual(1);
+  }
+});
+
+test("row 15: on a phone Priority and Snooze stay in the card's head @phone", async ({ page }) => {
+  const seed = await seedOpenAsk({ priority: 1 });
+  for (const width of inboxWidths([390, SPLIT_WIDTH - 2])) {
+    await at(page, width);
+    await openInboxItem(page, seed.askId);
+    const card = inboxCard(page, seed.askId);
+    const head = card.locator("[data-ask-card-head]").first();
+    const named = `the card in the Inbox at ${width} px`;
+    await expect(head, `${named}: the card's head`).toBeVisible();
+    for (const [what, selector] of [
+      ["the priority", "[data-ask-priority]"],
+      ["Snooze", "[data-inbox-snooze]"],
+    ] as const) {
+      await expect(
+        head.locator(selector).first(),
+        `${named}: ${what} stands in the card's head`
+      ).toBeVisible();
+      expect(
+        await card
+          .locator(
+            `:is([data-ask-body], [data-ask-card-actions]:not([data-ask-card-head])) ${selector}`
+          )
+          .count(),
+        `${named}: ${what} stands under the question or at the card's foot`
+      ).toBe(0);
+    }
+    // The head, with them in it, stands over the first line and the question.
+    const headBox = await boxOf(head, `${named}: the card's head`);
+    const lineBox = await boxOf(firstLineOf(card), `${named}: the first line`);
+    expect(lineBox.y, `${named}: the head stands over the first line`).toBeGreaterThanOrEqual(
+      headBox.y + headBox.height - 1
+    );
+  }
+  // The drawer's card at 390 px draws the same head.
+  await at(page, 390);
+  await page.goto(`/issues/${seed.issueKey}`);
+  await page.waitForLoadState("networkidle");
+  await page.keyboard.press("i");
+  const drawerCard = page
+    .locator(`[data-testid="inbox-drawer"] [data-ask-card="${seed.askId}"]`)
+    .first();
+  const drawerHead = drawerCard.locator("[data-ask-card-head]").first();
+  await expect(drawerHead, "the drawer's card at 390 px: its head").toBeVisible();
+  await expect(
+    drawerHead.locator("[data-ask-priority]").first(),
+    "the drawer's card at 390 px: the priority in its head"
+  ).toBeVisible();
+  await expect(
+    drawerHead.locator("[data-inbox-snooze]").first(),
+    "the drawer's card at 390 px: Snooze in its head"
+  ).toBeVisible();
+});
+
+/** An issue title of 160 characters, of whole words, as row 16 reads one. */
+const TITLE_160 = `${"The mirror's nightly window over the ledger's eastern cap ".repeat(3).slice(0, 159)}X`;
+
+/** How the card's head draws an issue title: its box, whether it is cut, and its tooltip. */
+async function titleInHead(head: Locator) {
+  return head
+    .locator("[data-issue-unit]")
+    .first()
+    .evaluate((unit) => {
+      const title = unit.lastElementChild ?? unit;
+      const box = title.getBoundingClientRect();
+      const line = Number.parseFloat(getComputedStyle(title).lineHeight);
+      return {
+        cut:
+          title.scrollHeight > title.clientHeight + 1 || title.scrollWidth > title.clientWidth + 1,
+        head: unit.closest("[data-ask-card-head]")?.getBoundingClientRect().width ?? 0,
+        height: box.height,
+        line: Number.isNaN(line) ? 24 : line,
+        tooltip: unit.getAttribute("title") ?? "",
+        width: box.width,
+      };
+    });
+}
+
+test("row 16: the issue's title in the card's head never wraps into a column @phone", async ({
+  page,
+}) => {
+  // Three questions at five widths, in the pane, the reading view and the drawer.
+  test.slow();
+  // Each question has words of its own, so the Inbox lists three rows the reader tells apart.
+  const short = await seedOpenAsk({
+    question: "Does the ledger's cap move this week?",
+    title: "The ledger's cap",
+  });
+  const long = await seedOpenAsk({
+    question: "Which window does the mirror copy in?",
+    title: TITLE_160,
+  });
+  const longest = await seedOpenAsk({
+    question: "Who holds the eastern region's replay?",
+    title: LONG_TITLE,
+  });
+  for (const width of inboxWidths([390, SPLIT_WIDTH, 1146, 1440, 2560])) {
+    await at(page, width);
+    for (const [seed, title, what] of [
+      [short, "The ledger's cap", "the short title"],
+      [long, TITLE_160, "the title of 160 characters"],
+      [longest, LONG_TITLE, "the title of 1,000 characters"],
+    ] as const) {
+      const named = `${what} at ${width} px`;
+      await openInboxAt(
+        page,
+        seed.askId,
+        page.locator(`[data-ask-card="${seed.askId}"] [data-ask-card-head]`).first()
+      );
+      const head = inboxCard(page, seed.askId).locator("[data-ask-card-head]").first();
+      const drawn = await titleInHead(head);
+      expect(
+        drawn.height,
+        `${named}: the title's box is ${Math.round(drawn.height)} px tall, more than its one line of ${Math.round(drawn.line)} px`
+      ).toBeLessThanOrEqual(drawn.line + 2);
+      expect(drawn.tooltip, `${named}: the whole key and title as the link's tooltip`).toContain(
+        title
+      );
+      expect(drawn.tooltip, `${named}: the key in the link's tooltip`).toContain(seed.issueKey);
+      if (what === "the short title") continue;
+      // A title too long for its line is cut, and the line it is cut to is never narrower than
+      // half the head: a short title's words are as wide as they are.
+      expect(drawn.cut, `${named}: a title too long for its line is cut with "…"`).toBe(true);
+      expect(
+        drawn.width,
+        `${named}: the title's box is ${Math.round(drawn.width)} px wide, under half the head's ${Math.round(drawn.head)} px`
+      ).toBeGreaterThanOrEqual(drawn.head / 2 - 1);
     }
   }
 });

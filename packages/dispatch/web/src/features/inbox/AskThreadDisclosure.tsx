@@ -19,6 +19,10 @@ import {
 interface AskThreadDisclosureProps {
   ask: Ask;
   thread: AskThreadQuery;
+  /** The box an open question is answered in, which the card hands down so that it stands next
+   *  to the newest reply (`AskThread`, c-fixes row 12). With no reply to stand next to it stands
+   *  where the thread would. */
+  answerBox?: ReactNode;
   createReply?: CreateReply;
   embedded?: boolean;
   /** Where a file pasted or dropped into the reply goes (`AskReplyComposer`). */
@@ -38,6 +42,7 @@ interface AskThreadDisclosureProps {
 export function AskThreadDisclosure({
   ask,
   thread,
+  answerBox,
   createReply,
   embedded = false,
   uploadOwner,
@@ -68,7 +73,7 @@ export function AskThreadDisclosure({
   }
 
   const replyCount = (thread.data?.replies ?? []).length;
-  if (replyCount === 0 && !takesReply(ask) && unsentReply === "") return null;
+  if (replyCount === 0 && !takesReply(ask) && unsentReply === "") return answerBox ?? null;
 
   // The composer follows the control that reveals it, so the next Tab from the control lands in
   // the field and a screen reader meets the expanded panel right after its button. The control is
@@ -77,6 +82,7 @@ export function AskThreadDisclosure({
   const threadNode =
     replyCount === 0 ? null : (
       <AskThread
+        answerBox={answerBox}
         ask={ask}
         currentReplyId={currentReplyId}
         embedded={embedded}
@@ -112,14 +118,16 @@ export function AskThreadDisclosure({
     </>
   );
 
+  // With replies the thread holds the box in the slot the order gives it; with none it stands
+  // here, where the thread would.
   return composerFirst(order) ? (
     <>
       {composer}
-      {threadNode}
+      {threadNode ?? answerBox}
     </>
   ) : (
     <>
-      {threadNode}
+      {threadNode ?? answerBox}
       {composer}
     </>
   );

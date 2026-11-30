@@ -409,8 +409,9 @@ function ThreadCardRow({
       section={section}
       selected={false}
     >
-      {/* The mark sits where a question card's does, on a line of its own above the card. */}
-      <div className="mb-1.5 flex items-center gap-2">
+      {/* The mark sits where a question card's does, on a line of its own above the card, one
+          spacing step over it (the design's Part 3). */}
+      <div className="mb-2 flex items-center gap-2">
         <ThreadMarkCheckbox marked={marked} onMark={onMark} row={row} thread={thread} />
       </div>
       <ThreadRowCard thread={thread} />

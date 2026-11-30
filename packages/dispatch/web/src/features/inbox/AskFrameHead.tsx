@@ -137,10 +137,15 @@ export function UrgencyWord({ urgency }: { urgency: AskUrgency }): ReactNode {
 }
 
 /** An issue as one unit and one link: its status icon (no word beside it, R2), its key, which
- *  never breaks, and its title. The whole key and title are the link's title, so a host that cuts
- *  the unit keeps them one hover away. The same unit stands in the card's head and the Inbox
- *  row. The key holds the space after it as a no-break space, so the two never draw as one word
- *  where the link is a flex box, as every link is under a finger below 1280 px (`styles.css`). */
+ *  never breaks, and its title on one line, cut after a whole word with "…" where the line
+ *  cannot hold it. The whole key and title are the link's title, so a host that cuts the unit
+ *  keeps them one hover away. The same unit stands in the card's head and the Inbox row.
+ *
+ *  The unit is a flex row of its own, and the title alone is clamped: below 1280 px under a
+ *  finger every link is a flex box (`styles.css`), whose display beat a clamp on the link
+ *  itself, so the title wrapped into a narrow column beside the key, five lines deep (the
+ *  owner's finding of 2026-11-30 16:03Z, "That looks totally broken"; c-fixes row 16). The key
+ *  holds the space after it as a no-break space, so the two never draw as one word there. */
 export function IssueUnit({
   className = "",
   issueKey,
@@ -154,16 +159,16 @@ export function IssueUnit({
 }): ReactNode {
   return (
     <Link
-      className={`min-w-0 text-sm hover:underline ${className}`}
+      className={`flex min-w-0 items-center text-sm hover:underline ${className}`}
       data-issue-unit={issueKey}
       title={`${issueKey} ${title}`}
       to={buildIssuePath({ key: issueKey, kind: "issue" })}
     >
       {status === undefined ? null : (
-        <StatusIcon className="mr-2 inline-block align-[-3px]" status={status} />
+        <StatusIcon className="mr-2 shrink-0 align-[-3px]" status={status} />
       )}
-      <span className={`whitespace-nowrap ${pageMutedText}`}>{`${issueKey}\u00a0`}</span>
-      <span className={`font-medium ${pageInkText}`}>{title}</span>
+      <span className={`shrink-0 whitespace-nowrap ${pageMutedText}`}>{`${issueKey}\u00a0`}</span>
+      <span className={`line-clamp-1 min-w-0 flex-1 font-medium ${pageInkText}`}>{title}</span>
     </Link>
   );
 }
@@ -266,11 +271,14 @@ function MoreMenu({
  * "⋯" menu. The head is the card's own: it replaces the reading pane's head line and the urgency
  * tab over the card's edge, so nothing is drawn twice.
  *
- * The card's phone form (R2's heights) draws its own actions line under its question, `actions`:
- * the urgency word, the priority, Assign to me and Snooze, in that order, so the priority and
- * the urgency stand side by side in one place of the card; under it the issue as one unit, and
- * once snoozed the snooze in words, since Snooze shows its clock alone there (design 9.2
- * row 3).
+ * The card's phone form (R2's heights) draws its own actions line under its question,
+ * `actions`: the urgency word, the priority, Assign to me and Snooze, in that order, so the
+ * priority and the urgency stand side by side in one place of the card; under it the issue as
+ * one unit, and once snoozed the snooze in words, since Snooze shows its clock alone there
+ * (design 9.2 row 3). The owner asked for them in the card's head at that width too (his
+ * finding of 2026-11-30 16:03Z, c-fixes row 15), which the phone's height budget has no room
+ * for: the head drawn there put the item's words 197 px down, where `inbox-phone.e2e.ts`'s row
+ * holds them to 56 px.
  */
 export function AskFrameHead({
   ask,
@@ -349,14 +357,13 @@ export function AskFrameHead({
       )}
     </>
   );
-  // The issue as one unit, or a project document's ask's document. In the head it is one line
-  // that wraps at its spaces and shows the first of its lines alone, so a title too long for the
-  // head ends after a whole word, its whole text the link's tooltip (the design's Part 5, 21.2
-  // rule 4); on a line of its own it shows two lines.
-  const owner = (lines: "line-clamp-1" | "line-clamp-2") =>
+  // The issue as one unit, or a project document's ask's document. It stands on one line: a
+  // title too long for the room it has ends after a whole word, its whole text the link's
+  // tooltip (the design's Part 5, 21.2 rule 4; c-fixes row 16).
+  const owner =
     issueKey !== null ? (
       <IssueUnit
-        className={`min-w-0 flex-1 break-normal ${lines}`}
+        className="min-w-0 flex-1 break-normal"
         issueKey={issueKey}
         status={issue?.status}
         title={issue?.title ?? issueKey}
@@ -387,7 +394,7 @@ export function AskFrameHead({
           </span>
           {acts}
         </div>
-        {head.issueLine ? owner("line-clamp-2") : null}
+        {head.issueLine ? owner : null}
         {snoozedUntil === null ? null : (
           <p className={`text-xs ${pageMutedText}`} data-ask-snoozed="">
             {isIndefinite(snoozedUntil) ? (
@@ -407,8 +414,8 @@ export function AskFrameHead({
   return (
     // In a head narrower than 28rem (the Inbox drawer's), the issue and what the host draws
     // after it take a second line of their own, under the kind and the controls, so the head is
-    // two whole lines and no control stands alone on a third (the design's Part 2, 9.2 rows 1 and
-    // 2; Part 5, 21.2 rule 1).
+    // two whole lines and no control stands alone on a third (the design's Part 2, 9.2 rows 1
+    // and 2; Part 5, 21.2 rule 1).
     <div className={frameHead} data-ask-card-head="">
       {head.lead}
       <KindLabel kind={kind} />
@@ -416,7 +423,7 @@ export function AskFrameHead({
       {priorityControl}
       {!head.issueLine && head.trail === undefined ? null : (
         <span className="flex min-w-0 flex-1 basis-40 items-center gap-2 @max-[28rem]/askhead:order-last @max-[28rem]/askhead:basis-full">
-          {head.issueLine ? owner("line-clamp-1") : null}
+          {head.issueLine ? owner : null}
           {head.trail}
         </span>
       )}

@@ -118,9 +118,9 @@ export function openPagePath(
 
 export interface ReadingPaneHeadProps {
   /** The card under the head draws the question's own actions, its priority, Assign to me and
-   *  Snooze, and a phone's strip draws its title (`AskFrameHead`'s `actionsOnly`): this head then
-   *  holds Open page and the copy handles alone, and repeats neither (dispatch://INFRA-6758; the
-   *  owner's finding of 2026-11-30 01:39Z, item 4). */
+   *  Snooze, and a phone's strip draws its title (`AskFrameHead`'s `actions` form): this head
+   *  then holds Open page and the copy handles alone, and repeats neither
+   *  (dispatch://INFRA-6758; the owner's finding of 2026-11-30 01:39Z, item 4). */
   actionsInCard?: boolean;
   /** The document the column shows, once it is read; undefined for a question in no document and
    *  while the read is out. The approval chip and Request changes are this document's; Approve is

@@ -193,15 +193,23 @@ export interface AskBodyProps {
    *  first line, where an urgency so high carries one (R17). Off, it draws none: the card's
    *  notch says it. */
   urgencyWord: boolean;
-  /** What the caller draws between the question and the answer controls: the ask card's thread
-   *  (dispatch://INFRA-6758; the design's Part 2, 9.2 row 8: "the thread should maybe come before
-   *  the ability to answer"), in both thread orders. */
-  beforeForm?: ReactNode;
+  /** What the caller draws between the question's options and the thread: the card's own
+   *  actions line in its phone form, where the head cannot stand over the question
+   *  (`inbox/AskCard.tsx`'s `phoneActions`). */
+  afterQuestion?: ReactNode;
+  /** The card's thread, which the body draws under the question and its options, with the
+   *  answer box standing in it next to the newest reply: the card hands the thread, and the
+   *  body hands it back the box to place (dispatch://INFRA-6758, c-fixes row 12; the owner's
+   *  finding of 2026-11-30 15:58Z). Without it the box stands in the body's own flow, which is
+   *  what every surface that draws no thread does. */
+  threadWithBox?: (box: ReactNode) => ReactNode;
   /** The ask card draws the body (`inbox/AskCard.tsx`): its head names the kind and the urgency,
-   *  so the first line is the card's source line - who asked, then "asked ‹age›" - and whose
-   *  turn it is stands under the thread, above the answer controls, naming the person it is asked
-   *  of once, as the control that hands it on (the design's Part 2, 9.2 rows 4 and 9). A session
-   *  with no title is named "An agent" there, its whole id the name's tooltip. */
+   *  so the first line is the card's source line - who asked, then "asked ‹age›" - the question's
+   *  options stand under the question and above the thread, the bullet hangs in the card's own
+   *  padding so the words start at its content edge, and whose turn it is stands over the
+   *  thread, naming the person it is asked of once, as the control that hands it on (the
+   *  design's Part 2, 9.2 rows 4 and 9; c-fixes rows 12 and 14). A session with no title is
+   *  named "An agent" there, its whole id the name's tooltip. */
   framed?: boolean;
 }
 
@@ -229,11 +237,11 @@ export interface AskBodyProps {
  * body or below it, never between its parts.
  */
 export function AskBody({
+  afterQuestion,
   agentNames,
   artifactSlug,
   ask,
   askerControl,
-  beforeForm,
   decline,
   documentLink,
   form,
@@ -245,6 +253,7 @@ export function AskBody({
   owner,
   palette = "main",
   renderText,
+  threadWithBox,
   urgencyWord,
 }: AskBodyProps): ReactNode {
   // Every state the body draws is the form's, which lives as long as the form does: the card
@@ -346,6 +355,9 @@ export function AskBody({
     [formRef]
   );
   const submitHintId = `${answerFieldId}-hint`;
+  // The form the options belong to where the card draws them outside its element (`optionList`),
+  // so Enter in an option still answers the ask.
+  const answerFormId = `${answerFieldId}-form`;
   const agentText = useAgentText();
   // The card's word for a session with no title, in place of its short id (`AgentName`).
   const unnamedAs = framed ? ASK_CARD_WORDS.unnamed_agent : undefined;
@@ -729,6 +741,114 @@ export function AskBody({
       </span>
     </div>
   );
+  // The question's options. In the card they stand under the question and over the thread, so
+  // the reader reads the question, then what they may choose, then the exchange and the box they
+  // answer in (c-fixes row 12); everywhere else they keep their place at the head of the form.
+  // Inside `NoTooltips`, while the body refuses, they are refused by their group's
+  // `aria-disabled`, which ARIA passes to each option in it: an option row puts no attribute of
+  // its own on its input (`AskChoiceRow`). Out of the form's own element, each input names the
+  // form it belongs to, so Enter in an option still answers.
+  const optionList =
+    (displayedAsk.options ?? []).length === 0 ? null : (
+      <fieldset aria-disabled={refusedWhileOut} className="min-w-0 space-y-2" data-ask-options="">
+        <legend className="sr-only" {...marks?.pageChrome}>
+          {ASK_FORM_WORDS.options}
+        </legend>
+        {(displayedAsk.options ?? []).map((option) => (
+          <AskChoiceRow
+            checked={selected.includes(option.label)}
+            disabled={disabledWhileOut}
+            form={framed ? answerFormId : undefined}
+            hotkey
+            key={option.label}
+            multiple={displayedAsk.multiple}
+            name={`ask-${displayedAsk.id}`}
+            onChange={() => {
+              if (refusing) return;
+              focusReasonOnShow.current = requiresReason(option.label);
+              selectRealOption(option.label);
+            }}
+            option={option}
+            palette={palette}
+            renderText={renderText}
+            source={source}
+          />
+        ))}
+        {isApproval ? null : (
+          <AskChoiceRow
+            checked={otherSelected}
+            disabled={disabledWhileOut}
+            form={framed ? answerFormId : undefined}
+            multiple={displayedAsk.multiple}
+            name={`ask-${displayedAsk.id}`}
+            onChange={() => {
+              if (!refusing) toggleOther();
+            }}
+            option={{ label: ASK_FORM_WORDS.other }}
+            palette={palette}
+            renderText={renderText}
+            source={source}
+          />
+        )}
+      </fieldset>
+    );
+  // The box the reader answers in, with Answer, Ask back and Decline under it: one block, so a
+  // thread can take it whole and stand it next to its newest reply (`threadWithBox`).
+  const answerBox = (
+    <>
+      <form
+        // In the thread the box stands next to the newest reply, with the thread's own step
+        // between them and no margin of its own (c-fixes row 12).
+        className={threadWithBox === undefined ? "mt-3 space-y-3" : "space-y-3"}
+        id={answerFormId}
+        // While the body refuses a submit sends nothing: inside `NoTooltips` a press of Answer,
+        // or Enter in an option, still reaches it then (`refusing`).
+        onSubmit={(event) => {
+          if (refusing) event.preventDefault();
+          else submit(event);
+        }}
+        ref={trackForm}
+        {...marks?.authorText}
+      >
+        {framed ? null : optionList}
+        {answerField}
+        {answerActions}
+        {answerFailure === null ? null : (
+          <QueryError
+            message={answerFailure.message}
+            onRetry={answerFailure.retryable ? () => submitGuard.retryLast(mutation) : undefined}
+            retrying={mutation.isPending}
+          />
+        )}
+        {clarification.isError ? (
+          <QueryError
+            message={
+              // A question back the reader stopped may have been sent, and Retry makes that very
+              // press again (`retryLast`).
+              stoppedNote(
+                clarification,
+                ASK_FORM_WORDS.stopped.clarification,
+                ASK_FORM_WORDS.stopped.clarification_done
+              ) ?? ASK_FORM_WORDS.clarification_failed
+            }
+            onRetry={() => submitGuard.retryLast(clarification)}
+            retrying={clarification.isPending}
+          />
+        ) : null}
+      </form>
+      {/* The person's way out of a question they will not answer, under the form that answers
+          it. An approval request draws none: it is answered with Approve or Request changes. */}
+      {displayedAsk.state === "open" && displayedAsk.kind === "question" ? (
+        <DeclineControl
+          ask={displayedAsk}
+          decline={decline}
+          marks={marks}
+          onDeclined={onAnswered}
+          palette={palette}
+        />
+      ) : null}
+    </>
+  );
   const rest = (
     <>
       {inBlock ? (
@@ -802,100 +922,20 @@ export function AskBody({
           {ASK_FORM_WORDS.changed}
         </p>
       ) : null}
-      {beforeForm === undefined ? null : <div className="mt-4">{beforeForm}</div>}
+      {/* The card's order, top to bottom: the question, its options, then the thread with the
+          answer box standing next to its newest reply - under the replies in Oldest first, over
+          them in Newest first (c-fixes row 12, the owner's finding of 2026-11-30 15:58Z, which
+          replaces rows 8 and 10 of the design's Part 4, 9.2). Whose turn it is stands over the
+          thread, so nothing of the body's stands between the box and that reply. Every other
+          surface draws the options at the head of the form, as it always did. */}
+      {framed && optionList !== null ? <div className="mt-3">{optionList}</div> : null}
+      {afterQuestion === undefined ? null : <div className="mt-4">{afterQuestion}</div>}
       {framedTurn}
-      {/* The options, and under them the answer box, which always stands in place. */}
-      <form
-        className="mt-3 space-y-3"
-        // While the body refuses a submit sends nothing: inside `NoTooltips` a press of Answer,
-        // or Enter in an option, still reaches it then (`refusing`).
-        onSubmit={(event) => {
-          if (refusing) event.preventDefault();
-          else submit(event);
-        }}
-        ref={trackForm}
-        {...marks?.authorText}
-      >
-        {(displayedAsk.options ?? []).length === 0 ? null : (
-          // Inside `NoTooltips`, while the body refuses, the options are refused by their group's
-          // `aria-disabled`, which ARIA passes to each option in it: an option row puts no
-          // attribute of its own on its input (`AskChoiceRow`).
-          <fieldset aria-disabled={refusedWhileOut} className="min-w-0 space-y-2">
-            <legend className="sr-only" {...marks?.pageChrome}>
-              {ASK_FORM_WORDS.options}
-            </legend>
-            {(displayedAsk.options ?? []).map((option) => (
-              <AskChoiceRow
-                checked={selected.includes(option.label)}
-                disabled={disabledWhileOut}
-                hotkey
-                key={option.label}
-                multiple={displayedAsk.multiple}
-                name={`ask-${displayedAsk.id}`}
-                onChange={() => {
-                  if (refusing) return;
-                  focusReasonOnShow.current = requiresReason(option.label);
-                  selectRealOption(option.label);
-                }}
-                option={option}
-                palette={palette}
-                renderText={renderText}
-                source={source}
-              />
-            ))}
-            {isApproval ? null : (
-              <AskChoiceRow
-                checked={otherSelected}
-                disabled={disabledWhileOut}
-                multiple={displayedAsk.multiple}
-                name={`ask-${displayedAsk.id}`}
-                onChange={() => {
-                  if (!refusing) toggleOther();
-                }}
-                option={{ label: ASK_FORM_WORDS.other }}
-                palette={palette}
-                renderText={renderText}
-                source={source}
-              />
-            )}
-          </fieldset>
-        )}
-        {answerField}
-        {answerActions}
-        {answerFailure === null ? null : (
-          <QueryError
-            message={answerFailure.message}
-            onRetry={answerFailure.retryable ? () => submitGuard.retryLast(mutation) : undefined}
-            retrying={mutation.isPending}
-          />
-        )}
-        {clarification.isError ? (
-          <QueryError
-            message={
-              // A question back the reader stopped may have been sent, and Retry makes that very
-              // press again (`retryLast`).
-              stoppedNote(
-                clarification,
-                ASK_FORM_WORDS.stopped.clarification,
-                ASK_FORM_WORDS.stopped.clarification_done
-              ) ?? ASK_FORM_WORDS.clarification_failed
-            }
-            onRetry={() => submitGuard.retryLast(clarification)}
-            retrying={clarification.isPending}
-          />
-        ) : null}
-      </form>
-      {/* The person's way out of a question they will not answer, under the form that answers
-          it. An approval request draws none: it is answered with Approve or Request changes. */}
-      {displayedAsk.state === "open" && displayedAsk.kind === "question" ? (
-        <DeclineControl
-          ask={displayedAsk}
-          decline={decline}
-          marks={marks}
-          onDeclined={onAnswered}
-          palette={palette}
-        />
-      ) : null}
+      {threadWithBox === undefined ? (
+        answerBox
+      ) : (
+        <div className="mt-4">{threadWithBox(answerBox)}</div>
+      )}
     </>
   );
 
@@ -931,6 +971,20 @@ export function AskBody({
       )}
       {inBlock ? (
         rest
+      ) : framed ? (
+        // In the card the words start at the card's own content edge, and the bullet hangs in
+        // the card's padding beside them: its dot stands half the padding in from the card's
+        // edge, 8 px on a desktop and 6 px on a phone, so no gutter takes room from the words
+        // (c-fixes row 14, the owner's finding of 2026-11-30 16:03Z; the design's Part 5, 21.2
+        // rule 1).
+        <div className="relative">
+          <KindBullet
+            className="absolute top-0 right-full w-4 max-md:w-3"
+            colour={pageKindBullet.question}
+            mark="data-ask-bullet"
+          />
+          <div className="min-w-0">{rest}</div>
+        </div>
       ) : (
         // The bullet hangs left of the question's words, and everything under them stands at
         // the words' left edge: an 18 px column, its 7 px dot centred on the first line.

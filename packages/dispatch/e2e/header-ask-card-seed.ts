@@ -117,6 +117,15 @@ export async function seedOpenAsk({
   return { askId: ask.id, issueKey: issue.key };
 }
 
+/** An answered question with `replies` replies, as c-fixes row 12 reads a settled one: the card
+ *  draws its record where the open question's answer box stood, and the thread keeps its own
+ *  reply box beside its newest reply. */
+export async function seedAnsweredQuestion(replies = 3): Promise<OpenAskSeed> {
+  const seed = await seedOpenAsk({ replies });
+  await answerAsk(seed.askId, { expected_edited_at: null, selected: [OPTIONS[0]] });
+  return seed;
+}
+
 /** The nine statuses, in lifecycle order. */
 export const STATUSES = [
   "triage",
@@ -264,6 +273,99 @@ export async function seedApprovalOfTwo(): Promise<OpenAskSeed> {
     [verification.artifact.id, 1],
   ]);
   return { askId: opened.ask.id, issueKey: issue.key };
+}
+
+/** The three open questions of c-fixes row 11, each made another way, and the issue that holds
+ *  them all. */
+export interface ThreeQuestionsSeed {
+  /** The question a document's ask block holds: its `block_artifact` and `block_id` are set. */
+  blockAskId: string;
+  issueKey: string;
+  /** The question a load seeds, as the preview's load seeds one: an agent's question with
+   *  options, asked of nobody and written through no block
+   *  (`e2e/issue-layout-seed.ts`'s `seedReplyNesting`, LAY-10's question of the owner's
+   *  finding). */
+  loadedAskId: string;
+  /** The question the route `dispatch ask` uses makes, handed to the reader by name. */
+  toldAskId: string;
+}
+
+/** The id of the ask block `seedThreeOpenQuestions` writes, as the preview's LAY-13 and LAY-2
+ *  carry it. */
+const OPEN_BLOCK = "q-open";
+
+/** An agent that seeds a question and names no session title, as a load's does. */
+const loader = {
+  actor: { id: "e2e-load-asker", kind: "session" as const },
+  as: "agent" as const,
+};
+
+/** Three open questions on one issue, each made the way one of the owner's Inbox held
+ *  (dispatch://INFRA-6758, c-fixes row 11): one through the route `dispatch ask` uses, handed to
+ *  the reader; one a document's ask block holds; and one a load seeds, an agent's question with
+ *  options and no block, under an issue whose thread holds replies, as LAY-10's did. Each waits
+ *  on the reader, so the Inbox lists all three. */
+export async function seedThreeOpenQuestions(): Promise<ThreeQuestionsSeed> {
+  const key = await project();
+  const issue = await createIssue({
+    force: true,
+    project: key,
+    title: "The mirror's three open questions wait on one issue",
+  });
+  await patchIssue(issue.key, { priority: 1 });
+  const told = await createAsk(
+    issue.key,
+    {
+      options: OPTIONS.map((label) => ({ label })),
+      question: "Do we move the mirror's window before the cap changes?",
+      urgency: "high",
+    },
+    asker
+  );
+  await handAskOn(told.id, "alice");
+  await createIssueArtifact(
+    issue.key,
+    {
+      content: [
+        "# The mirror's window",
+        "",
+        "The mirror copies the ledger while the ledger is quiet.",
+        "",
+        `:::ask{#${OPEN_BLOCK} urgency="med" multiple="false" state="open"}`,
+        "At which width does the identity block condense?",
+        "",
+        "- At the split width: The block condenses where the columns do.",
+        "- At 1024 px: The block condenses one step earlier.",
+        ":::",
+        "",
+      ].join("\n"),
+      name: "mirror-window.md",
+    },
+    asker
+  );
+  const block = await indexedBlockAsk(issue.key, OPEN_BLOCK);
+  const loaded = await createAsk(
+    issue.key,
+    {
+      options: [{ label: "Left" }, { label: "Right" }],
+      question: "Which way does the open question go?",
+    },
+    loader
+  );
+  // The thread of the issue the load seeded, as LAY-10's seed writes one: replies under replies,
+  // which is what puts such a question in a reader's Inbox as a thread of their own.
+  const head = await createComment(issue.key, { body: "The first entry of the thread." }, loader);
+  await createComment(issue.key, { body: "An answer to the first entry.", reply_to: head.id });
+  expect(block.block_artifact, "the block ask names its document").not.toBeUndefined();
+  expect(block.block_id, "the block ask names its block").toBe(OPEN_BLOCK);
+  expect(loaded.block_id ?? null, "the loaded question has no block").toBeNull();
+  for (const askId of [told.id, block.id, loaded.id]) await expectWaitsOnReader(askId);
+  return {
+    blockAskId: block.id,
+    issueKey: issue.key,
+    loadedAskId: loaded.id,
+    toldAskId: told.id,
+  };
 }
 
 /** The id of `seedDecisionBlock`'s block in its document. */

@@ -91,16 +91,18 @@ export interface AskCardProps {
  * design's Parts 2 to 5): a frame in the card grey inside a hairline rule, whose head carries the
  * kind, the urgency word, the issue's priority beside it and, in the Inbox, the issue as one unit
  * and the Inbox's controls (`AskFrameHead`); under it the ask body (`ask-body/AskBody.tsx`): who
- * asked, the question, then the thread, whose turn it is, then the answer controls at the foot in
- * both thread orders. A settled ask keeps the frame and its head, with its record in place of the
- * answer controls, so a question that closes under the reader stays the card it was. The head
- * replaces the urgency tab over the card's edge and the coloured edge, and the copy handles that
- * stood on a line of their own are in its "⋯" menu.
+ * asked, the question, its options, then the thread with the box the reader answers in standing
+ * next to its newest reply, in both thread orders (c-fixes row 12). A settled ask keeps the
+ * frame and its head, with its record in place of the answer box, so a question that closes
+ * under the reader stays the card it was. The head replaces the urgency tab over the card's edge
+ * and the coloured edge, and the copy handles that stood on a line of their own are in its "⋯"
+ * menu.
  *
- * In the Inbox's phone layout, below the split width, the card draws its phone form (R2's
- * heights): the reading view's strip carries the kind beside the title, its More the copy
- * handles, and the card its own actions line under its question - the urgency, the priority,
- * Assign to me and Snooze - with the issue as one unit and a snooze in words under it.
+ * In the Inbox's phone layout, below the split width, the card draws the same head, wrapping
+ * onto a second line where one line cannot hold it, so the priority and Snooze stand where they
+ * stand at every other width (the owner's finding of 2026-11-30 16:03Z, c-fixes row 15); the
+ * reading view's strip carries the kind beside the item's title as well, and its More the pane's
+ * own copy handles.
  *
  * It also holds the form that holds the ask's state (`useAskAnswerForm`), which reads the ask's
  * thread.
@@ -148,9 +150,9 @@ export function AskCard({
   const reference = itemRoute("ask", displayedAsk, ask.document ?? owner);
   const uploadOwner = askUploadOwner(ask, displayedAsk, owner);
   const urgency = askUrgency(displayedAsk.urgency);
-  // In a phone's reading view the strip carries the kind beside the title (`StripMark`), and
-  // Open page and the copy handles are in its More panel, so the card draws no head and draws
-  // its own actions line instead (`phoneActions`).
+  // In a phone's reading view the strip carries the kind beside the title (`StripMark`) and
+  // Open page and the copy handles stand in its More panel, so the card's head holds its own
+  // controls alone and takes the tighter padding of that width.
   const dense = useContext(ReadingViewSlotsContext) !== null;
   // The thread's own "still open?" wording must track the post-answer ask, not the possibly
   // stale prop passed to this instance: `completed` renders before an invalidated `ask` prop
@@ -202,9 +204,12 @@ export function AskCard({
         ) : null}
       </div>
     );
-  const threadNode =
+  // The card's thread, holding the box the reader answers in next to its newest reply: the body
+  // draws the question and its options, hands the box here, and this places it (c-fixes row 12).
+  const threadWithBox = (box: ReactNode): ReactNode =>
     thread === "collapsed" ? (
       <AskThreadDisclosure
+        answerBox={box}
         ask={currentAsk}
         createReply={reply}
         currentReplyId={currentReplyId}
@@ -217,6 +222,7 @@ export function AskCard({
       />
     ) : (
       <AskThread
+        answerBox={box}
         ask={currentAsk}
         createReply={reply}
         currentReplyId={currentReplyId}
@@ -229,26 +235,21 @@ export function AskCard({
         uploadOwner={uploadOwner}
       />
     );
-  // In the card's phone form its own actions stand in the card, under the question and above
+  // A settled ask's thread, which the record stands over: the thread draws its own reply
+  // composer there, so it is handed no answer box.
+  const threadNode = threadWithBox(undefined);
+  // In the card's phone form its own actions stand in the card, under the question and over
   // its thread, rather than behind the view's More (the owner's finding of 2026-11-30 01:39Z,
-  // item 4), so the space above the question stays within main's (row 1). A settled ask draws
-  // them over its record.
+  // item 4): the head itself does not fit over the question at that width (`AskFrameHead`).
   const phoneActions = dense ? (
     <AskFrameHead ask={ask} form="actions" head={head} reference={reference} />
   ) : null;
   const body = (
     <AskBody
+      afterQuestion={phoneActions}
       agentNames="live"
       artifactSlug={artifactSlug}
       ask={ask}
-      beforeForm={
-        completed === null ? (
-          <>
-            {phoneActions}
-            {threadNode}
-          </>
-        ) : undefined
-      }
       decline={decline}
       documentLink={documentLink}
       form={form}
@@ -258,6 +259,7 @@ export function AskCard({
       onAnswered={onAnswered}
       owner={owner}
       renderText={markdownText}
+      threadWithBox={completed === null ? threadWithBox : undefined}
       urgencyWord={false}
     />
   );
@@ -332,6 +334,12 @@ export function AskCard({
       // A settled ask's record carries the ask's test id itself (`AskCompletionCard`).
       data-testid={completed === null ? `ask-${displayedAsk.id}` : undefined}
     >
+      {/* In a phone's reading view the strip above the card names its kind and the card draws
+          its own actions line under its question (`phoneActions`), so the body starts 4 px
+          under the card's edge and the space above the question stays within main's 52 px
+          (row 1, and `inbox-phone.e2e.ts`'s 56 px). The owner asked for the priority and
+          Snooze in the head at that width too (c-fixes row 15): a head there puts the words
+          197 px down, which those two rows refuse. */}
       {dense ? (
         <StripMark>
           <KindLabel kind={askKind(displayedAsk)} />
@@ -339,9 +347,6 @@ export function AskCard({
       ) : (
         <AskFrameHead ask={ask} head={head} reference={reference} />
       )}
-      {/* In a phone's reading view the strip above the card names its kind, so the body starts
-          4 px under the card's edge: the first line's own 24 px line gives it room, and the space
-          above the question stays within main's 52 px (row 1). */}
       <div
         className={
           dense ? "px-3 pt-1 pb-3" : variant === "compact" ? "px-3 pt-3 pb-3" : "px-4 pt-3 pb-4"
