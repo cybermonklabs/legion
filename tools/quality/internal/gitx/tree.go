@@ -284,6 +284,12 @@ func (t *Tree) prepare(ctx context.Context) error {
 	if _, err := treeGit(ctx, t.Caller, nil, "init", "--quiet", t.Dir); err != nil {
 		return err
 	}
+	// A step of an earlier run may have written the execution repository's configuration (a
+	// core.fsmonitor command, core.autocrlf): it starts again from what git init writes, and the
+	// settings below.
+	if err := os.WriteFile(filepath.Join(t.Dir, ".git", "config"), []byte("[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n"), 0o644); err != nil {
+		return fmt.Errorf("reset the execution repository's configuration: %w", err)
+	}
 	alternates := filepath.Join(t.Dir, ".git", "objects", "info", "alternates")
 	if err := os.WriteFile(alternates, []byte(filepath.Join(t.CommonDir, "objects")+"\n"), 0o644); err != nil {
 		return fmt.Errorf("point the execution repository at the caller's objects: %w", err)
@@ -385,7 +391,7 @@ func (t *Tree) check(ctx context.Context, targetRef, at string) (Checked, error)
 	if strings.TrimSpace(string(shallow)) == "true" {
 		fetch = append(fetch, "--unshallow")
 	}
-	if _, err := treeGit(ctx, t.Dir, nil, append(fetch, "origin", "+refs/heads/"+targetRef+":"+remote)...); err != nil {
+	if _, err := fetchGit(ctx, t.Dir, append(fetch, "origin", "+refs/heads/"+targetRef+":"+remote)...); err != nil {
 		return Checked{}, fmt.Errorf("fetch the target %s from origin: %w", targetRef, err)
 	}
 	target, err := commitOf(ctx, t.Dir, remote)
@@ -393,7 +399,7 @@ func (t *Tree) check(ctx context.Context, targetRef, at string) (Checked, error)
 		return Checked{}, err
 	}
 	if at != "" {
-		if _, err := treeGit(ctx, t.Dir, nil, "fetch", "--quiet", "--no-tags", "origin", at); err != nil {
+		if _, err := fetchGit(ctx, t.Dir, "fetch", "--quiet", "--no-tags", "origin", at); err != nil {
 			return Checked{}, fmt.Errorf("fetch the target commit %s from origin: %w", at, err)
 		}
 		if target, err = commitOf(ctx, t.Dir, at); err != nil {
@@ -528,8 +534,21 @@ func repoEnv() []string {
 	return env
 }
 
-// treeEnv is the environment of every git command a Tree runs: repoEnv, without the system's git
-// configuration.
+// treeEnv is the environment of every git command a Tree runs but its fetches: repoEnv, without
+// the system's or the user's git configuration, so a setting there (core.autocrlf,
+// merge.renames, a merge driver) cannot change the checked merge from the one GitHub builds.
 func treeEnv() []string {
+	return append(fetchEnv(), "GIT_CONFIG_GLOBAL="+os.DevNull)
+}
+
+// fetchEnv is the environment of a Tree's fetch from origin: repoEnv without the system's git
+// configuration, and with the user's, where the URL rewrites and credentials that reach origin
+// live.
+func fetchEnv() []string {
 	return append(repoEnv(), "GIT_CONFIG_NOSYSTEM=1")
+}
+
+// fetchGit runs a fetch for a Tree in dir, as treeGit does, in fetchEnv.
+func fetchGit(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	return output(ctx, dir, fetchEnv(), nil, append(treeOptions, args...)...)
 }

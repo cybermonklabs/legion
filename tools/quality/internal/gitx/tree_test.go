@@ -67,8 +67,8 @@ func (f fixture) worktree(t *testing.T, name string) string {
 }
 
 // hostileGlobal points git's global configuration at a file that signs every commit with a
-// program that fails and runs a failing hook for every event a Check could fire: a Tree command
-// that let either reach it would fail.
+// program that fails, runs a failing hook for every event a Check could fire, and writes each
+// checked-out line with CRLF: a Tree command that let any reach it would fail or change the tree.
 func hostileGlobal(t *testing.T) {
 	t.Helper()
 	dir := t.TempDir()
@@ -83,7 +83,7 @@ func hostileGlobal(t *testing.T) {
 		}
 	}
 	config := filepath.Join(dir, "gitconfig")
-	content := fmt.Sprintf("[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = false\n[core]\n\thooksPath = %s\n", hooks)
+	content := fmt.Sprintf("[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = false\n[core]\n\thooksPath = %s\n\tautocrlf = true\n", hooks)
 	if err := os.WriteFile(config, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -575,5 +575,27 @@ func TestCheckWorksOnAPartialClone(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(tree.Dir, "big.txt"))
 	if want := "A\nb\nc\nd\ne\nf\nG\n"; err != nil || string(got) != want {
 		t.Fatalf("the checked tree's big.txt is %q, %v; want %q", got, err, want)
+	}
+}
+
+// The checked merge reads neither the user's git configuration nor what a step wrote into the
+// execution repository's: a file of the merge has the bytes GitHub's merge gives it.
+func TestTheMergeReadsNoUserOrStepConfig(t *testing.T) {
+	f := newFixture(t, map[string]string{"a.txt": "base\n"})
+	tree := openTree(t, f.caller)
+	check(t, tree, "main")
+	if raw, err := os.ReadFile(filepath.Join(tree.Dir, "a.txt")); err != nil || string(raw) != "base\n" {
+		t.Fatalf("a.txt holds %q, %v under the user's core.autocrlf; want %q", raw, err, "base\n")
+	}
+	// A step of the run sets the execution repository's own configuration.
+	testgit.Git(t, tree.Dir, "config", "core.autocrlf", "true")
+	if err := tree.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.moveTarget(t, map[string]string{"a.txt": "moved\n"})
+	again := openTree(t, f.caller)
+	check(t, again, "main")
+	if raw, err := os.ReadFile(filepath.Join(again.Dir, "a.txt")); err != nil || string(raw) != "moved\n" {
+		t.Fatalf("a.txt holds %q, %v after a step set core.autocrlf in the tree; want %q", raw, err, "moved\n")
 	}
 }
