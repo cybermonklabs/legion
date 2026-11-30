@@ -461,17 +461,17 @@
 #      everything, and its restore step shows the miss as "Cache not found" - and no rule holds the
 #      runner of any other fill family either; and GOPROXY, which decides where a module comes from
 #      and enters no key.
-#  26. a job of any workflow of .github/workflows that runs the action
-#      ./.github/actions/dispatch-results, which reads the job's `go test -json` report and writes
-#      one result for each check whose test ran, and that runs go test other than as a line of
+#  26. a job of any workflow of .github/workflows with a step whose uses: is
+#      ./.github/actions/dispatch-results (ci_report_rule.py's RESULTS_ACTION, the path of the step
+#      this rule looks for), and that runs go test other than as a line of
 #      ci_report_rule.py's REPORT_FORMS, whole and word for word: each line of its run: steps that
 #      holds the word go and after it the word test, but a comment, and is no line of that list,
 #      naming the file, the job, the step, the line and the list; or such a job none of whose lines
 #      is on the list. No line of the list passes a -v or -test.v: go test -json runs the test
 #      binary with -test.v=test2json, whose frame lines carry a mark, and any other value replaces
 #      it, so a test could print a line that reads as its own pass. The rule reads lines as text,
-#      not as bash, and does not look for a go test that a script hides. A job that does not run
-#      the action is not read.
+#      not as bash, and does not look for a go test that a script hides. A job with no such step
+#      is not read.
 #
 # A branch made before the gates and the //ci: lines moved out of ci_job_reads.py keeps its old
 # RULES and GATES there, and .github/ci-filters.yaml, when it merges main: the table refuses to
