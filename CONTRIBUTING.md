@@ -81,7 +81,8 @@ For outside-daemon PRs, use opening-a-pr before you push and open the PR, and la
 
 - If a head moves without that sequence, disable auto-merge at once, dequeue if queued, then rerun the query and require null `autoMergeRequest`, false `isInMergeQueue` and no query error.
   Treat the successor as unreviewed.
-  Enable auto-merge again only in the turn you receive or read the last result needed to qualify it.
+  Ask whoever pushed who owns the branch.
+  Enable auto-merge on no head of it until they answer, and then only in the turn you receive or read the last result needed to qualify it.
 
 - Keep the owner and background job running while auto-merge is enabled or the PR is queued, even when `ce-babysit-pr` reports readiness or exhausts its budget.
   Watch until `MERGED` or `CLOSED`.
