@@ -48,8 +48,8 @@ func TestAReviewWhoseBodyHoldsNULIsAppliedOnceWithAReplacementCharacter(t *testi
 	ctx := context.Background()
 	pool := testpg.ClonePool(t, "legion_intake_nul_test")
 	seedNULIssue(t, pool, phase.Reviewing, "needs_review", claim.RoleReviewer)
-	// The merge state is left unread, so the approval decides the round and the round waits there
-	// for GitHub's answer: the issue stays in reviewing with the decision on its reviewer's row.
+	// The review is a person's request for changes, the one GitHub review that decides a Legion
+	// round: it sends the work back, with its body as the round's decision on the reviewer's row.
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: nulIssue, Repo: nulRepo,
 			Number: nulNumber, Branch: "legion/" + nulIssue, Base: "main", HeadSHA: nulHead})
@@ -61,11 +61,11 @@ func TestAReviewWhoseBodyHoldsNULIsAppliedOnceWithAReplacementCharacter(t *testi
 	n := strconv.Itoa(nulNumber)
 	// The listener's normalizer marshals the review's fields as strings, so the payload carries
 	// the NUL as \u0000 and the envelope, which holds the payload as a string, as \\u0000.
-	review := drainWebhookEnvelope("nul-review", drainSubjectPrefix+".pr."+n+".review", "review approved on "+nulRepo+"#"+n, map[string]string{
+	review := drainWebhookEnvelope("nul-review", drainSubjectPrefix+".pr."+n+".review", "changes requested on "+nulRepo+"#"+n, map[string]string{
 		"kind": "review", "action": "submitted", "repo": nulRepo, "number": n, "title": "change " + n, "parent_kind": "pr",
-		"author": "maintainer", "url": "https://github.com/" + nulRepo + "/pull/" + n + "#review", "state": "approved",
+		"author": "maintainer", "url": "https://github.com/" + nulRepo + "/pull/" + n + "#review", "state": "changes_requested",
 		"review_id": "7012", "submitted_at": "2026-11-19T09:00:00Z", "commit_id": nulHead, "head_sha": nulHead,
-		"body": "looks good\x00 ship it",
+		"body": "rename the widget\x00 first",
 	})
 	sent, err := js.Publish(requestContext(t), review.subject, review.data)
 	if err != nil {
@@ -78,7 +78,7 @@ func TestAReviewWhoseBodyHoldsNULIsAppliedOnceWithAReplacementCharacter(t *testi
 		nulIssue, string(claim.RoleReviewer)).Scan(&body); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("read the reviewer's decision of %s: %v", nulIssue, err)
 	}
-	if want := "looks good\uFFFD ship it"; body != want {
+	if want := "rename the widget\uFFFD first"; body != want {
 		t.Errorf("the round's decision holds the body %q, want %q", body, want)
 	}
 }

@@ -550,7 +550,7 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			name:    "branch push",
 			subject: "notifications.github.sjawhar.legion.push.branch.legion/LEGION-208",
 			file:    "github/push.json",
-			want:    Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: "before-captured", After: "head-captured", Sender: "author"},
+			want:    Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: "before-captured", After: "head-captured", Pusher: "author", Sender: "author"},
 		},
 		{
 			name:    "base branch push",
@@ -669,8 +669,8 @@ func TestASynchronizeFromAListenerWithoutBeforeNamesNoMove(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode a push without sender: %v", err)
 	}
-	if p, ok := got.Fact.(Push); !ok || p.Sender != "" || p.Before != "before-captured" {
-		t.Fatalf("push fact = %#v, want one with no sender and its before", got.Fact)
+	if p, ok := got.Fact.(Push); !ok || p.Sender != "" || p.Pusher != "author" {
+		t.Fatalf("push fact = %#v, want one with no sender and its pusher", got.Fact)
 	}
 }
 
@@ -1117,6 +1117,7 @@ func TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer(t *testing.T) {
 					Branch: issueBranch,
 					Before: field("before"),
 					After:  field("after"),
+					Pusher: field("pusher"),
 					Sender: field("sender"),
 				}
 				if got, ok := decoded.Fact.(Push); !ok || got != want {
