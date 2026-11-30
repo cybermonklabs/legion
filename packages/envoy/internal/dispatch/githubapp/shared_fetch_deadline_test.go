@@ -67,9 +67,10 @@ func (m memoryGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 // A read of the shared rate limit that never answers, as on a database connection that stopped
 // answering, ends at LimitRecordTimeout (limitWait), and the call it stood before is still sent:
 // a REST request (send), here a repository's installation lookup, and a GraphQL query, which
-// reads the GraphQL limit itself. Neither caller has a deadline of its own, so the read's bound is
-// the only thing that ends the wait. The rows run in a synctest bubble, whose clock moves only
-// while every goroutine in it waits, so the bound is exact and no row sleeps it.
+// reads the GraphQL limit itself. The query has no other deadline, and the lookup's only other is
+// its shared fetch's outer bound, so the read's bound is what ends each wait first. The rows run in
+// a synctest bubble, whose clock moves only while every goroutine in it waits, so the bound is
+// exact and no row sleeps it.
 func TestARateLimitReadThatNeverAnswersEndsAtItsBoundAndTheCallIsSent(t *testing.T) {
 	t.Parallel()
 	_, pemText := testKeyPEM(t)
