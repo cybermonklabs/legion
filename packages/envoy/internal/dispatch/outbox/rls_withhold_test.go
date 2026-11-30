@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -34,6 +35,10 @@ const (
 	// withholdMember is a session tied to withholdMemberLogin, a full member.
 	withholdMember      = "session-member"
 	withholdMemberLogin = "member@rls.example"
+	// withholdLimited is a session tied to withholdLimitedLogin, a limited member, who sees only
+	// the projects whose lists name him, public ones included.
+	withholdLimited      = "session-limited"
+	withholdLimitedLogin = "limited@rls.example"
 )
 
 // withholdAlice is the person whose writes the rows' events record.
@@ -207,9 +212,7 @@ func withholdDestinations() (follower withholdDestination, others []withholdDest
 }
 
 // requireWithheld runs destination's event through one batch in both arms: TT's list names the
-// session's person (visible), the control, and does not (hidden). Hidden, the session's subject is
-// sent nothing, the line naming the session and TT is logged at Info, and the event is published
-// to its owner's topic; visible, the session's subject is sent the event once.
+// session's person (visible), the control, and does not (hidden), as requireSessionArm judges it.
 func requireWithheld(t *testing.T, destination withholdDestination) {
 	t.Helper()
 	eachArm(t, func(t *testing.T, visible bool) {
@@ -223,19 +226,28 @@ func requireWithheld(t *testing.T, destination withholdDestination) {
 		event := destination.arrange(t, database, broker)
 		publisher := &recordingPublisher{}
 		scanOnce(t, Deps{Store: database, Publisher: publisher, Broker: broker})
-		reached := sentOn(publisher, contracts.LegacyAgentSubject(withholdSession))
-		published, _ := eventOutcome(t, database, event.ID)
-		switch {
-		case visible && reached != 1:
-			t.Fatalf("%s, TT's list naming the session's person: the session was sent the event %d times, want once: the row proves nothing", destination.label, reached)
-		case !visible && reached != 0:
-			t.Errorf("%s, TT's list not naming the session's person: the session was sent the event %d times, want it withheld", destination.label, reached)
-		case !visible && !withheldLogged(recorder, withholdSession, "TT"):
-			t.Errorf("%s: the withheld copy logged no Info line naming %s and TT", destination.label, withholdSession)
-		case !visible && (!published || !ownerTopicSent(publisher)):
-			t.Errorf("%s: the event with its session copy withheld was published %v, its owner's topic sent %v; want both", destination.label, published, ownerTopicSent(publisher))
-		}
+		requireSessionArm(t, destination.label, withholdSession, visible, recorder, publisher, database, event)
 	})
+}
+
+// requireSessionArm fails t unless the batch that read event sent it to session's subject once
+// where TT's list names the session's person (visible), and, where it does not, sent the session
+// nothing, logged the line naming the session and TT at Info and published the event to its
+// owner's topic.
+func requireSessionArm(t *testing.T, label, session string, visible bool, recorder *logtest.Recorder, publisher *recordingPublisher, database *store.Store, event model.Event) {
+	t.Helper()
+	reached := sentOn(publisher, contracts.LegacyAgentSubject(session))
+	published, _ := eventOutcome(t, database, event.ID)
+	switch {
+	case visible && reached != 1:
+		t.Fatalf("%s, TT's list naming the session's person: the session was sent the event %d times, want once: the row proves nothing", label, reached)
+	case !visible && reached != 0:
+		t.Errorf("%s, TT's list not naming the session's person: the session was sent the event %d times, want it withheld", label, reached)
+	case !visible && !withheldLogged(recorder, session, "TT"):
+		t.Errorf("%s: the withheld copy logged no Info line naming %s and TT", label, session)
+	case !visible && (!published || !ownerTopicSent(publisher)):
+		t.Errorf("%s: the event with its session copy withheld was published %v, its owner's topic sent %v; want both", label, published, ownerTopicSent(publisher))
+	}
 }
 
 // eachArm runs row twice, each a subtest of t's: once with TT's list naming the person of the
@@ -255,8 +267,9 @@ func eachArm(t *testing.T, row func(t *testing.T, visible bool)) {
 // copy bound for a session that does not see the event's project, a role forward to such a holder
 // and a held fallback copy, logging each at Info, publishes to a session whose listener list names
 // the project, refreshes an expired list before it judges by it, and with no private project and no
-// limited member withholds nothing and refreshes nothing (R5, O6). The write rows of this name are
-// package api's.
+// limited member withholds nothing and refreshes nothing (R5, O6). A session tied to a limited
+// member is sent no event of a public project whose list does not name that person (O7). The write
+// rows of this name are package api's.
 func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	follower, others := withholdDestinations()
@@ -397,6 +410,32 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 		if !published || runs.Load() != 0 {
 			t.Errorf("with no private project: published %v, the listener refreshed %d times; want published and no refresh", published, runs.Load())
 		}
+	})
+	t.Run("O7_a_session_tied_to_a_limited_member_is_sent_only_its_persons_projects", func(t *testing.T) {
+		// TT stays public. withholdLimited is tied to a limited member as a broker-issued token of
+		// his records it (access.TieSession), and no listener lists it: it is sent TT's event only
+		// where TT's list names its person (visible), the control. A session tied to nobody is sent
+		// every public project's events.
+		eachArm(t, func(t *testing.T, visible bool) {
+			recorder := &logtest.Recorder{}
+			logtest.SetDefault(t, recorder)
+			route := "session:" + withholdLimited
+			database := storetest.Open(t)
+			seedIssue(t, database, "T-1", &route)
+			withholdExec(t, database, `insert into people (email, member_kind) values ('`+withholdLimitedLogin+`', 'restricted')`)
+			if visible {
+				withholdExec(t, database, `insert into project_access (project_key, principal_kind, principal, added_by)
+					values ('TT', 'person', '`+withholdLimitedLogin+`', '{"kind":"user","id":"alice"}')`)
+			}
+			if err := access.TieSession(context.Background(), database.Pool, withholdLimited, withholdLimitedLogin); err != nil {
+				t.Fatalf("tie %s to %s: %v", withholdLimited, withholdLimitedLogin, err)
+			}
+			broker := events.NewBroker()
+			_, event := commentOnT1(t, database, broker)
+			publisher := &recordingPublisher{}
+			scanOnce(t, Deps{Store: database, Publisher: publisher, Broker: broker})
+			requireSessionArm(t, "route_session of a public project", withholdLimited, visible, recorder, publisher, database, event)
+		})
 	})
 }
 

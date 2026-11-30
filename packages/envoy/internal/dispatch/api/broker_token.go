@@ -13,10 +13,13 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -160,6 +163,14 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 // refuseLimitedToken answers it 403 RESULTS_ONLY_TOKEN on every route that does not state
 // ResultsScope (routeDecl.ResultsScope), ahead of everything else the route does.
 //
+// A verified token that names a person ties its session to that person before the request does
+// anything else (tieSessionToPerson): the outbox and the writes that give a session work judge the
+// session by the sight of every person tied to it (access.SessionSeesProjectClause), and a session
+// tied to nobody is shown every public project, which a limited member does not see. A token that
+// names a service and no person - a machine's, a read entry's, an account entry's naming no
+// person, a job's - ties its session to nobody. A tie Dispatch could not record refuses the
+// request 500 INTERNAL, sound as the token is, and the next request records it again.
+//
 // Each refusal is its own code, and none of them repeats the token the caller presented:
 //
 //   - 401 BROKER_TOKEN_NOT_ACTIVE — the broker answered that the token is not live (unknown,
@@ -219,6 +230,9 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		slog.Warn("dispatch: the secrets broker could not be reached to check an access token", "error", err)
 		return model.Actor{}, false, errorf(apicode.BrokerUnavailable,
 			"the secrets broker cannot be reached; try again in a minute")
+	}
+	if err := s.tieSessionToPerson(r.Context(), caller.Session, caller.Person); err != nil {
+		return model.Actor{}, false, err
 	}
 	// A token the broker scoped to its person holds the person scope: that token is the person's
 	// own agent acting for them, so it reads, writes and answers their questions as they do. No
@@ -347,4 +361,52 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	}
 	accesslog.Note(r.Context(), accesslog.KindBrokerToken, writer)
 	return actor, false, nil
+}
+
+// sessionTie is a pair tieSessionToPerson records: a session a broker-issued token proved and the
+// person that token names.
+type sessionTie struct{ session, person string }
+
+// sessionTies is the pairs this process has recorded in session_owners (server.sessionTies). A
+// map under a lock, not a sync.Map, so the lookup each broker-token request makes boxes no key.
+type sessionTies struct {
+	mu      sync.RWMutex
+	written map[sessionTie]struct{}
+}
+
+// tieSessionToPerson records that session acts for person (access.TieSession), at most once in
+// this process for each pair: the pair is remembered only after its write returned, so a write
+// that failed is made again by the pair's next request. Two first requests of one pair at once may
+// both write it, and every reader of session_owners reads the pair however many rows hold it. The
+// write runs on the system store, as the server's own record of a credential it verified, whatever
+// the caller sees. A token that names no person ties nothing, and a server with no system store
+// has no database to record a tie in.
+//
+// A write that fails refuses the request, answered 500 INTERNAL as every layer answers a caller
+// that did not resolve with a fault of the server's (writeAuthenticationError). The tie is what
+// bounds what the session is shown: a request that went on without it would have its writes that
+// give its session work, and the outbox's copies to the session, judged as for a session tied to
+// nobody, which is shown every public project whatever its person sees.
+func (s *server) tieSessionToPerson(ctx context.Context, session, person string) error {
+	system := s.deps.System
+	if person == "" || system == nil || system.Pool == nil {
+		return nil
+	}
+	pair := sessionTie{session: session, person: person}
+	s.sessionTies.mu.RLock()
+	_, written := s.sessionTies.written[pair]
+	s.sessionTies.mu.RUnlock()
+	if written {
+		return nil
+	}
+	if err := access.TieSession(ctx, system.Pool, session, person); err != nil {
+		return fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
+	}
+	s.sessionTies.mu.Lock()
+	if s.sessionTies.written == nil {
+		s.sessionTies.written = map[sessionTie]struct{}{}
+	}
+	s.sessionTies.written[pair] = struct{}{}
+	s.sessionTies.mu.Unlock()
+	return nil
 }

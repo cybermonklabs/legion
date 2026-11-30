@@ -16,7 +16,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -30,6 +32,9 @@ const (
 	writesListed = "ses_writes_listed"
 	// writesRole is the role writesOutside holds.
 	writesRole = "reviewer"
+	// writesTied is the session a broker-issued token of rlsListed's names: nothing but that
+	// token's requests ties it to anybody.
+	writesTied = "ses_writes_tied"
 )
 
 // writesSessions is the stand-in listener's record of the two sessions, live and taking btw.
@@ -120,19 +125,66 @@ func newWritesWorld(t *testing.T, public bool) *writesWorld {
 	if _, err := database.Pool.Exec(context.Background(), `insert into session_owners (session_id, login) values ($1, $2)`, writesOutside, rlsMember); err != nil {
 		t.Fatalf("tie %s to %s: %v", writesOutside, rlsMember, err)
 	}
+	world := newWritesServer(t, database, rlsServerConfig{}, projects...)
+	if !public {
+		makeRLSPrivate(t, database, world.deps.Events, rlsHush)
+	}
+	world.awaitWork(t)
+	return world
+}
+
+// newWritesServer is a write rows' server on database, built with config and the stand-in
+// listener, with each of projects made by rlsOwner with its first issue.
+func newWritesServer(t *testing.T, database *store.Store, config rlsServerConfig, projects ...string) *writesWorld {
+	t.Helper()
 	server, listener := newWritesListener(t)
-	world := &writesWorld{rlsServer: newRLSServer(t, database, rlsServerConfig{envoyURL: server.URL}), listener: listener, issue: map[string]string{}}
+	config.envoyURL = server.URL
+	world := &writesWorld{rlsServer: newRLSServer(t, database, config), listener: listener, issue: map[string]string{}}
 	for _, project := range projects {
 		world.asOK(t, rlsOwner, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": "The " + project + " project"}, http.StatusCreated)
 		world.issue[project] = createdIssue(t, "file "+project+"'s issue", world.as(t, rlsOwner, http.MethodPost, "/api/v1/issues", map[string]any{
 			"project": project, "title": "The " + rlsWord[project] + " issue",
 		})).Key
 	}
-	if !public {
-		makeRLSPrivate(t, database, world.deps.Events, rlsHush)
-	}
-	world.awaitWork(t)
 	return world
+}
+
+// tiedWritesWorld is W7's world: the people of rls_world_test.go, and the public projects rlsOpen,
+// which lists nobody, and rlsList, which lists rlsListed, a limited member; the stand-in broker
+// answers token as a token of rlsListed's own naming writesTied, bound to caller's key. No row ties
+// writesTied to anybody. statements is every statement of the server's system store.
+type tiedWritesWorld struct {
+	*writesWorld
+	caller     *brokerCaller
+	token      string
+	statements *storetest.StatementRecorder
+}
+
+func newTiedWritesWorld(t *testing.T) *tiedWritesWorld {
+	t.Helper()
+	database := storetest.Open(t)
+	seedRLSPeople(t, database)
+	broker, statements := ciphertokentest.NewStubBroker(t), &storetest.StatementRecorder{}
+	world := newWritesServer(t, database, rlsServerConfig{broker: broker, system: storetest.TracedStore(t, database, statements)}, rlsOpen, rlsList)
+	listOnProject(t, database, rlsList, "person", rlsListed)
+	world.awaitWork(t)
+	caller := newBrokerCaller(t)
+	answer := personScopedTokenAnswer(caller.jkt)
+	answer.Session, answer.Person = writesTied, rlsListed
+	const token = "a-broker-token-of-liams-session"
+	broker.Says(token, answer)
+	return &tiedWritesWorld{writesWorld: world, caller: caller, token: token, statements: statements}
+}
+
+// tieWrites is how many statements of the system store wrote a session's tie (access.TieSession).
+func (w *tiedWritesWorld) tieWrites() int {
+	count := 0
+	for _, statement := range w.statements.Statements() {
+		if strings.Contains(statement, "insert into session_owners") {
+			count++
+		}
+	}
+	return count
 }
 
 // text is the one text a statement answers.
@@ -263,27 +315,34 @@ func (w *writesWorld) sessionWrites(t *testing.T) []sessionWrite {
 	}
 }
 
-// requireRefusedOutside fails t unless write, on rlsHush's issue and naming writesOutside, is
-// refused 403 SESSION_OUTSIDE_PROJECT with nothing written and nothing sent, and the same write on
-// rlsOpen's issue, which the session sees, is made: the control in the same run.
+// requireRefusedOutside is requireRefusedFrom for writesOutside, which does not see rlsHush and
+// sees rlsOpen.
 func (w *writesWorld) requireRefusedOutside(t *testing.T, write sessionWrite) {
 	t.Helper()
+	w.requireRefusedFrom(t, write, writesOutside, rlsHush, rlsOpen)
+}
+
+// requireRefusedFrom fails t unless write, on hidden's issue and naming session, is refused 403
+// SESSION_OUTSIDE_PROJECT with nothing written and nothing sent, and the same write on seen's
+// issue, which the session sees, is made: the control in the same run.
+func (w *writesWorld) requireRefusedFrom(t *testing.T, write sessionWrite, session, hidden, seen string) {
+	t.Helper()
 	before := w.listener.sent()
-	refused := write.send(t, rlsHush, writesOutside)
+	refused := write.send(t, hidden, session)
 	w.awaitWork(t)
 	if code, _ := answerCode(refused); refused.Code != http.StatusForbidden || code != "SESSION_OUTSIDE_PROJECT" {
 		t.Errorf("%s on %s, which %s does not see: %d %s, want 403 SESSION_OUTSIDE_PROJECT",
-			write.what, w.issue[rlsHush], writesOutside, refused.Code, cutBody(refused.Body.String()))
+			write.what, w.issue[hidden], session, refused.Code, cutBody(refused.Body.String()))
 	}
-	if write.written(t, rlsHush, writesOutside) {
-		t.Errorf("%s on %s was refused and left it written", write.what, w.issue[rlsHush])
+	if write.written(t, hidden, session) {
+		t.Errorf("%s on %s was refused and left it written", write.what, w.issue[hidden])
 	}
 	if sent := w.listener.sent(); sent != before {
-		t.Errorf("%s on %s was refused and the listener was asked for %d sends", write.what, w.issue[rlsHush], sent-before)
+		t.Errorf("%s on %s was refused and the listener was asked for %d sends", write.what, w.issue[hidden], sent-before)
 	}
-	accepted := write.send(t, rlsOpen, writesOutside)
-	if accepted.Code != write.ok || !write.written(t, rlsOpen, writesOutside) {
-		t.Errorf("%s on %s, which %s sees: %d %s, want %d and the write made", write.what, w.issue[rlsOpen], writesOutside,
+	accepted := write.send(t, seen, session)
+	if accepted.Code != write.ok || !write.written(t, seen, session) {
+		t.Errorf("%s on %s, which %s sees: %d %s, want %d and the write made", write.what, w.issue[seen], session,
 			accepted.Code, cutBody(accepted.Body.String()), write.ok)
 	}
 	w.awaitWork(t)
@@ -306,7 +365,9 @@ func writeNamed(t *testing.T, writes []sessionWrite, prefix string) sessionWrite
 // mentions it or a role it holds, or sends it a targeted message, is refused when the session does
 // not see the issue's project, and 503 ENVOY_UNAVAILABLE when that depends on a listener list the
 // listener does not renew; with no private project and no limited member every such write is made
-// as on main (R5, W6). The outbox's rows of this name are package outbox's.
+// as on main (R5, W6). A broker-issued token's requests tie its session to the person the token
+// names, which bounds what the session sees by that person's sight (W7). The outbox's rows of this
+// name are package outbox's.
 func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 	t.Parallel()
 	t.Run("W1_route_to_a_session_outside_priv_is_refused", func(t *testing.T) {
@@ -367,5 +428,28 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 			}
 			w.awaitWork(t)
 		}
+	})
+	t.Run("W7_a_broker_token_ties_its_session_to_its_person", func(t *testing.T) {
+		w := newTiedWritesWorld(t)
+		ties := func() string {
+			return w.text(t, `select count(*)::text from session_owners where session_id = $1 and login = $2`, writesTied, rlsListed)
+		}
+		for range 2 {
+			if whoami := w.serve(t, w.caller.presenting(t, http.MethodGet, "/api/v1/whoami", w.token, nil)); whoami.Code != http.StatusOK {
+				t.Fatalf("whoami under %s's token: %d %s, want 200", writesTied, whoami.Code, cutBody(whoami.Body.String()))
+			}
+		}
+		if tied := ties(); tied != "1" {
+			t.Errorf("after two requests under %s's token, session_owners ties it to %s %s times, want once", writesTied, rlsListed, tied)
+		}
+		// The first request writes the tie, and the process remembers the pair, so the second
+		// sends the system store no write of it.
+		if writes := w.tieWrites(); writes != 1 {
+			t.Errorf("two requests under %s's token wrote its tie %d times, want once", writesTied, writes)
+		}
+		// rlsListed sees rlsList and not rlsOpen, though both are public, and so does the session
+		// tied to him: a route of rlsOpen's issue to it is refused, and of rlsList's is made, the
+		// control. A session tied to nobody would be shown both.
+		w.requireRefusedFrom(t, writeNamed(t, w.sessionWrites(t), "a session route"), writesTied, rlsOpen, rlsList)
 	})
 }

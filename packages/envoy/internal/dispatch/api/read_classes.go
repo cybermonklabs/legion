@@ -21,9 +21,11 @@ const (
 	readWritesUnset readWrites = iota
 	// readWritesNothing is a read: a route a read-only credential may call. Wherever its writes
 	// run, on the request's own context or on the server's context in work the request starts or
-	// waits on, such a route writes nothing but these eight:
+	// waits on, such a route writes nothing but these nine:
 	//
 	//   - the insert into dpop_proofs that spends a broker token's proof;
+	//   - the insert into session_owners that ties a broker token's session to the person it
+	//     names, the first time this process sees the pair (tieSessionToPerson);
 	//   - the update of a personal token's last_used_at;
 	//   - the insert into text_trees that a read with Dispatch-Trees: 1 makes;
 	//   - the upsert of a stale route_roster;
