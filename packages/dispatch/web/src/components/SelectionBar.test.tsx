@@ -250,9 +250,11 @@ test("every bar stands under the header below sm and at the foot from sm up, the
 // From `sm` up the room the project List keeps at its end is the compact bar's band in the foot
 // inset: how far above the screen's bottom edge the bar's top stands, its whole height and the
 // 1rem under it, published while the bar is drawn (`SELECTION_BAR_TOP_PROPERTY`), so a bar that
-// wraps onto three lines gives the List room of that height. The Inbox's comfortable bar
-// publishes its band too, the room the Inbox keeps after its list (the architect's goal red team
-// of 530b6eb4..b9c9b69a, dispatch://INFRA-3135/comment/1e143e25-65aa-40b4-a213-a1ded5602b85).
+// wraps onto three lines gives the List room of that height. The comfortable bar, the Inbox's,
+// publishes its band too (the architect's goal red team of 530b6eb4..b9c9b69a,
+// dispatch://INFRA-3135/comment/1e143e25-65aa-40b4-a213-a1ded5602b85): the room the Inbox keeps
+// after its list, which the Inbox's bar publishes under a property of its own (`roomProperty`,
+// the case of two bars below).
 test("from sm up the bar publishes how far above the screen's foot its top stands while it is drawn, the room of its whole height, the compact bar and the comfortable one alike", () => {
   const restoreWidth = windowWidth(640);
   const property = () =>
@@ -331,7 +333,8 @@ test("below sm the compact bar stands under the header and publishes no band whi
 // with its list - asks for the foot (`foot`): its bar stands at the foot below `sm` too, clear of
 // the list's first rows and of an opened item's strip, and is a foot element there, as it is from
 // `sm` up. It publishes its band at the Inbox's comfortable size too, the room the page keeps at
-// its list's end (`SELECTION_BAR_TOP_PROPERTY`), and the band goes with the bar.
+// its list's end, here under the default property (`SELECTION_BAR_TOP_PROPERTY`), and the band
+// goes with the bar.
 test("a bar that asks for the foot stands at the foot below sm too, and publishes its band there at any size until it goes", () => {
   const restoreWidth = windowWidth(390);
   // One line, laid out 16 px above the screen's bottom edge: happy-dom lays nothing out.
@@ -357,6 +360,76 @@ test("a bar that asks for the foot stands at the foot below sm too, and publishe
     expect(property()).toBe("60px");
     view.rerender(bar(0));
     expect(property()).toBe("");
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+    restoreWidth();
+  }
+});
+
+/** The property the second bar of the case below is given to publish its band under
+ *  (`SelectionBarProps`'s `roomProperty`), as the Inbox's bar is given its own. */
+const OWN_ROOM_PROPERTY = "--own-selection-bar-top";
+
+// A list keeps room at its end only for the selection bar that stands over it (the architect's
+// rule, dispatch://INFRA-3135/comment/c1837d63-443a-4354-9a8e-9d44758b5c2a). With rows of the
+// project List marked, the Inbox drawer opened over the List, which covers the List's bar, padded
+// its own list by that bar's band - 73.8 px below its last row against 15.8 px with none marked -
+// since both bars published under `SELECTION_BAR_TOP_PROPERTY` (the last row of
+// `e2e/table-controls.e2e.ts`, 75c2e232). So each bar publishes its band under its own property
+// alone (`roomProperty`), the List's under the default and the drawer's under its own, and the
+// one that goes leaves the other's property standing.
+test("two bars at the foot each publish their band under their own property alone, the default one and one given its own, and the one that goes leaves the other's standing", () => {
+  const restoreWidth = windowWidth(640);
+  // Each toolbar laid out 16 px above the screen's bottom edge, as `sm:bottom-4` stands it: the
+  // List's one line 42 px tall, the drawer's 44 px. happy-dom lays nothing out.
+  const own = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (this.getAttribute("role") !== "toolbar") return own.call(this);
+    const height = this.getAttribute("aria-label") === "List rows" ? 42 : 44;
+    const bottom = window.innerHeight - 16;
+    return new DOMRect(8, bottom - height, 344, height);
+  });
+  const bars = (list: number, drawer: number) => (
+    <>
+      <SelectionBar count={list} label="List rows" marked={tickedRows} size="compact">
+        <button type="button">Clear selection</button>
+      </SelectionBar>
+      <SelectionBar
+        count={drawer}
+        label="Drawer rows"
+        marked={tickedRows}
+        roomProperty={OWN_ROOM_PROPERTY}
+      >
+        <button type="button">Clear selection</button>
+      </SelectionBar>
+    </>
+  );
+  const read = () => {
+    const { style } = document.documentElement;
+    return {
+      default: style.getPropertyValue(SELECTION_BAR_TOP_PROPERTY),
+      own: style.getPropertyValue(OWN_ROOM_PROPERTY),
+    };
+  };
+  const view = render(bars(2, 2));
+  try {
+    const reads: Record<string, { default: string; own: string }> = { "both drawn": read() };
+    view.rerender(bars(2, 0));
+    reads["the drawer's bar gone"] = read();
+    view.rerender(bars(2, 2));
+    view.rerender(bars(0, 2));
+    reads["the List's bar gone"] = read();
+    view.rerender(bars(0, 0));
+    reads["both gone"] = read();
+    expect(reads).toEqual({
+      "both drawn": { default: "58px", own: "60px" },
+      "both gone": { default: "", own: "" },
+      "the List's bar gone": { default: "", own: "60px" },
+      "the drawer's bar gone": { default: "58px", own: "" },
+    });
   } finally {
     view.unmount();
     rect.mockRestore();

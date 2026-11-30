@@ -42,9 +42,10 @@ import { type RefObject, useLayoutEffect } from "react";
  *     the top and counts nothing.
  *   - The shared selection bar from `sm` up (`SelectionBar`), over the issues table's and the
  *     Inbox's marked rows, and the phone Inbox's at every width. Below `sm` any other bar sits
- *     under the header and counts nothing. The bar publishes its band's upper edge too
- *     (`useFootInset`'s `topProperty`), the room the table keeps at its end for it and the Inbox
- *     after its list.
+ *     under the header and counts nothing. Each bar publishes its band's upper edge too
+ *     (`useFootInset`'s `topProperty`), under the property the list it stands over reads
+ *     (`SelectionBar`'s `roomProperty`): the room the table keeps at its end for its own bar, and
+ *     the Inbox after its list for its own.
  *   - The margin's sheet below `xl` while it is collapsed (`MarginSheet`).
  *   - The Agents page's broadcast composer, sticky to the foot of the page's scroll
  *     (`AgentsPage`), wherever it is on screen, stuck or resting at the end of the list: the
@@ -542,9 +543,9 @@ function writePixels(style: CSSStyleDeclaration, property: string, pixels: numbe
 /** Writes `property` on the document element (`writePixels`): the highest upper edge (`hi`) among
  *  the page elements that write it (`topWriters`) and have a band now, or unset where none has one.
  *  Where that changed it, it fires `FOOT_TOP_EVENT` there, so what is laid out against the room
- *  the property gives is laid out again in the same task, before anything reads it. Two writers
- *  can stand at once - the project List's selection bar and the Inbox drawer's over it - and the
- *  one that goes leaves the property at the other's band rather than unset under it. */
+ *  the property gives is laid out again in the same task, before anything reads it. The writers
+ *  of a property are held as a set, so where more than one stands at once, the one that goes
+ *  leaves the property at the band of another that still has one rather than unset under it. */
 function writeTop(property: string): void {
   let pixels = 0;
   for (const writer of topWriters.get(property) ?? []) {
@@ -1009,14 +1010,16 @@ function publish(): void {
  * element at each measure of the element and as it stops counting: the highest upper edge of the
  * bands of the page elements that write that property and count now - how far above the screen's
  * bottom edge the highest top stands - and unset while none of them counts (`writeTop`). Each
- * writer is held while its hook is active, so a writer that goes while another still counts
- * leaves the property at the other's band: the project List's selection bar and the Inbox
- * drawer's over it both write the same one. It is the one property a page element's band
- * publishes for the page to read: the issues table keeps that much room at its end for its
- * selection bar, and the Inbox after its list (`SelectionBar`'s `SELECTION_BAR_TOP_PROPERTY`).
- * The bar is fixed, so that room moves no foot element, and it resizes nothing a
- * `ResizeObserver` watches either: each write that changes the property fires `FOOT_TOP_EVENT`
- * on the document element, on which the table's box fits itself to the room.
+ * writer is held while its hook is active, so a writer that goes while another of the same
+ * property still counts leaves the property at the other's band rather than unset under it. It
+ * is the one property a page element's band publishes for the page to read, and each selection
+ * bar writes the one the list it stands over reads (`SelectionBar`'s `roomProperty`): the issues
+ * table keeps that much room at its end for its own bar (`SelectionBar`'s
+ * `SELECTION_BAR_TOP_PROPERTY`), and the Inbox after its list for its own (`Inbox`'s
+ * `INBOX_SELECTION_BAR_TOP_PROPERTY`). Each bar is fixed, so that room moves no foot element, and
+ * it resizes nothing a `ResizeObserver` watches either: each write that changes the property
+ * fires `FOOT_TOP_EVENT` on the document element, on which the table's box fits itself to the
+ * room.
  */
 export function useFootInset(
   ref: RefObject<HTMLElement | null>,

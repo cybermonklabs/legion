@@ -13049,14 +13049,15 @@ test("at 390 with a row marked and another row's reading view open, Clear select
 // of 530b6eb4..b9c9b69a (dispatch://INFRA-3135/comment/1e143e25-65aa-40b4-a213-a1ded5602b85):
 // wherever the bar stands at the foot - below 768 px, where it asks for the foot (`SelectionBar`'s
 // `foot`), and from `sm` up, where every bar stands there - while it shows, the Inbox list keeps
-// room at its end for the bar's band (`SELECTION_BAR_TOP_PROPERTY`), at the end of the window's
-// scroll at 390 and of the list column's own at 1440, and a landing of the bar's hand-off counts the
-// bar as a cover at the bottom edge (`focus-place.ts`'s `scrollToNearest`). At each width, with a
-// row marked and the list scrolled to its end, the last row's checkbox stands wholly above the
-// bar's top edge and takes a press, the room at the list's end is the bar's band, and the room
-// goes with the bar. With a thread and an ask marked near the end, the ask last, the bar's Snooze
-// of the ask takes its own control out of the bar, which stays for the thread, and the focus lands
-// on a row's mark wholly above the bar.
+// room at its end for the bar's band (`Inbox`'s `INBOX_SELECTION_BAR_TOP_PROPERTY`, the property
+// the Inbox's bar publishes it under), at the end of the window's scroll at 390 and of the list
+// column's own at 1440, and a landing of the bar's hand-off counts the bar as a cover at the
+// bottom edge (`focus-place.ts`'s `scrollToNearest`). At each width, with a row marked and the
+// list scrolled to its end, the last row's checkbox stands wholly above the bar's top edge and
+// takes a press, the room at the list's end is the bar's band, and the room goes with the bar.
+// With a thread and an ask marked near the end, the ask last, the bar's Snooze of the ask takes
+// its own control out of the bar, which stays for the thread, and the focus lands on a row's mark
+// wholly above the bar.
 // SLOW(>=2s): twenty-four asks and a thread seeded, and a snooze written from the bar at each of
 // two widths.
 test("at 390 and 1440 the Inbox list keeps the room of the selection bar at the foot at its end, so its last row stands wholly above the bar and takes a press, and the bar's Snooze lands the focus on a mark wholly above the bar", async ({

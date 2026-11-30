@@ -484,10 +484,10 @@ function TopWriter({ active, testid }: { active: boolean; testid: string }) {
   return <div data-testid={testid} ref={ref} style={{ position: "fixed" }} />;
 }
 
-// Two page elements write the same `topProperty` - the project List's selection bar and the
-// Inbox drawer's over it both write `SELECTION_BAR_TOP_PROPERTY`. The property holds the higher
-// band of the two; the higher one going leaves it at the other's band rather than unset under the
-// bar that stays; and it is unset once neither counts.
+// Two page elements write the same `topProperty`, whose writers the hook holds as a set
+// (`writeTop`). The property holds the higher band of the two; the higher one going leaves it at
+// the other's band rather than unset under the bar that stays; and it is unset once neither
+// counts.
 test("two page elements that write the same topProperty leave it at the higher band, at the other's when the higher one goes, and unset when both go", () => {
   const screenFoot = window.innerHeight;
   boxes = {

@@ -56,10 +56,10 @@ export interface SelectionBarProps {
    *  rather than under the shell's header below `sm`: for a page the shell draws no header over -
    *  the Inbox on a phone (#6159), whose own bar of 44 px scrolls away with its list - where a bar
    *  under that header would stand over the list's first rows and an opened item's strip. At the
-   *  foot it publishes its band, as every bar at the foot does (`SELECTION_BAR_TOP_PROPERTY`),
-   *  from which the page keeps that much room at its list's end while the bar is drawn, and a
-   *  landing of its hand-off counts it as a cover at the bottom edge (`barAtFoot`), so a mark it
-   *  lands on stands wholly above it. */
+   *  foot it publishes its band, as every bar at the foot does, under its own property
+   *  (`roomProperty`), from which the list it stands over keeps that much room at its end while
+   *  the bar is drawn, and a landing of its hand-off counts it as a cover at the bottom edge
+   *  (`barAtFoot`), so a mark it lands on stands wholly above it. */
   readonly foot?: boolean;
   /** The toolbar's accessible name. */
   readonly label: string;
@@ -86,6 +86,15 @@ export interface SelectionBarProps {
    *  the hand-off asked the table to draw the row and focus its checkbox once drawn
    *  (`MarkedList`'s `drawRow`). */
   readonly returnFocus?: () => HTMLElement | null;
+  /** The property on the document element the bar publishes its band under while it stands at
+   *  the foot (`useFootInset`'s `topProperty`), `SELECTION_BAR_TOP_PROPERTY` where none is given,
+   *  whose doc says what the band holds. The list the bar stands over reads that property for its
+   *  end room, so a list keeps room only for its own bar: the project List reads the default, and
+   *  the Inbox, on its page and in the drawer alike, its own (`Inbox`'s
+   *  `INBOX_SELECTION_BAR_TOP_PROPERTY`). So the drawer opened over the List keeps no room at its
+   *  list's end for the List's bar, which the drawer covers, and the List keeps none for the
+   *  drawer's. */
+  readonly roomProperty?: string;
   /** The elements the list the bar stands over names as its rows where their markup makes them
    *  none (`MarkedPlace`'s `rows`, from `MarkedList`'s `row`): the Inbox's reading view for the
    *  row it shows. The bar hands them to the press it arms at its root (`armOnPress`), so a
@@ -93,8 +102,8 @@ export interface SelectionBarProps {
    *  a control it holds in a marked row is (`focus-place.ts`'s `holds`). */
   readonly rows?: () => readonly Element[];
   /** The page's size (`ControlSize`): the bar's own padding and how its line of actions lays out
-   *  (`BAR_BOX`, `BAR_LINE`). The band the bar publishes at the foot for the room its page keeps
-   *  at its list's end (`SELECTION_BAR_TOP_PROPERTY`) is published at every size. The actions in
+   *  (`BAR_BOX`, `BAR_LINE`). The band the bar publishes at the foot for the room the list it
+   *  stands over keeps at its end (`roomProperty`) is published at every size. The actions in
    *  it are the page's, and each carries the page's size itself. */
   readonly size?: ControlSize;
   /** The bar's own words in place of the count, for what a count cannot say: the Inbox's
@@ -872,11 +881,12 @@ function barOverRows(): Element | null {
  *  and in each box whose scrollport it stands over, such as the Inbox's list column from 1280 px,
  *  a mark under the bar is not whole in sight, and that scroller moves the least that shows it
  *  whole above the bar (`scrollToNearest`'s `foot`); a mark wholly under it is no mark the reader
- *  sees (`visibleMarkPoint`'s `foot`). The list keeps room at its end for the bar's band
- *  (`SELECTION_BAR_TOP_PROPERTY`), which lets its last row scroll clear of it: the project List at
- *  the end of its box, which then ends above the bar and leaves the cover nothing to take, and the
- *  Inbox after its list, in the window or in its column. A bar that has gone covers nothing, and
- *  one with no box, or beside the mark rather than under it, covers nothing either. */
+ *  sees (`visibleMarkPoint`'s `foot`). The list the bar stands over keeps room at its end for the
+ *  bar's band, by the property the bar publishes it under (`roomProperty`), which lets its last row
+ *  scroll clear of it: the project List at the end of its box, which then ends above the bar and
+ *  leaves the cover nothing to take, and the Inbox after its list, in the window or in its column.
+ *  A bar that has gone covers nothing, and one with no box, or beside the mark rather than under
+ *  it, covers nothing either. */
 function barAtFoot(): Element | null {
   const bar = document.querySelector(SELECTION_BAR);
   if (bar === null) return null;
@@ -1055,15 +1065,17 @@ const BAR_LINE: Record<ControlSize, string> = {
   toolbar: "flex-nowrap overflow-x-auto",
 };
 
-/** The property on the document element that holds how far above the screen's bottom edge the
- *  bar's top stands while it is drawn at the foot - its whole height and the 1rem under it - and
- *  is unset while it is not. The foot inset writes it from the band of every bar at the foot,
- *  whatever its size: from `sm` up, and at every width for a bar at the foot at every width
- *  (`foot`) (`useFootInset`'s `topProperty`). From `sm` up the project List keeps that much room
- *  at its end, and never less than the 6rem it keeps with no bar (`IssuesTable`), so its last
- *  rows scroll clear of the bar whatever lines the bar wraps onto; the Inbox keeps that much room
- *  after its list, in the window or in its column (`Inbox`), so its last row scrolls clear of the
- *  bar too. */
+/** The property on the document element a bar publishes its band under where it is given no other
+ *  (`roomProperty`): how far above the screen's bottom edge the bar's top stands while it is drawn
+ *  at the foot - its whole height and the 1rem under it - and unset while it is not. The foot
+ *  inset writes it from the band of every bar at the foot that publishes under it, whatever its
+ *  size: from `sm` up, and at every width for a bar at the foot at every width (`foot`)
+ *  (`useFootInset`'s `topProperty`). It is the project List's: from `sm` up the List keeps that
+ *  much room at its end, and never less than the 6rem it keeps with no bar (`IssuesTable`), so its
+ *  last rows scroll clear of the bar whatever lines the bar wraps onto. The Inbox's bar publishes
+ *  its band under the Inbox's own property, which the Inbox reads for the room after its list, in
+ *  the window or in its column (`Inbox`'s `INBOX_SELECTION_BAR_TOP_PROPERTY`), so its last row
+ *  scrolls clear of its own bar too, and neither list keeps room for the other's bar. */
 export const SELECTION_BAR_TOP_PROPERTY = "--selection-bar-top";
 
 /** The bar's own box at each size. The comfortable size is the bar the Inbox draws. The compact
@@ -1114,6 +1126,7 @@ function DrawnBar({
   label,
   marked,
   notice,
+  roomProperty = SELECTION_BAR_TOP_PROPERTY,
   rows,
   size = "comfortable",
   state,
@@ -1128,13 +1141,13 @@ function DrawnBar({
   const ref = barRef ?? ownRef;
   // From `sm` up the bar sits at the foot of the screen, in the foot's page layer
   // (`hooks/useFootInset.ts` lists the foot's layers and the elements in each), so the hook holds
-  // its band, its box on the screen, and the floats keep clear of its controls. The band gives the
-  // list under it its room as well, whatever the bar's size (`SELECTION_BAR_TOP_PROPERTY`). Below
-  // `sm` the bar sits under the header, at the top of the screen and not at its foot, so it counts
-  // nothing there and publishes no band - save on a page that asks for the foot at every width
-  // (`foot`).
+  // its band, its box on the screen, and the floats keep clear of its controls. The band, which
+  // it publishes under its own property (`roomProperty`), gives the list it stands over its room
+  // as well, whatever the bar's size, and no other list. Below `sm` the bar sits under the
+  // header, at the top of the screen and not at its foot, so it counts nothing there and
+  // publishes no band - save on a page that asks for the foot at every width (`foot`).
   const atFoot = useMediaQuery(SM_VIEWPORT_QUERY) || foot;
-  useFootInset(ref, atFoot, "page", SELECTION_BAR_TOP_PROPERTY);
+  useFootInset(ref, atFoot, "page", roomProperty);
   // What inside the bar took the focus last, the bar's own element included, until the reader
   // moves the focus off it: a focus event bubbles up to the bar from every control in it.
   const focused = useRef<Element | null>(null);

@@ -194,6 +194,15 @@ const BAR_SIZE: ControlSize = "comfortable";
  *  thread's **Dismiss** - in the recipe of the size the bar is drawn at (`BAR_SIZE`). */
 const BAR_CONTROL_CLASS = `shrink-0 rounded-lg text-sm font-medium ${controlPadding[BAR_SIZE]} ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
 
+/** The property the Inbox's selection bar publishes its band under (`SelectionBar`'s
+ *  `roomProperty`), on the page and in the drawer alike, and the one the list reads for the room
+ *  after its last row (the list section's `pb-[var(--inbox-selection-bar-top,0px)]`). It is the
+ *  Inbox's own rather than the bar's default, which the project List reads
+ *  (`SELECTION_BAR_TOP_PROPERTY`): the drawer opened over the List covers the List's bar, so its
+ *  list keeps no room for that bar, and the List keeps none for the drawer's (the architect's
+ *  rule, dispatch://INFRA-3135/comment/c1837d63-443a-4354-9a8e-9d44758b5c2a). */
+const INBOX_SELECTION_BAR_TOP_PROPERTY = "--inbox-selection-bar-top";
+
 /** The values a field offers, in the order its control lists them: its vocabulary, the one the
  *  address keeps the field's values by (`INBOX_FILTER_VOCABULARY`). Project is the one field
  *  whose vocabulary is the workspace's, so it is read off the rows themselves. */
@@ -2931,6 +2940,8 @@ function InboxBody({
       // (`landAtPlace`) puts the focus itself. The list's own stop (`barStop`) is the last place
       // the focus can go.
       returnFocus={() => (landAtPlace.land() ? null : focusListStop(barStop()))}
+      // The Inbox's own property, which its list reads for its end room: never the List's.
+      roomProperty={INBOX_SELECTION_BAR_TOP_PROPERTY}
       // The reading view for the open row, which no row marker names (`row` above): a control the
       // bar's Snooze holds in its head counts as the bar's press, as a marked row's does.
       rows={landAtPlace.rows}
@@ -3396,17 +3407,19 @@ function InboxBody({
     // Wherever the selection bar stands at the foot - from `sm` up, and on a phone, where it
     // stands there too (`SelectionBar`'s `foot`) - the list keeps room at its end for the bar's
     // band while the bar is drawn: its whole height and the 1rem under it
-    // (`SELECTION_BAR_TOP_PROPERTY`, which the bar's foot inset writes), as the project List does
-    // from `sm` up (`IssuesTable`). It is the end of the column's own scroll where the list
-    // scrolls in itself, and the end of the page's where the window scrolls it, so with either
-    // scrolled to its end the last row stands wholly above the bar. The room is at the end alone,
-    // so nothing above the list moves when the bar comes, and it goes with the bar.
+    // (`INBOX_SELECTION_BAR_TOP_PROPERTY`, which the bar's foot inset writes), as the project List
+    // keeps room for its own bar from `sm` up (`IssuesTable`). The property is the Inbox bar's
+    // alone: the List's bar writes another, so the drawer opened over the List, which covers that
+    // bar, keeps no room for it. It is the end of the column's own scroll where the list scrolls
+    // in itself, and the end of the page's where the window scrolls it, so with either scrolled to
+    // its end the last row stands wholly above the bar. The room is at the end alone, so nothing
+    // above the list moves when the bar comes, and it goes with the bar.
     <section
       aria-label="Inbox list"
       className={
         mode === "columns"
-          ? "-ml-5 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--selection-bar-top,0px)] pl-5"
-          : "pb-[var(--selection-bar-top,0px)]"
+          ? "-ml-5 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-5"
+          : "pb-[var(--inbox-selection-bar-top,0px)]"
       }
       data-testid="inbox-list"
       ref={listScroller}
