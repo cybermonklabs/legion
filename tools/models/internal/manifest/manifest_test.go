@@ -157,6 +157,12 @@ func TestNonObjectManifestReportsNoField(t *testing.T) {
 	}
 }
 
+func TestModelIDWithWhitespaceUsesAnonymousPrefix(t *testing.T) {
+	f := newFixture(t)
+	f.model["id"] = "bad id"
+	f.refused("id", "expected [a-z][a-z0-9]*(-[a-z0-9]+)*", "models[0] (?)")
+}
+
 func TestProtocolIsRequiredAndNonempty(t *testing.T) {
 	f := newFixture(t)
 	delete(f.model, "protocol")
@@ -318,6 +324,13 @@ func TestLeanTheoremRequiresHold(t *testing.T) {
 		lean["properties"].([]fields)[0]["kind"] = kind
 		f.refused("properties[0].kind", "a Lean theorem must be a hold property", "models[1] (lean)")
 	}
+}
+
+func TestLeanAcceptsIndentedPrivateTheorem(t *testing.T) {
+	f := newFixture(t)
+	f.addLean()
+	f.write(fixtureDir+"/Proofs.lean", " private\ttheorem verified {\n")
+	f.valid(2)
 }
 
 func TestLeanWithoutFuzzTargetsRefusesFuzz(t *testing.T) {
@@ -498,6 +511,20 @@ func TestJSONListingPreservesManifest(t *testing.T) {
 	}
 	if !bytes.Equal(compact.Bytes(), data) {
 		t.Fatalf("listing changed manifest: %s", out.String())
+	}
+}
+
+func TestJSONListingKeepsUTF8AndHTMLCharacters(t *testing.T) {
+	f := newFixture(t)
+	f.model["protocol"] = "Café <𐐷> & tea"
+	m := f.load()
+	var out bytes.Buffer
+	if err := m.List(&out, true); err != nil {
+		t.Fatal(err)
+	}
+	const want = `"protocol": "Café <𐐷> & tea"`
+	if !strings.Contains(out.String(), want) {
+		t.Fatalf("listing does not contain %s:\n%s", want, out.String())
 	}
 }
 
