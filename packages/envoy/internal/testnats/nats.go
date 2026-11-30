@@ -535,31 +535,51 @@ func (s *Server) Reload(t testing.TB, config string) error {
 	// server's as well: a reload can neither move the one nor turn the other on or off.
 	opts.ConfigFile = s.configPath
 	opts.JetStream = jetStream
-	end := boundOf(t)
-	release, err := s.relay.hold(t, end)
-	if err == nil {
-		err = s.relay.barrier(t, end)
-	}
-	if err == nil {
-		err = awaitServed(t, srv, end)
-	}
-	if err != nil {
-		release()
-		t.Fatalf("hold the NATS server's clients still for its reload: %v", err)
-	}
-	// ConfigureOptions and ReloadOptions meet over natsserver.FlagSnapshot, a package-level
-	// variable of nats-server; serverOptions clears it under the same lock this takes.
-	flagsMu.Lock()
-	err = srv.ReloadOptions(opts)
-	flagsMu.Unlock()
-	release()
-	if err != nil {
+	if err := s.reloadHeld(t, srv, opts, boundOf(t)); err != nil {
 		return err
 	}
 	if err := os.Rename(pending, s.configPath); err != nil {
 		t.Fatalf("keep the configuration the server took: %v", err)
 	}
 	return nil
+}
+
+// reloadHeld has srv take opts with its clients held still (Reload) and returns the server's
+// refusal; the relay's waits end at end. ConfigureOptions and ReloadOptions meet over
+// natsserver.FlagSnapshot, a package-level variable of nats-server, so the reload takes flagsMu,
+// which every server start and reload in the process takes too (serverOptions). The clients are
+// never held while the reload waits for that lock, since another server's reload keeps it for as
+// long as that reload takes. In one -count=200 run of this package under -race (main at cafc84be,
+// a load of 200 to 290), the shared server's reload from 4,096 to 8,192 accounts, in the run's
+// 195th pass, kept the lock 1 min 26 s, and in the 48th pass
+// TestAReloadUnderJetStreamRequestsAnswersEveryOne's Reload held its clients 4.6 s while the shared
+// server reloaded to 2,048 accounts. A request held a minute outlives its step in that test. So
+// when another goroutine holds the lock once the clients are still, the reload lets them go, waits
+// for the lock while they send, and then holds them still again.
+func (s *Server) reloadHeld(t testing.TB, srv *natsserver.Server, opts *natsserver.Options, end waitEnd) error {
+	t.Helper()
+	for {
+		release, err := s.relay.hold(t, end)
+		if err == nil {
+			err = s.relay.barrier(t, end)
+		}
+		if err == nil {
+			err = awaitServed(t, srv, end)
+		}
+		if err != nil {
+			release()
+			t.Fatalf("hold the NATS server's clients still for its reload: %v", err)
+		}
+		if flagsMu.TryLock() {
+			err = srv.ReloadOptions(opts)
+			flagsMu.Unlock()
+			release()
+			return err
+		}
+		release()
+		flagsMu.Lock()
+		flagsMu.Unlock()
+	}
 }
 
 // awaitServed returns once srv has served every request its clients sent before the relay's

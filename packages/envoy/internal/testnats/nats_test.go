@@ -929,6 +929,102 @@ func TestAReloadUnderJetStreamRequestsAnswersEveryOne(t *testing.T) {
 	t.Logf("%d requests answered across %d reloads", answered.Load(), reloadCount)
 }
 
+// A Reload holds its server's clients still only while it can reload: when another goroutine holds
+// flagsMu once the clients are still, as another server's start or reload does, the Reload lets
+// them go while it waits for the lock, and holds them still again once the lock is free
+// (reloadHeld). The test takes flagsMu while the Reload's hold waits for a client part-way through
+// a PUB (relay.hold), so the test has the lock before the Reload can ask for it, and then ends the
+// PUB. A request sent once the Reload's barrier has gone out is answered while the test still holds
+// the lock, and the Reload reloads once the test lets it go. Before reloadHeld, the Reload waited
+// for the lock with its clients held, and that request waited as long as the lock was held: in
+// TestAReloadUnderJetStreamRequestsAnswersEveryOne, with flagsMu taken for 61 s while its Reload
+// held its clients, 32 of 32 requests drew no answer within their minute.
+func TestAReloadLetsItsClientsSendWhileAnotherReloadHoldsTheFlagsLock(t *testing.T) {
+	// Not parallel: it holds flagsMu, which every server start and reload in the process waits for.
+	server, uri := Start(t)
+	conn := Connect(t, uri)
+	defer conn.Close()
+	sub, err := conn.Subscribe("echo", func(msg *natsgo.Msg) { _ = msg.Respond([]byte("answer")) })
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+	if err := conn.FlushWithContext(Context(t)); err != nil {
+		t.Fatalf("flush the subscription: %v", err)
+	}
+	partway, err := net.Dial("tcp", strings.TrimPrefix(uri, "nats://"))
+	if err != nil {
+		t.Fatalf("dial the server's relay: %v", err)
+	}
+	defer func() { _ = partway.Close() }()
+	if _, err := partway.Write([]byte("CONNECT {\"verbose\":false}\r\nPUB partway 2\r\na")); err != nil {
+		t.Fatalf("send a CONNECT and the start of a PUB: %v", err)
+	}
+	relay := server.relay
+	relayed := func(read func() bool) bool {
+		relay.mu.Lock()
+		defer relay.mu.Unlock()
+		return read()
+	}
+	testwait.Until(t, "the relay to have written the start of the PUB to the server", func() (bool, bool) {
+		midway := relayed(func() bool {
+			for j := range relay.joins {
+				if j.sent.connected && j.sent.payload > 0 {
+					return true
+				}
+			}
+			return false
+		})
+		return midway, midway
+	})
+
+	ctx := Context(t)
+	answered := make(chan error, 1)
+	go func() {
+		await := func(what string, done func() bool) error {
+			for !relayed(done) {
+				if err := ctx.Err(); err != nil {
+					return fmt.Errorf("%s: %w", what, err)
+				}
+				time.Sleep(time.Millisecond)
+			}
+			return nil
+		}
+		if err := await("the Reload to hold its clients", func() bool { return relay.holds > 0 }); err != nil {
+			answered <- err
+			return
+		}
+		flagsMu.Lock()
+		defer flagsMu.Unlock()
+		if _, err := partway.Write([]byte("b\r\n")); err != nil {
+			answered <- fmt.Errorf("end the PUB: %w", err)
+			return
+		}
+		if err := await("the Reload's barrier", func() bool {
+			for j := range relay.joins {
+				if j.injected > 0 {
+					return true
+				}
+			}
+			return false
+		}); err != nil {
+			answered <- err
+			return
+		}
+		_, err := conn.RequestWithContext(ctx, "echo", nil)
+		answered <- err
+	}()
+	if err := server.Reload(t, hostOnlyConfig); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if err := <-answered; err != nil {
+		t.Fatalf("a request sent while the Reload waited for the flags lock another goroutine held: %v, want its answer before the lock was let go", err)
+	}
+	if reloads := strings.Count(server.Log(), "Reloaded server configuration"); reloads != 1 {
+		t.Fatalf("the server reloaded %d times, want once", reloads)
+	}
+}
+
 // nats-server takes in a message whose Nats-Trace-Only header asks for a trace alone and whose
 // Nats-Trace-Dest is not a subject, and drops it without processing or counting it (msgtrace.go
 // 470-475 and parser.go 512-538 in 2.15.1: no in_msgs for it in /connz). A Reload after one still
