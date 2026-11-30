@@ -3818,6 +3818,107 @@
         "x-write-scope": "project"
       }
     },
+    "/api/v2/artifacts/{id}/spec-form": {
+      "get": {
+        "description": "Read the form of The Spec in one version of a document, with no side effect: version=N, or the latest settled version. The answer names the scope, the root, the part the document plays, the count of each kind of text and the findings: findings holds at most 500 of them, and findings_total counts them all. finding_lines are the lines that list those findings, as dispatch spec-form prints them: a head that counts the texts that break the form when Dispatch refuses the approval, then one line for each finding, as the refusal of an approval request writes it, then a line that says how many it lists when it lists fewer than findings_total. It also names the list of terms of the root. The scope is covered, list, no_root, root, outside or not_spec. It lists the findings of a document out of scope too. refuses_approval says if Dispatch refuses an approval request or an approval of that version. unread names each approved document under the root whose approved version Dispatch cannot read, so that no rule compared its texts. A version that the document does not have is 404 VERSION_NOT_FOUND.",
+        "operationId": "getApiV2ArtifactsByIdSpecForm",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "schema": {
+              "maximum": 9999999999,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpecFormRead"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_NOT_FOUND": 404,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "ID_AMBIGUOUS": 409,
+          "INTERNAL": 500,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "NOT_DOCUMENT": 400,
+          "NO_IDENTITY": 401,
+          "NO_VERSION": 409,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "QUERY_KEY_UNKNOWN": 400,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401,
+          "VERSION_NOT_FOUND": 404
+        }
+      }
+    },
     "/api/v2/artifacts/{id}/subscribers": {
       "get": {
         "description": "The sessions subscribed to a project document's topics (the person scope), newest heartbeat first, removable false where only a broader topic matches, which via names. limit 1 to 200 (default 50) and offset. An issue's document is 400 ARTIFACT_LINKED, a conversation's file 400 ARTIFACT_AGENT_OWNED; 503 ENVOY_UNAVAILABLE or ENVOY_REFILLING when the listener cannot answer; 404 ARTIFACT_NOT_FOUND.",
@@ -41400,6 +41501,103 @@
         ],
         "type": "object"
       },
+      "SpecFormRead": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact_id": {
+            "type": "string"
+          },
+          "finding_lines": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/SpecFormFinding"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "findings_total": {
+            "type": "integer"
+          },
+          "in_scope": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "plays": {
+            "type": "string"
+          },
+          "refuses_approval": {
+            "type": "boolean"
+          },
+          "root": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "scope": {
+            "type": "string"
+          },
+          "terms": {
+            "items": {
+              "$ref": "#/components/schemas/SpecFormTerm"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "texts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "unread": {
+            "items": {
+              "$ref": "#/components/schemas/SpecFormUnread"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "name",
+          "version",
+          "in_scope",
+          "scope",
+          "plays",
+          "root",
+          "texts",
+          "findings",
+          "findings_total",
+          "finding_lines",
+          "terms",
+          "unread",
+          "refuses_approval"
+        ],
+        "type": "object"
+      },
       "SpecFormSummary": {
         "additionalProperties": false,
         "properties": {
@@ -41433,6 +41631,34 @@
           "texts",
           "terms",
           "unread"
+        ],
+        "type": "object"
+      },
+      "SpecFormTerm": {
+        "additionalProperties": false,
+        "properties": {
+          "definition": {
+            "type": "string"
+          },
+          "document": {
+            "type": "string"
+          },
+          "issue": {
+            "type": "string"
+          },
+          "term": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "term",
+          "definition",
+          "document",
+          "version",
+          "issue"
         ],
         "type": "object"
       },

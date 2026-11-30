@@ -35,6 +35,7 @@ func init() {
 	copyRead("/artifacts/{id}/changes", "/artifacts/{id}/changes", "/artifacts/$notes/changes?version_from=1&version_to=2")
 	copyRead("/artifacts/{id}/comments", "/artifacts/{id}/comments", "")
 	copyRead("/artifacts/{id}/references", "/artifacts/{id}/references", "/artifacts/$spec/references?direction=out")
+	copyRead("/artifacts/{id}/spec-form", "/artifacts/{id}/spec-form", "/artifacts/$notes/spec-form?version=1")
 	copyRead("/block-schema", "/schema/blocks", "/block-schema")
 	copyRead("/ci-reconcile-passes", "/ci-reconcile/passes", "/ci-reconcile-passes")
 	copyRead("/comments/{id}", "/comments/{id}", "/comments/$comment?include=blocks")

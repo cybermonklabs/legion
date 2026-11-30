@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -63,6 +64,20 @@ var tourRefusals = map[string][]tourRefusal{
 	"GET /api/v2/artifacts/{id}/versions/{number}": {
 		{Name: "the blocks of a version holding an element a newer build wrote", Change: refusalStoredVersion(tourNewerContentVersion), Code: apicode.DocNewerContent},
 		{Name: "the blocks of a version outside the schema", Change: refusalStoredVersion(tourMarkdownRefused), Code: apicode.DocSchema},
+	},
+	"GET /api/v2/artifacts/{id}/spec-form": {
+		// version is one value, as the step sends it: refusalQuery would add a second, which the
+		// decoder refuses INVALID_QUERY.
+		{Name: "a version the document does not have", Change: func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+			request.Query = withQueryValue(nil, "version", "999")
+			return request
+		}, Code: apicode.VersionNotFound},
+		{Name: "a file, which holds no text of The Spec", Change: func(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+			t.Helper()
+			request.Path = maps.Clone(request.Path)
+			request.Path["id"] = tour.agentFile(t, "session-tour-files-"+uuid.NewString()[:8]).ID
+			return request
+		}, Code: apicode.NotDocument},
 	},
 	"GET /api/v2/known-sessions": {
 		{Name: "an id that is no session id", Change: refusalQuery("id", "no session"), Code: apicode.InvalidQuery},
@@ -266,12 +281,17 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 	}
 }
 
-// holdRefusal sends request to route and holds its answer: answered code at its status, a code
-// the operation lists at that status in x-refusal-codes, and a body that holds to the response
-// the operation declares at that status, or to its default response where it declares none.
+// holdRefusal sends request to route and holds its answer (holdRefusalAnswer).
 func (contract *tourContract) holdRefusal(t *testing.T, route apiRoute, tour *routeTour, request tourRequest, want apicode.Code) {
 	t.Helper()
-	response := tour.send(t, route, request, "")
+	contract.holdRefusalAnswer(t, route, tour.send(t, route, request, ""), want)
+}
+
+// holdRefusalAnswer holds response, an answer of route: answered code at its status, a code the
+// operation lists at that status in x-refusal-codes, and a body that holds to the response the
+// operation declares at that status, or to its default response where it declares none.
+func (contract *tourContract) holdRefusalAnswer(t *testing.T, route apiRoute, response *httptest.ResponseRecorder, want apicode.Code) {
+	t.Helper()
 	code, _ := refusalOf(t, response)
 	if code != want.Name() || response.Code != want.Status() {
 		t.Fatalf("answered %d %s, want %d %s", response.Code, response.Body.String(), want.Status(), want.Name())

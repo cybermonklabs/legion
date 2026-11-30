@@ -7867,6 +7867,7 @@ Each item below names a path with its method and identity, then its purpose.
   A version that the document does not have is `404 VERSION_NOT_FOUND`.
   A `version` that is not a whole number of 1 or more is `400 INVALID_QUERY`.
   Without `version`, a document with no settled version is `409 NO_VERSION`.
+  Its `/api/v2` successor, `GET /api/v2/artifacts/{id}/spec-form?version=`, answers the same read from the same code (`readSpecForm`), with no envelope, and refuses as this route does, except an undeclared query key, which it answers `400 QUERY_KEY_UNKNOWN`.
 
 - `/api/v1/artifacts/{id}/plan-reviews` (POST; cookie, trusted header, or bearer)
 

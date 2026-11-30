@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -15,75 +16,138 @@ type specFormQuery struct {
 	Version int `query:"version"`
 }
 
+// specFormV2Query is GET /api/v2/artifacts/{id}/spec-form's query: the version to read, which the
+// decoder holds to the bounds of GET /api/v1/artifacts/{id}/spec-form's version, 1 to
+// maxApprovalVersion (400 INVALID_QUERY). Nil where the query leaves it out, which reads the latest
+// settled version.
+type specFormV2Query struct {
+	Version *int `query:"version" min:"1" max:"9999999999"`
+}
+
+// specFormReadText is what both versions' descriptions of the read say after the version it reads.
+const specFormReadText = "The answer names the scope, the root, the part the document plays, the count of each kind of text and the findings: findings holds at most 500 of them, and findings_total counts them all. finding_lines are the lines that list those findings, as dispatch spec-form prints them: a head that counts the texts that break the form when Dispatch refuses the approval, then one line for each finding, as the refusal of an approval request writes it, then a line that says how many it lists when it lists fewer than findings_total. It also names the list of terms of the root. The scope is covered, list, no_root, root, outside or not_spec. It lists the findings of a document out of scope too. refuses_approval says if Dispatch refuses an approval request or an approval of that version. unread names each approved document under the root whose approved version Dispatch cannot read, so that no rule compared its texts. A version that the document does not have is 404 VERSION_NOT_FOUND."
+
 // GET /api/v1/artifacts/{id}/spec-form[?version=N]  (any authenticated caller)
 //
-// The form of The Spec of one version of a document, with no side effect: where the document
-// stands (its scope, its root and the part it plays), the count of each kind of text it holds,
-// and its findings, which it lists for a document out of scope too: at most specFormFindingsHeld
-// of them, as a refusal's body holds, and the count of all of them. finding_lines are the lines
-// that list them (specform.Listing), which `dispatch spec-form` prints as they are, so the words
-// of each finding's line are the refusal's own. It also answers the list of terms of its root with
-// each approved version that Dispatch could not read as it made the list (specFormList), this
-// document's own among them. refuses_approval says whether the form gate refuses an approval
-// request or an approval of that version. The judgment runs on the request's context, so a caller
-// that hangs up stops it.
+// The form of The Spec of one version of a document (readSpecForm), with no side effect. The
+// document is read before the query, so an id that names no artifact is 404 and a file 400
+// NOT_DOCUMENT whatever version names, and a version that is no whole number of 1 or more is 400
+// INVALID_QUERY.
 func (s *server) getArtifactSpecForm(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	pool := s.deps.Store.Pool
-	artifact, err := s.loadArtifact(r.Context(), pool, r.PathValue("id"))
+	document, err := s.loadSpecFormDocument(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if artifact.Kind != "doc" {
-		writeError(w, r, apicode.NotDocument, "only a document holds texts of The Spec")
-		return
-	}
-	version, present, valid := parseQueryInt(r.URL.Query(), "version", 1, maxApprovalVersion)
+	var version *int
+	number, present, valid := parseQueryInt(r.URL.Query(), "version", 1, maxApprovalVersion)
 	if present && !valid {
 		writeError(w, r, apicode.InvalidQuery, "version must be a whole number of 1 or more")
 		return
 	}
-	if !present {
-		if version, err = settledVersionNumber(r.Context(), pool, artifact.ID); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if version == 0 {
-			writeError(w, r, apicode.NoVersion, "the document has no settled version to read yet")
-			return
-		}
+	if present {
+		version = &number
 	}
-	result, err := s.deps.SpecForm.specFormOf(r.Context(), pool, []model.AskApprovalDocument{{ArtifactID: artifact.ID, Name: artifact.Name, Version: version}}, actRead)
+	s.writeSpecForm(w, r, document, version)
+}
+
+// getArtifactSpecFormV2 answers GET /api/v2/artifacts/{id}/spec-form: the read GET
+// /api/v1/artifacts/{id}/spec-form answers (readSpecForm), at the decoded query's version.
+func (s *server) getArtifactSpecFormV2(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	document, err := s.loadSpecFormDocument(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	document := result.documents[0]
+	s.writeSpecForm(w, r, document, v2Query[specFormV2Query](r).Version)
+}
+
+// writeSpecForm answers the form of version of document (readSpecForm), or its refusal.
+func (s *server) writeSpecForm(w http.ResponseWriter, r *http.Request, document model.Artifact, version *int) {
+	read, err := s.readSpecForm(r.Context(), document, version)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, read)
+}
+
+// loadSpecFormDocument is the document a read of the form names by its id, with its versions and
+// its approval (loadArtifact): an id that names no artifact is the 404 of that read, and a file or
+// an image is 400 NOT_DOCUMENT, each an error writeHandlerError answers.
+func (s *server) loadSpecFormDocument(ctx context.Context, id string) (model.Artifact, error) {
+	artifact, err := s.loadArtifact(ctx, s.deps.Store.Pool, id)
+	if err != nil {
+		return model.Artifact{}, err
+	}
+	if artifact.Kind != "doc" {
+		return model.Artifact{}, errorf(apicode.NotDocument, "only a document holds texts of The Spec")
+	}
+	return artifact, nil
+}
+
+// readSpecForm is the form of The Spec of one version of document, the read both versions' routes
+// answer: where the document stands (its scope, its root and the part it plays), the count of each
+// kind of text it holds, and its findings, which it lists for a document out of scope too: at most
+// specFormFindingsHeld of them, as a refusal's body holds, and the count of all of them.
+// finding_lines are the lines that list them (specform.Listing), which `dispatch spec-form` prints
+// as they are, so the words of each finding's line are the refusal's own. It also answers the list
+// of terms of its root with each approved version that Dispatch could not read as it made the list
+// (specFormList), this document's own among them. refuses_approval says whether the form gate
+// refuses an approval request or an approval of that version.
+//
+// A nil version reads the latest settled version, which an approval request would name, and a
+// document with none is 409 NO_VERSION; a version the document does not have is 404
+// VERSION_NOT_FOUND (specFormOf). Each is an error writeHandlerError answers. The judgment runs on
+// ctx, the request's context, so a caller that hangs up stops it.
+func (s *server) readSpecForm(ctx context.Context, document model.Artifact, version *int) (specFormRead, error) {
+	pool := s.deps.Store.Pool
+	var number int
+	if version != nil {
+		number = *version
+	} else {
+		settled, err := settledVersionNumber(ctx, pool, document.ID)
+		if err != nil {
+			return specFormRead{}, err
+		}
+		if settled == 0 {
+			return specFormRead{}, errorf(apicode.NoVersion, "the document has no settled version to read yet")
+		}
+		number = settled
+	}
+	result, err := s.deps.SpecForm.specFormOf(ctx, pool, []model.AskApprovalDocument{{ArtifactID: document.ID, Name: document.Name, Version: number}}, actRead)
+	if err != nil {
+		return specFormRead{}, err
+	}
+	judged := result.documents[0]
 	plays := ""
 	switch {
-	case isSpecDocument(artifact):
+	case isSpecDocument(document):
 		plays = "spec"
-	case documentPlays(artifact, model.ArtifactRoleVerification):
+	case documentPlays(document, model.ArtifactRoleVerification):
 		plays = model.ArtifactRoleVerification
 	}
-	findings := document.findings[:min(len(document.findings), specFormFindingsHeld)]
-	refuses := document.inScope() && len(document.findings) > 0
-	WriteJSON(w, http.StatusOK, specFormRead{
-		ArtifactID:      artifact.ID,
-		Name:            artifact.Name,
-		Version:         version,
-		InScope:         document.inScope(),
-		Scope:           document.scope,
+	findings := judged.findings[:min(len(judged.findings), specFormFindingsHeld)]
+	refuses := judged.inScope() && len(judged.findings) > 0
+	return specFormRead{
+		ArtifactID:      document.ID,
+		Name:            document.Name,
+		Version:         number,
+		InScope:         judged.inScope(),
+		Scope:           judged.scope,
 		Plays:           plays,
-		Root:            document.root,
-		Texts:           document.texts,
+		Root:            judged.root,
+		Texts:           judged.texts,
 		Findings:        findings,
-		FindingsTotal:   len(document.findings),
-		FindingLines:    specform.Listing(artifact.Name, version, refuses, plainFindings(findings), len(document.findings)),
-		specFormList:    document.list,
+		FindingsTotal:   len(judged.findings),
+		FindingLines:    specform.Listing(document.Name, number, refuses, plainFindings(findings), len(judged.findings)),
+		specFormList:    judged.list,
 		RefusesApproval: refuses,
-	})
+	}, nil
 }
