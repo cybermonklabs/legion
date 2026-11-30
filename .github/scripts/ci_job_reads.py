@@ -749,6 +749,10 @@ MEMORY_STEP = "Memory tests of the Dispatch server"
 MEMORY_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} memory ./cmd/dispatch)
 {gotestsum_prefix('dispatch-memory', verbose=True)} -tags memory -count=1 -timeout 60m -v -run "$pattern" ./cmd/dispatch"""
+CISTORE_MEMORY_STEP = "Memory tests of the CI store"
+CISTORE_MEMORY_SCRIPT = f"""\
+pattern=$(../../{TAGGED_TESTS} memory ./internal/cistore)
+{gotestsum_prefix('dispatch-memory-cistore', verbose=True)} -tags memory -count=1 -timeout 40m -v -run "$pattern" ./internal/cistore"""
 DISPATCH_MP_STEP = "Two-process tests of the Dispatch server"
 DISPATCH_MP_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} multiprocess ./cmd/dispatch)
@@ -1593,8 +1597,9 @@ hold_supervise_table_tests()
 # them. Everything the lane decides is built from this list or held to it - the three steps' own
 # texts, the race legs' packages and the unit legs' (hold_envoy_legs: the race legs run every
 # package of the lane, each package under a tree's directory among them, and the unit legs run
-# none of those but the packages whose skips they count; a package added under a tree with no
-# line in the race legs fails the hold, since `unlisted` would run it plain), and the -run lists of
+# none of those but the packages whose skips they count and those ENVOY_RACE_AND_PLAIN names; a
+# package added under a tree with no line in the race legs fails the hold, since `unlisted` would
+# run it plain), and the -run lists of
 # the plain step that runs what a race build cannot (RACE_IMPOSSIBLE_SCRIPT below) - and
 # check-ci-filters.sh fails when ci.yaml's text for any of them differs from the text built here,
 # so a package added to the lane reaches all of them or the check goes red. internal/dispatch/pmdoc
@@ -1620,11 +1625,12 @@ class RaceJob(NamedTuple):
 ENVOY_RACE_LANE = (
     RaceJob("envoy-go-race",
             "Race-test delivery, the store, the bus, the listener, the registry store, the session cache, kvwatch, the "
-            "NATS credentials, the NATS auth service and the sign-in code flow",
+            "NATS credentials, the NATS auth service, the sign-in code flow and the test NATS servers",
             "30m", (RacePackage("internal/dispatch/delivery", tree=True), RacePackage("internal/dispatch/store", tree=True),
                     RacePackage("internal/bus"), RacePackage("cmd/listener"), RacePackage("internal/store"),
                     RacePackage("internal/session"), RacePackage("internal/kvwatch", tree=True),
-                    RacePackage("natscred"), RacePackage("internal/cipher/natscallout"), RacePackage("internal/oidc"))),
+                    RacePackage("natscred"), RacePackage("internal/cipher/natscallout"), RacePackage("internal/oidc"),
+                    RacePackage("internal/testnats"))),
     RaceJob("envoy-go-race-api", "Race-test the Dispatch API", "70m", (RacePackage("internal/dispatch/api"),)),
     RaceJob("envoy-go-race-docs", "Race-test the document service", "60m", (RacePackage("internal/dispatch/docs"),)),
 )
@@ -1760,7 +1766,7 @@ DATABASE_SKIPS_PATTERN = "|".join(
 UNIT_TEST_TIMEOUT = "20m"
 
 # The tests envoy-go's step "Count the store-form rows on each backend" runs through
-# packages/envoy/scripts/backend-count.sh, by package, counting each one's `aws` and `gcp` passes
+# packages/envoy/scripts/backend-count.sh, by package, counting each one's passes on each store
 # (the verification's check c8). It runs them in envoy-go-skips, with the job's env, no -tags and
 # no -race, the build the unit legs run cmd/cipher and internal/cipher/api in, so a second run in
 # a leg asked nothing the count does not: the legs skip them by name, and the count is their one
@@ -1857,6 +1863,14 @@ def database_skips_table():
     return [p for p in found if not any(within(p, lane) for lane in race_only)]
 
 
+# The race legs' packages a plain leg runs too for a reason other than the count of their skips
+# (`.github/go-legs.yaml#twice`). internal/testnats, the test NATS servers: its reload tests fail
+# only under the race detector, which its race leg runs them under, and envoy-go-natslive's
+# natslive step takes its -run from envoy-go's untagged run of the package (TAG_RUNS), so a plain
+# leg runs it too.
+ENVOY_RACE_AND_PLAIN = ["internal/testnats"]
+
+
 def hold_envoy_legs(entry: dict, root=ENVOY) -> None:
     """Refuse a go-legs.yaml entry for packages/envoy that the legs would not run as the jobs
     around them are built. go_legs.py, in each leg, holds the whole entry to `go list ./...` and
@@ -1871,8 +1885,9 @@ def hold_envoy_legs(entry: dict, root=ENVOY) -> None:
     with no line would otherwise run plain in envoy-go's last leg, which `unlisted` sends it to,
     and lose the detector the tree's `./<tree>/...` gave it on main; a plain leg runs
     no package the lane runs under the detector but those `twice` names; `twice` names exactly the
-    race legs' packages whose skips the unit legs count (database_skips_table), so each of those
-    runs plain, where it is counted, and no other runs twice; and `elsewhere` is exactly the
+    race legs' packages whose skips the unit legs count (database_skips_table) and those
+    ENVOY_RACE_AND_PLAIN names, so each of those runs plain too, and no other runs twice; and
+    `elsewhere` is exactly the
     packages other jobs' steps are built here to run, each with that job: envoy-go-natslive's
     integration suite, the text checks, envoy-go-build's (NOTE_AND_SPEC_PACKAGES,
     LISTENERWIRE_PACKAGES) and envoy-go-skips' route adopter (ADOPTER_PACKAGES). With go_legs.py's
@@ -1913,15 +1928,16 @@ def hold_envoy_legs(entry: dict, root=ENVOY) -> None:
     detected = [p for p in plain if p not in twice and any(within(p, l) for job in ENVOY_RACE_LANE for l in job.packages)]
     if detected:
         problems.append(f"its {ENVOY_PLAIN_JOB} legs run {', '.join(detected)}, which the race lane runs under the "
-                        f"detector: take each out of the plain legs, or, where its skips must be counted, name it under "
-                        f"{go_legs.TWICE}")
+                        f"detector: take each out of the plain legs, or, where its skips must be counted or "
+                        f"ENVOY_RACE_AND_PLAIN names it, name it under {go_legs.TWICE}")
     table = database_skips_table()
     counted = sorted(p for p in race if p in table)
-    if twice != counted:
+    both = sorted(counted + [p for p in ENVOY_RACE_AND_PLAIN if p in race])
+    if twice != both:
         problems.append(f"its {go_legs.TWICE} names {', '.join(twice) or 'nothing'}, and the race legs' packages whose "
-                        f"skips the unit legs count ({DATABASE_SKIPS_SCRIPT}'s table) are {', '.join(counted) or 'none'}: "
-                        f"make them one set, so each of those runs plain too, where it is counted, and no other runs "
-                        f"twice")
+                        f"skips the unit legs count ({DATABASE_SKIPS_SCRIPT}'s table) or that ENVOY_RACE_AND_PLAIN "
+                        f"names are {', '.join(both) or 'none'}: make them one set, so each of those runs plain too, "
+                        f"and no other runs twice")
     elsewhere = {ENVOY_INTEGRATION_PACKAGE: ENVOY_NATSLIVE_JOB, TEXT_CHECK_PACKAGE: "text-checks"}
     elsewhere.update({p: "envoy-go-build" for p in NOTE_AND_SPEC_PACKAGES + LISTENERWIRE_PACKAGES})
     elsewhere.update({p: ENVOY_SKIPS_JOB for p in ADOPTER_PACKAGES})
@@ -2026,7 +2042,6 @@ UNIT_ALONE_TESTS = {
         "TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown",
         "TestExecLearnsOfAGrantAfterAFullHold",
         "TestExecLearnsOfTheGrantWithinASecond",
-        "TestGCPSecretMetadataSourceIsPresentWhenItYieldsAToken",
         "TestIdentity",
     ],
     "cmd/dispatch": [
@@ -2038,6 +2053,17 @@ UNIT_ALONE_TESTS = {
         "TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument",
         "TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument",
         "TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget",
+    ],
+    "internal/cipher/secretstore/gcp": [
+        "TestGcloudLoginListAtItsDeadlineKillsGcloudsChild",
+        "TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline",
+        "TestGcloudSettingsReadAtItsDeadlineKillsGcloudsChild",
+        "TestGcloudSettingsReadIsBestEffort",
+        "TestGcloudThatExitsLeavingAChildTakesTheChildWithIt",
+        "TestGcloudTokenRefreshAtItsDeadlineKillsGcloudsChild",
+        "TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline",
+        "TestTheMetadataServerIsPresentWhenItYieldsAToken",
+        "TestWithNoSourceTheRefusalNamesEverySource",
     ],
     "internal/cistore": [
         "TestADeletedBucketFailsAWriteWithinTheBudget",
@@ -2590,6 +2616,11 @@ TEXT_CHECK_TEXT = f"go test -count=1 {TEXT_CHECK_PKG}"
 # name carries the module path, so the path is written once and the name is built from it.
 TEXT_CHECK_MODULES = (ENVOY, INFRA, DAEMON)
 TEXT_CHECK_STEPS = {module: f"Check the text {module} pins" for module in TEXT_CHECK_MODULES}
+# The tools module (tools/, its own workspace tools/go.work, outside the root go.work): this job
+# runs its unit tests in one step (.github/ci-gates/text-checks.py), and the lint job builds the
+# quality report's command from it in another (.github/ci-gates/lint.go_notices.py).
+TOOLS_TEST_STEP = "Test the tools module"
+QUALITY_BUILD_STEP = "Build the quality report"
 GUARD_PACKAGE = "./internal/dispatch/api"
 GUARD_STEP = "Test the Dispatch API's source guards (no database)"
 GUARD_SCRIPT = (f"{gotestsum_prefix('dispatch-api-source-guards')} -count=1 -run "
@@ -3018,6 +3049,9 @@ def browser_gate(filter, job):
 TAG_RUNS = [
     TagRun("dispatch_memory", "dispatch-memory", MEMORY_STEP, "envoy_go", "envoy-go",
            f"envoy-go's \"{UNIT_TEST_STEP}\" runs ./cmd/dispatch's untagged tests",
+           job_file("dispatch-memory")),
+    TagRun("dispatch_memory", "dispatch-memory", CISTORE_MEMORY_STEP, "envoy_go", "envoy-go",
+           f"envoy-go's \"{UNIT_TEST_STEP}\" runs ./internal/cistore's untagged tests in a unit leg",
            job_file("dispatch-memory")),
     TagRun("dispatch_multiprocess", "dispatch-multiprocess", DISPATCH_MP_STEP, "envoy_go", "envoy-go",
            f"envoy-go's \"{UNIT_TEST_STEP}\" runs ./cmd/dispatch's untagged tests",

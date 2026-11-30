@@ -85,11 +85,25 @@ jobs:
           ../../.github/scripts/bun_test_run.py web-sign-out bun run "${sign_out[@]}"
         working-directory: packages/dispatch
       # The build writes dist/THIRD_PARTY_NOTICES.txt, failing on a bundled package whose license
-      # cannot be determined; the listing shows the build shipped it.
+      # cannot be determined; the listing shows the build shipped it. The two flags are for the
+      # chunk check below alone: `--manifest` writes `dist/.vite/manifest.json`, and
+      # `--sourcemap hidden` writes each chunk's `.js.map` and adds no `sourceMappingURL` comment
+      # to the chunk. `build:web` itself and every other build stay without them.
       - name: Build dispatch dashboard
         run: |
-          bun run build:web
+          bun run build:web -- --manifest --sourcemap hidden
           ls -l web/dist/THIRD_PARTY_NOTICES.txt
+        working-directory: packages/dispatch
+      - name: Check Dispatch chunk rules
+        run: bun web/scripts/today-chunks.ts dist
+        working-directory: packages/dispatch
+      # This step deletes what the two flags added, so the class and size checks below read the
+      # files of a build without them: a source map can pass the 8 MiB the size check holds each
+      # file of `dist/assets` to.
+      - name: Remove the manifest and source maps of the chunk check
+        run: |
+          find web/dist -type f -name '*.map' -delete
+          rm -rf web/dist/.vite
         working-directory: packages/dispatch
       - name: Check dispatch dashboard CSS classes
         run: bun run check:classes
