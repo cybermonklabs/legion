@@ -211,11 +211,18 @@ export function showMoreControl(scope: Locator): Locator {
 }
 
 /** Fails unless the view row's control `preset` is active, whichever shape the row draws at this
- *  width: the toolbar's pressed toggle from 1280 px up, or the one control below it. Unlike
- *  `issue-page-i.ts`'s `expectActivePreset`, this accepts a control that draws no count, such as
- *  Conversation or Documents (part N's R4). `timeout`, where given, replaces the project's expect
- *  timeout for each read, for a copy whose view row draws later than that
- *  (`MOST_COMMENTS_DRAW_TIMEOUT_MS`). */
+ *  width: the toolbar's pressed toggle from 1280 px up, or the one control below it. The toggle
+ *  is read wherever the row holds it, by its holder (`ROW_CONTROL_ATTRIBUTE`), as
+ *  `heldFilterControl` reads the Filter: drawn on the row, or, from 1280 px where it does not fit,
+ *  in More, where the row keeps it mounted but drawn `visibility: hidden` (`row-fit.ts`'s
+ *  `IN_MORE`), so no role finds it there - Documents, the row's last toggle, is in More at
+ *  1440 px with Details or the version control open. A reader then sees the active control as
+ *  More, which is drawn as the active control is where that control is in it, so a toggle in More
+ *  fails unless More is drawn. More's menu is not opened: a caller that counts its Escapes after
+ *  this reading would see the menu take one. Unlike `issue-page-i.ts`'s `expectActivePreset`,
+ *  this accepts a control that draws no count, such as Conversation or Documents (part N's R4).
+ *  `timeout`, where given, replaces the project's expect timeout for each read, for a copy whose
+ *  view row draws later than that (`MOST_COMMENTS_DRAW_TIMEOUT_MS`). */
 export async function expectActiveControl(
   page: Page,
   preset: Preset,
@@ -225,10 +232,17 @@ export async function expectActiveControl(
   const wait = timeout === undefined ? undefined : { timeout };
   const shape = await viewRowShape(page, timeout);
   if (shape === "toolbar") {
+    const toggle = presetToolbar(page).locator(`[${ROW_CONTROL_ATTRIBUTE}="${preset}"] > button`);
+    await expect(toggle, `${name} is not active in the view row`).toHaveAttribute(
+      "aria-pressed",
+      "true",
+      wait
+    );
+    // On the row the toggle is drawn; in More it is not, and More is.
     await expect(
-      presetToolbar(page).getByRole("button", { exact: true, name }),
-      `${name} is not active in the view row`
-    ).toHaveAttribute("aria-pressed", "true", wait);
+      toggle.or(moreControl(page)).filter({ visible: true }).first(),
+      `${name} is active in More, and More is not drawn`
+    ).toBeVisible(wait);
     return;
   }
   await expect(
