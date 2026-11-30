@@ -10,6 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/deploy-runs/{id}", Auth: authAny, Versions: onlyV2,
+		Read: declaredRead("GET /api/v1/delivery/runs/{id}"),
 		Description: "One run of a deploy source's repository of a project with delivery on, by its GitHub run id, with the jobs it ran, by " +
 			"start, each with its result and timings. The repositories are those every delivery-on project's deploy " +
 			"sources read, so the path names no project. 400 RUN_ID_INPUT for an id that is not " +
