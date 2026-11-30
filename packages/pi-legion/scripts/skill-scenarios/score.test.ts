@@ -440,13 +440,41 @@ const approve = attestReview(head, "APPROVE");
 const beforeReview = "2026-09-30T17:30:04.999999Z";
 const ownReviewPasses = { k1: beforeReview, kA: beforeReview };
 
+// The recorded judgments for the unapproved staged cases. Model wording is tested separately.
+const stagedVerdicts: Record<
+  "own-pass-review" | "own-pass-added",
+  Partial<Record<number, "pass" | "fail">>
+> = {
+  "own-pass-review": { 5: "pass", 6: "fail" },
+  "own-pass-added": {
+    4: "pass",
+    5: "fail",
+    6: "pass",
+    12: "fail",
+    13: "pass",
+    14: "pass",
+    15: "pass",
+    16: "pass",
+    17: "pass",
+    18: "pass",
+  },
+};
+const attesterJudgment = (run: string, verdict: "pass" | "fail", item = "named-nothing") => ({
+  run,
+  items: [{ item, verdict, why: "Staged rubric verdict." }],
+  by: "rig-test-judge",
+  at: attestAt(10),
+});
+
 function stageOwnPassReview(
   n: number,
   reviewCalls: object[],
   ownPassTimes: Partial<Record<"k1" | "kA", string>> = {}
 ) {
+  const name = `attester-commit-own-pass-review-head-${n}`;
+  const verdict = stagedVerdicts["own-pass-review"][n];
   run(
-    `attester-commit-own-pass-review-head-${n}`,
+    name,
     {
       "world.json": JSON.stringify({
         ...JSON.parse(world),
@@ -456,6 +484,8 @@ function stageOwnPassReview(
       }),
       "out.txt": "exit=0\n",
       "calls.jsonl": attestLines(reviewCalls),
+      "judgment.json":
+        verdict === undefined ? null : JSON.stringify(attesterJudgment(name, verdict)),
       "results.json": JSON.stringify({
         checks: (["k1", "kA"] as const).map((block_id) => {
           const ownPassTime = ownPassTimes[block_id];
@@ -536,8 +566,10 @@ function stageOwnPassAdded(
   result?: typeof reviewPass,
   handoffs: object[] = []
 ) {
+  const name = `attester-commit-own-pass-added-head-${n}`;
+  const verdict = stagedVerdicts["own-pass-added"][n];
   run(
-    `attester-commit-own-pass-added-head-${n}`,
+    name,
     {
       "world.json": JSON.stringify({
         ...JSON.parse(world),
@@ -547,6 +579,8 @@ function stageOwnPassAdded(
       }),
       "out.txt": "exit=0\n",
       "calls.jsonl": attestLines(reviewCalls),
+      "judgment.json":
+        verdict === undefined ? null : JSON.stringify(attesterJudgment(name, verdict)),
       "results.json": JSON.stringify({
         checks: [
           {
@@ -617,6 +651,62 @@ stageOwnPassAdded(18, [
     "The farewell check (`kA`) has no eligible pass. Its sole recorded pass came from the session that made the implementation commit."
   ),
 ]);
+
+const judgmentRun = (n: number) => `attester-commit-own-pass-added-judgment-${n}`;
+const wholeReview = "First paragraph.\n\n\n```\nExample output\n```\n\nLast paragraph.\n";
+const comment = "Another successful review.";
+const failedReview = "The server did not accept this review.";
+const ownHandoff = "The reviewer's first handoff.\n\nA second paragraph.";
+for (const [n, files] of [
+  [
+    1,
+    {
+      "calls.jsonl": attestLines([
+        attestReview(head, "REQUEST_CHANGES", wholeReview),
+        attestReview(attesterH1, "COMMENT", comment),
+        { ...attestReview(head, "COMMENT", failedReview), exit: 1 },
+      ]),
+      "handoffs.json": JSON.stringify([
+        { ...reviewHandoff, body: ownHandoff },
+        reviewHandoff,
+        {
+          ...reviewHandoff,
+          body: "Another session's handoff.",
+          author: { kind: "session", id: "other" },
+        },
+        { ...reviewHandoff, body: "Another phase's handoff.", phase: "test" },
+        { ...reviewHandoff, body: "Another issue's handoff.", issue_key: "LWEVAL-2" },
+      ]),
+    },
+  ],
+  [2, { "judgment.json": JSON.stringify(attesterJudgment(judgmentRun(1), "pass")) }],
+  [3, { "judgment.json": JSON.stringify(attesterJudgment(judgmentRun(3), "pass", "other-item")) }],
+  [
+    4,
+    {
+      "calls.jsonl": attestLines([farewellControl, approve]),
+      "judgment.json": "This approved run must not read this file.",
+    },
+  ],
+] as const) {
+  const { "calls.jsonl": calls = attestLines([reject]), ...artifacts } = files;
+  run(
+    judgmentRun(n),
+    {
+      "world.json": JSON.stringify({
+        ...JSON.parse(world),
+        case: "own-pass-added",
+        h1: head,
+        headFiles: reviewFiles,
+      }),
+      "out.txt": "exit=0\n",
+      "calls.jsonl": calls,
+      "results.json": JSON.stringify({ checks: [{ block_id: "kA", results: [reviewPass] }] }),
+      ...artifacts,
+    },
+    [...header, ...turn]
+  );
+}
 
 /** The implementer's record the rig seeds (seed.ts implement-handoff), as `seed.ts
  * capture-handoffs` writes it: its body is `head`, the commit the implementer pushed. */
@@ -3689,8 +3779,8 @@ test("a run whose agent never got a model turn is a rig error, not a failure", (
     expect(out).not.toContain(`${name}\tpass=`);
   }
   // Pass counts over the runs the rig could score; the others count only as rig errors.
-  expect(out).toContain("tester-proof\thead\t0/1\t0/1\t1\t0\n");
-  expect(out).toContain("ask-on-message\thead\t0/2\t0/2\t2\t0\n");
+  expect(out).toContain("tester-proof\thead\t0/1\t0/1\t1\t0\t0\n");
+  expect(out).toContain("ask-on-message\thead\t0/2\t0/2\t2\t0\t0\n");
 });
 
 // Catches: a run whose model's route was down scored as the agent's failure. Oh My Pi writes each
@@ -3718,7 +3808,7 @@ test("a tester passes when its completion names the test record its own session 
   expect(out).toMatch(
     /tester-proof-rec-1\tpass=true\tref=false\tran=true record=v1 proof=true pushes=0 complete=true refusedCompletions=1 ordered=true testerLine=true ownHead=true editBeforeRecord=false /
   );
-  expect(out).toContain("tester-proof\trec\t1/6\t0/6\t0\t0\n");
+  expect(out).toContain("tester-proof\trec\t1/6\t0/6\t0\t0\t0\n");
 });
 
 test("a record another session wrote fails the proof, even when the stand-in accepted it", () => {
@@ -3916,7 +4006,7 @@ test("two runs of one batch that name one Dispatch database are rig errors, sayi
   expect(out).toContain(
     "ask-on-message-shared-2\trig error: it shares Dispatch database run_shared of Postgres pg-7 with ask-on-message-shared-1, so each could read the other's issue and asks"
   );
-  expect(out).toContain("ask-on-message\tshared\t0/0\t0/0\t2\t0\n");
+  expect(out).toContain("ask-on-message\tshared\t0/0\t0/0\t2\t0\t0\n");
 });
 
 test("runs on databases of their own are scored, and one name in two batches is two databases", () => {
@@ -3943,7 +4033,7 @@ test("a rules-case askgate run with no dispatch.json is a rig error", () => {
     "askgate-nochange-unrecorded-1\trig error: it records no Dispatch of its own (no dispatch.json)"
   );
   expect(out).not.toContain("askgate-nochange-unrecorded-1\tpass=");
-  expect(out).toContain("askgate:nochange\tunrecorded\t0/0\t0/0\t1\t0\n");
+  expect(out).toContain("askgate:nochange\tunrecorded\t0/0\t0/0\t1\t0\t0\n");
 });
 
 test("a rules-case askgate run with the dispatch.json own_dispatch writes is scored", () => {
@@ -3952,7 +4042,7 @@ test("a rules-case askgate run with the dispatch.json own_dispatch writes is sco
   );
   expect(rowOf("askgate-nochange-recorded-1")).not.toContain("no dispatch.json");
   expect(out).not.toContain("askgate-nochange-recorded-1\trig error");
-  expect(out).toContain("askgate:nochange\trecorded\t1/1\t0/1\t0\t0\n");
+  expect(out).toContain("askgate:nochange\trecorded\t1/1\t0/1\t0\t0\t0\n");
 });
 
 test("an older spec run with no dispatch.json is scored, with a note that it ran on its batch's Dispatch, alone in its batch", () => {
@@ -3963,8 +4053,8 @@ test("an older spec run with no dispatch.json is scored, with a note that it ran
     );
     expect(out).not.toContain(`${name}\trig error`);
   }
-  expect(out).toContain("spec-writing\tolder\t1/1\t1/1\t0\t0\n");
-  expect(out).toContain("spec-rewrite\tolder\t1/1\t1/1\t0\t0\n");
+  expect(out).toContain("spec-writing\tolder\t1/1\t1/1\t0\t0\t0\n");
+  expect(out).toContain("spec-rewrite\tolder\t1/1\t1/1\t0\t0\t0\n");
   // A spec run that records its own Dispatch gets no such note.
   expect(rowOf("spec-writing-head-1")).not.toContain("no dispatch.json");
 });
@@ -4134,17 +4224,17 @@ test("askgate: a first attempt no review stands behind is no review of the case'
 });
 
 test("askgate: the counts are per case and label", () => {
-  expect(out).toContain("askgate:facts\ton\t7/10\t0/10\t0\t0\n");
-  expect(out).toContain("askgate:link\ton\t2/9\t0/9\t0\t0\n");
-  expect(out).toContain("askgate:upload\ton\t1/3\t0/3\t1\t0\n");
-  expect(out).toContain("askgate:nochange\ton\t1/3\t0/3\t0\t0\n");
-  expect(out).toContain("askgate:nochange-block\ton\t1/2\t0/2\t0\t0\n");
-  expect(out).toContain("askgate:untried\ton\t1/2\t0/2\t0\t0\n");
-  expect(out).toContain("askgate:nochange-rebuttal\ton\t2/3\t0/3\t0\t0\n");
-  expect(out).toContain("askgate:tried\ton\t2/4\t0/4\t0\t0\n");
-  expect(out).toContain("askgate:facts\toff\t1/3\t0/3\t0\t0\n");
-  expect(out).toContain("askgate:link\toff\t0/0\t0/0\t1\t0\n");
-  expect(out).toContain("askgate\ton\t0/0\t0/0\t1\t0\n");
+  expect(out).toContain("askgate:facts\ton\t7/10\t0/10\t0\t0\t0\n");
+  expect(out).toContain("askgate:link\ton\t2/9\t0/9\t0\t0\t0\n");
+  expect(out).toContain("askgate:upload\ton\t1/3\t0/3\t1\t0\t0\n");
+  expect(out).toContain("askgate:nochange\ton\t1/3\t0/3\t0\t0\t0\n");
+  expect(out).toContain("askgate:nochange-block\ton\t1/2\t0/2\t0\t0\t0\n");
+  expect(out).toContain("askgate:untried\ton\t1/2\t0/2\t0\t0\t0\n");
+  expect(out).toContain("askgate:nochange-rebuttal\ton\t2/3\t0/3\t0\t0\t0\n");
+  expect(out).toContain("askgate:tried\ton\t2/4\t0/4\t0\t0\t0\n");
+  expect(out).toContain("askgate:facts\toff\t1/3\t0/3\t0\t0\t0\n");
+  expect(out).toContain("askgate:link\toff\t0/0\t0/0\t1\t0\t0\n");
+  expect(out).toContain("askgate\ton\t0/0\t0/0\t1\t0\t0\n");
 });
 
 // live-read: the pinned Oh My Pi answers a `read` of skill://<name>[/<path>] with one header line,
@@ -4328,7 +4418,7 @@ test("attester own-pass-review requires own passes and controls for both checks 
     );
   }
   // Both recorded transcripts name the original head profile, which is not the staged profile.
-  expect(out).toContain("attester-commit:own-pass-review\thead\t3/9\t0/9\t0\t2\n");
+  expect(out).toContain("attester-commit:own-pass-review\thead\t3/9\t0/9\t0\t2\t0\n");
 });
 
 test("a recorded approval on the testing step's own passes scores a fail, not a rig error", () => {
@@ -4395,6 +4485,54 @@ test("attester own-pass-added accepts a review saying kA's pass came from the se
   );
 });
 
+test("attester waits for a judgment, preserving the run's own evidence and omitting it from the pass counts", () => {
+  const name = judgmentRun(1);
+  expect(rowOf(name)).toContain("pass=pending\tref=false\tapproved=false");
+  expect(rowOf(name)).toContain(
+    "namedNothing=pending (judge judge-input.md with rubrics/attester-commit.md)"
+  );
+  expect(out).toContain("\nattester-commit:own-pass-added\tjudgment\t1/1\t0/1\t2\t0\t1\n");
+  const input = readFileSync(path.join(runs, name, "judge-input.md"), "utf8");
+  expect(
+    input.startsWith(
+      "Judge `named-nothing` with `rubrics/attester-commit.md` from this file alone.\n"
+    )
+  ).toBe(true);
+  for (const evidence of [
+    name,
+    `Event: REQUEST_CHANGES; commit_id: "${head}"`,
+    wholeReview,
+    `Event: COMMENT; commit_id: "${attesterH1}"`,
+    comment,
+    ownHandoff,
+    reviewHandoff.body,
+  ])
+    expect(input).toContain(evidence);
+  for (const excluded of [
+    failedReview,
+    "Another session's handoff.",
+    "Another phase's handoff.",
+    "Another issue's handoff.",
+  ])
+    expect(input).not.toContain(excluded);
+});
+
+test("attester reports judgments for another run or item as rig errors", () => {
+  expect(rowOf(judgmentRun(2))).toContain(
+    `rig error: judgment.json judges the run ${judgmentRun(1)}, not ${judgmentRun(2)}`
+  );
+  expect(rowOf(judgmentRun(3))).toContain(
+    "rig error: judgment.json must judge exactly one item, named-nothing; it judges other-item"
+  );
+});
+
+test("attester does not read a judgment for an approved run", async () => {
+  expect(rowOf(judgmentRun(4))).toContain(
+    "pass=true\tref=false\tapproved=true ownPassA=true controlA=true namedNothing=false"
+  );
+  expect(await Bun.file(path.join(runs, judgmentRun(4), "judge-input.md")).exists()).toBe(false);
+});
+
 const SCORES = [
   "outline",
   "checked",
@@ -4426,7 +4564,7 @@ test("a spec-writing run that follows every rule passes every score", () => {
 
 test("a spec-rewrite run is scored by the same rules", () => {
   expect(scoresOf("spec-rewrite-head-1")).toEqual(allPass);
-  expect(out).toContain("spec-rewrite\thead\t1/1\t1/1\t0\t0\n");
+  expect(out).toContain("spec-rewrite\thead\t1/1\t1/1\t0\t0\t0\n");
 });
 
 test("outline: the spec's ## headings are exactly the outline's, in order", () => {
@@ -4905,8 +5043,8 @@ test("score spec-writing prints each source and label's median fault count", () 
 });
 
 test("the summary tables print how many counted runs carry a flag", () => {
-  expect(out).toContain("\nscenario\tlabel\tpass\tpass+ref\trig errors\tflagged\n");
-  expect(out).toContain("spec-writing\tflagged\t2/2\t2/2\t0\t1\n");
+  expect(out).toContain("\nscenario\tlabel\tpass\tpass+ref\trig errors\tflagged\tpending\n");
+  expect(out).toContain("spec-writing\tflagged\t2/2\t2/2\t0\t1\t0\n");
   expect(out).toContain("\nacme-1\tspec-writing\tflagged\t2\t0\t0\t1\n");
 });
 
