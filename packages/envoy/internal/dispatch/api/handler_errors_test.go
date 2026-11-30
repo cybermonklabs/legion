@@ -19,8 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// closedByClientLine is the one line closedByClient writes for a request its client closed.
-const closedByClientLine = `level=DEBUG msg="dispatch: API request closed by its client"`
+// closedByClientLine is the one line accesslog.ClosedByClient writes for a request its client
+// closed.
+const closedByClientLine = `level=DEBUG msg="dispatch: request closed by its client"`
 
 // captureDebugLog is captureLog with debug lines kept, so a test reads the closed request's line.
 func captureDebugLog(t *testing.T) *logBuffer {

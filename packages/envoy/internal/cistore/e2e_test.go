@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
@@ -194,20 +193,19 @@ func TestEndToEndACheckRunWithNoPullRequestIsAttributedByItsSuiteHeadBranch(t *t
 		t.Fatalf("settlement = %+v, want pull request 42 at %s failing ci-ok", sum, sha)
 	}
 
-	// The settlement is published from the record, so the record of 42 at that head holds the check
-	// the webhook named no pull request for. The copy reads a record at the revision of the row it
-	// holds, and the bucket keeps one revision of each key (storedAt): until the watcher brings the
-	// copy the loop's later write of the record, List leaves the record out, so the test waits for
-	// the copy to hold it rather than reading it once.
-	state := testwait.Until(t, "the copy's record of 42 at the head, holding ci-ok", func() (cistore.State, bool) {
-		for _, held := range store.List() {
-			if held.Number == "42" && held.SHA == sha {
-				_, holds := held.Checks["ci-ok"]
-				return held, holds
-			}
-		}
-		return cistore.State{}, false
-	})
+	// Publishing the settlement follows the durable write, not delivery to the local cache.
+	bucket, err := client.JS().KeyValue(bus.CIStateBucket)
+	if err != nil {
+		t.Fatalf("open the CI bucket: %v", err)
+	}
+	entry, err := bucket.Get(cistore.Key("example-org", "example-repo", "42", sha))
+	if err != nil {
+		t.Fatalf("read the durable CI record: %v", err)
+	}
+	var state cistore.State
+	if err := json.Unmarshal(entry.Value(), &state); err != nil {
+		t.Fatalf("decode the durable CI record: %v", err)
+	}
 	if check, ok := state.Checks["ci-ok"]; !ok || check.Conclusion != "failure" || check.Status != "completed" {
 		t.Fatalf("the record of 42 at %s holds checks %+v, want ci-ok failed", sha, state.Checks)
 	}

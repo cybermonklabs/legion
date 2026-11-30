@@ -334,8 +334,12 @@ func TestGitHubProxyEnforcesViewerRepositories(t *testing.T) {
 		}
 	})
 	t.Run("G7_all_public_every_repository_proxied_as_on_main", func(t *testing.T) {
-		rows := newProxyRows(t, false)
+		// Each login reads in a world of its own, with a client of its own: the proxy keeps an
+		// answer for every reader of the same client (githubapi's response cache), so in one world
+		// the second login's reads would be answered, as on main, from the first login's kept
+		// answers, and GitHub would be read for none of them.
 		for _, login := range []string{proxyOpen, proxyLimited} {
+			rows := newProxyRows(t, false)
 			rows.requireProxied(t, login, repoPub, repoBoth, repoPriv, repoPrivParent, repoPrivDefault, repoNone)
 			_, before := rows.fake.asked()
 			want := fmt.Sprintf(`200 "" {"repository":%q}`, repoNew)
