@@ -246,20 +246,21 @@ func (s *supervision) promptAnswersReached(c supervise.Claim, reason string) {
 }
 
 // issueHoldReached tells the architect that owns the claim's notices that its phase task has
-// waited more than supervise's bound behind inTurn, another claim of the issue in a turn
-// (supervise's Deps.IssueHoldReached): the machine times the hold and decides when to tell, once
-// per hold, and this writes the `worker-stalled` notice (tellOwner), so the architect reads it
-// where it reads a stall, and a release that reads notices today reads this one, where a kind of
-// its own would be refused by the strict decode of earlier releases (record's validNoticeKind).
-// The claim in the turn can be that architect's own, and the notice still goes to it, naming its
-// own claim, since its turn is what holds the task. A row the store refuses is logged and not
-// written again, as promptAnswersReached's is not: the hold is told once, and the task goes when
-// the turn ends either way.
-func (s *supervision) issueHoldReached(c supervise.Claim, inTurn claim.Token, held time.Duration) {
-	s.tellOwner(c, issueHoldReason(c, inTurn, held), ownerNoticeLines{
-		noOwner:      "supervise: a phase task waits long behind another claim's turn, and there is no owner to tell",
-		failed:       "supervise: tell the owner that a phase task waits long behind another claim's turn",
-		otherProject: "supervise: a phase task of a claim of another project's issue waits long behind another claim's turn; no owner is told",
+// waited more than supervise's bound behind holder, for what kind names — another claim of the
+// issue in a turn, or a claim of the issue with background work (supervise's
+// Deps.IssueHoldReached): the machine times the hold and decides when to tell, once per hold, and
+// this writes the `worker-stalled` notice (tellOwner), so the architect reads it where it reads a
+// stall, and a release that reads notices today reads this one, where a kind of its own would be
+// refused by the strict decode of earlier releases (record's validNoticeKind). The holder can be
+// that architect's own claim, and the notice still goes to it, naming its own claim, since its
+// turn or its work is what holds the task. A row the store refuses is logged and not written
+// again, as promptAnswersReached's is not: the hold is told once, and the task goes when what
+// holds it ends either way.
+func (s *supervision) issueHoldReached(c supervise.Claim, holder claim.Token, kind supervise.IssueHoldKind, held time.Duration) {
+	s.tellOwner(c, issueHoldReason(c, holder, kind, held), ownerNoticeLines{
+		noOwner:      "supervise: a phase task waits long behind a claim of its issue, and there is no owner to tell",
+		failed:       "supervise: tell the owner that a phase task waits long behind a claim of its issue",
+		otherProject: "supervise: a phase task of a claim of another project's issue waits long behind a claim of that issue; no owner is told",
 	})
 }
 
@@ -293,18 +294,24 @@ func (s *supervision) tellOwner(c supervise.Claim, reason string, lines ownerNot
 	}()
 }
 
-// issueHoldReason is what the architect is told of a phase task held behind another claim's turn
-// (issueHoldReached): the held claim, its task, by its phase and delivery id, the claim in the
-// turn, and how long the task has waited, in words built from those fields alone.
-func issueHoldReason(c supervise.Claim, inTurn claim.Token, held time.Duration) string {
+// issueHoldReason is what the architect is told of a phase task held back from its adoption
+// (issueHoldReached): the held claim, its task, by its phase and delivery id, the claim that holds
+// it and what holds it — that claim's turn, or its background work (supervise.IssueHoldKind) — and
+// how long the task has waited, in words built from those fields alone.
+func issueHoldReason(c supervise.Claim, holder claim.Token, kind supervise.IssueHoldKind, held time.Duration) string {
 	task := "its phase task"
 	if p := c.Pending; p != nil {
 		task = fmt.Sprintf("its %s task %s", p.Phase, p.ID)
 	}
-	return fmt.Sprintf("The %s claim %s has waited %s to be sent %s: %s, another claim of the issue, is in a turn or has a prompt on its way to one. "+
-		"The roles of an issue share one working copy, so a phase task is not adopted onto it while another role is in a turn; "+
-		"the daemon sends the task once that turn ends.",
-		c.Role, c.Token, held.Round(time.Second), task, inTurn)
+	behind := fmt.Sprintf("behind another claim of its issue in a turn: %s is in a turn or has a prompt on its way to one", holder)
+	why := "a phase task is not adopted onto it while another role is in a turn; the daemon sends the task once that turn ends."
+	if kind == supervise.IssueHoldBackground {
+		behind = fmt.Sprintf("behind a claim of its issue with background work: %s reports background work running, or its report after a turn has not come yet", holder)
+		why = "a phase task is not adopted onto it while a role's background work may still write to it; " +
+			"the daemon sends the task once that session reports no work running or its process stops."
+	}
+	return fmt.Sprintf("The %s claim %s has waited %s to be sent %s, %s. The roles of an issue share one working copy, so %s",
+		c.Role, c.Token, held.Round(time.Second), task, behind, why)
 }
 
 // stallBackstopRecord is what the owner is told and what the log line carries: the record the

@@ -14,8 +14,9 @@ import (
 
 // The cases of this file are dispatch://INFRA-3916's R6: a phase task waits for another claim of
 // its issue only while that claim's turn runs, or while a prompt of it is on its way to one
-// (sendPending's hold, issueInTurn), and a hold that lasts more than issueHoldTold is told to the
-// issue's architect once (heldForTurn, Deps.IssueHoldReached).
+// (sendPending's hold, issueInTurn), and a hold that lasts more than issueHoldTold, behind such a
+// turn or behind a claim's background work (issueBackgroundWork), is told to the issue's
+// architect once (heldForAdoption, Deps.IssueHoldReached).
 
 // heldTesterTask is the tester's phase task the cases below hold behind the implementer's turn.
 const heldTesterTask = "test the branch"
@@ -207,12 +208,13 @@ func TestATurnEndedByAProviderRefusalHoldsNoOtherClaimsPhaseTask(t *testing.T) {
 }
 
 // holdTold is one call of Deps.IssueHoldReached as a case records it: the held claim, its task's
-// delivery id and phase, the claim in the turn and how long the task had waited.
+// delivery id and phase, the claim that holds it, what holds it and how long the task had waited.
 type holdTold struct {
 	held   claim.Token
 	task   string
 	phase  phase.Phase
-	inTurn claim.Token
+	holder claim.Token
+	kind   IssueHoldKind
 	waited time.Duration
 }
 
@@ -224,10 +226,10 @@ type holdCalls struct {
 }
 
 func (r *holdCalls) record(d *Deps) {
-	d.IssueHoldReached = func(c Claim, inTurn claim.Token, held time.Duration) {
+	d.IssueHoldReached = func(c Claim, holder claim.Token, kind IssueHoldKind, held time.Duration) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		told := holdTold{held: c.Token, inTurn: inTurn, waited: held}
+		told := holdTold{held: c.Token, holder: holder, kind: kind, waited: held}
 		if c.Pending != nil {
 			told.task, told.phase = c.Pending.ID, c.Pending.Phase
 		}
@@ -241,8 +243,12 @@ func (r *holdCalls) told() []holdTold {
 	return append([]holdTold(nil), r.calls...)
 }
 
-// holdLine is the Warn line a hold past issueHoldTold writes.
+// holdLine is the Warn line a hold behind another claim's turn past issueHoldTold writes.
 const holdLine = "supervise: a phase task has waited more than 10 minutes behind another claim of its issue in a turn"
+
+// backgroundHoldLine is the Warn line a hold behind a claim's background work past issueHoldTold
+// writes.
+const backgroundHoldLine = "supervise: a phase task has waited more than 10 minutes behind a claim of its issue with background work"
 
 // holdRig is the tester whose task the implementer's turn holds, with the switch that ends that
 // turn and the record of what the machine told.
@@ -284,7 +290,19 @@ func (r *holdRig) waitAndSweep(d time.Duration) {
 // wait of more than issueHoldTold.
 func (r *holdRig) wantTold(n int, why string) {
 	r.t.Helper()
-	lines := r.logs.lines(holdLine)
+	r.wantToldBy(n, IssueHoldTurn, why)
+}
+
+// wantToldBy fails the case unless the hold has written n Warn lines of kind and made n calls,
+// the last of them naming the tester's claim, its held task, the implementer's claim as the one
+// that holds it and kind as what holds it, after a wait of more than issueHoldTold.
+func (r *holdRig) wantToldBy(n int, kind IssueHoldKind, why string) {
+	r.t.Helper()
+	line := holdLine
+	if kind == IssueHoldBackground {
+		line = backgroundHoldLine
+	}
+	lines := r.logs.lines(line)
 	calls := r.calls.told()
 	if len(lines) != n || len(calls) != n {
 		r.t.Fatalf("%s: the hold wrote %d lines %v and made %d calls %+v, want %d of each", why, len(lines), lines, len(calls), calls, n)
@@ -294,11 +312,11 @@ func (r *holdRig) wantTold(n int, why string) {
 	}
 	p := r.pending()
 	last := calls[n-1]
-	if last.held != testerToken || last.inTurn != testToken || last.task != p.ID || last.phase != phase.Testing || last.waited <= issueHoldTold {
-		r.t.Fatalf("%s: the call was %+v, want it to name the tester %s, its testing task %s and the implementer %s after more than %s",
-			why, last, testerToken, p.ID, testToken, issueHoldTold)
+	if last.held != testerToken || last.holder != testToken || last.kind != kind || last.task != p.ID || last.phase != phase.Testing || last.waited <= issueHoldTold {
+		r.t.Fatalf("%s: the call was %+v, want it to name the tester %s, its testing task %s and the implementer %s holding it by %s after more than %s",
+			why, last, testerToken, p.ID, testToken, kind, issueHoldTold)
 	}
-	for _, want := range []string{"delivery=" + p.ID, "inTurn=" + string(testToken), "phase=testing"} {
+	for _, want := range []string{"delivery=" + p.ID, "holder=" + string(testToken), "heldBy=" + string(kind), "phase=testing"} {
 		if !strings.Contains(lines[n-1], want) {
 			r.t.Fatalf("%s: the line %q does not name %q", why, lines[n-1], want)
 		}
@@ -307,10 +325,12 @@ func (r *holdRig) wantTold(n int, why string) {
 
 // A hold lasts while every sweep, hello, turn end or ready holds the task again, and the hold of
 // more than issueHoldTold writes one Warn line and makes one call of Deps.IssueHoldReached naming
-// the held claim, its task and the claim in the turn; it tells nothing more however long it then
-// lasts. A task sent, dropped or replaced ends its hold, and a task held after it is a new hold
-// whose time starts again. The hold is memory only: a machine rebuilt from the store during a
-// hold starts its time again from the rebuild.
+// the held claim, its task, the claim that holds it and what holds it; it tells nothing more
+// however long it then lasts. A task sent, dropped or replaced ends its hold, and a task held
+// after it is a new hold whose time starts again. The hold is memory only: a machine rebuilt from
+// the store during a hold starts its time again from the rebuild. A claim whose session reports
+// background work running holds the task as a claim in a turn does, and its hold is told the same
+// way, naming that claim and its background work.
 func TestAHoldOverTenMinutesTellsTheArchitectOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -429,6 +449,36 @@ func TestAHoldOverTenMinutesTellsTheArchitectOnce(t *testing.T) {
 			r.wantTold(0, "8 minutes after the rebuild, 16 after the hold began")
 			r.waitAndSweep(2*time.Minute + time.Second)
 			r.wantTold(1, "10 minutes and 1 second after the rebuild")
+		}},
+		{"a hold by a claim's background work", func(r *holdRig) {
+			// No claim of the issue is in a turn, and the implementer's session reports a job
+			// running, which holds the tester's task as a turn does (adoptionHeld,
+			// issueBackgroundWork).
+			r.implementing = false
+			since := r.clock.Now()
+			r.m.deps.IssueBackgroundWork = func(context.Context, string) (AdoptionBackgroundHold, error) {
+				return AdoptionBackgroundHold{Holder: testToken, HolderGeneration: 1, Kinds: []string{"async-job"}, Since: since}, nil
+			}
+			held := func(why string) {
+				r.t.Helper()
+				if prompts := r.prompts(); len(prompts) != 0 {
+					r.t.Fatalf("%s: the tester was sent %+v, want its task held", why, prompts)
+				}
+				r.wantCalls("AdoptWorkingCopy", 0)
+				if lines := r.logs.lines("supervise: a claim of this issue holds on background activity", "background="+string(testToken)); len(lines) == 0 {
+					r.t.Fatalf("%s: no hold line names the implementer's claim %s as the one with background work", why, testToken)
+				}
+			}
+			r.deliver()
+			r.waitAndSweep(9*time.Minute + 59*time.Second)
+			held("at 9 minutes 59 seconds")
+			r.wantToldBy(0, IssueHoldBackground, "at 9 minutes 59 seconds")
+			r.waitAndSweep(2 * time.Second)
+			held("at 10 minutes and 1 second")
+			r.wantToldBy(1, IssueHoldBackground, "at 10 minutes and 1 second")
+			r.waitAndSweep(10 * time.Minute)
+			held("at 20 minutes")
+			r.wantToldBy(1, IssueHoldBackground, "at 20 minutes")
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

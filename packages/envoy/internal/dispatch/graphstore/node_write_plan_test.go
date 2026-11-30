@@ -19,11 +19,16 @@ import (
 
 // planBatchNodes is how many nodes the node write under test carries, and planBatchRoles how many
 // roles the claims under test claim, two claims each. A plan that reads the batch again for each
-// row of what drives it reads it that many times, which is what the checks below count; the size
-// only has to be far past one, and small enough that the controls, which run the quadratic plan,
-// finish in seconds.
+// row of what drives it reads it that many times, which is what the checks below count. The
+// controls run that quadratic plan, so a larger batch makes them slower.
+//
+// The node batch's size is part of what TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce
+// proves. Under about 300 nodes the planner's plan for the append itself reads its batch again for
+// each row: at 200 nodes the append of the write held for its cause scans graph_nodes once for
+// each node under force_custom_plan and fails the check, not only its controls. 500 nodes hold it
+// with margin.
 const (
-	planBatchNodes = 1000
+	planBatchNodes = 500
 	planBatchRoles = 200
 )
 
