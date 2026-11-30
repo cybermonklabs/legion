@@ -57,7 +57,7 @@ func publishOnce(t *testing.T, client *bus.Client, name string) {
 func TestAClientWithNoSeedConnectsToAServerWithoutAuthorization(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithEnvironment(lookupOf(nil)))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithEnvironment(lookupOf(nil)))...)
 	if err != nil {
 		t.Fatalf("connect without a seed: %v", err)
 	}
@@ -80,7 +80,7 @@ func TestAClientWithItsSeedConnectsToAServerThatRequiresIt(t *testing.T) {
 			"NATS_NKEY_SEED_FILE": seedFile(t, "  "+seed+"\n"),
 			"NATS_NKEY_SEED":      "not a seed",
 		})
-		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithEnvironment(environment))
+		client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithEnvironment(environment))...)
 		if err != nil {
 			t.Fatalf("connect with the seed file: %v", err)
 		}
@@ -94,7 +94,7 @@ func TestAClientWithItsSeedConnectsToAServerThatRequiresIt(t *testing.T) {
 
 	t.Run("NATS_NKEY_SEED", func(t *testing.T) {
 		// Connect, which owns no stream, publishes into the stream the first client ensured.
-		client, err := bus.Connect([]string{uri}, bus.WithEnvironment(testnats.SeedOnly(seed)))
+		client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithEnvironment(testnats.SeedOnly(seed)))...)
 		if err != nil {
 			t.Fatalf("connect with the seed variable: %v", err)
 		}
@@ -104,15 +104,16 @@ func TestAClientWithItsSeedConnectsToAServerThatRequiresIt(t *testing.T) {
 }
 
 // With no seed configured, the server that requires one refuses the client, and the error says so.
-// The connect makes the bus's ten tries, its wait after each refused one on the client's clock
-// (WithClock), which the row moves past each wait once the connect has armed it (connectOnClock).
+// The connect makes the bus's ten tries, its wait after each refused one on the client's dial
+// clock (WithDialClock), which the row moves past each wait once the connect has armed it
+// (connectOnClock).
 func TestAClientWithNoSeedIsRefusedByAServerThatRequiresOne(t *testing.T) {
 	t.Parallel()
 	_, public := testnats.User(t)
 	uri := testnats.StartNkeyAuthorized(t, public)
 	clock := clocktest.New(time.Now())
 	err := connectOnClock(t, clock, "the connect with no seed", func() error {
-		client, err := bus.Connect([]string{uri}, bus.WithEnvironment(lookupOf(nil)), bus.WithClock(clock))
+		client, err := bus.Connect([]string{uri}, bus.WithEnvironment(lookupOf(nil)), bus.WithDialClock(clock))
 		if err == nil {
 			client.Close()
 		}
@@ -187,15 +188,15 @@ func TestAnUnusableSeedIsAnErrorNamingItsVariable(t *testing.T) {
 // its server has nkey users) and catches a change that falls back to connecting without it. The
 // shared server has users, so the test starts one of its own. The connect reads the seed from an
 // environment of its own (WithEnvironment) and makes the bus's ten tries, its wait after each
-// refused one on the client's clock (WithClock), which the row moves past each wait once the
-// connect has armed it (connectOnClock).
+// refused one on the client's dial clock (WithDialClock), which the row moves past each wait once
+// the connect has armed it (connectOnClock).
 func TestASeedAgainstAServerWithoutUsersIsRefused(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	seed, _ := testnats.User(t)
 	clock := clocktest.New(time.Now())
 	err := connectOnClock(t, clock, "the connect with a seed", func() error {
-		client, err := bus.Connect([]string{uri}, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithClock(clock))
+		client, err := bus.Connect([]string{uri}, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithDialClock(clock))
 		if err == nil {
 			client.Close()
 		}
@@ -316,8 +317,8 @@ func TestHoldsSeed(t *testing.T) {
 			}
 		})
 	}
-	// Seeds of every type nkeys knows, as #1961's check takes them (nkeys.DecodeSeed), 100 of each,
-	// so the window check's own letter and checksum tests are shown to keep every seed nkeys reads.
+	// Seeds of every type nkeys knows, as nkeys.DecodeSeed takes them, 100 of each, so the window
+	// check's own letter and checksum tests are shown to keep every seed nkeys reads.
 	for name, create := range map[string]func() (nkeys.KeyPair, error){
 		"operator": nkeys.CreateOperator, "server": nkeys.CreateServer, "cluster": nkeys.CreateCluster,
 		"account": nkeys.CreateAccount, "user": nkeys.CreateUser, "curve": nkeys.CreateCurveKeys,

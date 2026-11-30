@@ -472,6 +472,16 @@ func (c *Client) recover() {
 	}
 }
 
+const (
+	// recoveryFirstBackoff is the wait on the client's clock after a recovery's first failed
+	// attempt (recoverUntilHealthy); each failed attempt after it doubles the wait up to
+	// recoveryMaxBackoff.
+	recoveryFirstBackoff = time.Second
+	// recoveryMaxBackoff caps the doubling back-off between failed recovery attempts
+	// (recoverUntilHealthy).
+	recoveryMaxBackoff = 30 * time.Second
+)
+
 // recoverUntilHealthy retries, with backoff on the client's clock (WithClock), until the
 // connection, every subscription and the reconnect hooks are current, or the client stops.
 func (c *Client) recoverUntilHealthy() {
@@ -487,8 +497,7 @@ func (c *Client) recoverUntilHealthy() {
 		}
 	}()
 
-	backoff := time.Second
-	const maxBackoff = 30 * time.Second
+	backoff := recoveryFirstBackoff
 	for attempt := 1; ; attempt++ {
 		if c.stopped() {
 			c.log().Info("envoy nats recovery cancelled", slog.String("name", c.name))
@@ -554,7 +563,7 @@ func (c *Client) recoverUntilHealthy() {
 			return
 		case <-backoffEnded.C():
 		}
-		backoff = min(backoff*2, maxBackoff)
+		backoff = min(backoff*2, recoveryMaxBackoff)
 	}
 }
 

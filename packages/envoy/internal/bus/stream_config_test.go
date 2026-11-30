@@ -538,7 +538,7 @@ func TestEveryStreamSubjectIsClassifiedForInterestRegistration(t *testing.T) {
 		// contracts.SlackEnvelopes).
 		"notifications.slack.>",
 		// A Ghost Wispr recording's events, under its recording id, not an agent session's
-		// (internal/webhook ghostwispr, contracts.GhostWisprEnvelope).
+		// (the recorder's publishes through the listener's publish route, source ghostwispr).
 		"notifications.ghostwispr.>",
 		// A WhatsApp chat's messages the MCP bridge relays (internal/mcpbridge BuildEnvelope).
 		"notifications.whatsapp.>",

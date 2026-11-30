@@ -101,6 +101,7 @@ import {
   CAPABILITY_RETRY_TICKS,
 } from "../src/capability-schedule";
 import { classifySession } from "../src/classify";
+import { CYBER_POLICY_CONTINUE, CYBER_POLICY_RETRY_ENTRY } from "../src/cyber-policy-ladder";
 import { STALL_RESTART_MESSAGE } from "../src/stall-abort";
 import {
   STALL_WATCH_ENTRY,
@@ -210,6 +211,21 @@ mock.module("@oh-my-pi/pi-coding-agent", () => ({
   ...hostAgentRegistryMock,
 }));
 
+// These host modules are unavailable in Bun tests. Use one synthetic refusal so other replies
+// in this file still take their own paths.
+const CYBER_POLICY_REFUSAL = "cyber_policy: flagged for possible cybersecurity risk";
+const isTestCyberPolicyRefusal = (message: unknown): boolean =>
+  typeof message === "object" &&
+  message !== null &&
+  "errorMessage" in message &&
+  message.errorMessage === CYBER_POLICY_REFUSAL;
+mock.module("@oh-my-pi/pi-ai/error", () => ({
+  isCyberPolicyRefusal: isTestCyberPolicyRefusal,
+}));
+mock.module("@oh-my-pi/pi-coding-agent/session/cyber-policy-closure", () => ({
+  isRecordableCyberPolicyRefusal: isTestCyberPolicyRefusal,
+}));
+
 // Every name a test in this file sets or deletes. They are captured here, above the lines that
 // set ENVOY_CONFIG_FILE and delete OMP_PROFILE and PI_CODING_AGENT_DIR, so what the caller's own
 // process holds — a worker pane's live LEGION_* and DISPATCH_* among them — goes back after each
@@ -231,6 +247,7 @@ const environmentKeys = [
   "LEGION_WORKSPACE",
   "LEGION_STATE_DIR",
   "LEGION_SLACK_CHANNELS",
+  "LEGION_CYBER_POLICY_RETRY_WAIT_MS",
   "LEGION_STALL_REMINDER_MS",
   "LEGION_STALL_WAITING_MS",
   "LEGION_STALL_RESUME_MS",
@@ -791,7 +808,7 @@ function hostTitleReader(
 }
 
 /** Lays out a `{ parentFile, childFile }` transcript pair matching OMP's own subagent
- * convention (oh-my-pi packages/coding-agent/src/session/session-manager.ts:542-562 at the
+ * convention (oh-my-pi packages/coding-agent/src/session/session-manager.ts:554-574 at the
  * pinned tag): the child's transcript sits inside a directory named after the parent's
  * transcript file, minus its `.jsonl` extension, so
  * `fs.existsSync(path.dirname(childFile) + ".jsonl")` finds `parentFile`. */
@@ -2046,6 +2063,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     const bootStalling = async (options: {
       readonly role?: LegionRole;
       readonly issue?: IssueKey;
+      /** The phase the daemon's record of REPO-43 stands in: retro, unless given. */
+      readonly phase?: string;
       readonly branch?: readonly unknown[];
       /** The daemon's answer to `POST /legion/v1/handoff/complete`: success unless given. */
       readonly complete?: () => Response;
@@ -2080,7 +2099,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           "REPO-43": {
             key: "REPO-43",
             generation: 2,
-            phase: "retro",
+            phase: options.phase ?? "retro",
             status: "in_progress",
             repo: "acme/widgets",
             defaultBranch: "main",
@@ -2262,6 +2281,82 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       );
     });
 
+    test.each([
+      { willContinue: undefined, reports: 1 },
+      { willContinue: true, reports: 0 },
+    ])("reports activity only if the host takes no ladder rung ($willContinue)", async (row) => {
+      process.env.LEGION_CYBER_POLICY_RETRY_WAIT_MS = "0";
+      const worker = await bootStalling({});
+      await worker.arrives(assignment);
+      await worker.starts();
+
+      const stop = refusedBy(CYBER_POLICY_REFUSAL);
+      expect(await hook(worker.handlers, "session_stop")(stop, worker.context)).toEqual({
+        continue: true,
+        additionalContext: CYBER_POLICY_CONTINUE,
+      });
+      expect(activityReports(worker)).toHaveLength(0);
+
+      // The host publishes the same reply after it decides whether to continue
+      // (`session/agent-session.ts:7218, 7260-7268, 7363-7378` at the pinned tag).
+      const messages = [stop.last_assistant_message];
+      await worker.ends(
+        row.willContinue === undefined ? { messages } : { messages, willContinue: row.willContinue }
+      );
+      expect(activityReports(worker)).toHaveLength(row.reports);
+      if (row.reports === 1) {
+        expect(activityReports(worker)[0]).toMatchObject({
+          sessionId: "ses_stall",
+          activity: { phase: { nextReminderAt: expect.any(String) } },
+        });
+      }
+    });
+
+    // The host sets a taken rung's hidden turn up with `before_agent_start`, whose prompt is the
+    // rung's text, and runs that turn's pre-prompt compaction before its first request
+    // (`session/agent-session.ts:11623-11625, 11657-11666` at the pinned tag). The summary of
+    // that compaction would carry the refused turn to OpenAI again, so the hold stands until the
+    // turn's first request (dispatch://INFRA-6514/comment/4d9c6fcc-b6da-4d6f-a674-b28601e84598).
+    test("a ladder rung the host takes ends the hold at its first request, not as its turn starts", async () => {
+      process.env.LEGION_CYBER_POLICY_RETRY_WAIT_MS = "0";
+      const worker = await bootStalling({});
+      await worker.arrives(assignment);
+      await worker.starts();
+      const holdEnds = () =>
+        worker.sentMessages.filter(
+          (message) => "customType" in message && message.customType === CYBER_POLICY_RETRY_ENTRY
+        );
+
+      const stop = refusedBy(CYBER_POLICY_REFUSAL);
+      expect(await hook(worker.handlers, "session_stop")(stop, worker.context)).toEqual({
+        continue: true,
+        additionalContext: CYBER_POLICY_CONTINUE,
+      });
+      await worker.ends({ messages: [stop.last_assistant_message], willContinue: true });
+      await hook(worker.handlers, "before_agent_start")(
+        { prompt: CYBER_POLICY_CONTINUE },
+        worker.context
+      );
+      expect(holdEnds()).toHaveLength(0);
+
+      const continuation = {
+        role: "custom",
+        customType: "session-stop-continuation",
+        content: CYBER_POLICY_CONTINUE,
+        display: false,
+      };
+      await hook(worker.handlers, "context")(
+        { messages: [stop.last_assistant_message, continuation] },
+        worker.context
+      );
+      expect(holdEnds()).toHaveLength(1);
+      expect(worker.sentMessageOptions.at(-1)).toMatchObject({
+        deliverAs: "nextTurn",
+        triggerTurn: false,
+        origin: "outside",
+      });
+    });
+
     // A session that holds no claim is no claim's pod: it has nothing to report and no secret to
     // report with.
     test("a session with no claim sends no activity report", async () => {
@@ -2385,6 +2480,28 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           unprompted: true,
         },
       ]);
+    });
+
+    // The first run of a restored session stops before calling the model. The plugin has
+    // not seen the restored refusal before, so only the stop pass says the run has no reply.
+    test("a stop pass with no reply reports a clean outcome despite a restored refusal", async () => {
+      const worker = await bootStalling({});
+      const reply = { ...refusedBy(CYBER_POLICY_REFUSAL).last_assistant_message, errorStatus: 503 };
+      await worker.starts();
+      await hook(worker.handlers, "session_stop")(
+        { ...settlingOn(""), last_assistant_message: undefined },
+        worker.context
+      );
+      await worker.ends({ messages: [reply] });
+
+      const outcomes = daemonRequests(worker.requests)
+        .filter((request) => request.path === "/legion/v1/claims/turn-outcome")
+        .map((request) => request.body);
+      expect(outcomes).toHaveLength(1);
+      expect(outcomes[0]).toMatchObject({ sequence: 1, outcome: "clean", unprompted: true });
+      expect(outcomes[0]).not.toHaveProperty("message");
+      expect(outcomes[0]).not.toHaveProperty("httpStatus");
+      expect(outcomes[0]).not.toHaveProperty("code");
     });
 
     // A prompt's run that settles with a message waiting — an Envoy steer the host runs next —
@@ -2739,6 +2856,26 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         activity: { phase: { nextReminderAt: null } },
       });
     });
+
+    // The owner of an acceptance is the architect of the issue whose acceptance it is. Its session
+    // arms the phase reminder after a WAITING answer, as a phase worker's does, so its report holds
+    // the time of its next reminder, which the daemon reads before it tells the owner its
+    // acceptance again. An architect at another place reports no such time. The control is a build
+    // that reports no time for any architect: the row at accepting fails.
+    for (const [phase, wake] of [
+      ["accepting", expect.any(String)],
+      ["retro", null],
+    ] as const) {
+      test(`an architect whose own issue stands in ${phase} reports ${wake === null ? "no time" : "the time of its next reminder"} after a WAITING answer`, async () => {
+        const architect = await bootStalling({ role: "architect", phase });
+
+        expect(await architect.settles("WAITING: the children of REPO-43 merge")).toBeUndefined();
+        expect(steered(architect)).toEqual([]);
+        expect(activityReports(architect).at(-1)).toMatchObject({
+          activity: { phase: { nextReminderAt: wake } },
+        });
+      });
+    }
 
     // INFRA-2746 R7: `session_stop` awaits the owed read and then the activity report, and Oh My
     // Pi ends a handler at 30 s. Each wait has its bound, so a daemon that answers neither route
@@ -3408,6 +3545,38 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     expect(pane.requests.some((request) => request.path === "/legion/v1/gates/register")).toBe(
       false
     );
+  });
+
+  test("register_gate's document lookup names pi-legion and its release to Dispatch", async () => {
+    const pane = await bootPane({ role: "architect", issue: "REPO-42", sessionId: "ses_gate_ua" });
+    process.env.DISPATCH_URL = "http://dispatch.named.test";
+    process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
+    const sent: { readonly path: string; readonly userAgent: string | null }[] = [];
+    const paneFetch = globalThis.fetch;
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(input.toString());
+      if (url.host === "dispatch.named.test") {
+        sent.push({ path: url.pathname, userAgent: new Headers(init?.headers).get("user-agent") });
+        throw new TypeError("Unable to connect. Is the computer able to access the url?");
+      }
+      return paneFetch(input, init);
+    }) as typeof fetch;
+    const legion = pane.tools.find((tool) => tool.name === "legion");
+    if (legion === undefined) throw new Error("the legion tool was not registered");
+
+    await legion.execute(
+      "register-gate",
+      { op: "register_gate", issue: "REPO-42", artifactId: "spec", version: 2 },
+      undefined,
+      undefined,
+      pane.context
+    );
+
+    expect(sent.length).toBeGreaterThan(0);
+    for (const request of sent) {
+      expect(request.path).toStartWith("/api/v1/");
+      expect(request.userAgent).toBe(`pi-legion/${pkg.version}`);
+    }
   });
 
   // The two entries share one process and read one envoy.json: Oh My Pi's rule picks a named

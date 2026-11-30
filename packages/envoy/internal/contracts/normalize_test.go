@@ -1995,222 +1995,6 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunMissingAFieldHasNoCopy(t *testin
 	}
 }
 
-func TestGhostWisprEnvelopeSessionEnded(t *testing.T) {
-	t.Parallel()
-	item := GhostWisprEnvelope(GhostWisprEnvelopeInput{
-		EventType: "session_ended",
-		Delivery:  "gw-delivery-1",
-		EventID:   "e1",
-		TraceID:   "t1",
-		Body: map[string]any{
-			"id":         float64(11),
-			"event_type": "session_ended",
-			"payload": map[string]any{
-				"session_id": "20260326041405",
-				"timestamp":  "2026-03-26T04:14:58.198253094Z",
-				"duration":   51.05,
-				"type":       "session_ended",
-				"version":    float64(1),
-			},
-			"created_at": "2026-03-26T04:14:58Z",
-		},
-	})
-	if item.Topic != "notifications.ghostwispr.20260326041405.session.ended" {
-		t.Fatalf("unexpected topic: %s", item.Topic)
-	}
-	if item.DedupeKey != "ghostwispr.gw-delivery-1" {
-		t.Fatalf("unexpected dedupe key: %s", item.DedupeKey)
-	}
-	if item.Source != "ghostwispr" {
-		t.Fatalf("unexpected source: %s", item.Source)
-	}
-	if err := item.Validate(); err != nil {
-		t.Fatalf("expected valid envelope: %v", err)
-	}
-	if got, want := item.PayloadSummary, "ghostwispr session_ended for session 20260326041405"; got != want {
-		t.Fatalf("summary = %q, want %q", got, want)
-	}
-	payload := decodePayload(t, item.Payload)
-	if got, want := payload["duration"], "51.05"; got != want {
-		t.Fatalf("payload duration = %q, want %q", got, want)
-	}
-}
-
-func TestGhostWisprEnvelopeSummaryReady(t *testing.T) {
-	t.Parallel()
-	item := GhostWisprEnvelope(GhostWisprEnvelopeInput{
-		EventType: "summary_ready",
-		Delivery:  "gw-delivery-2",
-		EventID:   "e2",
-		TraceID:   "t2",
-		Body: map[string]any{
-			"id":         float64(19),
-			"event_type": "summary_ready",
-			"payload": map[string]any{
-				"session_id":     "20260326041629",
-				"status":         "completed",
-				"summary":        "",
-				"summary_preset": "default",
-				"timestamp":      "2026-03-26T04:17:03.04177255Z",
-				"title":          "How are we gonna do the",
-				"type":           "summary_ready",
-				"version":        float64(1),
-			},
-			"created_at": "2026-03-26T04:17:03Z",
-		},
-	})
-	if item.Topic != "notifications.ghostwispr.20260326041629.summary.ready" {
-		t.Fatalf("unexpected topic: %s", item.Topic)
-	}
-	if err := item.Validate(); err != nil {
-		t.Fatalf("expected valid envelope: %v", err)
-	}
-	if got, want := item.PayloadSummary, "ghostwispr summary_ready for session 20260326041629: How are we gonna do the"; got != want {
-		t.Fatalf("summary = %q, want %q", got, want)
-	}
-	payload := decodePayload(t, item.Payload)
-	if got, want := payload["summary_preset"], "default"; got != want {
-		t.Fatalf("summary_preset = %q, want %q", got, want)
-	}
-}
-
-func TestGhostWisprEnvelopeSessionStarted(t *testing.T) {
-	t.Parallel()
-	item := GhostWisprEnvelope(GhostWisprEnvelopeInput{
-		EventType: "session_started",
-		Delivery:  "gw-delivery-3",
-		EventID:   "e3",
-		TraceID:   "t3",
-		Body: map[string]any{
-			"id":         float64(5),
-			"event_type": "session_started",
-			"payload": map[string]any{
-				"session_id": "20260326041405",
-				"timestamp":  "2026-03-26T04:14:05.79928117Z",
-				"type":       "session_started",
-				"version":    float64(1),
-			},
-			"created_at": "2026-03-26T04:14:05Z",
-		},
-	})
-	if item.Topic != "notifications.ghostwispr.20260326041405.session.started" {
-		t.Fatalf("unexpected topic: %s", item.Topic)
-	}
-	if err := item.Validate(); err != nil {
-		t.Fatalf("expected valid envelope: %v", err)
-	}
-}
-
-func TestGhostWisprEnvelopeMissingSessionIdUsesUnknownTopic(t *testing.T) {
-	t.Parallel()
-	item := GhostWisprEnvelope(GhostWisprEnvelopeInput{
-		EventType: "session_ended",
-		Delivery:  "gw-delivery-4",
-		EventID:   "e4",
-		TraceID:   "t4",
-		Body:      map[string]any{"event_type": "session_ended"},
-	})
-	if item.Topic != "notifications.ghostwispr.unknown.session.ended" {
-		t.Fatalf("unexpected topic for missing session_id: %s", item.Topic)
-	}
-	if err := item.Validate(); err != nil {
-		t.Fatalf("expected valid envelope even without session_id: %v", err)
-	}
-	if got, want := item.PayloadSummary, "ghostwispr session_ended for session "; got != want {
-		t.Fatalf("summary = %q, want %q", got, want)
-	}
-}
-
-func TestGhostWisprKindMapping(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		eventType string
-		wantKind  string
-	}{
-		{eventType: "session_started", wantKind: "session.started"},
-		{eventType: "session_ended", wantKind: "session.ended"},
-		{eventType: "summary_ready", wantKind: "summary.ready"},
-		{eventType: "unknown_type", wantKind: "unknown_type"},
-	}
-	for _, item := range cases {
-		env := GhostWisprEnvelope(GhostWisprEnvelopeInput{
-			EventType: item.eventType,
-			Delivery:  "d1",
-			EventID:   "e1",
-			TraceID:   "t1",
-			Body: map[string]any{
-				"payload": map[string]any{"session_id": "20260326041405"},
-			},
-		})
-		want := GhostWisprSubject("20260326041405", item.wantKind)
-		if env.Topic != want {
-			t.Fatalf("eventType=%s: got topic %s, want %s", item.eventType, env.Topic, want)
-		}
-	}
-}
-
-func TestGhostWisprEnvelopeSanitizesSessionID(t *testing.T) {
-	t.Parallel()
-	item := GhostWisprEnvelope(GhostWisprEnvelopeInput{
-		EventType: "session_ended",
-		Delivery:  "gw-delivery-sanitize",
-		EventID:   "e-sanitize",
-		TraceID:   "t-sanitize",
-		Body: map[string]any{
-			"event_type": "session_ended",
-			"payload": map[string]any{
-				"session_id": " 2026.03/26 041405 ",
-				"type":       "session_ended",
-			},
-		},
-	})
-	if item.Topic != "notifications.ghostwispr.2026_03_26_041405.session.ended" {
-		t.Fatalf("unexpected sanitized topic: %s", item.Topic)
-	}
-	if got, want := item.PayloadSummary, "ghostwispr session_ended for session 2026.03/26 041405"; got != want {
-		t.Fatalf("summary = %q, want %q", got, want)
-	}
-}
-
-func TestGhostWisprEnvelopeNormalizesEventType(t *testing.T) {
-	t.Parallel()
-	item := GhostWisprEnvelope(GhostWisprEnvelopeInput{
-		EventType: " SUMMARY.READY ",
-		Delivery:  "gw-delivery-normalized",
-		EventID:   "e-normalized",
-		TraceID:   "t-normalized",
-		Body: map[string]any{
-			"payload": map[string]any{"session_id": "20260326041629"},
-		},
-	})
-	if item.Topic != "notifications.ghostwispr.20260326041629.summary.ready" {
-		t.Fatalf("unexpected topic: %s", item.Topic)
-	}
-	if got, want := item.PayloadSummary, "ghostwispr summary_ready for session 20260326041629"; got != want {
-		t.Fatalf("summary = %q, want %q", got, want)
-	}
-}
-
-func TestGhostWisprSummaryTruncatesTitle(t *testing.T) {
-	t.Parallel()
-	item := GhostWisprEnvelope(GhostWisprEnvelopeInput{
-		EventType: "summary_ready",
-		Delivery:  "gw-delivery-title",
-		EventID:   "e-title",
-		TraceID:   "t-title",
-		Body: map[string]any{
-			"payload": map[string]any{
-				"session_id": "20260326041629",
-				"title":      strings.Repeat("a", 600),
-			},
-		},
-	})
-	wantTitle := strings.Repeat("a", 80) + "…"
-	if !strings.HasSuffix(item.PayloadSummary, wantTitle) {
-		t.Fatalf("summary = %q, want title suffix %q", item.PayloadSummary, wantTitle)
-	}
-}
-
 func TestGithubPayloadCapsBodyRunes(t *testing.T) {
 	t.Parallel()
 	body := strings.Repeat("🔥", 3000)
@@ -2336,7 +2120,7 @@ var githubEventsNotNormalized = []string{
 	"branch_protection_rule", "code_scanning_alert", "commit_comment", "create", "delete",
 	"dependabot_alert", "deployment", "deployment_status", "discussion", "discussion_comment",
 	"fork", "gollum", "installation", "installation_repositories", "issue_dependencies", "label",
-	"member", "merge_group", "meta", "milestone", "package", "page_build", "ping", "project_card",
+	"member", "meta", "milestone", "package", "page_build", "ping", "project_card",
 	"projects_v2_item", "public", "pull_request_review_thread", "registry_package", "release",
 	"repository", "repository_ruleset", "secret_scanning_alert", "security_advisory", "star",
 	"status", "team_add", "watch", "workflow_dispatch", "workflow_job",
@@ -2475,6 +2259,11 @@ func TestEveryPublishedGithubEnvelopeCarriesAJSONObjectPayload(t *testing.T) {
 		{name: "pull_request_review_comment", event: "pull_request_review_comment", body: fixture("pull-request-review-comment-created")},
 		{name: "pull_request_review_comment edited", event: "pull_request_review_comment", body: withAction("pull-request-review-comment-created", "edited")},
 		{name: "pull_request_review_comment not UTF-8", event: "pull_request_review_comment", body: withBody("pull-request-review-comment-created", "comment", notUTF8), mentions: true},
+		{name: "merge_group", event: "merge_group", body: map[string]any{
+			"action":      "checks_requested",
+			"merge_group": map[string]any{"head_sha": "2222222222222222222222222222222222222222", "head_ref": "refs/heads/gh-readonly-queue/main/pr-42-1111111111111111111111111111111111111111", "base_sha": "1111111111111111111111111111111111111111", "base_ref": "refs/heads/main"},
+			"repository":  map[string]any{"name": "example-repo", "full_name": "example-org/example-repo", "owner": map[string]any{"login": "example-org"}},
+		}},
 	}
 	published := map[string]bool{}
 	for _, tc := range cases {
@@ -3034,28 +2823,6 @@ func TestEnvelopeTitlesAreCappedAtTheEnvelopeTextCap(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func TestGhostWisprTitleIsCappedAtTheEnvelopeTextCap(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct{ name, title, want string }{
-		{"a title past the cap is cut", strings.Repeat("g", 3000), strings.Repeat("g", 2048) + "…"},
-		{"a real session title is kept whole", "How are we gonna do the", "How are we gonna do the"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			item := GhostWisprEnvelope(GhostWisprEnvelopeInput{
-				EventType: "summary_ready", Delivery: "gw-delivery", EventID: "e", TraceID: "t",
-				Body: map[string]any{
-					"event_type": "summary_ready",
-					"payload":    map[string]any{"session_id": "20260326041629", "title": tc.title, "type": "summary_ready"},
-					"created_at": "2026-03-26T04:17:03Z",
-				},
-			})
-			if got := decodePayload(t, item.Payload)["title"]; got != tc.want {
-				t.Fatalf("title has %d runes, want %d", len([]rune(got)), len([]rune(tc.want)))
-			}
-		})
 	}
 }
 
@@ -4182,147 +3949,6 @@ func TestSlackDeliveredText(t *testing.T) {
 	}
 }
 
-func TestGhostWisprSummary(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name      string
-		eventType string
-		body      map[string]any
-		want      string
-	}{
-		{
-			name:      "session started",
-			eventType: "session_started",
-			body:      map[string]any{"payload": map[string]any{"session_id": "session-start"}},
-			want:      "ghostwispr session_started for session session-start",
-		},
-		{
-			name:      "session ended with title",
-			eventType: "session_ended",
-			body:      map[string]any{"payload": map[string]any{"session_id": "session-end", "title": "Retrospective\nignored"}},
-			want:      "ghostwispr session_ended for session session-end: Retrospective",
-		},
-		{
-			name:      "summary ready with title",
-			eventType: "summary_ready",
-			body:      map[string]any{"payload": map[string]any{"session_id": "session-summary", "title": "Weekly summary"}},
-			want:      "ghostwispr summary_ready for session session-summary: Weekly summary",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := GhostWisprEnvelope(GhostWisprEnvelopeInput{
-				EventType: tt.eventType, Delivery: "delivery", EventID: "event", TraceID: "trace", Body: tt.body,
-			}).PayloadSummary
-			if got != tt.want {
-				t.Fatalf("summary = %q, want %q", got, tt.want)
-			}
-			if len([]rune(got)) > 160 || strings.Contains(got, "\n") {
-				t.Fatalf("summary must be a one-line maximum-160-rune string: %q", got)
-			}
-		})
-	}
-}
-
-func TestGhostWisprPayload(t *testing.T) {
-	t.Parallel()
-	longSummary := strings.Repeat("s", 3000)
-	tests := []struct {
-		name           string
-		eventType      string
-		body           map[string]any
-		want           map[string]string
-		omitted        []string
-		wantSummaryLen int
-	}{
-		{
-			name:      "session started",
-			eventType: "session_started",
-			body: map[string]any{
-				"created_at": "2026-09-07T10:00:00Z",
-				"payload":    map[string]any{"session_id": "session-start", "title": "Start", "type": "session_started"},
-			},
-			want: map[string]string{
-				"event_type": "session_started", "session_id": "session-start", "title": "Start", "created_at": "2026-09-07T10:00:00Z",
-			},
-			omitted: []string{"status", "summary", "summary_preset"},
-		},
-		{
-			name:      "session ended",
-			eventType: "session_ended",
-			body: map[string]any{
-				"created_at": "2026-09-07T10:01:00Z",
-				"payload":    map[string]any{"session_id": "session-end", "duration": float64(51.05), "type": "session_ended"},
-			},
-			want: map[string]string{
-				"event_type": "session_ended", "session_id": "session-end", "duration": "51.05", "created_at": "2026-09-07T10:01:00Z",
-			},
-		},
-		{
-			name:      "summary ready carries capped summary metadata",
-			eventType: "summary_ready",
-			body: map[string]any{
-				"created_at": "2026-09-07T10:02:00Z",
-				"payload": map[string]any{
-					"session_id": "session-summary", "title": "Summary", "duration": float64(60),
-					"status": "completed", "summary": longSummary, "summary_preset": "default",
-					"timestamp": "2026-09-07T10:02:00.000Z", "version": float64(2), "type": "summary_ready",
-				},
-			},
-			want: map[string]string{
-				"event_type": "summary_ready", "session_id": "session-summary", "title": "Summary", "duration": "60",
-				"created_at": "2026-09-07T10:02:00Z", "status": "completed", "body_truncated": "true",
-				"summary_preset": "default", "timestamp": "2026-09-07T10:02:00.000Z", "version": "2", "payload_type": "summary_ready",
-			},
-			wantSummaryLen: 2048,
-		},
-		{
-			name:      "summary ready from a unit that sends no text carries where the text is",
-			eventType: "summary_ready",
-			body: map[string]any{
-				"created_at": "2026-11-15T09:42:11Z",
-				"payload": map[string]any{
-					"session_id": "session-links", "type": "summary_ready", "version": float64(3),
-					"started_at": "2026-11-15T09:00:00Z", "ended_at": "2026-11-15T09:42:10Z",
-					"drive_folder_url": "https://drive.google.com/drive/folders/example-folder-id",
-					"session_url":      "https://ghost-wispr.example-tailnet.ts.net/api/sessions/session-links",
-					"summary_preset":   "default", "summary_model": "example-model",
-				},
-			},
-			want: map[string]string{
-				"event_type": "summary_ready", "session_id": "session-links", "version": "3",
-				"started_at": "2026-11-15T09:00:00Z", "ended_at": "2026-11-15T09:42:10Z",
-				"drive_folder_url": "https://drive.google.com/drive/folders/example-folder-id",
-				"session_url":      "https://ghost-wispr.example-tailnet.ts.net/api/sessions/session-links",
-				"summary_preset":   "default", "summary_model": "example-model",
-			},
-			omitted: []string{"title", "summary", "body_truncated"},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			payload := decodePayload(t, GhostWisprEnvelope(GhostWisprEnvelopeInput{
-				EventType: tt.eventType, Delivery: "delivery", EventID: "event", TraceID: "trace", Body: tt.body,
-			}).Payload)
-			for key, want := range tt.want {
-				if got := payload[key]; got != want {
-					t.Fatalf("payload[%q] = %q, want %q", key, got, want)
-				}
-			}
-			for _, key := range tt.omitted {
-				if _, found := payload[key]; found {
-					t.Fatalf("payload unexpectedly contains %q: %q", key, payload[key])
-				}
-			}
-			if tt.wantSummaryLen != 0 && len([]rune(payload["summary"])) != tt.wantSummaryLen {
-				t.Fatalf("summary has %d runes, want %d", len([]rune(payload["summary"])), tt.wantSummaryLen)
-			}
-		})
-	}
-}
-
 func TestGithubSummaryUsesFullNameFallback(t *testing.T) {
 	t.Parallel()
 	got := githubSummary("issues", map[string]any{
@@ -4373,5 +3999,48 @@ func TestFirstSkipsLeadingBlankLines(t *testing.T) {
 	t.Parallel()
 	if got := first("\n \r\n\tfirst useful line\nsecond line", 160); got != "first useful line" {
 		t.Fatalf("first = %q, want first useful line", got)
+	}
+}
+
+// The merge window's fields: a pull request's payload carries its draft
+// flag and stack_read, and its stack where GitHub put one in the event; with none, stack_read
+// alone, which says the listener read no stack. A merge group asked checks of, and one
+// destroyed, is one envelope on the repository's merge_group topic; other actions publish nothing.
+func TestGithubPayloadCarriesTheMergeWindowsFields(t *testing.T) {
+	t.Parallel()
+	repo := map[string]any{"full_name": "acme/widgets", "name": "widgets", "owner": map[string]any{"login": "acme"}}
+	pull := map[string]any{"number": 7, "draft": true, "stack": map[string]any{"number": 3, "position": 2, "size": 2, "base": map[string]any{"ref": "main"}}}
+	p := decodePayload(t, githubPayload("pull_request", map[string]any{"action": "synchronize", "repository": repo, "pull_request": pull}))
+	for k, want := range map[string]string{"draft": "true", "stack_read": "true", "stack_number": "3", "stack_base_ref": "main", "stack_position": "2", "stack_size": "2"} {
+		if p[k] != want {
+			t.Errorf("a stacked pull request's %s = %q, want %q", k, p[k], want)
+		}
+	}
+	delete(pull, "stack")
+	pull["draft"] = false
+	p = decodePayload(t, githubPayload("pull_request", map[string]any{"action": "synchronize", "repository": repo, "pull_request": pull}))
+	for _, k := range []string{"stack_number", "stack_base_ref", "stack_position", "stack_size"} {
+		if _, ok := p[k]; ok {
+			t.Errorf("a pull request in no stack carries %s = %q, want none", k, p[k])
+		}
+	}
+	if p["stack_read"] != "true" || p["draft"] != "false" {
+		t.Errorf("a pull request in no stack: stack_read %q, draft %q; want true and false", p["stack_read"], p["draft"])
+	}
+	group := map[string]any{"head_sha": "group", "head_ref": "refs/heads/gh-readonly-queue/main/pr-7", "base_sha": "base", "base_ref": "refs/heads/main"}
+	for _, action := range []string{"checks_requested", "destroyed"} {
+		envelopes := GithubEnvelopes(GithubEnvelopeInput{Event: "merge_group", Body: map[string]any{"action": action, "repository": repo, "merge_group": group}}, "@legion")
+		if len(envelopes) != 1 || envelopes[0].Topic != "notifications.github.acme.widgets.merge_group" {
+			t.Fatalf("a merge group %s published %+v, want one envelope on notifications.github.acme.widgets.merge_group", action, envelopes)
+		}
+		p = decodePayload(t, envelopes[0].Payload)
+		for k, want := range map[string]string{"kind": "merge_group", "action": action, "repo": "acme/widgets", "head_sha": "group", "head_ref": group["head_ref"].(string), "base_sha": "base", "base_ref": "refs/heads/main"} {
+			if p[k] != want {
+				t.Errorf("a merge group %s's %s = %q, want %q", action, k, p[k], want)
+			}
+		}
+	}
+	if envelopes := GithubEnvelopes(GithubEnvelopeInput{Event: "merge_group", Body: map[string]any{"repository": repo, "merge_group": group}}, "@legion"); len(envelopes) != 0 {
+		t.Fatalf("a merge group with no action published %+v, want nothing", envelopes)
 	}
 }

@@ -85,6 +85,7 @@ func TestSchemaTypes(t *testing.T) {
 		"envoy-infra:aws:Authorization", "envoy-infra:aws:User", "envoy-infra:nats:Rules", "envoy-infra:nats:AuthCallout",
 		"envoy-infra:gcp:NatsUser", "envoy-infra:gcp:Permissions", "envoy-infra:gcp:HubListener", "envoy-infra:gcp:SessionUser",
 		"envoy-infra:gcp:ClusteredHubTailnet", "envoy-infra:gcp:ClusteredHubListener", "envoy-infra:gcp:ClusteredHubRouteAuthorization",
+		"envoy-infra:gcp:TailnetIdentity",
 		"envoy-infra:gcp:DispatchCluster",
 	}, slices.Collect(maps.Keys(s.Types)))
 	// One callout type for every NATS component, the AWS one's authorization and the hubs', so a
@@ -173,7 +174,7 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage",
 		"natsReplicas", "streamMaxBytes", "maxFileStoreGb", "diskSizeGb", "storageClassName", "natsCpu", "natsMemory",
 		"priorityClassName", "clientNamespaces", "monitorNamespaces", "metricsNamespaces", "users", "sessionUser",
-		"authCallout", "privateProjects", "routeAuthorization", "listener", "tailnet", "tailnetAuthKey",
+		"authCallout", "privateProjects", "routeAuthorization", "listener", "tailnet", "tailnetAuthKey", "tailnetIdentity",
 	}, slices.Collect(maps.Keys(hub.InputProperties)))
 	require.ElementsMatch(t, []string{
 		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage", "clientNamespaces",
@@ -201,6 +202,15 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	// resolver requires one of the two with tailnet.
 	require.ElementsMatch(t, []string{"serviceName", "tailnetDnsName", "tags", "tailscaleImage"}, tailnet.Required)
 	require.Equal(t, "integer", tailnet.Properties["replicas"].Type)
+	require.Equal(t, "#/types/envoy-infra:gcp:TailnetIdentity", hub.InputProperties["tailnetIdentity"].Ref)
+	identity := s.Types["envoy-infra:gcp:TailnetIdentity"]
+	identityFields := []string{"clientId", "audience", "googleServiceAccount"}
+	require.ElementsMatch(t, identityFields, slices.Collect(maps.Keys(identity.Properties)))
+	require.ElementsMatch(t, identityFields, identity.Required)
+	for name, in := range identity.Properties {
+		require.Equal(t, "string", in.Type, "tailnetIdentity.%s", name)
+		require.False(t, in.Secret, "tailnetIdentity.%s is no secret", name)
+	}
 	listener := s.Types["envoy-infra:gcp:ClusteredHubListener"]
 	require.ElementsMatch(t, []string{
 		"image", "machineId", "nkey", "seedSecretName", "seedSecretKey", "natsAudience", "clientNamespaces", "allowedHosts",
@@ -246,6 +256,12 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.True(t, ok, "the schema lists envoy-infra:gcp:Dispatch")
 	require.True(t, dispatch.IsComponent)
 	require.True(t, dispatch.InputProperties["tailnetAuthKey"].Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "tailnetAuthKey")
+	require.Contains(t, dispatch.InputProperties, "tailnetIdentity")
+	identity := dispatch.InputProperties["tailnetIdentity"]
+	require.Equal(t, "#/types/envoy-infra:gcp:TailnetIdentity", identity.Ref)
+	require.False(t, identity.Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "tailnetIdentity")
 	require.True(t, dispatch.InputProperties["signInClientSecret"].Secret)
 	require.Contains(t, dispatch.InputProperties, "agentSecretsAudience")
 	require.False(t, dispatch.InputProperties["agentSecretsAudience"].Secret)
@@ -304,6 +320,12 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.Equal(t, "integer", dispatch.InputProperties["pprofPort"].Type)
 	require.False(t, dispatch.InputProperties["pprofPort"].Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "pprofPort")
+	// The end of /api/v1 is an optional plain string, an RFC 3339 time a program knows when it
+	// runs, and no secret: a consumer's SDK sends it as a value, and leaves it out to set no end.
+	require.Equal(t, "string", dispatch.InputProperties["apiV1End"].Type)
+	require.True(t, dispatch.InputProperties["apiV1End"].Plain)
+	require.False(t, dispatch.InputProperties["apiV1End"].Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "apiV1End")
 	// The app pod's container sizes, envoy-dispatch's and cloud-sql-proxy's, are six optional
 	// plain strings, Kubernetes quantities.
 	for _, input := range []string{"appCpu", "appMemory", "proxyCpu", "proxyMemory", "appEphemeralStorage", "proxyEphemeralStorage"} {

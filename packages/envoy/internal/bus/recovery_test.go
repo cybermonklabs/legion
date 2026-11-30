@@ -45,8 +45,17 @@ func waitFor(t *testing.T, desc string, cond func() bool) {
 }
 
 // recoveryBackOffs are the back-offs a recovery waits on its client's clock after each failed
-// attempt, in order (recoverUntilHealthy): a second, doubling, up to 30 s.
-var recoveryBackOffs = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 30 * time.Second}
+// attempt, in order (recoverUntilHealthy): RecoveryFirstBackoff, doubling, up to
+// RecoveryMaxBackoff.
+var recoveryBackOffs = func() []time.Duration {
+	var backOffs []time.Duration
+	for d := bus.RecoveryFirstBackoff; ; d = min(d*2, bus.RecoveryMaxBackoff) {
+		backOffs = append(backOffs, d)
+		if d >= bus.RecoveryMaxBackoff {
+			return backOffs
+		}
+	}
+}()
 
 // waitForRecovery waits for cond, as waitFor does, while the client's recovery runs on clock, the
 // client's clock (WithClock), which only this moves: at each ask, it moves clock to a back-off the
@@ -73,16 +82,23 @@ func waitForRecovery(t *testing.T, clock *clocktest.Fake, desc string, cond func
 	})
 }
 
-// callbackDispatchersIdle reports whether every nats.go callback dispatcher in the process waits
-// for a callback (sync.Cond.Wait), read from one dump of every goroutine (traceState): a closed
-// connection's dispatcher runs every callback its close queued, and then returns.
+// callbackDispatchersIdle reports whether at least one nats.go callback dispatcher runs in the
+// process and every one of them waits for a callback (sync.Cond.Wait), read from one dump of every
+// goroutine (traceState): a closed connection's dispatcher runs every callback its close queued,
+// and then returns, while the caller's live connection keeps its own dispatcher running. Requiring
+// at least one match keeps a renamed nats.go method from making the wait pass at once.
 func callbackDispatchersIdle() bool {
+	dispatchers := 0
 	for _, trace := range goroutinetest.Traces() {
-		if strings.Contains(trace, ".(*asyncCallbacksHandler).asyncCBDispatcher(") && traceState(trace) != "sync.Cond.Wait" {
+		if !strings.Contains(trace, ".(*asyncCallbacksHandler).asyncCBDispatcher(") {
+			continue
+		}
+		dispatchers++
+		if traceState(trace) != "sync.Cond.Wait" {
 			return false
 		}
 	}
-	return true
+	return dispatchers > 0
 }
 
 // subscriptionsOn lists the subscriptions the server srv runs holds that a message published to
@@ -178,7 +194,7 @@ func subscribeAllNotifications(client *bus.Client, handler natsgo.MsgHandler, op
 func TestSubOK_NoSubscription(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -191,11 +207,16 @@ func TestSubOK_NoSubscription(t *testing.T) {
 
 // Publish bounds its wait for a replacement connection when NATS is gone by publishBound, and ends
 // at that bound rather than after the replacement dial's ten tries, whose waits after each refused
-// dial (connectRetryWait) add up to twice the bound. The bound and those waits run on the client's
-// clock (WithClock, and WithPublishAcknowledgementClock for the JetStream path's own bound), a fake
-// the row moves past each wait the dial arms before the bound, then to just before the bound, where
-// the publish is still waiting, and then to the bound, where it ends with the bound's error. The
-// recovery the close starts dials a replacement too, its waits on the same clock.
+// dial (connectRetryWait) add up to twice the bound. The bound runs on the client's clock, one fake
+// (clock) given as WithClock and as WithPublishAcknowledgementClock, for the JetStream path's own
+// bound, and those waits on its dial clock (WithDialClock), a second fake (dialClock). The
+// constructor runs through bus.CallOnDialClock, which moves dialClock past each wait the connect
+// arms and never moves clock, where the start's read limits and hang guard run. Once NATS is gone,
+// the row moves dialClock past each wait the replacement dial arms before the bound, one to four
+// seconds past dialClock's moment then, each once armed and with the publish still waiting; then it
+// stands clock just before the bound, where the publish is still waiting, and moves it to the bound,
+// where the publish ends with the bound's error. The recovery the close starts dials a replacement
+// too, its waits on the same dial clock.
 func TestPublishBoundsReconnectWhenNATSUnavailable(t *testing.T) {
 	t.Parallel()
 	// Publish routes each topic to its transport (bus.Client.UsesCoreTransport), so both cases are
@@ -213,11 +234,17 @@ func TestPublishBoundsReconnectWhenNATSUnavailable(t *testing.T) {
 			srv, uri := startNATS(t)
 			start := time.Now()
 			clock := clocktest.New(start)
-			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithClock(clock), bus.WithPublishAcknowledgementClock(clock))
+			dialClock := clocktest.New(start)
+			client, err := bus.CallOnDialClock(t, dialClock, "the constructor", func() (*bus.Client, error) {
+				return bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithClock(clock), bus.WithPublishAcknowledgementClock(clock), bus.WithDialClock(dialClock))...)
+			})
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
 			t.Cleanup(client.Close)
+			// The replacement dial's waits are counted from the dial clock's moment once the
+			// constructor has returned, which its own waits may have moved.
+			dialStart := dialClock.Now()
 
 			srv.Terminate(t)
 			client.Conn.Close()
@@ -236,14 +263,16 @@ func TestPublishBoundsReconnectWhenNATSUnavailable(t *testing.T) {
 				})
 			}()
 
-			// Publish arms its bound as it begins, and the path under it arms one of its own
-			// (PublishCoreContext, or the stored publish's acknowledgement bound), so two are due then.
+			// Publish arms its bound on clock as it begins, and the path under it arms one of its
+			// own (PublishCoreContext, or the stored publish's acknowledgement bound), so two are
+			// due then. Nothing has moved clock.
 			deadline := start.Add(bus.PublishBound)
 			clock.AwaitArmedCountAt(t, "the publish's bounds", deadline, 2)
-			for at := start.Add(bus.ConnectRetryWait); at.Before(deadline); at = at.Add(bus.ConnectRetryWait) {
-				clock.AwaitArmedAt(t, fmt.Sprintf("the replacement dial's wait %s after the publish began", at.Sub(start)), at)
+			for wait := bus.ConnectRetryWait; wait < bus.PublishBound; wait += bus.ConnectRetryWait {
+				at := dialStart.Add(wait)
+				dialClock.AwaitArmedAt(t, fmt.Sprintf("the replacement dial's wait %s past the dial clock's moment once NATS was gone", wait), at)
 				bus.RequireNothingYet(t, result, "the publish's end")
-				clock.Set(at)
+				dialClock.Set(at)
 			}
 			err = bus.EndsOnlyAt(t, clock, deadline, "the publish's bound", result)
 			if err == nil {
@@ -259,7 +288,7 @@ func TestPublishBoundsReconnectWhenNATSUnavailable(t *testing.T) {
 func TestCoreSubscriptionRestoresAfterConnectionRecovery(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -297,7 +326,7 @@ func TestCoreSubscriptionRestoresAfterConnectionRecovery(t *testing.T) {
 func TestCoreSubOKReportsTheReplacementAfterTheClientReplacesAClosedConnection(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.Connect([]string{uri})
+	client, err := bus.Connect([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -341,7 +370,7 @@ func TestCoreSubOKReportsTheReplacementAfterTheClientReplacesAClosedConnection(t
 func TestACoreSubscriptionRecoversWhileTheJetStreamOneCannotBind(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -397,7 +426,7 @@ func TestReconnectHooksRunWhileTheDurableCannotBind(t *testing.T) {
 			clientLogs := captureBusLogs()
 			start := time.Now()
 			clock := clocktest.New(start)
-			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithLogger(clientLogs.logger), bus.WithClock(clock))
+			client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithLogger(clientLogs.logger), bus.WithClock(clock))...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -418,17 +447,19 @@ func TestReconnectHooksRunWhileTheDurableCannotBind(t *testing.T) {
 			if client.SubOK() {
 				t.Fatal("SubOK reports the durable bound while another connection holds it")
 			}
-			// Recovery retries the refused restore once its first back-off, a second, has passed on
-			// the client's clock, and again once the next, two seconds, has: the row moves the clock to
-			// the end of each once the recovery has armed it, the clock standing where the reconnect
-			// left it until then. Each attempt asks rewatch for a run before it logs its failure, so
-			// once the third attempt has logged, both retries have had their chance to run the hook
-			// again. The retries after it, which go on while the durable is held, find what the third
-			// found: the reconnect covered and no connection event since, so rewatch finds the hooks
-			// not due and runs nothing.
-			for _, end := range []time.Time{start.Add(time.Second), start.Add(3 * time.Second)} {
-				clock.AwaitArmedAt(t, fmt.Sprintf("the recovery's back-off ending %s after the reconnect", end.Sub(start)), end)
-				clock.Set(end)
+			// Recovery retries the refused restore once its first back-off has passed on the
+			// client's clock, and again once the next has: the row moves the clock to the end of
+			// each once the recovery has armed it, the clock standing where the reconnect left it
+			// until then. Each attempt asks rewatch for a run before it logs its failure, so once
+			// the third attempt has logged, both retries have had their chance to run the hook
+			// again. The retries after it, which go on while the durable is held, find what the
+			// third found: the reconnect covered and no connection event since, so rewatch finds
+			// the hooks not due and runs nothing.
+			now := start
+			for _, backOff := range recoveryBackOffs[:2] {
+				now = now.Add(backOff)
+				clock.AwaitArmedAt(t, fmt.Sprintf("the recovery's back-off ending %s after the reconnect", now.Sub(start)), now)
+				clock.Set(now)
 			}
 			waitFor(t, "the recovery's third attempt at the refused restore", func() bool {
 				return slices.Contains(logs.attempts("ERROR", "envoy nats recovery resubscribe failed"), 3)
@@ -460,7 +491,7 @@ func TestReconnectHooksRunOneAtATimeOnceForEachEventBetweenRuns(t *testing.T) {
 	clientLogs := captureBusLogs()
 	start := time.Now()
 	clock := clocktest.New(start)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithLogger(clientLogs.logger), bus.WithClock(clock))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithLogger(clientLogs.logger), bus.WithClock(clock))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -498,10 +529,10 @@ func TestReconnectHooksRunOneAtATimeOnceForEachEventBetweenRuns(t *testing.T) {
 		t.Fatalf("reconnect the replacement in place: %v", err)
 	}
 	testwait.Receive(t, "the hooks to run for the in-place reconnect", entered)
-	// The recovery's first attempt failed on the held durable and waits out its back-off, a second
-	// on the client's clock. Its next attempt asks rewatch for a run, which waits for the reconnect's
+	// The recovery's first attempt failed on the held durable and waits out its first back-off on
+	// the client's clock. Its next attempt asks rewatch for a run, which waits for the reconnect's
 	// run to end: the row holds that run until the attempt's goroutine is parked on rewatch's lock.
-	backoff := start.Add(time.Second)
+	backoff := start.Add(recoveryBackOffs[0])
 	clock.AwaitArmedAt(t, "the recovery's back-off after its first attempt", backoff)
 	clock.Set(backoff)
 	header := fmt.Sprintf("goroutine %d [sync.Mutex.Lock", recovery)
@@ -519,10 +550,10 @@ func TestReconnectHooksRunOneAtATimeOnceForEachEventBetweenRuns(t *testing.T) {
 	// rewatch for a run before it logs its failure. An attempt that begins after the reconnect's run
 	// has ended finds what every later attempt finds, both events covered and no event since, and the
 	// attempt that came during the run has logged before it began. So once an attempt begun from here
-	// has logged, every chance to run the hooks again has passed. That attempt begins once the next
-	// back-off, two seconds, has passed on the client's clock.
+	// has logged, every chance to run the hooks again has passed. That attempt begins once the
+	// next back-off has passed on the client's clock.
 	afterRun := clientLogs.fromHere()
-	next := backoff.Add(2 * time.Second)
+	next := backoff.Add(recoveryBackOffs[1])
 	clock.AwaitArmedAt(t, "the recovery's back-off after its attempt during the reconnect's run", next)
 	clock.Set(next)
 	waitFor(t, "a recovery attempt begun after the reconnect's run to log its refused restore", func() bool {
@@ -545,7 +576,7 @@ func TestReconnectHooksRunOneAtATimeOnceForEachEventBetweenRuns(t *testing.T) {
 func TestAFailedRunOfTheReconnectHooksRunsAgainWithoutAnotherConnectionEvent(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -605,7 +636,7 @@ func TestAConnectionThatClosesAsARecoveryEndsIsRecovered(t *testing.T) {
 	_, uri := startNATS(t)
 	closes := make(chan uint64, 4)
 	clock := clocktest.New(time.Now())
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithClosedHook(func() { closes <- goroutinetest.ID() }), bus.WithClock(clock))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithClosedHook(func() { closes <- goroutinetest.ID() }), bus.WithClock(clock))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -631,7 +662,7 @@ func TestAConnectionThatClosesAsARecoveryEndsIsRecovered(t *testing.T) {
 	// left it to look again.
 	callbacks := testwait.Receive(t, "the client's handling of the close of the connection the recovery dialed", closes)
 	header := fmt.Sprintf("goroutine %d ", callbacks)
-	started := fmt.Sprintf("/internal/bus.(*Client).runEventWork in goroutine %d\n", callbacks)
+	started := fmt.Sprintf("created by %s in goroutine %d\n", bus.RunEventWorkName, callbacks)
 	// One dump per ask: a goroutine that has returned never comes back, so both facts read off one
 	// dump answer as they would off two.
 	waitFor(t, "the closed connection's recovery to return, the first recovery still running", func() bool {
@@ -659,12 +690,13 @@ func TestAConnectionThatClosesAsARecoveryEndsIsRecovered(t *testing.T) {
 // client sent, the lookup's reply subject among it. nats.go keeps the lookup waiting across the
 // reconnect in place, its reply subscription sent again on the new link, so once the hooks have
 // run, the fact the row tests, the row answers the lookup as a server that could not serve it
-// would, and the bind returns that error at once rather than at the end of its ten seconds; a
-// restore that waited for the bind would have run the hooks only after that. The client keeps
-// its ten seconds for every request (no WithRequestWait), since the row needs the others answered.
-// nats.go waits shortReconnectWait, not the bus's second, before it redials in place
-// (WithReconnectWait): the row waits for the reconnect and reads no duration. The recovery's
-// back-off runs on the client's clock (WithClock), a fake the row moves past it once it is armed.
+// would, and the bind returns that error at once rather than at the end of its wait; a restore
+// that waited for the bind would have run the hooks only after that. Every request of the client
+// waits to the test's give-up (bus.Answered), since the row needs the others answered and answers
+// the lost lookup itself. nats.go waits shortReconnectWait, not the bus's second, before it
+// redials in place (WithReconnectWait): the row waits for the reconnect and reads no duration. The
+// recovery's back-off runs on the client's clock (WithClock), a fake the row moves past it once it
+// is armed.
 func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 	t.Parallel()
 	srv, uri := startNATS(t)
@@ -672,7 +704,7 @@ func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 	sent := startSentRecorder(t, proxy.url())
 	clientLogs := captureBusLogs()
 	clock := clocktest.New(time.Now())
-	client, err := bus.ConnectOwningStream([]string{sent.url()}, bus.WithLogger(clientLogs.logger), bus.WithClock(clock), bus.WithReconnectWait(shortReconnectWait))
+	client, err := bus.ConnectOwningStream([]string{sent.url()}, bus.Answered(t, bus.WithLogger(clientLogs.logger), bus.WithClock(clock), bus.WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -725,7 +757,7 @@ func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 	reply := sent.lastReplyTo(t, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+consumer)
 	proxy.drop()
 
-	// Nothing but the row's answer below, or the end of the lookup's ten seconds, ends the bind.
+	// Nothing but the row's answer below, or the lookup's wait at the test's give-up, ends the bind.
 	if returned := testwait.Receive(t, "the reconnect hooks to run", hooked); returned {
 		t.Fatalf("the reconnect hooks ran once the bind in flight had given up (%v); want them run while it was still in flight", testwait.Receive(t, "the bind's error", bound))
 	}
@@ -884,7 +916,7 @@ func waitOutHeldDurable(t *testing.T, client *bus.Client, uri string) {
 	}
 	holderConn := testnats.Connect(t, uri)
 	t.Cleanup(holderConn.Close)
-	holderJS, err := holderConn.JetStream()
+	holderJS, err := holderConn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("holder JetStream: %v", err)
 	}
@@ -911,12 +943,12 @@ func waitOutHeldDurable(t *testing.T, client *bus.Client, uri string) {
 func TestCoreSubscriptionsShareQueueGroup(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	first, err := bus.ConnectOwningStream([]string{uri})
+	first, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect first client: %v", err)
 	}
 	defer first.Close()
-	second, err := bus.ConnectOwningStream([]string{uri})
+	second, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect second client: %v", err)
 	}
@@ -959,7 +991,7 @@ func TestCoreSubscriptionsShareQueueGroup(t *testing.T) {
 func TestSubOK_AfterSubscribe(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -984,7 +1016,7 @@ func TestSubOK_AfterSubscribe(t *testing.T) {
 func TestRecovery_ClosedTriggersWithoutPublish(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -1036,7 +1068,7 @@ func TestRecovery_AtMostOneSubscription(t *testing.T) {
 	t.Parallel()
 	srv, uri := startNATS(t)
 	clock := clocktest.New(time.Now())
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithClock(clock))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithClock(clock))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -1100,7 +1132,7 @@ func TestRecovery_ConcurrentRecoverySerializes(t *testing.T) {
 	t.Parallel()
 	srv, uri := startNATS(t)
 	clock := clocktest.New(time.Now())
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithClock(clock))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithClock(clock))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -1163,7 +1195,7 @@ func TestStreamSubjectsIncludesDispatchEvents(t *testing.T) {
 func TestConnectedReportsLiveConnection(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -1177,7 +1209,7 @@ func TestConnectedReportsLiveConnection(t *testing.T) {
 func TestReconnectHookRunsAfterReconnect(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -1202,7 +1234,7 @@ func TestReconnectHookRunsAfterReconnect(t *testing.T) {
 func TestDisconnectHookRunsBeforeTheReconnectHook(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -1227,7 +1259,7 @@ func TestDisconnectHookRunsBeforeTheReconnectHook(t *testing.T) {
 func TestJetStreamPublishDeduplicatesAStableEnvelopeDestination(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -1270,7 +1302,7 @@ func TestJetStreamPublishDeduplicatesAStableEnvelopeDestination(t *testing.T) {
 func TestJetStreamPublishRetainsLegionIssueNotices(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -1369,7 +1401,7 @@ func closedConnectionIsReplacedOnce(t *testing.T, through func(uri string) []bus
 	}
 
 	logs := captureBusLogs()
-	options := []bus.ConnectOption{bus.WithReplicas(1), bus.WithName(name), bus.WithLogger(logs.logger)}
+	options := bus.Answered(t, bus.WithReplicas(1), bus.WithName(name), bus.WithLogger(logs.logger))
 	if through != nil {
 		options = append(options, through(uri)...)
 	} else {
@@ -1468,7 +1500,7 @@ func TestARefusedStartLeavesNoConnectionOpen(t *testing.T) {
 	connections := serverConnections(t, srv)
 	logs := captureBusLogs()
 	const name = "refused-start"
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(3), bus.WithName(name), bus.WithLogger(logs.logger))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(3), bus.WithName(name), bus.WithLogger(logs.logger))...)
 	if err == nil {
 		client.Close()
 		t.Fatal("a single server took the stream at three copies")

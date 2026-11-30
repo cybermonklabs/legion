@@ -1,6 +1,8 @@
 package bus
 
 import (
+	"reflect"
+	"runtime"
 	"testing"
 	"time"
 
@@ -13,16 +15,27 @@ import (
 const ReconnectRecheck = reconnectRecheck
 
 // PublishBound is publishBound, the bound of a publish that names no deadline of its own, and
-// ConnectRetryWait is connectRetryWait, the wait after each failed dial of a connect, for a test
-// outside the package that moves a client's clock (WithClock) past each of them.
+// RecoveryFirstBackoff and RecoveryMaxBackoff are recoveryFirstBackoff and recoveryMaxBackoff, the
+// initial back-off and cap of a recovery's retries (recoverUntilHealthy), for a test outside the
+// package that moves a client's clock (WithClock) past each of them; ConnectRetryWait is
+// connectRetryWait, the wait after each failed dial of a connect, for one that moves a dial clock
+// (WithDialClock) past it.
 const (
-	PublishBound     = publishBound
-	ConnectRetryWait = connectRetryWait
+	PublishBound         = publishBound
+	ConnectRetryWait     = connectRetryWait
+	RecoveryFirstBackoff = recoveryFirstBackoff
+	RecoveryMaxBackoff   = recoveryMaxBackoff
 )
+
+// RunEventWorkName is the runtime symbol name of (*Client).runEventWork, derived from the method
+// expression so a rename updates every test outside the package that matches it in a goroutine
+// dump's "created by" line.
+var RunEventWorkName = runtime.FuncForPC(reflect.ValueOf((*Client).runEventWork).Pointer()).Name()
 
 // StandJustBefore, RequireArmed, RequireNothingYet and EndsOnlyAt are standJustBefore,
 // requireArmed, requireNothingYet and endsOnlyAt, the steps of a row that moves a client's clock
-// (WithClock) past a wait only once the code has armed it, for a test outside the package.
+// (WithClock) or a dial clock (WithDialClock) past a wait only once the code has armed it, for a
+// test outside the package.
 func StandJustBefore(t *testing.T, fake *clocktest.Fake, end time.Time, what string) {
 	t.Helper()
 	standJustBefore(t, fake, end, what)
@@ -41,6 +54,25 @@ func RequireNothingYet[T any](t *testing.T, ch <-chan T, what string) {
 func EndsOnlyAt[T any](t *testing.T, fake *clocktest.Fake, end time.Time, what string, ended <-chan T) T {
 	t.Helper()
 	return endsOnlyAt(t, fake, end, what, ended)
+}
+
+// CallOnDialClock is callOnDialClock, for a test outside the package: it makes call, whose connect
+// waits between its tries on dialClock (WithDialClock), on a goroutine of its own, moves dialClock
+// to each wait call arms on it, once armed, until call returns, and returns what call returned. A
+// row whose client takes a fake as its own clock (WithClock) gives the dial clock a second fake,
+// since a move of WithClock's fake would fire a start's read limits and hang guard early.
+func CallOnDialClock[T any](t *testing.T, dialClock *clocktest.Fake, what string, call func() (T, error)) (T, error) {
+	t.Helper()
+	return callOnDialClock(t, dialClock, what, call)
+}
+
+// Answered is answered, for a test outside the package: the row's options with a request wait
+// (WithRequestWait) of the time left to the test's give-up put first, for a client whose JetStream
+// requests the row needs answered, since the bus's ten seconds are a margin a loaded runner can
+// pass, and none under -timeout 0. An option the row names after it, a WithRequestWait of its own
+// among them, wins.
+func Answered(t *testing.T, options ...ConnectOption) []ConnectOption {
+	return answered(t, options...)
 }
 
 // WithReconnectWaitTick runs tick at each pass of the client's wait for a reconnect
