@@ -24,16 +24,16 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/classes";
 import { fieldClass } from "../delivery/WindowControl";
-import { everyEvalModel, NO_DATA } from "./chart-model";
+import { everyEvalSizing, NO_DATA } from "./chart-model";
 import { JOB_LISTS, type JobListId, jobListView } from "./jobLists";
 import { narrowingOf } from "./narrowing";
 import {
   CI_CHARTS,
   CUTS,
   type Cut,
-  ciChartModel,
+  ciChartSizing,
   DEPLOY_CHARTS,
-  deployChartModel,
+  deployChartSizing,
   evalFacts,
   type HeldEval,
   heldCharts,
@@ -44,7 +44,8 @@ import {
   jobTableHeight,
   type LaterSectionId,
   LEGION_CHARTS,
-  legionChartModel,
+  legionChartSizing,
+  legionHeadlineCount,
   loggedEvals,
   unnamedEvals,
 } from "./sectionCharts";
@@ -64,6 +65,7 @@ import {
   sectionNoDataHeight,
   stackHeight,
   TOGGLE_REM,
+  tileOnce,
   traceSection,
 } from "./sectionSizes";
 import type { EvalsScope, EvalsViewState } from "./useEvalsViews";
@@ -270,27 +272,19 @@ function jobListBody(
 }
 
 // ---------------------------------------------------------------------------------------------
-// Each section's parts, each the height it draws at
+// Each section's parts, each the height it draws at, each chart sized from its eval's series
+// alone (`SizedChart`, no chart model) and each tile once for the same inputs (`tileOnce`)
 
 /** The grid of the evals `drawn` (`EvalBoxes`), `rows` where each has its rows' button. */
-function evalGrid(
-  layout: BoxLayout,
-  drawn: readonly HeldEval[],
-  rows: boolean,
-  now: number
-): number {
+function evalGrid(layout: BoxLayout, drawn: readonly HeldEval[], rows: boolean): number {
   return gridHeight(
     layout,
     layout.width,
     drawn.map(
       ({ answer, item }) =>
         (inner: number) =>
-          evalTileHeight(
-            layout,
-            item,
-            everyEvalModel({ compare: answer.compare, window: answer.window }, item, now, false),
-            rows,
-            inner
+          tileOnce(item, ["eval", rows, answer.window, answer.compare, layout, inner], () =>
+            evalTileHeight(layout, item, everyEvalSizing(answer, item), rows, inner)
           )
     )
   );
@@ -301,21 +295,19 @@ function evalGrid(
 function unnamedPart(
   layout: BoxLayout,
   kind: EvalKind,
-  views: readonly EvalsViewState[],
-  now: number
+  views: readonly EvalsViewState[]
 ): number[] {
   const drawn = unnamedEvals(kind, views);
-  return drawn.length === 0 ? [] : [evalGrid(layout, drawn, false, now)];
+  return drawn.length === 0 ? [] : [evalGrid(layout, drawn, false)];
 }
 
 /** The Legion measures' parts (`LegionSection`): its pick of the issues, every issue at first,
  *  over its charts, then its computed evals no chart names. */
-function legionParts(layout: BoxLayout, views: readonly EvalsViewState[], now: number): number[] {
+function legionParts(layout: BoxLayout, views: readonly EvalsViewState[]): number[] {
   const view = views.find((candidate) => candidate.kind === "legion");
   const answer = view?.answer;
   const own: number[] = [];
   if (view !== undefined && answer !== undefined) {
-    const ranges = { compare: answer.compare, window: answer.window };
     const drawn = heldCharts(view, LEGION_CHARTS);
     own.push(
       stackHeight(
@@ -329,12 +321,17 @@ function legionParts(layout: BoxLayout, views: readonly EvalsViewState[], now: n
                 drawn.map(
                   ({ item, spec }) =>
                     (inner: number) =>
-                      legionTileHeight(
-                        layout,
-                        spec,
-                        legionChartModel(spec, item, ranges, "all", now, false),
-                        "all",
-                        inner
+                      tileOnce(
+                        item,
+                        ["legion", spec, answer.window, answer.compare, layout, inner],
+                        () =>
+                          legionTileHeight(
+                            layout,
+                            spec,
+                            legionChartSizing(spec, item, answer, "all"),
+                            legionHeadlineCount(spec, item, "all"),
+                            inner
+                          )
                       )
                 )
               ),
@@ -343,7 +340,7 @@ function legionParts(layout: BoxLayout, views: readonly EvalsViewState[], now: n
       )
     );
   }
-  return [...own, ...unnamedPart(layout, "legion", views, now)];
+  return [...own, ...unnamedPart(layout, "legion", views)];
 }
 
 /** CI health's parts (`CiHealth`): its timing charts over its job lists, `lists` the job lists'
@@ -351,14 +348,12 @@ function legionParts(layout: BoxLayout, views: readonly EvalsViewState[], now: n
 function ciParts(
   layout: BoxLayout,
   views: readonly EvalsViewState[],
-  lists: readonly UseQueryResult<EvalItemsResponse>[],
-  now: number
+  lists: readonly UseQueryResult<EvalItemsResponse>[]
 ): number[] {
   const view = views.find((candidate) => candidate.kind === "ci");
   const answer = view?.answer;
   const own: number[] = [];
   if (view !== undefined && answer !== undefined) {
-    const ranges = { compare: answer.compare, window: answer.window };
     const drawn = heldCharts(view, CI_CHARTS);
     own.push(
       stackHeight(
@@ -371,12 +366,17 @@ function ciParts(
                 drawn.map(
                   ({ item, spec }) =>
                     (inner: number) =>
-                      ciTileHeight(
-                        layout,
+                      tileOnce(
                         item,
-                        ciChartModel(item, ranges, spec.title, now, false),
-                        spec.title,
-                        inner
+                        ["ci", spec.title, answer.window, answer.compare, layout, inner],
+                        () =>
+                          ciTileHeight(
+                            layout,
+                            item,
+                            ciChartSizing(item, answer, spec.title),
+                            spec.title,
+                            inner
+                          )
                       )
                 )
               ),
@@ -391,17 +391,16 @@ function ciParts(
       )
     );
   }
-  return [...own, ...unnamedPart(layout, "ci", views, now)];
+  return [...own, ...unnamedPart(layout, "ci", views)];
 }
 
 /** Deploys and lead time's parts (`DeploysSection`): its charts, then its computed evals no chart
  *  names. */
-function deploysParts(layout: BoxLayout, views: readonly EvalsViewState[], now: number): number[] {
+function deploysParts(layout: BoxLayout, views: readonly EvalsViewState[]): number[] {
   const view = views.find((candidate) => candidate.kind === "delivery");
   const answer = view?.answer;
   const own: number[] = [];
   if (view !== undefined && answer !== undefined) {
-    const ranges = { compare: answer.compare, window: answer.window };
     const drawn = heldCharts(view, DEPLOY_CHARTS);
     own.push(
       drawn.length === 0
@@ -409,32 +408,39 @@ function deploysParts(layout: BoxLayout, views: readonly EvalsViewState[], now: 
         : gridHeight(
             layout,
             layout.width,
-            drawn.map(
-              ({ item, spec }) =>
-                (inner: number) =>
-                  deployTileHeight(
-                    layout,
-                    spec,
-                    deployChartModel(spec, item, ranges, now, false),
-                    narrowingOf(
-                      view.facets,
-                      spec.slug,
-                      item.series?.find((series) => series.series === spec.series)
-                    ),
-                    inner
-                  )
-            )
+            drawn.map(({ item, spec }) => {
+              const narrowing = narrowingOf(
+                view.facets,
+                spec.slug,
+                item.series?.find((series) => series.series === spec.series)
+              );
+              // What it says of the facets is its own object at each draw: its words key it.
+              const facets = narrowing === null ? null : JSON.stringify(narrowing);
+              return (inner: number) =>
+                tileOnce(
+                  item,
+                  ["deploy", spec, answer.window, answer.compare, layout, inner, facets],
+                  () =>
+                    deployTileHeight(
+                      layout,
+                      spec,
+                      deployChartSizing(spec, item, answer),
+                      narrowing,
+                      inner
+                    )
+                );
+            })
           )
     );
   }
-  return [...own, ...unnamedPart(layout, "delivery", views, now)];
+  return [...own, ...unnamedPart(layout, "delivery", views)];
 }
 
 /** The Logged section's parts (`LoggedEvals`): its evals with their rows' buttons, or "no data"
  *  once every view has answered none. */
-function loggedParts(layout: BoxLayout, views: readonly EvalsViewState[], now: number): number[] {
+function loggedParts(layout: BoxLayout, views: readonly EvalsViewState[]): number[] {
   const drawn = loggedEvals(views);
-  if (drawn.length > 0) return [evalGrid(layout, drawn, true, now)];
+  if (drawn.length > 0) return [evalGrid(layout, drawn, true)];
   return views.every((view) => view.status === "painted")
     ? [sectionNoDataHeight(layout, layout.width)]
     : [];
@@ -481,7 +487,7 @@ function CiBox({
   useHoldBox(lists.some((items) => items.data === undefined && !items.isError));
   if (layout === null) return null;
   traceSection("ci");
-  return <BoxOf id="ci" layout={layout} parts={ciParts(layout, views, lists, Date.now())} />;
+  return <BoxOf id="ci" layout={layout} parts={ciParts(layout, views, lists)} />;
 }
 
 /**
@@ -506,12 +512,11 @@ export const SectionBox = memo(function SectionBox({
   if (id === "ci") return <CiBox layout={layout} scope={scope} views={views} />;
   if (layout === null) return null;
   traceSection(id);
-  const now = Date.now();
   const parts =
     id === "legion"
-      ? legionParts(layout, views, now)
+      ? legionParts(layout, views)
       : id === "deploys"
-        ? deploysParts(layout, views, now)
-        : loggedParts(layout, views, now);
+        ? deploysParts(layout, views)
+        : loggedParts(layout, views);
   return <BoxOf id={id} layout={layout} parts={parts} />;
 });

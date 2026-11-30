@@ -13,10 +13,11 @@ import type { EvalItemsResponse, EvalListItem } from "../../api/types";
 import {
   type ChartModel,
   type ChartRenderer,
-  type ChartSeries,
   compareLegend,
   evalName,
   NO_DATA,
+  type SizedChart,
+  type SizedSeries,
   seriesFigures,
 } from "./chart-model";
 import {
@@ -25,7 +26,7 @@ import {
   PerDayBars,
   PerDayLine,
   PerDaySpread,
-  phaseSegmentsOf,
+  PHASE_SEGMENTS,
   Timing,
 } from "./chart-renderers";
 import { CONTROL_WORDS } from "./EvalChart";
@@ -33,7 +34,6 @@ import { openWords } from "./issue-links";
 import type { JobListId } from "./jobLists";
 import { type Narrowing, narrowingWords } from "./narrowing";
 import {
-  type Cut,
   ciChartBegun,
   type DayChart,
   type DeployChart,
@@ -43,7 +43,6 @@ import {
   jobListNote,
   jobListRefused,
   jobTableHeight,
-  legionHeadline,
   legionRenderer,
   type RoleChart,
 } from "./sectionCharts";
@@ -108,6 +107,44 @@ export function traceSection(id: string): void {
 function traced(part: string, height: number): number {
   tracing?.push({ height, part });
   return height;
+}
+
+/** Each box tile's height at the inputs it was last sized at, by what it draws (an eval's list
+ *  item), with the parts it traced then. */
+const tiles = new WeakMap<
+  object,
+  { readonly inputs: readonly unknown[]; readonly height: number; readonly parts: TracedPart[] }
+>();
+
+/**
+ * The height `size` gives a box's tile of `owner` at `inputs` (everything it reads beside its
+ * owner: its view's window and compare range, the layout, its width, what it says of the
+ * facets): sized once, and read again unsized while each input is the one it was sized at, so a
+ * view's arrival sizes none of another view's tiles, nor any tile its own delta did not move (an
+ * item, a window and a range stay the same objects across a delta that moves none of them). Its
+ * traced parts are written again where a trace is kept (`traceSection`).
+ */
+export function tileOnce(owner: object, inputs: readonly unknown[], size: () => number): number {
+  const held = tiles.get(owner);
+  if (
+    held !== undefined &&
+    held.inputs.length === inputs.length &&
+    held.inputs.every((input, index) => Object.is(input, inputs[index]))
+  ) {
+    tracing?.push(...held.parts);
+    return held.height;
+  }
+  const outer = tracing;
+  const parts: TracedPart[] = [];
+  tracing = outer === null ? null : parts;
+  try {
+    const height = size();
+    tiles.set(owner, { height, inputs, parts });
+    return height;
+  } finally {
+    tracing = outer;
+    outer?.push(...parts);
+  }
 }
 
 /** The height the Legion measures' pick of the issues takes (its field is 30px tall, or 34px
@@ -264,15 +301,15 @@ export function sectionNoDataHeight(layout: BoxLayout, width: number): number {
  *  panel and may wrap, then its Graph | Table toggle and its Compare box, which do not, as one
  *  row that wraps, its parts `gap-2` apart and centred on each line. Below 1280px each button,
  *  and the label that holds the checkbox, takes the page's floor (`BoxLayout`'s `controls`). */
-function captionHeight(layout: BoxLayout, model: ChartModel, width: number): number {
+function captionHeight(layout: BoxLayout, chart: SizedChart, width: number): number {
   const { controls, rem, text } = layout;
   const mode = (word: string) =>
     Math.max(controls.buttonMinWidth, 2 * REM.modeInline * rem + text.width("xsMedium", word));
   const toggle = 3 * BORDER + mode(CONTROL_WORDS.graph) + mode(CONTROL_WORDS.table);
   const items: FlexItem[] = [
-    buttonLine(layout, "xs", "xs", model.title),
+    buttonLine(layout, "xs", "xs", chart.title),
     fixedItem(toggle, Math.max(controls.buttonMinHeight, REM.modeButton * rem) + 2 * BORDER),
-    ...(model.comparable
+    ...(chart.comparable
       ? [
           fixedItem(
             CHECKBOX + REM.partGap * rem + text.width("xs", CONTROL_WORDS.compare),
@@ -295,18 +332,13 @@ function captionHeight(layout: BoxLayout, model: ChartModel, width: number): num
  *  change on a line of their own that shrinks where it is wider than the row, then the series'
  *  notes, as one row that wraps, aligned by their baselines, so a line holding a series' first
  *  figure (`text-lg`) is taller than a line of notes. */
-function figuresHeight(
-  layout: BoxLayout,
-  series: ChartSeries,
-  compare: boolean,
-  width: number
-): number {
+function figuresHeight(layout: BoxLayout, series: SizedSeries, width: number): number {
   const { rem, text } = layout;
   const items: FlexItem[] = [
-    ...seriesFigures(series, compare).map((figure) =>
+    ...series.figures.map((figure) =>
       rowItem(
         [
-          textItem(text, figure.lead ? "lgBold" : "smBold", figure.value.label),
+          textItem(text, figure.lead ? "lgBold" : "smBold", figure.value),
           textItem(text, "xs", figure.label),
           ...(figure.change === null ? [] : [textItem(text, "xs", figure.change)]),
         ],
@@ -331,17 +363,16 @@ function figuresHeight(
 /** A category chart's bars of `series` (`CategoryBars`), `width` wide: each place's row, as tall
  *  as its label, its bar or its value, each in its column; then the legend of its segments, one
  *  row that wraps, each entry its swatch and words. */
-function categoryHeight(layout: BoxLayout, series: ChartSeries, width: number): number {
+function categoryHeight(layout: BoxLayout, series: SizedSeries, width: number): number {
   const { rem, text } = layout;
-  const written = categoryValueTexts(series);
-  const rows = series.points.map((point, index) =>
+  const rows = series.places.map((place) =>
     Math.max(
-      textHeight(text, "xs", point.label, REM.categoryLabel * rem),
+      textHeight(text, "xs", place.label, REM.categoryLabel * rem),
       REM.categoryBar * rem,
-      textHeight(text, "xs", written[index] ?? "", REM.categoryValue * rem)
+      textHeight(text, "xs", place.value, REM.categoryValue * rem)
     )
   );
-  const segments = phaseSegmentsOf(series);
+  const segments = PHASE_SEGMENTS.filter((segment) => series.statistics.includes(segment.id));
   const legend =
     segments.length === 0
       ? []
@@ -365,63 +396,108 @@ function categoryHeight(layout: BoxLayout, series: ChartSeries, width: number): 
 }
 
 /** Whether a series draws a per-day graph: a series with no statistic draws none. */
-const charted = (series: ChartSeries) => series.statistics[0] !== undefined;
+const charted = (series: SizedSeries) => series.statistics[0] !== undefined;
 
-/** The heights of the graph each renderer of the sections draws of a model, a part a series. */
+/** The heights of the graph each renderer of the sections draws of a chart, a part a series. */
 const GRAPHS = new Map<
   ChartRenderer,
-  (layout: BoxLayout, model: ChartModel, width: number) => number[]
+  (layout: BoxLayout, chart: SizedChart, width: number) => number[]
 >([
   [
     PerDayBars,
-    (layout, model) => model.series.filter(charted).map(() => REM.dayGraph * layout.rem),
+    (layout, chart) => chart.series.filter(charted).map(() => REM.dayGraph * layout.rem),
   ],
   [
     PerDayLine,
-    (layout, model) => model.series.filter(charted).map(() => REM.dayGraph * layout.rem),
+    (layout, chart) => chart.series.filter(charted).map(() => REM.dayGraph * layout.rem),
   ],
-  [PerDaySpread, (layout, model) => model.series.map(() => REM.spreadGraph * layout.rem)],
+  [PerDaySpread, (layout, chart) => chart.series.map(() => REM.spreadGraph * layout.rem)],
   [
     Timing,
-    (layout, model) =>
-      model.series.map(() => (REM.spreadGraph + REM.partGap + REM.dayGraph) * layout.rem),
+    (layout, chart) =>
+      chart.series.map(() => (REM.spreadGraph + REM.partGap + REM.dayGraph) * layout.rem),
   ],
   [
     CategoryBars,
-    (layout, model, width) =>
-      model.series.filter(charted).map((series) => categoryHeight(layout, series, width)),
+    (layout, chart, width) =>
+      chart.series.filter(charted).map((series) => categoryHeight(layout, series, width)),
   ],
 ]);
 
 /**
- * The height of `model`'s chart drawn by `renderer` as it first draws (`EvalChart`), `width`
- * wide, its compare range shown wherever the header names one: its caption row, each series'
- * figures, the compare legend, and each part of its graph, `gap-1` apart. A renderer no section
- * draws adds no graph.
+ * What a box reads of a chart drawn from `model` by `renderer` (`SizedChart`), as the chart draws
+ * it first, its compare range shown wherever the header names one: the words its figures, notes,
+ * legend and, drawn as bars (`CategoryBars`), its bars write (`seriesFigures`, `compareLegend`,
+ * `categoryValueTexts`). A box builds its `SizedChart` without the model (`legionChartSizing`
+ * and the rest); this reading of a model is the one the two must be equal to.
  */
-export function figureHeight(
+export function sizedChart(model: ChartModel, renderer: ChartRenderer): SizedChart {
+  const compare = model.comparable && model.compareRange !== null;
+  return {
+    comparable: model.comparable,
+    legend: compareLegend(model, compare),
+    name: model.name,
+    series: model.series.map((series) => {
+      const written = renderer === CategoryBars ? categoryValueTexts(series) : [];
+      return {
+        dataNote: series.dataNote,
+        figures: seriesFigures(series, compare).map(({ change, label, lead, value }) => ({
+          change,
+          label,
+          lead,
+          value: value.label,
+        })),
+        places: written.map((value, index) => ({
+          label: series.points[index]?.label ?? "",
+          value,
+        })),
+        repositoryNote: series.repositoryNote,
+        statistics: series.statistics.map(({ id }) => id),
+      };
+    }),
+    title: model.title,
+  };
+}
+
+/**
+ * The height of `chart` drawn by `renderer` as it first draws (`EvalChart`), `width` wide, its
+ * compare range shown wherever the header names one: its caption row, each series' figures, the
+ * compare legend, and each part of its graph, `gap-1` apart. A renderer no section draws adds no
+ * graph.
+ */
+export function sizedFigureHeight(
   layout: BoxLayout,
-  model: ChartModel,
+  chart: SizedChart,
   renderer: ChartRenderer,
   width: number
 ): number {
   const { rem, text } = layout;
-  const compare = model.comparable && model.compareRange !== null;
-  const legend = compareLegend(model, compare);
   return traced(
-    `figure ${model.name}`,
+    `figure ${chart.name}`,
     stackHeight(
       [
-        captionHeight(layout, model, width),
-        ...model.series.map((series) => figuresHeight(layout, series, compare, width)),
-        ...(legend === null ? [] : [traced("legend", textHeight(text, "tiny", legend, width))]),
-        ...(GRAPHS.get(renderer)?.(layout, model, width) ?? []).map((graph) =>
+        captionHeight(layout, chart, width),
+        ...chart.series.map((series) => figuresHeight(layout, series, width)),
+        ...(chart.legend === null
+          ? []
+          : [traced("legend", textHeight(text, "tiny", chart.legend, width))]),
+        ...(GRAPHS.get(renderer)?.(layout, chart, width) ?? []).map((graph) =>
           traced("graph", graph)
         ),
       ],
       REM.partGap * rem
     )
   );
+}
+
+/** The height of `model`'s chart drawn by `renderer` (`sizedFigureHeight` of `sizedChart`). */
+export function figureHeight(
+  layout: BoxLayout,
+  model: ChartModel,
+  renderer: ChartRenderer,
+  width: number
+): number {
+  return sizedFigureHeight(layout, sizedChart(model, renderer), renderer, width);
 }
 
 /** A Legion chart's headline link to the `count` issues it counts (`IssuesLink`, a button of
@@ -434,22 +510,21 @@ function headlineHeight(layout: BoxLayout, count: number, width: number): number
 }
 
 /** One Legion chart's box (`LegionChart`), its parts `width` wide: its chart, or "no data", and
- *  its headline's link where it has one. */
+ *  its headline's link where it has one (`headline`, the count it links to). */
 export function legionTileHeight(
   layout: BoxLayout,
   chart: DayChart | RoleChart,
-  model: ChartModel | null,
-  cut: Cut,
+  sized: SizedChart | null,
+  headline: number | null,
   width: number
 ): number {
-  const headline = model === null || chart.by === "role" ? null : legionHeadline(chart, model, cut);
   return tileHeight(
     layout,
     [
-      model === null
+      sized === null
         ? noDataHeight(layout, chart.title, null, width)
-        : figureHeight(layout, model, legionRenderer(chart), width),
-      ...(headline === null ? [] : [headlineHeight(layout, headline.count, width)]),
+        : sizedFigureHeight(layout, sized, legionRenderer(chart), width),
+      ...(sized === null || headline === null ? [] : [headlineHeight(layout, headline, width)]),
     ],
     chart.slug
   );
@@ -460,16 +535,16 @@ export function legionTileHeight(
 export function ciTileHeight(
   layout: BoxLayout,
   item: EvalListItem,
-  model: ChartModel | null,
+  sized: SizedChart | null,
   title: string,
   width: number
 ): number {
   return tileHeight(
     layout,
     [
-      model === null || !ciChartBegun(item)
-        ? noDataHeight(layout, title, model?.series[0]?.dataNote ?? null, width)
-        : figureHeight(layout, model, Timing, width),
+      sized === null || !ciChartBegun(item)
+        ? noDataHeight(layout, title, sized?.series[0]?.dataNote ?? null, width)
+        : sizedFigureHeight(layout, sized, Timing, width),
     ],
     item.definition.slug
   );
@@ -480,16 +555,16 @@ export function ciTileHeight(
 export function deployTileHeight(
   layout: BoxLayout,
   chart: DeployChart,
-  model: ChartModel | null,
+  sized: SizedChart | null,
   narrowing: Narrowing | null,
   width: number
 ): number {
   return tileHeight(
     layout,
     [
-      model === null
+      sized === null
         ? noDataHeight(layout, chart.title, null, width)
-        : figureHeight(layout, model, chart.renderer, width),
+        : sizedFigureHeight(layout, sized, chart.renderer, width),
       ...(narrowing === null
         ? []
         : [traced("narrowing", textHeight(layout.text, "tiny", narrowingWords(narrowing), width))]),
@@ -504,16 +579,16 @@ export function deployTileHeight(
 export function evalTileHeight(
   layout: BoxLayout,
   item: EvalListItem,
-  model: ChartModel | null,
+  sized: SizedChart | null,
   rows: boolean,
   width: number
 ): number {
   return tileHeight(
     layout,
     [
-      model === null
+      sized === null
         ? noDataHeight(layout, evalName(item), null, width, true)
-        : figureHeight(layout, model, PerDayLine, width),
+        : sizedFigureHeight(layout, sized, PerDayLine, width),
       traced("facts", textHeight(layout.text, "tiny", evalFacts(item), width)),
       ...(rows ? [traced("toggle", TOGGLE_REM * layout.rem)] : []),
     ],

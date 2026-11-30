@@ -24,6 +24,9 @@ import {
   type EvalRanges,
   plural,
   type SeriesSpec,
+  type SizedChart,
+  sizedCategoryChart,
+  sizedDayChart,
   targetOf,
 } from "./chart-model";
 import { CategoryBars, PerDayBars, PerDaySpread, PHASE_SEGMENTS } from "./chart-renderers";
@@ -313,6 +316,16 @@ export function legionRenderer(chart: DayChart | RoleChart): ChartRenderer {
   return chart.by === "day" ? chart.renderer : CategoryBars;
 }
 
+/** A Legion chart's series a day at a time, each in `cut`. */
+function legionDaySeries(chart: DayChart, cut: Cut): ChartSeriesSpec[] {
+  return chart.series.map((series) => ({ ...series, name: inCut(series.name, cut) }));
+}
+
+/** A Legion chart's bars by role, each role's series in `cut` (`chartRoles`). */
+function legionCategories(chart: RoleChart, item: EvalListItem, cut: Cut): Category[] {
+  return chartRoles(chart, item, cut).map((role) => ({ ...role, name: inCut(role.name, cut) }));
+}
+
 /** A Legion chart's model of `item` over `answer`'s ranges, each of its series in `cut`; with
  *  `days` off, its series read without their days (`chartSeries`). */
 export function legionChartModel(
@@ -328,7 +341,7 @@ export function legionChartModel(
         answer,
         item,
         { kind: chart.kind, name: chart.slug, title: chart.title },
-        chart.series.map((series) => ({ ...series, name: inCut(series.name, cut) })),
+        legionDaySeries(chart, cut),
         nowMs,
         days
       )
@@ -342,10 +355,43 @@ export function legionChartModel(
           series: inCut("roles", cut),
           title: chart.title,
         },
-        chartRoles(chart, item, cut).map((role) => ({ ...role, name: inCut(role.name, cut) })),
+        legionCategories(chart, item, cut),
         chart.spec,
         nowMs
       );
+}
+
+/** What a box sizes a Legion chart of `item` by (`SizedChart`): the series `legionChartModel`
+ *  draws, read with no chart model. */
+export function legionChartSizing(
+  chart: DayChart | RoleChart,
+  item: EvalListItem,
+  answer: EvalRanges,
+  cut: Cut
+): SizedChart | null {
+  const head = { name: chart.slug, title: chart.title };
+  return chart.by === "day"
+    ? sizedDayChart(answer, item, head, legionDaySeries(chart, cut))
+    : sizedCategoryChart(answer, item, head, legionCategories(chart, item, cut), chart.spec);
+}
+
+/** The count a Legion chart's headline links to the issues of (`legionHeadline`), read from
+ *  `item` with no chart model: its links' series' window figure of their statistic, 0 where it
+ *  states none; null for a chart by role, one with no such link, or one whose eval holds no
+ *  series of its links. */
+export function legionHeadlineCount(
+  chart: DayChart | RoleChart,
+  item: EvalListItem,
+  cut: Cut
+): number | null {
+  if (chart.by === "role" || chart.links === undefined) return null;
+  const { series, statistic } = chart.links;
+  const values = item.series?.find((candidate) => candidate.series === inCut(series, cut));
+  if (values === undefined) return null;
+  const stated = chart.series
+    .find((one) => one.name === series)
+    ?.spec.statistics.some(({ id }) => id === statistic);
+  return stated === true ? (values.window?.[statistic] ?? 0) : 0;
 }
 
 /** What a Legion chart drawn as `model` in `cut` links under it (plan D13): the series of its
@@ -387,6 +433,21 @@ export const CI_CHARTS: readonly { readonly slug: string; readonly title: string
   { slug: "production-deploy", title: "Deploy to production" },
 ];
 
+/** A CI eval's one series, its `minutes`, drawn as a timing titled `title`. */
+function ciSeries(title: string): ChartSeriesSpec[] {
+  return [
+    {
+      name: "minutes",
+      spec: {
+        headline: TIMING.map(({ id }) => id),
+        label: title,
+        noun: "runs",
+        statistics: TIMING,
+      },
+    },
+  ];
+}
+
 /** A CI eval's timing chart of `item` over `answer`'s ranges, titled `title`; with `days` off,
  *  its series read without its days (`chartSeries`). */
 export function ciChartModel(
@@ -400,20 +461,19 @@ export function ciChartModel(
     answer,
     item,
     { kind: "timing", name: item.definition.slug, title },
-    [
-      {
-        name: "minutes",
-        spec: {
-          headline: TIMING.map(({ id }) => id),
-          label: title,
-          noun: "runs",
-          statistics: TIMING,
-        },
-      },
-    ],
+    ciSeries(title),
     nowMs,
     days
   );
+}
+
+/** What a box sizes a CI eval's timing chart by (`SizedChart`), read with no chart model. */
+export function ciChartSizing(
+  item: EvalListItem,
+  answer: EvalRanges,
+  title: string
+): SizedChart | null {
+  return sizedDayChart(answer, item, { name: item.definition.slug, title }, ciSeries(title));
 }
 
 /** Whether a CI eval's `minutes` series has any input yet (a `data_since`): one with none draws
@@ -653,6 +713,17 @@ export function deployChartModel(
     nowMs,
     days
   );
+}
+
+/** What a box sizes a delivery chart of `item` by (`SizedChart`), read with no chart model. */
+export function deployChartSizing(
+  chart: DeployChart,
+  item: EvalListItem,
+  answer: EvalRanges
+): SizedChart | null {
+  return sizedDayChart(answer, item, { name: chart.slug, title: chart.title }, [
+    { name: chart.series, spec: chart.spec },
+  ]);
 }
 
 // ---------------------------------------------------------------------------------------------

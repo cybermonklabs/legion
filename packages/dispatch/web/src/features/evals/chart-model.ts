@@ -150,6 +150,12 @@ export interface ChartRendererProps {
 /** A renderer of one kind of chart. */
 export type ChartRenderer = ComponentType<ChartRendererProps>;
 
+/** A compare legend's words over `range`, with ": no data" where the range holds no value the
+ *  chart draws (`empty`). */
+function legendWords(range: EvalRange, empty: boolean): string {
+  return `compare ${utcDate(range.from)} to ${lastUtcDate(range.to)}${empty ? ": no data" : ""}`;
+}
+
 /** The words of a chart's compare legend while its compare range is shown (`compare`): the
  *  range's days, then ": no data" where it holds no value of any series at any day the chart
  *  draws; null while it is hidden, or where the chart has none. A chart and its section's box
@@ -164,7 +170,7 @@ export function compareLegend(model: ChartModel, compare: boolean): string | nul
         Object.values(point.compare ?? {}).every((value) => value.value === null)
       )
   );
-  return `compare ${utcDate(range.from)} to ${lastUtcDate(range.to)}${empty ? ": no data" : ""}`;
+  return legendWords(range, empty);
 }
 
 /** One of a series' window figures beside its chart: its value, the first of them drawn largest
@@ -682,6 +688,21 @@ function everySeriesSpec(values: EvalSeriesValues, judged: readonly string[]): S
   };
 }
 
+/** The series a chart of `item`, an eval no section draws by name, draws (`everyEvalModel`):
+ *  each listed one in the order the read answers them, led by a statistic its verdict judges. */
+function everySeries(item: EvalListItem): ChartSeriesSpec[] {
+  const judges = (item.verdict?.judges ?? []).map(({ judge }) => judge);
+  return (item.series ?? [])
+    .filter((values) => values.listed)
+    .map((values) => {
+      const prefix = `${values.series}.`;
+      const judged = judges.flatMap((judge) =>
+        judge.startsWith(prefix) ? [judge.slice(prefix.length)] : []
+      );
+      return { name: values.series, spec: everySeriesSpec(values, judged) };
+    });
+}
+
 /** A chart of `item`, an eval no section draws by name (a logged eval, or a computed one a later
  *  catalogue adds; plan D7), a day at a time: each listed series in the order the read answers
  *  them, the primary first, as a line of its leading statistic, judged by the eval's verdict, over
@@ -693,23 +714,24 @@ export function everyEvalModel(
   nowMs: number,
   days = true
 ): ChartModel | null {
-  const judges = (item.verdict?.judges ?? []).map(({ judge }) => judge);
-  const series = (item.series ?? [])
-    .filter((values) => values.listed)
-    .map((values) => {
-      const prefix = `${values.series}.`;
-      const judged = judges.flatMap((judge) =>
-        judge.startsWith(prefix) ? [judge.slice(prefix.length)] : []
-      );
-      return { name: values.series, spec: everySeriesSpec(values, judged) };
-    });
   return dayChartModel(
     answer,
     item,
     { kind: "line", name: item.definition.slug, title: evalName(item) },
-    series,
+    everySeries(item),
     nowMs,
     days
+  );
+}
+
+/** What a box of `item`, an eval no section draws by name, sizes its chart by (`SizedChart`):
+ *  the series `everyEvalModel` draws, read with no chart model. */
+export function everyEvalSizing(answer: EvalRanges, item: EvalListItem): SizedChart | null {
+  return sizedDayChart(
+    answer,
+    item,
+    { name: item.definition.slug, title: evalName(item) },
+    everySeries(item)
   );
 }
 
@@ -764,6 +786,208 @@ export function categoryChartModel(
         target: first.target,
         unit: first.unit,
         window: NO_WINDOW_FIGURES,
+      },
+    ],
+    title: head.title,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// What a section's box sizes a chart by, read with no chart model
+
+/** One of a series' window figures as its chart writes it (`seriesFigures`): its value's words,
+ *  whether it is the first (drawn largest), its label and its change's words. */
+export interface SizedFigure {
+  readonly value: string;
+  readonly lead: boolean;
+  readonly label: string;
+  readonly change: string | null;
+}
+
+/** One bar of a category chart as it writes it (`CategoryBars`): its label and its value. */
+export interface SizedPlace {
+  readonly label: string;
+  readonly value: string;
+}
+
+/** One series of a chart as its section's box sizes it: its figures, its notes, its statistics
+ *  (the first its graph draws, the rest naming phase time's segments), and a category chart's
+ *  bars. */
+export interface SizedSeries {
+  readonly figures: readonly SizedFigure[];
+  readonly dataNote: string | null;
+  readonly repositoryNote: string | null;
+  readonly statistics: readonly string[];
+  readonly places: readonly SizedPlace[];
+}
+
+/** What a section's box reads of one chart as it first draws, its compare range shown wherever
+ *  the header names one (`sectionSizes.ts`): the words that wrap, and how many series it draws.
+ *  The box builds it from the eval's series alone (`sizedDayChart`, `sizedCategoryChart`), not
+ *  from the chart's model (`chartSeries`), which holds every statistic of every place. */
+export interface SizedChart {
+  readonly name: string;
+  readonly title: string;
+  readonly comparable: boolean;
+  readonly legend: string | null;
+  readonly series: readonly SizedSeries[];
+}
+
+/** What a sized series reads of its answer: its window, its compare range, its target. */
+type SizedContext = Pick<SeriesContext, "window" | "compare" | "target">;
+
+/** The number of UTC days of `range`, as `daysOf` names them. */
+function dayCount(range: EvalRange): number {
+  const from = Date.parse(range.from);
+  return Math.max(0, Math.ceil((Date.parse(range.to) - from) / DAY_MS));
+}
+
+/** Whether the compare range holds no value of any of `spec`'s statistics at any day of the
+ *  window, each the compare range's day at the same offset (`chartSeries`'s `compareEmpty`):
+ *  read over the series' own compare rows, the last of each day as the chart keeps it, rather
+ *  than over every day of the window. */
+function compareEmptyOf(
+  values: EvalSeriesValues,
+  spec: SeriesSpec,
+  context: SizedContext
+): boolean {
+  const compare = context.compare;
+  if (compare === null || values.compare_days === null) return true;
+  const span = Math.min(dayCount(context.window), dayCount(compare));
+  const first = utcDayStart(Date.parse(compare.from));
+  const byDay = new Map<string, Statistics | null>();
+  for (const point of values.compare_days) byDay.set(point.day, point.statistics);
+  for (const [day, statistics] of byDay) {
+    const at = (Date.parse(`${day}T00:00:00Z`) - first) / DAY_MS;
+    if (!Number.isInteger(at) || at < 0 || at >= span) continue;
+    if (spec.statistics.some(({ id }) => (statistics?.[id] ?? null) !== null)) return false;
+  }
+  return true;
+}
+
+/** A series of `values` as `spec` draws it, sized (`SizedSeries`): its window figures in the
+ *  words `chartSeries`' window point and `seriesFigures` write, read for its headline's statistics
+ *  alone, each judged by `context`'s target, and its change while the compare range is shown. */
+function sizedSeriesOf(
+  values: EvalSeriesValues,
+  spec: SeriesSpec,
+  context: SizedContext
+): SizedSeries {
+  const comparing = context.compare !== null && values.compare_days !== null;
+  return {
+    dataNote: dataNoteOf(values.data_since, context.window),
+    figures: spec.headline.flatMap((id, index) => {
+      const statistic = spec.statistics.find((one) => one.id === id);
+      if (statistic === undefined) return [];
+      const write = writerOf(values.unit, id);
+      const value = values.window?.[id] ?? null;
+      const change = comparing ? (values.change?.[id] ?? null) : undefined;
+      return [
+        {
+          change:
+            change === undefined
+              ? null
+              : change === null
+                ? "no change to compare"
+                : `${changeLabel(write, change)} vs compare`,
+          label: statistic.label.toLowerCase(),
+          lead: index === 0,
+          value:
+            value === null
+              ? NO_DATA
+              : judgeFigure(
+                  context.target,
+                  judgeOf(values.series, id),
+                  "window",
+                  value,
+                  write(value)
+                ).text,
+        },
+      ];
+    }),
+    places: [],
+    repositoryNote:
+      values.via_repository > 0 ? `${values.via_repository} by default repository` : null,
+    statistics: spec.statistics.map(({ id }) => id),
+  };
+}
+
+/** What a box sizes a section's chart of `item` by, a day at a time (`dayChartModel`): each of
+ *  `series` the eval holds; null where it holds none of them. */
+export function sizedDayChart(
+  answer: EvalRanges,
+  item: EvalListItem,
+  head: { readonly name: string; readonly title: string },
+  series: readonly ChartSeriesSpec[]
+): SizedChart | null {
+  const context = {
+    compare: answer.compare,
+    target: targetOf(item.verdict),
+    window: answer.window,
+  };
+  const drawn = series.flatMap(({ name, spec }) => {
+    const values = item.series?.find((candidate) => candidate.series === name);
+    return values === undefined ? [] : [{ spec, values }];
+  });
+  if (drawn.length === 0) return null;
+  return {
+    comparable: true,
+    legend:
+      answer.compare === null
+        ? null
+        : legendWords(
+            answer.compare,
+            drawn.every(({ spec, values }) => compareEmptyOf(values, spec, context))
+          ),
+    name: head.name,
+    series: drawn.map(({ spec, values }) => sizedSeriesOf(values, spec, context)),
+    title: head.title,
+  };
+}
+
+/** What a box sizes a section's chart of `item` by, one bar a category (`categoryChartModel`):
+ *  each bar's label and its value of `spec`'s first statistic, written as `CategoryBars` writes
+ *  it, and the first category's notes; null where the eval holds none of the categories. */
+export function sizedCategoryChart(
+  answer: EvalRanges,
+  item: EvalListItem,
+  head: { readonly name: string; readonly title: string },
+  categories: readonly Category[],
+  spec: SeriesSpec
+): SizedChart | null {
+  const drawn = categories.flatMap(({ label, name }) => {
+    const values = item.series?.find((candidate) => candidate.series === name);
+    return values === undefined ? [] : [{ label, values }];
+  });
+  const first = drawn[0]?.values;
+  if (first === undefined) return null;
+  const statistic = spec.statistics[0]?.id;
+  const write = writerOf(first.unit, statistic ?? "");
+  return {
+    comparable: true,
+    legend:
+      answer.compare === null
+        ? null
+        : legendWords(
+            answer.compare,
+            drawn.every(
+              ({ values }) =>
+                values.compare_days === null ||
+                spec.statistics.every(({ id }) => (values.compare?.[id] ?? null) === null)
+            )
+          ),
+    name: head.name,
+    series: [
+      {
+        dataNote: dataNoteOf(first.data_since, answer.window),
+        figures: [],
+        places: drawn.map(({ label, values }) => {
+          const value = statistic === undefined ? null : (values.window?.[statistic] ?? null);
+          return { label, value: value === null ? NO_DATA : write(value)(0) };
+        }),
+        repositoryNote:
+          first.via_repository > 0 ? `${first.via_repository} by default repository` : null,
+        statistics: spec.statistics.map(({ id }) => id),
       },
     ],
     title: head.title,

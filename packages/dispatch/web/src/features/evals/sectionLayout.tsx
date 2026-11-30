@@ -139,27 +139,41 @@ function readControls(column: HTMLElement): Controls {
   }
 }
 
-/** Whether two readings of the controls' sizes say the same. */
-function sameControls(a: Controls, b: Controls): boolean {
-  return (
-    a.buttonFlex === b.buttonFlex &&
-    a.buttonMinHeight === b.buttonMinHeight &&
-    a.buttonMinWidth === b.buttonMinWidth &&
-    a.checkLabelMinHeight === b.checkLabelMinHeight
-  );
+/** The viewport widths at which the page's style sheet sets its floor on every control
+ *  (`styles.css`, `@media (max-width: 1279px)`): the viewport crossing it is what can change the
+ *  controls' sizes (`readControls`), besides the root's font size and the fonts. */
+export const CONTROL_FLOOR_QUERY = "(max-width: 1279px)";
+
+/** What the page's style gives the boxes of a column: the root's font size, its parts' faces
+ *  (`measuredIn`) and its controls' sizes (`readControls`). */
+interface ColumnStyle {
+  readonly controls: Controls;
+  readonly rem: number;
+  readonly text: TextLayout;
+}
+
+/** The root's font size, in CSS pixels. */
+function rootRem(): number {
+  return Number.parseFloat(window.getComputedStyle(document.documentElement).fontSize);
 }
 
 /**
  * The tab's column (`className` its classes), which provides what the boxes of its sections are
  * laid out at (`useSectionLayout`): its own width, read as it is first laid out, before the
  * browser paints it, and again whenever it changes, by one `ResizeObserver` on the column and
- * none on any box; the root's font size; and its parts' faces (`readFonts`), read once and again
- * when the root's font size changes, or when the document's fonts finish loading (`loadingdone`):
- * a face that arrives draws the same family's words at other widths, and a family the page then
- * names is read anew. Each reading makes a new text layout, whose measures are remembered for
- * every box at that width; a reading that says what the last said keeps it. A reading after the
- * first draws the boxes again in the same task (`flushSync`), so the frame that lays the column
- * out at its new width or in its new face paints them at their new heights.
+ * none on any box; and what the page's style gives the boxes (`ColumnStyle`): the root's font
+ * size, its parts' faces (`readFonts`) and its controls' sizes (`readControls`). Those are read
+ * at the first reading, and again only where one of them can have changed: when the document's
+ * fonts finish loading (`loadingdone`: a face that arrives draws the same family's words at
+ * other widths, and a family the page then names is read anew), when the viewport crosses the
+ * sheet's floor on its controls (`CONTROL_FLOOR_QUERY`), or when a new width comes with a new
+ * root font size. A notice at the width already read reads nothing and draws nothing: the
+ * observer reports the column's every change of size, its height too, which grows as each of
+ * the tab's views lands. Each reading of the style makes a new text layout, whose measures are
+ * remembered for every box at that width, and draws the boxes again; a new width alone keeps the
+ * style's layout. A reading after the first draws the boxes again in the same task (`flushSync`),
+ * so the frame that lays the column out at its new width or in its new face paints them at their
+ * new heights.
  */
 export function SectionColumn({
   children,
@@ -174,40 +188,50 @@ export function SectionColumn({
     const element = column.current;
     if (element === null) return;
     let width = element.getBoundingClientRect().width;
-    let text: { rem: number; layout: TextLayout } | null = null;
-    // `faces`: the document's fonts changed, so its parts' faces are read again.
-    const read = (faces: boolean) => {
-      const rem = Number.parseFloat(window.getComputedStyle(document.documentElement).fontSize);
-      if (faces || text?.rem !== rem) {
-        text = { layout: measuredIn(element), rem };
-      }
-      const measured = text.layout;
-      const controls = readControls(element);
+    const restyle = (): ColumnStyle => ({
+      controls: readControls(element),
+      rem: rootRem(),
+      text: measuredIn(element),
+    });
+    let style = restyle();
+    const publish = () => {
+      const { controls, rem, text } = style;
       setLayout((held) =>
         held?.width === width &&
         held.rem === rem &&
-        held.text === measured &&
-        sameControls(held.controls, controls)
+        held.text === text &&
+        held.controls === controls
           ? held
-          : { controls, rem, text: measured, width }
+          : { controls, rem, text, width }
       );
     };
-    read(false);
+    publish();
+    const styleChanged = () =>
+      flushSync(() => {
+        style = restyle();
+        publish();
+      });
     const fonts = "fonts" in document ? document.fonts : undefined;
-    const loaded = () => flushSync(() => read(true));
-    fonts?.addEventListener("loadingdone", loaded);
+    fonts?.addEventListener("loadingdone", styleChanged);
+    const floor =
+      typeof window.matchMedia === "function" ? window.matchMedia(CONTROL_FLOOR_QUERY) : undefined;
+    floor?.addEventListener("change", styleChanged);
     const observer =
       typeof ResizeObserver === "undefined"
         ? undefined
         : new ResizeObserver((entries) => {
             const entry = entries[entries.length - 1];
-            if (entry === undefined) return;
+            if (entry === undefined || entry.contentRect.width === width) return;
             width = entry.contentRect.width;
-            flushSync(() => read(false));
+            // Read after the browser's layout of the frame, so the root's style is read, not
+            // recalculated.
+            if (rootRem() !== style.rem) styleChanged();
+            else flushSync(publish);
           });
     observer?.observe(element);
     return () => {
-      fonts?.removeEventListener("loadingdone", loaded);
+      fonts?.removeEventListener("loadingdone", styleChanged);
+      floor?.removeEventListener("change", styleChanged);
       observer?.disconnect();
     };
   }, []);
