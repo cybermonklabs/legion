@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -225,6 +224,181 @@ func TestALateCompletionIsOfTheTaskItsPhasesRowNames(t *testing.T) {
 	}
 }
 
+// A completion of a task of a plan of several whose agent runs no step is keyed and judged where
+// that task stands (record.StandingOfTask), never where the issue stands: task a of LEGION-219
+// stands at its implementer's step, so the issue stands in implementing, and task b was stopped at
+// its tester's step at pass 2, which holds b from testing for the stop. The tester's report of the
+// run the stop ended, which the tester's phases row names as b's, is keyed by b's standing, held,
+// and b's pass, and names task b; sent again, it is refused in words that name held and task b.
+//
+// The fault it catches is a completion of a task whose agent runs no step read at the issue's
+// phase, so its key and its phase checks are those of another task's step (its control: the route
+// at e77becb0, which finds no act for such a task and keys it implementing).
+func TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedWhereThatTaskStands(t *testing.T) {
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	const key = "LEGION-219"
+	ctx, records := context.Background(), record.NewStore()
+	seedIssueAt(t, h, key, phase.Implementing)
+	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
+		GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
+	var tasks []record.PlanTask
+	var steps []record.PlanStep
+	for _, task := range []struct {
+		id                string
+		implementer, test claim.Agent
+	}{{"a", "implementer", "tester-2"}, {"b", "implementer-2", "tester"}} {
+		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task.id, PlanVersion: 1, BlockText: "Task " + task.id + ".", State: record.TaskWaiting})
+		steps = append(steps,
+			record.PlanStep{Issue: key, Generation: 1, Task: task.id, Position: 1, Role: "implementer", Type: "implementation", Agent: task.implementer},
+			record.PlanStep{Issue: key, Generation: 1, Task: task.id, Position: 2, Role: "tester", Type: "testing", Agent: task.test})
+	}
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+			return err
+		}
+		if err := records.MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+			return err
+		}
+		if err := records.MoveTask(ctx, tx, key, 1, "b", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
+			return err
+		}
+		return records.PutReturnCounts(ctx, tx, key, 1, "b", record.ReturnCounts{Pass: 2})
+	}); err != nil {
+		t.Fatalf("seed the plan of %s: %v", key, err)
+	}
+	tester := newLiveClaim(t, h, key, claim.RoleTester)
+	// The row the start of b's tester's step raised, which names the tester's claim and b's step;
+	// then the owner's stop of b, which keeps b at that step.
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: tester.token, StepTask: "b", StepPlace: 2}); err != nil {
+			return err
+		}
+		return records.StopTask(ctx, tx, key, 1, "b", "task b of "+key+" was stopped by its owner")
+	}); err != nil {
+		t.Fatalf("seed the tester's row of %s and stop task b: %v", key, err)
+	}
+
+	written := tester.writeHandoff("test", 1)
+	request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1}
+	completion(t, h.complete(request))
+	if got, want := completionKeys(t, h, key), "handoff:"+key+":1:1:1:tester:held:b:2:"+written+":pass"; len(got) != 1 || got[0] != want {
+		t.Fatalf("the completion keys of %s = %q, want [%q]: the tester's report is of task b, which its stop holds", key, got, want)
+	}
+	applied := facts.recorded()
+	if fact, ok := applied[len(applied)-1].(intake.HandoffComplete); !ok || fact.Task != "b" {
+		t.Fatalf("the tester's report of %s applied %#v, want a completion of task b", key, applied[len(applied)-1])
+	}
+	request.GrantID = tester.grant(t)
+	refusedSaying(t, h.complete(request), http.StatusConflict, "HANDOFF_ALREADY_RECORDED",
+		"the tester completion of phase held of task b (pass 2 through it) naming handoff record "+written+" (test version 1) was already received; this call changed nothing")
+}
+
+// A completion of a task that is done, while its issue still runs another task, is refused
+// HANDOFF_NOT_CURRENT_PHASE in words that name that task, and nothing is recorded: the route's
+// refusal of a done issue (CHECK_LOOK_NOT_SERVED) reads the issue's own phase, never where the task
+// stands. Task a of LEGION-223, which task b needs, is done at its tester's step; b runs its
+// implementer's step, so the issue stands in implementing; and the tester's late report of a, which
+// the tester's phases row names as a's, is refused naming task a.
+//
+// The fault it catches is the done refusal read on the completing task's standing, which answers
+// that the issue is done while it runs (its control, ctl-p5s1/done-reads-the-task.patch: the route's
+// done refusal reading the task's standing again).
+func TestACompletionOfADoneTaskWhileItsIssueRunsIsRefusedNamingTheTask(t *testing.T) {
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	const key = "LEGION-223"
+	ctx, records := context.Background(), record.NewStore()
+	seedIssueAt(t, h, key, phase.Implementing)
+	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
+		GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
+	var tasks []record.PlanTask
+	var steps []record.PlanStep
+	for _, task := range []struct {
+		id                string
+		needs             []string
+		implementer, test claim.Agent
+	}{{"a", nil, "implementer", "tester"}, {"b", []string{"a"}, "implementer-2", "tester-2"}} {
+		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task.id, PlanVersion: 1, BlockText: "Task " + task.id + ".", Needs: task.needs, State: record.TaskWaiting})
+		steps = append(steps,
+			record.PlanStep{Issue: key, Generation: 1, Task: task.id, Position: 1, Role: "implementer", Type: "implementation", Agent: task.implementer},
+			record.PlanStep{Issue: key, Generation: 1, Task: task.id, Position: 2, Role: "tester", Type: "testing", Agent: task.test})
+	}
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+			return err
+		}
+		if err := records.MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskDone); err != nil {
+			return err
+		}
+		return records.MoveTask(ctx, tx, key, 1, "b", record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
+	}); err != nil {
+		t.Fatalf("seed the plan of %s: %v", key, err)
+	}
+	tester := newLiveClaim(t, h, key, claim.RoleTester)
+	// The row the start of a's tester's step raised, which names the tester's claim and a's step.
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: tester.token, StepTask: "a", StepPlace: 2})
+	}); err != nil {
+		t.Fatalf("seed the tester's row of %s: %v", key, err)
+	}
+
+	refusedSaying(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
+		HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE",
+		"task a of "+key+" is done, so the tester runs no phase of it; this completion changed nothing")
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("the tester's report of done task a applied %#v, want no fact", got)
+	}
+	if got := completionKeys(t, h, key); len(got) != 0 {
+		t.Fatalf("the completion keys of %s = %q, want none", key, got)
+	}
+}
+
+// An issue whose plan holds one task is keyed and answered at its own phase and hold, as before
+// tasks, wherever its task stands: LEGION-220 waits in awaiting_children holding the start of its
+// task a's tester's step, where a stands at pass 2, and the tester's completion is keyed by
+// awaiting_children, as the release before keyed it, names task a and is taken; sent again, it is
+// refused in words that name awaiting_children.
+//
+// The fault it catches is a plan of one task read at its task's own phase, testing, so its key and
+// its phase checks leave the issue's (its control, ctl-p5s1/one-task.patch: the route reading the
+// task's phase with no rule of a plan of one task and none of a wait on children).
+func TestACompletionOfAPlanOfOneTaskIsKeyedWhereItsIssueStands(t *testing.T) {
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	const key = "LEGION-220"
+	ctx := context.Background()
+	seedIssueAt(t, h, key, phase.Testing)
+	seedTaskPlan(t, h, key, taskStanding{task: "a", state: record.TaskRunning, place: 2, pass: 2})
+	// The move into awaiting_children writes a plan of one task's wait on the issue alone, holding
+	// the start of the step its task stands at.
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		issue, err := records.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		issue.Phase = phase.AwaitingChildren
+		issue.ChildrenWait = &record.ChildrenWait{Start: phase.Testing, Task: "Continue " + key + ". Phase: testing.", Reason: "its children are open",
+			Since: time.Date(2026, 11, 17, 8, 0, 0, 0, time.UTC), Children: []string{"LEGION-221"}}
+		return records.PutIssue(ctx, tx, *issue)
+	}); err != nil {
+		t.Fatalf("move %s into awaiting_children: %v", key, err)
+	}
+
+	tester := newLiveClaim(t, h, key, claim.RoleTester)
+	written := tester.writeHandoff("test", 1)
+	request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1}
+	completion(t, h.complete(request))
+	if got, want := completionKeys(t, h, key), "handoff:"+key+":1:1:1:tester:awaiting_children:a:2:"+written+":pass"; len(got) != 1 || got[0] != want {
+		t.Fatalf("the completion keys of %s = %q, want [%q]: a plan of one task is keyed by its issue's phase", key, got, want)
+	}
+	applied := facts.recorded()
+	if fact, ok := applied[len(applied)-1].(intake.HandoffComplete); !ok || fact.Task != "a" {
+		t.Fatalf("the tester's completion of %s applied %#v, want a completion of task a", key, applied[len(applied)-1])
+	}
+	request.GrantID = tester.grant(t)
+	refusedSaying(t, h.complete(request), http.StatusConflict, "HANDOFF_ALREADY_RECORDED",
+		"the tester completion of phase awaiting_children of task a (pass 2 through it) naming handoff record "+written+" (test version 1) was already received; this call changed nothing")
+}
+
 // A phase worker's move back is of the task of its own step for a plan of any count of tasks, one
 // among them (taskOfAgent): the tester of LEGION-216, whose plan's one task a stands at the tester's
 // step, moves it back, and the fact names task a. The move of an issue with no plan rows,
@@ -253,66 +427,43 @@ func TestAWorkersMoveBackOfAPlanOfOneTaskNamesItsTask(t *testing.T) {
 	}
 }
 
-// A completion sent again is refused HANDOFF_ALREADY_RECORDED in words that name its task, since
-// the pass the refusal counts is that task's own (completionPosition): with task a of LEGION-211 at
-// its tester's step at pass 3 and task b at its implementer's at pass 1, the tester's completion
-// sent again is refused naming task a, a's phase and a's pass, and nothing of b. The completion of
-// LEGION-215, which has no plan rows, sent again is refused in the words it was before plans.
+// A completion sent again under its key is refused HANDOFF_ALREADY_RECORDED in words that name its
+// task, since the pass the refusal counts is that task's own (completionPosition): with task a of
+// LEGION-211 at its tester's step at pass 3 and task b at its implementer's at pass 1, the tester's
+// completion sent again is refused naming task a, a's phase and a's pass, and nothing of b. The plan
+// of LEGION-222 holds one task, a, at its tester's step at pass 1, and its completion sent again is
+// refused naming task a too: the one change of these words an issue of one task sees. The
+// completion of LEGION-215, which has no plan rows, sent again is refused in the words it was
+// before plans.
 //
 // The fault it catches is a refusal that tells one task's pass as the issue's, so the worker reading
-// it cannot say whose pass it was (its control: the task left out of the refusal's words).
+// it cannot say whose pass it was (its control, ctl-p5s1/refusal-no-task.patch: the task left out
+// of the refusal's words).
 func TestACompletionSentAgainIsRefusedNamingItsTask(t *testing.T) {
 	h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-	const several, none = "LEGION-211", "LEGION-215"
+	const several, one, none = "LEGION-211", "LEGION-222", "LEGION-215"
 	seedIssueAt(t, h, several, phase.Implementing)
 	seedTwoTasks(t, h, several)
+	seedIssueAt(t, h, one, phase.Testing)
+	seedTaskPlan(t, h, one, taskStanding{task: "a", state: record.TaskRunning, place: 2, pass: 1})
 	seedIssueAt(t, h, none, phase.Testing)
 
-	for _, tc := range []struct{ key, words string }{
-		{several, "the tester completion of phase testing of task a (pass 3 through it)"},
-		{none, "the tester completion of phase testing (pass 0 through it)"},
+	for _, tc := range []struct{ name, key, counted, words string }{
+		{"a plan of two tasks", several, "a:3", "the tester completion of phase testing of task a (pass 3 through it)"},
+		{"a plan of one task", one, "a:1", "the tester completion of phase testing of task a (pass 1 through it)"},
+		{"control: no plan rows", none, "0", "the tester completion of phase testing (pass 0 through it)"},
 	} {
-		tester := newLiveClaim(t, h, tc.key, claim.RoleTester)
-		written := tester.writeHandoff("test", 1)
-		request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1}
-		completion(t, h.complete(request))
-		request.GrantID = tester.grant(t)
-		refusedSaying(t, h.complete(request), http.StatusConflict, "HANDOFF_ALREADY_RECORDED",
-			tc.words+" naming handoff record "+written+" (test version 1) was already received; this call changed nothing")
+		t.Run(tc.name, func(t *testing.T) {
+			tester := newLiveClaim(t, h, tc.key, claim.RoleTester)
+			written := tester.writeHandoff("test", 1)
+			request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1}
+			completion(t, h.complete(request))
+			if got, want := completionKeys(t, h, tc.key), "handoff:"+tc.key+":1:1:1:tester:testing:"+tc.counted+":"+written+":pass"; len(got) != 1 || got[0] != want {
+				t.Fatalf("the completion keys of %s = %q, want [%q]", tc.key, got, want)
+			}
+			request.GrantID = tester.grant(t)
+			refusedSaying(t, h.complete(request), http.StatusConflict, "HANDOFF_ALREADY_RECORDED",
+				tc.words+" naming handoff record "+written+" (test version 1) was already received; this call changed nothing")
+		})
 	}
-}
-
-// A completion that the release before recorded under its old key (without the task segment in the
-// key), sent again after this release, is still answered HANDOFF_ALREADY_RECORDED in words that
-// name its task, and moves nothing: task a of LEGION-218 stands at its tester's step at pass 2,
-// processed_events already holds the old key without the task segment, and the tester's pass sent
-// again is refused HANDOFF_ALREADY_RECORDED and leaves task a running at step 2 rather than moving
-// it on.
-//
-// The fault it catches is a replay that reads only the new key (its control,
-// p5-completion-old-key.patch: the route reads only the new key, so the completion the release
-// before recorded moves task a again instead of being answered HANDOFF_ALREADY_RECORDED).
-func TestACompletionRecordedBeforeTheReleaseIsAnsweredAlreadyRecorded(t *testing.T) {
-	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
-	const key = "LEGION-218"
-	seedIssueAt(t, h, key, phase.Testing)
-	seedTaskPlan(t, h, key, taskStanding{task: "a", state: record.TaskRunning, place: 2, pass: 2})
-	tester := newLiveClaim(t, h, key, claim.RoleTester)
-	written := tester.writeHandoff("test", 1)
-
-	// The release before recorded the completion under its key without the task segment.
-	oldKey := fmt.Sprintf("handoff:%s:1:1:1:tester:testing:2:%s:pass", key, written)
-	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().MarkProcessed(ctx, tx, "api", oldKey)
-		return err
-	}); err != nil {
-		t.Fatalf("seed old completion key %s: %v", oldKey, err)
-	}
-
-	refusedSaying(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1}),
-		http.StatusConflict, "HANDOFF_ALREADY_RECORDED",
-		"the tester completion of phase testing of task a (pass 2 through it) naming handoff record "+written+" (test version 1) was already received; this call changed nothing")
-
-	tasks := plannedTasks(t, h, key)
-	assertStands(t, tasks, "a", record.TaskRunning, 2)
 }

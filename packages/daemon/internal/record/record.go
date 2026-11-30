@@ -352,10 +352,10 @@ type Issue struct {
 	Running []RunningStep
 	// ViewTask is the task of the issue's plan this copy of the issue is read for, "" for the
 	// issue itself: a copy read for one task of a plan with rows, whatever its count of tasks,
-	// stands where the workflow's scopeStanding puts it, which starts from that task's phase and
-	// hold (TaskStanding) and keeps the issue's own standing in three cases (the workflow's walk of
-	// the task it names). It has no column, and PutIssue refuses a copy that names one, which the
-	// workflow writes as the issue, in the phase each of its tasks derives (workflow's putScope).
+	// stands where StandingOfTask puts it (the workflow's scopeStanding), which starts from that
+	// task's phase and hold (TaskStanding) and keeps the issue's own standing in three cases. It has
+	// no column, and PutIssue refuses a copy that names one, which the workflow writes as the
+	// issue, in the phase each of its tasks derives (workflow's putScope).
 	ViewTask string
 	// ClaimLeft is why the newest claim release that judged the issue's Dispatch holder left that
 	// holder's claim (ClaimRelease, which the outbox's releaseClaim runs), nil for none: a release
@@ -607,10 +607,10 @@ const HoldForChildren HoldReason = "children"
 // TaskStanding is where an issue stands for one task alone, whose place's phase is at (PhaseAt)
 // and whose state is state: at itself, and for a held task held from at for its hold's reason
 // (reason, PlanTask.HoldReason), or for a stopped task held from at for its stop
-// (HoldTaskStopped). It is the one reading of a task's standing: the workflow's copy of an issue
-// read for one task (Issue.ViewTask) starts from it, and stands where the workflow's scopeStanding
-// puts it, which keeps the issue's own standing in three cases; and the derivation of an issue's
-// phase from its tasks ranks it (workflow's issuePhaseOfTasks).
+// (HoldTaskStopped). It is the one reading of a task's own standing: the copy of an issue read for
+// one task (Issue.ViewTask) starts from it, and stands where StandingOfTask puts it, which keeps
+// the issue's own standing in three cases; and the derivation of an issue's phase from its tasks
+// ranks it (workflow's issuePhaseOfTasks).
 func TaskStanding(at phase.Phase, state TaskState, reason HoldReason) (phase.Phase, *Hold) {
 	switch state {
 	case TaskHeld:
@@ -619,6 +619,77 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason) (phase.Pha
 		return phase.Held, &Hold{From: at, Reason: HoldTaskStopped}
 	}
 	return at, nil
+}
+
+// StandingOfTask is where the copy of issue read for task alone, a task of stored, the plan of
+// issue's run, stands, task's place on line, the line of phases it walks (Line), deriving its
+// phase (PhaseAt): the task's own phase and hold (TaskStanding), with three readings of the
+// issue's own standing kept over it. It reads task's state (PlanTask.State), place
+// (PlanTask.Place), hold reason (PlanTask.HoldReason) and held start (PlanTask.HeldStart), and of
+// the other tasks of stored their state alone.
+//   - A running task whose issue stands at that task's phase (issueStandsAt) stands where the
+//     issue does: held, with the issue's hold, where the release before wrote a hold on the issue
+//     alone beside its running task, which RunningOf reads as that step held; and in
+//     awaiting_children where the issue waits there holding the start of that phase of that task
+//     (heldStartOf), its task at the place of that start (workflow's awaitChildren). Where the
+//     tasks hold starts of their own, a running task that holds none stands at its own place while
+//     its issue waits on another task's start.
+//   - A root that waits on a person before its first step stands in awaiting_person over the
+//     admitted of a task at no act.
+//   - A task waiting at no act while no other task of the plan has started stands where the issue
+//     stands: plan rows written while the issue already stood in a step, before any move named a
+//     place (workflow's Walk.placeIn reads such a task so). A task that waits while another task
+//     has run, done among them, stands at admitted, so no step of it stands before its start: no
+//     run of it is opened (workflow's OpenUncountedRuns) or ended before its first step.
+//
+// A held or stopped task stands in its own hold (TaskStanding), whatever the issue's, and a done or
+// left task in done. It is the one rule of where a task stands: the workflow's copy of an issue
+// read for one task (workflow's scopeStanding) and the completion route's position of a task of a
+// plan of several (api's handoffPosition) each read it.
+func StandingOfTask(issue Issue, stored *StoredPlan, task PlanTask, line []phase.Phase) (phase.Phase, *Hold) {
+	at, hold := TaskStanding(PhaseAt(line, task.Place, task.State), task.State, task.HoldReason)
+	switch {
+	case task.State == TaskRunning && issueStandsAt(issue, task, stored) == at:
+		return issue.Phase, issue.Hold
+	case at == phase.Admitted && issue.Phase == phase.AwaitingPerson:
+		return issue.Phase, issue.Hold
+	case task.State == TaskWaiting && task.Place.Kind == "" && !otherTaskStarted(stored, task.Task):
+		return issue.Phase, issue.Hold
+	}
+	return at, hold
+}
+
+// issueStandsAt is the phase of the step issue stands at for task, of stored: where it is held,
+// the phase the hold is from (StandsAt), and where it waits in awaiting_children, the phase of the
+// start the wait holds of that task (heldStartOf), where the task stands (workflow's
+// awaitChildren), "" for a task whose start it holds none of.
+func issueStandsAt(issue Issue, task PlanTask, stored *StoredPlan) phase.Phase {
+	if issue.Phase == phase.AwaitingChildren && issue.ChildrenWait != nil {
+		return heldStartOf(issue, task, stored)
+	}
+	return StandsAt(issue)
+}
+
+// heldStartOf is the phase of the start that issue's wait on its children holds of task, of
+// stored, the plan of issue's run: the task's own start (PlanTask.HeldStart), "" for a task that
+// holds none, where the plan's tasks hold starts of their own (StoredPlan.HoldsStarts), which a
+// parent of several tasks writes (workflow's waitsByTask); and the issue's start
+// (ChildrenWait.Start) where none does, which is the wait of a plan of one task and a wait the
+// release before wrote, read as before tasks held starts of their own. issue waits in
+// awaiting_children.
+func heldStartOf(issue Issue, task PlanTask, stored *StoredPlan) phase.Phase {
+	if stored.HoldsStarts() {
+		return task.HeldStart.Start
+	}
+	return issue.ChildrenWait.Start
+}
+
+// otherTaskStarted says whether a task of stored other than task has left its wait: running,
+// held, stopped, done or left.
+func otherTaskStarted(stored *StoredPlan, task string) bool {
+	return slices.ContainsFunc(stored.Tasks, func(row PlanTask) bool {
+		return row.Task != task && row.State != TaskWaiting
+	})
 }
 
 // Awaiting is what a root in awaiting_person waits on: an ask its architect opened on the root
@@ -3453,9 +3524,6 @@ type Store interface {
 	// RunningSteps is issue's running steps as a fresh read would answer them (Issue.Running),
 	// read from its plan rows with issue's own phase and hold.
 	RunningSteps(ctx context.Context, tx pgx.Tx, issue Issue) ([]RunningStep, error)
-	// TaskActs is the act each task of issue's plan stands at, in task id order, regardless of
-	// state or wait; nil for a run with no plan rows.
-	TaskActs(ctx context.Context, tx pgx.Tx, issue Issue) ([]RunningStep, error)
 	// StoppedStep is the step the stop of issue's task ended while its stop holds the issue, read
 	// from its plan rows as a running step is read; ok is false for any other issue.
 	StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue) (step RunningStep, ok bool, err error)

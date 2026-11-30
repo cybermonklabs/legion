@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -35,19 +34,23 @@ import (
 // the asking claim to stepClaim as the completion route holds a completion to it (workflow's
 // HANDOFF_NOT_THE_STEPS_WORKER), from the row it reads in the same snapshot.
 //
-// Of a plan of any count of tasks, one among them, the task is named in ofTask, and the position is
-// that task's: issue stands where the issue stands for that task alone (standingOfTask), the pass
-// is that task's, the pull request is that task's own row among the issue's rows
+// Of a plan of any count of tasks, one among them, the position is the completing task's: task is
+// its id, the pass is that task's, the pull request is that task's own row among the issue's rows
 // (record.Store.TaskPullRequestRows), which for the one task of a plan of one is the issue's merge
-// pull request, and branch its branch (record.PlanTask.BranchOf). noStep says the completion is of
-// no task of the plan, and of no phase of it. Of an issue with no plan rows, ofTask is "", branch
-// the issue's own and the pull request the issue's own row, as before tasks.
+// pull request, and branch its branch (record.PlanTask.BranchOf), and taskState its state. Of a plan
+// of several tasks, issue stands where the issue stands for that task alone
+// (record.StandingOfTask); of a plan of one task, issue is the issue itself, as before tasks.
+// recorded is the issue itself whatever its plan, the record a refusal about the issue reads (the
+// done issue's, CHECK_LOOK_NOT_SERVED). noStep says the completion is of no task of the plan, and of
+// no phase of it. Of an issue with no plan rows, task and taskState are "", branch the issue's own
+// and the pull request the issue's own row, as before tasks.
 type completionPosition struct {
 	issue          *record.Issue
+	recorded       *record.Issue
+	taskState      record.TaskState
 	treeGeneration uint64
 	lingers        bool
 	task           string
-	ofTask         string
 	noStep         bool
 	branch         string
 	pass           int
@@ -96,22 +99,29 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 		if row.StepTask != "" {
 			stepClaim = row.Claim
 		}
-		pos := completionPosition{issue: issue, treeGeneration: root.Generation, lingers: root.Lingers(), branch: claim.IssueBranch(key),
+		pos := completionPosition{issue: issue, recorded: issue, treeGeneration: root.Generation, lingers: root.Lingers(), branch: claim.IssueBranch(key),
 			lastHandoff: record.PhaseRowOf(rows, claim.RoleImplementer).LastHandoff, entry: row.Entry, entryMovedBack: row.EntryMovedBack,
 			completed: row.Completed(), stepClaim: stepClaim}
 		counts := record.ImplementerCounts(rows)
 		if stored != nil {
-			task, act, ok, err := s.completingTask(ctx, tx, *issue, stored, rows, completing)
-			switch {
-			case err != nil:
-				return err
-			case !ok:
+			task, ok := completingTask(*issue, stored, rows, completing)
+			if !ok {
 				pos.noStep = true
-			default:
-				standing := *issue
-				standing.Phase, standing.Hold = standingOfTask(*issue, task, act)
-				pos.issue, pos.task, pos.ofTask, pos.branch = &standing, task.Task, task.Task, task.BranchOf(key)
-				counts = task.Counts
+			} else {
+				pos.task, pos.taskState, pos.branch, counts = task.Task, task.State, task.BranchOf(key), task.Counts
+				// A completion of a plan of several tasks is keyed and judged where its task
+				// stands, by the rule the workflow reads its copy of the issue for that task with
+				// (record.StandingOfTask), on the line that task walks, read from the plan as the
+				// workflow reads it (walkOfTask): a task whose agent runs no step, a late report, a
+				// step that waits or a stopped task among them, stands where its own place puts it.
+				// An issue whose plan holds one task is keyed and judged where it stands itself, as
+				// before tasks, wherever its task stands.
+				if len(stored.Tasks) > 1 {
+					merging, _ := stored.MergingTask()
+					standing := *issue
+					standing.Phase, standing.Hold = record.StandingOfTask(*issue, stored, task, record.Line(stored.Steps[task.Task], task.Task == merging))
+					pos.issue = &standing
+				}
 			}
 		}
 		pos.pass = counts.Pass
@@ -138,36 +148,22 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 }
 
 // completingTask is the task of stored, the plan of issue's run, whose step the claim completing
-// completes, and the act that task stands at, nil for a task at no act: the task of the running
-// step the claim's agent works (record.Issue.StepOfAgent), which is that act; for an agent that
-// works none, the task of the step the latest phases row of rows that names the claim runs
-// (latestStepTask), which a completion reports that arrives after its step ended or before its
-// start was delivered; and for a claim that no row names a step for, the task that merges
-// (record.StoredPlan.MergingTask), whose work a row raised before the plan is of. The act of a task
-// whose step the agent does not work is read from the act of each task (record.Store.TaskActs).
+// completes: the task of the running step the claim's agent works (record.Issue.StepOfAgent); for
+// an agent that works none, the task of the step the latest phases row of rows that names the claim
+// runs (latestStepTask), which a completion reports that arrives after its step ended or its task
+// was stopped, or before its start was delivered; and for a claim that no row names a step for, the
+// task that merges (record.StoredPlan.MergingTask), whose work a row raised before the plan is of.
 // ok is false where none of these is a task of stored: the completion is of no step of the plan.
-func (s *server) completingTask(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, rows []record.PhaseRow, completing claim.Token) (record.PlanTask, *record.RunningStep, bool, error) {
+func completingTask(issue record.Issue, stored *record.StoredPlan, rows []record.PhaseRow, completing claim.Token) (record.PlanTask, bool) {
 	_, agent, _ := completing.Cut()
 	if step, running := issue.StepOfAgent(agent); running {
-		task, ok := stored.TaskOf(step.Task)
-		return task, &step, ok, nil
+		return stored.TaskOf(step.Task)
 	}
 	id := latestStepTask(rows, completing)
 	if id == "" {
 		id, _ = stored.MergingTask()
 	}
-	task, ok := stored.TaskOf(id)
-	if !ok {
-		return record.PlanTask{}, nil, false, nil
-	}
-	acts, err := s.records.TaskActs(ctx, tx, issue)
-	if err != nil {
-		return record.PlanTask{}, nil, false, err
-	}
-	if at := slices.IndexFunc(acts, func(act record.RunningStep) bool { return act.Task == id }); at >= 0 {
-		return task, &acts[at], true, nil
-	}
-	return task, nil, true, nil
+	return stored.TaskOf(id)
 }
 
 // latestStepTask is the task of the step the latest row of rows that names token runs
@@ -186,21 +182,4 @@ func latestStepTask(rows []record.PhaseRow, token claim.Token) string {
 		return ""
 	}
 	return latest.StepTask
-}
-
-// standingOfTask is where issue stands for task alone, which stands at act (nil for a task at no
-// act), as the workflow reads a copy of the issue for one task: at the phase of its act, held from
-// it for a held or a stopped task (record.TaskStanding), and held with the issue's own hold for a
-// running task whose issue is held from that phase, a hold the release before wrote on the issue
-// alone. A task at no act, a done one and one that left stand where the issue stands: the phase of
-// a run off every act of its tasks (planning, admitted, awaiting_person, done) is the issue's, and
-// so is the phase of the issue whose plan holds that task alone.
-func standingOfTask(issue record.Issue, task record.PlanTask, act *record.RunningStep) (phase.Phase, *record.Hold) {
-	switch {
-	case act == nil || task.State == record.TaskDone || task.State == record.TaskLeft:
-		return issue.Phase, issue.Hold
-	case task.State == record.TaskRunning && issue.Hold != nil && issue.Hold.From == act.Phase:
-		return issue.Phase, issue.Hold
-	}
-	return record.TaskStanding(act.Phase, task.State, task.HoldReason)
 }

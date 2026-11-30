@@ -853,7 +853,7 @@ test("request_backward_move sends the task it names as task", async () => {
         task,
       })
     ).rejects.toThrow(
-      "request_backward_move's task is the id of a task of the issue's plan, as a is"
+      "request_backward_move's task must be the non-blank id of a task of the issue's plan"
     );
   }
   expect(worker.routes).toHaveLength(sent);

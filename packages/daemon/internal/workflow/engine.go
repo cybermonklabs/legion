@@ -1260,8 +1260,9 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	}
 	// A completion is of one task's step (completionScope), whatever the plan's count of tasks:
 	// the rest of this handler reads the copy of the issue read for that task, which stands in its
-	// own phase, and moves that task alone. A completion of a claim that runs no step of the plan
-	// is read on the plan's task that merges, whose step the refusals below judge.
+	// own phase, and moves that task alone. A completion of the role's own claim that reaches no
+	// step of the plan is read on the plan's task that merges, whose step the refusals below judge;
+	// a keyed agent's claim that reaches none is of no step, and is refused NotCurrentPhase here.
 	s, ok, err := e.completionScope(ctx, tx, *issue, fact)
 	if err != nil {
 		return intake.Result{}, err
@@ -1314,7 +1315,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	if err != nil {
 		return intake.Result{}, err
 	}
-	pr, err := e.scopePullRequest(ctx, tx, s)
+	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -3213,7 +3214,7 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	// A merged pull request refuses the move in every phase: in merging, where a root's close can
 	// wait on the rest of its tree (closeMerged), and in an earlier phase whose pull request merged
 	// early, which the architect is told of (merged).
-	pr, err := e.scopePullRequest(ctx, tx, s)
+	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -3577,7 +3578,7 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	if err != nil {
 		return intake.Result{}, err
 	}
-	pr, err := e.scopePullRequest(ctx, tx, s)
+	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
 		return intake.Result{}, err
 	}

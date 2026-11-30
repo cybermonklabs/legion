@@ -164,7 +164,7 @@ function returnTo(op: "handoff_complete" | "request_backward_move") {
 
 /** The refusal of a `task` on `request_backward_move` that is no task id: not a string, or blank. */
 const BACKWARD_TASK_REFUSAL =
-  "request_backward_move's task is the id of a task of the issue's plan, as a is";
+  "request_backward_move's task must be the non-blank id of a task of the issue's plan";
 
 /** The refusal of the fields `refused` that `op` does not take: each named, then once the fields
  * `op` takes (`takes`), so the agent's next call can be right. The one wording every `legion`
