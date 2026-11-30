@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -73,8 +75,15 @@ type searchAtCutWorld struct {
 // newSearchAtCutWorld starts the server and writes project with an issue of title and spec.
 func newSearchAtCutWorld(t *testing.T, project, title, spec string) *searchAtCutWorld {
 	t.Helper()
+	return newSearchAtCutWorldOn(t, nil, project, title, spec)
+}
+
+// newSearchAtCutWorldOn is newSearchAtCutWorld on a pool tracer traces (testServerOptions.tracer);
+// a nil tracer leaves the pool untraced.
+func newSearchAtCutWorldOn(t *testing.T, tracer pgx.QueryTracer, project, title, spec string) *searchAtCutWorld {
+	t.Helper()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: tracer})
 	issue := createInteractionIssue(t, handler, project, title, spec)
 	return &searchAtCutWorld{handler: handler, database: database, served: served, embedder: embedder, issue: issue.Key}
 }
