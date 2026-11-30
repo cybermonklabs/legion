@@ -1008,8 +1008,9 @@ func pullRequestOfTaskIn(prs []record.PullRequest, task string) *record.PullRequ
 // or whose claim failed, while its task stands at a later step - is read on the task of the step
 // whose entry wrote its claim on role's phases row (record.PhaseRow.StepTask, the step
 // record.WorkerClaim reads that claim from), else on the task that merges
-// (record.StoredPlan.MergingTask). stored is the plan of issue's run, which the caller read: the
-// plan of the scope it holds (TaskScope.plan), or its own read where it holds none. A run with no
+// (record.StoredPlan.MergingTask). That fallback uses the single task of the issue's merge until
+// merge handling uses each task's own pull request. stored is the plan of issue's run, read from
+// the caller's scope (TaskScope.plan) or read by the caller where it has no scope. A run with no
 // plan rows (stored nil) reads "", whose row is the issue's own, and each reading of a plan of one
 // task reads its one task, which holds the issue's branch (record.StoredPlan.TaskOfBranch), so
 // either reads the pull request every reader read before tasks had pull requests of their own. It

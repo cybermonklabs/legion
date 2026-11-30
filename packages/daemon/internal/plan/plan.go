@@ -299,9 +299,8 @@ func (p Plan) WriterOf(task string) Giver {
 }
 
 // Line is the phases a task walks: the phase each step runs as (RunsAs), in the steps' order, then
-// Legion's own retro and merge where the task merges, which no plan names. The work of an issue
-// merges once, at the end of the one task no task needs (Sinks), so that task alone has a retro
-// and a merge, and a task another task needs is done at its last step.
+// Legion's own retro and merge where the task merges (Merging). A task that does not merge ends
+// at its last step.
 func Line(steps []Step, merges bool) []phase.Phase {
 	line := make([]phase.Phase, 0, len(steps)+2)
 	for _, step := range steps {

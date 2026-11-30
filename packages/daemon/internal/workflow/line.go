@@ -18,7 +18,7 @@ import (
 // Walk is the line of phases one task of an issue's run walks, and where that task stands on it. A
 // run with plan rows (record.Store.Plan at the issue's generation) walks the line of each of its
 // tasks' steps (record.Line): each step runs as the phase of its role, then Legion's own retro and
-// merge where the task is the one that merges (Merges). A run with none, which is every issue that
+// merge where the task's work merges by itself (Merges). A run with none, which is every issue that
 // ran before plan rows existed, walks today's line, phase.Order, as the steps of the task default
 // (todaysSteps), with Stored false, and its table is Table, row for row. Every behaviour that
 // differs from today reads Stored and nothing else; the steps of both are read the same way
@@ -47,10 +47,9 @@ type Walk struct {
 	// Line is the phases the task walks: one for each step, then retro and merging where the task
 	// merges.
 	Line []phase.Phase
-	// Merges says whether the task is the task of the plan in force whose work is the issue's that
-	// merges (record.StoredPlan.MergingTask, the one task no task needs), so its line ends with
-	// Legion's retro and merge; a task another task needs is done at its last step. It is true for
-	// a run with no plan rows and for a plan of one task.
+	// Merges says whether the task's work merges by itself under the plan in force
+	// (record.StoredPlan.Merging). Its line then ends with Legion's retro and merge; otherwise
+	// it ends at the task's last step. It is true for a run with no plan rows.
 	Merges bool
 	// State and Place are where the task stands (record.PlanTask); zero where the run has no
 	// plan rows, whose place is the issue's phase alone.
@@ -114,7 +113,7 @@ func walksOf(key string, stored *record.StoredPlan) []Walk {
 	if stored == nil {
 		return []Walk{todaysWalk()}
 	}
-	merging, _ := stored.MergingTask()
+	merging := stored.Merging()
 	walks := make([]Walk, len(stored.Tasks))
 	for at, task := range stored.Tasks {
 		walks[at] = walkOfTask(key, stored, task, merging)
@@ -122,10 +121,11 @@ func walksOf(key string, stored *record.StoredPlan) []Walk {
 	return walks
 }
 
-// walkOfTask is the walk of task, a task of stored, the plan of the issue keyed key, whose task
-// that merges is merging (record.StoredPlan.MergingTask), "" for none.
-func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, merging string) Walk {
-	steps, merges := stored.Steps[task.Task], task.Task == merging
+// walkOfTask is the walk of task, a task of stored, the plan of the issue keyed key.
+// merging lists the tasks whose work merges by itself (record.StoredPlan.Merging).
+func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, merging []string) Walk {
+	steps := stored.Steps[task.Task]
+	merges := slices.Contains(merging, task.Task)
 	return Walk{Stored: true, Task: task.Task, Branch: task.BranchOf(key), Text: task.BlockText, Steps: steps, Needs: task.Needs,
 		Line: record.Line(steps, merges), Merges: merges, State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
 		HoldReason: task.HoldReason, HeldStart: task.HeldStart, Wait: task.StepWait, WaitSince: task.StepWaitSince, Version: stored.Version}

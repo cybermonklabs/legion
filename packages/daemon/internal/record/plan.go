@@ -375,13 +375,10 @@ func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
 	return p.Tasks[at], true
 }
 
-// MergingTask is the task of p whose work is the issue's that merges: the one task no task needs
-// (plan.Sinks), whatever the plan's count of tasks, and none (false) where the plan holds no task,
-// or more than one task no task needs, which plan.Supported refuses. It is the one rule by which
-// the record reads the task that merges: the read of an issue's merge pull request
-// (MergePullRequest), the task that takes the issue's branch before its start
-// (takesIssueBranch) and the line of each task (Line), whose retro and merge are that task's
-// alone (Running, and the workflow's walk of each task, Walk.Merges).
+// MergingTask returns the single task no task needs (plan.Sinks), or false if there is no unique
+// one. This is the fallback for reads of the issue's merge pull request and its branch before a
+// task starts, until merge handling uses each task's own pull request. For the tasks that merge
+// under the plan in force, use Merging.
 func (p *StoredPlan) MergingTask() (string, bool) {
 	tasks := make([]plan.Task, len(p.Tasks))
 	for i, row := range p.Tasks {
@@ -411,9 +408,10 @@ func (p *StoredPlan) HoldsStarts() bool {
 // alone. It started (unstarted), as a task a release before tasks had branches of their own did,
 // on that branch; each start now gives a task its branch (AssignTaskBranch, which counts the
 // issue's branch given while a started task holds none). Or it has not started and takes the
-// issue's branch at its first start (takesIssueBranch). Any other task that has not started was
-// given no branch, and its first start can give it another than the issue's, so it holds none: no
-// pull request on the issue's branch is its own before then. A started task holds the branch
+// issue's branch at its first start (takesIssueBranch), a prediction that needs the issue's one
+// merge task (MergingTask). Any other task that has not started was given no branch, and its
+// first start can give it another than the issue's, so it holds none: no pull request on the
+// issue's branch is its own before then. A started task holds the branch
 // before one that has not. In the daemon a row of a started task holds no branch only for that
 // task of the release before, which ran plans of one task (plan.Supported); where several such
 // started tasks hold the branch, it is no one task's, and the answer is none.
@@ -457,6 +455,7 @@ func (p StoredPlan) TaskOfBranch(issueKey, branch string) (string, bool) {
 // of the issue's work and its first start is the generation's first, which AssignTaskBranch gives
 // the issue's branch. A plan whose task that merges needs another starts that other first, and
 // which of its tasks starts first is not known before then.
+// With several merging tasks there is no single merge task from which to predict that branch.
 func takesIssueBranch(task PlanTask, merging string, ok bool) bool {
 	return ok && merging == task.Task && len(task.Needs) == 0
 }
@@ -497,7 +496,7 @@ func (t *PlanTask) Block() plan.Task {
 
 // Line is the line of phases a task on steps walks (plan.Line): the phase each step's role runs
 // as (plan.RunsAs) in the steps' order, step for a role the deployment defines, then the retro and
-// the merge where the task merges (merges: it is its plan's task that merges, MergingTask).
+// the merge where the task merges (StoredPlan.Merging).
 func Line(steps []PlanStep, merges bool) []phase.Phase {
 	return plan.Line(NamedSteps(steps), merges)
 }
@@ -552,7 +551,7 @@ func PhaseAt(line []phase.Phase, place TaskPlace, state TaskState) phase.Phase {
 // running task with no role.
 func (p *StoredPlan) Running() ([]RunningStep, error) {
 	var running []RunningStep
-	merging, merges := p.MergingTask()
+	merging := p.Merging()
 	for _, task := range p.Tasks {
 		if !task.State.RunningOrHeld() {
 			continue
@@ -560,7 +559,7 @@ func (p *StoredPlan) Running() ([]RunningStep, error) {
 		var role claim.Role
 		if task.Place.Started() {
 			steps := p.Steps[task.Task]
-			at := PhaseAt(Line(steps, merges && task.Task == merging), task.Place, task.State)
+			at := PhaseAt(Line(steps, slices.Contains(merging, task.Task)), task.Place, task.State)
 			role = phase.RoleFor(at)
 			if at == phase.Step {
 				role = claim.Role(steps[task.Place.Position-1].Role)
