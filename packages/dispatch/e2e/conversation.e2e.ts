@@ -1357,9 +1357,9 @@ test("the editor keeps a cited passage's id when its whole text is typed over", 
 
 // The read mark clears about a second after the Conversation opens. A `New` mark with a block of
 // its own would drop every card under it by that block's height as it went, under a finger
-// already reaching for one; the two placements that used to take such a block are a comment's
-// thread card and an ask's card, and a message's mark, which shares the card's own byline, is
-// here as the control.
+// already reaching for one. A comment's thread card and an ask's card draw no line to carry the
+// mark, so it hangs over the card's corner; a message's mark, which shares the card's own byline,
+// is here as the control.
 test("clearing a conversation's New mark moves no card @phone", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "New mark layout" });
@@ -1405,8 +1405,7 @@ test("clearing a conversation's New mark moves no card @phone", async ({ browser
     await expect(marks).toHaveCount(0);
     // Every card stands where it stood, over the three the page drew: a page that drew none of
     // them, or that lost one as the mark went, would leave this clause nothing of the row's
-    // subject to compare (dispatch://INFRA-341, the pairing every universal clause of a check
-    // takes).
+    // subject to compare.
     const after = await boxes();
     expectNoneOf(
       after.map((card, at) => ({ now: card, was: before[at] })),

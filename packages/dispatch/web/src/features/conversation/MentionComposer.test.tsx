@@ -1632,8 +1632,8 @@ test("opening the picker refetches the live agents", async () => {
   }
 });
 
-// INFRA-341 (R7). A session's last activity is a relative `<Timestamp>`, as every other surface
-// shows a time, with the exact time on its `title` - never the full locale date it used to be.
+// A session's last activity is a relative `<Timestamp>`, as every other surface shows a time,
+// with the exact time on its `title`.
 test("the mention picker shows a session's last activity as a relative timestamp", async () => {
   const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
@@ -1656,8 +1656,8 @@ test("the mention picker shows a session's last activity as a relative timestamp
   }
 });
 
-// INFRA-341 (R7). The folder stays in the text the filter reads once the detail line splits the
-// time out of it: typing a session's directory still finds that session and nothing else.
+// The folder stays in the text the filter reads once the detail line splits the time out of it:
+// typing a session's directory still finds that session and nothing else.
 test("typing a session's folder finds it in the mention picker", async () => {
   const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner, worker]);

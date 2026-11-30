@@ -183,8 +183,8 @@ test("the card opens only after the hover delay, loads populated, and closes whe
   }
 });
 
-// INFRA-341 (R7). The server's statuses are not the client's list: one the client does not know
-// is shown on the card as the server wrote it (`statusText`), never as an empty pill.
+// The server's statuses are not the client's list: one the client does not know is shown on the
+// card as the server wrote it (`statusText`), never as an empty pill.
 test("the card shows a status the client does not know as the server wrote it", async () => {
   const getIssue = spyOn(api, "getIssue").mockResolvedValue({
     ...issue("CORE-1", "Design decision"),

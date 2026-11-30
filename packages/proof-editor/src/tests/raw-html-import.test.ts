@@ -27,9 +27,10 @@ function blocksOf(doc: ProseMirrorNode): string[] {
 }
 
 /**
- * Five bodies of the kind the dashboard showed raw before this policy: an agent's reply to an
- * ask, formatted Markdown ending in the `<!-- legion: … -->` footer its session appends. Each is
- * written here rather than copied from production, which this public repository would then hold.
+ * Five bodies of the kind the dashboard draws as their own source without this policy: an
+ * agent's reply to an ask, formatted Markdown ending in the `<!-- legion: … -->` footer its
+ * session appends. Each is written here rather than copied from production, which this public
+ * repository would then hold.
  */
 const ASK_REPLIES = [
   'Taking **option B**: the migration runs in one transaction, so a failed step leaves no half-written table.\n\n<!-- legion: {"session":"01HQ8F3K2M4N5P6Q7R8S9T0V","phase":"implementer"} -->',
@@ -109,7 +110,7 @@ await test("with rawHtml 'text', an opener the body leaves open or re-forms at a
 
 await test("with rawHtml 'text', a comment that closes against its own opener keeps what follows it", async () => {
   const { parseMarkdown } = await createHeadlessProof();
-  // Three comment shapes the closer searched for after the opener's fourth character read
+  // Three comment shapes a closer searched for after the opener's fourth character would read
   // otherwise than a browser does, each swallowing the words after it. A browser's tokenizer
   // ends a comment at the `>` of `<!-->` and at the `->` of `<!--->` (its "abrupt closing of
   // empty comment"), and CommonMark 0.31 says the same — "An HTML comment consists of
@@ -134,12 +135,9 @@ await test("with rawHtml 'text', a comment that closes against its own opener ke
 await test("with rawHtml 'text', a body of comments written against each other costs its length", async () => {
   const { parseMarkdown } = await createHeadlessProof();
   // Any commenter can write this one, and over 2,000 characters it holds the one parse worker
-  // every other body on the page waits on. Each dropped comment used to push the empty piece
-  // between it and the one before, and the walk back over the three characters of a seam then
-  // walked over every piece pushed so far: 35,000 characters cost 76 ms, 140,000 cost 2,132 ms
-  // and these 280,000 cost 7,712 ms, against the 6 ms they cost now (dispatch://INFRA-341,
-  // R11). The bound is ten times under what this row cost before and a hundred times over what
-  // it costs now, so what fails it is the n² and not a slow machine.
+  // every other body on the page waits on, so the scan must be linear in the body's length. A
+  // linear scan reads these 280,000 characters in milliseconds and an n² one takes seconds, so a
+  // bound of a second fails the n² and not a slow machine.
   const body = '<!---->'.repeat(40000);
   const began = performance.now();
   const drawn = blocksOf(parseMarkdown(body, 'space', 'text')).join('|');
@@ -182,7 +180,7 @@ await test('each policy keeps its own parser: one policy\'s parse never serves t
   );
 });
 
-await test("with rawHtml 'text', each ask reply that showed raw now formats with no comment in it", async () => {
+await test("with rawHtml 'text', each agent's ask reply formats with no comment in it", async () => {
   const { parseMarkdown } = await createHeadlessProof();
   for (const reply of ASK_REPLIES) {
     const where = JSON.stringify(reply.slice(0, 40));

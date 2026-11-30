@@ -297,8 +297,8 @@ test("a headline writes a reference it has not read as written, keeps one in cod
 });
 
 // A title or tooltip made from a body is that body projected to one line, so it reads the raw
-// HTML in one as the body does (INFRA-341 R5): the `<!-- legion: … -->` footer an agent appends
-// draws as nothing, where the whole headline used to read as the body's own source.
+// HTML in one as the body does: the `<!-- legion: … -->` footer an agent appends draws as
+// nothing.
 test("a headline of a body holding the Legion footer reads its words with no comment in them", async () => {
   const footer = '<!-- legion: {"session":"01HQ8F3K2M4N5P6Q7R8S9T0V","phase":"retro"} -->';
   const view = render(<Headline markdown={`**Retro** complete.\n\n${footer}`} max={60} />);

@@ -21,18 +21,16 @@ export interface NoneOf<T> {
 /**
  * None of `items` is the thing `matched` names, and there were at least `amongAtLeast` of them.
  *
- * Every universal clause of a check takes this pairing (dispatch://INFRA-341). "Every near
- * diagram drew" is true of a body with no near diagram; "no box of the chrome is on the
- * reader's screen" is true of a page that drew no chrome; "no main-thread task is over half a
- * second" is true of a reading whose observer collected nothing. In each case the row goes
- * green while measuring nothing of its subject, and goes on going green after the thing it
- * watches has been renamed or has stopped being drawn at all - which is the one failure a
- * suite cannot report, because nothing fails.
+ * Every universal clause of a check takes this pairing. "Every near diagram drew" is true of a
+ * body with no near diagram; "no box of the chrome is on the reader's screen" is true of a page
+ * that drew no chrome; "no main-thread task is over half a second" is true of a reading whose
+ * observer collected nothing. In each case the row goes green while measuring nothing of its
+ * subject, and goes on going green after the thing it watches has been renamed or has stopped
+ * being drawn at all - which is the one failure a suite cannot report, because nothing fails.
  *
- * Writing the count by hand works and was how the rows that needed it were written, but it is
- * two assertions a reader has to see the connection between, and the connection is what gets
- * dropped when a clause is copied into the next row. Here the count cannot be dropped: the
- * clause does not compile without it.
+ * Writing the count by hand works, but it is two assertions a reader has to see the connection
+ * between, and the connection is what gets dropped when a clause is copied into the next row.
+ * Here the count cannot be dropped: the clause does not compile without it.
  *
  * Both failures name the count, because the count is what tells a reader which of the two went
  * wrong - a row that measured nothing has a different cause than a row that measured plenty and

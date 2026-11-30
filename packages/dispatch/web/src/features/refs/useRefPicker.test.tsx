@@ -32,6 +32,7 @@ import {
   REF_PICKER_WORDS,
   type RefPickerInsertion,
   type RefPickerKind,
+  type RefPickerRow,
 } from "./ref-picker";
 import { refPickerTest as test } from "./ref-picker-fixture";
 import { useRefPicker } from "./useRefPicker";
@@ -188,11 +189,20 @@ afterEach(() => {
 /**
  * A plain `<textarea>` host for the picker: it owns the text and the caret, hands the picker
  * each key, and applies the insertion the picker answers with. The three real hosts do the same
- * with their own documents, which is what this interface is for.
+ * with their own documents, which is what this interface is for. `onRows` is handed the rows the
+ * picker answers on each render, for a row that reads what the list does not draw: a row's
+ * `label`, where the list draws its tree's words in its place.
  */
-function Host({ issueKey }: { issueKey?: string }): ReactNode {
+function Host({
+  issueKey,
+  onRows,
+}: {
+  issueKey?: string;
+  onRows?: (rows: readonly RefPickerRow[]) => void;
+}): ReactNode {
   const [draft, setDraft] = useState({ caret: 0, text: "" });
   const picker = useRefPicker({ caret: draft.caret, issueKey, text: draft.text });
+  onRows?.(picker.groups.flatMap((group) => group.rows));
   const write = (insertion: RefPickerInsertion) => {
     const next = applyInsertion(draft.text, insertion);
     setDraft(next);
@@ -227,11 +237,14 @@ const answerSearch = async (query: string): Promise<SearchResponse> =>
 function renderHost({
   agents = [planner, worker],
   noIssue = false,
+  onRows,
   searchAnswer = answerSearch,
 }: {
   agents?: Agent[];
   /** The box belongs to no issue: it offers everyone who has signed in. */
   noIssue?: boolean;
+  /** Handed the rows of every render of the host (`Host`). */
+  onRows?: (rows: readonly RefPickerRow[]) => void;
   searchAnswer?: typeof api.search;
 } = {}): Pane {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue(agents);
@@ -247,7 +260,7 @@ function renderHost({
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <Host issueKey={noIssue ? undefined : "CORE-1"} />
+        <Host issueKey={noIssue ? undefined : "CORE-1"} onRows={onRows} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -1099,9 +1112,9 @@ test("a hit's row drawn as written is cut where no reference crosses the cut", a
   );
 });
 
-// R1 of INFRA-6233: a comment or message hit's fallback label (drawn before the reader's engine
-// answers and wherever the server sent no tree, and read by `matchesQuery`) drops HTML comments
-// such as Legion's footer through proof-editor's own rule, while a document hit keeps its name.
+// A comment or message hit's fallback label (drawn before the reader's engine answers and
+// wherever the server sent no tree) drops HTML comments such as Legion's footer through
+// proof-editor's own rule, while a document hit keeps its name.
 test("a comment or message hit's label drops Legion's footer, and a document hit keeps its name", async () => {
   const user = userEvent.setup();
   const footer =
@@ -1146,5 +1159,39 @@ test("a comment or message hit's label drops Legion's footer, and a document hit
       "Comments: I saw the relay drop one",
       "Messages: The relay is back",
     ])
+  );
+});
+
+// A `<!--` in a code span is the characters a body shows, so it opens no comment in a label
+// either. A comment hit keeps the words after it: in the words of its tree, where the server sent
+// one, and in its snippet as written where it sent none, which still drops the comment outside
+// code.
+test("a comment hit whose snippet holds `<!--` in a code span keeps the words after it in its label", async () => {
+  const user = userEvent.setup();
+  const snippet = "Write `&lt;!--` to open a <mark>comment</mark> and `--&gt;` to close it";
+  const footer = "&lt;!-- legion: {&#34;session&#34;:&#34;s1&#34;} --&gt;";
+  const labels = new Map<string, string>();
+  renderHost({
+    onRows: (rows) => {
+      for (const row of rows) labels.set(row.id, row.label);
+    },
+    searchAnswer: async () =>
+      searchResponse([
+        commentHit(1, snippet, displayTree("Write `<!--` to open a comment and `-->` to close it")),
+        commentHit(2, `${snippet}\n\n${footer}`),
+      ]),
+  });
+
+  const comment = await field();
+  await user.click(comment);
+  await user.keyboard("#comment");
+  await waitFor(() =>
+    expect(drawnRows()).toContain("Comments: Write `<!--` to open a comment and `-->` to close it")
+  );
+  expect(labels.get("ref-picker-comment-comment-1")).toBe(
+    "Write <!-- to open a comment and --> to close it"
+  );
+  expect(labels.get("ref-picker-comment-comment-2")).toBe(
+    "Write `<!--` to open a comment and `-->` to close it"
   );
 });

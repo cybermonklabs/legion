@@ -190,7 +190,7 @@ function RowAgent({
  * into (`PlainText`), since a row is an option the reader takes, which holds no link: its
  * formatting gone and each reference read as its target's name, never the Markdown it is written
  * in. Until the reader's engine answers, and for a row the server sent no tree for, it draws
- * `label`, the words as written, which `headRefs` cut where no reference crosses the cut.
+ * `label` (`RefPickerRow.label`), which `headRefs` cut where no reference crosses the cut.
  */
 export function RefRowLabel({
   marks,
@@ -218,6 +218,39 @@ export function RefRowLabel({
 }
 
 /**
+ * A party's detail, then when its session was last seen as the `<Timestamp>` every other relative
+ * time on the page is, after a ` · ` unless the detail is empty: a picker row's detail line
+ * (`RefRowDetail`) and the line New thread's chooser draws under a party
+ * (`issue-page/threads/NewThread.tsx`). `children` draws the detail where it is more than its
+ * words, as a role's row draws its holder as an agent; `now` is the clock reading a host's own
+ * text of the same time is measured from (`TimestampProps.now`).
+ */
+export function DetailAndSeen({
+  children,
+  detail,
+  now,
+  seen,
+}: {
+  children?: ReactNode;
+  detail: string;
+  now?: number;
+  /** When the session was last seen, ISO; a line with none draws the detail alone. */
+  seen?: string;
+}): ReactNode {
+  return (
+    <>
+      {children ?? detail}
+      {seen === undefined ? null : (
+        <>
+          {detail === "" ? null : " · "}
+          <Timestamp at={seen} now={now} />
+        </>
+      )}
+    </>
+  );
+}
+
+/**
  * A row's detail line, in both the hosts that draw the picker's rows: cut to the row's width,
  * with what it reads whole on its `title` for a pointer reader to hover for what was cut. A
  * surface with no tooltips (the issue page) carries no `title` for it (`useTooltips`), so there
@@ -225,8 +258,8 @@ export function RefRowLabel({
  * holds the role, which it draws as an agent (`RowAgent`), its state mark in `marks`. A party's
  * row ends it with when that session was last seen (`RefPickerRow.seen`), in either form, drawn
  * as the `<Timestamp>` every other relative time on the page is: the relative words, the exact
- * time on its `title` (dispatch://INFRA-341, R7). Where the line has a `title`, it ends in the
- * same relative words, so the line follows the tick `<Timestamp>` follows (`useRelativeTimeTick`)
+ * time on its `title` (`DetailAndSeen`). Where the line has a `title`, it ends in the same
+ * relative words, so the line follows the tick `<Timestamp>` follows (`useRelativeTimeTick`)
  * and hands its `<Timestamp>` the clock reading the line's `title` is measured from: the two say
  * the same thing, on one subscription. A row with no detail draws its time alone, and one with
  * neither draws no line.
@@ -247,22 +280,14 @@ export function RefRowDetail({
   if (row.detail === "" && row.seen === undefined) return null;
   const now = Date.now();
   const words = (
-    <>
+    <DetailAndSeen detail={row.detail} now={now} seen={row.seen}>
       {row.kind === "role" && row.agent !== undefined ? (
         <>
           <RowAgent agent={row.agent} marks={marks} />
           {row.detail.slice(row.agent.words.length)}
         </>
-      ) : (
-        row.detail
-      )}
-      {row.seen === undefined ? null : (
-        <>
-          {row.detail === "" ? null : " · "}
-          <Timestamp at={row.seen} now={now} />
-        </>
-      )}
-    </>
+      ) : null}
+    </DetailAndSeen>
   );
   if (!tooltips) {
     return (

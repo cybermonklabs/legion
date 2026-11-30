@@ -317,9 +317,9 @@ test("changing a decision block's answer rewrites the block in the document", as
   }
 });
 
-// R6: a reply on the answers page is Markdown its author wrote, formatted and then cut, rather
-// than a first block with every later one flattened behind it. Three rendered lines, clamped by
-// the browser, so a long reply says there is more without the row growing to hold it.
+// A reply on the answers page is Markdown its author wrote, formatted and then cut, rather than
+// a first block with every later one flattened behind it. Three rendered lines, clamped by the
+// browser, so a long reply says there is more without the row growing to hold it.
 test("the answers page formats a reply and clamps it to three lines", async ({
   browser,
 }, testInfo) => {

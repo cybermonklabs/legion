@@ -191,9 +191,9 @@ test("an Activity row pins into the review margin and unpins from it", async ({ 
   }
 });
 
-// R6: a question an agent wrote is Markdown wherever the reader meets it. The Activity line
-// and the margin's event line for the edit each format it at one line, so neither leaks the
-// `**`, the list dash or the backticks its author typed.
+// A question an agent wrote is Markdown wherever the reader meets it. The Activity line and the
+// margin's event line for the edit each format it at one line, so neither leaks the `**`, the
+// list dash or the backticks its author typed.
 
 /** The question the ask is edited into: a whole little document, bold words, a list and a
  *  fenced command, so a line drawing it as its source would leak one of them. */

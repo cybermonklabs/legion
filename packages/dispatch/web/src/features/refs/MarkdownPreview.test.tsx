@@ -454,7 +454,7 @@ test("a body the engine cannot parse shows its literal text, led, and never as H
   }
 });
 
-test("a body holding raw HTML shows its characters and never as HTML (INFRA-341)", async () => {
+test("a body holding raw HTML shows its characters and never as HTML", async () => {
   // A comment holding `<script>alert(1)</script> astrolabe <mark>x</mark>`: a text Dispatch has
   // no stored reading of, so the preview parses it as a body. The raw HTML is the characters
   // its author typed, and the body is not the fallback.

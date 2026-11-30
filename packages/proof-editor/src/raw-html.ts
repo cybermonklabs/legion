@@ -58,9 +58,7 @@ function dropFromEnd(kept: string[], count: number): void {
  * at the `->` of `<!--->` (its "abrupt closing of empty comment"), and CommonMark 0.31 says the
  * same: "An HTML comment consists of `<!-->`, `<!--->`, or `<!--`, a string of characters not
  * including the string `-->`, and `-->`" (the Raw HTML section; micromark reads both shapes in
- * `html-text.js`, whose `commentEnd` state ends at a `>` the moment the opener is read). The
- * closer searched for after the fourth character alone dropped the `shown` of `<!-->shown` and
- * of `<!--->shown`, which a browser and remark both show (dispatch://INFRA-341, R11).
+ * `html-text.js`, whose `commentEnd` state ends at a `>` the moment the opener is read).
  *
  * One scan, over the `--` either closer opens with, rather than one `indexOf` per closer: a
  * value that holds no `--!>` - which is almost every value - would otherwise be read to its end
@@ -98,10 +96,8 @@ function afterTheCloser(value: string, at: number): number {
  * empty piece would be one of them: between two comments written against each other there is
  * nothing to keep, and a piece kept for it would stand between the seam and the characters
  * before it, so the walk back over three characters would be a walk over every comment dropped
- * so far. `"<!---->".repeat(m)` in one `html` node, which any commenter can write, cost 35,000
- * characters 76 ms, 140,000 characters 2,132 ms and 280,000 characters 7,712 ms; the same
- * three cost 4 ms, 7 ms and 6 ms with the empty piece left out and the one closer scan below
- * (dispatch://INFRA-341, R11). The scan is linear in the value's length.
+ * so far. Any commenter can write `"<!---->".repeat(m)` in one `html` node, so the scan must stay
+ * linear in the value's length.
  */
 export function withoutComments(value: string): string {
   if (!value.includes(OPENER)) return value;
@@ -172,7 +168,7 @@ export function withoutComments(value: string): string {
  * A node whose children this leaves alone keeps the array it had. This runs over every node of
  * every body on the page and in the parse worker, and the overwhelming majority of bodies hold
  * no raw HTML at all, so the copy is made only once a child has actually changed - the 16,000
- * nodes of an 8,000-item list cost no array each (dispatch://INFRA-341, R11).
+ * nodes of an 8,000-item list cost no array each.
  */
 function rewrite(node: MdastNode): void {
   const children = node.children;

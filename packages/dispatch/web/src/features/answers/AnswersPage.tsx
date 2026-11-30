@@ -146,7 +146,6 @@ function AnswerRow({
           )}
         </div>
       ) : null}
-      {/* Draw the reply as a three-line quote with live links, without block reference cards. */}
       {row.kind === "reply" && row.reply !== undefined ? (
         <div className={`mt-2 flex items-baseline gap-1 text-sm ${textPrimaryOnCanvas}`}>
           <span className={`shrink-0 font-medium ${textMutedOnCanvas}`}>

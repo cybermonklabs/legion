@@ -239,10 +239,10 @@ test("a baseline the engine refuses marks nothing", () => {
   });
 });
 
-// INFRA-341's raw-HTML policy is a parse option the body renderers pass; the version column
-// passes none, so a document's own baseline is parsed as it always was, with an HTML comment a
-// node of it, as it is a node of the document the editor holds. An unchanged version holding one
-// is therefore drawn with no marks at all.
+// The raw-HTML policy is a parse option the body renderers pass; the version column passes none,
+// so a document's own baseline is parsed with an HTML comment a node of it, as it is a node of
+// the document the editor holds. An unchanged version holding one is therefore drawn with no
+// marks at all.
 //
 // The empty marks alone cannot say that, whatever comment the version holds: an inline comment
 // adds no text to the paragraph it stands in, and a block comment a version column passing

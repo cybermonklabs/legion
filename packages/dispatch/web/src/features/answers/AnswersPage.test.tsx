@@ -195,10 +195,9 @@ test("lists the person's answers and replies newest first with time, owner, ques
   }
 });
 
-// R6 asked for the reply's formatting, not for dead links: a URL or a `dispatch://` reference
-// in a reply is one of the things the reader came to this page to follow. An Answers row is not
-// drawn inside a link or a button (`ReferenceHostIs`), so the links inside its reply preview
-// stay live (dispatch://INFRA-341).
+// A URL or a `dispatch://` reference in a reply is one of the things the reader came to this
+// page to follow. An Answers row is not drawn inside a link or a button (`ReferenceHostIs`), so
+// the links inside its reply preview stay live.
 test("a link in a reply is a link the reader can follow", async () => {
   const listMyAnswers = spyOn(api, "listMyAnswers").mockResolvedValue(
     page([

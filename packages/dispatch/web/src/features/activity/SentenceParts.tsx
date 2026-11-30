@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 
 import type { DispatchEvent, DisplayTree } from "../../api/types";
 import { type AgentPart, AgentParts, askResolutionParts } from "../refs/AgentName";
@@ -84,11 +84,10 @@ function isProse(part: SentencePart): part is ProsePart {
  * A text of the record is formatted and cut to the one line the sentence gives it
  * (`MarkdownPreview` at one line), so `**held**` reads as bold `held`, a list's items and a
  * fence's command read on that line, and a long question ends in the browser's own ellipsis
- * rather than wrapping the row (dispatch://INFRA-341, R6). A clamped preview is a box of its
- * own, which cannot sit inside a run of text, so a sentence that holds one is drawn as a row of
- * its parts: the sentence's own words sit beside the box and keep their spaces
- * (`whitespace-pre-wrap`, which a flex item's text would otherwise collapse at its edges). A
- * sentence without one is the run of text it always was.
+ * rather than wrapping the row. A clamped preview is a box of its own, which cannot sit inside a
+ * run of text, so a sentence that holds one is drawn as a row of its parts: the sentence's own
+ * words sit beside the box and keep their spaces (`whitespace-pre-wrap`, which a flex item's
+ * text would otherwise collapse at its edges). A sentence without one is a run of text.
  */
 export function SentenceParts({
   parts,
@@ -114,24 +113,21 @@ export function SentenceParts({
         />
       );
     }
-    if (quotes && typeof part === "string") {
-      return (
-        // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
-        <span className="whitespace-pre-wrap" key={index}>
-          <AgentParts
-            parts={[part]}
-            text={text === undefined ? undefined : (written) => text(written, index)}
-          />
-        </span>
-      );
-    }
-    return (
+    const words = (
       <AgentParts
-        // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
-        key={index}
         parts={[part]}
         text={text === undefined ? undefined : (written) => text(written, index)}
       />
+    );
+    return (
+      // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
+      <Fragment key={index}>
+        {quotes && typeof part === "string" ? (
+          <span className="whitespace-pre-wrap">{words}</span>
+        ) : (
+          words
+        )}
+      </Fragment>
     );
   });
   return quotes ? <span className="inline-flex max-w-full items-baseline">{drawn}</span> : drawn;

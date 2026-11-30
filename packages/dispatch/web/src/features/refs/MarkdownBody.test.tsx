@@ -868,11 +868,10 @@ test("a code span containing tag-shaped text renders the literal characters with
   }
 });
 
-// INFRA-341 R5. A body is not a document: its author writes what they like, and the parser
-// refusing the raw HTML in one used to send the whole body to the literal-text fallback, every
-// `**` showing. Of 1,481 comments measured on 2026-10-25, 14 read that way, and every one of
-// them held Legion's `<!-- legion: … -->` footer. A body now renders its Markdown: an HTML
-// comment draws as nothing, as GitHub draws it, and any other raw HTML as its own characters.
+// A body is not a document: its author writes what they like, and an agent's comment ends in
+// Legion's `<!-- legion: … -->` footer. A body renders its Markdown all the same, never the
+// literal-text fallback with every `**` showing: an HTML comment draws as nothing, as GitHub
+// draws it, and any other raw HTML as its own characters.
 const LEGION_FOOTER = '<!-- legion: {"session":"01HQ8F3K2M4N5P6Q7R8S9T0V","phase":"retro"} -->';
 
 for (const [what, markdown] of [

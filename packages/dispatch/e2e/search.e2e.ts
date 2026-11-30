@@ -294,10 +294,10 @@ test("a search hit draws no reference the comment it quotes holds in code, and n
   }
 });
 
-// R1 of INFRA-6233 reaches a search hit: a hit draws a cut of the body it was found in, so the
-// `<!-- legion: … -->` footer an agent appends to a comment, which the body itself draws as
-// nothing, must not come back as literal text in the hit's row either. The comment is short, so
-// the hit's snippet holds the whole body, footer and all, and the row reads the snippet's tree.
+// A search hit draws a cut of the body it was found in, so the `<!-- legion: … -->` footer an
+// agent appends to a comment, which the body itself draws as nothing, must not come back as
+// literal text in the hit's row either. The comment is short, so the hit's snippet holds the
+// whole body, footer and all, and the row reads the snippet's tree.
 test("a search hit of a comment that ends in Legion's footer shows the comment's words and no footer text", async ({
   browser,
 }) => {
@@ -330,9 +330,8 @@ test("a search hit of a comment that ends in Legion's footer shows the comment's
   }
 });
 
-// Second half of c-r1-search (INFRA-6233 R1): the reference picker of a writing box lists the same
-// comment hit of the search route, and its row draws the comment's plain words from snippet_tree
-// with no text of Legion's footer.
+// The reference picker of a writing box lists the same comment hit of the search route, and its
+// row draws the comment's plain words from snippet_tree with no text of Legion's footer.
 test("a reference picker row of a comment that ends in Legion's footer shows the comment's words and no footer text", async ({
   browser,
 }) => {

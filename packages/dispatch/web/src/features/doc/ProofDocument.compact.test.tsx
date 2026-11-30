@@ -12,6 +12,7 @@ import {
 } from "../../__tests__/proof-document";
 import { api } from "../../api/client";
 import { MarginProvider } from "../margin/margin-context";
+import { stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { ProofDocument } from "./ProofDocument";
@@ -77,43 +78,18 @@ test("ProofDocument keeps transport active without cursor decorations in the com
   }
 });
 
-/** A browser window `widthPx` wide whose reader set a default font of `fontPx`: every `rem` of a
- *  media query is that many pixels, as it is in a real browser, and a `px` bound is a pixel. It
- *  answers the bounds and the range form the app writes its queries in, and throws on any other,
- *  so a row cannot pass on a query it misread. */
+/** A browser window `widthPx` wide whose reader set a default font of `fontPx`: every media
+ *  query is answered as that window and that font answer it (`stubViewport`), and the page's
+ *  `clientWidth` is the window's width. */
 function stubReader(widthPx: number, fontPx: number): () => void {
-  const original = window.matchMedia;
   const clientWidth = Object.getOwnPropertyDescriptor(document.documentElement, "clientWidth");
   Object.defineProperty(document.documentElement, "clientWidth", {
     configurable: true,
     value: widthPx,
   });
-  const clause = /^\(\s*(?:(min|max)-width\s*:|width\s*(<=?|>=?))\s*(\d*\.?\d+)(px|rem)\s*\)$/;
-  window.matchMedia = ((query: string) => {
-    const matches = query.split(/\s+and\s+/i).every((part) => {
-      const read = clause.exec(part.trim());
-      if (read === null) throw new Error(`stubReader cannot read the media query "${query}"`);
-      const [, bound, range, value, unit] = read;
-      const px = Number(value) * (unit === "rem" ? fontPx : 1);
-      const operator = range ?? (bound === "min" ? ">=" : "<=");
-      if (operator === "<") return widthPx < px;
-      if (operator === "<=") return widthPx <= px;
-      if (operator === ">") return widthPx > px;
-      return widthPx >= px;
-    });
-    return {
-      addEventListener: () => {},
-      addListener: () => {},
-      dispatchEvent: () => true,
-      matches,
-      media: query,
-      onchange: null,
-      removeEventListener: () => {},
-      removeListener: () => {},
-    } as MediaQueryList;
-  }) as typeof window.matchMedia;
+  const restoreViewport = stubViewport(widthPx, { remPx: fontPx });
   return () => {
-    window.matchMedia = original;
+    restoreViewport();
     if (clientWidth === undefined) {
       Reflect.deleteProperty(document.documentElement, "clientWidth");
     } else {

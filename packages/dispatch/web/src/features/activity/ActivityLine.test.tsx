@@ -201,10 +201,9 @@ test("a renamed artifact's link lands on its new title, not on the old title tha
   }
 });
 
-// The case the old `indexOf` over the sentence's text got wrong: the quote beside the artifact
-// names it too, and the first occurrence of the name is the quoted one. The quote is a text of
-// the record (`ProsePart`), which the link is never looked for in, so the link lands on the
-// artifact the line's own words name and the quoted name stays words.
+// The quote beside the artifact names it too, and the first occurrence of the name is the quoted
+// one. The quote is a text of the record (`ProsePart`), which the link is never looked for in, so
+// the link lands on the artifact the line's own words name and the quoted name stays words.
 test("an artifact's link lands on the artifact though the quote beside it names it too", async () => {
   const event: DispatchEvent = {
     ...base,

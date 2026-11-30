@@ -93,9 +93,9 @@ test("bindRemoteMarks keeps an accepted suggestion's text when its projection ar
   }
 });
 
-// A document is not a body: INFRA-341's raw-HTML policy is a parse option its body renderers
-// pass and the document path does not, so an HTML comment in a document is a node of it and is
-// written back exactly as its author typed it. A document that lost one on every save would lose
+// A document is not a body: the raw-HTML policy is a parse option its body renderers pass and
+// the document path does not, so an HTML comment in a document is a node of it and is written
+// back exactly as its author typed it. A document that lost one on every save would lose
 // what it holds for a reader who never sees it.
 test("a document keeps an inline HTML comment byte for byte when another block is edited", async () => {
   const root = document.body.appendChild(document.createElement("div"));

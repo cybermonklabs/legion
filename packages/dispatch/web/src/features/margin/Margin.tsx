@@ -127,12 +127,10 @@ export function Margin({
   // Where the margin stands is CSS's, from the same `xl:` breakpoint the shell's `xl:flex` reads
   // (`web/src/app.tsx`): the desktop column, the rail, and the compact sheet that the wrapper's
   // `display: contents` hands to the shell. The browser applies those classes in the frame the
-  // window crosses 1280 px, and `isCompactViewport` follows a task or two later, so a layout this
-  // state chose drew a frame or two of the other layout's margin: crossing upward, the compact
-  // sheet was a full-width flex child of the desktop shell, `main` fell to almost nothing and the
-  // margin ran past the viewport (dispatch://INFRA-1630). So the state chooses what the margin
-  // holds - a column's controls, or a sheet's - and never where its box goes. A route with no
-  // margin, and a margin collapsed to its rail, draw no column; the shell pads the rail's gutter.
+  // window crosses 1280 px, and `isCompactViewport` follows a task or two later, so the state
+  // chooses what the margin holds - a column's controls, or a sheet's - and never where its box
+  // goes. A route with no margin, and a margin collapsed to its rail, draw no column; the shell
+  // pads the rail's gutter.
   const columnShown = hasMargin && !collapsed;
   return (
     <>

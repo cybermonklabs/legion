@@ -5,7 +5,7 @@
  */
 import { createIssue, createProject } from "./api";
 import { nextFrames } from "./frames";
-import { expect, type Locator, type Page, test } from "./test";
+import { type CDPSession, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 /** What one animation frame laid out, as the resize row below reads it. */
@@ -47,16 +47,12 @@ async function settledAt(page: Page, side: "compact" | "desktop"): Promise<void>
   await nextFrames(page);
 }
 
-// dispatch://INFRA-1630. The shell and the margin decided the 1280 px breakpoint on two clocks:
-// the shell's `xl:flex` is CSS, which the browser applies in the frame the window crosses, and
-// the margin's place was React state from `useMediaQuery`, which renders a task or two later.
-// Crossing upward, the margin's wrapper was still `display: contents` in that gap, so its sheet
-// was a full-width flex child of the desktop shell: `<main>` fell to almost nothing and the margin
-// ran past the viewport for one or two frames, 16 to 39 ms. A reading of the settled page never
-// sees that, so this row records every animation frame, from before the first resize to after
-// the page settled from the last, and holds each one to the layout the page settles at for that
-// frame's width: `<main>` as wide, the margin's box where it settles and inside the viewport, and
-// nothing wider than the viewport.
+// The browser applies the shell's `xl:` classes in the frame the window crosses 1280 px, and
+// `isCompactViewport` follows a task or two later, so a frame or two can draw a layout the page
+// never settles at, which a reading of the settled page never sees. So this row records every
+// animation frame, from before the first resize to after the page settled from the last, and
+// holds each one to the layout the page settles at for that frame's width: `<main>` as wide, the
+// margin's box where it settles and inside the viewport, and nothing wider than the viewport.
 // SLOW(>=2s): a whole page load, then two resizes, each read on every frame until it settles.
 test("the resize row that crosses 1280 px in both directions and reads every animation frame: no frame draws the compact margin inside the desktop shell, and main keeps its width", async ({
   browser,
@@ -156,18 +152,41 @@ test("the resize row that crosses 1280 px in both directions and reads every ani
   }
 });
 
+/**
+ * Loads the Inbox afresh at `width` px with a `font` px default font, and waits until `<main>` is
+ * drawn at that font: the page is drawn at the size the row says it reads, so a 16 px reading
+ * cannot pass for this one. Chromium's `Page.setFontSizes` sets the reader's default font, so a
+ * row that loads with it runs in Chromium. `at` names the load in the row's messages.
+ */
+async function loadAtFont(
+  page: Page,
+  cdp: CDPSession,
+  font: number,
+  width: number
+): Promise<{ at: string; main: Locator }> {
+  const at = `at ${width} px with a ${font} px default font`;
+  await cdp.send("Page.setFontSizes", { fontSizes: { fixed: 13, standard: font } });
+  await page.setViewportSize({ height: 900, width });
+  await page.goto("/");
+  const main = page.getByTestId("main-content");
+  await expect(main, `${at}: main`).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => getComputedStyle(document.documentElement).fontSize), {
+      message: `${at}: the root's font size`,
+    })
+    .toBe(`${font}px`);
+  return { at, main };
+}
+
 // The shell's two halves read one breakpoint whatever the reader's default font size. The `xl:`
-// classes that now place the sidebar, its rail and the compact bar compile to
-// `@media (width >= 80rem)`, and a media query's rem is the browser's default font size, while
-// the compact bar with its Menu is drawn only while `COMPACT_VIEWPORT_QUERY` holds, which `main`
-// writes in pixels (`web/src/features/shell/useDialog.ts`). On `main` the sidebar was drawn
-// whatever the width, so a reader who set a 20 px default font met it at 1300 and 1440 px, and a
-// reader at a 12 px font met the Menu at 1100 px. With the sidebar hidden until `xl:` and the bar
-// hidden from `xl:` on, a 20 px reader meets neither from 1280 to 1599 px, and a 12 px reader
-// neither from 960 to 1279 px: no way to the navigation is drawn at all. This row reads, at those
-// fonts inside those bands and at the browser's own 16 px either side of 1280 px, that the Menu,
-// the rail or the sidebar is drawn, on a fresh load held to its font size each time.
-// Chromium's `Page.setFontSizes` sets the reader's default font, so the row runs in Chromium.
+// classes that place the sidebar, its rail and the compact bar compile to
+// `@media (width >= 80rem)`, and a media query's rem is the browser's default font size; the
+// compact bar with its Menu is drawn while `COMPACT_VIEWPORT_QUERY` holds
+// (`web/src/features/shell/useDialog.ts`). Were that query written in pixels, a reader at a
+// 20 px default font would meet neither the sidebar nor the Menu from 1280 to 1599 px, and one at
+// 12 px neither from 960 to 1279 px. This row reads, at those fonts inside those bands and at the
+// browser's own 16 px either side of 1280 px, that the Menu, the rail or the sidebar is drawn, on
+// a fresh load held to its font size each time (`loadAtFont`).
 // SLOW(>=2s): five page loads, each at its own font size and width.
 test("a reader whose default font is 20 px or 12 px is drawn a way to the navigation at every width", async ({
   browser,
@@ -184,18 +203,7 @@ test("a reader whose default font is 20 px or 12 px is drawn a way to the naviga
       [16, 1440],
       [16, 1100],
     ] as const) {
-      const at = `at ${width} px with a ${fontSize} px default font`;
-      await cdp.send("Page.setFontSizes", { fontSizes: { fixed: 13, standard: fontSize } });
-      await page.setViewportSize({ height: 900, width });
-      await page.goto("/");
-      await expect(page.getByTestId("main-content"), `${at}: main`).toBeVisible();
-      // The page is drawn at the size the row says it reads, so a 16 px reading cannot pass for
-      // this one.
-      await expect
-        .poll(() => page.evaluate(() => getComputedStyle(document.documentElement).fontSize), {
-          message: `${at}: the root's font size`,
-        })
-        .toBe(`${fontSize}px`);
+      const { at } = await loadAtFont(page, cdp, fontSize, width);
       // One read is safe: AppShell draws main and its navigation in one commit, after the font.
       const ways = await page.evaluate(() => {
         const shown = (selector: string) =>
@@ -265,28 +273,16 @@ test("at a 20 px default font the navigation is reachable and the shell draws no
   const page = await context.newPage();
   try {
     const cdp = await context.newCDPSession(page);
-    await cdp.send("Page.setFontSizes", { fontSizes: { fixed: 13, standard: LARGE_FONT } });
     for (const width of [
       MD * LARGE_FONT - 1,
       MD * LARGE_FONT,
       XL * LARGE_FONT - 1,
       XL * LARGE_FONT,
     ]) {
-      const at = `at ${width} px with a ${LARGE_FONT} px default font`;
-      await page.setViewportSize({ height: 900, width });
-      await page.goto("/");
-      const main = page.getByTestId("main-content");
+      const { at, main } = await loadAtFont(page, cdp, LARGE_FONT, width);
       // The Inbox page's first row: its heading, which the page draws before its list arrives.
       const firstRow = page.getByRole("heading", { exact: true, level: 1, name: "Inbox" });
-      await expect(main).toBeVisible();
       await expect(firstRow).toBeVisible();
-      // The page is drawn at the size the row says it reads, so a 16 px reading cannot pass
-      // for this one.
-      await expect
-        .poll(() => page.evaluate(() => getComputedStyle(document.documentElement).fontSize), {
-          message: `${at}: the root's font size`,
-        })
-        .toBe(`${LARGE_FONT}px`);
       const menu = page.getByRole("button", { exact: true, name: "Open navigation" });
       const sidebar = page.getByRole("complementary", { exact: true, name: "Navigation" });
       const rail = page.getByRole("complementary", { exact: true, name: "Collapsed sidebar" });

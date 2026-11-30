@@ -2262,9 +2262,9 @@ test("an agent row's directory is still shown beside the longest name in use, so
 test("the Agents filters fit a phone beside a 59-character machine name, and the Machine dropdown holds the whole name @phone", async ({
   browser,
 }) => {
-  // The machine id the defect was measured against: a `<select>` sized to this one option was
-  // 591 px wide, and a 390 px phone zoomed out to 615 px to fit it. Counted here rather than
-  // trusted, since a shorter name would prove nothing about the strip's width.
+  // A 59-character machine id: a control sized to its text at this length is wider than a 390 px
+  // phone, which zooms out to fit it. Counted here rather than trusted, since a shorter name would
+  // prove nothing about the strip's width.
   const machine59 = "legion-pod-sjawhar-legion-infra-341-dispatch-web-builder-01";
   expect(machine59).toHaveLength(59);
 
@@ -2306,10 +2306,9 @@ test("the Agents filters fit a phone beside a 59-character machine name, and the
     await expect(shownAgentRows(page)).toHaveCount(2);
 
     // Nothing on the page is wider than the screen, so the browser never zooms out, and each
-    // filter fits inside that screen on its own. The three `<select>`s the defect was measured
-    // on were replaced by `MultiSelect` in #2902, in the panel the control row's one **Filter**
-    // trigger opens: a trigger reads `Machine · 1` and never an option's own text, so what is
-    // measured here is the control and not what it holds.
+    // filter fits inside that screen on its own. Each filter is a `MultiSelect` in the panel the
+    // control row's one **Filter** trigger opens: a trigger reads `Machine · 1` and never an
+    // option's own text, so what is measured here is the control and not what it holds.
     await assertPageFits(page);
     const viewport = page.viewportSize()?.width ?? 0;
     await openAgentFilters(page);
@@ -2324,8 +2323,7 @@ test("the Agents filters fit a phone beside a 59-character machine name, and the
     }
 
     // The name the control's width cuts short is one hover away, inside it: the machine filter's
-    // own option carries the whole name, and the list it is drawn in is still inside the screen,
-    // which is what the 591 px dropdown was not.
+    // own option carries the whole name, and the list it is drawn in is still inside the screen.
     const machine = agentFilter(page, "machine");
     await openAgentFilter(page, "machine");
     const option = page.getByRole("option", { exact: true, name: machine59 });

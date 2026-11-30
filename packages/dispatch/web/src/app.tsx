@@ -1039,9 +1039,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             column and rail, and the margin's (`features/margin/Margin.tsx`) - takes its display
             from an `xl:` class, the clock the shell's own `xl:flex` runs on. The browser applies
             those in the frame a window crosses the breakpoint, while `isCompactViewport` follows
-            a task or two later; a box this state placed drew a frame or two of the other layout,
-            which squeezed `<main>` to almost nothing crossing upward (dispatch://INFRA-1630). So
-            the state chooses what a box holds, and never where the box goes. */}
+            a task or two later, so a box this state placed would draw a frame or two of the other
+            layout. So the state chooses what a box holds, and never where the box goes. */}
         {isCompactViewport && !issueFrame && !inboxBarOnPhone ? (
           <header
             className={`flex items-center justify-between border-b px-3 xl:hidden ${railBorder} ${railBg} ${railText}`}

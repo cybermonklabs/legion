@@ -12,6 +12,7 @@ import { useAgents } from "../conversation/useAgents";
 import { searchResultKind, stepActive } from "../search/search-model";
 import { useAgentText } from "./AgentName";
 import { withBlock } from "./block-reference";
+import { codeRanges } from "./code-ranges";
 import { headRefs } from "./head-refs";
 import { type MentionOption, mentionOptions, stoppedRoleOptions } from "./party-options";
 import {
@@ -49,6 +50,7 @@ import {
   shortForm,
 } from "./routes";
 import { textSourceKind, textSourceOf } from "./text-references";
+import { wordsOf } from "./tree-fragment";
 
 /** How long after the last keystroke the search goes out, here and in the search palette
  *  (`features/search/SearchPalette.tsx`), so the two surfaces put the same load on the route;
@@ -118,12 +120,32 @@ function oneLine(text: string): string {
   return headRefs(text.replace(/\s+/gu, " ").trim(), REF_PICKER_TEXT_MAX, "…");
 }
 
+/** `markdown` without its HTML comments, each read only in the text its code leaves
+ *  (`codeRanges`): a `<!--` in a code span or a fence is the characters a body shows, and
+ *  `withoutComments`, which reads one raw-HTML value, would take it for an opener. */
+function withoutCommentsOutsideCode(markdown: string): string {
+  if (!markdown.includes("<!--")) return markdown;
+  let kept = "";
+  let from = 0;
+  for (const range of codeRanges(markdown)) {
+    kept += withoutComments(markdown.slice(from, range.start));
+    kept += markdown.slice(range.start, range.end);
+    from = range.end;
+  }
+  return kept + withoutComments(markdown.slice(from));
+}
+
 /** What a hit's row is called: the thing's own name where it has one, else the words that
  *  matched, which is all an ask, a comment or a message is named by - and all a hit is named by
  *  when its owner answered no title or name at all. The server marks the matched words in a
  *  snippet; a row draws the text under those marks, as its plain words where the server sent the
  *  snippet's tree (`RefPickerRow.prose`): the snippet is the record's own text, cut, so the row
- *  names the record it is, as the search palette does. */
+ *  names the record it is, as the search palette does.
+ *
+ *  `label` is what the row draws until the reader's engine answers, and where the server sent no
+ *  tree. A comment or a message is a body, whose HTML comments, Legion's footer among them, draw
+ *  as nothing: its label is the words of the tree the server read it into as a body (`wordsOf`),
+ *  and where it has no tree, its snippet with the comments outside code dropped. */
 function hitLabel(hit: SearchResult): Pick<RefPickerRow, "label" | "prose"> {
   const named =
     hit.kind === "issue" && hit.owner.kind === "issue"
@@ -135,8 +157,13 @@ function hitLabel(hit: SearchResult): Pick<RefPickerRow, "label" | "prose"> {
   const markdown = snippetSegments(hit.snippet)
     .map((segment) => segment.text)
     .join("");
+  const body = hit.kind === "comment" || hit.kind === "message";
   const label = oneLine(
-    hit.kind === "comment" || hit.kind === "message" ? withoutComments(markdown) : markdown
+    !body
+      ? markdown
+      : hit.snippet_tree === undefined
+        ? withoutCommentsOutsideCode(markdown)
+        : wordsOf(hit.snippet_tree)
   );
   const issue = hit.owner.kind === "issue" ? hit.owner.key : undefined;
   const source = textSourceOf(textSourceKind(hit.kind), hit.id, issue);

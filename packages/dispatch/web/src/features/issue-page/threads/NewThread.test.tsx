@@ -177,9 +177,9 @@ describe("New thread (R10, R11, R15)", () => {
     }
   });
 
-  // INFRA-341 (R7). A live party's last activity is the relative `<Timestamp>` the `@` picker
-  // draws after its folder, never lost from the line once the folder alone is its detail. The
-  // issue page carries no `title` (`NoTooltips`), so the exact time is the `<time>`'s `datetime`.
+  // A live party's last activity is the relative `<Timestamp>` the `@` picker draws after its
+  // folder, never lost from the line once the folder alone is its detail. The issue page carries
+  // no `title` (`NoTooltips`), so the exact time is the `<time>`'s `datetime`.
   test("the chooser shows a live party's last activity after its folder as a relative timestamp", async () => {
     const at = drawWithParties();
     const seen = new Date(Date.now() - 5 * 60_000);
