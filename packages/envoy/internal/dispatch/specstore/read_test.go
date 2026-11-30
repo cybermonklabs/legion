@@ -147,3 +147,29 @@ func TestTheReaderReadsEachNodesFactsInTheOrderTheyWereAppended(t *testing.T) {
 		t.Errorf("a node the approved spec never held reads %+v, %v; want nil", none, err)
 	}
 }
+
+// The reader refuses a repository that is not one `owner/name`. It reads each node whose address
+// starts with the repository's, so `acme` would read the nodes of acme/app as ids such as
+// app/a-bill-is-sent, and `acme/app/x` would read an empty spec as if it were one.
+func TestTheReaderRefusesARepositoryThatIsNotOneOwnerAndName(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	at := time.Date(2026, 11, 30, 7, 0, 0, 0, time.UTC)
+	seedVersion(t, database, "CORE", "acme/app", 1, specgraph.Statement{ID: "a-bill-is-sent", Text: "A bill is sent.", Kind: specgraph.Kind("behavior")}, at)
+
+	ctx := context.Background()
+	for _, repo := range []string{"acme", "acme/app/x", "acme/", "/app", ""} {
+		if state, err := Read(ctx, database.Pool, "CORE", repo); err == nil || !strings.Contains(err.Error(), "not one owner/name") {
+			t.Errorf("Read of the repository %q reads %+v, %v; want a refusal of its shape", repo, state.Nodes, err)
+		}
+		if history, err := ReadNode(ctx, database.Pool, "CORE", repo, "a-bill-is-sent"); err == nil || history != nil {
+			t.Errorf("ReadNode of the repository %q reads %+v, %v; want a refusal of its shape", repo, history, err)
+		}
+		if approved, err := Approved(ctx, database.Pool, "CORE", repo); err == nil {
+			t.Errorf("Approved of the repository %q reads %+v; want a refusal of its shape", repo, approved.Nodes)
+		}
+	}
+	if state, err := Read(ctx, database.Pool, "CORE", "acme/app"); err != nil || len(state.Nodes) != 1 {
+		t.Errorf("Read of acme/app reads %+v, %v; want its one node", state.Nodes, err)
+	}
+}

@@ -1,6 +1,6 @@
 // Package specchange reads the change request of an issue: the requirement, check and component
 // blocks of the issue's spec and Verification document, each mapped to the node of The Spec of
-// the same id (D2 of the work-units plan). A block of an issue writes The Spec's relations in
+// the same id. A block of an issue writes The Spec's relations in
 // attributes of its own, apart from what the issue's own blocks name (a check's `serves` points at
 // a requirement block of the issue): a statement's parent is `under`, the statements it supports
 // are `supports`, a check's statement is `statement`, and a component's parent is `under`. Each
@@ -38,14 +38,13 @@ var blockTypes = []string{"requirement", "check", "component"}
 // starting a line as its marker followed by a space.
 var checkFields = [...]string{"Claim:", "Procedure:", "Failing example:"}
 
-// IsSpecBlock is whether a block of type typ holds a node of The Spec.
-func IsSpecBlock(typ string) bool {
+// isSpecBlock is whether a block of type typ holds a node of The Spec.
+func isSpecBlock(typ string) bool {
 	return slices.Contains(blockTypes, typ)
 }
 
 // Block is one requirement, check or component block of an issue: its address and its text, the
-// block as a document holding it alone renders it (BlockText), from its opening line to its
-// closing one.
+// block as a document holding it alone renders it, from its opening line to its closing one.
 type Block struct {
 	Address string
 	Text    string
@@ -100,7 +99,7 @@ func fromBlock(block Block) (Proposal, []specgraph.Problem, bool) {
 	if !ok {
 		return refuse("", "bad-block-line: the line opens no block")
 	}
-	if !IsSpecBlock(name) {
+	if !isSpecBlock(name) {
 		return Proposal{}, nil, false
 	}
 	id := attrText(attrs, pmdoc.BlockIDAttr)
@@ -339,7 +338,7 @@ func Classify(request Request, approved specgraph.Approved) (changes []Change, s
 		case !held || removed || proposal.Base != current:
 			stale = append(stale, Stale{ID: proposal.ID, Base: proposal.Base, Current: current, RemovedNode: removed})
 		default:
-			text, err := VersionNode(proposal.ID, node.Versions[len(node.Versions)-1])
+			text, err := versionNode(proposal.ID, node.Versions[len(node.Versions)-1])
 			if err != nil {
 				return nil, nil, nil, err
 			}
@@ -356,13 +355,13 @@ func Classify(request Request, approved specgraph.Approved) (changes []Change, s
 	return changes, stale, problems, nil
 }
 
-// VersionNode is the node one approved version of id holds, read from its printed document. A
+// versionNode is the node one approved version of id holds, read from its printed document. A
 // problem of the schema passes, as specgraph's reader of the approved spec passes it: an approved
 // text that breaks a rule of the files, such as a check with no failing example, reads as its node,
 // so a change can name it at its base and change or remove it. Where such a problem can lose the
 // node, the reader did not compare the document with the one Print writes for its node, so this
 // compares them, as specgraph's reader does. Every other problem of the reader fails.
-func VersionNode(id string, version specgraph.ApprovedVersion) (specgraph.Node, error) {
+func versionNode(id string, version specgraph.ApprovedVersion) (specgraph.Node, error) {
 	tree, problems := specgraph.Parse(map[string][]byte{"approved": []byte(version.Document)})
 	printedFormUnchecked := slices.ContainsFunc(problems, func(p specgraph.Problem) bool { return p.Effect == specgraph.LosesNode })
 	problems = slices.DeleteFunc(problems, func(p specgraph.Problem) bool { return p.Rule == "schema" })

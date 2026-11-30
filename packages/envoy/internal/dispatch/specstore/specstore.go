@@ -1,20 +1,23 @@
-// Package specstore holds the approved spec of each spec source of a project in Dispatch's graph
-// (D3 of the work-units plan, R2): one node of kind spec_node per statement, check, component and
-// interface, addressed `<project>/<owner>/<repo>/<id>`, so an id is unique in its repository (R1)
+// Package specstore holds the approved spec of each spec source of a project in Dispatch's graph:
+// one node of kind spec_node per statement, check, component and interface, addressed
+// `<project>/<owner>/<repo>/<id>`, so an id is unique in its repository
 // and two repositories of one project keep their own. Each approved text is one value `version`
 // appended to the node - the node's fields as specgraph holds them, its version number, the time
 // of the act that wrote it and that act's provenance - and a removal one value `removed`. Nothing
 // updates or deletes a fact, so a node's history is its tuples in the order they were appended,
 // read from the one graph store. Approved builds specgraph.Approved from them, printing each
 // version's YAML document with specgraph's Print at the read, so a change of the file form
-// reprints every version, and it is the one reader of the approved spec. Apply writes a person's
-// approval of a change request.
+// reprints every version, and it is the one reader of the approved spec. The store holds no
+// mark that a statement is partly checked (specgraph.ApprovedNode's PartlyChecked), so a reader
+// of it sees each statement as fully decided by its checks. Apply writes a person's approval of a
+// change request.
 package specstore
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -38,8 +41,8 @@ const (
 const (
 	// ActApproval is a person's approval of a change request.
 	ActApproval = "approval"
-	// ActBroughtBack is a check the approval of a statement's earlier text brought back with it
-	// (R25), with that approval's provenance.
+	// ActBroughtBack is a check the approval of a statement's earlier text brought back with it,
+	// with that approval's provenance.
 	ActBroughtBack = "brought_back"
 )
 
@@ -155,8 +158,13 @@ func ReadNode(ctx context.Context, q graphstore.Queryer, project, repo, id strin
 	return state.Nodes[id], nil
 }
 
-// read is Read, of the one node id where id is not "".
+// read is Read, of the one node id where id is not "". It refuses a repo that is not one
+// `owner/name` (repoFault), since it reads every node whose address starts with the
+// repository's own.
 func read(ctx context.Context, q graphstore.Queryer, project, repo, id string) (State, error) {
+	if err := repoFault(repo); err != nil {
+		return State{}, err
+	}
 	state := State{Project: project, Repo: repo, Nodes: map[string]*History{}}
 	prefix := Address(project, repo, "")
 	rows, err := q.Query(ctx, `
@@ -205,8 +213,18 @@ func read(ctx context.Context, q graphstore.Queryer, project, repo, id string) (
 	return state, nil
 }
 
+// repoFault is why repo is not one repository `owner/name`: two parts, neither empty, with one
+// `/` between them; nil where it is one.
+func repoFault(repo string) error {
+	owner, name, found := strings.Cut(repo, "/")
+	if !found || owner == "" || name == "" || strings.Contains(name, "/") {
+		return fmt.Errorf("specstore: the repository %q is not one owner/name", repo)
+	}
+	return nil
+}
+
 // Approved is the approved spec of the repository repo of project as specgraph holds it: the one
-// reader of it (D3).
+// reader of it.
 func Approved(ctx context.Context, q graphstore.Queryer, project, repo string) (specgraph.Approved, error) {
 	state, err := Read(ctx, q, project, repo)
 	if err != nil {

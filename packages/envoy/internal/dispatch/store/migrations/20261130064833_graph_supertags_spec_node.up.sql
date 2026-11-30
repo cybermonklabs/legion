@@ -1,7 +1,7 @@
 -- 20261130064833_graph_supertags_spec_node.up.sql
 --
 -- Adds the supertag `spec_node`, the type of a node of the approved spec of a spec source of a
--- project (D3 of the work-units plan; internal/dispatch/specstore): one node per statement, check,
+-- project (internal/dispatch/specstore): one node per statement, check,
 -- component and interface, addressed `<project>/<owner>/<repo>/<id>`, whose approved texts are
 -- values appended to it. The supertag declares no block type, so it carries no version and no
 -- attribute, as the seed writes such a supertag (20261109051232), and no block type moves.
