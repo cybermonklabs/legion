@@ -120,8 +120,8 @@ type ciRun struct {
 	appSlug     string
 }
 
-// deriveCIResults answers every check CI proves among checks (validCICheck, its block and whether
-// it holds a role's result): its `ci` member, the read of the newest head, and, at each head
+// deriveCIResults answers every check CI proves among checks (validCICheck, its block alone): its
+// `ci` member, the read of the newest head, and, at each head
 // where the run that decides it passed or failed, the result derived from that run, merged into
 // the results the read loaded for it, newest first (newestResultsFirst). The heads are the head
 // of each open pull request of the issue (ciHeadsOf), each read in the repository of its own row,
@@ -136,7 +136,9 @@ type ciRun struct {
 // check none (jobResultHeads, ciCaseJobRecorded); where the read of the repository that says
 // whether such a result is of the head's did not answer, the head is unread for the check
 // (ciCaseReadFailed) and the run derives it none either. A head whose read did not end within the one
-// ciReadDeadline of the whole read is unread there alone (readCIHeads). An issue holding no check
+// ciReadDeadline of the whole read is unread there alone (readCIHeads). A result the read loaded
+// for such a check that no run of the job its ci_check names recorded, a role's or another job's,
+// counts for nothing and says why (notCountedOnCICheck). An issue holding no check
 // CI proves asks nothing of the database or of GitHub. issueKey is the route's issue, whose
 // Verification document holds the checks and whose pull request heads they are read at. Only a
 // failed read of Dispatch's own database is an error; whatever GitHub answers is a case of the
@@ -145,8 +147,9 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	var proved []provedCI
 	names := map[string]struct{}{}
 	for index := range checks {
-		if validCICheck(checks[index], holdsRoleResult(checks[index].Results)) {
+		if validCICheck(checks[index]) {
 			name := docs.CheckAttributesOfBlock(checks[index]).CICheck
+			notCountedOnCICheck(&checks[index], name)
 			proved = append(proved, provedCI{check: &checks[index], name: name})
 			names[name] = struct{}{}
 		}
@@ -290,6 +293,32 @@ func (s *server) jobResultHeads(ctx context.Context, issueKey string, proved []p
 		}
 	}
 	return at
+}
+
+// notCountedOnCICheck marks each result the read loaded for check, a check CI proves whose
+// ci_check names the job name, that no run of that job recorded, and it counts for nothing
+// (standingCommit) and says why:
+//
+//   - a role's, a row of check_results, which names no branch, where every row of
+//     ci_check_results names one (model.ResultNotCountedRoleOnCICheck). Such a row stands against
+//     a block carrying ci_check only where a document write raced the result, until the
+//     settlement that holds the block to the fourth rule (docs.CICheckRuleIn) takes that ci_check
+//     off;
+//   - a CI job's whose run, its check run's name, is not name (model.ResultNotCountedAnotherJob).
+//     The check's digest covers its ci_check, and the record route holds the job's check run to
+//     the ci_check of the reading it records against (refuseResultOfAnotherRecorder), so this is
+//     the second line of that binding.
+//
+// It runs before the derived results are merged in, so those are never marked.
+func notCountedOnCICheck(check *model.CheckBlock, name string) {
+	for index := range check.Results {
+		switch result := &check.Results[index]; {
+		case result.Branch == "":
+			result.NotCounted = model.ResultNotCountedRoleOnCICheck
+		case result.Run != name:
+			result.NotCounted = model.ResultNotCountedAnotherJob
+		}
+	}
 }
 
 // ciHeadsOf is the heads a check CI proves is read at: the head of each open pull request of

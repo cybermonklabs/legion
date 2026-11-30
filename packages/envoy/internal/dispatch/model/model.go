@@ -2003,6 +2003,18 @@ const (
 	PassSubjectReasonReadFailed = "read_failed"
 )
 
+// ResultNotCountedRoleOnCICheck is why a role's result of a check CI proves counts for nothing
+// (CheckResult.NotCounted): only that check's CI job records its result. The kind of a check is its
+// block's at each read, and such a row stands against a block carrying ci_check only when a
+// document write raced the result, until the settlement that holds the block to the fourth rule
+// takes that ci_check off. A reader prints it after "It counts for nothing: ".
+const ResultNotCountedRoleOnCICheck = "a role recorded it, and only a run of the CI job its ci_check names records the result of a check CI proves"
+
+// ResultNotCountedAnotherJob is why a CI job's result of a check CI proves counts for nothing when
+// the job that recorded it (CheckResult.Run, its check run's name) is not the job the check's
+// ci_check names now. A reader prints it after "It counts for nothing: ".
+const ResultNotCountedAnotherJob = "a run of another CI job recorded it, and only a run of the CI job its ci_check names records the result of a check CI proves"
+
 // ResultCommitStands is where one result's commit stands against what its check compared with:
 // CommitAtBasis with the basis it matched, CommitOtherCommit, or CommitUnknown with the reason
 // (ReasonRepositoryUnreadable, ReasonReadFailed). It says nothing about the check's words,
@@ -2167,9 +2179,12 @@ type CheckResult struct {
 	// use. It is set on a result a CI job recorded and on no other, and left out of the JSON
 	// wherever it is nil: a role's result and a derived result carry none.
 	Attestation *ResultAttestation `json:"attestation,omitempty"`
-	// NotCounted is why this result counts for nothing, where it does. No surface counts such a
-	// result as evidence, a reader prints it after "It counts for nothing: ", and it is left out of
-	// the JSON on every result that counts.
+	// NotCounted is why this result counts for nothing, where it does: a role's result of a check
+	// CI proves (ResultNotCountedRoleOnCICheck), a CI job's result of another job
+	// (ResultNotCountedAnotherJob), or a reading of a live system outside the current deploy's
+	// build or interval (api's markNotCounted). No surface counts such a result as evidence, a
+	// reader prints it after "It counts for nothing: ", and it is left out of the JSON on every
+	// result that counts.
 	NotCounted string `json:"not_counted,omitempty"`
 	// CommitRepo is the linked repository the record route took CommitSHA to be of
 	// (check_results.commit_repo), one the check's issue links a pull request in and does not
@@ -2227,8 +2242,9 @@ type CheckResultRetraction struct {
 // where the block stores no `ci_check` or an empty one. CI is what Dispatch read of the run that
 // `ci_check` names, set only for a check CI proves, and CI.Run is that run's name. Such a check's
 // Results holds the results derived from that run (id `ci-run:<check run id>`) alone, as a
-// dispatch command that reads no RecordedResults reads them, and RecordedResults every result a
-// run of its CI job recorded against it (role `ci`, Branch set), newest first. Text is the
+// dispatch command that reads no RecordedResults reads them, and RecordedResults every result
+// recorded against it, newest first: each one a run of its CI job recorded (role `ci`, Branch
+// set), and each role's, which carries NotCounted. Text is the
 // block's words with each link's text
 // and no link target: every word that writes a URL with a scheme is dropped, and each dispatch://
 // address stays as written; TextTree is the block's own

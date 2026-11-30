@@ -25790,6 +25790,28 @@
         ],
         "type": "object"
       },
+      "AttestationSubject": {
+        "additionalProperties": false,
+        "properties": {
+          "digest": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "digest"
+        ],
+        "type": "object"
+      },
       "BasisLearnedAt": {
         "additionalProperties": false,
         "properties": {
@@ -26530,6 +26552,12 @@
           "actor": {
             "$ref": "#/components/schemas/Actor"
           },
+          "attestation": {
+            "$ref": "#/components/schemas/ResultAttestation"
+          },
+          "branch": {
+            "type": "string"
+          },
           "check_artifact_id": {
             "type": "string"
           },
@@ -26758,6 +26786,12 @@
           },
           "program": {
             "type": "string"
+          },
+          "recorded_results": {
+            "items": {
+              "$ref": "#/components/schemas/CheckResult"
+            },
+            "type": "array"
           },
           "ref": {
             "type": "string"
@@ -40255,6 +40289,36 @@
         },
         "type": "object"
       },
+      "ResultAttestation": {
+        "additionalProperties": false,
+        "properties": {
+          "_type": {
+            "type": "string"
+          },
+          "predicate": {
+            "$ref": "#/components/schemas/ResultPredicate"
+          },
+          "predicateType": {
+            "type": "string"
+          },
+          "subject": {
+            "items": {
+              "$ref": "#/components/schemas/AttestationSubject"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "_type",
+          "subject",
+          "predicateType",
+          "predicate"
+        ],
+        "type": "object"
+      },
       "ResultCommitStands": {
         "additionalProperties": false,
         "properties": {
@@ -40282,6 +40346,135 @@
         },
         "required": [
           "answer"
+        ],
+        "type": "object"
+      },
+      "ResultPredicate": {
+        "additionalProperties": false,
+        "properties": {
+          "check": {
+            "type": "string"
+          },
+          "job": {
+            "type": "string"
+          },
+          "leg": {
+            "type": "string"
+          },
+          "observed": {
+            "type": "string"
+          },
+          "procedure_digest": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "recorder": {
+            "$ref": "#/components/schemas/ResultRecorder"
+          },
+          "run": {
+            "$ref": "#/components/schemas/ResultRun"
+          },
+          "test": {
+            "$ref": "#/components/schemas/ResultTest"
+          },
+          "verdict": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "check",
+          "procedure_digest",
+          "test",
+          "verdict",
+          "observed",
+          "job",
+          "leg",
+          "run",
+          "recorder",
+          "recorded_at"
+        ],
+        "type": "object"
+      },
+      "ResultRecorder": {
+        "additionalProperties": false,
+        "properties": {
+          "principal": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session",
+          "principal"
+        ],
+        "type": "object"
+      },
+      "ResultRun": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "type": "integer"
+          },
+          "check_run_id": {
+            "type": "string"
+          },
+          "event_name": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "runner_environment": {
+            "type": "string"
+          },
+          "workflow_ref": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "repository",
+          "workflow_ref",
+          "ref",
+          "event_name",
+          "run_id",
+          "attempt",
+          "check_run_id",
+          "runner_environment"
+        ],
+        "type": "object"
+      },
+      "ResultTest": {
+        "additionalProperties": false,
+        "properties": {
+          "job": {
+            "type": "string"
+          },
+          "runner": {
+            "type": "string"
+          },
+          "selector": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "runner",
+          "selector",
+          "job"
         ],
         "type": "object"
       },

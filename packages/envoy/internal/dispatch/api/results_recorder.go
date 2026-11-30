@@ -126,7 +126,7 @@ func pushedBranch(run oauthwire.Run) string {
 // refuseResultOfAnotherRecorder refuses a result whose recorder is not the one that does the work
 // of its check (nobody writes a result for work that it did not do), in this order:
 //
-//  1. A check CI proves (docs.CICheckRuleIn answers "") takes no result from any credential but
+//  1. A check CI proves (docs.CICheckRule answers "") takes no result from any credential but
 //     a CI job's results token: 409 CHECK_PROVED_BY_CI, naming the block and the job.
 //  2. A results token records only the result of a check CI proves whose ci_check, trimmed, is
 //     the name of the token's check run: 409 CHECK_NOT_THIS_JOBS, naming the check, its
@@ -137,19 +137,14 @@ func pushedBranch(run oauthwire.Run) string {
 //     has held the body's commit to the token's already.
 //
 // Any other credential's result for any other check is judged by the rest of the route. Whether
-// the check is CI's is read through q, its four rules as a document write reads them: the pool
-// before the transaction opens, and the transaction itself under the locks, which reads the
-// repository of the check's issue too. The fourth rule counts a role's results alone
-// (check_results), so a CI job's result leaves the check CI's. run is the token's check run
-// (ciJobCheckRun), and nil for every other credential.
+// the check is CI's is its block's alone (validCICheck), and q reads the check's repository: the
+// pool before the transaction opens, and the transaction itself under the locks. run is the
+// token's check run (ciJobCheckRun), and nil for every other credential.
 func (s *server) refuseResultOfAnotherRecorder(ctx context.Context, q queryer, check resolvedCheck, credential *model.Credential, run *githubapp.CheckRun) error {
 	carries := docs.CarriesCICheck(check.Attributes)
 	rule := ""
 	if carries {
-		var err error
-		if rule, err = docs.CICheckRuleIn(ctx, q, check.ArtifactID, check.BlockID, check.Attributes); err != nil {
-			return err
-		}
+		rule = docs.CICheckRule(check.Attributes)
 	}
 	provedByCI := carries && rule == ""
 	if credential == nil || !credential.ResultsOnly {

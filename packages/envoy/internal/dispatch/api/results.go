@@ -673,10 +673,10 @@ func (s *server) recordResultUnderOwnerLocks(
 		return recordedCheckResult{}, indexed, errStaleResolution
 	}
 	// Asked again under the locks, of the resolution those confirm: a document write can have
-	// given the block a ci_check, or named another job in it, since the resolve, and a role's
-	// result recorded since takes the block back from CI. Both are read in this transaction, so
-	// whichever of a racing result and a racing ci_check commits, every reader reads the block as
-	// one kind of check.
+	// given the block a ci_check, or named another job in it, since the resolve. A role's result
+	// that races a write giving the block a ci_check can commit beside it; the results read counts
+	// it for nothing (notCountedOnCICheck), and the settlement then holds the block to the fourth
+	// rule (docs.CICheckRuleIn) and takes that ci_check off.
 	judged := resolvedCheck{checkBlockRef: check, checkResolution: resolved}
 	if err := s.refuseResultOfAnotherRecorder(ctx, tx, judged, recorder.credential, recorder.run); err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
@@ -1059,22 +1059,16 @@ func (s *server) checkBlockAttributes(ctx context.Context, artifactID, blockID s
 	return attributes, surface, nil
 }
 
-// validCICheck reports whether check, a block the results read loaded with its results, is one
-// CI proves: it carries ci_check and keeps the four rules of such a check, the three of
-// docs.CICheckRule and that no result a role recorded stands against it, which roleRecorded
-// answers from the rows the read loaded (holdsRoleResult). Only such a check is CI's to the
-// results routes; any other is an ordinary check, whatever its ci_check says.
-func validCICheck(check model.CheckBlock, roleRecorded bool) bool {
+// validCICheck reports whether check is one CI proves: it carries ci_check and keeps the three
+// rules of such a block (docs.CICheckRule). Only the job its ci_check names gives the results of
+// such a check, so the kind of a check is its block's alone, read again at each read, and a role's
+// result of such a check counts for nothing (notCountedOnCICheck). A write is held to a fourth
+// rule too, that no result a role recorded stands against the block (docs.CICheckRuleIn), so such
+// a result stands against a block carrying ci_check only until the settlement that repairs the
+// block. Any other check is an ordinary check, whatever its ci_check says.
+func validCICheck(check model.CheckBlock) bool {
 	attributes := docs.CheckAttributesOfBlock(check)
-	return docs.CarriesCICheck(attributes) && docs.CICheckRule(attributes) == "" && !roleRecorded
-}
-
-// holdsRoleResult reports whether results, the rows the results read loaded for one check, hold
-// one a role recorded: a row of check_results, which names no branch, where every row of
-// ci_check_results names the branch its job's run pushed. A CI job's result leaves its check one
-// CI proves, as the fourth rule reads check_results alone (docs.CICheckRuleIn).
-func holdsRoleResult(results []model.CheckResult) bool {
-	return slices.ContainsFunc(results, func(result model.CheckResult) bool { return result.Branch == "" })
+	return docs.CarriesCICheck(attributes) && docs.CICheckRule(attributes) == ""
 }
 
 // checkBlocksIn is every `check` block of one document, in document order, with its attributes

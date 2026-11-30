@@ -95,7 +95,7 @@ func checksAtTheCut(ctx context.Context, checks []model.CheckBlock) {
 		place := at(index)
 		leaveOut(ctx, place+"/version", place+"/sha256")
 		leaveOut(ctx, place+"/compared_with", place+"/compared_nothing", place+"/pass_stands")
-		if validCICheck(*check, holdsRoleResult(check.Results)) {
+		if validCICheck(*check) {
 			leaveOut(ctx, place+"/ci")
 		}
 		resultAt := elementsOf(place + "/results")
