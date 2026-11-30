@@ -127,12 +127,10 @@ func TestATaskThatNeedsItselfIsRefused(t *testing.T) {
 	}
 }
 
-// The work of an issue merges as one change, at the end of the one task that no task needs, so
-// a plan with more than one such task is refused as not carried out yet, naming them in id order.
-// A plan whose tasks all lead to one task is not refused for it (it is still refused for its
-// several tasks, until this release runs them). The fault is two tasks whose work would each
-// merge by itself, taken; the control is Supported without the refusal, whose answer to a and b
-// lacks the second reason.
+// This release refuses a plan with more than one task that no task needs, naming them in id
+// order. That refusal is separate from the one for more than one task merging. The control is
+// Supported without the sink refusal, whose answer to a and b lacks the second reason. A plan
+// whose tasks all lead to one task is not refused for having several sinks.
 func TestTwoTasksThatNoTaskNeedsAreNotCarriedOutYet(t *testing.T) {
 	two := planOf(t, 1, taskNeeding("b"), taskNeeding("a"))
 	if got := Sinks(two.Tasks); !reflect.DeepEqual(got, []string{"a", "b"}) {
@@ -140,7 +138,8 @@ func TestTwoTasksThatNoTaskNeedsAreNotCarriedOutYet(t *testing.T) {
 	}
 	want := []Refusal{
 		{Task: "", Reason: "the plan has 2 tasks (b, a), and this release runs one task for each issue." + yet},
-		{Task: "", Reason: "the plan has 2 tasks that no task needs (a, b), and the work of each would merge by itself." + yet},
+		{Task: "", Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task." + yet},
+		{Task: "", Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue." + yet},
 	}
 	if got := Supported(two); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Supported(a, b) =\n%+v\nwant\n%+v", got, want)
