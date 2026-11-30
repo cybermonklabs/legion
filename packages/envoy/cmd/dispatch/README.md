@@ -767,7 +767,6 @@ A complete pass measured on 2026-11-29 with `TestWindowReconcileLive` (`DISPATCH
 | The deployment repository | 99 | 6 | 6 | 9.2 s | 18.4 s | 28.8 s |
 
 A pass of both takes about 72 seconds, inside the 4 minutes a complete pass must stay within; `TestWindowReconcilePacesWithinThePassBound` holds a pass of 55 queries, at 11.1 seconds per 9 queries, to 204 seconds.
-The measurement with the deployment repository's name is dispatch://INFRA-6534/comment/5bc08fdd-3a0e-4ad8-91b2-d686ad10c964.
 
 ## CI reconcile
 
