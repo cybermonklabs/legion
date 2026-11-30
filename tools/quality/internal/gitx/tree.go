@@ -232,7 +232,10 @@ func (t *Tree) Close() error {
 
 // prepare makes the execution repository at Dir, or brings the one there up to date: git init
 // (which changes nothing of a repository already there), the caller's object store as its one
-// alternate, and the caller's origin URL as its origin, with the refspec git clone writes.
+// alternate, and the caller's origin URL as its origin, with the refspec git clone writes. A
+// caller that is a partial clone (a blobless clone lacks the blobs of every commit it never
+// checked out, the merge base's among them) makes the execution repository a partial clone of
+// the same origin and filter, so git fetches a blob it needs from origin as the caller would.
 func (t *Tree) prepare(ctx context.Context) error {
 	url, err := treeGit(ctx, t.Caller, nil, "config", "--get", "remote.origin.url")
 	if err != nil {
@@ -245,15 +248,55 @@ func (t *Tree) prepare(ctx context.Context) error {
 	if err := os.WriteFile(alternates, []byte(filepath.Join(t.CommonDir, "objects")+"\n"), 0o644); err != nil {
 		return fmt.Errorf("point the execution repository at the caller's objects: %w", err)
 	}
-	for _, setting := range [][2]string{
+	settings := [][2]string{
 		{"remote.origin.url", strings.TrimSpace(string(url))},
 		{"remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"},
-	} {
+	}
+	if remote, filter := promisorRemote(ctx, t.Caller); remote != "" {
+		if filter == "" {
+			filter = "blob:none"
+		}
+		settings = append(settings,
+			[2]string{"core.repositoryformatversion", "1"},
+			[2]string{"remote.origin.promisor", "true"},
+			[2]string{"remote.origin.partialclonefilter", filter},
+		)
+	}
+	for _, setting := range settings {
 		if _, err := treeGit(ctx, t.Dir, nil, "config", "--replace-all", setting[0], setting[1]); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// promisorRemote is the caller's promisor remote and its filter, or "" when the caller is no
+// partial clone: git marks one with remote.<name>.promisor (and, before git 2.24 or so, with
+// extensions.partialClone naming the remote).
+func promisorRemote(ctx context.Context, caller string) (remote, filter string) {
+	remote = strings.TrimSpace(gitOutput(ctx, caller, "config", "--get", "extensions.partialClone"))
+	if remote == "" {
+		for _, line := range strings.Split(gitOutput(ctx, caller, "config", "--get-regexp", `^remote\..*\.promisor$`), "\n") {
+			key, value, ok := strings.Cut(strings.TrimSpace(line), " ")
+			if ok && value == "true" {
+				remote = strings.TrimSuffix(strings.TrimPrefix(key, "remote."), ".promisor")
+				break
+			}
+		}
+	}
+	if remote == "" {
+		return "", ""
+	}
+	return remote, strings.TrimSpace(gitOutput(ctx, caller, "config", "--get", "remote."+remote+".partialclonefilter"))
+}
+
+// gitOutput is a tree git command's output, or "" when it fails (an unset configuration key).
+func gitOutput(ctx context.Context, dir string, args ...string) string {
+	out, err := treeGit(ctx, dir, nil, args...)
+	if err != nil {
+		return ""
+	}
+	return string(out)
 }
 
 // Check records H, the caller's HEAD; fetches targetRef, a branch name, from origin into the
