@@ -68,7 +68,7 @@ func checkCloseBehindFrozenWrite(t *testing.T, deadline time.Duration) bool {
 			testwait.Receive(t, "the frozen-link publisher to stop", publisherDone)
 		}
 	})
-	client, hold := heldHandshakeClient(t, WithName(t.Name()), WithWriteDeadline(deadline))
+	client, hold := heldHandshakeClient(t, answered(t, WithName(t.Name()), WithWriteDeadline(deadline))...)
 	conn := client.Connection()
 	if got := conn.Opts.FlusherTimeout; got != deadline {
 		t.Fatalf("Opts.FlusherTimeout = %s, want %s from WithWriteDeadline", got, deadline)

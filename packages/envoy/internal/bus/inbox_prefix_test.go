@@ -38,7 +38,7 @@ func TestAClientWithAnInboxPrefixTakesItsRepliesUnderIt(t *testing.T) {
 
 	t.Run("with the prefix", func(t *testing.T) {
 		t.Parallel()
-		client, err := bus.Connect([]string{uri}, bus.WithEnvironment(lookup), bus.WithInboxPrefix(testInboxPrefix))
+		client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithEnvironment(lookup), bus.WithInboxPrefix(testInboxPrefix))...)
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
@@ -50,7 +50,7 @@ func TestAClientWithAnInboxPrefixTakesItsRepliesUnderIt(t *testing.T) {
 		if err := ask(testwait.Context(t), client.Connection()); err != nil {
 			t.Fatalf("JetStream's account info under the prefix: %v", err)
 		}
-		consumers, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil, bus.WithEnvironment(lookup), bus.WithInboxPrefix(testInboxPrefix))
+		consumers, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil, bus.Answered(t, bus.WithEnvironment(lookup), bus.WithInboxPrefix(testInboxPrefix))...)
 		if err != nil {
 			t.Fatalf("connect the session consumers: %v", err)
 		}

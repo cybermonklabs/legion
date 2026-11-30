@@ -50,13 +50,13 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 	// The shared client's redial wait is shorter because no row checks how long a reconnect takes.
 	// Only the last row asks for a signal when its publish starts waiting for a reconnect.
 	var reconnectWaiting atomic.Pointer[chan struct{}]
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1),
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(1),
 		bus.WithReconnectWait(20*time.Millisecond),
 		bus.WithReconnectWaitTick(func() {
 			if waiting := reconnectWaiting.Swap(nil); waiting != nil {
 				close(*waiting)
 			}
-		}))
+		}))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -180,7 +180,7 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 	t.Run("a publish interrupted by reconnect is sent again after its first copy is stored", func(t *testing.T) {
 		topic := contracts.LegacyAgentSubject("ses_unacknowledged_reconnect")
 		proxy := testnats.StartProxy(t, uri)
-		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1))
+		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.Answered(t, bus.WithReplicas(1))...)
 		if err != nil {
 			t.Fatalf("connect through the reply gate: %v", err)
 		}
@@ -231,7 +231,7 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 	t.Run("a cursor write stored before a reconnect cut its answer is no ErrCursorMoved", func(t *testing.T) {
 		subject := bus.KeptRoleCursorSubject("unacknowledged-cursor-reconnect")
 		proxy := testnats.StartProxy(t, uri)
-		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1))
+		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.Answered(t, bus.WithReplicas(1))...)
 		if err != nil {
 			t.Fatalf("connect through the reply gate: %v", err)
 		}
@@ -285,7 +285,7 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		subject := bus.TakeoverSubject(role, previous, id.New())
 		record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: time.Unix(1_700_000_000, 0).UnixMilli()}
 		proxy := testnats.StartProxy(t, uri)
-		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1))
+		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.Answered(t, bus.WithReplicas(1))...)
 		if err != nil {
 			t.Fatalf("connect through the reply gate: %v", err)
 		}
@@ -331,7 +331,7 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		subject := bus.HandoverSubject(role, previous, successor)
 		record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: time.Unix(1_700_000_000, 0).UnixMilli()}
 		proxy := testnats.StartProxy(t, uri)
-		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1))
+		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.Answered(t, bus.WithReplicas(1))...)
 		if err != nil {
 			t.Fatalf("connect through the reply gate: %v", err)
 		}

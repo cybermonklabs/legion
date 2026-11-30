@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -17,8 +18,7 @@ var replicatedConflict = &nats.APIError{ErrorCode: nats.JSErrCodeStreamWrongLast
 
 // leadingMember uses js to wait for the stream's copies to settle and returns the member that
 // leads it. The tests write through that member so writes reach the leader even when the routes
-// are frozen. Moving the leader instead can leave a StreamInfo request unanswered until its
-// ten-second wait ends.
+// are frozen. Moving the leader instead can leave a StreamInfo request unanswered.
 func leadingMember(t *testing.T, cluster *testnats.Cluster, js nats.JetStreamContext, stream string) int {
 	t.Helper()
 	info := testnats.AwaitSettledStream(t, js, stream)
@@ -200,13 +200,14 @@ func TestIsCASConflictAnswersNoOtherError(t *testing.T) {
 // ErrCursorMoved, so a kept role drain that lost its cursor to another listener's write on a
 // replicated stream read the loss as a failed write.
 func checkCursorWriteLosesIsCursorMoved(t *testing.T, cluster *testnats.Cluster) {
-	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, WithReplicas(3))
+	// Keep the publish acknowledgement timer from ending either cursor write before the leader answers.
+	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, WithReplicas(3), WithPublishAcknowledgementClock(clocktest.Held()))...)
 	if err != nil {
 		t.Fatalf("start on member %s: %v", cluster.Name(0), err)
 	}
 	t.Cleanup(client.Close)
 	if leader := leadingMember(t, cluster, client.JS(), Stream); leader != 0 {
-		client, err = ConnectOwningStream([]string{cluster.Servers[leader].URL()}, WithReplicas(3))
+		client, err = ConnectOwningStream([]string{cluster.Servers[leader].URL()}, answered(t, WithReplicas(3), WithPublishAcknowledgementClock(clocktest.Held()))...)
 		if err != nil {
 			t.Fatalf("start on leader %s: %v", cluster.Name(leader), err)
 		}

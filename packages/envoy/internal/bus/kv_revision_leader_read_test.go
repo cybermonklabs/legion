@@ -50,7 +50,7 @@ func TestTheRevisionLeaderReadSendsTheStreamMessageGetAndAnswersAsGetRevisionDoe
 		t.Fatalf("the delete marker of ses_gone is %v (%v), want a delete marker", marker, err)
 	}
 
-	watcher, err := Connect([]string{uri})
+	watcher, err := Connect([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the second connection: %v", err)
 	}
