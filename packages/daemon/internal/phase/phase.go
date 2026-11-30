@@ -45,7 +45,7 @@ const (
 	Held      Phase = "held"
 )
 
-// All is every phase, in the transition table's order.
+// All is every phase the daemon writes, in the transition table's order.
 var All = []Phase{
 	Admitted, AwaitingPerson, AwaitingChildren, Planning, Implementing, Testing, Reviewing, Step, Accepting,
 	Retro, Merging, Done, Held,
@@ -251,10 +251,12 @@ func RoleFor(p Phase) claim.Role {
 // LeftBy is the phase role has left when the issue, standing at at, no longer stands in a phase
 // that role works: RoleFor read the other way round, the one phase each role works, and, for the
 // implementer, which works two, implementing while the issue stands before retro and retro once
-// it stands past it. A role the deployment defines works step alone, so step is the phase it has
-// left wherever the issue stands. A completion that arrives after the issue moved on without its
-// role is of this phase (Of). The architect works admitted and accepting, signs accepting off and
-// completes nothing, so it leaves no phase here, and neither does a name that is no role.
+// it stands past it. Every other role a claim can be on (claim.IsDeploymentRole), a role the
+// deployment defines, works step alone, so step is the phase it has left wherever the issue stands.
+// The grammar alone decides that answer, so a name of it that no claim is on, such as `acceptance`,
+// gets it too. A completion that arrives after the issue moved on without its role is of this
+// phase (Of). The architect works admitted and accepting, signs accepting off and completes
+// nothing, so it leaves no phase here, and neither does a name that is no role.
 func LeftBy(role claim.Role, at Phase) Phase {
 	switch role {
 	case claim.RolePlanner:

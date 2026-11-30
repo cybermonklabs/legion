@@ -75,7 +75,7 @@ func holdsNoPiece(t *testing.T, err error, token string) {
 }
 
 // A token pasted where a role's name or a type goes is named by its line, its place or its field,
-// never as written. Two shapes fit the role grammar (claim.IsRole, `^[a-z][a-z0-9-]{0,31}$`): a
+// never as written. Two shapes fit the role grammar (claim.IsRoleName, `^[a-z][a-z0-9-]{0,31}$`): a
 // 32-hex API key that starts with a letter, and a short lower-case base36 token; each reader
 // refuses them for holding a token's run (tokenShaped). The others fall outside the grammar and
 // hold no such run, so the grammar check is the only guard against them: a `ghp_` token of 36

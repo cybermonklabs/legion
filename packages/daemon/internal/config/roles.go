@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -45,33 +44,24 @@ type Role struct {
 	promptUnshaped bool
 }
 
-// roleWord is the grammar of a role's name and of a type of `role_types`: a word of lowercase
-// letters, digits and hyphens, as a plan's step writes it.
-var roleWord = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
-
-// maxRoleWord is the longest name and type Dispatch's step record takes (its write's role form,
-// `^[a-z][a-z0-9-]{0,31}$`), and it keeps the longest name a pod takes from a role,
-// `agent-secrets-key-<role>`, under the 63 characters Kubernetes takes.
-const maxRoleWord = 32
-
 // roleGrammarWords is the role grammar as a refusal states it: what roleWordShape takes.
 const roleGrammarWords = "a word of a-z, 0-9 and -, from a letter, at most 32 characters, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits"
 
 // roleWordShape reports whether a reader of a role's name or of a type may name word as written:
-// a word of the role grammar (roleWord, at most maxRoleWord characters: claim.IsRole's grammar)
-// that holds no token's run (tokenShaped). The grammar is the guard against a credential pasted
-// where a name goes: a token holding an upper-case letter, a "_", a "/", a "+" or a "=", as a
-// `ghp_…`, an `sk-ant-…` or a base64 token does, or longer than 32 characters, falls outside it,
-// whatever runs it holds; tokenShaped then refuses the lower-case token that fits it, such as a
-// 32-hex API key that starts with a letter. The readers of `roles`, a role's type, `role_types`,
-// a project's `default_steps`, a hook's `roles` and an experiment's `roles` refuse any other word
-// by its line, its place in its list (roleEntryAt) or its field, never as written, and state
-// roleGrammarWords; a word of this shape that is no role, a name of Legion's own or a name given
-// twice is named. The three role-keyed settings (`worker_backends`, `role_config_files` and
+// a word of the role grammar (claim.IsRoleName, at most 32 characters) that holds no token's run
+// (tokenShaped). The grammar is the guard against a credential pasted where a name goes: a token
+// holding an upper-case letter, a "_", a "/", a "+" or a "=", as a `ghp_…`, an `sk-ant-…` or a
+// base64 token does, or longer than 32 characters, falls outside it, whatever runs it holds;
+// tokenShaped then refuses the lower-case token that fits it, such as a 32-hex API key that
+// starts with a letter. The readers of `roles`, a role's type, `role_types`, a project's
+// `default_steps`, a hook's `roles` and an experiment's `roles` refuse any other word by its line,
+// its place in its list (roleEntryAt) or its field, never as written, and state roleGrammarWords;
+// a word of this shape that is no role, a name of Legion's own or a name given twice is named. The
+// three role-keyed settings (`worker_backends`, `role_config_files` and
 // `worker_stall_backstop_hours`) name a word that fits this shape or a key's (nameShape), so the
 // sub-owner, a word of this shape that is no role a claim can be on, is named as the controller is.
 func roleWordShape(word string) bool {
-	return len(word) <= maxRoleWord && roleWord.MatchString(word) && !tokenShaped(word)
+	return claim.IsRoleName(word) && !tokenShaped(word)
 }
 
 // roleEntryAt is the refusal of the entry at index (from 0) of the list key whose word no

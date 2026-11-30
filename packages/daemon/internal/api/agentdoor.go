@@ -175,7 +175,8 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 }
 
 // roleList names the roles a claim can be on: Legion's six, in claim.Roles' order, and each role
-// the deployment defines, which a claim of an issue's step is on.
+// the deployment defines, which a claim of an issue's step is on — the roles this door and the
+// operator's spawn route take (claim.IsRole).
 func roleList() string {
 	names := make([]string, 0, len(claim.Roles))
 	for _, role := range claim.Roles {
