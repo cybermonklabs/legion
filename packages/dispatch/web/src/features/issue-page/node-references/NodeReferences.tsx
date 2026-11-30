@@ -1,9 +1,13 @@
-import { skipToken, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { api } from "../../../api/client";
-import { ownerAsksQuery, ownerCommentsQuery, referenceTargetsQuery } from "../../../api/queries";
+import {
+  issueMessagesQuery,
+  ownerAsksQuery,
+  ownerCommentsQuery,
+  referenceTargetsQuery,
+} from "../../../api/queries";
 import type { GraphReferences, ReferenceTarget } from "../../../api/types";
 import { pageHeaderControl } from "../../../theme/classes";
 import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
@@ -56,11 +60,9 @@ function useIssueItemWords(
   const owner = issueKey === undefined ? undefined : { issue: issueKey };
   const asks = useQuery({ ...ownerAsksQuery(owner), enabled: false });
   const comments = useQuery({ ...ownerCommentsQuery(owner), enabled: false });
-  const messages = useQuery({
-    enabled: false,
-    queryFn: issueKey === undefined ? skipToken : () => api.listIssueMessages(issueKey),
-    queryKey: ["issue-messages", issueKey],
-  });
+  // Read from the cache alone, as the asks and the comments above are: an issue key of none names
+  // no list, and the read is never sent.
+  const messages = useQuery({ ...issueMessagesQuery(issueKey ?? ""), enabled: false });
   return useMemo(
     () =>
       open

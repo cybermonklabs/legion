@@ -10,7 +10,7 @@ import {
   useState,
 } from "react";
 
-import { ownerAsksQuery, ownerCommentsQuery } from "../../api/queries";
+import { issueMessagesQuery, ownerAsksQuery, ownerCommentsQuery } from "../../api/queries";
 import type { Actor, Comment, IssueDetails, MessageDelivery, MessageRead } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { ReplyTarget } from "../conversation/composer-model";
@@ -34,7 +34,6 @@ import { FOOT_BOX } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import { isStatement } from "./issue-tree";
 import { useMarginDrawer } from "./margin-slot";
-import { issueMessagesQuery } from "./useIssueTree";
 
 /**
  * Where the reader writes on the issue page (R16): the one line at the foot

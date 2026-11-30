@@ -37,6 +37,7 @@ const LANDING: LandingResponse = {
       decisions: { decisions: [], document: null, open_questions: [] },
       document: null,
       issue,
+      messages: [],
       subscribers: [],
       threads: {
         as_of: "2026-09-09T00:00:00Z",

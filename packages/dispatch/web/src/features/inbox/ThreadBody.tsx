@@ -20,10 +20,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { api } from "../../api/client";
 import {
   agentMessagesQuery,
   askThreadQuery,
+  issueMessagesQuery,
   issueQuery,
   listOwnerOf,
   myRepliesKey,
@@ -442,11 +442,8 @@ function MessageThreadBody({
   const queryClient = useQueryClient();
   const markNewest = useThreadRead(thread, { issue: issueKey });
   const issue = useQuery(issueQuery(issueKey));
-  const messagesKey = ["issue-messages", issueKey];
-  const messages = useQuery({
-    queryKey: messagesKey,
-    queryFn: () => api.listIssueMessages(issueKey),
-  });
+  const messagesKey = issueMessagesQuery(issueKey).queryKey;
+  const messages = useQuery(issueMessagesQuery(issueKey));
   if (messages.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (messages.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;

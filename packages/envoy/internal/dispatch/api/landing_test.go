@@ -68,6 +68,11 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 		map[string]any{"question": "Does the landing carry this ask?"}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create ask: status=%d body=%s", response.Code, response.Body.String())
 	}
+	// A message on the issue, so the messages part carries a thread rather than the empty list.
+	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages",
+		map[string]any{"body": "a message the landing carries"}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create message: status=%d body=%s", response.Code, response.Body.String())
+	}
 	if response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/issues/"+issue.Key+"/state",
 		map[string]any{"pinned": true}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("pin issue: status=%d body=%s", response.Code, response.Body.String())
@@ -135,6 +140,7 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 		{"page.issue.issue", page["issue"], "/api/v1/issues/" + issue.Key},
 		{"page.issue.user_state", page["user_state"], "/api/v1/me/state"},
 		{"page.issue.comments", page["comments"], "/api/v1/issues/" + issue.Key + "/comments"},
+		{"page.issue.messages", page["messages"], "/api/v1/issues/" + issue.Key + "/messages"},
 		// With no thread: the reader the dashboard seeds this part for asks for none.
 		{"page.issue.asks", page["asks"], "/api/v1/issues/" + issue.Key + "/asks?state=all"},
 		{"page.issue.subscribers", page["subscribers"], "/api/v1/issues/" + issue.Key + "/subscribers"},

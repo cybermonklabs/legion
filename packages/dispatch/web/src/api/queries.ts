@@ -188,6 +188,15 @@ export const issueResultsQuery = (key: string) =>
     queryFn: () => api.getIssueResults(key),
   });
 
+/** The issue's message threads (`GET /api/v1/issues/{key}/messages` with no page), under the key
+ *  the feed's rules refresh (`["issue-messages", key]`): the outline, the Conversation, the
+ *  history and the composer each read this one list. */
+export const issueMessagesQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["issue-messages", key],
+    queryFn: () => api.listIssueMessages(key),
+  });
+
 /** Everyone who worked one issue, running or not (`GET /api/v1/issues/{key}/collaborators`).
  *  The Collaborators tab and the composer's "Not running" options read this one entry, so a tab
  *  read within the shell's `staleTime` opens the picker with no request of its own, and what
@@ -1039,6 +1048,12 @@ function seedIssuePage(client: QueryClient, key: string, page: LandingIssuePage)
   // keeps its own read.
   if (page.comments !== null) {
     client.setQueryData(ownerCommentsQuery({ issue: key }).queryKey, page.comments);
+  }
+  // The issue's message threads (`issueMessagesQuery`). The outline holds its one batched read of
+  // the names its nodes cite until this list has answered (`useIssueTree`), so seeded, that read
+  // goes out with the page's first reads.
+  if (page.messages !== null) {
+    client.setQueryData(issueMessagesQuery(key).queryKey, page.messages);
   }
   // The issue's asks in every state, without their threads: the server answers this part as
   // `GET /api/v1/issues/{key}/asks?state=all` with no `thread=1`, which is exactly what the

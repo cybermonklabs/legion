@@ -34,6 +34,7 @@ import {
   inboxThreadsQuery,
   issueCoverageQuery,
   issueDecisionsQuery,
+  issueMessagesQuery,
   issueQuery,
   liveTextQueryOptions,
   myRepliesCountQuery,
@@ -194,6 +195,7 @@ function issueLanding(): LandingResponse {
         text: { markdown: "# Spec\n", token: "t-1", unsettled: false, version: 1 },
       },
       issue,
+      messages: [],
       subscribers: [],
       threads: unreadThreads,
       user_state: {},
@@ -247,6 +249,7 @@ function readsBehindTheLanding() {
     listArtifactComments: spyOn(api, "listArtifactComments").mockResolvedValue([]),
     listComments: spyOn(api, "listComments").mockResolvedValue([]),
     listIssueAsks: spyOn(api, "listIssueAsks").mockResolvedValue([]),
+    listIssueMessages: spyOn(api, "listIssueMessages").mockResolvedValue([]),
     listIssues: spyOn(api, "listIssues").mockResolvedValue([]),
     listMyReplies: spyOn(api, "listMyReplies").mockResolvedValue({ ...threads, total: 9 }),
     listPriorities: spyOn(api, "listPriorities").mockResolvedValue({
@@ -300,6 +303,9 @@ test("an issue landing seeds every key the issue page reads, so the page reads n
     expect(await client.fetchQuery(issueQuery("CORE-1"))).toEqual(issue);
     expect(await client.fetchQuery(userStateQuery())).toEqual({});
     expect(await client.fetchQuery(ownerCommentsQuery({ issue: "CORE-1" }))).toEqual([comment]);
+    // The issue's message threads, which the new page's outline waits on before it reads the
+    // names its nodes cite (`features/issue-page/useIssueTree.ts`).
+    expect(await client.fetchQuery(issueMessagesQuery("CORE-1"))).toEqual([]);
     expect(await client.fetchQuery(ownerAsksQuery({ issue: "CORE-1" }))).toEqual([]);
     expect(await client.fetchQuery(ownerSubscribersQuery({ issue: "CORE-1" }))).toEqual([]);
     // The reader's unread threads of the issue, which the new page's Dashboard reads each thread

@@ -170,6 +170,11 @@ type landingIssuePage struct {
 	UserState userState `json:"user_state"`
 	// Comments is GET /api/v1/issues/{key}/comments.
 	Comments []shapedComment `json:"comments"`
+	// Messages is GET /api/v1/issues/{key}/messages with no page: every message thread of the
+	// issue. The new issue page's outline holds its one batched read of the names its nodes cite
+	// until this list has answered, since each message is a node, so with it in the landing that
+	// read waits on no other answer.
+	Messages []messageRead `json:"messages"`
 	// Asks is GET /api/v1/issues/{key}/asks?state=all, with no thread: every ask of the issue
 	// with its newest reply. The page seeds this part for the reader that draws the asks
 	// themselves (listIssueAsks in web/src/api/client.ts, which ProofDocument reads), and that
@@ -718,6 +723,10 @@ func (s *server) landingIssuePage(ctx context.Context, caller model.Actor, key s
 	// unpaged, so a thread read here is read for every ask of the issue and drawn by no one.
 	asks, err := s.loadIssueAskRows(ctx, caller, issueOwner(key), "all", false, trees)
 	page.Asks = landingPart(ctx, "issue.asks", asks, err)
+
+	// As GET /api/v1/issues/{key}/messages reads it with no page, for the caller.
+	messages, err := s.loadIssueMessages(ctx, caller, key, trees)
+	page.Messages = landingPart(ctx, "issue.messages", messages, err)
 
 	// As GET /api/v1/me/replies reads ?issue=<key>&state=unread with no ?kind=: the Reply rows of
 	// that one issue, unpaged, each with its subject's tree where the request asked for trees.

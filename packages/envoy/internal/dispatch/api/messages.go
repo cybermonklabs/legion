@@ -1124,18 +1124,29 @@ func (s *server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, result)
 		return
 	}
-	roots, err := s.issueRootMessages(r.Context(), r.PathValue("key"))
+	result, err := s.loadIssueMessages(r.Context(), who, r.PathValue("key"), trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	result, err := s.hydrateMessageThreads(r.Context(), who, roots, trees)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	messagesAtTheCut(r.Context(), result, elementsOf(""), trees)
 	WriteJSON(w, http.StatusOK, result)
+}
+
+// loadIssueMessages is the issue's message list as GET /api/v1/issues/{key}/messages answers it
+// with no page: every root message of key, oldest first, each with its deliveries and every
+// message replying to it, read for who. The route and the issue page's landing
+// (landingIssuePage) both answer it.
+func (s *server) loadIssueMessages(ctx context.Context, who model.Actor, key string, trees bool) ([]messageRead, error) {
+	roots, err := s.issueRootMessages(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.hydrateMessageThreads(ctx, who, roots, trees)
+	if err != nil {
+		return nil, err
+	}
+	messagesAtTheCut(ctx, result, elementsOf(""), trees)
+	return result, nil
 }
 
 // issueRootMessages is every root message of the issue key, oldest first

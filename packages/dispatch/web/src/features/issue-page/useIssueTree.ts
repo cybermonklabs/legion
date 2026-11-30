@@ -1,12 +1,12 @@
-import { hashKey, queryOptions, useQueries, useQuery } from "@tanstack/react-query";
+import { hashKey, useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo, useRef } from "react";
 
-import { api } from "../../api/client";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
 import {
   artifactBlocksQuery,
   issueCoverageQuery,
   issueDecisionsQuery,
+  issueMessagesQuery,
   issueResultsQuery,
   ownerAsksQuery,
   ownerCommentsQuery,
@@ -211,14 +211,6 @@ function useLastAnswered(refs: readonly string[], answered: boolean): readonly s
   return last.current;
 }
 
-/** The issue's messages as the tree reads them (`listIssueMessages`), under the key the feed's
- *  rules refresh (`["issue-messages", key]`); a view of the same read takes its key from here. */
-export const issueMessagesQuery = (key: string) =>
-  queryOptions({
-    queryKey: ["issue-messages", key],
-    queryFn: () => api.listIssueMessages(key),
-  });
-
 /**
  * The issue's tree, from the page's reads. This hook is where the reads are; `buildIssueTree` is
  * pure and holds none of them, so the model is testable without a server and the page makes no
@@ -346,13 +338,19 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   // always enabled, so each ends in an answer or an error and none of them holds the names for
   // good. Nothing waits on the names: until they land the tree draws with each chip naming its
   // target's address.
+  // The results read adds nodes only for the checks of the issue's Verification document
+  // (`tree-drafts.ts`'s `addChecks`), so for an issue that holds none its answer adds no address
+  // and the names read does not wait on it. Every other read here the issue page's landing
+  // answers too (`api/queries.ts`, `seedIssuePage`), so on a cold load of such an issue the names
+  // read goes out with the page's first reads rather than after one of them has answered
+  // (dispatch://INFRA-6276/spec R9).
   const treeRead =
     !asks.isPending &&
     !comments.isPending &&
     !coverage.isPending &&
     !decisions.isPending &&
     !messages.isPending &&
-    !results.isPending &&
+    (roleDocument(issue, "verification") === undefined || !results.isPending) &&
     !who.isPending &&
     !documents.pending;
   // The last answer stands while the next one loads and after it fails, because the key is the

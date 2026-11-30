@@ -10,7 +10,13 @@ import {
 import { flushSync } from "react-dom";
 
 import { api, type WriteBounds } from "../../api/client";
-import { askThreadQuery, ownerAsksQuery, ownerCommentsQuery, whoAmIQuery } from "../../api/queries";
+import {
+  askThreadQuery,
+  issueMessagesQuery,
+  ownerAsksQuery,
+  ownerCommentsQuery,
+  whoAmIQuery,
+} from "../../api/queries";
 import type { Actor, UserState } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { pageHeaderControl, pageRowAct } from "../../theme/classes";
@@ -338,9 +344,8 @@ function ItemControls({
     staleTime: Number.POSITIVE_INFINITY,
   });
   const messages = useQuery({
+    ...issueMessagesQuery(issueKey),
     enabled: item.kind === "message",
-    queryFn: () => api.listIssueMessages(issueKey),
-    queryKey: ["issue-messages", issueKey],
     staleTime: Number.POSITIVE_INFINITY,
   });
   const asks = useQuery({

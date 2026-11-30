@@ -8,7 +8,7 @@ import { api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
-import { referenceTargetsQuery } from "../../api/queries";
+import { readLanding, referenceTargetsQuery, whoAmIQuery } from "../../api/queries";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type {
   Artifact,
@@ -20,6 +20,7 @@ import type {
   EventType,
   IssueAskRow,
   IssueDetails,
+  LandingResponse,
   ReferenceTarget,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -466,10 +467,19 @@ const TREE_READS: readonly TreeRead[] = [
 // plan's blocks or the reader's login - the addresses known so far are not read; once it
 // answers, every address the tree holds - a block's own, and one a comment's words cite - is
 // read in one request, and the page publishes the answer to every surface beside it
-// (`reference-names.tsx`).
+// (`reference-names.tsx`). The results read adds nodes only for the checks of the issue's
+// Verification document, so its turn is held over an issue that holds one: over an issue that
+// holds none, the names wait on no results read (the cold landing's row below).
 test("The names are read in one batched request, after every other read has answered", async () => {
   const cited = "dispatch://CORE-7";
   for (const read of TREE_READS) {
+    const verification = issueDocument("artifact-verification", "verification-md", {
+      role: "verification",
+    });
+    const turnIssue: IssueDetails =
+      read === "results"
+        ? { ...issue, artifacts: [plan, verification], verification_artifact_id: verification.id }
+        : issue;
     const asked: string[][] = [];
     const out = Promise.withResolvers<void>();
     const stubs = stubTreeReads(
@@ -495,7 +505,7 @@ test("The names are read in one batched request, after every other read has answ
           // How many reads were out when the hook last drew.
           fetching: client.isFetching(),
           name: useKnownReferenceName(TASK_REF),
-          root: useIssueTree(issue).root,
+          root: useIssueTree(turnIssue).root,
         }),
         { wrapper }
       );
@@ -519,6 +529,113 @@ test("The names are read in one batched request, after every other read has answ
       out.resolve();
       for (const stub of stubs) stub.mockRestore();
     }
+  }
+});
+
+/** The spec of the issue the cold landing below opens, its one document. */
+const spec = issueDocument("artifact-spec", "spec-md", { primary: true });
+
+/** That issue: a spec and no plan, Verification or decisions document. */
+const specOnly: IssueDetails = {
+  ...issue,
+  artifacts: [spec],
+  plan_artifact_id: "",
+  primary_artifact_id: spec.id,
+};
+
+/** The issue page's landing of `specOnly`, carrying every part the tree reads of it: the spec's
+ *  blocks, the asks, the comments, the messages, the coverage and the decisions. The shell
+ *  carries nothing. */
+const specOnlyLanding: LandingResponse = {
+  page: {
+    board: null,
+    document: null,
+    inbox: null,
+    issue: {
+      architecture_sources: [],
+      asks: [],
+      comments: [comment],
+      coverage: {
+        gaps: [],
+        has_plan: false,
+        issue: KEY,
+        requirements: [],
+        spec_artifact_id: spec.id,
+      },
+      decisions: { decisions: [], document: null, open_questions: [] },
+      document: {
+        artifact: spec,
+        blocks: [],
+        read: { artifact_id: spec.id, read_at: null, version: null },
+        text: { markdown: "", token: "t-1", unsettled: false, version: 1 },
+      },
+      issue: specOnly,
+      messages: [],
+      subscribers: [],
+      threads: null,
+      user_state: {},
+    },
+  },
+  shell: {
+    agent_states: null,
+    agents: null,
+    credential_requests: null,
+    inbox: null,
+    pinned_issues: null,
+    priority_summary: null,
+    projects: null,
+    unread_replies: null,
+  },
+  viewer: { event_head: "0", kind: "user", login: "alice" },
+};
+
+// The outline reader's cold issue page (dispatch://INFRA-6276/spec R9): the landing answers every
+// read the tree waits on before its names, and the issue holds no Verification document, so the
+// one batched names read goes out with the page's first reads - here while the results read,
+// which the landing does not carry, is still out - and never after one of them has answered. A
+// names read that waited on the messages read or on the results read was the third wave of that
+// page (`e2e/landing-reads.e2e.ts`). Every read but the landing and the names is held unanswered.
+test("on a cold landing of an issue with no Verification document, the names are read with the page's first reads", async () => {
+  const asked: string[][] = [];
+  const held = () => new Promise<never>(() => undefined);
+  const stubs = [
+    spyOn(api, "getLanding").mockResolvedValue(specOnlyLanding),
+    spyOn(api, "getArtifactBlocks").mockImplementation(held),
+    spyOn(api, "getIssueCoverage").mockImplementation(held),
+    spyOn(api, "getIssueDecisions").mockImplementation(held),
+    spyOn(api, "getIssueReferences").mockImplementation(held),
+    spyOn(api, "getIssueResults").mockImplementation(held),
+    spyOn(api, "listComments").mockImplementation(held),
+    spyOn(api, "listIssueAsks").mockImplementation(held),
+    spyOn(api, "listIssueMessages").mockImplementation(held),
+    spyOn(api, "whoAmI").mockImplementation(held),
+    spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => {
+      asked.push([...refs]);
+      return namedTargets(refs);
+    }),
+  ];
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>
+      <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
+    </QueryClientProvider>
+  );
+  try {
+    await client.fetchQuery({
+      ...whoAmIQuery(),
+      queryFn: ({ client: on }) => readLanding(on, `/issues/${KEY}`),
+    });
+    const view = renderHook(() => useIssueTree(specOnly).namesHeld, { wrapper });
+    await waitFor(() => expect(view.result.current).toBe(true));
+    expect(asked, "one names read, of every address the tree holds").toHaveLength(1);
+    expect(asked[0]).toContain(`dispatch://${KEY}`);
+    expect(client.getQueryState(["issue", KEY, "results"])?.status).toBe("pending");
+    view.unmount();
+  } finally {
+    for (const stub of stubs) stub.mockRestore();
+    client.clear();
   }
 });
 

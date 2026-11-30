@@ -4,7 +4,7 @@ import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useStat
 import { Link } from "react-router-dom";
 
 import { api, issueStateRequest, type WriteBounds } from "../../api/client";
-import { ownerCommentsQuery, whoAmIQuery } from "../../api/queries";
+import { issueMessagesQuery, ownerCommentsQuery, whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type {
   Agent,
@@ -1051,10 +1051,7 @@ export function ConversationTab({
     queryFn: () => api.listIssueAskThreads(issueKey, "all"),
   });
   const comments = useQuery(ownerCommentsQuery({ issue: issueKey }));
-  const messages = useQuery({
-    queryKey: ["issue-messages", issueKey],
-    queryFn: () => api.listIssueMessages(issueKey),
-  });
+  const messages = useQuery(issueMessagesQuery(issueKey));
   // Each version of each phase handoff, without its body; a card reads its body when expanded.
   const handoffs = useQuery({
     queryKey: ["handoffs", issueKey],

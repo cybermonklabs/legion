@@ -10,6 +10,7 @@ import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import {
   handoffsQuery,
+  issueMessagesQuery,
   issueResultsQuery,
   issueStepsQuery,
   ownerAsksQuery,
@@ -191,8 +192,7 @@ export function IssueHistory({
     staleTime: Number.POSITIVE_INFINITY,
   });
   const messages = useQuery({
-    queryFn: () => api.listIssueMessages(issueKey),
-    queryKey: ["issue-messages", issueKey],
+    ...issueMessagesQuery(issueKey),
     staleTime: Number.POSITIVE_INFINITY,
   });
   const asks = useQuery({

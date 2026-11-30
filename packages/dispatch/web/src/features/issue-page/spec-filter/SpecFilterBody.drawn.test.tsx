@@ -24,6 +24,7 @@ import {
   artifactBlocksQuery,
   issueCoverageQuery,
   issueDecisionsQuery,
+  issueMessagesQuery,
   issueResultsQuery,
   ownerAsksQuery,
   ownerCommentsQuery,
@@ -79,7 +80,7 @@ import { ViewStage } from "../slots/stage";
 import { drawStage } from "../slots/stage-fixtures";
 import { nodeRowSelectorOf } from "../tree-focus";
 import { decisionBehind } from "../tree-keys";
-import { issueMessagesQuery, treeDocumentIds } from "../useIssueTree";
+import { treeDocumentIds } from "../useIssueTree";
 import type { OnEditing } from "../useNodeEditing";
 import { check, checkNode, result } from "../verification-filter/verification-fixtures";
 import { SpecFilterBody } from "./SpecFilterBody";

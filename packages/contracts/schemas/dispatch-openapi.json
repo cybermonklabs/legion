@@ -26843,6 +26843,15 @@
               }
             ]
           },
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/MessageRead"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "subscribers": {
             "items": {
               "$ref": "#/components/schemas/Subscriber"
@@ -26877,6 +26886,7 @@
           "issue",
           "user_state",
           "comments",
+          "messages",
           "asks",
           "threads",
           "subscribers",

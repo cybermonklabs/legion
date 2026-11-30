@@ -6,6 +6,7 @@ import {
   artifactBlocksQuery,
   issueCoverageQuery,
   issueDecisionsQuery,
+  issueMessagesQuery,
   issueResultsQuery,
   ownerAsksQuery,
   ownerCommentsQuery,
@@ -15,12 +16,7 @@ import type { PublishedReferences } from "../refs/reference-names";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
 import type { IssueTreeReads, TreeNode } from "./issue-tree";
 import { STATE_LINES } from "./page-words";
-import {
-  issueMessagesQuery,
-  type NamesFailure,
-  treeDocumentIds,
-  useIssueTree,
-} from "./useIssueTree";
+import { type NamesFailure, treeDocumentIds, useIssueTree } from "./useIssueTree";
 
 /** One line the outline draws over the tree (`FailedReadLine`), with a Retry. A read the rows
  *  come from has one while it stands failed (`standsFailed`), and its Retry asks that read alone
