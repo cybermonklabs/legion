@@ -995,7 +995,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     files: ["packages/dispatch/web/src/features/issue/SpecRequirements.tsx"],
     reach: "/issues/<ISSUE>/spec, a requirement's line under Requirements",
     reason:
-      "A requirement's line is the server's flattened words of a block of the stored spec (`blockWords`, `api/results.go`): its links' addresses and its mentions are dropped and a bare key is left as the characters it is, so the line holds no markdown to render and no reference to read. The spec block itself is drawn by the document's editor (`document-body`).",
+      "A requirement's line is the server's flattened words of a block of the stored spec (`blockWords`, `api/results.go`): its links' addresses are dropped and their words kept, and a bare key or a bare `dispatch://` address is left as the characters it is, so the line holds no markdown to render, and a reference it names reads as its characters, unlinked. The spec block itself is drawn by the document's editor (`document-body`).",
     record: false,
     rendered: false,
     surface: "spec-requirement-words",

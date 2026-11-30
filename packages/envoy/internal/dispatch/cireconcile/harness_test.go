@@ -120,7 +120,14 @@ func newHarness(t *testing.T, verdict string) *harness {
 // the stand-in answers only the names it was given, so it is given GitHub's spelling too.
 func newVerifyHarness(t *testing.T, verdict string) *harness {
 	t.Helper()
-	h := newHarnessBeforeTheListener(t, verdict)
+	return newVerifyHarnessOn(t, verdict, testnats.URL(t))
+}
+
+// newVerifyHarnessOn is newVerifyHarness on the NATS server at uri: a test that stops and starts
+// its server passes one of its own (testnats.Start).
+func newVerifyHarnessOn(t *testing.T, verdict, uri string) *harness {
+	t.Helper()
+	h := newHarnessOn(t, verdict, uri)
 	h.verify = true
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	h.startListener()
@@ -138,9 +145,14 @@ func (h *harness) verifyPass() {
 // listener stands. startListener then makes the bucket, as the listener itself does.
 func newHarnessBeforeTheListener(t *testing.T, verdict string) *harness {
 	t.Helper()
+	return newHarnessOn(t, verdict, testnats.URL(t))
+}
+
+// newHarnessOn is newHarnessBeforeTheListener on the NATS server at uri.
+func newHarnessOn(t *testing.T, verdict, uri string) *harness {
+	t.Helper()
 	ctx := t.Context()
 	database := storetest.Open(t)
-	uri := testnats.URL(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("bus connect: %v", err)
@@ -164,7 +176,7 @@ func newHarnessBeforeTheListener(t *testing.T, verdict string) *harness {
 			Limits: limits,
 			// The writer is bound by the first pass that finds NATS connected and the bucket
 			// made, as the running pass binds it, rather than here.
-			Open:         openWriter(client),
+			Open:         openWriter(t, client),
 			VerdictAppID: verdict,
 			Logger:       slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 			// A test waits for no pace.
@@ -174,10 +186,18 @@ func newHarnessBeforeTheListener(t *testing.T, verdict string) *harness {
 }
 
 // openWriter is the Open a Reconciler of this harness binds through: cistore's own writer, which
-// creates no bucket and so fails until the listener has made one.
-func openWriter(client *bus.Client) func() (Writer, error) {
+// creates no bucket and so fails until the listener has made one. Every writer it binds shares one
+// watch of the verify requests, as every writer of a Dispatch process does (cistore.VerifyWatch),
+// and the test's end ends that watch before it closes the client the test connected first.
+func openWriter(t *testing.T, client *bus.Client) func() (Writer, error) {
+	requests := cistore.NewVerifyWatch(logging.New("writer"))
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		requests.End(ctx)
+	})
 	return func() (Writer, error) {
-		writer, err := cistore.OpenWriter(client.Connection(), client.JS(), logging.New("writer"))
+		writer, err := cistore.OpenWriter(client.Connection(), client.JS(), logging.New("writer"), requests)
 		if err != nil {
 			return nil, err
 		}
@@ -298,7 +318,7 @@ func (h *harness) replica() *Reconciler {
 		Pool:         h.pool,
 		GitHub:       h.github.client(limits),
 		Limits:       limits,
-		Open:         openWriter(h.bus),
+		Open:         openWriter(h.t, h.bus),
 		VerdictAppID: h.verdict,
 		Logger:       slog.New(slog.NewJSONHandler(&syncBuffer{}, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Pace:         0,

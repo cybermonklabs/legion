@@ -612,10 +612,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// built from this plan holds it however it was built: a relaunched one of a test's rig
 		// copies the plan and would otherwise read no drift at all.
 		plan.recordedRepository = recordedRepositoryOf(workflow.recordedIssue)
-		// Everything that writes on a Dispatch issue outside the workflow itself reads this one
-		// field: supervision's own writes, which read it through the plan it holds
-		// (plan.writeOnIssue).
-		plan.enqueue = workflow.enqueueOutbox
+		// Supervision's outbox writes use the workflow's transaction and project scope.
+		plan.enqueue, plan.enqueueOnce = workflow.enqueueOutbox, workflow.enqueueOutboxOnce
 		plan.ensureWorkspace = workflow.ensureWorkspace
 		plan.owner = workflow.owningArchitect
 		// The arms a launch runs in are read from the daemon's own store (launchVariants), not
@@ -1518,8 +1516,7 @@ type plan struct {
 	// enqueue writes outbox rows of an issue, all of them in one transaction, the workflow's own
 	// enqueue (workflowRuntime.enqueueOutbox); nil in a deployment with no workflow, which has no
 	// outbox to write to and no Dispatch issue to write on. run fills it beside repository, before
-	// the workflow attaches, because it is the one enqueue outside the workflow: every write
-	// supervision makes on an issue reads it, through the plan it holds: the update-round sweep's
+	// the workflow attaches. Supervision reads it through the plan it holds: the update-round sweep's
 	// notices, asks and issue message (reconcilePodUpdates) and the stall backstop's owner notices
 	// (tellStallBackstopped). Rows that must land together go in one call, since a stall told the
 	// controller but not the issue would be told again at every tick (tellUpdateStalled). It
@@ -1527,6 +1524,8 @@ type plan struct {
 	// rows only that project's daemon runs, and each caller says so rather than report a row it
 	// did not write.
 	enqueue func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
+	// enqueueOnce also marks an event in processed_events, for adoption notices across restarts.
+	enqueueOnce func(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error)
 	// holdOutbox, beforeStartTask, gateRegistrationRead and dropConsumedEvent are the overrides of
 	// those names; nil holds, runs, tells and drops nothing.
 	holdOutbox           func(record.OutboxRow) bool
@@ -1619,6 +1618,25 @@ func (p plan) writeOnIssue(ctx context.Context, issue string, post record.Messag
 		return false, fmt.Errorf("write on %s: this deployment has no workflow to write through", issue)
 	}
 	return p.enqueue(ctx, issue, post)
+}
+
+// adoptionBackgroundStalled queues an architect notice for the running report holding adoption.
+// The holding claim need not own the phase or be owed a prompt.
+func (p plan) adoptionBackgroundStalled(ctx context.Context, waiting supervise.Claim, stall supervise.AdoptionBackgroundStall) (bool, error) {
+	if p.enqueueOnce == nil {
+		return false, nil
+	}
+	work := "background work"
+	if len(stall.Kinds) > 0 {
+		work += " (" + strings.Join(stall.Kinds, ", ") + ")"
+	}
+	id := fmt.Sprintf("adoption-background:%s:%d:%s:%s:%s", stall.Holder, stall.HolderGeneration,
+		stall.Since.UTC().Format(time.RFC3339Nano), waiting.Token, stall.DeliveryID)
+	return p.enqueueOnce(ctx, waiting.Issue, id, record.Notice{
+		Kind: record.WorkerBackgroundStalledNotice, Role: waiting.Role, Phase: stall.Phase,
+		Reason: fmt.Sprintf("Phase task %s for %s cannot adopt. %s reported %s running %s ago. End the job in that session, or ask the controller to stop or retry the claim.",
+			stall.DeliveryID, waiting.Token, stall.Holder, work, stall.Age.Round(time.Second)),
+	})
 }
 
 // prepare is every refusal that needs nothing but the configuration and the machine (readBoot's,
@@ -2385,31 +2403,34 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			backend: cfg.BackendFor, hostWorkspaces: !rt.ProvisionsWorkspaces(), ensureWorkspace: p.ensureWorkspace,
 			variants: launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir),
 		},
-		Identity:                adoptIdentity(p.identity, p.repository),
-		IssueInTurn:             sup.claimInTurn,
-		Secrets:                 p.secretsEnroller,
-		Registrar:               p.secretsRegistrar,
-		PhaseHolds:              p.phaseHolds,
-		LookHolds:               p.lookHolds,
-		RetroWakeHolds:          p.retroWakeHolds,
-		RetroAfterCloseHolds:    p.retroAfterCloseHolds,
-		PhaseRole:               p.phaseRole,
-		RootHears:               p.rootHears,
-		RootTask:                p.rootTask,
-		DesignNews:              p.designNews,
-		TaskText:                p.taskText,
-		WorkingCopy:             p.workingCopy,
-		TreeClosable:            p.treeClosable,
-		ClaimActivity:           st.ClaimActivity,
-		TaskConfirmed:           p.taskConfirmed,
-		SessionLost:             p.sessionLost,
-		SessionStoreFault:       p.sessionStoreFault,
-		ProviderErrorRunReached: p.providerErrorRunReached,
-		ClaimWriteRefused:       p.claimWriteRefused,
-		SessionGone:             cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.secrets["ENVOY_TOKEN"], log),
-		RoleHolder:              roleHolderLookup(cfg.EnvoyURL, p.secrets["ENVOY_TOKEN"]),
-		Clock:                   p.clock,
-		Log:                     log,
+		Identity:                  adoptIdentity(p.identity, p.repository),
+		IssueInTurn:               sup.claimInTurn,
+		IssueBackgroundWork:       sup.claimBackgroundWork,
+		AdoptionBackgroundLimit:   cfg.WorkerBackground,
+		AdoptionBackgroundStalled: p.adoptionBackgroundStalled,
+		Secrets:                   p.secretsEnroller,
+		Registrar:                 p.secretsRegistrar,
+		PhaseHolds:                p.phaseHolds,
+		LookHolds:                 p.lookHolds,
+		RetroWakeHolds:            p.retroWakeHolds,
+		RetroAfterCloseHolds:      p.retroAfterCloseHolds,
+		PhaseRole:                 p.phaseRole,
+		RootHears:                 p.rootHears,
+		RootTask:                  p.rootTask,
+		DesignNews:                p.designNews,
+		TaskText:                  p.taskText,
+		WorkingCopy:               p.workingCopy,
+		TreeClosable:              p.treeClosable,
+		ClaimActivity:             st.ClaimActivity,
+		TaskConfirmed:             p.taskConfirmed,
+		SessionLost:               p.sessionLost,
+		SessionStoreFault:         p.sessionStoreFault,
+		ProviderErrorRunReached:   p.providerErrorRunReached,
+		SessionGone:               cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.secrets["ENVOY_TOKEN"], log),
+		RoleHolder:                roleHolderLookup(cfg.EnvoyURL, p.secrets["ENVOY_TOKEN"]),
+		Clock:                     p.clock,
+		Log:                       log,
+		ClaimWriteRefused:         p.claimWriteRefused,
 		// A timer that fires and a prompt's send each apply their decision on a goroutine of
 		// their own, beside the machine's feeding goroutine, so each takes a hold mark of its own.
 		Worker: store.ForConcurrentWorker,

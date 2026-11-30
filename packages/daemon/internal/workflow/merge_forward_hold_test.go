@@ -66,14 +66,10 @@ func waitingOnTheMergeState() record.PullRequest {
 var requiresCurrent = &record.BaseRules{Required: []string{"ci"}, Strict: true}
 
 // The plan `implementer reviewer tester`: the reviewer approves the head, and a push to the base
-// then makes that head conflict, on a base that requires a branch to be current. A daemon before
-// this one asked the implementer in reviewing to merge the base forward and held the reviewer
-// (legacyRoundAsk), and the read that confirms the conflict ends the round, since the approval of a
-// head held in a confirmed conflict ends it (reviewRound), and starts the tester. The tester's
-// round is no place for that merge: the move withdraws the implementer's ask, which the
-// implementer is told once, and holds nobody. Once the merge lands the tester is told nothing,
-// since no ask holds it, the reviewer is asked to read the merge, and a completion of testing at
-// the head the merge replaced is still refused.
+// then makes that head conflict on a base that requires a branch to be current. A prior daemon
+// asked the implementer to merge the base forward and held the reviewer. The approval ends the
+// review round. Entering testing withdraws that request and holds nobody. A merge that still
+// lands tells neither tester nor reviewer, but a completion at the replaced head is refused.
 func TestATesterStartedAfterTheReviewWithdrawsTheImplementersAsk(t *testing.T) {
 	t.Parallel()
 	pool := plannedConflictIssue(t, phase.Reviewing, waitingOnTheMergeState(), "implementer", "reviewer", "tester")
@@ -99,8 +95,8 @@ func TestATesterStartedAfterTheReviewWithdrawsTheImplementersAsk(t *testing.T) {
 	}
 
 	landsMergeForward(t, pool)
-	if got := toldWho(mergeForwardMessages(t, pool)[len(asked):]); !reflect.DeepEqual(got, []string{"reviewer review"}) {
-		t.Errorf("the landing in testing queued %v, want only the reviewer asked to read the merge", got)
+	if got := mergeForwardMessages(t, pool)[len(asked):]; len(got) != 0 {
+		t.Errorf("the landing in testing queued %v, want no landing message or new review", toldWho(got))
 	}
 	result := applyFacts(t, pool, readsAfter(4*time.Minute))("the tester's pass at the replaced head", intake.HandoffComplete{Generation: 1,
 		Issue: "LEGION-208", Role: claim.RoleTester, Claim: "tester-claim", Summary: "tested", Verdict: "pass", Commit: conflictHead,
@@ -472,11 +468,11 @@ func TestARefusalOnAClosedPullRequestTellsNoWorkerToWait(t *testing.T) {
 // whose architect writes no workspace, the sign-off into the retro of the implementer it asked,
 // and the retro's completion into merging, where the merger waits for the implementer's merge.
 // Nothing else is sent, no move back is counted, and the landing in merging tells the merger and
-// asks the reviewer to read the merge. One message more than main's is sent, at the ready of a
-// launch the daemon makes of the merger by itself while the merge is open: the merger is held
-// again (holdSentWorker), where main sends no message at a ready. Its checks use t.Errorf, so the
-// landing is still read on main, and after that ready too the checks-red notice is still the one
-// and no move back is counted.
+// asks the reviewer for no new review. One message more than main's is
+// sent, at the ready of a launch the daemon makes of the merger by itself while the merge is open:
+// the merger is held again (holdSentWorker), where main sends no message at a ready. Its checks use
+// t.Errorf, so the landing is still read on main, and after that ready too the checks-red notice is
+// still the one and no move back is counted.
 func TestTheDefaultStepsSendWhatTheySentWhenAReviewedHeadConflicts(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", waitingOnTheMergeState())
@@ -526,21 +522,16 @@ func TestTheDefaultStepsSendWhatTheySentWhenAReviewedHeadConflicts(t *testing.T)
 	asked := len(mergeForwardMessages(t, pool))
 	applyRefusingNothing(t, pool, readsAfter(4*time.Minute), intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
 		Branch: "legion/LEGION-208", Base: "main", HeadSHA: forwardHead, Before: conflictHead, Sender: "legion-implementer[bot]"})
-	if got := toldWho(mergeForwardMessages(t, pool)[asked:]); !reflect.DeepEqual(got, []string{"merger landed", "reviewer review"}) {
-		t.Fatalf("the landing in merging queued %v, want the merger told and the reviewer asked to read the merge", got)
+	if got := toldWho(mergeForwardMessages(t, pool)[asked:]); !reflect.DeepEqual(got, []string{"merger landed"}) {
+		t.Fatalf("the landing in merging queued %v, want the merger told and the reviewer asked for no new review", got)
 	}
 }
 
 // Who a merge forward tells, in each order a task's steps run in: the ask goes to the role asked,
-// the hold and the landed to the worker of the phase the issue stands in (phase.RoleFor) where it
-// is a role that works the head - the planner, the tester, the reviewer or the merger - and the
-// review to the reviewer whose step already ran, which tells what it decided to the architect and
-// to the worker of that phase (record.MergeForwardMessage.Tells), the architect alone in
-// accepting. Each row is the recipients a confirmed conflict and the landing of its merge queue,
-// written out. The planner is held and told wherever its step follows the implementer; every other
-// recipient, and how many messages each gets, is as before.
-// The testing and reviewing cases seed earlier requests. Testing does not request a merge,
-// and reviewing can request one only after the reviewer records its technical handoff.
+// and the hold and the landed go to the current worker while the request still applies. The
+// reviewer's earlier approval does not cause a new review. Testing and reviewing cases seed
+// earlier requests: testing makes no request, and reviewing can request a merge only after
+// its reviewer records the technical handoff.
 func TestAMergeForwardTellsTheWorkerOfThePhaseInEveryOrder(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -550,9 +541,7 @@ func TestAMergeForwardTellsTheWorkerOfThePhaseInEveryOrder(t *testing.T) {
 		pr    record.PullRequest
 		ask   []string
 		land  []string
-		// tells is the worker the review tells beside the architect, where the landing asks one.
-		tells claim.Role
-		// legacy is whether the ask is the round's, which a daemon before this one made.
+		// legacy is whether the ask was recorded before the daemon stopped interrupting rounds.
 		legacy bool
 	}{
 		{name: "the default steps, implementing", at: phase.Implementing, pr: settledGreen("lint"),
@@ -562,13 +551,13 @@ func TestAMergeForwardTellsTheWorkerOfThePhaseInEveryOrder(t *testing.T) {
 		{name: "the default steps, reviewing", at: phase.Reviewing, pr: settledGreen("lint"),
 			ask: []string{"implementer ask", "reviewer hold"}, land: []string{"reviewer landed"}, legacy: true},
 		{name: "the default steps, accepting", at: phase.Accepting, pr: askedInReviewing(),
-			ask: []string{}, land: []string{"reviewer review"}},
+			ask: []string{}, land: []string{}},
 		{name: "the default steps, retro", at: phase.Retro, pr: askedInReviewing(),
-			ask: []string{}, land: []string{"reviewer review"}, tells: claim.RoleImplementer},
+			ask: []string{}, land: []string{}},
 		{name: "the default steps, merging", at: phase.Merging, pr: settledGreen("lint"),
-			ask: []string{"merger ask"}, land: []string{"merger landed", "reviewer review"}, tells: claim.RoleMerger},
+			ask: []string{"merger ask"}, land: []string{"merger landed"}},
 		{name: "implementer reviewer tester, testing", steps: []string{"implementer", "reviewer", "tester"}, at: phase.Testing, pr: settledGreen("lint"),
-			ask: []string{"implementer ask", "tester hold"}, land: []string{"tester landed", "reviewer review"}, tells: claim.RoleTester, legacy: true},
+			ask: []string{"implementer ask", "tester hold"}, land: []string{"tester landed"}, legacy: true},
 		{name: "implementer reviewer tester, reviewing", steps: []string{"implementer", "reviewer", "tester"}, at: phase.Reviewing, pr: settledGreen("lint"),
 			ask: []string{"implementer ask", "reviewer hold"}, land: []string{"reviewer landed"}, legacy: true},
 		{name: "implementer acceptance:owner reviewer, accepting", steps: []string{"implementer", "acceptance:owner", "reviewer"}, at: phase.Accepting, pr: settledGreen("lint"),
@@ -578,7 +567,7 @@ func TestAMergeForwardTellsTheWorkerOfThePhaseInEveryOrder(t *testing.T) {
 		{name: "implementer planner reviewer, planning", steps: []string{"implementer", "planner", "reviewer"}, at: phase.Planning, pr: settledGreen("lint"),
 			ask: []string{"implementer ask", "planner hold"}, land: []string{"planner landed"}},
 		{name: "implementer reviewer planner, planning", steps: []string{"implementer", "reviewer", "planner"}, at: phase.Planning, pr: settledGreen("lint"),
-			ask: []string{"implementer ask", "planner hold"}, land: []string{"planner landed", "reviewer review"}, tells: claim.RolePlanner},
+			ask: []string{"implementer ask", "planner hold"}, land: []string{"planner landed"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var pool *pgxpool.Pool
@@ -602,11 +591,6 @@ func TestAMergeForwardTellsTheWorkerOfThePhaseInEveryOrder(t *testing.T) {
 			landed := mergeForwardMessages(t, pool)[len(asked):]
 			if got := toldWho(landed); !reflect.DeepEqual(got, tc.land) {
 				t.Errorf("the landing in %s queued %v, want %v", tc.at, got, tc.land)
-			}
-			for _, message := range landed {
-				if message.Step == record.MergeForwardReview && message.Tells() != tc.tells {
-					t.Errorf("the reviewer's review in %s tells %q beside the architect, want %q", tc.at, message.Tells(), tc.tells)
-				}
 			}
 		})
 	}

@@ -464,6 +464,8 @@ type liveGitHub struct {
 	// mergeState, when set, is the pull request's `mergeable_state`, which GitHub computes beside
 	// `mergeable` ("clean" for one it would merge); unset, the answer carries none.
 	mergeState string
+	// reportEmptyChecks makes the batch show its head with no check runs or commit statuses.
+	reportEmptyChecks bool
 	// also is what one proof's stand-in answers beyond that, each answer by its path under
 	// /repos/acme/widgets.
 	also map[string]any
@@ -523,6 +525,11 @@ func (g *liveGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 // /pulls/<number> in GET /pulls/{number}'s shape.
 func (g *liveGitHub) batchNodes() map[int]map[string]any {
 	nodes := map[int]map[string]any{g.number: liveBatchNode(g.number, g.sha, "legion/"+g.key, g.base, !g.conflicting, g.mergeState)}
+	if g.reportEmptyChecks {
+		nodes[g.number]["commits"] = map[string]any{"nodes": []any{
+			map[string]any{"commit": map[string]any{"oid": g.sha, "statusCheckRollup": nil}},
+		}}
+	}
 	for path, answer := range g.also {
 		number, isPull := strings.CutPrefix(path, "/pulls/")
 		pull, isObject := answer.(map[string]any)
