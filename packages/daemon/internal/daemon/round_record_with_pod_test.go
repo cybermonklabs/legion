@@ -97,9 +97,9 @@ func (r *podUpdateRig) wantToldOnceByTheLaunch(what string) {
 		r.tick()
 	}
 	told := r.architectNotices(record.WorkspaceTakenNotice)
-	if len(told) != 1 || told[0].Sandbox != keptSandboxUID || !told[0].WithPod || told[0].Pod != podUpdatePod || !slices.Contains(told[0].CommitIDs, launchReadCommit) {
-		r.t.Fatalf("the architect was told %+v %s, want one workspace-taken notice, the launch's, naming the Sandbox it deleted, the pod that went with it and the commit %s its read found",
-			told, what, launchReadCommit)
+	if len(told) != 1 || told[0].Issue != podUpdateIssue || told[0].Sandbox != keptSandboxUID || !told[0].WithPod || told[0].Pod != podUpdatePod || !slices.Contains(told[0].CommitIDs, launchReadCommit) {
+		r.t.Fatalf("the architect was told %+v %s, want one workspace-taken notice, the launch's, of %s, naming the Sandbox it deleted, the pod that went with it and the commit %s its read found",
+			told, what, podUpdateIssue, launchReadCommit)
 	}
 	if messages := r.messages(); len(messages) != 0 {
 		r.t.Fatalf("the issue was written %q %s, want nothing: the launch's notice is the one word of the act", messages, what)

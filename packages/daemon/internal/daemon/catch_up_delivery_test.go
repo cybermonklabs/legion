@@ -181,8 +181,8 @@ func TestACatchUpKeepsTheRelaunchFactsItWasQueuedWithWhenItIsDelivered(t *testin
 		t.Fatalf("the delivery published %d notices, want the one catch-up", len(published))
 	}
 	delivered := published[0]
-	if !slices.Contains(delivered.CatchUp.Accepting, "LEGION-4") {
-		t.Fatalf("the delivered catch-up's accepting is %v, want the tree as the delivery reads it, naming LEGION-4", delivered.CatchUp.Accepting)
+	if delivered.Issue != root || !slices.Contains(delivered.CatchUp.Accepting, "LEGION-4") {
+		t.Fatalf("the delivered catch-up is of %q and its accepting is %v, want it of %s, the tree as the delivery reads it, naming LEGION-4", delivered.Issue, delivered.CatchUp.Accepting, root)
 	}
 	if !reflect.DeepEqual(delivered.Relaunch, &relaunch) {
 		t.Fatalf("the delivered catch-up carries the relaunch facts %+v, want %+v for a re-held copy to keep", delivered.Relaunch, relaunch)

@@ -431,11 +431,11 @@ func TestAnUndeliveredHookPromptTellsTheIssuesArchitectOnceForEachMessage(t *tes
 	for _, notice := range told {
 		byRole[notice.Role] = notice
 	}
-	if got := byRole[claim.RoleImplementer]; got.Hook != firedHook.Hook || got.Why != texts.UndeliveredClaimEnded || got.ClaimState != "failed" || got.MessagePosts.IsZero() {
-		t.Fatalf("the implementer's notice = %+v, want it naming %s, the end of a failed claim and when its message posts", got, firedHook.Hook)
+	if got := byRole[claim.RoleImplementer]; got.Issue != "LEGION-208" || got.Hook != firedHook.Hook || got.Why != texts.UndeliveredClaimEnded || got.ClaimState != "failed" || got.MessagePosts.IsZero() {
+		t.Fatalf("the implementer's notice = %+v, want it of LEGION-208 naming %s, the end of a failed claim and when its message posts", got, firedHook.Hook)
 	}
-	if got := byRole[claim.RoleTester]; got.Hook != testerHook.Hook || got.Why != texts.UndeliveredClaimEnded || got.ClaimState != "failed" {
-		t.Fatalf("the tester's notice = %+v, want it naming %s and the end of a failed claim", got, testerHook.Hook)
+	if got := byRole[claim.RoleTester]; got.Issue != "LEGION-208" || got.Hook != testerHook.Hook || got.Why != texts.UndeliveredClaimEnded || got.ClaimState != "failed" {
+		t.Fatalf("the tester's notice = %+v, want it of LEGION-208 naming %s and the end of a failed claim", got, testerHook.Hook)
 	}
 	if slices.ContainsFunc(told, func(n record.Notice) bool { return n.Hook == loopHook.Hook }) {
 		t.Fatalf("a notice names %s, whose prompt joined the implementer's open message: %+v", loopHook.Hook, told)

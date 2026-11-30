@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
@@ -486,12 +486,11 @@ func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
 		t.Fatalf("the fresh controller was prompted %d times, want the start message once", len(prompts))
 	}
 	first := prompts[0].Message
-	fields := taskFieldsOf(first)
-	if fields["kind"] != string(texts.AbandonedSessionNote) || fields["session"] != old {
-		t.Errorf("the fresh session's first prompt gives kind %q and session %q, want an %s of %s:\n%s", fields["kind"], fields["session"], texts.AbandonedSessionNote, old, first)
+	if kind, session := testfield.Of(t, first, "kind"), testfield.Of(t, first, "session"); kind != string(texts.AbandonedSessionNote) || session != old {
+		t.Errorf("the fresh session's first prompt gives kind %q and session %q, want an %s of %s:\n%s", kind, session, texts.AbandonedSessionNote, old, first)
 	}
-	if why, err := strconv.Unquote(fields["why"]); err != nil || !strings.Contains(why, "older than controller_session_max_age_hours") {
-		t.Errorf("the fresh session's first prompt gives why %s (%v), want a quoted reason that names the age bound:\n%s", fields["why"], err, first)
+	if why := testfield.Of(t, first, "why"); !strings.Contains(why, "older than controller_session_max_age_hours") {
+		t.Errorf("the fresh session's first prompt gives why %q, want a reason that names the age bound:\n%s", why, first)
 	}
 	if !strings.HasSuffix(first, "\n\n"+ControllerStartMessage) {
 		t.Errorf("the fresh session's first prompt is %q, want the replacement told before the start message", first)

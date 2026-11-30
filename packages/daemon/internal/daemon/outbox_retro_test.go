@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -298,6 +299,14 @@ func retroTaskLine(issue record.Issue) string {
 	return fmt.Sprintf("kind: %s\nissue: %s\ntitle: %s\nphase: retro\nbranch: %s\n", texts.PhaseAssignment, issue.Key, issue.Title, claim.IssueBranch(issue.Key))
 }
 
+// opensAsTheRetroTask says whether task opens with the retro's task line on issue (retroTaskLine)
+// and names no working directory: main's line named the branch alone ("Working copy: branch %s."),
+// and the field that follows the branch line is the directory.
+func opensAsTheRetroTask(task string, issue record.Issue) bool {
+	_, err := testfield.Read(task, "directory")
+	return strings.HasPrefix(task, retroTaskLine(issue)) && err != nil
+}
+
 // heldRetroTask fails unless machine's claim holds the task start row id delivers: the row's own
 // delivery, of no phase, at the issue's generation, carrying run, opening as every retro task
 // does.
@@ -305,7 +314,7 @@ func heldRetroTask(t *testing.T, machine *supervise.Machine, id int64, issue rec
 	t.Helper()
 	p := machine.Claim().Pending
 	if p == nil || p.ID != fmt.Sprintf("outbox:%d", id) || p.Phase != "" || p.Generation != issue.Generation ||
-		p.RetroRun != supervise.RetroRun(run) || !strings.HasPrefix(p.Task, retroTaskLine(issue)) {
+		p.RetroRun != supervise.RetroRun(run) || !opensAsTheRetroTask(p.Task, issue) {
 		t.Fatalf("the agent's pending delivery = %+v, want the retro's task under outbox:%d with no phase at generation %d, carrying run %d",
 			p, id, issue.Generation, run)
 	}
@@ -1008,7 +1017,7 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 	}
 	p := held.Pending
 	if p == nil || p.ID == implementing.ID || p.RetroRun != 1 || p.Phase != "" || !p.ConfirmedAt.IsZero() ||
-		!strings.HasPrefix(p.Task, retroTaskLine(issue)) {
+		!opensAsTheRetroTask(p.Task, issue) {
 		t.Fatalf("the implementer's pending delivery after the close = %+v, want the retro's task of run 1, of no phase, queued unconfirmed behind the running turn", p)
 	}
 

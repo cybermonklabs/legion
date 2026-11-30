@@ -77,6 +77,9 @@ var goldenSteps = []goldenStep{
 	{texts.CheckLook, "At that report the daemon stops this process and keeps this session, and your next look resumes it with a task naming the summary you gave as what woke it.", "implementer"},
 	{texts.CheckLook, " Wait for nothing in this session: end the turn with the report.", "tester"},
 	{texts.CheckLook, " Wait for nothing in this session: end the turn with the report.", "implementer"},
+	// This sentence is main's, the tail of the look-id line of #5894 (intake/facts.go:LookIDLine at
+	// 1cc898294, "This look has the look id `<id>`. Your report gives check_opened_at and look_id from
+	// this task."); the report's step in the look task itself is the row of 1cc898294 below.
 	{texts.CheckLook, "Your report gives check_opened_at and look_id from this task.", "tester, implementer"},
 	{texts.RootResume, "Your ask %s on %s was retracted when its decision block left the spec, so no person will answer it. Read the spec as it stands; if you still need the decision, ask again.", "architect (root)"},
 	{texts.RootResume, "Your ask %s on %s was closed by %s, so no person will answer it. Read its thread; if you still need the decision, ask again.", "architect (root)"},
@@ -755,6 +758,70 @@ var goldenSteps = []goldenStep{
 	{texts.ClaimWriteRefused, "The daemon put the claim back to the row in the store, and it asks the agent for its state. ", "architect, controller"},
 	{texts.ClaimWriteRefused, "Architect: act only if the role stays stuck for more than one probe interval (probe_interval_seconds). Then send the claim and this notice to the controller. ", "architect"},
 	{texts.ClaimWriteRefused, "Controller: treat this as a defect of the daemon. In the daemon's log, find the lines %s and %s for this claim. File the defect with the claim, the SQLSTATE and the constraint.", "controller"},
+	// The sentences of main's texts since f33e1b13 that the merges of main took out, at b32d942f
+	// unless a row names the commit that wrote it (the first review of round 6, 4742257323), for
+	// each reader whose prompt gives the step: the root's resume on an ancestor's approval
+	// (workflow/awaiting_reconcile.go:resumeTask, :891, :895, :904, :965-967), the kept decisions
+	// (workflow/parked_decision.go:KeptDecisionsTask, :238-239), the look task's report
+	// (workflow/check.go:checkTask, :156, :163, and at 1cc898294 the report's look id), the handoff's
+	// correction (workflow/effects.go:task, :1335, :1340) and the retro after a close
+	// (workflow/retro.go:findingsClause, retroAfterCloseTask, :278-279, :295-296), the round a
+	// person's approval leaves stuck (workflow/review.go:personApprovalUnreadReason, :1460), the
+	// silent worker of an issue that waits on another (workflow/silence.go:workerSilentWaitDid, :98,
+	// workerSilentDid, :235), the children-first notice (workflow/children_first_notice.go:52, :55),
+	// the wake after an idle release that did not finish and the two message wakes
+	// (workflow/wake.go:cancelledWakePreamble, :208-209, WakeTask, :276-288) and the stall backstop's
+	// parked launch (daemon/stallbackstop.go:stallBackstopEnds, :511-513).
+	{texts.RootResume, " Do not request approval of your own %s.", "architect (root)"},
+	{texts.RootResume, " Read that document before you register the %s step again. ", "architect (root)"},
+	{texts.RootResume, "You can register the step on a later version of that document, with register_gate's basis. ", "architect (root)"},
+	{texts.RootResume, "Or you can request approval of your own %s and register that version with register_gate. ", "architect (root)"},
+	{texts.RootResume, "A request you hand to the person starts your next wait. Then end your turn.", "architect (root)"},
+	{texts.RootResume, " The step stands open on that approval at version %d, and the design gate is open: %s, so act on it as on design-approved.", "architect (root)"},
+	{texts.RootResume, " Your %s step stands open at version %d on an ancestor's approval: %s. No person approved that version of your %s. ", "architect (root)"},
+	{texts.RootResume, "The design gate is open: %s, so act on it as on design-approved.", "architect (root)"},
+	{texts.KeptDecisions, "A person approved version %d of the %s, and the %s is now at version %d. ", "architect (root)"},
+	{texts.KeptDecisions, "Request approval of version %d, as skill://legion-architect/references/design-gate.md (\"The armed gate\") says. ", "architect (root)"},
+	{texts.KeptDecisions, "The other way is to write %s as a view on an approved ancestor and register the step on that ancestor's approval, as the same page says.", "architect (root)"},
+	{texts.CheckLook, " The check opened at `%s`: your report names it with check_opened_at `%s`.", "tester, implementer"},
+	{texts.CheckLook, "Then report with the legion tool's handoff_complete, check_opened_at from this task and a verdict, committing nothing: ", "tester, implementer"},
+	{texts.CheckLook, "Then report with the legion tool's handoff_complete, check_opened_at and look_id from this task and a verdict, committing nothing: ", "tester, implementer"},
+	{texts.PhaseAssignment, "; the newest version of that record: dispatch handoff-read --issue %s --phase %s.", "planner, implementer, tester, reviewer, merger"},
+	{texts.PhaseAssignment, " A version above %d is a correction its writer recorded after the daemon accepted version %d, so read it too.", "planner, implementer, tester, reviewer, merger"},
+	{texts.PhaseAssignment, " Where a later version names another head, the head this task names is still %s.", "planner, implementer, tester, reviewer, merger"},
+	{texts.PhaseAssignment, " This issue is closed: the retro moves it nowhere, and the retro skill's steps that move work back do not apply to it.", "implementer"},
+	{texts.PhaseAssignment, " A requirement this retro finds unmet goes to the tree's root architect: publish it to %s, and that architect puts it to the person as one decision.", "implementer"},
+	{texts.PhaseAssignment, " A requirement that another open child of the same parent carries is pending and goes to no one.", "implementer"},
+	{texts.PhaseAssignment, " Report the retro with the legion tool's handoff_complete, with plan_rating and plan_reason, and no verdict.", "implementer"},
+	{texts.PhaseAssignment, "a person approved head %s on pull request #%d, and the reviewer completed its round at %s, so it has not read the approved code: only the reviewer's own APPROVE of %s or a REQUEST_CHANGES ends the round", "reviewer"},
+	{texts.ReviewStuck, "a person approved head %s on pull request #%d, and the reviewer completed its round at %s, so it has not read the approved code: only the reviewer's own APPROVE of %s or a REQUEST_CHANGES ends the round", "architect"},
+	{texts.WorkerSilent, "the daemon wrote no start row: the issue gave its admission slot back to wait on another issue, and a start would wait for that slot and hold the pod meanwhile. ", "architect"},
+	{texts.WorkerSilent, "The first sweep after the issue holds a slot again sends the worker its phase's task if it is still quiet", "architect"},
+	{texts.WorkerSilent, "; to reach it before then, message it", "architect"},
+	{texts.WorkerSilent, "past the bound the daemon gives a phase worker of an issue it records as waiting on another issue (WaitSilenceBound, %d hours)", "architect"},
+	{texts.WorkerSilent, ". A suspension the operator or the controller holds over the agent refuses that start when the outbox runs it", "architect"},
+	{texts.ChildrenFirst, "Each one must be released and run until it leaves the workflow, closed, moved to icebox, or moved out from under %s to an issue outside its tree or to no parent; %s starts its own first phase when the last of them has. ", "architect"},
+	{texts.ChildrenFirst, "Move out from under %s, to no parent, only a child you have not released and that should not run now, and never under another issue of this tree: an open child holds every phase start of the issue it stands under.", "architect"},
+	{texts.PodWake, "An idle release of your issue's pod stopped your role, and that release did not finish, so your role goes on in the same pod. Your session, your workspace and any work you had not pushed are as you left them. ", "planner, implementer, tester, reviewer, merger"},
+	{texts.PodWake, "An idle release of your issue's pod stopped your role, and that release did not finish, so your role goes on in the same pod. Your session, your workspace and any work you had not pushed are as you left them. ", "architect"},
+	{texts.PodWake, "A message that Envoy kept for your role reaches this session, for one hour after Envoy kept it. ", "planner, implementer, tester, reviewer, merger"},
+	{texts.PodWake, "A message that Envoy kept for your role reaches this session, for one hour after Envoy kept it. ", "architect"},
+	{texts.PodWake, "It comes as an Envoy card that shows kept_at, possibly before this task. ", "planner, implementer, tester, reviewer, merger"},
+	{texts.PodWake, "It comes as an Envoy card that shows kept_at, possibly before this task. ", "architect"},
+	{texts.PodWake, "When that hour ends before a session takes the message, Envoy drops it and tells its sender. ", "planner, implementer, tester, reviewer, merger"},
+	{texts.PodWake, "When that hour ends before a session takes the message, Envoy drops it and tells its sender. ", "architect"},
+	{texts.PodWake, "A message that Envoy did not keep, such as one sent with keep: false, does not reach you, and its sender must send it again.", "planner, implementer, tester, reviewer, merger"},
+	{texts.PodWake, "A message that Envoy did not keep, such as one sent with keep: false, does not reach you, and its sender must send it again.", "architect"},
+	{texts.PodWake, "A message that Envoy or Dispatch stored for your session reaches this session, for 72 hours after it was stored. ", "planner, implementer, tester, reviewer, merger"},
+	{texts.PodWake, "A message that Envoy or Dispatch stored for your session reaches this session, for 72 hours after it was stored. ", "architect"},
+	{texts.PodWake, "A message that neither stored, such as a direct send that Envoy refused, does not reach you, and its sender must send it again.", "planner, implementer, tester, reviewer, merger"},
+	{texts.PodWake, "A message that neither stored, such as a direct send that Envoy refused, does not reach you, and its sender must send it again.", "architect"},
+	{texts.WorkerStalled, "the launch that replaces it is queued in the daemon's wake pacing, which estimated, when the daemon read it for this notice, that it lets the launch out at %s: a change to the pacing's queues or to its pace can move that moment earlier or later, for example a wake ahead of it in its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it moves it later. ", "architect"},
+	{texts.WorkerStalled, "What the park settled is that launch queued and the claim waiting on it until the pacing lets it out. ", "architect"},
+	{texts.WorkerStalled, "What the pacing lets out then may be nothing at all, or not the launch the park queued — a suspension waiting for this claim, the lifecycle recheck every launch makes refusing this one, the tree's close dropping the queued launch, a take-back the store refuses when that launch comes due, a launch whose own write or start the daemon cannot make, and an operator's task that runs this launch before it is due are among the things that can change it", "architect"},
+	{texts.WorkerStalled, "the launch that replaces it is queued in the daemon's wake pacing, which estimated, when the daemon read it for this notice, that it lets the launch out at %s: a change to the pacing's queues or to its pace can move that moment earlier or later, for example a wake ahead of it in its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it moves it later. ", "controller"},
+	{texts.WorkerStalled, "What the park settled is that launch queued and the claim waiting on it until the pacing lets it out. ", "controller"},
+	{texts.WorkerStalled, "What the pacing lets out then may be nothing at all, or not the launch the park queued — a suspension waiting for this claim, the lifecycle recheck every launch makes refusing this one, the tree's close dropping the queued launch, a take-back the store refuses when that launch comes due, a launch whose own write or start the daemon cannot make, and an operator's task that runs this launch before it is due are among the things that can change it", "controller"},
 }
 
 // The check c-daemon-texts-are-facts, fourth test: no golden sample holds a sentence that this

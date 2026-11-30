@@ -404,6 +404,18 @@ func (b *goldenBuild) tasks(r goldenRendering) {
 			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "restarted", workflow.RestartedByPlan, "plan_version", version,
 				"stopped_tasks", stopped))
 	}
+	// The retro after an issue's close (workflow's retroAfterCloseTask at b32d942f): the issue is
+	// closed, so the retro moves it nowhere, and a requirement it finds unmet goes to the tree
+	// root's architect on its role topic. The role of its agent is the implementer's.
+	{
+		issue := record.Issue{Key: r.key(26), Title: hostile[6], Phase: phase.Retro}
+		topic := "notifications.role." + string(r.token(b.t, issue.Key, claim.RoleArchitect))
+		closed := workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, pr(90+r.n, "retro-closed"), workflow.PhaseMove{})
+		closed.Closed, closed.FindingsTo = true, topic
+		b.task(r, "retro-after-close", claim.RoleImplementer, issue.Key, closed,
+			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "closed", true, "findings_to", topic,
+				"pull_request", texts.PullRequestRef(r.repo, 90+r.n)))
+	}
 	// A retry of a review round that nothing ends, in each of its causes.
 	for i, stuck := range []struct {
 		variant, cause string
@@ -585,6 +597,36 @@ func (b *goldenBuild) rootResumes(r goldenRendering) {
 				version, opener, opener, 3+r.n)}, &moved, nil,
 			goldenWant("act", texts.ActApproved, "version", version, "basis", texts.BasisOpened, "basis_document", "dispatch://"+opener+"/spec",
 				"basis_version", 3+r.n, "standing_basis", true, "standing_document", "dispatch://"+standing+"/spec", "standing_version", 5+r.n))
+	}
+	// The forms of a step that stands on an ancestor's approval (workflow's resumeTask at b32d942f):
+	// open on the approval that answered the wait (basis opened, the ancestor's document and the
+	// version its approval stands for); open on an approval the act did not open (basis standing);
+	// closed and waiting on the ancestor's open approval request (basis pending, with the request);
+	// and the end of that wait on an ancestor's request, which answered the wait as a changes request
+	// does (act basis_ended, with the words of the end).
+	{
+		opener, standing, pending := r.key(13), r.key(14), r.key(15)
+		stood := record.DesignGate{Issue: key, Step: record.DesignStepSpec, ArtifactID: art, LatestVersion: version}
+		basis := func(issue, label string, version int) record.GateBasis {
+			return record.GateBasis{Issue: issue, ArtifactID: "artifact-" + r.id(label), Version: version, Approval: record.EventMark{Seq: 43, At: r.at(6)},
+				Approver: "user:" + r.words(label+"/person", 3)}
+		}
+		opened := record.OpenOnBasis(stood, basis(opener, "opener", 3+r.n))
+		add("opened", record.Awaiting{GateVersion: version, Artifact: art, AnsweredBy: record.AnsweredByApproval,
+			AnsweredDetail: fmt.Sprintf("version %d, opened on an ancestor's approval: a person's approval of the primary document of %s (dispatch://%s/spec) stands for its version %d",
+				version, opener, opener, 3+r.n)}, &opened, nil,
+			goldenWant("act", texts.ActApproved, "version", version, "basis", texts.BasisOpened, "basis_document", "dispatch://"+opener+"/spec", "basis_version", 3+r.n))
+		onBasis := record.OpenOnBasis(stood, basis(standing, "standing-basis", 5+r.n))
+		add("on-basis", record.Awaiting{Ask: ask("awaited"), AnsweredBy: record.AnsweredByTurn, AnsweredDetail: ask("turned")}, &onBasis, nil,
+			goldenWant("act", texts.ActTurn, "ask", link(ask("turned")), "basis", texts.BasisStanding, "basis_document", "dispatch://"+standing+"/spec", "basis_version", 5+r.n))
+		waits := record.PendOnBasis(stood, basis(pending, "pending-basis", 6+r.n), ask("basis"))
+		add("pending", record.Awaiting{Ask: ask("awaited"), AnsweredBy: record.AnsweredByRetraction}, &waits, nil,
+			goldenWant("act", texts.ActRetracted, "ask", link(ask("awaited")), "basis", texts.BasisPending, "basis_ask", "dispatch://"+pending+"/ask/"+ask("basis"),
+				"basis_document", "dispatch://"+pending+"/spec", "basis_version", 6+r.n))
+		ended := r.words("resume/ended", 9)
+		add("ended", record.Awaiting{GateVersion: version, Artifact: art, AnsweredBy: record.AnsweredByChanges,
+			AnsweredDetail: "the wait on an ancestor's approval ended: " + ended}, closed, nil,
+			goldenWant("act", texts.ActBasisEnded, "basis_ended", []string{ended}))
 	}
 	// An approval of a step with no gate row yet (the next gated step, which nobody has registered,
 	// after the approval of the first answered the wait): no gate state but whether the design gate

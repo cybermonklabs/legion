@@ -2,12 +2,12 @@ package supervise
 
 import (
 	"log/slog"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
@@ -330,13 +330,13 @@ func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
 	base := len(h.prompts())
 	h.must(RequestDeliver{Claim: h.token, Task: controllerStart})
 	first := h.wantPrompts(base + 1)[base].Message
-	if got := noteFieldOf(t, first, "kind"); got != string(texts.AbandonedSessionNote) {
+	if got := testfield.Of(t, first, "kind"); got != string(texts.AbandonedSessionNote) {
 		t.Errorf("the fresh session's first prompt opens with a note of kind %q, want %s:\n%s", got, texts.AbandonedSessionNote, first)
 	}
-	if got := noteFieldOf(t, first, "session"); got != session {
+	if got := testfield.Of(t, first, "session"); got != session {
 		t.Errorf("the fresh session's first prompt gives session %q, want the replaced %q:\n%s", got, session, first)
 	}
-	why := noteFieldOf(t, first, "why")
+	why := testfield.Of(t, first, "why")
 	for _, want := range []string{"ended before it finished a turn", "died before the controller was ready"} {
 		if !strings.Contains(why, want) {
 			t.Errorf("the fresh session's first prompt gives why %q, want it to say %q:\n%s", why, want, first)
@@ -369,27 +369,4 @@ func TestAToldReplacementAnEarlierReleaseRecordedNamesNoFreshSession(t *testing.
 	if ready := h.records.of(freshSessionReadyLine); len(ready) != 0 {
 		t.Fatalf("the ready of a controller whose replacement was told before this release wrote %+v, want no line", ready)
 	}
-}
-
-// noteFieldOf is the value of the field key in the note at the head of prompt, a text the daemon
-// rendered from its kind's record (texts.Render): the rest of the line `key: value`, unquoted where
-// the encoder quotes it. It fails the test where the prompt has no such field.
-func noteFieldOf(t *testing.T, prompt, key string) string {
-	t.Helper()
-	for line := range strings.SplitSeq(prompt, "\n") {
-		value, ok := strings.CutPrefix(line, key+": ")
-		if !ok {
-			continue
-		}
-		if strings.HasPrefix(value, `"`) {
-			unquoted, err := strconv.Unquote(value)
-			if err != nil {
-				t.Fatalf("the prompt gives %s as %s, which is no quoted string: %v", key, value, err)
-			}
-			value = unquoted
-		}
-		return value
-	}
-	t.Fatalf("the prompt gives no %s field:\n%s", key, prompt)
-	return ""
 }

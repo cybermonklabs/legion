@@ -26,6 +26,10 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `Plant` first proves, on a scratch fifo of its own, that a held reader sees a writer's open and nothing before it, and fails the test by name on a kernel where it does not.
   It does not see an open for reading, which shows the reader nothing, and it does not keep a plain open for reading from waiting for a writer: a row whose code must refuse a fifo that it opens keeps the fifo bare and waits for the refusal with `testwait.Receive`, and where the code writes the fifo's path with `programfile.Write`, which holds the fork lock while an open waits, the row's wait is bounded and then gives the fifo both ends, so a regression fails that row and not every later fork (`returnsWithoutAWriter`, `packages/daemon/internal/leakguard/install_scratch_test.go`).
 
+- A field of a text the daemon rendered from its kind's record (`texts.Render`: a task, a notice or a role message) is read with the daemon module's `internal/testfield`.
+  `Of(t, text, key)` is the rest of the first line `key: value`, unquoted where the encoder quotes it, and fails the test where the text has no such line; `Read(text, key)` answers the same as a value and an error.
+  It reads one line by its key and decodes no block, list or table, and it reads no prose: a test of a text asserts the record's fields by key, never the text's sentences.
+
 - A fixture that runs git or jj takes its runner and its `init` argv from `packages/daemon/internal/fixturegit`.
   `Runner` holds the test and the child's whole environment — `Isolated(t, home)` is the usual one — and runs one command four ways: `Run` trimmed, `Raw` untrimmed, `Out` for standard output alone, and `Try` for a caller that keeps the error.
   `InitBare`, `InitWorkTree` and `JJInit` build the whole argv, and the semantic axes stay the call site's: bare or not, the initial branch, and colocation, with only the quiet spelling normalised.

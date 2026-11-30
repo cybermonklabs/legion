@@ -149,6 +149,12 @@ func (b *goldenBuild) notices(r goldenRendering) {
 	b.notice(r, "silent", arch, workflow.WorkerSilentNotice(issue, claim.RoleTester, r.at(-90), 90*time.Minute, time.Hour, r.n == 1, 4+int64(r.n), 2+int64(r.n)),
 		goldenWant("issue", issue.Key, "role", claim.RoleTester, "phase", issue.Phase, "last_step", r.at(-90), "entry", 4+int64(r.n),
 			"given", 2+int64(r.n)))
+	// The worker of an issue that gave its admission slot back to wait on another issue, found
+	// silent past the wait's bound (workflow's workerSilentWaitDid at b32d942f): no start row.
+	waitSilent := 1500 + r.n
+	b.notice(r, "wait", arch, workflow.WorkerSilentWaitNotice(issue, claim.RoleTester, r.at(-waitSilent), time.Duration(waitSilent)*time.Minute),
+		goldenWant("issue", issue.Key, "role", claim.RoleTester, "phase", issue.Phase, "last_step", r.at(-waitSilent), "sent", texts.SentNone,
+			"released_for_wait", true))
 	b.notice(r, "background", arch, workflow.WorkerBackgroundNotice(issue, claim.RoleTester, []string{"subagent", "async-job"}[:r.n], r.at(-400),
 		400*time.Minute, time.Duration(2+r.n)*time.Hour),
 		goldenWant("issue", issue.Key, "role", claim.RoleTester, "phase", issue.Phase, "reported_at", r.at(-400)))
@@ -488,6 +494,14 @@ func (b *goldenBuild) notices(r goldenRendering) {
 		[]string{texts.StuckByPush, texts.StuckByOtherReview}[r.n-1], topic, approvedHead, ""),
 		goldenWant("issue", issue.Key, "role", claim.RoleReviewer, "phase", phase.Reviewing, "cause", texts.CauseApprovedOtherCode,
 			"pull_request", stuckRef, "head", stuck.HeadSHA, "approved_head", approvedHead))
+	// A person's approval of a head, which the reviewer has not read: it completed its round at
+	// another head, or at none (workflow's personApprovalUnreadReason at b32d942f).
+	byPerson := workflow.ReviewStuckNotice(issue.Key, stuck, texts.CauseApprovedOtherCode, texts.StuckByCompletion, topic, approvedHead, "")
+	byPerson.ApprovedByPerson, byPerson.CompletedAt = true, []string{r.sha("stuck/completed"), texts.CompletedAtNone}[r.n-1]
+	b.notice(r, "approved-by-person", arch, byPerson,
+		goldenWant("issue", issue.Key, "role", claim.RoleReviewer, "phase", phase.Reviewing, "cause", texts.CauseApprovedOtherCode,
+			"pull_request", stuckRef, "head", stuck.HeadSHA, "approved_head", approvedHead, "approved_by_person", true, "completed_at", byPerson.CompletedAt,
+			"summary", texts.StuckByCompletion))
 	checks := goldenChecks(r, "stuck")
 	b.notice(r, "merge-state", arch, workflow.ReviewStuckNotice(issue.Key, stuck, texts.CauseMergeState,
 		[]string{texts.StuckByMergeState, texts.StuckByMerge}[r.n-1], "", "", ""),

@@ -31,6 +31,15 @@ func basisEndOf(n record.Notice) texts.BasisEnd {
 		AcceptedBy: n.AcceptedBy, AncestorStatus: n.AncestorStatus, AncestorPhase: n.AncestorPhase}
 }
 
+// basisSeedAncestorRef is the ancestor's primary document, which each basis-ended notice of these
+// tests is about, and namesBasisSeedAncestor says that n names that ancestor and that document:
+// main's text named "the primary document of LEGION-100 (dispatch://LEGION-100/spec)".
+const basisSeedAncestorRef = "dispatch://" + basisSeedAncestor + "/spec"
+
+func namesBasisSeedAncestor(n record.Notice) bool {
+	return n.Ancestor == basisSeedAncestor && n.Ref == basisSeedAncestorRef
+}
+
 // The root whose spec step rests on, or waits on, the ancestor's primary document in these tests
 // (dispatch://INFRA-3320, R1 and R3), and the two documents.
 const (
@@ -287,8 +296,9 @@ func TestThePendingBasisSeedOpensOrEndsTheWaitAsDispatchShowsIt(t *testing.T) {
 			}
 			ended := noticesOfKind(t, rig.pool, basisSeedRoot, texts.BasisEnded)
 			if (tc.end.EndedBy == "") != (len(ended) == 0) || len(ended) > 1 || tc.end.EndedBy != "" && (basisEndOf(ended[0]) != tc.end || ended[0].Reason != tc.endWords ||
-				ended[0].Actor != tc.endBy || ended[0].Ask != "ask-100" || ended[0].Version != 4) {
-				t.Fatalf("basis-ended notices = %#v, want one saying %+v with the words %q, made by %q, on request ask-100 at version 4, or none", ended, tc.end, tc.endWords, tc.endBy)
+				ended[0].Actor != tc.endBy || ended[0].Ask != "ask-100" || ended[0].Version != 4 || !namesBasisSeedAncestor(ended[0])) {
+				t.Fatalf("basis-ended notices = %#v, want one saying %+v with the words %q, made by %q, on request ask-100 at version 4, about the ancestor %s and its document %s, or none",
+					ended, tc.end, tc.endWords, tc.endBy, basisSeedAncestor, basisSeedAncestorRef)
 			}
 			root, ancestor := noticesOfKind(t, rig.pool, basisSeedRoot, "basis-changes-requested"), noticesOfKind(t, rig.pool, basisSeedAncestor, "basis-changes-requested")
 			if len(root) != 0 || len(ancestor) != 0 {
@@ -344,8 +354,9 @@ func TestTheSameReadEndsAWaitRegisteredAgainOnTheSameRequest(t *testing.T) {
 			t.Fatalf("the spec step after %s = %#v, want its wait ended: closed at version 4 with no basis", after, gate)
 		}
 		ended := noticesOfKind(t, rig.pool, basisSeedRoot, texts.BasisEnded)
-		if len(ended) != want || basisEndOf(ended[want-1]) != (texts.BasisEnd{EndedBy: texts.EndedByAncestorUnlabelled}) {
-			t.Fatalf("basis-ended notices after %s = %#v, want %d, the last saying the ancestor no longer carries the legion label", after, ended, want)
+		if len(ended) != want || basisEndOf(ended[want-1]) != (texts.BasisEnd{EndedBy: texts.EndedByAncestorUnlabelled}) || !namesBasisSeedAncestor(ended[want-1]) {
+			t.Fatalf("basis-ended notices after %s = %#v, want %d, the last saying the ancestor %s no longer carries the legion label, about its document %s",
+				after, ended, want, basisSeedAncestor, basisSeedAncestorRef)
 		}
 	}
 	// Dispatch shows the request open on version 4 throughout.
@@ -801,8 +812,9 @@ func TestThePendingBasisSeedReadsTheCloseOnlyWhereTheApprovalShowsTheRequestClos
 			}
 			ended := noticesOfKind(t, rig.pool, basisSeedRoot, texts.BasisEnded)
 			if tc.closed && (len(ended) != 1 || basisEndOf(ended[0]) != (texts.BasisEnd{EndedBy: texts.EndedByRequestClosed, RequestState: "resolved"}) ||
-				ended[0].Ask != "ask-100" || ended[0].Actor != closer.Name()) {
-				t.Fatalf("basis-ended notices = %#v, want one saying ask-100 was closed as resolved, made by %s", ended, closer.Name())
+				ended[0].Ask != "ask-100" || ended[0].Actor != closer.Name() || ended[0].Version != 4 || !namesBasisSeedAncestor(ended[0])) {
+				t.Fatalf("basis-ended notices = %#v, want one saying ask-100 was closed as resolved at version 4, about the ancestor %s and its document %s, made by %s",
+					ended, basisSeedAncestor, basisSeedAncestorRef, closer.Name())
 			}
 			if !tc.closed && slices.ContainsFunc(ended, func(n record.Notice) bool { return n.EndedBy == texts.EndedByRequestClosed }) {
 				t.Fatalf("basis-ended notices = %#v, want none naming a close: the seed read none", ended)
@@ -818,9 +830,10 @@ func TestThePendingBasisSeedReadsTheCloseOnlyWhereTheApprovalShowsTheRequestClos
 
 		rig.execute(basisSeedPending(1))
 
-		if got := noticesOfKind(t, rig.pool, basisSeedRoot, texts.BasisEnded); len(got) != 1 || got[0].Actor != "user:alice" || got[0].Ask != "ask-100" ||
-			basisEndOf(got[0]) != (texts.BasisEnd{EndedBy: texts.EndedByRequestClosed, RequestState: "answered"}) {
-			t.Fatalf("basis-ended notices = %#v, want one saying user:alice closed ask-100 as answered", got)
+		if got := noticesOfKind(t, rig.pool, basisSeedRoot, texts.BasisEnded); len(got) != 1 || got[0].Actor != "user:alice" || got[0].Ask != "ask-100" || got[0].Version != 4 ||
+			!namesBasisSeedAncestor(got[0]) || basisEndOf(got[0]) != (texts.BasisEnd{EndedBy: texts.EndedByRequestClosed, RequestState: "answered"}) {
+			t.Fatalf("basis-ended notices = %#v, want one saying user:alice closed ask-100 as answered at version 4, about the ancestor %s and its document %s",
+				got, basisSeedAncestor, basisSeedAncestorRef)
 		}
 	})
 

@@ -174,6 +174,26 @@
     },
     {
       "kind": "phase-assignment",
+      "variant": "retro-after-close",
+      "sample": 1,
+      "reader": "implementer",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1026",
+      "text": "kind: phase-assignment\nissue: ALPHA-1026\ntitle: \"tab\\there\"\nphase: retro\nbranch: legion/ALPHA-1026\nclosed: true\nfindings_to: notifications.role.legion-alpha-alpha-1026-architect\npull_request: alpha-works/alpha-tower#91"
+    },
+    {
+      "kind": "phase-assignment",
+      "variant": "retro-after-close",
+      "sample": 2,
+      "reader": "implementer",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2026",
+      "text": "kind: phase-assignment\nissue: BRAVO-2026\ntitle: 🚀 rocket\nphase: retro\nbranch: legion/BRAVO-2026\nclosed: true\nfindings_to: notifications.role.legion-bravo-bravo-2026-architect\npull_request: bravo-labs/bravo-yard#92"
+    },
+    {
+      "kind": "phase-assignment",
       "variant": "review-rejected",
       "sample": 1,
       "reader": "implementer",
@@ -574,6 +594,98 @@
     },
     {
       "kind": "root-resume",
+      "variant": "ended",
+      "sample": 1,
+      "reader": "architect",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1010",
+      "text": "kind: root-resume\nissue: ALPHA-1010\nact: basis_ended\ndocument: \"dispatch://ALPHA-1010/spec\"\nbasis_ended[1]: pug cjqhu\ndocument_version: 5\ngate_open: false\ngate_armed: true"
+    },
+    {
+      "kind": "root-resume",
+      "variant": "ended",
+      "sample": 2,
+      "reader": "architect",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2010",
+      "text": "kind: root-resume\nissue: BRAVO-2010\nact: basis_ended\ndocument: \"dispatch://BRAVO-2010/spec\"\nbasis_ended[1]: seyzs uhl\ndocument_version: 6\ngate_open: false\ngate_armed: true"
+    },
+    {
+      "kind": "root-resume",
+      "variant": "on-basis",
+      "sample": 1,
+      "reader": "architect",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1010",
+      "text": "kind: root-resume\nissue: ALPHA-1010\nact: turn\nask: \"dispatch://ALPHA-1010/ask/5cb96900-3538-243e-da14-8c099a57837a\"\ndocument: \"dispatch://ALPHA-1010/spec\"\nbasis: standing\nbasis_document: \"dispatch://ALPHA-1014/spec\"\nbasis_version: 6\ndocument_version: 5\ngate_open: true\ngate_armed: true\nthis resume is your design-approved wake",
+      "spans": [
+        {
+          "part": "kept",
+          "kept_by": "skills/legion-architect/references/design-gate.md and prompts/roles/architect-root.md, which name it by its words",
+          "start": 286,
+          "end": 326
+        }
+      ]
+    },
+    {
+      "kind": "root-resume",
+      "variant": "on-basis",
+      "sample": 2,
+      "reader": "architect",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2010",
+      "text": "kind: root-resume\nissue: BRAVO-2010\nact: turn\nask: \"dispatch://BRAVO-2010/ask/bc06ca50-59a7-48d5-f219-b7f038c844ab\"\ndocument: \"dispatch://BRAVO-2010/spec\"\nbasis: standing\nbasis_document: \"dispatch://BRAVO-2014/spec\"\nbasis_version: 7\ndocument_version: 6\ngate_open: true\ngate_armed: true\nthis resume is your design-approved wake",
+      "spans": [
+        {
+          "part": "kept",
+          "kept_by": "skills/legion-architect/references/design-gate.md and prompts/roles/architect-root.md, which name it by its words",
+          "start": 286,
+          "end": 326
+        }
+      ]
+    },
+    {
+      "kind": "root-resume",
+      "variant": "opened",
+      "sample": 1,
+      "reader": "architect",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1010",
+      "text": "kind: root-resume\nissue: ALPHA-1010\nact: approved\ndocument: \"dispatch://ALPHA-1010/spec\"\nversion: 5\nbasis: opened\nbasis_document: \"dispatch://ALPHA-1013/spec\"\nbasis_version: 4\ndocument_version: 5\ngate_open: true\ngate_armed: true\nthis resume is your design-approved wake",
+      "spans": [
+        {
+          "part": "kept",
+          "kept_by": "skills/legion-architect/references/design-gate.md and prompts/roles/architect-root.md, which name it by its words",
+          "start": 229,
+          "end": 269
+        }
+      ]
+    },
+    {
+      "kind": "root-resume",
+      "variant": "opened",
+      "sample": 2,
+      "reader": "architect",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2010",
+      "text": "kind: root-resume\nissue: BRAVO-2010\nact: approved\ndocument: \"dispatch://BRAVO-2010/spec\"\nversion: 6\nbasis: opened\nbasis_document: \"dispatch://BRAVO-2013/spec\"\nbasis_version: 5\ndocument_version: 6\ngate_open: true\ngate_armed: true\nthis resume is your design-approved wake",
+      "spans": [
+        {
+          "part": "kept",
+          "kept_by": "skills/legion-architect/references/design-gate.md and prompts/roles/architect-root.md, which name it by its words",
+          "start": 229,
+          "end": 269
+        }
+      ]
+    },
+    {
+      "kind": "root-resume",
       "variant": "opened-then-moved",
       "sample": 1,
       "reader": "architect",
@@ -607,6 +719,26 @@
           "end": 358
         }
       ]
+    },
+    {
+      "kind": "root-resume",
+      "variant": "pending",
+      "sample": 1,
+      "reader": "architect",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1010",
+      "text": "kind: root-resume\nissue: ALPHA-1010\nact: retracted\nask: \"dispatch://ALPHA-1010/ask/f41fbd4f-cc44-0cc2-3610-6400f498fbb0\"\ndocument: \"dispatch://ALPHA-1010/spec\"\nbasis: pending\nbasis_document: \"dispatch://ALPHA-1015/spec\"\nbasis_version: 7\nbasis_ask: \"dispatch://ALPHA-1015/ask/87103aa5-21a4-b623-ddbc-5635ac42ec18\"\ndocument_version: 5\ngate_open: false\ngate_armed: true"
+    },
+    {
+      "kind": "root-resume",
+      "variant": "pending",
+      "sample": 2,
+      "reader": "architect",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2010",
+      "text": "kind: root-resume\nissue: BRAVO-2010\nact: retracted\nask: \"dispatch://BRAVO-2010/ask/36644b6a-31ab-7f91-28a8-bad34a1ee473\"\ndocument: \"dispatch://BRAVO-2010/spec\"\nbasis: pending\nbasis_document: \"dispatch://BRAVO-2015/spec\"\nbasis_version: 8\nbasis_ask: \"dispatch://BRAVO-2015/ask/d7951287-358c-e2d5-40ac-6df0d7fb7ee5\"\ndocument_version: 6\ngate_open: false\ngate_armed: true"
     },
     {
       "kind": "root-resume",
@@ -3136,6 +3268,48 @@
         "sent": "phase-task",
         "entry": 6,
         "given": 4
+      }
+    },
+    {
+      "kind": "worker-silent",
+      "variant": "wait",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1100",
+      "summary": "worker-silent on ALPHA-1100",
+      "payload": {
+        "kind": "worker-silent",
+        "role": "tester",
+        "phase": "testing",
+        "issue": "ALPHA-1100",
+        "released_for_wait": true,
+        "last_step": "2026-11-17T08:29:00Z",
+        "silent_for": "25h1m0s",
+        "bound": "24h0m0s",
+        "sent": "none"
+      }
+    },
+    {
+      "kind": "worker-silent",
+      "variant": "wait",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2100",
+      "summary": "worker-silent on BRAVO-2100",
+      "payload": {
+        "kind": "worker-silent",
+        "role": "tester",
+        "phase": "testing",
+        "issue": "BRAVO-2100",
+        "released_for_wait": true,
+        "last_step": "2027-04-06T15:43:00Z",
+        "silent_for": "25h2m0s",
+        "bound": "24h0m0s",
+        "sent": "none"
       }
     },
     {
@@ -6234,6 +6408,56 @@
         "head": "f76661655cccf8e971859627687d8581f97b41ca",
         "why": "merge-next",
         "asked": "merger"
+      }
+    },
+    {
+      "kind": "review-stuck",
+      "variant": "approved-by-person",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1100",
+      "summary": "review-stuck on ALPHA-1100",
+      "payload": {
+        "kind": "review-stuck",
+        "role": "reviewer",
+        "phase": "reviewing",
+        "issue": "ALPHA-1100",
+        "summary": "the reviewer's completion",
+        "topic": "notifications.role.legion-alpha-alpha-1100-reviewer",
+        "pull_request": "alpha-works/alpha-tower#801",
+        "head": "f7e63e172cb7e41f4046cc1ac33b6ac9d95a268c",
+        "cause": "approved-other-code",
+        "approved_head": "ac6a90dca0f47f65f151584ae27fc898382b2608",
+        "approved_by_person": true,
+        "completed_at": "878f6f61fd1907167a79b7c5897d7d570a0db494",
+        "ends_round": "APPROVE of head f7e63e172cb7e41f4046cc1ac33b6ac9d95a268c"
+      }
+    },
+    {
+      "kind": "review-stuck",
+      "variant": "approved-by-person",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2100",
+      "summary": "review-stuck on BRAVO-2100",
+      "payload": {
+        "kind": "review-stuck",
+        "role": "reviewer",
+        "phase": "reviewing",
+        "issue": "BRAVO-2100",
+        "summary": "the reviewer's completion",
+        "topic": "notifications.role.legion-bravo-bravo-2100-reviewer",
+        "pull_request": "bravo-labs/bravo-yard#802",
+        "head": "60098bcc7151f9fd2f95b8d6aad9c75976ec40b1",
+        "cause": "approved-other-code",
+        "approved_head": "f767808aefe372857518697143014f46a28d0c52",
+        "approved_by_person": true,
+        "completed_at": "none",
+        "ends_round": "APPROVE of head 60098bcc7151f9fd2f95b8d6aad9c75976ec40b1"
       }
     },
     {

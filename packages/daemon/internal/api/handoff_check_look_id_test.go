@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
 	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -278,35 +278,12 @@ func queuedLookRetirements(t *testing.T, h *harness, issue string) []record.Supe
 // (texts.LookIDKey), each by its key.
 func reportNamesOf(t *testing.T, task string) (time.Time, string) {
 	t.Helper()
-	value := taskFieldOf(t, task, "check_opened_at")
+	value := testfield.Of(t, task, "check_opened_at")
 	opened, err := time.Parse(time.RFC3339Nano, value)
 	if err != nil {
 		t.Fatalf("the look's task gives check_opened_at %q, which is no RFC 3339 instant: %v", value, err)
 	}
-	return opened, taskFieldOf(t, task, texts.LookIDKey)
-}
-
-// taskFieldOf is the value of the field key in task, a text the daemon rendered from its kind's
-// record (texts.Render): the rest of the line `key: value`, unquoted where the encoder quotes it.
-// It fails the test where the task has no such field.
-func taskFieldOf(t *testing.T, task, key string) string {
-	t.Helper()
-	for line := range strings.SplitSeq(task, "\n") {
-		value, ok := strings.CutPrefix(line, key+": ")
-		if !ok {
-			continue
-		}
-		if strings.HasPrefix(value, `"`) {
-			unquoted, err := strconv.Unquote(value)
-			if err != nil {
-				t.Fatalf("the look's task gives %s as %s, which is no quoted string: %v", key, value, err)
-			}
-			value = unquoted
-		}
-		return value
-	}
-	t.Fatalf("the look's task gives no %s field: %s", key, task)
-	return ""
+	return opened, testfield.Of(t, task, texts.LookIDKey)
 }
 
 // The case of INFRA-5872's tester in production (dispatch://INFRA-3518/comment/d96d4672-bf10-4cb5-aa31-be0a8eabb0fc).

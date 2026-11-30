@@ -123,6 +123,7 @@ packages/daemon:
       - internal/wait
       - internal/wakepace
       - internal/testgolden
+      - internal/testfield
       - internal/apifixture
       - internal/capabilities/capabilitiestest
       - internal/clock

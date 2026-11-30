@@ -353,9 +353,9 @@ func (r *parentWaitsLive) releaseMovesTheRoot() {
 	if err := json.Unmarshal([]byte(notices[0].Payload), &notice); err != nil {
 		t.Fatalf("decode the architect's %s notice %q: %v", texts.AwaitingChildren, notices[0].Payload, err)
 	}
-	if notice.Kind != texts.AwaitingChildren || notice.Phase != phase.Implementing || notice.HeldStart != phase.Implementing ||
+	if notice.Kind != texts.AwaitingChildren || notice.Issue != r.key || notice.Phase != phase.Implementing || notice.HeldStart != phase.Implementing ||
 		len(notice.Children) != 1 || notice.Children[0].Key != r.child || notice.Children[0].Status != "todo" {
-		t.Fatalf("the architect's %s notice = %q, want it of %s's implementing, holding the start of implementing, naming %s (todo)", texts.AwaitingChildren, notices[0].Payload, r.key, r.child)
+		t.Fatalf("the architect's %s notice = %q, want it of %s, from its implementing, holding the start of implementing, naming %s (todo)", texts.AwaitingChildren, notices[0].Payload, r.key, r.child)
 	}
 	r.note("read back: one %s notice on %s's architect topic — %s", texts.AwaitingChildren, r.key, notices[0].Payload)
 
