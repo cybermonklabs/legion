@@ -732,6 +732,28 @@ type ChildrenWait struct {
 	Children []string
 }
 
+// HeldStart is the start of one task that the open Dispatch children of its issue hold, where the
+// issue's plan holds several tasks (PlanTask.HeldStart, plan_tasks.children_wait_start,
+// children_wait_task and children_wait_reason): Start, Task and Reason as ChildrenWait names them,
+// of that one task. The task stands running at the place of Start through the wait. The issue keeps
+// its one ChildrenWait beside them, which the move into awaiting_children writes from them in the
+// same transaction (workflow's awaitChildren), and the return out of awaiting_children sends each
+// task's own start to that task's agent and clears it (workflow's ReturnFromChildren). A plan of one
+// task and a run with no plan rows keep their start on the issue alone. The zero HeldStart holds
+// none.
+type HeldStart struct {
+	Start  phase.Phase
+	Task   string
+	Reason string
+}
+
+// Wait is the wait of the task whose start h is, for a return that sends it (workflow's
+// ReturnFromChildren): h's start, task and reason, with the moment the issue's wait began and the
+// children it was on, which issue, the issue's own wait, keeps for every task of it.
+func (h HeldStart) Wait(issue ChildrenWait) ChildrenWait {
+	return ChildrenWait{Start: h.Start, Task: h.Task, Reason: h.Reason, Since: issue.Since, Children: issue.Children}
+}
+
 // ReturnsPastImplementing says whether a held start of held comes back, once no open child is
 // left and the pull request has not merged (workflow's ReturnFromChildren, dispatch://INFRA-3320
 // R12), as the first step of the issue's walk after the implementer's rather than as itself
@@ -3339,7 +3361,7 @@ type Store interface {
 	// CarryPlan copies the plan of issue at from to to, each version with its givers: with
 	// carried, each task where it stands, with its branch and the needs whose join conflicted, and
 	// every name from gave a task; without, each task waiting at no act with its counts at 0 and no
-	// branch. It writes nothing where from has no plan rows.
+	// branch. Neither carries a task's held start. It writes nothing where from has no plan rows.
 	CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error
 	// DeletePlan deletes the plan of issue at generation from its three tables.
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
@@ -3352,15 +3374,20 @@ type Store interface {
 	// from its plan rows as a running step is read; ok is false for any other issue.
 	StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue) (step RunningStep, ok bool, err error)
 	// MoveTask writes where task stands and its state, which is not stopped (StopTask) or held
-	// (HoldTask), clears a stop's reason and ends a hold's reason.
+	// (HoldTask), clears a stop's reason and ends a hold's reason and the task's held start.
 	MoveTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place TaskPlace, state TaskState) error
-	// StopTask writes task stopped for reason, at the place it stands, ending a hold's reason.
+	// StopTask writes task stopped for reason, at the place it stands, ending a hold's reason and
+	// the task's held start.
 	StopTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, reason string) error
 	// HoldTask writes a running or held task held at the place it stands, for reason: "" for a
 	// failed claim, HoldEscalated or HoldForChildren.
 	HoldTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reason HoldReason) error
 	// ReleaseTask writes a held task running at the place it stands, with no hold reason.
 	ReleaseTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) error
+	// SetHeldStart writes start as the start of a running task that the open Dispatch children of
+	// its issue hold, in place of what the task held; the zero HeldStart clears it, on a task in any
+	// state.
+	SetHeldStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start HeldStart) error
 	// AssignTaskBranch gives task its GitHub branch, once, and answers it: the issue's own branch
 	// for the first task of the generation to start, else the first give of the task's slug that
 	// the generation has given no task, even one a later version removed. The one task of a plan of

@@ -61,6 +61,10 @@ type Walk struct {
 	// HoldReason is why a held task is held (record.PlanTask.HoldReason): "" for a failed claim,
 	// record.HoldEscalated or record.HoldForChildren; "" for a task that is not held.
 	HoldReason record.HoldReason
+	// HeldStart is the start of the task that the open Dispatch children of its issue hold, where
+	// the plan holds several tasks (record.PlanTask.HeldStart); zero where the task holds none and
+	// where the run has no plan rows.
+	HeldStart record.HeldStart
 	// Version is the version of the plan in force (record.StoredPlan.Version): where the plan came
 	// from, its document and its number, which the run's plan node names (planNode); zero where
 	// the run has no plan rows.
@@ -116,7 +120,7 @@ func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, mer
 	steps, merges := stored.Steps[task.Task], task.Task == merging
 	return Walk{Stored: true, Task: task.Task, Branch: task.BranchOf(key), Text: task.BlockText, Steps: steps, Needs: task.Needs,
 		Line: record.Line(steps, merges), Merges: merges, State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
-		HoldReason: task.HoldReason, Version: stored.Version}
+		HoldReason: task.HoldReason, HeldStart: task.HeldStart, Version: stored.Version}
 }
 
 // PlaceOf is the first place of w's line that runs as p: the step of the line that runs as p, at
@@ -375,7 +379,9 @@ func (e *Engine) eachHeldTask(ctx context.Context, tx pgx.Tx, issue record.Issue
 // a write in which they disagree: a run with plan rows stands where its tasks put it, whatever the
 // plan's count of tasks (derivedStanding: issuePhaseOfTasks; a root that waits on a person before
 // its first step in awaiting_person over admitted; a parent that waits on its open Dispatch
-// children in awaiting_children over the phase of the start it holds, record.ChildrenWait.Start;
+// children in awaiting_children over the phase of the start it holds of a running task, that
+// task's own start where the tasks hold starts of their own (Walk.HeldStart) and else
+// record.ChildrenWait.Start;
 // and a hold the release before wrote on the issue alone, where a task runs and none is held or
 // stopped, heldBeforeOver), a hold from the phase its tasks' hold is from. No hold is from
 // awaiting_person or awaiting_children, which the issues table refuses (issues_held_from_check,

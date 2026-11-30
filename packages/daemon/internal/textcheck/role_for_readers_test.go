@@ -141,8 +141,9 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/workflow/architect_start.go", fn: "writeCarriedPhase"}: {calls: 1, tests: []string{
 		"TestTheArchitectTaskOfEachShape", "TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole"}},
 	// A parent's wait on its open children: the return reads the role of the phase on an issue
-	// with no plan rows and of the step at its place on a task with them.
-	{file: "internal/workflow/awaiting_children.go", fn: "Engine.ReturnFromChildren"}: {calls: 2, tests: []string{
+	// with no plan rows and of the step at its place on a task with them, for each start it sends
+	// (goBack, which ReturnFromChildren calls for each).
+	{file: "internal/workflow/awaiting_children.go", fn: "Engine.goBack"}: {calls: 2, tests: []string{
 		"TestAParentWhosePullRequestMergedGoesBackToTheStartItHeld"}},
 	{file: "internal/workflow/effects.go", fn: "RoleFor"}: {calls: 1, tests: []string{"TestRoleForAnswersEveryPhaseOfPhaseAll"}},
 	// The role the move starts, read by the phase on an issue with no plan rows and by the place on

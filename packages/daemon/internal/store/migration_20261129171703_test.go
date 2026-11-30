@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -14,23 +15,32 @@ const taskHeldVersion = 20261129171703
 // read that block names it.
 const taskHeldRelease = "the release that holds a task where it stands"
 
-// 20261129171703 lets a task be held where it stands, for the reason of its hold. The database is
-// one the release before wrote, migrated through every version below this one (the newest of them
-// 20261129005419_design_news_agents), with its issues and plans written in that release's columns
-// by plain SQL: hold_reason is unknown before the migration, which is what shows the fixture is
-// the old shape. The running task of an issue held at the upgrade reads held with the issue's hold
-// reason, so the hold is one fact of the task: a hold for a failed claim (no reason, NULL on the
-// issue), an escalated hold and a hold for the issue's children alike, each at its place and with
-// its counts. A task of another generation, the task of an issue that is not held, and the stopped
-// task of an issue held because its task was stopped keep their state. The store refuses a hold
-// reason on a task that is not held, a reason that holds no task, and a state that is none. The way
-// back the migration's header gives writes each held task running again with no reason and drops
-// the column, and Migrate then holds the task of each held issue again. The way back runs again
-// with no error, as each project's session of a rollback runs it: where the column is gone, and
-// where plan_tasks is, which the way back of 20261117034837 drops.
+// 20261129171703 lets a task be held where it stands, for the reason of its hold, and keeps the
+// start of a task that the open Dispatch children of its issue hold on the task's own row. The
+// database is one the release before wrote, migrated through every version below this one (the
+// newest of them 20261129005419_design_news_agents), with its issues and plans written in that
+// release's columns by plain SQL: hold_reason is unknown before the migration, which is what shows
+// the fixture is the old shape. The running task of an issue held at the upgrade reads held with
+// the issue's hold reason, so the hold is one fact of the task: a hold for a failed claim (no
+// reason, NULL on the issue), an escalated hold and a hold for the issue's children alike, each at
+// its place and with its counts. A task of another generation, the task of an issue that is not
+// held, and the stopped task of an issue held because its task was stopped keep their state. No
+// task holds a start after the upgrade: LEGION-213, which waits on its children at the upgrade, keeps
+// its wait on the issue alone, where the release before wrote it. The store refuses a hold reason on
+// a task that is not held, a reason that holds no task, a state that is none, a held start of a
+// phase no child holds, and a task or a reason of a held start beside no start. The way back the
+// migration's header gives writes each held task running again with no reason and drops the column
+// of the hold's reason and the three of a task's held start, after LEGION-213's task held a start,
+// and leaves the issue's one wait as it stood: LEGION-213 reads the wait the release before wrote.
+// Migrate then holds the task of each held issue again, and no task holds a start. The way back
+// runs again with no error, as each project's session of a rollback runs it: where the columns are
+// gone, and where plan_tasks is, which the way back of 20261117034837 drops.
 //
 // The fault it catches is an upgrade that leaves the running task of a held issue running (its
-// control: the migration without its update, where the task of each held issue reads running).
+// control: the migration without its update, where the task of each held issue reads running), and a
+// way back that leaves a column of a task's held start standing (its control,
+// p4-children-wayback.patch: the way back without the drop of those columns, where a write of
+// children_wait_start after it finds the column).
 func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -69,6 +79,24 @@ func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 	task("LEGION-211", 1, "running", "step", 2)
 	issue("LEGION-212", "held", 1, "retro", "children")
 	task("LEGION-212", 1, "running", "retro", 0)
+	// LEGION-213 waits on its open child LEGION-214 at the upgrade, holding the start of reviewing,
+	// its wait on the issue alone, as the release before writes every wait.
+	const reason = "the implementer completed implementing, while these Dispatch children of LEGION-213 were open: LEGION-214 (todo)"
+	if err := exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
+		children_wait_start, children_wait_task, children_wait_reason, children_wait_since, children_wait_children, children_waited_at)
+		values ('LEGION-213', 'LEGION-213', 'LEGION', 'root', 'awaiting_children', 1, 'in_progress', 'A', 1,
+		'reviewing', 'Review the widget.', $1, '2026-11-29 12:00:00+00', '{LEGION-214}', '2026-11-29 12:00:00+00')`, reason); err != nil {
+		t.Fatalf("record LEGION-213 waiting on its children before the migration: %v", err)
+	}
+	task("LEGION-213", 1, "running", "step", 2)
+	const issueWait = `select phase || ' ' || children_wait_start || ' ' || children_wait_task || ' ' || children_wait_reason || ' ' ||
+		children_wait_since::text || ' ' || children_wait_children::text || ' ' || children_waited_at::text from issues where key = 'LEGION-213'`
+	waitBefore := rowsAsText(t, st, issueWait)
+	if len(waitBefore) != 1 || !strings.HasPrefix(waitBefore[0], "awaiting_children reviewing Review the widget.") {
+		t.Fatalf("LEGION-213's wait before the migration = %v, want awaiting_children holding reviewing", waitBefore)
+	}
+	const taskWait = `select children_wait_start || '|' || children_wait_task || '|' || children_wait_reason
+		from plan_tasks where issue = 'LEGION-213' and task = 'a'`
 	if err := exec("update plan_tasks set hold_reason = ''"); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("update plan_tasks set hold_reason before the migration = %v, want the column unknown: the fixture is not the old shape", err)
 	}
@@ -101,16 +129,28 @@ func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 		{"LEGION-210", 1, stands{state: "stopped", kind: "step", position: 2, pass: 3}},
 		{"LEGION-211", 1, stands{state: "running", kind: "step", position: 2, pass: 3}},
 		{"LEGION-212", 1, stands{state: "held", reason: "children", kind: "retro", position: 0, pass: 3}},
+		{"LEGION-213", 1, stands{state: "running", kind: "step", position: 2, pass: 3}},
 	}
 	for _, w := range wants {
 		if got := read(w.key, w.generation); got != w.want {
 			t.Errorf("task a of %s at generation %d after the migration = %+v, want %+v", w.key, w.generation, got, w.want)
 		}
 	}
+	if got := rowsAsText(t, st, taskWait); len(got) != 1 || got[0] != "||" {
+		t.Fatalf("the held start of LEGION-213's task after the migration = %v, want none: the issue keeps the wait the release before wrote", got)
+	}
+	if err := exec(`update plan_tasks set children_wait_start = 'reviewing', children_wait_task = 'Review the widget.', children_wait_reason = $1
+		where issue = 'LEGION-213'`, reason); err != nil {
+		t.Fatalf("hold the start of LEGION-213's task: %v", err)
+	}
 	for sql, constraint := range map[string]string{
 		`update plan_tasks set hold_reason = 'escalated' where issue = 'LEGION-211'`:    "plan_tasks_hold_reason_held_check",
 		`update plan_tasks set hold_reason = 'task-stopped' where issue = 'LEGION-208'`: "plan_tasks_hold_reason_check",
 		`update plan_tasks set state = 'paused' where issue = 'LEGION-211'`:             "plan_tasks_state_check",
+		`update plan_tasks set children_wait_start = 'merging', children_wait_task = 'Merge it.', children_wait_reason = 'a child is open'
+			where issue = 'LEGION-211'`: "plan_tasks_children_wait_start_check",
+		`update plan_tasks set children_wait_task = 'Review the widget.' where issue = 'LEGION-211'`: "plan_tasks_children_wait_task_check",
+		`update plan_tasks set children_wait_reason = 'a child is open' where issue = 'LEGION-211'`:  "plan_tasks_children_wait_reason_check",
 	} {
 		if err := exec(sql); !refusedBy(err, "23514", constraint) {
 			t.Errorf("%s = %v, want the check %s to refuse it (23514)", sql, err, constraint)
@@ -143,6 +183,14 @@ func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 	if err := exec(`update plan_tasks set hold_reason = ''`); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("a write of hold_reason after the way back = %v, want the column gone", err)
 	}
+	for _, column := range []string{"children_wait_start", "children_wait_task", "children_wait_reason"} {
+		if err := exec(`update plan_tasks set ` + column + ` = ''`); err == nil || !strings.Contains(err.Error(), "does not exist") {
+			t.Fatalf("a write of plan_tasks.%s after the way back = %v, want the column gone", column, err)
+		}
+	}
+	if got := rowsAsText(t, st, issueWait); !slices.Equal(got, waitBefore) {
+		t.Fatalf("LEGION-213's wait after the way back = %v, want %v, the issue's one wait as the release before wrote it", got, waitBefore)
+	}
 	if got := rowsAsText(t, st, `select count(*)::text from schema_version where version = 20261129171703`); len(got) != 1 || got[0] != "0" {
 		t.Fatalf("the version row after the way back = %v, want none", got)
 	}
@@ -153,6 +201,9 @@ func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 		if got := read(w.key, w.generation); got != w.want {
 			t.Errorf("task a of %s at generation %d after the roll forward = %+v, want %+v", w.key, w.generation, got, w.want)
 		}
+	}
+	if got := rowsAsText(t, st, taskWait); len(got) != 1 || got[0] != "||" {
+		t.Fatalf("the held start of LEGION-213's task after the roll forward = %v, want none", got)
 	}
 
 	// The way back of 20261117034837 drops plan_tasks, and a project's session after the first

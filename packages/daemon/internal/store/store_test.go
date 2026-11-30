@@ -1107,7 +1107,8 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // 20261128145833 adds a column to its plan_steps, and the design news agents' 20261129005419 adds
 // two to 20261119203047's design_news_told, or reads one, as the observed step role
 // (20261127224354) fills issues.observed_step_role from plan_tasks and plan_steps, and the held
-// task (20261129171703) writes plan_tasks' state check again, adds plan_tasks.hold_reason and holds
+// task (20261129171703) writes plan_tasks' state check again, adds plan_tasks.hold_reason and the
+// three columns of a task's held start, and holds
 // the running task of each held issue from issues: applied as main's, before that table exists,
 // each fails on the missing table; and one that replaces an index a version of the list creates,
 // as 20261128145834 replaces 20261105183200's

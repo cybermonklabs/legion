@@ -43,9 +43,19 @@ func (s TaskScope) Planned() bool { return s.plan != nil }
 // the task only where s's plan holds a choice of tasks, so a plan of one task, and a run with no
 // plan rows, say what they always said. arrive's journal line and the held notice's summary
 // (heldSummary) read it, and nothing else does: no rule of what a step does reads the plan's count
-// of tasks, and the one other reader of that count is whom a work-back hook prompts
-// (hookReachesTaskAlone).
+// of tasks, and the two other readers of that count are whom a work-back hook prompts
+// (hookReachesTaskAlone) and where a wait on children keeps the start it holds (waitsByTask).
 func textNamesTask(s TaskScope) bool { return s.plan != nil && len(s.plan.Tasks) > 1 }
+
+// waitsByTask is the one rule of where the move of s's task into awaiting_children writes the start
+// it holds (awaitChildren): on the task's own row (record.PlanTask.HeldStart, Walk.HeldStart) where
+// s's plan holds a choice of tasks, so each task keeps the start its issue's open children hold and
+// the return sends each of them to its own task's agent (ReturnFromChildren), with the issue's wait
+// written from those starts; and on the issue alone (record.Issue.ChildrenWait) for a plan of one
+// task and a run with no plan rows, as before tasks held starts of their own, since an issue of one
+// task differs from main only in the words that name its task. The readers of a wait read it by
+// what the tasks hold (record.StoredPlan.HoldsStarts), not by this count.
+func waitsByTask(s TaskScope) bool { return s.plan != nil && len(s.plan.Tasks) > 1 }
 
 // hookReachesTaskAlone is the one rule of whom a work-back hook that s's task's returns fired
 // prompts (hookWorker): where s's plan holds a choice of tasks, the agents of s's task alone, each
@@ -114,8 +124,10 @@ func scopeOn(issue record.Issue, stored *record.StoredPlan, task string) (TaskSc
 //   - A running task whose issue stands at that task's phase (issueStandsAt) stands where the
 //     issue does: held, with the issue's hold, where the release before wrote a hold on the issue
 //     alone beside its running task, which record.RunningOf reads as that step held; and in
-//     awaiting_children where the issue waits there holding the start of that phase
-//     (record.ChildrenWait.Start), its task at the place of that start (awaitChildren).
+//     awaiting_children where the issue waits there holding the start of that phase of that task
+//     (heldStartOf), its task at the place of that start (awaitChildren). Where the tasks hold
+//     starts of their own, a running task that holds none stands at its own place while its issue
+//     waits on another task's start.
 //   - A root that waits on a person before its first step stands in awaiting_person over the
 //     admitted of a task at no act.
 //   - A task waiting at no act while no other task of the plan has started stands where the issue
@@ -128,7 +140,7 @@ func scopeOn(issue record.Issue, stored *record.StoredPlan, task string) (TaskSc
 func scopeStanding(issue record.Issue, w Walk, stored *record.StoredPlan) (phase.Phase, *record.Hold) {
 	at, hold := taskStanding(w)
 	switch {
-	case w.State == record.TaskRunning && issueStandsAt(issue) == at:
+	case w.State == record.TaskRunning && issueStandsAt(issue, w, stored) == at:
 		return issue.Phase, issue.Hold
 	case at == phase.Admitted && issue.Phase == phase.AwaitingPerson:
 		return issue.Phase, issue.Hold
@@ -138,14 +150,29 @@ func scopeStanding(issue record.Issue, w Walk, stored *record.StoredPlan) (phase
 	return at, hold
 }
 
-// issueStandsAt is the phase of the step issue stands at: where it is held, the phase the hold is
-// from (record.StandsAt), and where it waits in awaiting_children, the phase of the start the wait
-// holds (record.ChildrenWait.Start), where its task stands (awaitChildren).
-func issueStandsAt(issue record.Issue) phase.Phase {
+// issueStandsAt is the phase of the step issue stands at for w's task, of stored: where it is held,
+// the phase the hold is from (record.StandsAt), and where it waits in awaiting_children, the phase
+// of the start the wait holds of that task (heldStartOf), where the task stands (awaitChildren), ""
+// for a task whose start it holds none of.
+func issueStandsAt(issue record.Issue, w Walk, stored *record.StoredPlan) phase.Phase {
 	if issue.Phase == phase.AwaitingChildren && issue.ChildrenWait != nil {
-		return issue.ChildrenWait.Start
+		return heldStartOf(issue, w, stored)
 	}
 	return record.StandsAt(issue)
+}
+
+// heldStartOf is the phase of the start that issue's wait on its children holds of w's task, of
+// stored, the plan of issue's run, which the caller read: the task's own start (Walk.HeldStart),
+// "" for a task that holds none, where the plan's tasks hold starts of their own
+// (record.StoredPlan.HoldsStarts), which a parent of several tasks writes (waitsByTask); and the
+// issue's start (record.ChildrenWait.Start) where none does, which is the wait of a plan of one task
+// and a wait the release before wrote, read as before tasks held starts of their own. issue waits
+// in awaiting_children.
+func heldStartOf(issue record.Issue, w Walk, stored *record.StoredPlan) phase.Phase {
+	if stored.HoldsStarts() {
+		return w.HeldStart.Start
+	}
+	return issue.ChildrenWait.Start
 }
 
 // otherTaskStarted says whether a task of stored other than task has left its wait: running,
@@ -610,14 +637,11 @@ func (e *Engine) putScope(ctx context.Context, tx pgx.Tx, s *TaskScope) (record.
 	if s.plan == nil {
 		return written, e.store.PutIssue(ctx, tx, written)
 	}
-	stored, err := e.store.Plan(ctx, tx, written.Key, written.Generation)
+	at, hold, stored, err := e.tasksStanding(ctx, tx, *s)
 	if err != nil {
 		return record.Issue{}, err
 	}
-	if stored == nil {
-		return record.Issue{}, fmt.Errorf("put %s at generation %d: its plan rows are gone", written.Key, written.Generation)
-	}
-	written.Phase, written.Hold = derivedStanding(s.issue, walksOf(written.Key, stored), heldBefore(*s))
+	written.Phase, written.Hold = at, hold
 	if written.Phase != s.issue.Phase {
 		if status := PhaseStatus(written.Phase); status != "" && status != written.Status {
 			if err := e.status(ctx, tx, written, status, ""); err != nil {
@@ -636,31 +660,68 @@ func (e *Engine) putScope(ctx context.Context, tx pgx.Tx, s *TaskScope) (record.
 	return written, nil
 }
 
+// tasksStanding is where the issue s's copy was read from stands for its tasks as tx holds them now
+// (derivedStanding, over the plan read again, which holds every write of a task the caller made
+// before), with that plan: the phase and the hold putScope writes it in. A run with no plan rows
+// stands where its copy does, with no plan. The return out of awaiting_children reads it before
+// its write, for the one status of the phase its tasks put the issue in (ReturnFromChildren).
+func (e *Engine) tasksStanding(ctx context.Context, tx pgx.Tx, s TaskScope) (phase.Phase, *record.Hold, *record.StoredPlan, error) {
+	if s.plan == nil {
+		return s.issue.Phase, s.issue.Hold, nil, nil
+	}
+	stored, err := e.store.Plan(ctx, tx, s.issue.Key, s.issue.Generation)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	if stored == nil {
+		return "", nil, nil, fmt.Errorf("put %s at generation %d: its plan rows are gone", s.issue.Key, s.issue.Generation)
+	}
+	at, hold := derivedStanding(s.issue, walksOf(s.issue.Key, stored), heldBefore(s))
+	return at, hold, stored, nil
+}
+
 // derivedStanding is where an issue standing as issue stands for its tasks, the walk of each
 // (issuePhaseOfTasks), with three readings of the issue's own standing kept over it: a root that
 // waits on a person before its first step stands in awaiting_person over admitted; a parent that
-// waits on its open Dispatch children stands in awaiting_children over the phase of the start it
-// holds (record.ChildrenWait.Start), where a running task stands (runsAt, awaitChildren), whatever
-// phase its other tasks stand at; and, where keepsHold says issue's hold is one the release before
-// wrote on the issue alone beside its running task (heldBefore, heldBeforeOver), that hold stands
-// where the tasks derive none and put the issue in the phase it is from.
+// waits on its open Dispatch children stands in awaiting_children, whatever phase its other tasks
+// stand at, where a running task stands at the start the wait holds of it (startHeldAt,
+// awaitChildren): its own start (Walk.HeldStart) where the tasks hold starts of their own, which a
+// parent of several tasks writes (waitsByTask), and otherwise the issue's
+// (record.ChildrenWait.Start, runsAt), which a plan of one task keeps alone; and, where keepsHold
+// says issue's hold is one the release before wrote on the issue alone beside its running task
+// (heldBefore, heldBeforeOver), that hold stands where the tasks derive none and put the issue in
+// the phase it is from.
 //
 // The wait is kept where any running task stands at its start, not only where that start is the
 // phase the tasks derive, the first of them in today's order: a parent of several tasks waits
 // holding the start of the task the child holds, which can stand after another task's (R8 of
-// dispatch://INFRA-6524). Of a plan of one task the running task is the one the issue derives, so
-// it is kept exactly where its start is that phase, as before.
+// dispatch://INFRA-6524). A task's own start is read whatever the copy issue is, which stands where
+// the task it was read for stands: a write of another task while the parent waits keeps the
+// parent in awaiting_children. Of a plan of one task the running task is the one the issue
+// derives, so its wait is kept exactly where its start is that phase, as before.
 func derivedStanding(issue record.Issue, tasks []Walk, keepsHold bool) (phase.Phase, *record.Hold) {
 	at, hold := issuePhaseOfTasks(tasks)
 	switch {
 	case at == phase.Admitted && issue.Phase == phase.AwaitingPerson:
 		return issue.Phase, nil
+	case startHeldAt(tasks):
+		return phase.AwaitingChildren, nil
 	case issue.Phase == phase.AwaitingChildren && issue.ChildrenWait != nil && runsAt(tasks, issue.ChildrenWait.Start):
 		return issue.Phase, nil
 	case keepsHold && hold == nil && issue.Phase == phase.Held && issue.Hold != nil && issue.Hold.From == at:
 		return issue.Phase, issue.Hold
 	}
 	return at, hold
+}
+
+// startHeldAt says whether a task of tasks runs at the start that its issue's wait on children
+// holds of it (Walk.HeldStart): its state is running, and its place stands in the phase of that
+// start, where the move into awaiting_children put it (awaitChildren).
+func startHeldAt(tasks []Walk) bool {
+	return slices.ContainsFunc(tasks, func(w Walk) bool {
+		at, _ := taskStanding(w)
+		return w.State == record.TaskRunning && w.HeldStart.Start != "" && w.HeldStart.Start == at
+	})
 }
 
 // runsAt says whether a task of tasks runs at the phase p: its state is running, and its place

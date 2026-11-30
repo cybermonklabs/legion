@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -898,6 +899,246 @@ func TestAWaitOnChildrenStandsOverTheStartOfAnyRunningTask(t *testing.T) {
 			got, hold := derivedStanding(issue, walksOf(cwParent, tc.stored), false)
 			if got != tc.want || (hold != nil) != (tc.want == phase.Held) {
 				t.Fatalf("a wait holding %s stands in %s (hold %+v), want %s", tc.start, got, hold, tc.want)
+			}
+		})
+	}
+}
+
+// Each task of a parent of several tasks stands where the start its own row holds puts it while the
+// parent waits on its open Dispatch children (scopeStanding and derivedStanding over
+// record.PlanTask.HeldStart, choice 1 of dispatch://INFRA-4113/comment/82e67897-28e7-44dd-aef4-a80881cf1cf5).
+// With task a running at its reviewer's step and holding no start, and task b at its reviewer's
+// step holding the start of reviewing, the copy read for b stands in awaiting_children and the copy
+// read for a at reviewing, its own phase, though the issue's wait holds reviewing; and a write of the
+// issue through either copy stands in awaiting_children. Where no task holds a start, the issue's
+// wait is read alone, as for a plan of one task and a wait the release before wrote: each copy at
+// the start it holds stands in awaiting_children.
+//
+// The fault it catches is a task's copy read from the issue's one wait while the tasks hold starts
+// of their own (its control: heldStartOf answering record.ChildrenWait.Start whatever the plan
+// holds, under which a's copy stands in awaiting_children, and a's reviewer's work is read as that
+// of a parent in the wait).
+func TestEachTaskOfAWaitingParentStandsAtTheStartItHolds(t *testing.T) {
+	t.Parallel()
+	planOf := func(tasks ...record.PlanTask) *record.StoredPlan {
+		stored := &record.StoredPlan{Tasks: tasks, Steps: map[string][]record.PlanStep{}}
+		for _, task := range tasks {
+			stored.Steps[task.Task] = []record.PlanStep{{Task: task.Task, Position: 1, Role: "implementer"}, {Task: task.Task, Position: 2, Role: "reviewer"}}
+		}
+		return stored
+	}
+	reason := "the implementer completed implementing, while these Dispatch children of " + cwParent + " were open: " + cwChild + " (todo)"
+	a := record.PlanTask{Task: "a", State: record.TaskRunning, Place: atStep(2)}
+	b := record.PlanTask{Task: "b", State: record.TaskRunning, Place: atStep(2)}
+	holding := b
+	holding.HeldStart = record.HeldStart{Start: phase.Reviewing, Task: "Review b.", Reason: reason}
+	issue := record.Issue{Key: cwParent, Phase: phase.AwaitingChildren, Generation: 1,
+		ChildrenWait: &record.ChildrenWait{Start: phase.Reviewing, Task: "Review b.", Reason: reason, Since: cwAt, Children: []string{cwChild}}}
+	for _, tc := range []struct {
+		name   string
+		stored *record.StoredPlan
+		want   map[string]phase.Phase
+	}{
+		{name: "b holds its start", stored: planOf(a, holding), want: map[string]phase.Phase{"a": phase.Reviewing, "b": phase.AwaitingChildren}},
+		{name: "no task holds a start", stored: planOf(a, b), want: map[string]phase.Phase{"a": phase.AwaitingChildren, "b": phase.AwaitingChildren}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, s := range scopesOn(issue, tc.stored) {
+				if s.issue.Phase != tc.want[s.Task()] {
+					t.Errorf("the copy of %s read for task %s stands in %s, want %s", cwParent, s.Task(), s.issue.Phase, tc.want[s.Task()])
+				}
+				if got, hold := derivedStanding(s.issue, walksOf(cwParent, tc.stored), false); got != phase.AwaitingChildren || hold != nil {
+					t.Errorf("a write of %s through the copy read for task %s stands in %s (hold %+v), want awaiting_children", cwParent, s.Task(), got, hold)
+				}
+			}
+		})
+	}
+}
+
+// A parent of several tasks keeps the start that its open Dispatch children hold of each task on
+// that task's own row (record.PlanTask.HeldStart), and the return out of awaiting_children sends
+// each of them to its own task's agent (awaitChildren, ReturnFromChildren; choice 1 of
+// dispatch://INFRA-4113/comment/82e67897-28e7-44dd-aef4-a80881cf1cf5). LEGION-208 runs task a and
+// task b each at its implementer's step, each step its own agent's, and c, which needs both, waits;
+// a Dispatch child of LEGION-208 is open. b's implementation moves b on to its reviewer's step,
+// whose start the child holds, and then a's implementation moves a on to its own, whose start the
+// child holds too, while LEGION-208 already waits. While the child is open no reviewer is started.
+// Once the child is done, the return starts both reviewers, each once, at reviewing: a's on the
+// claim of a's reviewer and b's on the claim of b's reviewer-2. Neither task holds a start after it,
+// and LEGION-208 stands in reviewing, where both tasks stand, with no wait.
+//
+// The fault it catches is the issue's one wait holding the start of one task (its control,
+// p4-children-two-starts.patch: the issue's wait alone, as before tasks held starts of their own,
+// under which a's hold writes its start over b's and the return starts a's reviewer alone, so b's
+// reviewer-2 never starts).
+func TestEachTaskOfAParentGetsTheStartItsChildrenHeld(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := definingAgents(returnEngine())
+	root := stepRoot(t, pool, phase.Implementing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: atStep(1)},
+		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: atStep(1)},
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+
+	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
+	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+
+	waiting := issueOf(t, pool, engine, root.Key)
+	if waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil || waiting.ChildrenWait.Start != phase.Reviewing {
+		t.Fatalf("%s after the implementations of b and a stands in %s holding %+v, want awaiting_children holding reviewing", root.Key, waiting.Phase, waiting.ChildrenWait)
+	}
+	if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 0 {
+		t.Fatalf("the reviewer's starts while the child is open = %+v, want none", starts)
+	}
+
+	returnsFromChildren(t, pool, engine, root.Key)
+
+	started := map[string]claim.Token{}
+	for _, start := range roleStartsOf(t, pool, root.Key, claim.RoleReviewer) {
+		if _, twice := started[start.PlanTask]; twice || start.Phase != phase.Reviewing {
+			t.Fatalf("the reviewer's start %+v after the return is a second start of task %s or none of reviewing", start, start.PlanTask)
+		}
+		started[start.PlanTask] = start.Claim
+	}
+	want := map[string]claim.Token{"a": agentClaim(t, root.Key, "reviewer"), "b": agentClaim(t, root.Key, "reviewer-2")}
+	if !maps.Equal(started, want) {
+		t.Fatalf("the reviewer's starts after the return, by task = %v, want %v: each held start sent once, to the agent of its own task's step", started, want)
+	}
+	tasks := tasksOf(t, pool, engine, root.Key)
+	for _, id := range []string{"a", "b"} {
+		assertRuns(t, tasks, id, atStep(2))
+		if held := tasks[id].HeldStart; held != (record.HeldStart{}) {
+			t.Fatalf("task %s after the return holds the start %+v, want none: the return clears each start it sends", id, held)
+		}
+	}
+	if back := issueOf(t, pool, engine, root.Key); back.Phase != phase.Reviewing || back.ChildrenWait != nil {
+		t.Fatalf("%s after the return stands in %s holding %+v, want reviewing, where its tasks stand, holding nothing", root.Key, back.Phase, back.ChildrenWait)
+	}
+}
+
+// The return out of awaiting_children starts no task that holds no start (ReturnFromChildren over
+// record.PlanTask.HeldStart, choice 1 of
+// dispatch://INFRA-4113/comment/82e67897-28e7-44dd-aef4-a80881cf1cf5). LEGION-208 runs task a and
+// task b each at its implementer's step, each step its own agent's, and c, which needs both, waits;
+// a Dispatch child of LEGION-208 is open. b's implementation moves b on to its reviewer's step, whose
+// start the child holds, while a's implementer works on at a's step 1. Once the child is done, the
+// return starts b's reviewer-2 alone: a's implementer is given no start beyond the ones it had, a
+// stays running at its step 1, and LEGION-208 stands in implementing, a's phase coming first in
+// today's order, with no wait.
+//
+// The fault it catches is a return that guesses the held starts from where each running task
+// stands (its control, p4-children-no-guess.patch: the return starts every running task at its
+// place, the architect's choice 2, under which a's implementer, already at work, is started again).
+func TestTheReturnFromChildrenStartsNoTaskThatHoldsNoStart(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := definingAgents(returnEngine())
+	root := stepRoot(t, pool, phase.Implementing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: atStep(1)},
+		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: atStep(1)},
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+	startsOfA := func() int {
+		t.Helper()
+		n := 0
+		for _, start := range roleStartsOf(t, pool, root.Key, claim.RoleImplementer) {
+			if start.PlanTask == "a" {
+				n++
+			}
+		}
+		return n
+	}
+
+	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
+	if waiting := issueOf(t, pool, engine, root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil || waiting.ChildrenWait.Start != phase.Reviewing {
+		t.Fatalf("%s after b's implementation stands in %s holding %+v, want awaiting_children holding reviewing", root.Key, waiting.Phase, waiting.ChildrenWait)
+	}
+	before := startsOfA()
+
+	returnsFromChildren(t, pool, engine, root.Key)
+
+	if after := startsOfA(); after != before {
+		t.Fatalf("the starts of a's implementer after the return = %d, want the %d it had: a held no start, and its implementer works on", after, before)
+	}
+	starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer)
+	if len(starts) != 1 || starts[0].PlanTask != "b" || starts[0].Claim != agentClaim(t, root.Key, "reviewer-2") {
+		t.Fatalf("the reviewer's starts after the return = %+v, want one, b's, by b's reviewer-2", starts)
+	}
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertRuns(t, tasks, "a", atStep(1))
+	assertRuns(t, tasks, "b", atStep(2))
+	for _, id := range []string{"a", "b"} {
+		if held := tasks[id].HeldStart; held != (record.HeldStart{}) {
+			t.Fatalf("task %s after the return holds the start %+v, want none", id, held)
+		}
+	}
+	if back := issueOf(t, pool, engine, root.Key); back.Phase != phase.Implementing || back.ChildrenWait != nil {
+		t.Fatalf("%s after the return stands in %s holding %+v, want implementing, where its tasks put it, holding nothing", root.Key, back.Phase, back.ChildrenWait)
+	}
+}
+
+// The return out of awaiting_children writes Dispatch the status of the phase the parent's tasks
+// put it in once they are back, once (ReturnFromChildren over tasksStanding), and never the status
+// of the phase a task it sends goes back to where its tasks put the parent elsewhere. LEGION-208
+// runs task b at its implementer's step and task a at a later step of its own, and c, which needs
+// both, waits; a Dispatch child of LEGION-208 is open. b's implementation moves b on to its
+// reviewer's step, whose start the child holds, so LEGION-208 waits in awaiting_children, which
+// shows in_progress. Once the child is done, b's start goes back to reviewing and LEGION-208 stands
+// where a puts it, a's phase coming first in today's order:
+//
+//   - a at its implementer's step: LEGION-208 stands in implementing, whose status, in_progress,
+//     Dispatch shows already, so the return queues no status write;
+//   - a at its tester's step: LEGION-208 stands in testing, and the return queues one status write,
+//     testing.
+//
+// The fault it catches is a return that writes the status of the phase of the first task it sends
+// and then the status of the phase its tasks put the parent in (its control,
+// p4-children-one-status.patch: the status of b's reviewing first, as before, under which Dispatch
+// is written needs_review and then the right status, two writes, the first one wrong).
+func TestTheReturnFromChildrenWritesTheStatusOfWhereItsTasksStandOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		a      planTask
+		stands phase.Phase
+		writes []string
+	}{
+		{name: "a at its implementer's step", stands: phase.Implementing, writes: []string{},
+			a: planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: atStep(1)}},
+		{name: "a at its tester's step", stands: phase.Testing, writes: []string{"testing"},
+			a: planTask{id: "a", steps: []string{"implementer", "tester", "reviewer"}, agents: []claim.Agent{"implementer", "tester", "reviewer"},
+				state: record.TaskRunning, place: atStep(2)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := definingAgents(returnEngine())
+			root := stepRoot(t, pool, phase.Implementing)
+			seedTasks(t, pool, root.Key, root.Generation, tc.a,
+				planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: atStep(1)},
+				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+			mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+
+			taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
+			if waiting := issueOf(t, pool, engine, root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil || waiting.ChildrenWait.Start != phase.Reviewing {
+				t.Fatalf("%s after b's implementation stands in %s holding %+v, want awaiting_children holding reviewing", root.Key, waiting.Phase, waiting.ChildrenWait)
+			}
+			before := queuedStatuses(t, pool)
+
+			returnsFromChildren(t, pool, engine, root.Key)
+
+			if writes := queuedStatuses(t, pool)[len(before):]; !slices.Equal(writes, tc.writes) {
+				t.Fatalf("the status writes the return queued for %s = %q, want %q: the status of %s, where its tasks put it, once and alone",
+					root.Key, writes, tc.writes, tc.stands)
+			}
+			back := issueOf(t, pool, engine, root.Key)
+			if back.Phase != tc.stands || back.Status != PhaseStatus(tc.stands) || back.ChildrenWait != nil {
+				t.Fatalf("%s after the return stands in %s with status %q holding %+v, want %s with status %q, holding nothing",
+					root.Key, back.Phase, back.Status, back.ChildrenWait, tc.stands, PhaseStatus(tc.stands))
 			}
 		})
 	}
