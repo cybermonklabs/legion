@@ -683,22 +683,25 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 	}
 }
 
-// A database main migrated to its newest migration, design_gate_verdict (20261127204213), holds
-// the rows main's daemon left: a queued outbox row of each kind main's kind check admits, read off
-// that check (the run retros' list of 20261126164240, retro_bound and the three state kinds among
-// its thirty-seven, which no later migration of main writes again), and a claim whose retry
-// forgot the session OpenAI refused for cyber policy, which the claim still names as its abandoned
-// session under the sentence classifyProviderError gives the refusal. The upgrade applies the nine
-// migrations numbered above main's newest,
-// 20261129042000 through 20261129042008: 20261129042006 adds claims.cyber_policy_sessions and
-// backfills it from the abandoned session, and 20261129042008 rewrites the kind check over the
-// queued rows. After the upgrade every seeded row stands, the outbox takes an agent_message row,
-// and the claim records the refused session among its cyber-policy sessions.
+// pullRequestConflictNoticeVersion is main's newest migration, 20261129140936_pull_request_conflict_notice.
+const pullRequestConflictNoticeVersion = 20261129140936
+
+// A database main migrated to its newest migration, pull_request_conflict_notice (20261129140936),
+// holds the rows main's daemon left: a queued outbox row of each kind main's kind check admits,
+// read off that check (20261129041016's list, retro_bound and the three state kinds among its
+// thirty-six, which no later migration of main writes again), and a claim whose retry forgot the
+// session OpenAI refused for cyber policy, which the claim still names as its abandoned session
+// under the sentence classifyProviderError gives the refusal. The upgrade applies the nine
+// migrations numbered above main's newest, 20261130084000 through 20261130084008: 20261130084006
+// adds claims.cyber_policy_sessions and backfills it from the abandoned session, and
+// 20261130084008 rewrites the kind check over the queued rows. After the upgrade every seeded row
+// stands, the outbox takes an agent_message row, and the claim records the refused session among
+// its cyber-policy sessions.
 //
-// The negative controls: 20261129042008's list without retro_bound, which main's daemon queues for
+// The negative controls: 20261130084008's list without retro_bound, which main's daemon queues for
 // a retro after a close nobody reported, fails the upgrade on the seeded retro_bound row (SQLSTATE
 // 23514); its list without agent_message refuses the row queued after the upgrade; and
-// 20261129042006 without its update leaves the claim with no cyber-policy session.
+// 20261130084006 without its update leaves the claim with no cyber-policy session.
 func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -708,8 +711,8 @@ func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing
 	)
 	var seeded []string
 	upgradeFrom(t, releaseDatabase{
-		name:   "main at 5dd96109c02a",
-		newest: hashGateVersion,
+		name:   "main at bb1df612dd2b",
+		newest: pullRequestConflictNoticeVersion,
 		seed: func(t *testing.T, store *Store) {
 			seeded = admittedOutboxKinds(t, store)
 			for _, kind := range seeded {
@@ -718,7 +721,7 @@ func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing
 				}
 			}
 			if !slices.Contains(seeded, "retro_bound") {
-				t.Fatalf("main's kind check admits %v, want retro_bound among them: the check is not the run retros' list", seeded)
+				t.Fatalf("main's kind check admits %v, want retro_bound among them: the check is not 20261129041016's list", seeded)
 			}
 			// Main's daemon names these columns of the claim and leaves the rest to their defaults.
 			if _, err := store.pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation,

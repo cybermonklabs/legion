@@ -1,4 +1,4 @@
--- 20261129042004_answer_tool_calls_tool.up.sql — the answer loop's tool that ran each call
+-- 20261130084004_answer_tool_calls_tool.up.sql — the answer loop's tool that ran each call
 -- (dispatch://INFRA-204).
 --
 -- The loop's tools are gh, dispatch (Dispatch's own `dispatch` command, run as the stopped agent's

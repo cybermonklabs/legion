@@ -1,11 +1,11 @@
--- 20261129042005_released_agent_messages.up.sql — the answer loop's mark of a question for an
+-- 20261130084005_released_agent_messages.up.sql — the answer loop's mark of a question for an
 -- agent whose claim the daemon released (dispatch://INFRA-204).
 --
 -- The answer loop answers for an agent whose claim the daemon released (suspended_by = 'released':
 -- an idle release of its issue pod, or a project's pause) as it answers for any stopped agent, and
 -- gives that agent everything else it does not answer through one outbox row that wakes the claim
 -- and delivers the message once the woken session holds its role: the outbox kind agent_message
--- (record.AgentMessage), which 20261129042008_outbox_kinds_with_the_agent_message adds to the
+-- (record.AgentMessage), which 20261130084008_outbox_kinds_with_the_agent_message adds to the
 -- outbox's kind check.
 --
 -- answer_questions.wake marks a question whose claim was released when the loop received or
@@ -14,7 +14,7 @@
 -- released claim is given to the agent through that row in its place. Every row before this one
 -- was received and decided without it, so the column's default is false. Such a question ends
 -- woken (store.QuestionWoken), a state the state check names beside the seven
--- 20261129042002_answer_questions wrote; the check is one list, so this migration names every
+-- 20261130084002_answer_questions wrote; the check is one list, so this migration names every
 -- state.
 --
 -- There is no down file: migrations here are forward-only. The release before this one names

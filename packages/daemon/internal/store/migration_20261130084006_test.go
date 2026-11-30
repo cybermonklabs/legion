@@ -7,9 +7,9 @@ import (
 	"testing"
 )
 
-// claimCyberPolicySessionsVersion is 20261129042006_claim_cyber_policy_sessions, the migration
+// claimCyberPolicySessionsVersion is 20261130084006_claim_cyber_policy_sessions, the migration
 // that adds claims.cyber_policy_sessions.
-const claimCyberPolicySessionsVersion = 20261129042006
+const claimCyberPolicySessionsVersion = 20261130084006
 
 // A claim keeps every session whose content OpenAI refused for cyber policy across every write
 // (supervise.Claim.CyberPolicySessions): the store writes the stored list with each session of

@@ -11,14 +11,14 @@ import (
 
 // agentMessageKindVersion is the version of the migration this file tests, so the test can
 // migrate through everything before it whatever lands beside it.
-const agentMessageKindVersion = 20261129042008
+const agentMessageKindVersion = 20261130084008
 
 // agentMessageKindRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
 const agentMessageKindRelease = "the release that adds the outbox kind agent_message"
 
-// 20261129042008 writes the outbox's kind check again with agent_message added to the list of
-// 20261126164240, so the check admits the kind of every outbox lane and nothing else. The negative
+// 20261130084008 writes the outbox's kind check again with agent_message added to the list of
+// 20261129041016, so the check admits the kind of every outbox lane and nothing else. The negative
 // control is the agent_message row queued before the migration, which the check refuses, and a
 // row of a kind no lane holds, which it refuses after.
 func TestMigrationOutboxKindsWithTheAgentMessage(t *testing.T) {
@@ -52,17 +52,21 @@ func TestMigrationOutboxKindsWithTheAgentMessage(t *testing.T) {
 	}
 }
 
-// A rollback past 20261126164240_run_retros runs that migration's way back, which deletes its
-// version row, so the roll forward applies its list again, which names no agent_message. The way
-// back of 20261129042008, the last paragraph of its header (migrations.WayBack), runs before it:
-// it deletes each queued agent_message row and this version's row, so the roll forward applies
-// 20261126164240 and then 20261129042008 again, and the check ends naming agent_message. The
-// database stands at the newest embedded migration with a queued row of every kind its check
-// admits. After both ways back and Migrate, every row run_retros's way back does not delete
-// stands but the agent_message row, and the outbox takes an agent_message row and a retro_bound
-// row.
+// A rollback past 20261126164240_run_retros also passes 20261129041016_drop_merge_holds, and runs
+// each migration's way back in newest-first order: 20261130084008, then 20261129041016, then
+// 20261126164240. The way back of 20261130084008, the last paragraph of its header
+// (migrations.WayBack), deletes each queued agent_message row, writes the kind check again as
+// 20261129041016 wrote it, and deletes this version's row; 20261129041016's writes the check again
+// with merge_holds_changed and deletes its version row; and 20261126164240's deletes its version
+// row, so the roll forward applies 20261126164240, 20261129041016 and then 20261130084008 again,
+// and the check ends naming agent_message and refusing merge_holds_changed. The database stands at
+// the newest embedded migration with a queued row of every kind its check admits. Right after
+// 20261130084008's way back alone, the kind check equals 20261129041016's list. After all three
+// ways back and Migrate, every row run_retros's way back does not delete stands but the
+// agent_message row, the outbox takes an agent_message row and a retro_bound row, and it refuses a
+// merge_holds_changed row.
 //
-// The negative control: without 20261129042008's way back, Migrate fails on the queued
+// The negative control: without 20261130084008's way back, Migrate fails on the queued
 // agent_message row, as 20261126164240's ADD CONSTRAINT refuses it (SQLSTATE 23514).
 func TestTheAgentMessageKindsWayBackLetsARollbackPastTheRunRetrosRollForward(t *testing.T) {
 	t.Parallel()
@@ -87,14 +91,20 @@ func TestTheAgentMessageKindsWayBackLetsARollbackPastTheRunRetrosRollForward(t *
 		}
 	}
 	exec(wayBackOf(t, agentMessageKindVersion, agentMessageKindRelease))
+	ref := emptyStore(t)
+	migrateThrough(t, ref, dropMergeHoldsVersion)
+	if got, want := admittedOutboxKinds(t, store), admittedOutboxKinds(t, ref); !slices.Equal(got, want) {
+		t.Errorf("the kind check right after %d's way back admits %v, want %d's list, %v", agentMessageKindVersion, got, dropMergeHoldsVersion, want)
+	}
+	exec(wayBackOf(t, dropMergeHoldsVersion, dropMergeHoldsRelease))
 	exec(wayBackOf(t, runRetrosVersion, runRetrosRelease))
 
 	applied, err := store.Migrate(ctx)
 	if err != nil {
-		t.Fatalf("roll forward after both ways back: %v", err)
+		t.Fatalf("roll forward after all three ways back: %v", err)
 	}
-	if applied != 2 {
-		t.Errorf("the roll forward applied %d migrations, want 2: %d and then %d", applied, runRetrosVersion, agentMessageKindVersion)
+	if applied != 3 {
+		t.Errorf("the roll forward applied %d migrations, want 3: %d, %d and then %d", applied, runRetrosVersion, dropMergeHoldsVersion, agentMessageKindVersion)
 	}
 	kept := rowsAsText(t, store, `select kind from outbox`)
 	slices.Sort(kept)
@@ -107,5 +117,8 @@ func TestTheAgentMessageKindsWayBackLetsARollbackPastTheRunRetrosRollForward(t *
 		if err := queueRowOfKind(store, kind); err != nil {
 			t.Errorf("queue a %s row after the roll forward: %v", kind, err)
 		}
+	}
+	if err := queueRowOfKind(store, "merge_holds_changed"); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
+		t.Errorf("queue a merge_holds_changed row after the roll forward: %v; want the kind check to refuse it", err)
 	}
 }

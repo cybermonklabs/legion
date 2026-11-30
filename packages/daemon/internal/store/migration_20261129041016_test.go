@@ -26,8 +26,9 @@ const dropMergeHoldsRelease = "the release that removes the project merge holds"
 // outbox_kind_check again without merge_holds_changed. The negative control is the store before
 // the migration, which holds both rows and admits the kind. Every other row stays: a notice of
 // another kind and a merge-queue removal, the merger's other held message. After it the check
-// admits exactly the kinds the outbox's lanes run (record.OutboxLanes): no kind this release
-// queues is refused, and no kind it cannot run is admitted. Its way back, the last paragraph of the
+// admits every kind the outbox's lanes run (record.OutboxLanes) except those a later migration
+// adds (agent_message of 20261130084008): no kind this release queues is refused, and no kind it
+// cannot run is admitted. Its way back, the last paragraph of the
 // migration's header (migrations.WayBack), writes the check again with merge_holds_changed, which
 // the release before queues at each change of the document, and deletes the migration's version
 // row, so the roll-forward applies the file again and deletes what that release queued.
@@ -83,6 +84,10 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 	var lanes []string
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {
+			// 20261130084008 adds agent_message to its lane and to outbox_kind_check above this migration.
+			if kind == record.OutboxKindAgentMessage {
+				continue
+			}
 			lanes = append(lanes, string(kind))
 		}
 	}
@@ -90,7 +95,7 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 	admitted := admittedOutboxKinds(t, store)
 	slices.Sort(admitted)
 	if !slices.Equal(admitted, lanes) {
-		t.Fatalf("after the migration the kind check admits %v, want the kinds the outbox's lanes run, %v", admitted, lanes)
+		t.Fatalf("after the migration the kind check admits %v, want the kinds the outbox's lanes run (less agent_message), %v", admitted, lanes)
 	}
 
 	if _, err := store.Pool().Exec(ctx, wayBackOf(t, dropMergeHoldsVersion, dropMergeHoldsRelease)); err != nil {
