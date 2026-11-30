@@ -46,7 +46,7 @@ func TestLegionVerdictMergeGroup(t *testing.T) {
 		rig.written(t)
 		groupConcluded(t, rig.github, rig.pool, "group-90", "failure")
 	})
-	t.Run("a Legion head, which holds no success yet", func(t *testing.T) {
+	t.Run("a Legion head, which holds no success", func(t *testing.T) {
 		rig := newVerdictRig(t, nil, []config.VerdictRepository{widgetsEntry}, captureInReview)
 		rig.apply(t, mergeGroup("checks_requested", 86, "group-86"))
 		rig.written(t)
@@ -147,7 +147,7 @@ func TestLegionVerdictAQueuedMergeGroupWriteDecidesThePullRequestAtItsHead(t *te
 	t.Run("a pull request no record holds", func(t *testing.T) {
 		rig := newVerdictRig(t, nil, []config.VerdictRepository{widgetsEntry}, nothingSeeded)
 		rig.github.mu.Lock()
-		rig.github.pulls[92] = `{"number":92,"state":"open","base":{"ref":"main"},"head":{"ref":"feature/faster-tests","sha":"out-9"}}`
+		rig.github.pulls[92] = `{"number":92,"state":"open","base":{"ref":"main","repo":{"full_name":"acme/widgets"}},"head":{"ref":"feature/faster-tests","sha":"out-9","repo":{"full_name":"acme/widgets"}}}`
 		rig.github.pulls[93] = `{"number":93,"state":"open","base":{"ref":"main","repo":{"full_name":"acme/widgets"}},"head":{"ref":"legion/OTHER-1","sha":"other-1","repo":{"full_name":"acme/widgets"}}}`
 		rig.github.mu.Unlock()
 		rig.w.queueMergeGroupWrite(widgets, 92, "group-92", false)

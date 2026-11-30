@@ -506,7 +506,7 @@ func TestSideReviewCallsRefuseWhatNoSideReviewDecides(t *testing.T) {
 func TestASideReviewTakesAForksPullRequestOnALegionBranch(t *testing.T) {
 	rig := newSideRig(t)
 	rig.github.mu.Lock()
-	rig.github.pulls[7] = fmt.Sprintf(`{"number":7,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/ACME-12","sha":%q,"repo":{"full_name":"stranger/widgets"}}}`,
+	rig.github.pulls[7] = fmt.Sprintf(`{"number":7,"state":"open","base":{"ref":"main","repo":{"full_name":"acme/widgets"}},"head":{"ref":"legion/ACME-12","sha":%q,"repo":{"full_name":"stranger/widgets"}}}`,
 		sideHead)
 	rig.github.mu.Unlock()
 	if recorder := rig.nameReviewer(PullRequestReviewerRequest{GrantID: rig.controllerGrant(), Repository: "acme/widgets", Number: 7, Head: sideHead,
