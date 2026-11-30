@@ -901,22 +901,42 @@ function clippingBoxes(element: Element, clips?: Map<Element, boolean>): Element
 interface Sight {
   readonly boxes: readonly Element[];
   readonly element: HTMLElement;
-  /** The scroll positions of the window and of each box in `boxes` (`scrollPositions`) at the
-   *  last read that found the element in sight, else at the focus (`readSight`). */
-  scrolls: readonly number[];
+  /** The scroll positions of the window and of each box in `boxes`, each as left then top - the
+   *  window's `scrollX` and `scrollY`, then each box's `scrollLeft` and `scrollTop` - as of the
+   *  last read that found the element in sight, the read at the focus included (`readSight`);
+   *  null until a read has found it in sight. */
+  scrolls: number[] | null;
   /** Whether the last read found the element not scrolled out of the reader's sight. */
   seen: boolean;
-  /** Whether a read since the element took the focus has found it in sight: the read at the
-   *  focus itself, or one at a frame after it (`readSight`). */
-  shown: boolean;
 }
 
-/** The scroll positions of the window and of each of `boxes` now, each as left then top: what a
- *  scroll moves and the page's own draw of its content does not. */
-function scrollPositions(boxes: readonly Element[]): number[] {
-  const positions = [window.scrollX, window.scrollY];
-  for (const box of boxes) positions.push(box.scrollLeft, box.scrollTop);
-  return positions;
+/** Saves the scroll positions of the window and of each of `watched`'s boxes now in its `scrolls`
+ *  (`Sight`): what a scroll moves and the page's own draw of its content does not. The array is
+ *  made at the first save and written in place at each save after it, since a read runs at every
+ *  animation frame while a press is armed (`readSight`). */
+function saveScrolls(watched: Sight): void {
+  const scrolls: number[] = watched.scrolls ?? [];
+  scrolls[0] = window.scrollX;
+  scrolls[1] = window.scrollY;
+  let at = 2;
+  for (const box of watched.boxes) {
+    scrolls[at] = box.scrollLeft;
+    scrolls[at + 1] = box.scrollTop;
+    at += 2;
+  }
+  watched.scrolls = scrolls;
+}
+
+/** Whether the window and each of `boxes` stand now at the scroll positions `scrolls` saved
+ *  (`saveScrolls`), read in the order it saved them and no further than the first that differs. */
+function stillAt(scrolls: readonly number[], boxes: readonly Element[]): boolean {
+  if (window.scrollX !== scrolls[0] || window.scrollY !== scrolls[1]) return false;
+  let at = 2;
+  for (const box of boxes) {
+    if (box.scrollLeft !== scrolls[at] || box.scrollTop !== scrolls[at + 1]) return false;
+    at += 2;
+  }
+  return true;
 }
 
 /** Reads again whether the reader has scrolled `watched`'s element out of their sight, against
@@ -937,14 +957,12 @@ function scrollPositions(boxes: readonly Element[]): number[] {
  *  list's box, with the page's `scrollY` still 513 and the box's `scrollTop` still 20, and the
  *  loss of those actions was read as one the reader had scrolled out of sight. */
 function readSight(watched: Sight): void {
-  const scrolls = scrollPositions(watched.boxes);
   if (inSight(watched.element, watched.boxes)) {
-    watched.scrolls = scrolls;
-    watched.shown = true;
+    saveScrolls(watched);
     watched.seen = true;
     return;
   }
-  watched.seen = !watched.shown || scrolls.every((at, index) => at === watched.scrolls[index]);
+  watched.seen = watched.scrolls === null || stillAt(watched.scrolls, watched.boxes);
 }
 
 /** Whether the reader had scrolled `element` out of their sight, as the armed press last read it
@@ -1342,18 +1360,13 @@ export function actionWriteBegins(press: WritePress): void {
   pressOf(press)?.wrote();
 }
 
-/** A new record of what the reader can see of `element` (`Sight`), read now against every box
- *  around it that clips it (`clippingBoxes`): seen, shown where any of it is in sight now, and
- *  with the scroll positions of the window and of those boxes now (`scrollPositions`). */
+/** A new record of what the reader can see of `element` (`Sight`), read now (`readSight`) against
+ *  every box around it that clips it (`clippingBoxes`): seen, and with the scroll positions of the
+ *  window and of those boxes now where any of it is in sight now, else with none. */
 function sightOfFocused(element: HTMLElement): Sight {
-  const boxes = clippingBoxes(element);
-  return {
-    boxes,
-    element,
-    scrolls: scrollPositions(boxes),
-    seen: true,
-    shown: inSight(element, boxes),
-  };
+  const sight: Sight = { boxes: clippingBoxes(element), element, scrolls: null, seen: true };
+  readSight(sight);
+  return sight;
 }
 
 /** Arms a press on `control`, armed at `root` where a component's root armed it, with the `rows`

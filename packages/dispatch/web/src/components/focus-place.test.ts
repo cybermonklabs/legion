@@ -1883,18 +1883,17 @@ function takenAwayAfterMove(
 }
 
 // A control the press noted in sight that the page's own draw then moves out of sight, with no
-// scroll of the window or of a box around it, is not one the reader scrolled away: the project
-// List's Merge of an epic group drawn last draws the merge's moves above the source's Epic actions,
-// which go 153 px down, below the list's box, with the page's `scrollY` and the box's `scrollTop`
-// unchanged. The commit that then takes the control away hands the focus on, to the control now
-// at its place, which is in sight, and not to the page's body.
+// scroll of the window or of a box around it, is not one the reader scrolled away (`readSight`,
+// which holds the measured case of the project List's Merge). The commit that then takes the
+// control away hands the focus on, to the control now at its place, which is in sight, and not to
+// the page's body.
 test("a control the page's own draw moved out of sight with no scroll is handed on to the control in sight at its place as its press's commit takes it away", async () => {
   expect(await takenAwayAfterMove("the page's own draw")).toBe("Three");
 });
 
 // The same move made by the reader's scroll of the window is theirs: the control is one they
 // scrolled out of their sight (`outOfSight`), so its going moves nothing, and the focus stays on
-// the page, as it always did.
+// the page.
 test("a control a scroll of the window moved out of sight hands the focus to nothing as its press's commit takes it away", async () => {
   expect(await takenAwayAfterMove("a scroll of the window")).toBe("the page");
 });

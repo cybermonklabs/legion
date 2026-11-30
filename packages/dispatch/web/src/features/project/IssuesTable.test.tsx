@@ -4,6 +4,7 @@ import { act, render, renderHook, screen, waitFor, within } from "@testing-libra
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { withCss } from "../../__tests__/chips-line";
 import { drawnSize } from "../../__tests__/control-size";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { FootFloat } from "../../__tests__/foot-float";
@@ -6583,13 +6584,15 @@ test.each([
  */
 async function mergeDrawnBeforeClose(user: UserEvent, { drawnLast = false } = {}) {
   const [sourceKey, targetKey] = drawnLast ? ["CORE-2", "CORE-1"] : ["CORE-1", "CORE-2"];
-  const rows = drawnLast
-    ? [
-        issue("CORE-1", { labels: ["epic"], status: "in_progress", title: "Target" }),
-        issue("CORE-2", { labels: ["epic"], status: "in_progress", title: "Source" }),
-        issue("CORE-3", { parent: "CORE-2", status: "in_progress" }),
-      ]
-    : mergeRows("in_progress");
+  // `mergeRows("in_progress")`, with the source and the target as `sourceKey` and `targetKey` say.
+  const titles: Record<string, string> = { [sourceKey]: "Source", [targetKey]: "Target" };
+  const epic = (key: string) =>
+    issue(key, { labels: ["epic"], status: "in_progress", title: titles[key] });
+  const rows = [
+    epic("CORE-1"),
+    epic("CORE-2"),
+    issue("CORE-3", { parent: sourceKey, status: "in_progress" }),
+  ];
   const sent = answerOnRows(rows);
   // A route answered later answers first, so this one takes every `PATCH` from `answerOnRows`'s.
   const closing = Promise.withResolvers<void>();
@@ -6672,12 +6675,13 @@ test("an epic group's Merge whose moves the list draws before the source closes 
 // Read as a scroll of the reader's, the loss left the focus on the body.
 test("an epic group's Merge, its group drawn last, whose draw of the moves takes its Epic actions out of sight with no scroll, hands the focus to the Epic actions of the target's heading line before it, in sight, never to the body", async () => {
   const user = userEvent.setup();
-  // The List's box scrolls (`overflow-auto`), and clips the rows it holds: happy-dom computes an
-  // element's overflow from a style sheet alone, and does not expand the shorthand.
-  const sheet = document.createElement("style");
-  sheet.textContent = '[data-testid="issues-table-scroll"]{overflow-x:auto;overflow-y:auto}';
-  document.head.append(sheet);
-  restores.push(() => sheet.remove());
+  // The List's box scrolls (`overflow-auto`) and clips the rows it holds, but happy-dom loads none
+  // of the app's CSS, so the case gives the box its overflow. It does so in a style sheet, which
+  // holds from the box's first draw: the case can reach the box only once the confirm has handed
+  // the focus back (`mergeDrawnBeforeClose`), and by then the press has read which boxes clip the
+  // focused actions, the only boxes it reads after (`sightOfFocused`), so an inline style given
+  // there would come too late. happy-dom does not expand the `overflow` shorthand.
+  restores.push(withCss('[data-testid="issues-table-scroll"]{overflow-x:auto;overflow-y:auto}'));
   const { letClose, lineOf, trigger } = await mergeDrawnBeforeClose(user, { drawnLast: true });
   const box = tableBox();
   const target = lineOf("CORE-1");
@@ -6696,12 +6700,15 @@ test("an epic group's Merge, its group drawn last, whose draw of the moves takes
   }
   // The armed press reads what the reader can see of the focused actions at its next frame.
   await afterFrameAndTasks();
+  const moves = watchMoves();
+  restores.push(moves.restore);
   await letClose();
   await waitFor(() => expect(focusedName()).toBe("Epic actions ▾"));
   expect(lineOf("CORE-1")?.contains(document.activeElement)).toBe(true);
   // A frame and two tasks on, the focus is still there, and nothing scrolled.
   await afterFrameAndTasks();
   expect(lineOf("CORE-1")?.contains(document.activeElement)).toBe(true);
+  expect(moves.scrolled).toEqual([]);
   expect({ box: box.scrollTop, window: window.scrollY }).toEqual(scrolled);
 });
 
