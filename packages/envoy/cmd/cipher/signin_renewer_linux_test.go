@@ -439,27 +439,31 @@ func firstOr(rows []requestRow) requestRow {
 	return rows[0]
 }
 
-// use runs the agent-tier TEST_AUTO_SECRET, granted at once, for ttl. It waits for the renewer
-// the command started and returns the time the command finished.
-func use(t *testing.T, rig *renewalRig, ttl string) time.Time {
-	t.Helper()
-	code, stdout, stderr := rig.machine.run("TEST_AUTO_SECRET", "--ttl", ttl, "--wait", "0s", "--", "true")
+// useAutoSecret runs the agent-tier TEST_AUTO_SECRET, granted at once, for ttl. It waits for
+// the renewer the command started and returns the time the command finished.
+func (r *renewalRig) useAutoSecret(ttl string) time.Time {
+	r.t.Helper()
+	code, stdout, stderr := r.machine.run("TEST_AUTO_SECRET", "--ttl", ttl, "--wait", "0s", "--", "true")
 	if code != 0 {
-		t.Fatalf("the use command: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
+		r.t.Fatalf("the use command: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
 	}
 	done := time.Now()
-	rig.waitFor("a renewer of the sign-in", func() bool { return len(rig.renewerPIDs()) == 1 })
+	r.waitFor("a renewer of the sign-in", func() bool { return len(r.renewerPIDs()) == 1 })
 	return done
 }
 
-// ends waits for the renewer to stop and the lease to lapse, and fails t unless the renewer's log
-// gives the reason in want.
-func ends(t *testing.T, rig *renewalRig, want string) {
-	t.Helper()
-	rig.waitFor("the sign-in's renewer to stop", func() bool { return len(rig.renewerPIDs()) == 0 })
-	rig.waitFor("the enrollment's lease to lapse", func() bool { rig.sweep(); return !rig.enrollmentLive() })
-	if log := rig.renewerLog(); !strings.Contains(log, want) {
-		t.Fatalf("the renewer log %q; want the line that says %q", log, want)
+// requireRenewalEnds waits for the renewer to stop and the lease to lapse, then sweeps and
+// checks that the renewer's log gives the reason in want.
+func (r *renewalRig) requireRenewalEnds(want string) {
+	r.t.Helper()
+	r.waitFor("the sign-in's renewer to stop", func() bool { return len(r.renewerPIDs()) == 0 })
+	// enrollmentLive reads `revoked_at is null and enrollment_lease_live(lease_expires_at)`, the
+	// rule the broker's sweep (EndLapsed) applies, so a sweep at each read would make the lease
+	// read lapsed no sooner: the sweep runs once, after.
+	r.waitFor("the enrollment's lease to lapse", func() bool { return !r.enrollmentLive() })
+	r.sweep()
+	if log := r.renewerLog(); !strings.Contains(log, want) {
+		r.t.Fatalf("the renewer log %q; want the line that says %q", log, want)
 	}
 }
 
@@ -472,12 +476,12 @@ func TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment(t *testing.T) {
 		rig := newRenewalRig(t, idleLease)
 		// A grant of two seconds: once it ends and a lease has passed since the command, nothing
 		// needs the enrollment.
-		done := use(t, rig, "2s")
+		done := rig.useAutoSecret("2s")
 		rig.waitLeases(1)
 		if !rig.enrollmentLive() {
 			t.Fatalf("one lease after the command, the enrollment ended; want it renewed while the command's use is recent (renewer log %q)", rig.renewerLog())
 		}
-		ends(t, rig, "stopped: nothing has used it")
+		rig.requireRenewalEnds("stopped: nothing has used it")
 		// The renewer renews only while the command's use is less than a lease old, so the lease
 		// its last renewal got lapses less than two leases after the command. The slack is a third
 		// of a lease, one cycle of the renewer: under a whole-module test run a loaded machine has
@@ -511,7 +515,7 @@ func TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds(t *testing.T
 		if code, stdout, stderr := rig.machine.run("cancel", asked.RequestID); code != 0 {
 			t.Fatalf("cancel: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
 		}
-		ends(t, rig, "stopped: nothing has used it")
+		rig.requireRenewalEnds("stopped: nothing has used it")
 		if entries, err := os.ReadDir(filepath.Join(rig.renewalDir(), "pending")); err != nil || len(entries) != 0 {
 			t.Fatalf("the pending directory holds %v (%v); want the cancelled request's file removed", entries, err)
 		}
@@ -519,34 +523,34 @@ func TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds(t *testing.T
 	t.Run("record removed", func(t *testing.T) {
 		t.Parallel()
 		rig := newRenewalRig(t, renewalLease)
-		use(t, rig, "1m")
-		// use waits for a renewer's process, which is counted from its exec, before it has read
-		// the record: removed then, the record is gone when that renewer first reads it, and it
-		// exits saying nobody is signed in. Its first renewal comes once it holds the lock, so
-		// after that renewal the record is taken from the renewer that runs.
+		rig.useAutoSecret("1m")
+		// useAutoSecret waits for a renewer's process, which is counted from its exec, before it
+		// has read the record: removed then, the record is gone when that renewer first reads it,
+		// and it exits saying nobody is signed in. Its first renewal comes once it holds the lock,
+		// so after that renewal the record is taken from the renewer that runs.
 		leased := rig.leaseExpiry()
 		rig.waitFor("the renewer's first renewal", func() bool { return rig.leaseExpiry().After(leased) })
 		if err := os.Remove(cipherclient.SignIns(rig.machine.getenv).Path(rig.broker.Operator)); err != nil {
 			t.Fatal(err)
 		}
-		ends(t, rig, "stopped: the sign-in is no longer on this machine")
+		rig.requireRenewalEnds("stopped: the sign-in is no longer on this machine")
 	})
 	t.Run("no enrollment", func(t *testing.T) {
 		t.Parallel()
 		rig := newRenewalRig(t, renewalLease)
-		use(t, rig, "1m")
+		rig.useAutoSecret("1m")
 		rig.rewriteRecord(func(record *cipherclient.SignInRecord) { record.EnrollmentID = "" })
-		ends(t, rig, "stopped: the sign-in holds no enrollment")
+		rig.requireRenewalEnds("stopped: the sign-in holds no enrollment")
 	})
 	t.Run("refused", func(t *testing.T) {
 		t.Parallel()
 		rig := newRenewalRig(t, renewalLease)
-		use(t, rig, "1m")
+		rig.useAutoSecret("1m")
 		// As a person's revoke of the sign-in ends its enrollment.
 		if _, err := rig.broker.Store.Pool.Exec(context.Background(), `update enrollments set revoked_at = now() where id = $1`, rig.enrollmentID); err != nil {
 			t.Fatal(err)
 		}
-		ends(t, rig, "permanently refused by the broker AGENT_SECRETS_URL names: HTTP 401 ENROLLMENT_NOT_LIVE")
+		rig.requireRenewalEnds("permanently refused by the broker AGENT_SECRETS_URL names: HTTP 401 ENROLLMENT_NOT_LIVE")
 	})
 }
 

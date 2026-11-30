@@ -268,7 +268,7 @@ func TestPromptJobInheritedIgnoredStopStaysIgnored(t *testing.T) {
 // TestPromptControlByteInsideBracketedPasteDrainsThroughEnd checks that the prompt refuses a
 // pasted control byte but still reads to the closing mark without echoing or leaking the tail.
 func TestPromptControlByteInsideBracketedPasteDrainsThroughEnd(t *testing.T) {
-	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173).
+	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill, in (*promptTerminal).raise)); it sets a package variable the package's other tests read (main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set by stopReaderFirst).
 	for _, control := range []string{"\x00", "\t", "\x01", "\x7f"} {
 		t.Run(fmt.Sprintf("%x", control), func(t *testing.T) {
 			controller, terminal, got, reads := typeAtPromptInWrites(t,
@@ -276,8 +276,11 @@ func TestPromptControlByteInsideBracketedPasteDrainsThroughEnd(t *testing.T) {
 			if got.err == nil || !strings.Contains(got.err.Error(), "control byte") || got.line != nil {
 				t.Fatalf("control %q: got %q, %v", control, got.line, got.err)
 			}
-			if unread(t, terminal) != 0 || reads.returned != reads.written ||
-				bytes.Contains(shown(t, controller, terminal), []byte("private-tail")) {
+			if unread(t, terminal) != 0 {
+				t.Fatal("paste tail leaked")
+			}
+			reads.requireAllReturned(t)
+			if bytes.Contains(shown(t, controller, terminal), []byte("private-tail")) {
 				t.Fatal("paste tail leaked")
 			}
 			reads.requireOpenPasteWait(t)
@@ -842,7 +845,7 @@ func TestPromptJobExternalStopKeepsTheValueHidden(t *testing.T) {
 }
 
 func TestPromptHangupRestoresAndAbortCannotDumpTheValue(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireCommandOnTime, onTimeWithin at waits_test.go:70).
+	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireCommandOnTime, onTimeWithin).
 	for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGTERM, syscall.SIGABRT} {
 		t.Run(sig.String(), func(t *testing.T) {
 			controller, terminal := openPTY(t)
