@@ -382,3 +382,11 @@ func (c *CappedOutput) String() string {
 	}
 	return fmt.Sprintf("%s\n[cut: %d more characters]", c.kept, c.chars-c.limit)
 }
+
+// Cut is text as a CappedOutput of limit holds it once text is written to it: its first limit
+// characters, and a note of how many were cut after them.
+func Cut(text string, limit int) string {
+	out := NewCappedOutput(limit)
+	_, _ = io.WriteString(out, text)
+	return out.String()
+}

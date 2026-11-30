@@ -244,9 +244,9 @@ func (a *Answer) search(ctx context.Context, query string) Result {
 	return a.read(reply)
 }
 
-// failed is the error result of a search that failed for cause, cut as every result is (cut), with
-// no cost: one before the provider answered costs nothing, and read gives one the provider answered
-// its reply's cost.
+// failed is the error result of a search that failed for cause, cut as an answered search's result
+// is (cut), with no cost: one before the provider answered costs nothing, and read gives one the
+// provider answered its reply's cost.
 func (a *Answer) failed(cause string) Result {
 	return Result{Output: a.cut("the web search failed: " + cause), IsError: true}
 }
@@ -254,9 +254,7 @@ func (a *Answer) failed(cause string) Result {
 // cut is text as the model reads it: its first gh_output_chars characters, and a note of how many
 // were cut after them, as a gh call's output is cut (ghtool.CappedOutput).
 func (a *Answer) cut(text string) string {
-	out := ghtool.NewCappedOutput(a.host.Bounds.GHOutputChars)
-	_, _ = io.WriteString(out, text)
-	return out.String()
+	return ghtool.Cut(text, a.host.Bounds.GHOutputChars)
 }
 
 // withoutKey is text with key, where it holds it, put out of it: no result and no line carries the
@@ -386,7 +384,8 @@ func (a *Answer) read(reply messageReply) Result {
 const maxUsesExceeded = "max_uses_exceeded"
 
 // refuse records and logs a call refused before any request was made, its argument arg, and
-// answers its refusal, cut at gh_output_chars as every result is (ghtool.RecordRefusal).
+// answers its refusal, cut at gh_output_chars as an answered search's result is
+// (ghtool.RecordRefusal).
 func (a *Answer) refuse(ctx context.Context, seq int, arg string, started time.Time, why string) Result {
 	result := Result{Output: ghtool.RecordRefusal(ctx, a.host.Calls, a.host.Log, a.host.Now, a.record(seq, arg, started), why, a.host.Bounds.GHOutputChars), IsError: true}
 	a.log(seq, arg, result)

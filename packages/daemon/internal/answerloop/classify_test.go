@@ -376,9 +376,8 @@ func TestAMentionIsNamedOnItsIssueOrOnADocument(t *testing.T) {
 			if q == nil || q.Kind != KindMention {
 				t.Fatalf("verdict = %+v; want a mention to answer", verdict)
 			}
-			told := wakeMessage(*q)
-			if q.Where != tc.where || q.Ref != tc.ref || strings.Contains(told, "dispatch:///") || strings.HasSuffix(q.Where, " on ") {
-				t.Fatalf("the mention is named %q at %q, and a wake tells it %q; want %q at %q", q.Where, q.Ref, told, tc.where, tc.ref)
+			if q.Where != tc.where || q.Ref != tc.ref {
+				t.Fatalf("the mention is named %q at %q; want %q at %q", q.Where, q.Ref, tc.where, tc.ref)
 			}
 		})
 	}

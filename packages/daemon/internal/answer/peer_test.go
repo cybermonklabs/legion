@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/omprpc"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // peerVariable makes the test binary a stand-in for an answer's Oh My Pi (TestMain) whose
@@ -131,33 +132,6 @@ func startPeerAnswer(t *testing.T, e *Engine) <-chan Reply {
 	return replies
 }
 
-// replyWithin is the reply that comes on replies within wait; the test fails at once without one.
-func replyWithin(t *testing.T, replies <-chan Reply, wait time.Duration) Reply {
-	t.Helper()
-	select {
-	case reply := <-replies:
-		return reply
-	case <-time.After(wait):
-		t.Fatalf("the answer did not end within %s", wait)
-		return Reply{}
-	}
-}
-
-// waitReport waits until the peer's report holds want.
-func waitReport(t *testing.T, report, want string) {
-	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		if raw, err := os.ReadFile(report); err == nil && string(raw) == want {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the peer did not report %q", want)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-}
-
 // TestAnswerEndsWhereOMPDoesNotExitOnceItsOutputEnded has the stand-in close its stdout and not
 // exit (hangs): the answer's wait for its exit ends at the answer's time bound (AnswerSeconds), as
 // the daemon ends the answer (Engine.End, Ended), or once exitWait has passed (OmpFailed), and stop
@@ -166,38 +140,39 @@ func TestAnswerEndsWhereOMPDoesNotExitOnceItsOutputEnded(t *testing.T) {
 	// Each end is its wait, then stop's: the abort, the grace Close gives the process, its signal.
 	const within = exitWait + omprpc.DefaultGrace + 20*time.Second
 	t.Run("the time bound", func(t *testing.T) {
+		t.Parallel()
 		const bound = 3 * time.Second
 		e := peerEngine(t, "hangs", bound, filepath.Join(t.TempDir(), "report"))
-		reply := replyWithin(t, startPeerAnswer(t, e), within)
+		reply := testwait.ReceiveWithin(t, within, "the answer's reply", "the answer waits past its time bound on a process that does not exit", startPeerAnswer(t, e))
 		if reply.Fault != AnswerSeconds || reply.Text != "" || !strings.Contains(reply.Detail, bound.String()) {
 			t.Fatalf("reply = %+v; want the answer_seconds fault naming %s, and nothing to post", reply, bound)
 		}
 	})
 	t.Run("End", func(t *testing.T) {
+		t.Parallel()
 		report := filepath.Join(t.TempDir(), "report")
 		e := peerEngine(t, "hangs", 2*time.Minute, report)
 		replies := startPeerAnswer(t, e)
-		waitReport(t, report, "closed")
+		testwait.WithinPolling(t, 30*time.Second, 20*time.Millisecond, `the peer to report "closed"`, func() bool {
+			raw, err := os.ReadFile(report)
+			return err == nil && string(raw) == "closed"
+		})
 		// The engine reads the end of the output, and waits for the exit, as soon as it comes.
 		time.Sleep(500 * time.Millisecond)
 		found := make(chan bool, 1)
 		go func() { found <- e.End(peerSession) }()
-		select {
-		case running := <-found:
-			if !running {
-				t.Fatal("End found no answer running on the session")
-			}
-		case <-time.After(within):
-			t.Fatalf("End did not return within %s", within)
+		if !testwait.ReceiveWithin(t, within, "End's return", "End waits on a process that does not exit", found) {
+			t.Fatal("End found no answer running on the session")
 		}
-		if reply := replyWithin(t, replies, 5*time.Second); reply.Fault != Ended || reply.Text != "" || !strings.Contains(reply.Detail, "Engine.End") {
+		if reply := testwait.ReceiveWithin(t, 5*time.Second, "the answer's reply", "the answer goes on once End has returned", replies); reply.Fault != Ended || reply.Text != "" || !strings.Contains(reply.Detail, "Engine.End") {
 			t.Fatalf("reply = %+v; want the ended fault naming Engine.End, and nothing to post", reply)
 		}
 	})
 	t.Run("the exit wait", func(t *testing.T) {
+		t.Parallel()
 		e := peerEngine(t, "hangs", 2*time.Minute, filepath.Join(t.TempDir(), "report"))
 		start := time.Now()
-		reply := replyWithin(t, startPeerAnswer(t, e), within)
+		reply := testwait.ReceiveWithin(t, within, "the answer's reply", "the answer waits past the exit wait on a process that does not exit", startPeerAnswer(t, e))
 		if reply.Fault != OmpFailed || !strings.Contains(reply.Detail, "had not exited "+exitWait.String()+" later") {
 			t.Fatalf("reply = %+v; want the omp_failed fault naming the exit wait", reply)
 		}
@@ -213,7 +188,7 @@ func TestAnswerEndsWhereOMPDoesNotExitOnceItsOutputEnded(t *testing.T) {
 // posts nothing.
 func TestAnswerReadsAWriteErrorAsTheExitBehindIt(t *testing.T) {
 	e := peerEngine(t, "held", 2*time.Minute, filepath.Join(t.TempDir(), "report"))
-	reply := replyWithin(t, startPeerAnswer(t, e), 30*time.Second)
+	reply := testwait.ReceiveWithin(t, 30*time.Second, "the answer's reply", "the answer waits on a process that took no command and exited", startPeerAnswer(t, e))
 	if reply.Fault != Lease || reply.Text != "" || !strings.Contains(reply.Detail, "set_event_filter") || !strings.Contains(reply.Detail, peerSession) {
 		t.Fatalf("reply = %+v; want the lease fault at set_event_filter naming the session, and nothing to post", reply)
 	}
@@ -226,7 +201,7 @@ func TestAnswerReadsAWriteErrorAsTheExitBehindIt(t *testing.T) {
 func TestAnswerRemovesItsWorkingDirectoryOnceItsProcessHasEnded(t *testing.T) {
 	report := filepath.Join(t.TempDir(), "report")
 	e := peerEngine(t, "answers", 2*time.Minute, report)
-	if reply := replyWithin(t, startPeerAnswer(t, e), 30*time.Second); reply.Fault != ToolList {
+	if reply := testwait.ReceiveWithin(t, 30*time.Second, "the answer's reply", "the answer does not end at the tool check", startPeerAnswer(t, e)); reply.Fault != ToolList {
 		t.Fatalf("reply = %+v; want the tool_list fault", reply)
 	}
 	if raw, err := os.ReadFile(report); err != nil || string(raw) != "present" {

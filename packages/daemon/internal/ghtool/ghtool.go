@@ -19,7 +19,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"net/url"
@@ -303,8 +302,9 @@ type Call struct {
 
 // Result is what the model reads of a call: gh's output, stdout and stderr interleaved and cut to
 // the bound with a note saying how much was cut, with the agent's usage after it where the call
-// failed for naming no repository, or the refusal, cut as gh's output is (RecordRefusal); gh's
-// exit status, -1 when gh never ran or was stopped by a signal; and whether gh ran.
+// failed for naming no repository, or the refusal: one its checks made cut as gh's output is
+// (RecordRefusal), and one for a call whose start could not be recorded whole; gh's exit status,
+// -1 when gh never ran or was stopped by a signal; and whether gh ran.
 type Result struct {
 	Output string
 	Exit   int
@@ -475,9 +475,7 @@ func RecordRefusal(ctx context.Context, calls CallRecorder, log *slog.Logger, no
 		why = store.RefusedPrefix + why
 	}
 	if limit > 0 {
-		out := NewCappedOutput(max(limit, utf8.RuneCountInString(store.RefusedPrefix)))
-		_, _ = io.WriteString(out, why)
-		why = out.String()
+		why = Cut(why, max(limit, utf8.RuneCountInString(store.RefusedPrefix)))
 	}
 	ctx = context.WithoutCancel(ctx)
 	switch err := calls.StartAnswerToolCall(ctx, call); {

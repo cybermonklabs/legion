@@ -126,9 +126,7 @@ func (r *run) answer(parent context.Context) Reply {
 	defer toolCancel()
 	end := r.converse(ctx, parent)
 	r.stop()
-	if r.work != "" {
-		_ = os.RemoveAll(r.work)
-	}
+	_ = os.RemoveAll(r.work)
 	reply := Reply{
 		Model: r.model, Calls: r.calls, Usage: r.usage, WebSearches: r.searches, WebSearchUSD: r.searchUSD,
 		CostUSD: costOf(r.usage, r.price) + r.searchUSD,

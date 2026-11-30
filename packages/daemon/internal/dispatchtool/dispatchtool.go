@@ -112,8 +112,9 @@ type Call struct {
 
 // Result is what the model reads of a call, as a gh call's (ghtool.Result): dispatch's output,
 // stdout and stderr interleaved and cut to the bound with a note saying how much was cut, or the
-// refusal, cut as dispatch's output is (ghtool.RecordRefusal); dispatch's exit status, -1 when it
-// never ran or was stopped by a signal; and whether it ran.
+// refusal: one its checks made cut as dispatch's output is (ghtool.RecordRefusal), and one for a
+// call whose start could not be recorded whole; dispatch's exit status, -1 when it never ran or
+// was stopped by a signal; and whether it ran.
 type Result = ghtool.Result
 
 // Run runs call. It is refused, with dispatch never started, when its arguments are no JSON array

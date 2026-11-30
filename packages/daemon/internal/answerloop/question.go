@@ -375,10 +375,16 @@ func (l *Loop) settle(ctx context.Context, q store.AnswerQuestion, origin Origin
 // recorded (decided), and the next pass passes q on again here, with no model call and nothing
 // posted.
 func (l *Loop) passOnUnposted(ctx context.Context, q store.AnswerQuestion, origin Origin) error {
+	return l.passOn(ctx, q, origin, q.State)
+}
+
+// passOn passes q to the controller under the reason its row records (q.PassReason), then moves
+// it from state from to passed on.
+func (l *Loop) passOn(ctx context.Context, q store.AnswerQuestion, origin Origin, from store.QuestionState) error {
 	if err := l.cfg.PassOn.PassOn(ctx, q, Reason(q.PassReason), origin); err != nil {
 		return fmt.Errorf("pass the question on: %w", err)
 	}
-	return l.move(ctx, &q, store.QuestionPassedOn, q.State)
+	return l.move(ctx, &q, store.QuestionPassedOn, from)
 }
 
 // decided is whether q's reply is recorded already: generate records it, in the agent's kind, as
@@ -730,10 +736,7 @@ func (l *Loop) post(ctx context.Context, q store.AnswerQuestion, origin Origin) 
 	if q.PassReason == "" {
 		return l.move(ctx, &q, store.QuestionPosted, store.QuestionAppended)
 	}
-	if err := l.cfg.PassOn.PassOn(ctx, q, Reason(q.PassReason), origin); err != nil {
-		return fmt.Errorf("pass the question on: %w", err)
-	}
-	return l.move(ctx, &q, store.QuestionPassedOn, store.QuestionAppended)
+	return l.passOn(ctx, q, origin, store.QuestionAppended)
 }
 
 // withinEvent is text cut, where it must be, so that text and then mark, the question's marker

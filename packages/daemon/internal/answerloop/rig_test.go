@@ -3,6 +3,7 @@ package answerloop
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -232,6 +233,23 @@ func (r *rig) openedTools() func() []ghtool.Agent {
 type issuesFunc func(string) IssueFacts
 
 func (f issuesFunc) Facts(_ context.Context, issue string) (IssueFacts, error) { return f(issue), nil }
+
+// failMark is the loop's store with one failure in it: the write that moves a question to state
+// fails the first time, as a connection reset, a statement timeout or the daemon's own stop fails
+// it. Everything else is the real store.
+type failMark struct {
+	Store
+	state  store.QuestionState
+	failed bool
+}
+
+func (f *failMark) UpdateQuestion(ctx context.Context, q store.AnswerQuestion, from ...store.QuestionState) error {
+	if q.State == f.state && !f.failed {
+		f.failed = true
+		return errors.New("the store is unreachable")
+	}
+	return f.Store.UpdateQuestion(ctx, q, from...)
+}
 
 type passed struct {
 	ID, Reason, Asker, Ref string
