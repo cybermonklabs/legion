@@ -11,12 +11,17 @@ import { issueQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, Version } from "../../api/types";
 import { dangerText, pageFailedText, pageStateText, successText } from "../../theme/classes";
 import type { DocumentToolbar } from "../doc/ProofDocument";
+import { PHONE_WIDTH } from "../margin/margin-fixture";
 import { parseIssuePath } from "../refs/routes";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
+import { OutlineSheet } from "./contents-frame";
 import { artifact, issueDetails } from "./decisions-filter/decisions-fixtures";
 import { NoTooltips } from "./NoTooltips";
 import { shortDay } from "./node-time";
+import { CONTROL_LABELS } from "./page-words";
 import type { SlotProps } from "./slot-props";
+import { ProvidersSlot } from "./slots/providers";
+import { AppProviders, stubReads } from "./slots/stage-fixtures";
 import {
   DocumentToolbarsProvider,
   useDocumentToolbars,
@@ -724,5 +729,127 @@ test("no approval control is drawn", async () => {
     } finally {
       view.unmount();
     }
+  }
+});
+/** Sets happy-dom's window `width` px wide, which its `matchMedia` answers from, and answers the
+ *  function that puts the width back. */
+function windowWidth(width: number): () => void {
+  const window_ = window as unknown as {
+    happyDOM: { setViewport(size: { width: number }): void };
+    innerWidth: number;
+  };
+  const was = window_.innerWidth;
+  window_.happyDOM.setViewport({ width });
+  return () => window_.happyDOM.setViewport({ width: was });
+}
+
+// At phone width, pressing Name version in the Outline sheet when an editor is on the page closes
+// the sheet before asking the editor for its naming dialog, so the dialog opens over the page and
+// takes the focus rather than opening under the sheet. With no editor on the page, the version
+// control's own NameVersion dialog still opens inside the sheet.
+test("in the Outline sheet at a phone width, Name version closes the sheet before calling the editor's requestNamedVersion", async () => {
+  const restoreWidth = windowWidth(PHONE_WIDTH);
+  const restoreReads = stubReads();
+  try {
+    const user = userEvent.setup();
+    const route = { key: ISSUE.key, kind: "spec" } as const;
+    const atRequest: { active: Element | null; open: boolean | undefined } = {
+      active: null,
+      open: undefined,
+    };
+    const toolbar = editorToolbar([version(1)]);
+    const requestNamedVersion = spyOn(toolbar, "requestNamedVersion").mockImplementation(() => {
+      atRequest.open = screen.queryByTestId("issue-outline-sheet") !== null;
+      atRequest.active = document.activeElement;
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const withEditor = render(
+      <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/spec`]}>
+        <AppProviders client={client}>
+          <ProvidersSlot issue={ISSUE} route={route}>
+            <NoTooltips>
+              <OutlineSheet
+                slot={{ issue: ISSUE, route }}
+                tools={
+                  <VersionControl
+                    artifact={SPEC}
+                    isClosed={false}
+                    onShowDiffChange={() => {}}
+                    onVersionChange={() => {}}
+                    showDiff={false}
+                    toolbar={toolbar}
+                    version={undefined}
+                  />
+                }
+              />
+            </NoTooltips>
+          </ProvidersSlot>
+        </AppProviders>
+      </MemoryRouter>
+    );
+    try {
+      const outlineButton = screen.getByRole("button", { name: CONTROL_LABELS.outline });
+      await user.click(outlineButton);
+      const sheet = await screen.findByTestId("issue-outline-sheet");
+      await user.click(within(sheet).getByRole("button", { name: CONTROL_LABELS.name_version }));
+      await waitFor(() => expect(requestNamedVersion).toHaveBeenCalledTimes(1));
+      expect(
+        screen.queryByTestId("issue-outline-sheet"),
+        "the Outline sheet is still open"
+      ).toBeNull();
+      expect(atRequest.open, "requestNamedVersion ran while the Outline sheet was still open").toBe(
+        false
+      );
+      expect(
+        atRequest.active,
+        "the Outline sheet had not returned focus to its opener before requestNamedVersion ran"
+      ).toBe(outlineButton);
+    } finally {
+      withEditor.unmount();
+    }
+
+    // With no editor on the page, Name version still opens its own dialog inside the sheet.
+    const withoutEditor = render(
+      <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/spec`]}>
+        <AppProviders client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <ProvidersSlot issue={ISSUE} route={route}>
+            <NoTooltips>
+              <OutlineSheet
+                slot={{ issue: ISSUE, route }}
+                tools={
+                  <VersionControl
+                    artifact={SPEC}
+                    isClosed={false}
+                    onShowDiffChange={() => {}}
+                    onVersionChange={() => {}}
+                    showDiff={false}
+                    toolbar={undefined}
+                    version={undefined}
+                  />
+                }
+              />
+            </NoTooltips>
+          </ProvidersSlot>
+        </AppProviders>
+      </MemoryRouter>
+    );
+    try {
+      await user.click(screen.getByRole("button", { name: CONTROL_LABELS.outline }));
+      const sheet = await screen.findByTestId("issue-outline-sheet");
+      await user.click(within(sheet).getByRole("button", { name: CONTROL_LABELS.name_version }));
+      expect(
+        await screen.findByRole("dialog", { name: "Name this version" }),
+        "NameVersion's own dialog did not open"
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("issue-outline-sheet"),
+        "the Outline sheet closed for NameVersion's own dialog"
+      ).not.toBeNull();
+    } finally {
+      withoutEditor.unmount();
+    }
+  } finally {
+    for (const read of restoreReads) read.mockRestore();
+    restoreWidth();
   }
 });
