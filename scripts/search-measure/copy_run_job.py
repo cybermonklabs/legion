@@ -729,10 +729,16 @@ class CopyJob:
             if interpreter:
                 args.insert(0, interpreter)
         script_log = directory / "script.log"
-        with script_log.open("wb") as stream:
-            status, _ = self.command(args, cwd=tree, env=env, output=stream, check=False)
-        self.emit("script", build=build["name"], commit=build["commit"], path=script["path"],
-                  exit_status=status, output=script_log.read_text(encoding="utf-8", errors="replace"))
+        status = None
+        try:
+            with script_log.open("wb") as stream:
+                status, _ = self.command(args, cwd=tree, env=env, output=stream, check=False)
+        finally:
+            # A run that ends while the script runs (the gateway token writer's stop, the
+            # deadline) still frames what the script printed: its reads are the evidence of that
+            # end. An exit status of null means the Job stopped the script.
+            self.emit("script", build=build["name"], commit=build["commit"], path=script["path"],
+                      exit_status=status, output=script_log.read_text(encoding="utf-8", errors="replace"))
 
     def seeded_items(self, set_path, runs, url):
         if not self.seeded:

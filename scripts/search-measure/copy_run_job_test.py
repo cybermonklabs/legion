@@ -416,6 +416,30 @@ class ScriptTest(JobFixture):
                        "DISPATCH_SIGNING_KEY": run.signing_key, "COPY_RUN_URL": url,
                        "COPY_RUN_TOKEN_FILE": str(run.token_file), "STUB_NAME": None}})
 
+    def test_a_script_the_run_stops_still_frames_its_output_with_no_exit_status(self):
+        # cp-gateway-token run B: the token writer ends the run while the reading script runs,
+        # and the script's reads up to that end are the check's evidence.
+        run = self.job()
+        build = self.build("main")
+        path = self.tool / "reads.py"
+        path.write_text('import time\nprint("read 1", flush=True)\ntime.sleep(60)\n', encoding="utf-8")
+        run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+        run.gateway = type("Stopped", (), {"failure": None, "close": lambda self: None})()
+        log = run.work / "script.log"
+
+        def stop_once_read():
+            if log.exists() and "read 1" in log.read_text(encoding="utf-8"):
+                run.gateway.failure = "token has less than 60 s left"
+
+        original = run.check
+        with patch.object(run, "check", side_effect=lambda: (stop_once_read(), original())):
+            with self.assertRaisesRegex(job.JobError, "less than 60 s left"):
+                run.run_script({"path": path.name, "args": []}, build, run.work, self.tool, self.server,
+                               "http://127.0.0.1:12345")
+        [record] = self.records()
+        self.assertIsNone(record["exit_status"])
+        self.assertEqual(record["output"], "read 1\n")
+
 
 class RestoreTest(JobFixture):
     def test_export_restore_uses_the_tools_script_and_mains_migrations(self):
