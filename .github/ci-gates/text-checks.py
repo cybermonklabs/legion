@@ -1,19 +1,21 @@
 # The text-check job: one `go test` of each module's text checks, in that module's own
-# directory, the Dispatch API's source guards by name, and the supervise table's two pure
-# pins by name. Two workspaces meet here - the root go.work binds packages/daemon and
-# packages/envoy, packages/envoy/infra's own binds itself and packages/envoy - so each Run's
-# workspace names the module files it reads. No Bun and no database: nothing here starts
-# either.
+# directory, the Dispatch API's source guards by name, the supervise table's two pure
+# pins by name, and the tools module's unit tests. Three workspaces meet here - the root go.work
+# binds packages/daemon and packages/envoy, packages/envoy/infra's own binds itself and
+# packages/envoy, and tools/go.work binds tools alone - so each Run's workspace names the module
+# files it reads. No Bun and no database: nothing here starts either, and the tools module's tests
+# that need a real linter skip unless QUALITY_REQUIRE_TOOLS=1, which no step sets.
 GATE = gate("text_checks", TEXT_CHECK_JOB, runs=[
     *[step_run(TEXT_CHECK_JOB, TEXT_CHECK_STEPS[module], TEXT_CHECK_TEXT, module, [TEXT_CHECK_PKG])
       for module in TEXT_CHECK_MODULES],
+    step_run(TEXT_CHECK_JOB, TOOLS_TEST_STEP, "go test -count=1 ./...", "tools", ["./..."]),
 ], exact=[
-    # The twenty-four static tests by name: a -run is outside the simple form, so the step is
+    # The static tests by name: a -run is outside the simple form, so the step is
     # pinned whole. A -run moves no closure - the whole package compiles whichever tests the
     # run selects - so the Run is the plain go test of the package, which is why this gate
     # reads everything the API's tests read.
     pinned_step(TEXT_CHECK_JOB, GUARD_STEP, ENVOY, GUARD_SCRIPT, [
-        (ENVOY, [GUARD_PACKAGE], f"go test -run of the API's twenty-four source-check tests in {GUARD_PACKAGE}", {}),
+        (ENVOY, [GUARD_PACKAGE], f"go test -run of the API's source-check tests in {GUARD_PACKAGE}", {}),
     ]),
     # The supervise table's two pure pins by name (SUPERVISE_TABLE_TESTS), which the
     # daemon-go plain step skips: pinned whole for the same reason, and its Run is the plain
@@ -23,4 +25,4 @@ GATE = gate("text_checks", TEXT_CHECK_JOB, runs=[
         (DAEMON, [f"./{SUPERVISE_TABLE_PACKAGE}/"],
          f"go test -run of the table's two pure pins in {SUPERVISE_TABLE_PACKAGE}", {}),
     ]),
-], reads=setup_go(TEXT_CHECK_JOB, f"{ENVOY}/go.mod"))
+], reads=setup_go(TEXT_CHECK_JOB, f"{ENVOY}/go.mod") + install_gotestsum(TEXT_CHECK_JOB) + go_test_events(TEXT_CHECK_JOB))

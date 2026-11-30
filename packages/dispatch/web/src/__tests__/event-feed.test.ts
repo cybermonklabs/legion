@@ -398,6 +398,8 @@ function issue(fields: Record<string, unknown> = {}): Record<string, unknown> {
     key: "CORE-1",
     parent: "CORE-0",
     priority: 1,
+    resolved_priority: 1,
+    priority_from: null,
     project: "CORE",
     status: "in_progress",
     title: "Ship the release",
@@ -637,6 +639,37 @@ const rules: Record<string, Rule> = {
         "steps",
       ],
     },
+  "a resolved_priority-only issue event refreshes its detail, Inbox ask rows and Inbox thread rows":
+    {
+      event: event(
+        "issue.updated",
+        issue({
+          ancestors: ["CORE-0", "CORE-00"],
+          changed: ["resolved_priority"],
+          priority: null,
+          resolved_priority: 0,
+          priority_from: "CORE-0",
+        }),
+        { notify: false }
+      ),
+      refreshes: ["detail", "inbox", "inboxThreads"],
+      spares: ["unrelatedDetail", "otherProjectList"],
+    },
+  "a priority_from-only issue event refreshes the Inbox rows that name the new source": {
+    event: event(
+      "issue.updated",
+      issue({
+        ancestors: ["CORE-0", "CORE-00"],
+        changed: ["priority_from"],
+        priority: null,
+        resolved_priority: 0,
+        priority_from: "CORE-00",
+      }),
+      { notify: false }
+    ),
+    refreshes: ["detail", "inbox", "inboxThreads"],
+    spares: ["unrelatedDetail", "otherProjectList"],
+  },
   "a write of any field refreshes every ancestor's children, which show the subtree's newest activity":
     {
       event: event(
@@ -1275,6 +1308,27 @@ const rules: Record<string, Rule> = {
       "projects",
       "inbox",
       "documentPage",
+    ],
+  },
+  // A session following or leaving a comment thread moves no read the dashboard draws: no read
+  // lists a thread's followers, so it is a line in its issue's log.
+  "a thread follower change on an issue refreshes its detail, its log and its project list alone": {
+    event: event("thread.follower_removed", {
+      by: { id: "planner", kind: "session" },
+      comment_id: "comment-1",
+      session_id: "planner",
+    }),
+    refreshes: ["detail", "log", "projectList"],
+    spares: [
+      "comment",
+      "unrelatedDetail",
+      "projects",
+      "inbox",
+      "pinned",
+      "otherProjectList",
+      "steps",
+      "collaborators",
+      "referencesTab",
     ],
   },
   // The Inbox's thread rows, by the event that moves each of them.
@@ -1961,10 +2015,11 @@ test("a priority.updated of a deleted priority refetches no issue read that does
   ]);
 });
 
-// No read of the dashboard carries a project's owner, visibility or access list yet, so a change of
-// them refreshes nothing. The feed knows the type, so it is no unknown one, which would refresh
-// every query.
-test("a project.access_changed refreshes no read", () => {
+// No read of this page carries a project's owner, visibility or access list yet, and the one
+// family a change of them refreshes, every question-map read (`questionMapTargets` in
+// `api/event-refresh.ts`, held by `api/question-map-refresh.test.ts`), is not among this page's
+// reads. The feed knows the type, so it is no unknown one, which would refresh every query.
+test("a project.access_changed refreshes none of this page's reads, which hold no question map", () => {
   expect(refreshedReads(eventsByType["project.access_changed"])).toEqual([]);
 });
 
@@ -2099,6 +2154,14 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   "subscription.removed": event("subscription.removed", { session_id: "s1" }),
   "suggestion.accepted": event("suggestion.accepted", { anchor: null, id: "comment-1" }),
   "suggestion.rejected": event("suggestion.rejected", { anchor: null, id: "comment-1" }),
+  "thread.follower_added": event("thread.follower_added", {
+    comment_id: "comment-1",
+    session_id: "s1",
+  }),
+  "thread.follower_removed": event("thread.follower_removed", {
+    comment_id: "comment-1",
+    session_id: "s1",
+  }),
   "user_agent_state.updated": event(
     "user_agent_state.updated",
     { login: "alice" },

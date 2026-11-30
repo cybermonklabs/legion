@@ -247,7 +247,10 @@ type published struct {
 // publish is the one body of Publish and PublishKept: it posts the envelope with keep as the
 // request's keep field, and answers what the listener's acceptance said (published). Only a publish
 // that asked to keep reads a 202 as kept; every other answer that is not a 200 is the refusal it
-// maps to (publishRefusal).
+// maps to (publishRefusal). Each publish sends handoff: false (listenerwire.MessageBody.Handoff),
+// so the listener never hands a notice to a stopped agent's daemon (optedOutOfHandoff,
+// packages/envoy/cmd/listener): a handed-off notice would answer 200, and an owner-step that the
+// owner's own turn never heard would then read as told (the outbox's ownerStepTold).
 func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payload any, dedupeKey string, keep bool) (published, error) {
 	// The listener carries a payload as a JSON document in a string
 	// (listenerwire.MessageBody.Payload); an object there is refused as invalid JSON.
@@ -257,7 +260,7 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	}
 	payloadText := string(encoded)
 	body, err := json.Marshal(listenerwire.PublishRequest{
-		MessageBody: listenerwire.MessageBody{Message: message, Payload: &payloadText, DedupeKey: dedupeKey},
+		MessageBody: listenerwire.MessageBody{Message: message, Payload: &payloadText, DedupeKey: dedupeKey, Handoff: new(false)},
 		Topic:       topic,
 		Keep:        &keep,
 	})

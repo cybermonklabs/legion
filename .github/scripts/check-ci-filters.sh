@@ -32,8 +32,10 @@
 # Those globs are expanded over the repository's files (tracked, and untracked ones git does not
 # ignore, so an uncommitted new file counts and a build output does not), and the filter is
 # written from the files (ci_filter_coverage.compute_filters): `<dir>/**`, `<dir>/*` or the path,
-# and `!` patterns keeping it off the Go test files those select and the job does not compile,
-# read under dorny/paths-filter v4.0.3's `some-with-excludes` (workflow_paths.PathsFilter). Each
+# and `!` patterns keeping it off the Go test files those select and the job does not compile, and
+# off each file of a module with a workspace of its own that a hand glob as written selects and no
+# read names (ci_filter_coverage.verbatim_globs), read under dorny/paths-filter v4.0.3's
+# `some-with-excludes` (workflow_paths.PathsFilter). Each
 # filter is checked against its read set before it is written: it must select exactly those
 # files. For a Bun gate the TypeScript half of its reads is listed by the tools that compile it:
 # where a filter names a tree file by file (.github/scripts/ci_ts_programs.py, LISTED), the
@@ -78,10 +80,23 @@
 #      such a job's steps are - that starts a go command (test, vet, build, run, list, install,
 #      generate) no Run of a gate on that job claims and no exact entry's step holds, or a
 #      claimed line in the simple form (below) whose packages, -tags, -race or mode (test, vet,
-#      or build) are not exactly its Run's. A job that calls a reusable workflow keeps its id,
-#      its needs: changes and the whole if: that tests its filter in ci.yaml and holds its steps
-#      in the called file, which runs them inside the caller's own run, so the steps of every one
-#      of those files are read here and each refusal names the file the step is in,
+#      or build) are not exactly its Run's. A job that calls a reusable workflow keeps its id, its
+#      needs: changes and the whole if: that tests its filter in ci.yaml and holds its steps in
+#      the called file, which runs them inside the caller's own run, so the steps of every one of
+#      those files are read here and each refusal names the file the step is in.
+#
+#      Rule 4's script half (ci_filter_coverage.check_script_steps): a step that a filter gates
+#      and whose text names a script a Run's go command is in (its `source`) fails unless, for
+#      each filter that gates it, a Run of that script in a gate of that filter on the step's job
+#      cites the step with at(), and no other step of the job answers to that citation. The
+#      failure names the file, the job, the step, the script and the filter. A step's text is its
+#      run:, or the values of its with: and the run: of each step of a composite action of this
+#      repository that it uses, through the composite actions those steps use in turn. The check
+#      visits each action once per step and does not follow a uses: path outside the repository.
+#      A word is a run of that text between blanks, quotes, = and ;&|()<>, less one leading ./.
+#      It names a script when the shorter of the word and the script's path is the end of the
+#      longer, whole or after a /. No shell or expression syntax is evaluated: a name spelled
+#      another way is the review's to catch, as rules 10 and 15 say for their own cases.
 #   5. a Run whose pinned text its step or script no longer holds, an exact entry whose step the
 #      job no longer has, a step its exact entry pins whose run: script or directory is not the
 #      entry's, or whose env, shell, container or job could move what it compiles (below), or a
@@ -176,7 +191,7 @@
 #      of the matching actions/cache/restore nor that key followed by `-${{ github.sha }}`, or
 #      whose `path:` is not exactly that restore's, for a restore of ci.yaml or of a workflow
 #      ci.yaml calls - dispatch-browser.yaml's binaries, multiprocess, embedder and visual jobs
-#      restore go-envoy and go-envoy-test for the dispatch-browser job - or of any other workflow
+#      restore go-browser-binaries, go-envoy and go-envoy-test for the dispatch-browser job - or of any other workflow
 #      of .github/workflows that restores it (the release builds, the nightly browser re-record,
 #      the fill workflows' own restores), since a drift there misses as silently (the keys compared
 #      as text, trailing whitespace aside, the paths as ordered lists of stripped lines), naming
@@ -311,7 +326,11 @@
 #      here would say so. The one other reference an output may carry is the every-job term's
 #      `steps.scope.outputs.every_job`, written by the job's scope step, which
 #      ci-router-outputs.test.sh runs and holds to what it selects, and only beside a filter's
-#      verdict: an output that reads it alone is true only on a run that selects every job. Also
+#      verdict: an output that reads it alone is true only on a run that selects every job. Its
+#      other output, `steps.scope.outputs.two_builds_alone`, which a dispatch naming the two-build
+#      job's previous build writes, only dispatch_two_builds and dispatch_two_builds_go may read,
+#      right after the every-job term: read elsewhere it would select another job on a dispatch that
+#      runs that job alone. Also
 #      a changes job with no step of id `scope`, and an output but ref_is_main that does not open
 #      with `${{ steps.scope.outputs.every_job && `, since one written with an older
 #      `github.event_name == 'workflow_dispatch' && 'true'` term selects its job on every dispatch
@@ -395,6 +414,55 @@
 #      arm, with two, or with one that lists no file, a dispatch-browser.yaml that runs the script
 #      from no step or from two directories, and no file of .github/ci-gates that declares that
 #      filter, fail too, rather than holding the filter to nothing.
+#  25. a step of a ci_job_reads.py BINARIES_FILLS pair - the build and connections steps of
+#      .github/workflows/ci-caches.yaml's browser-binaries job, and the two steps of
+#      dispatch-browser.yaml's binaries job they fill the cache family for - that does not run the
+#      pair's text (compared as an Exact entry compares a step's, the whole text), in the pair's
+#      directory, with no `if:` of its own, no GOCACHE of the workflow, the job or the step, no
+#      other env: name outside ENV_ALLOWED, no earlier step writing $GITHUB_ENV or $GITHUB_PATH or
+#      running `go env -w`, and no shell or container, naming the file, the step and its first
+#      line that differs; before each paired step, a fill job whose last actions/setup-go step
+#      gives another go-version-file, go-version, go-download-base-url or architecture than
+#      the reader job's last before the step it pairs with, each compared as text, naming the
+#      file, the job, the paired step and both; a job of either side with no setup-go step
+#      before a paired step that gives a go-version-file or go-version (one that gives neither
+#      installs no Go, and counts as none), which then builds on whatever Go the runner
+#      carries, naming the file, the job and the step, and saying to set Go up there as the
+#      other side's job does where that job's installs Go, else to set both jobs' Go up from
+#      one go-version-file, such as the go.mod of the pair's directory; that setup-go step
+#      with an `if:` of its own, which may install no Go at all, naming the file, the job, the
+#      step and the `if:`; a step of the reader job whose run: holds a go command and that no
+#      pair names, naming the file, the job and the step: the fill does not run it, so the job
+#      restores the entry and that step's own packages miss on every run; a job or step of
+#      either side that is gone, each in its own words; and an entry that names no pair, an
+#      empty text or a workflow the tree does not have. An object's cache key holds the
+#      compiler's flags, CGO_ENABLED and the other GO* variables that enter the build, with
+#      the source it compiles, so a fill that drifts saves an entry with which the job
+#      compiles again each package whose key the drift changes, and nothing fails: with a cgo
+#      drift, the binaries job's build step compiles again 427 of the 1,034 packages of its
+#      whole build closure, as measured on a go-envoy-test entry, a family filled with cgo on;
+#      with another Go, every package. GOCACHE and a step's `if:` are refused although neither
+#      enters a key: a GOCACHE sends the objects away from the `~/.cache/go-build` the fill saves,
+#      which leaves the fill saving an empty entry, and a step that does not run compiles nothing,
+#      while every text still matches. Whole texts rather than the go commands read out of them, so
+#      that no shape of a command (a `GOFLAGS=` prefix, a `time`, a continued line, an `export`)
+#      can read as no command on both sides and pass. The two steps of a pair are two copies of one
+#      text rather than one script: a Run pinned to a script's text is reduced over every job of
+#      the called workflow, and the shard and alone jobs run in a container, so a shared script
+#      would make that filter read every Go file of the repository (ci_job_reads.py's browser gate
+#      says so where it lists no script Run). The setup-go inputs are compared because the readers'
+#      restore-keys do not carry the Go version: an entry a fill on another Go saved is restored,
+#      and every object of it misses - go-download-base-url chooses the distribution setup-go
+#      downloads, and another distribution's toolchain has another build ID; architecture chooses
+#      the architecture whose Go setup-go installs, and that Go's default GOARCH changes the key of
+#      every object, while the restore-keys carry only `runner.arch`. Not compared: a job's
+#      `if:` - the fill job's is `inputs.only != 'dispatch-builds'`, the selection every fill job
+#      of ci-caches.yaml but dispatch-builds carries, and no rule holds a fill job's `if:` for any
+#      family; the runner, whose OS and architecture the readers' restore-keys carry too, so an
+#      entry another OS or architecture filled is never restored - the binaries job then compiles
+#      everything, and its restore step shows the miss as "Cache not found" - and no rule holds the
+#      runner of any other fill family either; and GOPROXY, which decides where a module comes from
+#      and enters no key.
 #
 # A branch made before the gates and the //ci: lines moved out of ci_job_reads.py keeps its old
 # RULES and GATES there, and .github/ci-filters.yaml, when it merges main: the table refuses to
@@ -468,9 +536,19 @@
 # a cd, another line in its step - counts as reading every Go file of the repository, every file
 # under a Go module's directory (each directory holding a go.mod: testdata, embedded files and
 # all) and every go.mod, go.sum, go.work and go.work.sum, and fails naming the command unless its
-# filter selects all of them. So a cd, a `go -C` naming another directory than the Run's or a step
-# in one can only widen what it reads. It fails wide, never narrow: a new evasion is answered by
-# falling to everything, not by more parsing.
+# filter selects all of them. The one exception is a module with a workspace of its own (a
+# directory other than the root that holds a go.mod and a go.work and lies under no other module's
+# directory, as tools does): go reads it only from inside it or from a workspace whose go.work uses
+# it, so such a command reads nothing under it unless its Run runs in it, or its last path element
+# stands in the command, its step's directory, script or env, the env or defaults of its job or
+# its workflow file, the job's earlier steps (for a script's command, the script and every step of
+# each job that may run it) or another go.work (ci_filter_coverage.modules_left_out). So a cd, a
+# `go -C` naming another directory than the Run's or a step in one widens what it reads, with one
+# narrowing: a move into such a module that does not name it (a glob such as `cd ../t*`, or a path
+# the command builds as it runs) reads files the check counts as unread. That is the price of not
+# counting every go command of the repository as reading the module, which only its own Runs read.
+# Every other evasion fails wide, never narrow: it is answered by falling to everything, not by
+# more parsing.
 #
 # What it reads, and what it does not: ci.yaml's own steps and those of the jobs of a local
 # workflow one of its jobs calls (their run: text, shell, working directory and env: blocks),

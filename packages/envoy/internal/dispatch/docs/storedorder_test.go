@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // storedOrderRounds is how many rounds TestStoredOrderSoak runs. The default fits the package in
@@ -455,7 +456,7 @@ func heldAppendService(t *testing.T) (service *Service, artifactID string, enter
 		Persistence: held,
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
-		ServerURL:   "https://dispatch.example",
+		Origins:     testOrigins,
 		Settle:      time.Hour,
 	})
 	release = func() {
@@ -477,11 +478,7 @@ func heldAppendService(t *testing.T) (service *Service, artifactID string, enter
 // awaitHeldAppend returns once the held append has reached the store.
 func awaitHeldAppend(t *testing.T, entered <-chan struct{}) {
 	t.Helper()
-	select {
-	case <-entered:
-	case <-time.After(roomWait(t)):
-		t.Fatal("bob's append never reached the store")
-	}
+	testwait.Receive(t, "bob's append to reach the store", entered)
 }
 
 // onFirst returns a hook for room that runs do the first time it is called for it.
@@ -880,7 +877,7 @@ func TestStoredOrderSoak(t *testing.T) {
 		Persistence: watched,
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
-		ServerURL:   "https://dispatch.example",
+		Origins:     testOrigins,
 		Settle:      30 * time.Millisecond,
 	})
 	watched.service.Store(service)

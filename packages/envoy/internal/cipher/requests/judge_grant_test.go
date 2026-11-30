@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
 // judgedGrant is one grant the model judge approved for names on enrollmentID, the state every
@@ -49,7 +49,8 @@ func releasedValue(release Release, name string) string {
 // own grant of the same secret is decided by a person and is held to the person's rule
 // throughout: none of this moves it.
 func TestAJudgedGrantLivesByItsJudgeTagAndNotByAnOwner(t *testing.T) {
-	deel := func(judge int) secrets.LocalSecret {
+	t.Parallel()
+	deel := func(judge int) memory.Secret {
 		s := policytest.Secret("DEEL_API_KEY", fixtureOperator, policy.TierHuman, "deel-v1")
 		if judge == 0 {
 			return s
@@ -108,7 +109,8 @@ func TestAJudgedGrantLivesByItsJudgeTagAndNotByAnOwner(t *testing.T) {
 // a key whose judge tag still covers the grant's lifetime passes, and one whose tag is gone, is
 // lower than that lifetime, or whose grant names no lifetime is no longer live.
 func TestJudgeStillDecidesReadsTheJudgeTag(t *testing.T) {
-	store := secrets.NewLocal(
+	t.Parallel()
+	store := memory.New(
 		policytest.Judged(policytest.Secret("JUDGED_KEY", fixtureOperator, policy.TierHuman, "v"), 600, ""),
 		policytest.Secret("UNJUDGED_KEY", fixtureOperator, policy.TierHuman, "v"),
 	)
@@ -136,7 +138,7 @@ func TestJudgeStillDecidesReadsTheJudgeTag(t *testing.T) {
 // below is signed in as, and a max-grant, an hour here (policytest.FixtureMaxGrant), which is
 // longer than any grant this file makes. Nothing else about the secret moves, so what answers
 // below is the admin tag and not a secret that changed hands, shrank its cap or lost its judge.
-func deelAsAdmin() secrets.LocalSecret {
+func deelAsAdmin() memory.Secret {
 	admin := policytest.ListedSecret("DEEL_API_KEY", fixtureOperator, policy.TierHuman, fixtureOperator, "deel-v1")
 	admin.Tags[policy.TagAdmin] = policy.AdminTrue
 	return policytest.Judged(admin, 900, "")
@@ -153,6 +155,7 @@ func deelAsAdmin() secrets.LocalSecret {
 // same secret that its owner approved releases throughout, a person's approval being all the
 // tag asks.
 func TestAnAdministratorsTagEndsAJudgedGrantAndLeavesAPersonsAlone(t *testing.T) {
+	t.Parallel()
 	t.Run("a release refuses it and ends it for good", func(t *testing.T) {
 		m, session, key := newJudgeFixture(t)
 		judged := judgedGrant(t, m, session, key, 600, "DEEL_API_KEY")
@@ -225,6 +228,7 @@ func TestAnAdministratorsTagEndsAJudgedGrantAndLeavesAPersonsAlone(t *testing.T)
 // session's operator's — a service's pod has none — so neither withholds anything from the pod it
 // ended a grant on.
 func TestAJudgedGrantOfASharedSecretIsEverySignedInPersonsToSeeAndEnd(t *testing.T) {
+	t.Parallel()
 	m, _, _ := newJudgeFixture(t)
 	first, firstKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-one-"+t.Name())
 	second, secondKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-two-"+t.Name())
@@ -270,6 +274,7 @@ func TestAJudgedGrantOfASharedSecretIsEverySignedInPersonsToSeeAndEnd(t *testing
 // end, exactly as one the owner approved. It is on no other person's page, and no other person
 // ends it, though it too sits on a pod that acts for nobody.
 func TestAJudgedGrantOfAnOwnedSecretIsItsOwnersAlone(t *testing.T) {
+	t.Parallel()
 	m, _, _ := newJudgeFixture(t)
 	pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-"+t.Name())
 	grantID := judgedGrant(t, m, pod, podKey, 600, "DEEL_API_KEY")

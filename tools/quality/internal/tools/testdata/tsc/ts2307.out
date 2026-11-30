@@ -1,0 +1,1 @@
+q/src/a.ts(1,19): error TS2307: Cannot find module './missing' or its corresponding type declarations.

@@ -361,7 +361,7 @@ the fills live in workflows that run there.
   (`key: <family>-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}`),
   with the family's prefix as `restore-keys`
   (`restore-keys: ${{ format('<family>-{0}-{1}-', runner.os, runner.arch) }}`; the families are
-  `go-daemon`, `go-docs`, `go-envoy`, `go-envoy-test`, `go-envoy-smoke`, `go-envoy-race`, `go-envoy-darwin-vet` and `go-envoy-infra`,
+  `go-daemon`, `go-docs`, `go-envoy`, `go-envoy-test`, `go-browser-binaries`, `go-envoy-smoke`, `go-envoy-race`, `go-envoy-darwin-vet` and `go-envoy-infra`,
   and `go-notices` in the order the item below gives; `go-envoy-darwin-vet` restores into the
   build cache directory its step's `GOCACHE` names, not into `~/.cache/go-build`). In
   `ci.yaml` that fallback applies on every run, a dispatched one on main included, because no job
@@ -497,6 +497,6 @@ A newer push to a pull request cancels its older run. A merge group is a concurr
 own per commit and is never cancelled that way: the queue waits for its `ci-ok`, and a cancelled
 run would leave the tree it tests unjudged. A dispatched run keys on the commit it runs at and is
 never cancelled either. Only two acts stop such a run, both deliberate: `cancel-started` above,
-when a newer group of the same pull request replaces it, and `.github/workflows/dequeued.yaml`,
-when the group's pull request leaves the queue. Keep a new job inside the workflow's group; do
-not give it a `concurrency:` of its own.
+when a newer group of the same pull request replaces it, and
+`.github/workflows/merge-group-removed.yaml`, when the queue deletes the branch of a group that left
+the queue. Keep a new job inside the workflow's group; do not give it a `concurrency:` of its own.

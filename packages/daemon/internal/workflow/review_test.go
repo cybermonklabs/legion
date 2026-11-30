@@ -468,9 +468,7 @@ func TestEveryFactThatCanChangeGitHubsAnswerAsksForAMergeStateRead(t *testing.T)
 		// A push whose new head has not arrived leaves the round waiting on that head, not on
 		// GitHub: the approval of the head the push replaced stands for nothing until the move is
 		// known, so nothing is read. The push moves no head of the record either: the synchronize
-		// that carries the head moves it, and that is the fact a head move of an issue in
-		// implementing through merging is read for (classify.MergeStateFactHeadMove,
-		// dispatch://INFRA-4374 R0) - the head arriving, below.
+		// that carries the head moves it. The head move of an active issue asks for the read.
 		{name: "a push to the branch", fact: push, want: false},
 		{name: "the head arriving", fact: intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208",
 			HeadSHA: headTwo, Before: headOne, Sender: testReviewApp}, approved: headTwo, want: true},
@@ -1398,7 +1396,7 @@ func TestOnlyTheReviewAppOrAWriterDecidesARound(t *testing.T) {
 			pool := migratedPool(t)
 			seedReviewOf(t, pool, headOne, "green")
 			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-			apply("complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1})
+			apply("complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", Commit: headOne, HandoffRecord: "review-1", HandoffVersion: 1})
 			if got := reviewStuckNotices(t, pool); len(got) != 1 {
 				t.Fatalf("the reviewer's completion told the architect %d times (%+v), want once", len(got), got)
 			}
@@ -1980,7 +1978,8 @@ func TestAReviewThatWaitedForTheReviewersSessionIsJudgedByTheSessionRecordedThen
 
 // A person's review is no review-App review: no session decides who wrote it, so the reviewer's
 // claim recording none changes nothing for it. An account with write access decides the round as
-// before, and leaves the reviewer's commit where it stands, since the reviewer never read it.
+// before, and leaves the reviewer's commit where it stands, since the reviewer never read it. Its
+// approval ends the round once the reviewer completes (reviewRound).
 func TestAPersonsReviewDecidesWhileTheReviewersClaimRecordsNoSession(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1990,8 +1989,9 @@ func TestAPersonsReviewDecidesWhileTheReviewersClaimRecordsNoSession(t *testing.
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil))))
 	apply("a writer's approval", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headOne,
 		Author: "a-writer", AuthorCanWrite: true, Body: "looks good", SubmittedAt: time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)})
+	apply("complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", Commit: headOne, HandoffRecord: "review-1", HandoffVersion: 1})
 	if got := issuePhase(t, pool); got != phase.Accepting {
-		t.Fatalf("after the writer's approval the issue is in %s, want accepting", got)
+		t.Fatalf("after the writer's approval and the reviewer's completion the issue is in %s, want accepting", got)
 	}
 	row := reviewerRow(t, pool)
 	if row.Decision == nil || row.Decision.State != "approved" || row.Decision.Head != headOne {
@@ -2159,7 +2159,9 @@ func TestARequestForChangesNamingAnOlderHeadLeavesTheRoundStuck(t *testing.T) {
 // (intake.PullRequestReview.ReadFromList, dispatch://INFRA-1557). That refusal stands at every
 // head the record can come to hold (RefusedAtEveryHead), so the reviewer's row keeps
 // nothing of it: the row carries a refusal a later head could have spared the round, and the
-// stuck notice of a round only a listed review was refused in carries its base reason alone.
+// stuck notice of a round only a listed review was refused in carries its base reason alone. The
+// reviewer completes after the review, since a person's approval ends the round only then
+// (reviewRound).
 func TestAPersonsReviewDecidesByWebhookAndNotFromTheList(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -2178,8 +2180,10 @@ func TestAPersonsReviewDecidesByWebhookAndNotFromTheList(t *testing.T) {
 			apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headOne,
 				Author: "a-writer", AuthorCanWrite: true, ReadFromList: tc.readFromList, Body: "ship it",
 				SubmittedAt: time.Date(2026, 9, 22, 23, 59, 0, 0, time.UTC)})
+			apply("complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
+				Summary: "reviewed", Commit: headOne, HandoffRecord: "review-1", HandoffVersion: 1})
 			if got := issuePhase(t, pool); got != tc.want {
-				t.Fatalf("after the writer's approval the issue is in %s, want %s", got, tc.want)
+				t.Fatalf("after the writer's approval and the reviewer's completion the issue is in %s, want %s", got, tc.want)
 			}
 			if !tc.readFromList {
 				return

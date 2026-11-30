@@ -193,9 +193,9 @@ export interface CheckStanding {
  * checks of one issue compare with different commits, a `before_merge` check with the pull
  * request's head and an `after_merge` one with the branch it merged into, so a pass at its own
  * check's basis reads Passed whatever newer result another check holds at another commit, as its
- * own fact reads "Up to date" (`check-facts.ts`'s `resultFacts`). A result stands for something
- * at the basis only where nobody withdrew it and its check's words have not moved since it was
- * recorded.
+ * own fact reads "Up to date" (`check-node-facts.ts`'s `resultFacts`). A result stands for
+ * something at the basis only where nobody withdrew it and its check's words have not moved since
+ * it was recorded.
  *
  * **A check that reads the live deploy is the server's answer alone, but for an answer of `no`
  * for no result.** A check of production or of the graph, run after the merge or on the default
@@ -294,7 +294,7 @@ function liveStanding(check: CheckStateReads): CheckStanding {
  *  marked `not_counted`, one that names a commit its live check's current deploy does not run or
  *  that was recorded before that deploy went out (`markNotCounted`), speaks for no build that runs
  *  now. A result that does not is out of date whatever commit it ran at: it stands at no basis
- *  (`standsAtBasis`), and its own fact reads so (`check-facts.ts`'s `resultFacts`). */
+ *  (`standsAtBasis`), and its own fact reads so (`check-node-facts.ts`'s `resultFacts`). */
 export function speaksForTheCheckNow(result: CheckResult): boolean {
   return result.not_counted === undefined && result.check_words_moved !== true;
 }

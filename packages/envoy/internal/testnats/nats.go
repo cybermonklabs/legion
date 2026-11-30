@@ -1,3 +1,5 @@
+//go:build unix
+
 // Package testnats runs NATS servers for Envoy's tests in the test process itself, and gives the
 // tests that need no server of their own one server per test binary.
 //
@@ -422,7 +424,7 @@ func (s *Server) Start(t testing.TB) {
 func (s *Server) Terminate(t testing.TB) {
 	t.Helper()
 	s.stop()
-	s.relay.Close()
+	s.relay.Close(t)
 }
 
 // Freeze stops the relay moving bytes between the test and the server, in either direction, and
@@ -495,6 +497,20 @@ func (s *Server) StoredOn(t testing.TB, ctx context.Context, stream, subject str
 // own PONGs. A server whose relay is frozen cannot answer the relay, so its Reload fails. The
 // relay's two waits share one end, read as the Reload begins (boundOf, testDeadline), so a Reload
 // whose waits reach it fails its test by name.
+//
+// nats-server (2.15.1 and 2.15.3) also reads the options a reload replaces (setOpts, server.go:1224
+// in 2.15.1) without the lock in two places: a direct get reads MaxPending (getDirectRequest and
+// getDirectMulti, stream.go:6365 and :6236), on the read loop of the client that sent it, and a
+// stream create reads the stream's buffer limits (addStreamWithAssignmentAndMode,
+// stream.go:1013-1014), on a goroutine of the JetStream API's pool; v2.15.4-RC.1 is the first
+// release that reads each through getOpts. The barrier orders a direct get before the reload, but
+// the race detector does not see that order: the server writes its PONG with writev
+// (net.Buffers.WriteTo, client.go:1890), a system call the race detector does not count as a write
+// that the relay's read follows, as it counts syscall.Write. A stream create the barrier does not
+// order at all: the read loop queues it for the pool (apiDispatch, jetstream_api.go:1029), which
+// can still be serving it when the PONG comes. Before it reloads, the Reload therefore waits,
+// within the same end, until everything the server was sent before the barrier has been served and
+// ordered before the reload as the race detector sees it (awaitServed).
 func (s *Server) Reload(t testing.TB, config string) error {
 	t.Helper()
 	s.mu.Lock()
@@ -524,6 +540,9 @@ func (s *Server) Reload(t testing.TB, config string) error {
 	if err == nil {
 		err = s.relay.barrier(t, end)
 	}
+	if err == nil {
+		err = awaitServed(t, srv, end)
+	}
 	if err != nil {
 		release()
 		t.Fatalf("hold the NATS server's clients still for its reload: %v", err)
@@ -539,6 +558,37 @@ func (s *Server) Reload(t testing.TB, config string) error {
 	}
 	if err := os.Rename(pending, s.configPath); err != nil {
 		t.Fatalf("keep the configuration the server took: %v", err)
+	}
+	return nil
+}
+
+// awaitServed returns once srv has served every request its clients sent before the relay's
+// barrier (Server.Reload), with each read it made while serving them ordered before what the
+// caller does next as the race detector sees it, or answers why it could not tell. It reads every
+// client of srv (Connz), which takes each client's lock (monitor.go:405 and :457 in v2.15.1): the
+// client's read loop serves what the client sent in order, and took that lock to answer the
+// relay's PING (processPing, client.go:2805) after the requests it served before it, the direct
+// gets among them. Then it waits until the JetStream API has no request in flight, until end
+// (until): the read loop counts a request in before it queues it for the API's pool (apiDispatch,
+// jetstream_api.go:1015), and the pool counts it out with an atomic add once it has served it
+// (processJSAPIRoutedRequests, :1069), which orders a stream create's reads before the count of
+// zero read here (Jsz). A server without JetStream counts no request.
+func awaitServed(t testing.TB, srv *natsserver.Server, end waitEnd) error {
+	t.Helper()
+	if _, err := srv.Connz(&natsserver.ConnzOptions{}); err != nil {
+		return fmt.Errorf("read the server's clients, which takes each one's lock: %w", err)
+	}
+	var failed error
+	until(t, end, "the JetStream API to serve every request it was sent before the relay's PING", func() (string, bool) {
+		info, err := srv.Jsz(nil)
+		if err != nil {
+			failed = err
+			return err.Error(), true
+		}
+		return fmt.Sprintf("%d requests in flight", info.API.Inflight), info.API.Inflight == 0
+	})
+	if failed != nil {
+		return fmt.Errorf("read the JetStream API's requests in flight: %w", failed)
 	}
 	return nil
 }
@@ -670,6 +720,12 @@ func start(t testing.TB, config string, serverArgs []string) *Server {
 		_ = os.RemoveAll(dir)
 		t.Fatalf("hold the server's port: %v", err)
 	}
+	tcpListener, ok := listener.(*net.TCPListener)
+	if !ok {
+		_ = listener.Close()
+		_ = os.RemoveAll(dir)
+		t.Fatalf("hold the server's port: got %T, want *net.TCPListener", listener)
+	}
 	address := listener.Addr().String()
 	server := &Server{
 		store:      filepath.Join(dir, "store"),
@@ -679,12 +735,12 @@ func start(t testing.TB, config string, serverArgs []string) *Server {
 		url:        "nats://" + address,
 		host:       listener.Addr().(*net.TCPAddr).IP.String(),
 	}
-	server.relay = newRelay(listener, server.address, true)
+	server.relay = newRelay(tcpListener, server.address, true)
 	registerServer(address, server)
 	t.Cleanup(func() {
 		unregisterServer(address)
 		server.stop()
-		server.relay.Close()
+		server.relay.Close(t)
 		if err := os.RemoveAll(dir); err != nil {
 			t.Errorf("remove the test NATS server's directory: %v", err)
 		}
@@ -1104,12 +1160,7 @@ func SubscribeGrantConfig(user string, allow ...string) string {
 // grantConfig is the configuration of a server with JetStream whose one nkey user may use direction
 // (publish or subscribe) only on the subjects allow names.
 func grantConfig(user, direction string, allow []string) string {
-	quoted := make([]string, len(allow))
-	for index, subject := range allow {
-		quoted[index] = fmt.Sprintf("%q", subject)
-	}
-	return nkeyConfig(fmt.Sprintf("{ nkey: %q, permissions: { %s: { allow: [%s] } } }",
-		user, direction, strings.Join(quoted, ", ")))
+	return nkeyConfig(fmt.Sprintf("{ nkey: %q, permissions: { %s: { allow: %s } } }", user, direction, quotedList(allow)))
 }
 
 func nkeyConfig(entry string) string {

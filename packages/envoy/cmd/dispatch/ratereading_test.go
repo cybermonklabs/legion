@@ -31,7 +31,8 @@ import (
 )
 
 // rateInstallation is one installation the fake GitHub below lists for the App: its account, the
-// permissions the list names for it, its first repository, the counters GitHub answers its token's
+// permissions the list names for it (metadata at read where nil, as GitHub names that read for
+// every installation), its first repository, the counters GitHub answers its token's
 // calls with, and how GitHub fails its reading, if at all. coreReset and graphQLReset, where set,
 // are this installation's resets in place of the fake's. The repository listing's headers name
 // listingUsed as the core used count, and GET /rate_limit's body names rateLimitUsed for core,
@@ -48,6 +49,14 @@ type rateInstallation struct {
 	listingUsed, rateLimitUsed int
 	tokenLife                  time.Duration
 	failure                    string
+}
+
+// granted is the permissions GitHub names for the installation.
+func (installation rateInstallation) granted() map[string]string {
+	if installation.permissions == nil {
+		return map[string]string{"metadata": "read"}
+	}
+	return installation.permissions
 }
 
 // How GitHub fails an installation's reading in the fake below (rateInstallation.failure).
@@ -151,13 +160,20 @@ func (g *rateReadingGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				if g.listNamesNoApp {
 					delete(entry, "app_id")
 				}
-				if installation.permissions != nil {
-					entry["permissions"] = installation.permissions
-				}
+				entry["permissions"] = installation.granted()
 				listed = append(listed, entry)
 			}
 		}
 		_ = json.NewEncoder(w).Encode(listed)
+		return
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/app/installations/"):
+		id, err := strconv.ParseInt(strings.TrimPrefix(r.URL.Path, "/app/installations/"), 10, 64)
+		installation, listed := g.listed(id)
+		if err != nil || !listed {
+			githubtest.Unexpected(g.t, w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "permissions": installation.granted()})
 		return
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/app/installations/") && strings.HasSuffix(r.URL.Path, "/access_tokens"):
 		id, err := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/app/installations/"), "/access_tokens"), 10, 64)
@@ -921,7 +937,7 @@ func TestARateReadingUsesTheListedAppsCurrentSlug(t *testing.T) {
 		rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreLimit: 5000, graphQLLimit: 5000})
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/app/installations" {
-			_, _ = fmt.Fprint(w, `[{"id":101,"app_slug":"renamed-app","account":{"login":"acme"}}]`)
+			_, _ = fmt.Fprint(w, `[{"id":101,"app_slug":"renamed-app","account":{"login":"acme"},"permissions":{"metadata":"read"}}]`)
 			return
 		}
 		github.serve(w, r)
@@ -1193,7 +1209,7 @@ func TestARateReadingOfAnInstallationTheSharedLimitHoldsCarriesTheCounterGitHubA
 				case r.URL.Path == "/app/installations":
 					listed := `[]`
 					if r.URL.Query().Get("page") == "1" {
-						listed = `[{"id":101,"app_slug":"example-app","account":{"login":"acme"}}]`
+						listed = `[{"id":101,"app_slug":"example-app","account":{"login":"acme"},"permissions":{"metadata":"read"}}]`
 					}
 					_, _ = fmt.Fprint(w, listed)
 					return

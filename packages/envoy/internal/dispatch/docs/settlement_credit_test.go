@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -487,6 +488,20 @@ func connectBrowser(t *testing.T, serverURL, artifactID, login string) *docstest
 // finished with the same update.
 func editAsBrowser(t *testing.T, service *Service, artifactID string, browser *docstest.Peer, markdown string) {
 	t.Helper()
+	recorded, unsubscribe := sendAsBrowser(t, service, artifactID, browser, markdown)
+	defer unsubscribe()
+	select {
+	case <-recorded:
+	case <-time.After(roomWait(t)):
+		t.Fatal("the room did not record the browser's edit within roomWait")
+	}
+}
+
+// sendAsBrowser sends the room the edit editAsBrowser sends and returns at once, with the channel
+// editAsBrowser waits on - closed once the room's update observer has run for that update - and
+// what removes that observer.
+func sendAsBrowser(t *testing.T, service *Service, artifactID string, browser *docstest.Peer, markdown string) (<-chan struct{}, func()) {
+	t.Helper()
 	// These take the copy's lock themselves, so they are read before the transaction that holds it.
 	fragment := browser.Doc.GetXmlFragment(fragmentName)
 	client := browser.Doc.ClientID()
@@ -502,7 +517,6 @@ func editAsBrowser(t *testing.T, service *Service, artifactID string, browser *d
 			once.Do(func() { close(recorded) })
 		}
 	})
-	defer unsubscribe()
 	var changeErr error
 	if _, err := browser.Send(func(txn *crdt.Transaction) {
 		current, err := treeOfTransaction(txn, fragment)
@@ -517,13 +531,10 @@ func editAsBrowser(t *testing.T, service *Service, artifactID string, browser *d
 		}
 		changeErr = pmdoc.Update(txn, fragment, target)
 	}); err != nil || changeErr != nil {
+		unsubscribe()
 		t.Fatalf("send the browser's edit: %v %v", err, changeErr)
 	}
-	select {
-	case <-recorded:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the room did not record the browser's edit within roomWait")
-	}
+	return recorded, unsubscribe
 }
 
 // roomWait bounds a wait on a document room's own work - sending a browser the document,
@@ -795,15 +806,23 @@ func TestAnUploadsFullReleaseKeepsABrowserEditCreditedWhileItsTransactionWasOpen
 // rolling deploy's overlap.
 func newTestServiceInstance(t *testing.T, database *store.Store) (*Service, *httptest.Server) {
 	t.Helper()
+	return newTestServiceInstanceTo(t, database, nil)
+}
+
+// newTestServiceInstanceTo is newTestServiceInstance writing its lines to logger (Deps.Logger);
+// nil writes them where the default logger points as each is written.
+func newTestServiceInstanceTo(t *testing.T, database *store.Store, logger *slog.Logger) (*Service, *httptest.Server) {
+	t.Helper()
 	service := New(Deps{
-		Store:     database,
-		Events:    events.NewBroker(),
-		Identity:  headerIdentity(database),
-		ServerURL: "https://dispatch.example",
-		Settle:    time.Hour,
+		Store:    database,
+		Events:   events.NewBroker(),
+		Identity: headerIdentity(database),
+		Origins:  testOrigins,
+		Settle:   time.Hour,
+		Logger:   logger,
 	})
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})

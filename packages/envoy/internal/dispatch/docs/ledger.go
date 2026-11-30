@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -179,6 +180,23 @@ type Ledger struct {
 	// mark (MarkReopenOwedAskDocuments), and its follow's request and carry (openApprovalAsk,
 	// reopenRestoredSince).
 	restored []string
+}
+
+// logger is the logger of the service this ledger belongs to as that service holds it
+// (Service.logger), for a write that logs later and resolves it at its line (logTo): nil for a
+// ledger of no service (queueWrites) and for no ledger, either of which writes where the default
+// points.
+func (l *Ledger) logger() *slog.Logger {
+	if l == nil || l.service == nil {
+		return nil
+	}
+	return l.service.logger
+}
+
+// log is the logger a line written for this ledger goes to: its service's (Service.log), which
+// for a ledger of no service is where the default points.
+func (l *Ledger) log() *slog.Logger {
+	return l.service.log()
 }
 
 // WriteStep is one step of a transaction's write phase: it puts the statements of one write on the
@@ -745,7 +763,7 @@ func pendingBlockAsk(blockID string, ask model.Ask) refs.PendingBlockAsk {
 func (l *Ledger) QueueAskParts(
 	ctx context.Context,
 	ask model.Ask,
-	serverURL string,
+	origins text.Origins,
 	document *refs.PendingDocument,
 	at time.Time,
 	questionReconciled bool,
@@ -765,7 +783,7 @@ func (l *Ledger) QueueAskParts(
 	// The parts are the only text of the ask this call holds, so the reader is its own: a route
 	// that reconciles the question too builds one and reconciles through it
 	// (refs.NewReaderInScope).
-	reader := refs.NewReaderInScope(ctx, l.writer, ask.Author, "ask", ask.ID, serverURL, document)
+	reader := refs.NewReaderInScope(ctx, l.writer, ask.Author, "ask", ask.ID, origins, document)
 	changes, parts, err := planAskPartsCounted(ctx, l.writer, reader, ask, at, questionReconciled, beside)
 	if err != nil {
 		return model.ReferenceChanges{}, err
@@ -1022,7 +1040,16 @@ func collectVersionText(ctx context.Context, artifactID, markdown string) {
 // returns the first such error unchanged. When the commit itself returns an error its outcome is
 // unknown, so the rooms the transaction wrote are failed and reload the durable document.
 func (l *Ledger) Commit(ctx context.Context) error {
-	if err := l.commit(ctx); err != nil {
+	return l.CommitReading(ctx, nil)
+}
+
+// CommitReading is Commit with read run on the ledger's transaction between its write phase and
+// its commit: a route that answers rows its own queued writes make reads them there, once the
+// write phase has run them and while a read that fails still rolls them back (api's
+// askReadBack). A read that fails ends the transaction as a failed statement of the write phase
+// does, and CommitReading returns its error unchanged. A nil read is Commit.
+func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, pgx.Tx) error) error {
+	if err := l.commitReading(ctx, read); err != nil {
 		return err
 	}
 	l.publish()
@@ -1071,16 +1098,25 @@ func (l *Ledger) storeVersionTrees(ctx context.Context) {
 		for _, one := range written {
 			documents = append(documents, one.artifactID)
 		}
-		slog.Warn("dispatch: store document version display trees failed", "documents", documents, "error", err)
+		l.log().Warn("dispatch: store document version display trees failed", "documents", documents, "error", err)
 	}
 }
 
 // commit is Commit up to the publish. Another transaction can run between the two, and tests
 // call them apart to hold that window open.
 func (l *Ledger) commit(ctx context.Context) error {
+	return l.commitReading(ctx, nil)
+}
+
+// commitReading is commit with read, where there is one, run on the transaction once the write
+// phase has (CommitReading).
+func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, pgx.Tx) error) error {
 	err := l.runQueue(ctx, l.commitWrites)
 	if err == nil {
 		err = l.runAfterWrites(ctx)
+	}
+	if err == nil && read != nil {
+		err = read(ctx, l.tx)
 	}
 	if err != nil {
 		// The transaction rolls back, so its writes reached neither the store nor a room: what it
@@ -1101,10 +1137,11 @@ func (l *Ledger) commit(ctx context.Context) error {
 	// fork, so here is the last point the fork is the write's own, where its rendering is checked
 	// (checkRendering): once the commit drops the document's advisory lock, the room's worker
 	// stores the browser updates that lock held back and measures each on the shadow
-	// (roomShadow.measure), before the publish or after it.
+	// (roomShadow.measure), before the publish or after it. A write that has finished released its
+	// fork, so it has none to check.
 	for _, artifactID := range l.order {
 		write := l.live[artifactID]
-		if l.service.checkRendering != nil {
+		if l.service.checkRendering != nil && !write.finished {
 			l.service.checkRendering("commit", write)
 		}
 		if shadow := write.newShadow(); shadow != nil {

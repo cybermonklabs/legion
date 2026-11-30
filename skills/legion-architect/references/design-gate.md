@@ -9,15 +9,14 @@ Read this before you write a root spec, before any edit to an approved one, and 
   place with `dispatch doc-edit`. Never post a second spec artifact: `dispatch artifact --force`
   replaces a whole document. Each point the person decides is a decision block.
 - Upload `verification.md` beside it (`--force` from its second version). Each clause of a check's
-  `negative_control` names the test row or run that drives it. A check that reads production or
-  another live system after the merge names what it reads in `subject` (`production`, or `graph`
-  for Dispatch's stored graph) and `program`. It names both only where
-  `dispatch deploys --repo <the issue's repository>` lists that program, and neither where it
-  lists none or Dispatch refuses either attribute. A requirement over every member of a class
-  iterates the class's list, never a sample.
+  `negative_control` names the test row or run that drives it. A check that reads a live system
+  after the merge names what it reads in `subject` (`production`, or `graph` for Dispatch's graph)
+  and `program`: both only where `dispatch deploys --repo <the issue's repository>` lists
+  that program, neither where it lists none or Dispatch refuses either attribute. A requirement
+  over every member of a class iterates the class's list, never a sample.
 - Your `Production check` line says whether this project checks production after a merge.
   When it names a role, write one `after_merge` check for the production check in the Verification document, with the spec and while the issue is open, because a closed issue refuses every new document.
-  Where `dispatch deploys --repo <the issue's repository>` lists the program that check reads, give the check `subject="production"` and that `program`; otherwise, or where Dispatch refuses either attribute, give it neither.
+  Where `dispatch deploys` lists the program that check reads, give it `subject="production"` and that `program`; otherwise, or where Dispatch refuses either attribute, give it neither.
   Under `Production check: off`, write none.
 - Where a real recorded input exists (a stored record, a captured log, a real service's answer),
   hold at least one read-only check against it, or say in a decision block why none can be
@@ -37,9 +36,16 @@ whole suite is the CI job that runs it.
    never `ci-ok`, which passes when jobs it did not select were skipped
    (`.github/scripts/ci-ok.sh`).
 2. Name it as GitHub writes it: `<caller> / <job>` for a job of a called workflow (`test / test`).
-3. Name a held-back job only when a test that job alone runs is the proof: the merge queue runs
-   it anyway, and while a check names it, its label (`lane:<output>`, never `full-ci`) reruns it
-   on every push; without the label the check reads `absent` or `skipped`.
+3. Name a held-back job only when a test that job alone runs is the proof: while a check names it,
+   its label (on cybermonklabs/legion `lane:<output>`, never `full-ci`) reruns it on every push, and
+   without the label the check reads `absent` or `skipped`. The merge queue runs a slow suite when
+   the queue's own selection, against the queue's base, picks it, and on cybermonklabs/legion
+   ci-ok's `not run at this head:` line names a held-back job that a pull request's paths select and
+   that it did not run.
+   On cybermonklabs/legion, a `dispatch-browser-pr / <job>` check reads `absent` only while the
+   pull request's run selects the full browser lane, which runs the `@pr` rows instead. Name
+   `dispatch-browser / <job>` for the `@pr` rows only when another check of the issue already
+   needs the full browser lane. Name only one browser lane's checks per issue.
 4. Write in `negative_control` the case inside that job that fails when the property breaks: a
    step with `continue-on-error` keeps its job green.
 

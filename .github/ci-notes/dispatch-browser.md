@@ -25,12 +25,14 @@ the fake-embedder job and the containerised visual review take one each, and one
 joins what the shard and alone legs wrote into a single report and publishes the run's flake
 rate.
 
-Two lanes, one input. `pull-request` runs the projects a pull request is held to - `chromium`,
-`iphone` and the two stubbed ones - over the rows tagged `@pr` and no others, with the
+Two lanes, one input. `pull-request` runs the projects a pull request is held to
+(.github/ci-notes/ci.md#what-the-lane-input-reads) over the rows tagged `@pr` and no others, with the
 fake-embedder job, which holds a check of the pull request it is on; `full` runs every
 parallel project, the three `-alone` ones, the two-process job, the visual review and that
-same embedder job, over every row. So a pull request pays for the rows that answer it, and the
-merge queue, a labelled pull request, a workflow_dispatch and the nightly run pay for the rest,
+same embedder job, over every row. If a pull-request run selects `full`, the router does not
+also select `pull-request`: its rows and embedder already run in `full` on that same head.
+A pull request without that full selection still runs its ordinary `pull-request` lane.
+The merge queue, a labelled pull request, a workflow_dispatch and the nightly run pay for the rest,
 each of which has the wall time for them. A third lane, `references`, is a preview of the
 reference rows on a pull request that gates nothing
 ([its section](#the-third-lane-references)).
@@ -128,8 +130,8 @@ can move what a go command compiles, so a go command there would fall out of
 check-ci-filters.sh's reduction and be counted as reading every Go file of the repository,
 which is the opposite of what the `dispatch_browser` filter is for. So the builds live in
 this job, which takes no container, and the suite's own scripts execute what it built
-instead of building it (packages/dispatch/e2e/run-server.sh's DISPATCH_E2E_SERVER_BIN and
-run-broker.sh's DISPATCH_E2E_BROKER_BIN_DIR).
+instead of building it (packages/dispatch/e2e/run-server.sh's DISPATCH_E2E_SERVER_BIN,
+run-signin-issuer.sh's DISPATCH_E2E_ISSUER_BIN and run-broker.sh's DISPATCH_E2E_BROKER_BIN_DIR).
 
 It carries no `if:` of its own, as no job of a reusable workflow needs one: the caller has
 already decided the call. ci.yaml's three callers hold the `dispatch_browser`,
@@ -149,18 +151,23 @@ run that misses it builds four commands cold, which the planner measured at 3m37
 rather than the warm one, as the multiprocess job's Playwright install step, "Install Playwright Chromium", carries
 its own retry arithmetic rather than its measured maximum.
 
-## Why the binaries job restores go-envoy-test
+## Why the binaries job restores go-browser-binaries
 
-go-envoy-test, restored only: this job builds the Dispatch server and the real broker's
-three commands, and that family's entry is the one that holds them. go-envoy is filled
-by a build of ./cmd/listener and ./internal/testnats/cmd/natsd alone
-(.github/workflows/ci-caches.yaml), so a job that restores it and builds these four
-downloads and compiles their closure on a key that hit: 115 `go: downloading` lines in
-job 129055096326 of run 42585736615, where this build still sat inside the alone job's
-3-minute browser step. go-envoy-test is filled by `go test -count=1 -run '^$' ./...` over
-the whole envoy module, so it carries every package built here: 4 downloads and a 17 s
-restore of 646 MB in job 129071749416 of run 42590831386, against 9 s of 153 MB. No job
-here saves either one.
+go-browser-binaries, restored only: .github/workflows/ci-caches.yaml fills it on every push to
+main with the texts of this job's two steps, the build step's two `CGO_ENABLED=0` builds (four
+binaries) and the connections step's `go run`, each in this job's directory, and saves only what
+those builds used (.github/ci-notes/ci-caches.md#the-go-browser-binaries-family). No job here
+saves it.
+
+go-envoy is no answer: it is filled by a build of ./cmd/listener and
+./internal/testnats/cmd/natsd alone (.github/workflows/ci-caches.yaml), so a job that restores it
+and builds these four downloads and compiles their closure on a key that hit: 115 `go:
+downloading` lines in job 129055096326 of run 42585736615. The job restored go-envoy-test before,
+which is filled by `go test -count=1 -run '^$' ./...` over the whole envoy module with cgo on, so
+it carries every module these builds read but not every object: with `CGO_ENABLED=0`, net and
+os/user build other files, so every package above them has other cache keys, and on a
+go-envoy-test entry 427 of the 1,034 packages of this job's closure were stale
+(.github/ci-notes/ci-caches.md#the-go-browser-binaries-family has the measurements).
 
 ## What the binaries build writes, and why it is static
 
@@ -269,8 +276,12 @@ a go command compiles, so a go command here would fall out of check-ci-filters.s
 reduction and be counted as reading every Go file of the repository. For the same reason
 this job pins no `defaults.run.shell` and no step-level `shell:`. So every `run:` of this
 job is executed by `sh -e {0}`, not bash - measured in job 128496236572, whose every step
-logs that shell - and each one must stay POSIX. A script a step calls carries its own
-`#!/usr/bin/env bash` and is unaffected.
+logs that shell - and each one must stay POSIX. A script a step calls runs in the shell its
+own first line names, out of reach of that `-e`: the suite's, PostgreSQL's and the record's
+scripts carry `#!/usr/bin/env bash`. The file store's wait script and the one-collection.sh
+it runs carry `#!/bin/sh` and begin with `set -eu`, and packages/envoy's
+TestTheStoreStepsRunTheRuleWholeUnderTheirBounds refuses any other first line or first
+statement for them, and any later `set`.
 
 The stacks' PostgreSQL binaries and this run's worker count are set on the browser step's
 own command line, where they have always been, rather than in an `env:`.
@@ -291,6 +302,10 @@ commit a merge-group run tested; every attempt of each; and every leg of each na
   gh api --paginate 'repos/cybermonklabs/legion/actions/workflows/ci.yaml/runs?event=merge_group&created=2026-11-18..2026-11-21&per_page=100'
   gh api --paginate 'repos/cybermonklabs/legion/actions/workflows/dispatch-browser-nightly.yaml/runs?branch=main&created=2026-11-18..2026-11-21&per_page=100'
   gh api --paginate 'repos/cybermonklabs/legion/actions/runs/<id>/attempts/<n>/jobs?per_page=100'
+
+A repeat of the last query asks for 30 jobs to a page: on 2026-11-28 GitHub answered a page of
+100 of run 46179591750's 122 jobs with HTTP 502 (.github/scripts/dispatch-browser-run-reads.sh's
+head gives the times at each page size).
 
 545 runs listed, 278 of them on main's first-parent history, and 672 legs in those, every one of
 which passed. The browser step over them, in seconds:
@@ -374,8 +389,24 @@ and the pull is counted at that 355 s, above the census's 176 s: no step holds i
 budget can cut it and no step can read it again, and Docker's own retry ("Retrying in 5
 seconds" in that log) answers a failed read, not a slow one. The job's budget is the
 browser step's 1,080 s, the two download attempts' 120 s each, and the steps without a
-budget at the census's 565 s: 1,885 s, 31 min 25 s, rounded up to the 32 minutes
-of the shard job's `timeout-minutes`. The browser step's own budget still fires before the job's.
+budget at the census's 565 s: 1,885 s, 31 min 25 s, which rounded up to 32 minutes until the
+file store's two steps raised it (below). The browser step's own budget still fires before
+the job's.
+
+THE FILE STORE'S TWO STEPS, AFTER THAT READING. Each has a budget of its own, so the job
+counts each at it. "Wait for the S3-compatible server" runs one-collection.sh's prepare and
+check around its readiness object, and took 17.9 to 24.3 s on a dev box, against the census's
+35 s above. Its first wait, for the S3 port, ends when the store answers, and its bound, 2
+minutes, decides only a store that never does; the section on why the store's readiness wait
+writes, reads and deletes an object derives it. Its `timeout-minutes` is 3: the port wait's
+120 s and the step's own 24 s are 144 s, so a store that answers in the bound's last second
+still fits. "Check that no write grew the file store", after the browser step, is a read of the
+store's log, one request to its master and one `weed shell` command: under a second in each of
+CI's four shard legs, and no row above. Its `timeout-minutes` is 2, past its own bounds, 10 s
+for the request and 60 s for the shell, so a store that stops answering fails it by the request
+that hung, not by the step's end. So the steps without a budget sum to 565 - 35 = 530 s, and the
+job's budget is 1,080 + 120 + 120 + 530 + 180 + 120 = 2,150 s, 35 min 50 s, rounded up to the
+36 minutes of the shard job's `timeout-minutes`.
 
 The rows behind those seconds were the suite of the head those runs measured. Listed
 again at this change's head, the suite holds 1,427 rows in 194 files, which is two
@@ -435,7 +466,9 @@ and go-envoy cache restore, which are gone: with no go command left here they bo
 nothing, and the restore was there only for the build run-server.sh no longer does.
 The directory is the one run-broker.sh built the broker's three binaries in, which is
 the directory `packages/dispatch/e2e/real-broker.ts#requestseed` points into, so the suite runs requestseed from there; the server
-binary rides along in it and is named by path in DISPATCH_E2E_SERVER_BIN (.github/scripts/dispatch-browser-shard-suite.sh).
+binary rides along in it and is named by path in DISPATCH_E2E_SERVER_BIN, and the dev-oidc-issuer
+of the broker's three is named by path in DISPATCH_E2E_ISSUER_BIN as well, for the sign-in issuer
+e2e/served-addresses.e2e.ts starts (.github/scripts/dispatch-browser-shard-suite.sh).
 
 A BOUND OF ITS OWN AND A SECOND ATTEMPT. A read of this artifact took 2 to 6 s on every
 leg but one, which took 428 s (the budget note above), so a slow read is answered by
@@ -482,10 +515,9 @@ the leg retransmitted during it, so the next stall says whether the connection w
 slow. Its first read stays actions/download-artifact, which reads in seconds on all but about
 one leg in a thousand. The script runs in the step's 2 minutes, with the same directory of
 its own as the action's attempt, and reads the artifact the action reads, `<job>-binaries`,
-given the calling job's id (`${{ inputs.job }}`): callers that share a run - a pull request
-labelled full-ci runs dispatch-browser beside dispatch-browser-pr, and one that changes what the
-reference rows test runs dispatch-references beside it - each read only their own build's
-binaries. A re-run uploads them again under the same name, and the action takes the highest id
+given the calling job's id (`${{ inputs.job }}`). A pull request that changes what the reference
+rows test can run dispatch-references beside dispatch-browser-pr. Each caller reads only its
+own build's binaries. A re-run uploads them again under the same name, and the action takes the highest id
 of the run's artifacts of that name (run 45306887784 held three by its attempt 3, and the highest
 id was not the newest by `created_at`), so the script takes that same one and reads its address,
 size and digest from it.
@@ -591,6 +623,53 @@ then failed ten upload rows nineteen minutes later, every one of them a 502 from
 Dispatch server's own PutObject. A store that cannot take an object now fails here, by
 this step's name, with the log the "Start an S3-compatible server for uploaded files" step redirected -- which is what a job in a
 container has in place of `docker logs`.
+
+One collection is grown before anything is written, so that no write the run makes grows a
+collection: packages/envoy/internal/tests3/one-collection.sh says why a write must not, and it
+is the one implementation of the rule, which the Go tests' SeaweedFS container (tests3.Start)
+runs too. The wait script (.github/scripts/dispatch-browser-wait-for-store.sh) runs its
+`prepare` once the S3 port answers and before the first write, and its `check` after the
+readiness object; the step after the browser step runs `check` again over the whole run.
+If the filer does not log the marker that follows its configuration change, `prepare`
+reissues that directory update at each poll within the same wait.
+This wakes a SeaweedFS 3.97 metadata reader that missed the first notification.
+`prepare` still waits for the filer to process the marker before any object is written.
+
+Every request to the store has a bound, and every wait ends by its seconds. Each request goes
+through the script's s3, under curl's --max-time, and one the store took and did not answer
+within it fails the step at once, by name, rather than holding it to the step's 3 minutes or
+the job's 36: a
+store that is still starting refuses the connection at once instead, which the waits try again
+a second later. The store's answers come well inside 10 s. By the server's log of each of CI
+run 44425048628's four shard legs, the S3 port's first answer and prepare's first request to
+the master both came within 0.29 s of the gateway's start, and the bucket, the readiness
+object's write, read and delete and check's request all came within 0.07 s. In three starts
+with the store held to a tenth of a CPU on a dev box, the slowest answered request took
+0.29 s. So 10 s is a store that stopped answering, and one that takes every connection and
+never answers fails the step 10 s into its first request, inside the step's 3 minutes. The object's write has 15 s, past the 10 s after which the filer
+answers 500 to a write that waits on storage being made, so that write is tried again and
+`check` names its growth. The waits count seconds, not tries, since a try can take its whole
+bound: the readiness wait's 60 tries of a 5 s bound held a store that never answered for
+361 s.
+
+The S3 port's wait ends when the store answers, so its bound decides only a store that never
+does, and it is this file's rule over the slowest start read: from the first line of the
+store's log, the master's start, to `Start Seaweed S3 API Server`, the port's opening. Over 77
+starts - every shard leg with a record archive in the last 30 merge-queue runs of ci.yaml (68,
+created 2026-11-20 05:31Z to 15:03Z), in its last 30 runs on main (4) and in run 44755108072
+(5); the alone job starts no store, and its legs' archives hold no store log - the port opened
+16.0 to 23.0 s after the master's start but once: 66.2 s, in run 44755108072's shard (1)
+(job 136354712539), whose wait, then 60 tries a second apart, gave up at 60.9 s, before the
+port opened. 66.2 s plus 15 per cent is 76.1 s, rounded up to the next whole minute: 2
+minutes, which is also the rule's floor. The readiness object's wait keeps its 60 s: it starts
+once prepare has seen the volume server registered. With prepare's own bounds
+(one-collection.sh's head says how) the script could run 11 minutes on a store that answers
+some requests and not others; the step's 3 minutes end it first, well before the job's 36. The
+script is POSIX sh, as this job's own steps are, and packages/envoy's
+TestTheStoreStepsRunTheRuleWholeUnderTheirBounds (internal/tests3/storesteps_test.go) holds the
+two store steps to their `timeout-minutes`, the script to `set -eu` and to running
+one-collection.sh's prepare and check each as a line of its own, and the S3 port's wait to the
+Go tests' bound for the same start.
 
 ## Why the shard job calls Playwright directly, and what its browser step's budget is
 
@@ -711,6 +790,14 @@ The file store the "Start an S3-compatible server for uploaded files" step start
 every later step would inherit, and which check-ci-filters.sh treats as reaching a
 job's go commands unseen.
 
+## Why the file store is checked again after the browser step
+
+The file store's `check` again, over the whole run: no write of the suite grew storage, and
+the one collection is still the store's only one
+(packages/envoy/internal/tests3/one-collection.sh). After a failed suite as after a green one,
+since a write that grew storage is what a failed upload row then needs said by name, and only
+when the step that waits for the store passed, since without it there is nothing to check.
+
 ## Why the shard job's blob upload is always, and takes one directory
 
 This leg's half of the run's report. Always, not on failure alone: the merge job reads
@@ -740,6 +827,21 @@ The log glob is the run directory e2e/harness-pool.ts made under $TMPDIR, which 
 (.github/scripts/dispatch-browser-shard-suite.sh) pointed at $RUNNER_TEMP; mkdtempSync gives the directory a random suffix and each
 stack writes under `worker-<its index>/log`, so the glob matches them however many
 stacks ran.
+
+Each stack's Postgres log is collected beside them, from `worker-<its index>/postgres.log` (the
+binaries provider's `-l`, e2e/harness-postgres.ts). It holds every reset's own lines - `reset:
+<phase> …`, each phase's time and the rows each table held at the reset's start (e2e/seed.ts) -
+and the plan auto_explain wrote of any statement of a reset that ran slow, so a reset that ran
+long names the statement it spent the time in. Those lines are in the server's log alone, at LOG.
+What e2e/psql.ts copies to a worker's stderr, which reaches the job's log, is
+every WARNING and NOTICE line psql prints for a statement of the worker's session - the reset's
+WARNING lines a hung row needs (the backends it ended, the table it waits for and who holds it)
+among them, and a notice such as a `drop … if exists` of nothing - but not the warning of the
+ROLLBACK the session sends of its own after a failed statement. The browser step keeps the run's
+logs whether the leg passed or not (`DISPATCH_E2E_KEEP_LOGS=1`, e2e/global-teardown.ts), so a
+green leg's record holds them too, and this job's step "What the run left behind"
+(.github/scripts/dispatch-browser-shard-record.sh) prints each stack's count of resets and its
+five slowest.
 
 Always, not `if: failure()`: the config retries a failed row once on CI
 (`retries: process.env.CI ? 1 : 0`), so a flaky row passes on its retry and this leg
@@ -1025,9 +1127,11 @@ go-envoy-test-Linux-go1.27.3, 677,668,128 bytes, 22 s of those 96.
 
 ## Why the two-process job restores go-envoy-test
 
-go-envoy-test, restored only, for the reason the binaries job's step of this name gives:
-this job builds the Dispatch server and the dev OIDC issuer, which only that family's
-entry holds. It saves none.
+go-envoy-test, restored only: this job's `go build -o ./dispatch-e2e ./cmd/dispatch` builds with
+cgo on, as go-envoy-test's fill does, so that family's entry holds its closure. Measured in the
+4-CPU build-cluster pod of .github/ci-notes/ci-caches.md#the-go-browser-binaries-family (main
+1cd586b462b): 6.2 s and 1 compile on a go-envoy-test entry, against 26.7 s and 250 compiles on a
+go-browser-binaries entry, whose objects are `CGO_ENABLED=0` ones. It saves none.
 
 ## Why the two-process job builds contracts
 
@@ -1261,9 +1365,9 @@ six columns above, the sixth being run 42614920253 (job 129152410516). So the su
 
 ## Why the visual job restores go-envoy-test
 
-go-envoy-test, restored only, for the reason the binaries job's step of this name gives:
-this job's run-server.sh builds the Dispatch server, which only that family's entry
-holds. It saves none.
+go-envoy-test, restored only, for the reason the two-process job's step of this name gives:
+this job's run-server.sh builds the Dispatch server with `go build -o ./dispatch-e2e
+./cmd/dispatch`, cgo on, the same build. It saves none.
 
 ## Why the visual job builds contracts
 

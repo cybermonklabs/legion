@@ -142,7 +142,8 @@ bun run docs:dev
 You need Bun at the version `.bun-version` pins and Go at the minimum version `go.work`
 names. The default `GOTOOLCHAIN=auto` downloads that toolchain when the installed Go is older;
 `GOTOOLCHAIN=local` refuses instead. `go.work` binds the two Go modules, `packages/daemon` and
-`packages/envoy`; the TypeScript packages and the documentation site are Bun workspaces of the
+`packages/envoy`; `tools/` is a module of its own workspace (`tools/go.work`), whose quality report
+publishes no release; the TypeScript packages and the documentation site are Bun workspaces of the
 root `package.json`.
 
 ```sh
@@ -159,6 +160,7 @@ go -C packages/daemon test ./internal/api -run '^TestName$'  # one test
 go -C packages/daemon vet -tags e2e ./...                    # the live proofs' drivers, which build only with this tag
 gofmt -l packages/daemon packages/envoy
 (cd packages/daemon && go build ./cmd/legion)                # then ./legion <command> --help
+go -C tools run ./quality/cmd/quality report --base "$(git merge-base origin/main HEAD)" --head HEAD  # each linter's new and fixed findings on a change, as the lint job's quality report prints them (needs Docker and Bun)
 bun run dispatch:local                                       # Dispatch, seeded and signed in
 ```
 
@@ -206,8 +208,10 @@ duration changes by minutes, from CI's runner: `bun test --parallel=4 --timings=
 --update-timings` writes each file's duration into the copy.
 
 Envoy's Go tests start NATS in Docker, and the tests that need a Postgres read its address from the
-environment (`LEGION_TEST_PG_DSN` for the daemon's). On a host without Docker, the daemon's NATS
-tests use a running nats-server with JetStream instead when `LEGION_TEST_NATS_URL` (its client URL)
+environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the pgvector row of
+`.github/ci-images.yaml` (`pgvector-2358fcba`, PostgreSQL 18.6), started as [docs/testing.md](docs/testing.md#the-server-legion_test_pg_dsn-names)
+shows; a plan test can fail on another major. On a host without Docker, the daemon's NATS tests
+use a running nats-server with JetStream instead when `LEGION_TEST_NATS_URL` (its client URL)
 and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring endpoint) are both set, one package at a time
 (`go test -p 1`). That server's JetStream store must be on this host, writable by the user running
 the tests, and named by an absolute path (`nats-server -js -sd /abs/path`): one `testnats` row

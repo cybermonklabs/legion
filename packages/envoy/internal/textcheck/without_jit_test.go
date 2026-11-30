@@ -16,11 +16,7 @@ import (
 
 // createdWithoutJITExempt names the functions that create a database and leave JIT as the server
 // has it, by file and function, each with why.
-var createdWithoutJITExempt = map[string]string{
-	"internal/dispatch/embedqueue/coverage_scale_test.go measureCoverageAtScale": "a measurement on the server " +
-		"DISPATCH_COVERAGE_SCALE_URL names, which CI never sets; the statement it holds to its bound runs under " +
-		"`set local jit = off` (coverageSettings), and its base is timed as main ran it",
-}
+var createdWithoutJITExempt = map[string]string{}
 
 // Every database a Go file of this module creates runs with JIT off, as production's does
 // (docs/testing.md, "A database a Go test creates"): a function whose body holds a string literal
@@ -30,6 +26,7 @@ var createdWithoutJITExempt = map[string]string{
 // function that only returns the statement (a clone's cloneStatement) is a builder, and its
 // caller's database is read by storetest's TestEveryDatabaseRunsWithoutJIT.
 func TestEveryCreatedDatabaseRunsWithoutJIT(t *testing.T) {
+	t.Parallel()
 	if offences := creationsWithJIT(t, "../..", createdWithoutJITExempt); len(offences) > 0 {
 		t.Fatalf("%d functions create a database and leave JIT on:\n\t%s\n"+
 			"run testdb.WithoutJIT on each database the function creates (docs/testing.md, \"A database a Go test creates\")",
