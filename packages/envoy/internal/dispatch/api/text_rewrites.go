@@ -22,22 +22,12 @@ import (
 //   - A person's Rewrite that runs, or failed after the wording was last written, reads from
 //     ask_rewrites: rewriting while its run is younger than askRewriteBound, failed after.
 
-// sideQuestionWait is how long a rewrite waits for the asking session's answer to its side
-// question, and how long a definition takes the session's answer (INFRA-3552's R2 and R4). It is a
-// variable so that a test can shorten the wait.
-var sideQuestionWait = 60 * time.Second
-
 // askRewriteBound is how long a person's Rewrite may run before a read takes it for one that
 // stopped, and a new request replaces it: the side question's wait, twice a model call's bound
 // (reviewer.DefaultTimeout, its wait for the pacer included) and a minute more. It reads
 // sideQuestionWait when it is called, so a test that shortens the wait shortens the bound too.
 func askRewriteBound() time.Duration {
 	return sideQuestionWait + 2*reviewer.DefaultTimeout + time.Minute
-}
-
-// intervalOf is d as a Postgres interval, for a statement that compares a stored time with now().
-func intervalOf(d time.Duration) string {
-	return fmt.Sprintf("%d milliseconds", d.Milliseconds())
 }
 
 // askRewriteStopped is the reason a run a stopped process left reads with.

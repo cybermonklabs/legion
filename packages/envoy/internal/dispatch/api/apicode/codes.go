@@ -503,6 +503,30 @@ var (
 	ForwardedForInvalid = both("FORWARDED_FOR_INVALID", http.StatusBadRequest)
 )
 
+// The codes of a person's Rewrite and Define (the api package's ask_rewrite.go, definitions.go and
+// reader_words.go) and of the test model hook (test_model.go). Each of their routes is a row served
+// at /api/v1 and /api/v2 by one declaration, so each code answers alike in both versions.
+var (
+	// RewriteNoModel and DefineNoModel answer a Rewrite and a Define on a deployment that sets no
+	// model group for them (DISPATCH_REWRITE_DEFINE_MODEL_*).
+	RewriteNoModel = both("REWRITE_NO_MODEL", http.StatusServiceUnavailable)
+	DefineNoModel  = both("DEFINE_NO_MODEL", http.StatusServiceUnavailable)
+	// DefinitionInput refuses a Define no definition can be made of: no words, too many or too
+	// long selections, neither or both of an ask and a document, or a document with no words.
+	DefinitionInput = both("DEFINITION_INPUT", http.StatusBadRequest)
+	// DefinitionNotFound is a definition's {id} that names none of the caller's own definitions:
+	// another person's answers it too, so an id tells nobody whose it is.
+	DefinitionNotFound = both("DEFINITION_NOT_FOUND", http.StatusNotFound)
+	// DefinitionAnswerLate is the asking session's answer to a definition's side question after
+	// the side question's wait ended.
+	DefinitionAnswerLate = both("DEFINITION_ANSWER_LATE", http.StatusConflict)
+	// ReaderWordsForbidden refuses a person who reads another person's recorded words.
+	ReaderWordsForbidden = both("READER_WORDS_FORBIDDEN", http.StatusForbidden)
+	// TestModelRefused refuses a request whose Dispatch-Test-Model header names a test model, on
+	// a server without its test hooks or naming one DISPATCH_TEST_MODELS does not list.
+	TestModelRefused = both("TEST_MODEL_REFUSED", http.StatusBadRequest)
+)
+
 // The codes /api/v1 wrote at two statuses, or for two conditions /api/v2 tells apart: a
 // constant with the v1 name and status its sites wrote, and a v2 name of its own.
 var (

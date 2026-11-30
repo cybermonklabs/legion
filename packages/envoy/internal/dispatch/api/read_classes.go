@@ -295,6 +295,7 @@ func v2ReadClasses() map[string]readEntry {
 		"GET /api/v2/credential-grants":                            declaredRead("GET /api/v1/credential-grants"),
 		"GET /api/v2/credential-requests":                          declaredRead("GET /api/v1/credential-requests"),
 		"GET /api/v2/dashboard-builds":                             declaredRead("GET /api/v1/dashboard/builds"),
+		"GET /api/v2/definitions/{id}":                             read, // Reads one of the caller's definitions rows.
 		"GET /api/v2/delivery/measures":                            {Writes: readWritesState, AsOf: asOfNoHistory, WriteNote: "As the timeline's: an insert into delivery_run_warnings for a deploy run with no matching production job or apply step, on the request's context, once per process for each run and configuration (firstToWarn)."},
 		"GET /api/v2/delivery/pipeline":                            {Writes: readWritesState, AsOf: asOfNoHistory, WriteNote: "As the timeline's, for the deploy runs on main since the first day it shows: an insert into delivery_run_warnings for a run with no matching production job or apply step, on the request's context, once per process for each run and configuration (firstToWarn)."},
 		"GET /api/v2/delivery/timeline":                            {Writes: readWritesState, AsOf: asOfNoHistory, WriteNote: "When a deploy run has no configured production job, or its production job has no configured apply step, the read inserts a delivery_run_warnings row on the request's context (firstToWarn, on conflict doing nothing), once per process for each run and configuration."},
@@ -327,6 +328,7 @@ func v2ReadClasses() map[string]readEntry {
 		"GET /api/v2/me":                                           declaredRead(asOfCallerRow),
 		"GET /api/v2/me/agent-tokens":                              declaredRead("GET /api/v1/me/agent-tokens"),
 		"GET /api/v2/me/answers":                                   declaredRead("GET /api/v1/me/answers"),
+		"GET /api/v2/me/definitions":                               read, // Pages the caller's definitions rows.
 		"GET /api/v2/me/marks":                                     read, // Pages stored issue, agent, document, thread, message and ask marks.
 		"GET /api/v2/me/marks/{kind}/{id}":                         read, // Reads one stored mark without setting it.
 		"GET /api/v2/me/signins":                                   declaredRead("GET /api/v1/signins"),
@@ -358,6 +360,7 @@ func v2ReadClasses() map[string]readEntry {
 		"GET /api/v2/settings/new-issue":                           declaredRead("GET /api/v1/settings/new-issue"),
 		"GET /api/v2/settings/text-model":                          declaredRead("GET /api/v1/going/capability"),
 		"GET /api/v2/users":                                        declaredRead("GET /api/v1/users"),
+		"GET /api/v2/words":                                        read, // Pages the reader's word_questions rows (store.ReaderWordsPage).
 	}
 }
 

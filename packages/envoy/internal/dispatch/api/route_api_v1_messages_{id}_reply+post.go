@@ -19,10 +19,13 @@ var _ = declareRoute(routeDecl{
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: replyRead{}, Request: messageReplyInput{}, Params: messageReplyQuery{},
 		// An attempt already answered is answered the stored reply, 200, marked duplicate
-		// when nothing was posted; an error report answers the attempt itself.
+		// when nothing was posted; an error report answers the attempt itself. A reply to a
+		// definition's side question names the definition and answers its id and the side
+		// question's state, 202 (answerDefinitionFrame).
 		Also: []routeAnswer{
 			{Status: http.StatusOK, Body: replyRead{}},
 			{Status: http.StatusOK, Body: model.MessageDelivery{}},
+			{Status: http.StatusAccepted, Body: definitionAnswerRead{}},
 		},
 	},
 })

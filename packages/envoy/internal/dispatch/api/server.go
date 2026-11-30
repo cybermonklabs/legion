@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -129,8 +130,17 @@ type Deps struct {
 	// its stream carries the error frame contracts.GoingErrorNoModelConfigured, and the
 	// capability route says no model is configured.
 	Answerer Answerer
-	Envoy    *envoy.Client
-	Events   *events.Broker
+	// RewriteDefine is a person's Rewrite and Define (INFRA-3231's R7, rewrite_define.go); nil is
+	// a deployment that sets no model group for them (cmd/dispatch:
+	// DISPATCH_REWRITE_DEFINE_MODEL_*), whose Rewrite and Define routes answer 503.
+	RewriteDefine *RewriteDefine
+	// TestModels are the models a request may name in its Dispatch-Test-Model header in place of
+	// Rewrite's and Define's own model (test_model.go; cmd/dispatch: DISPATCH_TEST_MODELS), each
+	// with its share of its deployment's pacer. Only a server with TestHooksEnabled reads the
+	// header; nil names none.
+	TestModels map[string]reviewer.Model
+	Envoy      *envoy.Client
+	Events     *events.Broker
 	// GitHub calls the GitHub App API for architecture-source access checks and the web app's
 	// GitHub reads; nil is the "no app credentials yet" state and answers ErrNoAppKey.
 	GitHub *githubapp.Client
@@ -216,6 +226,12 @@ type Deps struct {
 	// contracts.LiveSocketMaxAge), so the sockets a deploy opened together do not all end
 	// together; a test returns a fixed age.
 	LiveSocketAge func() time.Duration
+	// Now is the clock the server dates a Define use (recordDefineUse) and a Rewrite request's
+	// writing_check_events row (recordWritingCheck) with, whose UTC day a reader of those records
+	// counts them on. Nil reads time.Now, as every deployment does; a test returns a fixed time, so
+	// the day it reads is the one it set rather than the wall clock's, which a run across a UTC
+	// midnight moves under it.
+	Now func() time.Time
 	// LiveSocketClock is what a GET /ws/live socket's read deadlines run on: the pong deadline, two
 	// heartbeats after the page's last pong, the wait for the page's close frame once the socket
 	// sent its own (liveSocketCloseWait), and the drain's wait for the rest of a frame past the read
@@ -333,7 +349,11 @@ type DepsInput struct {
 	// Answerer answers a going request's question (INFRA-1279); nil means no model is
 	// configured. See Deps.Answerer; cmd/dispatch builds it (newAnswerer).
 	Answerer Answerer
-	Events   *events.Broker
+	// RewriteDefine is Rewrite and Define; nil is none. See Deps.RewriteDefine.
+	RewriteDefine *RewriteDefine
+	// TestModels are the models the Dispatch-Test-Model header may name; see Deps.TestModels.
+	TestModels map[string]reviewer.Model
+	Events     *events.Broker
 	// Renames is the rename pairs the boot read; see Deps.Renames. The zero value holds none.
 	// NewDeps builds Deps.Attributor of them.
 	Renames refs.Renames
@@ -480,6 +500,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Docs:                   input.Docs,
 		Embedder:               input.Embedder,
 		Answerer:               input.Answerer,
+		RewriteDefine:          input.RewriteDefine,
+		TestModels:             input.TestModels,
 		Envoy:                  envoyClient,
 		Events:                 input.Events,
 		GitHub:                 github,
@@ -2680,6 +2702,14 @@ func (s *server) clock() clock.Clock {
 		return s.deps.Clock
 	}
 	return clock.Real()
+}
+
+// now is the server's clock of record (Deps.Now), time.Now where none is set.
+func (s *server) now() time.Time {
+	if s.deps.Now != nil {
+		return s.deps.Now()
+	}
+	return time.Now()
 }
 
 func (s *server) begin(ctx context.Context) (pgx.Tx, error) {
