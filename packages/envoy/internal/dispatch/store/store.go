@@ -171,6 +171,40 @@ func (s *Store) MigrateThrough(ctx context.Context, version int) error {
 	return s.migrateThrough(ctx, migrationFiles, version)
 }
 
+// MigrateVersions applies the listed embedded migrations that are not recorded, in version order.
+// A database copy needs exactly the versions its source recorded because migrations merge out
+// of version order. The next boot's Migrate applies every version the copy has not recorded.
+// If any listed version has no embedded migration, this applies none.
+func (s *Store) MigrateVersions(ctx context.Context, versions []int) error {
+	if s == nil || s.Pool == nil {
+		return fmt.Errorf("migrate: store pool required")
+	}
+	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	if err != nil {
+		return fmt.Errorf("migrations refused, none applied: %w", err)
+	}
+	requested := make(map[int]bool, len(versions))
+	for _, version := range versions {
+		requested[version] = false
+	}
+	for _, migration := range migrations {
+		if _, ok := requested[migration.Version]; ok {
+			requested[migration.Version] = true
+		}
+	}
+	var unknown []int
+	for version, found := range requested {
+		if !found {
+			unknown = append(unknown, version)
+		}
+	}
+	if len(unknown) > 0 {
+		slices.Sort(unknown)
+		return fmt.Errorf("no embedded migration carries these versions: %v (none applied)", unknown)
+	}
+	return s.applyPendingMigrations(ctx, migrations, func(version int) bool { return requested[version] })
+}
+
 // MigrationText is the whole text of the embedded forward migration numbered version, comments
 // included, as the runner applies it. It refuses a version no embedded forward migration carries,
 // and one that two carry. A caller that names an operator's remedy reads a migration's statement
@@ -208,13 +242,18 @@ func (s *Store) migrateThrough(ctx context.Context, fsys fs.FS, version int) err
 	if version != math.MaxInt && !slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == version }) {
 		return fmt.Errorf("migrate through %d: no embedded migration carries that version, none applied", version)
 	}
+	return s.applyPendingMigrations(ctx, migrations, func(v int) bool { return v <= version })
+}
+
+// The version table is checked against the whole embedded set, not only the versions selected.
+func (s *Store) applyPendingMigrations(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) error {
 	recorded, err := s.prepareVersionTable(ctx, migrations)
 	if err != nil {
 		return err
 	}
 	for _, migration := range migrations {
-		if migration.Version > version {
-			break
+		if !selected(migration.Version) {
+			continue
 		}
 		// The prepare read these as recorded under the key, in the transaction that judged every
 		// row of the table against this whole set, so this runner applies them no second time and
