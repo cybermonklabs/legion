@@ -1152,20 +1152,9 @@ func (s *server) storeArtifact(
 		return
 	}
 	if kind == "doc" {
-		// An upload of a document of an issue that the check does not hold whole
-		// (specWriterJudgesBlocks), by a writer who is no person, is held to the check of who writes
-		// a requirement, criterion or check node once its text says which blocks it writes: the
-		// blocks of a document it replaces are read here (specBlocksBefore), from the transaction's
-		// own write of the document, so the replacement below applies to the very document they
-		// were read from; a document it creates holds none (refuseSpecWriterOfSeed).
-		var specBlocks specBlockWrite
 		if created {
 			documentMarkdown, err = s.deps.Docs.SeedText(documentCtx, artifact.ID, string(input.content), actor)
 		} else {
-			if specBlocks, err = s.specBlocksBefore(documentCtx, writer, artifact); err != nil {
-				s.writeHandlerError(w, err)
-				return
-			}
 			// An upload over a document that already exists replaces every word of it, so it
 			// names the token of the version it is replacing, which the write checks on the tree
 			// it reads under its own lock. One that names none is taken unchecked, as it was
@@ -1186,12 +1175,9 @@ func (s *server) storeArtifact(
 		// its own, as an edit and a replacement of one of its documents take none (docs'
 		// RefuseRequirementOnView): the document's row is still queued, so its issue is the
 		// upload's own. One let through holding a requirement block on an issue that is no view
-		// marks the issue's spec its own on this write's ledger, so in this transaction. The tree
-		// read here is the one the check of who writes its blocks reads too (refuseSpecWriterOfSeed),
-		// which judges a new document of an issue alone.
-		var written *pmdoc.Node
+		// marks the issue's spec its own on this write's ledger, so in this transaction.
 		if created && target.IssueKey != nil {
-			written = ledger.ReadBackOf(artifact.ID, documentMarkdown)
+			written := ledger.ReadBackOf(artifact.ID, documentMarkdown)
 			if written == nil {
 				if written, err = pmdoc.ParseRendering(documentMarkdown); err != nil {
 					s.writeHandlerError(w, err)
@@ -1202,18 +1188,6 @@ func (s *server) storeArtifact(
 				s.writeHandlerError(w, err)
 				return
 			}
-		}
-		// The check runs once the document call has written the upload's text, under the owner's
-		// lock and before the version: a refusal returns with every write of the upload still
-		// queued, so nothing of it is stored and no event is appended.
-		if created {
-			err = refuseSpecWriterOfSeed(documentCtx, tx, writer, artifact, written)
-		} else {
-			err = specBlocks.refuse(documentCtx, tx)
-		}
-		if err != nil {
-			s.writeHandlerError(w, err)
-			return
 		}
 		version, err = ledger.QueueVersion(r.Context(), artifact.ID, documentMarkdown, []model.Actor{actor}, documentSummary)
 		if err != nil {
@@ -2213,10 +2187,12 @@ func (s *server) editArtifact(w http.ResponseWriter, r *http.Request) {
 		defer release()
 	}
 	// Read before the transaction opens (specWriterOf), for the checks below, and only for a document
-	// of an issue: the check passes a document of a project or of a session without reading the
-	// writer.
+	// the check holds or an issue's tree artifact: the check passes every other document without
+	// reading the writer.
 	writer := specWriter{actor: actor}
-	if artifact.IssueKey != nil {
+	_, held := specWriterDocumentName(artifact)
+	tree := issueTreeArtifact(artifact)
+	if held || tree {
 		writer = s.specWriterOf(r, actor)
 	}
 	tx, err := s.begin(r.Context())
@@ -2249,15 +2225,22 @@ func (s *server) editArtifact(w http.ResponseWriter, r *http.Request) {
 	if personScoped {
 		documentCtx = docs.WithPersonScope(documentCtx)
 	}
-	// An edit of a document of an issue that the check does not hold whole (specWriterJudgesBlocks),
-	// by a writer who is no person, is held to the check of who writes a requirement, criterion or
-	// check node once its batch says which of its blocks it writes: the blocks before the batch are
-	// read here (specBlocksBefore), from the transaction's own write of the document, which this
-	// opens, so the batch below is applied to the very document they were read from.
-	specBlocks, err := s.specBlocksBefore(documentCtx, writer, artifact)
-	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+	// An edit of an issue's tree artifact by a writer who is no person is held to the check of who
+	// writes a requirement, criterion or check node once its batch says which of its blocks it
+	// writes (refuseSpecWriterOfTreeEdit): the blocks before the batch are read here, from the
+	// transaction's own write of the artifact, which this join opens, so the batch below is applied
+	// to the very document they were read from.
+	var treeBefore []model.ArtifactBlock
+	judgeTree := tree && !writer.person
+	if judgeTree {
+		if err := s.deps.Docs.JoinWrite(documentCtx, artifact.ID); err != nil {
+			s.writeHandlerError(w, err)
+			return
+		}
+		if treeBefore, err = s.deps.Docs.Blocks(documentCtx, artifact.ID); err != nil {
+			s.writeHandlerError(w, err)
+			return
+		}
 	}
 	edit, err := s.deps.Docs.ApplyOps(documentCtx, artifact.ID, input.Ops, actor, input.Precondition)
 	if err != nil {
@@ -2267,8 +2250,13 @@ func (s *server) editArtifact(w http.ResponseWriter, r *http.Request) {
 	// The check runs before the version, under the owner's lock: a refusal returns with the batch
 	// still in the ledger, which Discard drops, and the transaction, which rolls back, so nothing of
 	// the edit is stored and no event is appended. A batch that changed nothing writes nothing.
-	if edit.Changed {
-		if err := specBlocks.refuse(documentCtx, tx); err != nil {
+	if judgeTree && edit.Changed {
+		treeAfter, err := s.deps.Docs.Blocks(documentCtx, artifact.ID)
+		if err != nil {
+			s.writeHandlerError(w, err)
+			return
+		}
+		if err := refuseSpecWriterOfTreeEdit(r.Context(), tx, writer, artifact, treeBefore, treeAfter); err != nil {
 			s.writeHandlerError(w, err)
 			return
 		}
@@ -2405,6 +2393,104 @@ func (s *server) editArtifact(w http.ResponseWriter, r *http.Request) {
 	advice.SupersededApproval = superseded
 	advice.MovedApprovalRequest = moved
 	WriteJSON(w, http.StatusOK, withAdvice(responsePayload, advice))
+}
+
+// issueTreeArtifact reports whether artifact is an issue's tree artifact (docs.PlanIssueTree), whose
+// own fragment of the issue's room holds the nodes written into the issue, a criterion among them.
+func issueTreeArtifact(artifact model.Artifact) bool {
+	return artifact.Kind == "tree" && artifact.IssueKey != nil
+}
+
+// refuseSpecWriterOfTreeEdit is the check of an edit of the issue tree artifact that left its
+// blocks, as the document service reads them (docs.API.Blocks), from before to after: the check
+// of who writes a requirement, criterion or check node (refuseSpecWriterOfNodeType) for the first
+// block of those types (specWriterNodeDocuments) the edit wrote (treeSpecNodeWritten), named by its
+// type and its dispatch:// address. An edit that wrote none of them - a paragraph, a plan node, a
+// relation out of one of those into such a node - passes with no read.
+func refuseSpecWriterOfTreeEdit(ctx context.Context, q queryer, writer specWriter, artifact model.Artifact, before, after []model.ArtifactBlock) error {
+	block, written := treeSpecNodeWritten(before, after)
+	if !written {
+		return nil
+	}
+	document := refs.ArtifactRef(artifact.IssueKey, artifact.Project, artifact.SessionID, artifact.Slug, artifact.Kind, artifact.Primary)
+	return refuseSpecWriterOfNodeType(ctx, q, writer, *artifact.IssueKey, block.Type, refs.BlockRef(document, block.ID))
+}
+
+// treeBlockPlace is what an edit of a tree artifact may change of one of its blocks: its type, its
+// token - its words, its attributes and every block it holds (docs' block tokens) - the block that
+// holds it, "" for none, and its index among the blocks of the types the check holds
+// (specWriterNodeDocuments), -1 for a block of another type.
+type treeBlockPlace struct {
+	block  model.ArtifactBlock
+	holder string
+	index  int
+}
+
+// treeBlockPlaces is each block of blocks, by id, with its place. blocks are in document order,
+// each block before what it holds, and a block holds each block whose markdown its own encloses, so
+// a block's holder is the nearest earlier block that encloses it. A second block under one id, which
+// an edit refuses to write, keeps the first's place.
+func treeBlockPlaces(blocks []model.ArtifactBlock) map[string]treeBlockPlace {
+	places := make(map[string]treeBlockPlace, len(blocks))
+	open := make([]model.ArtifactBlock, 0, 8)
+	held := 0
+	for _, block := range blocks {
+		for len(open) > 0 && (block.From < open[len(open)-1].From || block.To > open[len(open)-1].To) {
+			open = open[:len(open)-1]
+		}
+		place := treeBlockPlace{block: block, index: -1}
+		if len(open) > 0 {
+			place.holder = open[len(open)-1].ID
+		}
+		if _, checked := specWriterNodeDocuments[block.Type]; checked {
+			place.index = held
+			held++
+		}
+		if _, placed := places[block.ID]; !placed {
+			places[block.ID] = place
+		}
+		open = append(open, block)
+	}
+	return places
+}
+
+// treeSpecNodeWritten is the first block of a type the check holds (specWriterNodeDocuments) that
+// an edit of a tree artifact wrote, where before and after are the artifact's blocks as the edit
+// found and left them, and whether there is one: a block of such a type that the edit created, or
+// one it removed, retyped from or to such a type, gave another token, put under another block, or
+// moved among the blocks of those types the artifact holds both before and after the edit. A block
+// of another type that it creates, changes or moves is none of these, even one holding a pointer
+// at such a block, which is a relation out of that block.
+func treeSpecNodeWritten(before, after []model.ArtifactBlock) (model.ArtifactBlock, bool) {
+	was, is := treeBlockPlaces(before), treeBlockPlaces(after)
+	var wasOrder, isOrder []string
+	for _, block := range after {
+		place := is[block.ID]
+		if place.block.From != block.From || place.index < 0 {
+			continue
+		}
+		prior, kept := was[block.ID]
+		if !kept || prior.block.Type != block.Type || prior.block.Token != block.Token || prior.holder != place.holder {
+			return block, true
+		}
+		isOrder = append(isOrder, block.ID)
+	}
+	for _, block := range before {
+		place := was[block.ID]
+		if place.block.From != block.From || place.index < 0 {
+			continue
+		}
+		if now, kept := is[block.ID]; !kept || now.index < 0 {
+			return block, true
+		}
+		wasOrder = append(wasOrder, block.ID)
+	}
+	for index, id := range isOrder {
+		if wasOrder[index] != id {
+			return is[id].block, true
+		}
+	}
+	return model.ArtifactBlock{}, false
 }
 
 // artifactIssueKey is the issue a document belongs to, or the empty string for a project

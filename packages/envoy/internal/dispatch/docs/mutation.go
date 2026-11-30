@@ -1837,25 +1837,18 @@ func documentBlocks(tree *pmdoc.Node) (string, []model.ArtifactBlock, error) {
 
 // VersionBlocks is the typed blocks of a stored document version, read from that version's own
 // markdown rather than the live tree: the version parsed as a rendering (pmdoc.ParseRendering),
-// then its typed blocks (TypedBlocksOf). The markdown it answers is that rendering, which the
-// blocks' byte ranges index; it is stored unless a renderer before this build's wrote the version
-// otherwise. A version holding an element this build does not know is a NewerContentError, any
-// other refusal an OutsideSchemaError (documentSchemaError).
+// then rendered once into its markdown and its blocks (documentBlocks). The markdown it answers
+// is that rendering, which the blocks' byte ranges index; it is stored unless a renderer before
+// this build's wrote the version otherwise. Only typed blocks are listed, because only a typed
+// block's opening line writes its id into the stored text, so only a typed block has the same id
+// in every read of the version and in every later version that keeps it: the parse mints a new id
+// for each other block each time. A version holding an element this build does not know is a
+// NewerContentError, any other refusal an OutsideSchemaError (documentSchemaError).
 func VersionBlocks(stored string) (string, []model.ArtifactBlock, error) {
 	tree, err := pmdoc.ParseRendering(stored)
 	if err != nil {
 		return "", nil, documentSchemaError(err)
 	}
-	return TypedBlocksOf(tree)
-}
-
-// TypedBlocksOf is tree rendered once into its markdown and its blocks (documentBlocks), of which
-// it lists the typed blocks alone, beside that markdown, which their byte ranges index. Only a
-// typed block's opening line writes its id into the stored text, so only a typed block has the
-// same id in every parse of the text and in every later version that keeps it: a parse mints a new
-// id for each other block each time. It reads tree and changes nothing of it (pmdoc.ValidDocument),
-// so a caller that holds a document's text parsed already reads its blocks with no second parse.
-func TypedBlocksOf(tree *pmdoc.Node) (string, []model.ArtifactBlock, error) {
 	markdown, blocks, err := documentBlocks(tree)
 	if err != nil {
 		return "", nil, err

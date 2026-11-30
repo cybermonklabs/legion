@@ -6845,7 +6845,6 @@ Each item below names a path with its method and identity, then its purpose.
   A new version that is not a person's own and changes a person's decision - leaves out, retypes or rewords the block of an answered ask, or a decision a person decided - is `409 ANSWERED_ASK_KEPT` (Document errors below).
   A check block that breaks a `ci_check` rule is `400 INVALID_CI_CHECK` (Document errors below).
   On an issue Legion runs, an upload of its spec or Verification document, a file under the name `verification.md` among them, from a writer that is no person and no architect of the issue or of an issue above it is `403 DOCUMENT_WRITER_NOT_ARCHITECT` (Document errors below).
-  So is such a writer's new document or new version of any other document of the issue, its plan among them, that creates, changes, retypes, removes or moves a requirement, criterion or check block, naming the first such block, as `/api/v1/artifacts/{id}/edits` answers an edit.
   A markdown document over 1 MiB, or any file over 25 MiB, is `413 CAP_EXCEEDED`, and so is a document whose markdown makes more than 65,536 elements (weighed as Element weights below lists), naming the line that passes the limit;
   a document or version whose markdown as stored (what `.../text` answers) would be longer than 1 MiB and longer than the document's was, or make more than 65,536 elements and more than the document's did, or that would leave a live state ygo could not decode as one update;
   or whose formatting is more items than one document update can store (1,048,576), naming the count.
@@ -6926,8 +6925,8 @@ Each item below names a path with its method and identity, then its purpose.
   A batch that is not a person's own whose result changes a person's decision - drops, retypes or rewords the block of an answered ask, or a decision a person decided - is `409 ANSWERED_ASK_KEPT` (Document errors below).
   A check block it adds or changes that breaks a `ci_check` rule is `400 INVALID_CI_CHECK` (Document errors below).
   On an issue Legion runs, an edit of its spec or Verification document from a writer that is no person and no architect of the issue or of an issue above it is `403 DOCUMENT_WRITER_NOT_ARCHITECT` (Document errors below).
-  So is such a writer's edit of any other document of the issue, its tree artifact and its plan among them, whose batch creates, changes, retypes, removes or moves a requirement, criterion or check block, naming the first such block (`refuseSpecWriterOfBlocks`): the route reads the document's blocks before and after the batch, inside the transaction's own write of the document, and refuses before any version, so nothing is stored.
-  An edit of such a document that touches no such block, a paragraph or a plan node among them, is taken.
+  So is such a writer's edit of the issue's tree artifact whose batch creates, changes, removes or moves a requirement, criterion or check block, naming the first such block (`refuseSpecWriterOfTreeEdit`): the route reads the artifact's blocks before and after the batch, inside the transaction's own write of the artifact, and refuses before any version, so nothing is stored.
+  An edit of the tree artifact that touches no such block, a paragraph or a plan node among them, is taken.
   A change a concurrent browser deletion removes before the version is rendered is `409 EDIT_LOST_TO_CONCURRENT_CHANGE` and writes nothing;
   one removed after it answers `200` with `lost_ops`.
   A batch whose markdown (its inserts and replaces together) makes more than 65,536 elements, or that would leave the document's markdown (what `.../text` answers) longer than 1 MiB and longer than it was, or making more than 65,536 elements and more than it did, or a live state ygo could not decode as one update, is `413 CAP_EXCEEDED` with the refusal itself as the error, and writes nothing.
@@ -7018,7 +7017,7 @@ Each item below names a path with its method and identity, then its purpose.
   Apply issue-document edit operations.
   A batch that is not a person's own whose result changes a person's decision - drops, retypes or rewords the block of an answered ask, or a decision a person decided - is `409 ANSWERED_ASK_KEPT` (Document errors below).
   On an issue Legion runs, an edit of its spec or Verification document from a writer that is no person and no architect of the issue or of an issue above it is `403 DOCUMENT_WRITER_NOT_ARCHITECT` (Document errors below).
-  So is such a writer's edit of any other document of the issue, its tree artifact and its plan among them, whose batch creates, changes, retypes, removes or moves a requirement, criterion or check block, as `/api/v1/artifacts/{id}/edits` answers it.
+  So is such a writer's edit of the issue's tree artifact whose batch creates, changes, removes or moves a requirement, criterion or check block, as `/api/v1/artifacts/{id}/edits` answers it.
   A change a concurrent browser deletion removes before the version is rendered is `409 EDIT_LOST_TO_CONCURRENT_CHANGE` and writes nothing;
   one removed after it answers `200` with `lost_ops`.
 
@@ -7376,7 +7375,7 @@ Each item below names a status and code, then its meaning.
   The check holds the issues of a project only once Dispatch has taken a role-holder publication for an issue of that project, which marks it (`project_role_holder_marks`), so nothing changes for a project until its daemon publishes its first role holders.
   A create under no parent is not checked, nor is an anchored comment, ask or suggestion: such a write adds only its writer's mark around words others wrote, and a comment or a suggestion is how a worker proposes a change to the architect.
 
-  - The same check holds every write of a requirement, criterion or check node of such an issue, or of a value or a relation out of one (`refuseSpecWriterOfNode`): its state and its settle (`POST /api/v1/issues/{key}/nodes/{id}/state`, `.../settle`), a pointer out of it, a requirement's `constrained_by` (`.../pointers`), and an upload, an edit or an accepted suggestion of any document of the issue, its tree artifact and its plan among them, that creates, changes, retypes, removes or moves one (`refuseSpecWriterOfBlocks`).
+  - The same check holds every write of a requirement, criterion or check node of such an issue, or of a value or a relation out of one (`refuseSpecWriterOfNode`): its state and its settle (`POST /api/v1/issues/{key}/nodes/{id}/state`, `.../settle`), a pointer out of it, a requirement's `constrained_by` (`.../pointers`), and an edit of the issue's tree artifact that creates, changes, removes or moves one (`refuseSpecWriterOfTreeEdit`).
     Its message then names the node by its type and its `dispatch://` address, and its log line carries the node.
     A plan node, a result, a lens, a finding, a risk and a constraint are no such nodes, and a relation out of one of them into such a node, a risk's `prevented_by` among them, is a relation out of it, so a worker still writes each.
     The pre-mortem conversion's `moved_to` runs out of the document it retires, so the conversion is not checked.

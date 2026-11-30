@@ -542,24 +542,8 @@ func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action st
 				s.writeHandlerError(w, err)
 				return
 			}
-			// An accepted suggestion's replacement is written into its document as an edit's batch
-			// is, so it is held to the check of who writes a requirement, criterion or check node
-			// on the blocks it leaves (specBlocksBefore). The accept needs the person scope at the
-			// route's gate, so the check passes it at once and reads nothing.
-			var specBlocks specBlockWrite
 			var markErr error
 			if action == "accept" {
-				if !writer.person {
-					anchored, err := loadArtifactRowByID(r.Context(), tx, comment.Anchor.ArtifactID)
-					if err != nil {
-						s.writeHandlerError(w, err)
-						return
-					}
-					if specBlocks, err = s.specBlocksBefore(documentCtx, writer, anchored); err != nil {
-						s.writeHandlerError(w, err)
-						return
-					}
-				}
 				markErr = s.deps.Docs.AcceptSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)
 			} else {
 				markErr = s.deps.Docs.RejectSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, actor)
@@ -578,10 +562,6 @@ func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action st
 					return
 				}
 				s.writeHandlerError(w, markErr)
-				return
-			}
-			if err := specBlocks.refuse(documentCtx, tx); err != nil {
-				s.writeHandlerError(w, err)
 				return
 			}
 		}

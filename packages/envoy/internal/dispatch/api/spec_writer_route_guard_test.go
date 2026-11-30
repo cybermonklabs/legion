@@ -261,31 +261,6 @@ func TestEveryRouteThatWritesADocumentChecksItsWriter(t *testing.T) {
 			"at the row that replaced it.",
 			specWriterRevision, strings.Join(unheld, "\n\t"))
 	}
-	// The block rule: a route whose path reaches a sink that writes a document's text from its
-	// caller (specWriterBlockSinks) also calls the block check (specWriterBlockCheck), so a writer
-	// the check refuses writes no requirement, criterion or check block into any document of an
-	// issue, its plan among them; a route that needs the person scope passes, and so does one
-	// specWriterBlockExempt names, an exemption held to its reason here too.
-	if graph.named[specWriterBlockCheck] == nil {
-		t.Errorf("%s, the block check every route that writes a document's text calls, is not declared: "+
-			"write it (spec_writer.go), or point specWriterBlockCheck at its replacement", specWriterBlockCheck)
-	}
-	for _, name := range slices.Sorted(maps.Keys(routes)) {
-		if reach := routes[name]; reach.checksBlocks && len(reach.blockSinks()) > 0 {
-			t.Logf("%s: writes a document's text through %s; checks its blocks", name, strings.Join(reach.blockSinks(), ", "))
-		}
-	}
-	if unjudged := unjudgedBlockWriters(routes, scopes, specWriterBlockExempt); len(unjudged) > 0 {
-		t.Errorf("a route writes a document's text and never checks the requirement, criterion and check blocks it writes:\n\t%s\n"+
-			"Call refuseSpecWriterOfBlocks on the route's path after its document call and before its version (spec_writer.go, specBlocksBefore), "+
-			"declare model.ScopePerson in the route's OAuthScopes (its declaration), or name it in specWriterBlockExempt with the reason it is left.",
-			strings.Join(unjudged, "\n\t"))
-	}
-	if stale := staleBlockExemptions(routes, specWriterBlockExempt); len(stale) > 0 {
-		t.Errorf("an exemption of the block check no longer holds:\n\t%s\n"+
-			"Delete the route's line from specWriterBlockExempt, or point it at the route that replaced it.",
-			strings.Join(stale, "\n\t"))
-	}
 }
 
 // TestTheSpecWriterExemptionsStillHold holds each route specWriterExempt names to its reason: the
@@ -343,13 +318,11 @@ func TestTheSpecWriterGuardSeesAPlantedWriter(t *testing.T) {
 
 // specWriterReach is what one route's path runs: each sink it reaches, by method name, with every
 // call on the path that reaches it ("<file>:<line>", sorted); every call on the path that reaches
-// the query revision (specWriterRevision), sorted; whether it calls the check; and whether it calls
-// the block check (specWriterBlockCheck).
+// the query revision (specWriterRevision), sorted; and whether it calls the check.
 type specWriterReach struct {
-	sinks        map[string][]string
-	revises      []string
-	checks       bool
-	checksBlocks bool
+	sinks   map[string][]string
+	revises []string
+	checks  bool
 }
 
 // describe names each sink reach reaches, in order, with the calls that reach it.
@@ -492,14 +465,13 @@ type specWriterWalk struct {
 
 // specWriterStep is what one function's own body runs: the sinks it calls, by method name for a
 // sink of the document service and by the graph's name for a node write (specWriterNodeSinks),
-// with where; where it calls the query revision; whether it calls the check and the block check;
-// and the functions of package api its calls run.
+// with where; where it calls the query revision; whether it calls the check; and the functions of
+// package api its calls run.
 type specWriterStep struct {
-	sinks        map[string][]string
-	revises      []string
-	checks       bool
-	checksBlocks bool
-	next         []*lockFunction
+	sinks   map[string][]string
+	revises []string
+	checks  bool
+	next    []*lockFunction
 }
 
 // reach is what running any of handlers runs.
@@ -514,7 +486,6 @@ func (w *specWriterWalk) reach(handlers []*lockFunction) specWriterReach {
 		walked[fn] = true
 		step := w.step(fn)
 		reach.checks = reach.checks || step.checks
-		reach.checksBlocks = reach.checksBlocks || step.checksBlocks
 		for sink, calls := range step.sinks {
 			for _, call := range calls {
 				if !slices.Contains(reach.sinks[sink], call) {
@@ -551,11 +522,8 @@ func (w *specWriterWalk) step(fn *lockFunction) *specWriterStep {
 	w.steps[fn] = step
 	for _, call := range ownCalls(fn) {
 		name := calledFunctionName(w.graph, call)
-		switch name {
-		case specWriterCheck:
+		if name == specWriterCheck {
 			step.checks = true
-		case specWriterBlockCheck:
-			step.checksBlocks = true
 		}
 		if slices.Contains(specWriterNodeSinks, name) {
 			step.sinks[name] = append(step.sinks[name], w.graph.line(fn.source, call))
@@ -723,83 +691,4 @@ func plantedSpecWriterGraph(t *testing.T) *lockGraph {
 		t.Fatal(err)
 	}
 	return newLockGraph(root, modules, constants)
-}
-
-// specWriterBlockCheck is the check of who writes a requirement, criterion or check block, judged
-// block by block over a write of a document of an issue (refuseSpecWriterOfBlocks, spec_writer.go),
-// written as the call graph names a function.
-const specWriterBlockCheck = "api.refuseSpecWriterOfBlocks"
-
-// specWriterBlockSinks are the sinks (specWriterSinks) whose write takes its text from the caller,
-// and so can create, change, retype, move or remove a requirement, criterion or check block in any
-// document of an issue, the issue's plan among them: an upload's seed and replacement, an edit's
-// batch, an accepted suggestion's replacement and a rebuild from supplied markdown. A route that
-// reaches one passes the block rule of TestEveryRouteThatWritesADocumentChecksItsWriter when its
-// path also calls the block check (specWriterBlockCheck), when its declaration states the person
-// scope, or when specWriterBlockExempt names it. The other sinks write no such block: a version
-// (NamedVersion, SnapshotVersion) holds text written already, a rejected suggestion keeps the text
-// it marked, and an ask's words and states (SetAskBlockText, KeepAskBlockInStep,
-// WriteIssueAskStates) are an ask block's, which holds paragraphs and a bullet list alone
-// (pmdoc.AskContentError).
-var specWriterBlockSinks = []string{"AcceptSuggestion", "ApplyOps", "RebuildDocument", "ReplaceText", "SeedText"}
-
-// issueCreateBlockExemption is why specWriterBlockExempt leaves the issue create without the block
-// check.
-const issueCreateBlockExemption = "a create seeds the new issue's spec, which the check judges whole as the create under a " +
-	"parent of an issue Legion runs (refuseSpecWriter's specWriteCreate), and the empty fragment of its tree artifact; " +
-	"a create under no parent is not judged (spec_writer.go)"
-
-// specWriterBlockExempt names every route that reaches a sink of specWriterBlockSinks and does not
-// call the block check, with the reason it is left. TestEveryRouteThatWritesADocumentChecksItsWriter
-// holds it both ways (unjudgedBlockWriters, staleBlockExemptions).
-var specWriterBlockExempt = map[string]string{
-	"POST /api/v1/issues": issueCreateBlockExemption,
-}
-
-// blockSinks is each sink of specWriterBlockSinks reach reaches, in order.
-func (reach specWriterReach) blockSinks() []string {
-	var reached []string
-	for _, sink := range specWriterBlockSinks {
-		if len(reach.sinks[sink]) > 0 {
-			reached = append(reached, sink)
-		}
-	}
-	return reached
-}
-
-// unjudgedBlockWriters is the block rule's decision over routes, by "<method> <pattern>": each
-// route that reaches a sink of specWriterBlockSinks and neither calls the block check, nor declares
-// the person scope in scopes, nor is named in exempt, with the sinks it reaches.
-func unjudgedBlockWriters(routes map[string]specWriterReach, scopes map[string]routeScopeSet, exempt map[string]string) []string {
-	var unjudged []string
-	for _, name := range slices.Sorted(maps.Keys(routes)) {
-		reach := routes[name]
-		if len(reach.blockSinks()) == 0 || reach.checksBlocks || slices.Contains(scopes[name], model.ScopePerson) {
-			continue
-		}
-		if _, exempted := exempt[name]; exempted {
-			continue
-		}
-		unjudged = append(unjudged, name+": reaches "+reach.describe())
-	}
-	return unjudged
-}
-
-// staleBlockExemptions is each route exempt names that routes does not hold, whose path reaches
-// no sink of specWriterBlockSinks, or whose path calls the block check, with the reason it was
-// exempt.
-func staleBlockExemptions(routes map[string]specWriterReach, exempt map[string]string) []string {
-	var stale []string
-	for _, name := range slices.Sorted(maps.Keys(exempt)) {
-		reach, declared := routes[name]
-		switch {
-		case !declared:
-			stale = append(stale, name+": the server declares no such route ("+exempt[name]+")")
-		case len(reach.blockSinks()) == 0:
-			stale = append(stale, name+": its path writes no document's text ("+exempt[name]+")")
-		case reach.checksBlocks:
-			stale = append(stale, name+": its path calls "+specWriterBlockCheck+" ("+exempt[name]+")")
-		}
-	}
-	return stale
 }

@@ -11,10 +11,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -65,10 +63,9 @@ import (
 //
 // The same check holds every write of a requirement, criterion or check node of an issue Legion
 // runs, and of a value or a relation out of one, on the same terms (refuseSpecWriterOfNode): the
-// state and the settle of such a node (node_state.go), a pointer out of one (writePointer), and
-// every write of a document of the issue - its tree artifact, its plan, any other - whose text
-// creates, changes, retypes, moves or removes one: an upload, an edit and an accepted suggestion
-// (refuseSpecWriterOfBlocks). A plan node, a result, a lens, a finding, a risk and a constraint
+// state and the settle of such a node (node_state.go), a pointer out of one (writePointer), and an
+// edit of the issue's tree artifact that creates, changes, removes or moves one
+// (refuseSpecWriterOfTreeEdit). A plan node, a result, a lens, a finding, a risk and a constraint
 // are no such nodes, and a relation out of one of them into such a node is a relation out of it,
 // so the check passes those writes without a read.
 
@@ -541,185 +538,6 @@ func refuseSpecWriterOfNodeType(ctx context.Context, q queryer, writer specWrite
 		return nil
 	}
 	return refuseSpecWriter(ctx, q, writer, specWrite{act: specWriteNode, issue: key, document: document, node: typ + " " + address})
-}
-
-// specWriterJudgesBlocks reports whether the check judges a write of the stored document artifact
-// block by block (refuseSpecWriterOfBlocks): a document of an issue - its tree artifact, its plan,
-// any other document of it - that the check does not hold whole (specWriterDocumentName). Each
-// block of such a document is a node of the issue's tree, and the issue's spec and Verification
-// queries take every requirement, criterion and check node of that tree, whatever document wrote
-// it (docs' queryDefinitions), so a writer the check refuses writes no such block into any of
-// them. The spec and the Verification document are judged whole, before the write
-// (refuseSpecWriterOfDocument), and a file holds no block.
-func specWriterJudgesBlocks(artifact model.Artifact) bool {
-	if artifact.IssueKey == nil || !readsAsDocument(artifact) {
-		return false
-	}
-	_, held := specWriterDocumentName(artifact)
-	return !held
-}
-
-// specBlockWrite is one write of a document that the check judges block by block
-// (specWriterJudgesBlocks): the writer, the document, and the document's blocks as the write found
-// them, read through documents. A write the check does not judge - a person's, or one of a
-// document it does not judge so - holds judged false and reads nothing.
-type specBlockWrite struct {
-	documents docs.API
-	writer    specWriter
-	artifact  model.Artifact
-	before    []model.ArtifactBlock
-	judged    bool
-}
-
-// specBlocksBefore opens the check of writer's write of the stored document artifact, before the
-// write's document call, on ctx, the document context the caller joined to its transaction
-// (docs.API.Join): where the check judges the write, it joins the document's write
-// (docs.API.JoinWrite) and reads the document's blocks (docs.API.Blocks) from it, so the write
-// that follows applies to the very document they were read from. A write that creates its document
-// is judged by refuseSpecWriterOfSeed instead.
-func (s *server) specBlocksBefore(ctx context.Context, writer specWriter, artifact model.Artifact) (specBlockWrite, error) {
-	write := specBlockWrite{documents: s.deps.Docs, writer: writer, artifact: artifact}
-	write.judged = !writer.person && specWriterJudgesBlocks(artifact)
-	if !write.judged {
-		return write, nil
-	}
-	if err := s.deps.Docs.JoinWrite(ctx, artifact.ID); err != nil {
-		return specBlockWrite{}, err
-	}
-	before, err := s.deps.Docs.Blocks(ctx, artifact.ID)
-	if err != nil {
-		return specBlockWrite{}, err
-	}
-	write.before = before
-	return write, nil
-}
-
-// refuse closes the check once the write's document call has run, before its version, on ctx, the
-// context specBlocksBefore read through: it reads the document's blocks as the write left them and
-// judges them against those it found (refuseSpecWriterOfBlocks), through q, the caller's
-// transaction, after the owner's lock. A refusal returns with the write still in the caller's
-// ledger and transaction, which drop it, so nothing of it is stored and no event is appended. A
-// write the check does not judge reads nothing.
-func (write specBlockWrite) refuse(ctx context.Context, q queryer) error {
-	if !write.judged {
-		return nil
-	}
-	after, err := write.documents.Blocks(ctx, write.artifact.ID)
-	if err != nil {
-		return err
-	}
-	return refuseSpecWriterOfBlocks(ctx, q, write.writer, write.artifact, write.before, after)
-}
-
-// refuseSpecWriterOfSeed is the check of writer's write that creates the document artifact with
-// seeded, the tree of the markdown its seed stored (docs.API.SeedText), as the write read it back
-// or the caller parsed it, for a document the check judges block by block
-// (specWriterJudgesBlocks): the document held no block before, so each block of a type the check
-// holds is one the write created (refuseSpecWriterOfBlocks). Its blocks are read from that tree
-// (docs.TypedBlocksOf), since a seed appends its update to the store with no fork of the
-// transaction holding it, and the document's own read (docs.API.Blocks) finds none of them there.
-// It reads nothing for a person, nor for a document the check does not judge so.
-func refuseSpecWriterOfSeed(ctx context.Context, q queryer, writer specWriter, artifact model.Artifact, seeded *pmdoc.Node) error {
-	if writer.person || !specWriterJudgesBlocks(artifact) {
-		return nil
-	}
-	_, after, err := docs.TypedBlocksOf(seeded)
-	if err != nil {
-		return err
-	}
-	return refuseSpecWriterOfBlocks(ctx, q, writer, artifact, nil, after)
-}
-
-// refuseSpecWriterOfBlocks is the check of a write of a document of an issue that left its blocks,
-// as the document service reads them (docs.API.Blocks), from before to after: the check of who
-// writes a requirement, criterion or check node (refuseSpecWriterOfNodeType) for the first block
-// of those types (specWriterNodeDocuments) the write wrote (specNodeWritten), named by its type and
-// its dispatch:// address. A write that wrote none of them - a paragraph, a plan node, a relation
-// out of one of those into such a node - passes with no read.
-func refuseSpecWriterOfBlocks(ctx context.Context, q queryer, writer specWriter, artifact model.Artifact, before, after []model.ArtifactBlock) error {
-	block, written := specNodeWritten(before, after)
-	if !written {
-		return nil
-	}
-	document := refs.ArtifactRef(artifact.IssueKey, artifact.Project, artifact.SessionID, artifact.Slug, artifact.Kind, artifact.Primary)
-	return refuseSpecWriterOfNodeType(ctx, q, writer, *artifact.IssueKey, block.Type, refs.BlockRef(document, block.ID))
-}
-
-// specBlockPlace is what a write of a document may change of one of its blocks: its type, its
-// token - its words, its attributes and every block it holds (docs' block tokens) - the block that
-// holds it, "" for none, and its index among the blocks of the types the check holds
-// (specWriterNodeDocuments), -1 for a block of another type.
-type specBlockPlace struct {
-	block  model.ArtifactBlock
-	holder string
-	index  int
-}
-
-// specBlockPlaces is each block of blocks, by id, with its place. blocks are in document order,
-// each block before what it holds, and a block holds each block whose markdown its own encloses, so
-// a block's holder is the nearest earlier block that encloses it. A second block under one id,
-// which a write refuses to write, keeps the first's place.
-func specBlockPlaces(blocks []model.ArtifactBlock) map[string]specBlockPlace {
-	places := make(map[string]specBlockPlace, len(blocks))
-	open := make([]model.ArtifactBlock, 0, 8)
-	held := 0
-	for _, block := range blocks {
-		for len(open) > 0 && (block.From < open[len(open)-1].From || block.To > open[len(open)-1].To) {
-			open = open[:len(open)-1]
-		}
-		place := specBlockPlace{block: block, index: -1}
-		if len(open) > 0 {
-			place.holder = open[len(open)-1].ID
-		}
-		if _, checked := specWriterNodeDocuments[block.Type]; checked {
-			place.index = held
-			held++
-		}
-		if _, placed := places[block.ID]; !placed {
-			places[block.ID] = place
-		}
-		open = append(open, block)
-	}
-	return places
-}
-
-// specNodeWritten is the first block of a type the check holds (specWriterNodeDocuments) that a
-// write of a document wrote, where before and after are the document's blocks as the write found
-// and left them, and whether there is one: a block of such a type that the write created, or one
-// it removed, retyped from or to such a type, gave another token, put under another block, or
-// moved among the blocks of those types the document holds both before and after the write. A
-// block of another type that it creates, changes or moves is none of these, even one holding a
-// pointer at such a block, which is a relation out of that block.
-func specNodeWritten(before, after []model.ArtifactBlock) (model.ArtifactBlock, bool) {
-	was, is := specBlockPlaces(before), specBlockPlaces(after)
-	var wasOrder, isOrder []string
-	for _, block := range after {
-		place := is[block.ID]
-		if place.block.From != block.From || place.index < 0 {
-			continue
-		}
-		prior, kept := was[block.ID]
-		if !kept || prior.block.Type != block.Type || prior.block.Token != block.Token || prior.holder != place.holder {
-			return block, true
-		}
-		isOrder = append(isOrder, block.ID)
-	}
-	for _, block := range before {
-		place := was[block.ID]
-		if place.block.From != block.From || place.index < 0 {
-			continue
-		}
-		if now, kept := is[block.ID]; !kept || now.index < 0 {
-			return block, true
-		}
-		wasOrder = append(wasOrder, block.ID)
-	}
-	for index, id := range isOrder {
-		if wasOrder[index] != id {
-			return is[id].block, true
-		}
-	}
-	return model.ArtifactBlock{}, false
 }
 
 // refuseSpecWriterOfAsk is the check of a write that settles a block ask's closed state into its

@@ -597,10 +597,9 @@ func TestOnlyAPersonOrAnArchitectWritesASpecNode(t *testing.T) {
 			c1, checkControlOf(agreed.Nodes[held].Text), nodeWriterStrongControl)
 	}
 
-	// R28's writer check comes before R32's, which shows on DELETE alone (requireDeleteOrder); and
-	// it holds every document of the issue, its plan among them (requirePlanHeld).
+	// R28's writer check comes before R32's, which shows on DELETE alone: the worker's delete of the
+	// criterion k1, whose subtree holds d1, alice's decision, which she moved under it above.
 	rig.requireDeleteOrder(t)
-	rig.requirePlanHeld(t)
 }
 
 // requireDeleteOrder holds the order of R28's writer check and R32's refusal on DELETE
@@ -649,63 +648,4 @@ func (rig *nodeWriterRig) requireDeleteOrder(t *testing.T) {
 		return
 	}
 	t.Logf("%s refuses worker %s its write of %s with R28's code, before R32's: %s", write.route, rig.worker.session, write.node, refusal.Error)
-}
-
-// requirePlanHeld holds R28's writer check to every document of the issue that it does not hold
-// whole, the plan among them: the plan is a fragment of the issue's room, and the issue's spec and
-// Verification queries take each requirement and check node its blocks write. The worker's upload
-// of plan.md holding a requirement, which would create the plan, is refused 403
-// DOCUMENT_WRITER_NOT_ARCHITECT and stores nothing; its upload of the plan with a paragraph alone is
-// taken; its upload of a new version holding a requirement, and its edit of the plan adding a check,
-// are each refused the same; each refusal leaves the store's graph_tuples and the issue's
-// artifact_versions and events as it found them, else the test prints `<route> let the worker write
-// <node>` with the answer and the counts. The architect's edit of the plan adding a check, and the
-// person's upload of the plan holding a requirement, are each taken, else the test prints `<route>
-// refused <writer> its write of <node>`.
-func (rig *nodeWriterRig) requirePlanHeld(t *testing.T) {
-	t.Helper()
-	const uploadRoute, editRoute = "POST /api/v1/issues/{key}/artifacts", "POST /api/v1/artifacts/{id}/edits"
-	owner := "/api/v1/issues/" + rig.issue
-	requirement := func(id, words string) string {
-		return ":::requirement{#" + id + " serves=\"dispatch://CORE-1/spec#b-k1\"}\n" + words + "\n:::\n"
-	}
-	upload := func(as nodeWriterAs, node, content string) nodeWrite {
-		return nodeWrite{route: uploadRoute, node: node, send: func(t *testing.T) *httptest.ResponseRecorder {
-			return rig.send(t, as, http.MethodPost, owner+"/artifacts", map[string]any{
-				"name": "plan.md", "content": content, "precondition": uploadBaseNamed(t, rig.handler, owner+"/artifacts", "plan.md"),
-			})
-		}}
-	}
-	var plan string
-	edit := func(as nodeWriterAs, node, markdown string) nodeWrite {
-		return nodeWrite{route: editRoute, node: node, send: func(t *testing.T) *httptest.ResponseRecorder {
-			return rig.send(t, as, http.MethodPost, "/api/v1/artifacts/"+plan+"/edits", map[string]any{"ops": []map[string]any{{
-				"op": "insert", "after": "end", "markdown": markdown,
-			}}})
-		}}
-	}
-	taken := func(as nodeWriterAs, write nodeWrite, status int) *httptest.ResponseRecorder {
-		t.Helper()
-		response := write.send(t)
-		rig.quiet(t)
-		if response.Code != status {
-			t.Errorf("%s refused %s its write of %s: status=%d body=%s", write.route, as.name, write.node, response.Code, clippedBody(response))
-		}
-		return response
-	}
-
-	rig.requireRefused(t, rig.worker, upload(rig.worker, "requirement rw of a new plan.md",
-		requirement("rw", "The worker's plan holds a rule.")), http.StatusForbidden, specWriterRefusalCode)
-	created := taken(rig.worker, upload(rig.worker, "a paragraph of a new plan.md", "The worker's plan.\n"), http.StatusCreated)
-	if plan = decodeBody[uploadedArtifact](t, created).Artifact.ID; plan == "" {
-		t.Fatalf("the worker's upload of plan.md answers no artifact: body=%s", clippedBody(created))
-	}
-	rig.requireRefused(t, rig.worker, upload(rig.worker, "requirement rw of plan.md's new version",
-		"The worker's plan.\n\n"+requirement("rw", "The worker's plan holds a rule.")), http.StatusForbidden, specWriterRefusalCode)
-	rig.requireRefused(t, rig.worker, edit(rig.worker, "check cw of plan.md",
-		nodeWriterCheckBlock("cw", "r1", nodeWriterStrongControl, "The worker's plan checks a rule.")), http.StatusForbidden, specWriterRefusalCode)
-	taken(rig.architect, edit(rig.architect, "check ca of plan.md",
-		nodeWriterCheckBlock("ca", "r1", nodeWriterStrongControl, "The architect's plan checks a rule.")), http.StatusOK)
-	taken(rig.person, upload(rig.person, "requirement rp of plan.md's new version",
-		"The person's plan.\n\n"+requirement("rp", "The person's plan holds a rule.")), http.StatusCreated)
 }
