@@ -60,10 +60,10 @@ func TestBlockSchemaRouteServesEmbeddedSchema(t *testing.T) {
 		!slices.Equal(merges.Choices, []string{"true", "false"}) || merges.Since != 11 || merges.CreatableSince != 12 {
 		t.Fatalf("plan_task attribute merges = %+v (declared %v), want an enum of true and false, read from version 11 and created from 12", merges, declared)
 	}
-	// The fields of a change request (D2 of the work-units plan), each read from version 12 and
-	// created from version 13: a statement's kind, a check's statement, and the conclusion of D6,
-	// with the approved statement it concludes about, the kind of difference it found, R28's four,
-	// and whether it names no statement.
+	// The fields of a change request of The Spec, each read from version 12 and created from
+	// version 13: a statement's kind, a check's statement, and a conclusion, what a change found,
+	// with the approved statement it concludes about, which of the four kinds of difference it
+	// found, and whether it names no statement.
 	if kind, declared := schema.Types[2].Attributes.Lookup("kind"); !declared || kind.Kind != pmdoc.BlockAttributeEnum ||
 		!slices.Equal(kind.Choices, []string{"behavior", "structure", "property"}) || kind.Since != 12 || kind.CreatableSince != 13 {
 		t.Fatalf("requirement attribute kind = %+v (declared %v), want an enum of behavior, structure and property, read from version 12 and created from 13", kind, declared)

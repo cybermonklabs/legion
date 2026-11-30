@@ -159,3 +159,31 @@ func TestClassifyComparesEachNodeWithTheApprovedVersionItsBaseNames(t *testing.T
 		t.Errorf("the problems are %+v, want the removal of a-removal-of-nothing", problems)
 	}
 }
+
+// An approved version whose only problem is one of the schema reads as its one node, as
+// specgraph's reader of the approved spec reads it: an approved check with no failing example is
+// still the node a change names at its base. A version with a problem of the reader holds no node.
+func TestVersionNodeReadsAVersionWhoseOnlyProblemIsOfTheSchema(t *testing.T) {
+	t.Parallel()
+	check := specgraph.Check{ID: "c-sent", Serves: "a-bill-is-sent", Subject: specgraph.SubjectCode, Procedure: specgraph.ProcedureAgent,
+		Claim: "A sent bill reads sent.", ProcedureText: "An agent sends a bill and reads it."}
+	document, err := check.Print()
+	if err != nil {
+		t.Fatalf("print the check: %v", err)
+	}
+	// The case itself: the document's one problem is the schema's missing failing example.
+	if _, problems := specgraph.Parse(map[string][]byte{"approved": []byte(document)}); len(problems) != 1 ||
+		problems[0].Rule != "schema" || problems[0].Detail != "schema: node: missing property 'failing_example'" {
+		t.Fatalf("the document %q reads the problems %+v, want the one of the schema's missing failing example", document, problems)
+	}
+	node, err := VersionNode("c-sent", specgraph.ApprovedVersion{Version: 1, Document: document})
+	if err != nil {
+		t.Fatalf("VersionNode: %v", err)
+	}
+	if node.Digest() != check.Digest() {
+		t.Errorf("version 1 reads as %+v, want the check %+v", node, check)
+	}
+	if _, err := VersionNode("c-sent", specgraph.ApprovedVersion{Version: 2, Document: document + "surprise: true\n"}); err == nil {
+		t.Errorf("VersionNode reads a version with a key the node takes no field for, want an error")
+	}
+}

@@ -1,11 +1,11 @@
 kind: Added
 body: |-
   The Dispatch issue page draws the two typed blocks that block schema version 12 reads, and
-  creates neither before version 13. A
-  `component` block, a part of the software or an interface between two parts, is a row of the
-  Spec filter beside the statements, in a block's colour, and the Spec filter still counts the
-  statements alone. A `conclusion` block, what a change found, is a row of the conversation and
-  of no filter. Neither holds the outline open, and each has its own glyph. The page has a label
+  creates neither before version 13. A `component` block, a part of the software or an interface
+  between two parts, is a row of the conversation, in a block's colour, until a later change
+  draws it in the Spec filter among the statements it is about; the Spec filter draws and counts
+  the statements alone. A `conclusion` block, what a change found, is a row of the conversation
+  and of no filter. Neither holds the outline open, and each has its own glyph. The page has a label
   for each attribute name that version 12 reads: `about`, `base`, `difference`, `job`, `joins`,
   `name`, `no_statement`, `procedure`, `removes`, `runner`, `selector`, `statement`, `supports`,
   `time_limit` and `under`.

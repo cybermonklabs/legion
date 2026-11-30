@@ -4560,7 +4560,7 @@ Migration `20261129030553` requires `20261128205540` to be applied first.
 It adds `plan_task`'s `merges` attribute node, read from version 11 and created from version 12, and moves every block type to version 11.
 This makes `owner` creatable without changing its node.
 Migration `20261130044849` requires `20261129030553` to be applied first.
-It adds the attribute nodes of a change request (`requirement`'s `kind`, `under`, `supports`, `about`, `base` and `removes`, `check`'s `statement`, `procedure`, `runner`, `selector`, `job`, `time_limit`, `base` and `removes`), makes `component` a block type, adds the block type `conclusion`, each read from version 12 and created from version 13, and moves every block type to version 12.
+It adds the attribute nodes of a change request (`requirement`'s `kind`, `under`, `supports`, `about`, `base` and `removes`, `check`'s `statement`, `procedure`, `runner`, `selector`, `job`, `time_limit`, `base` and `removes`), makes `component` a block type with its attribute nodes `name`, `kind`, `under`, `joins`, `base` and `removes`, adds the block type `conclusion` with its attribute nodes `statement`, `difference` and `no_statement`, each read from version 12 and created from version 13, and moves every block type to version 12.
 This makes `merges` creatable without changing its node.
 
 ### The view over the store
