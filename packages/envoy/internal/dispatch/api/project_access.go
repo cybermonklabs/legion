@@ -315,8 +315,8 @@ func (s *server) writeAccessGroup(w http.ResponseWriter, r *http.Request) {
 			appended = events
 			return err
 		}
-		group, event, err := access.PutGroup(ctx, tx, s.deps.Events, name, owner, input.Members, by)
-		answer, appended = group, []model.Event{event}
+		group, events, err := access.PutGroup(ctx, tx, s.deps.Events, name, owner, input.Members, by)
+		answer, appended = group, events
 		return err
 	}); err != nil {
 		s.writeAccessError(w, r, err)

@@ -1144,19 +1144,21 @@ func canonicalGroupMembers(members []string) ([]string, error) {
 
 // PutGroup makes group name, or writes it again: its owner, a full member, and exactly members,
 // each a person, a limited member as a full one: a group admits each of its members as a direct
-// listing does (store.PersonSeesProjectSQL). It appends access_group.changed in tx. Who may write
+// listing does (store.PersonSeesProjectSQL). If its members change, it appends one
+// project.access_changed for each project whose list names the group, in key order, and then
+// access_group.changed, all in tx. Otherwise it appends only access_group.changed. Who may write
 // the group is the caller's to decide first. A write that makes the group, or gives it to another
 // owner, is refused with ErrGroupsPerOwnerFull when that owner holds model.MaxGroupsPerOwner groups
 // already (roomForAGroup); a write that keeps the owner is not. Each member it takes out of the
 // group who no longer sees a project whose list names the group leaves that project on every
 // session tied to them as a project it reached (store.RecordReachedProjects).
 // A limited member who loses a project also gets a machine-login revocation.
-func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner string, members []string, by model.Actor) (model.AccessGroup, model.Event, error) {
+func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner string, members []string, by model.Actor) (model.AccessGroup, []model.Event, error) {
 	if !ValidGroupName(name) {
-		return model.AccessGroup{}, model.Event{}, fmt.Errorf("%w: %q is no group name", ErrPrincipalInput, name)
+		return model.AccessGroup{}, nil, fmt.Errorf("%w: %q is no group name", ErrPrincipalInput, name)
 	}
 	if err := LockGroupName(ctx, tx, name); err != nil {
-		return model.AccessGroup{}, model.Event{}, err
+		return model.AccessGroup{}, nil, err
 	}
 	people, memberErr := canonicalGroupMembers(members)
 	var listing []string
@@ -1164,30 +1166,30 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 		var err error
 		listing, err = lockGroupProjects(ctx, tx, name)
 		if err != nil {
-			return model.AccessGroup{}, model.Event{}, err
+			return model.AccessGroup{}, nil, err
 		}
 	}
 	ownerLogin, err := OwnerAllowed(ctx, tx, owner)
 	if err != nil {
-		return model.AccessGroup{}, model.Event{}, err
+		return model.AccessGroup{}, nil, err
 	}
 	if memberErr != nil {
-		return model.AccessGroup{}, model.Event{}, memberErr
+		return model.AccessGroup{}, nil, memberErr
 	}
 	held, err := ReadGroupOwner(ctx, tx, name)
 	if err != nil && !errors.Is(err, ErrGroupNotFound) {
-		return model.AccessGroup{}, model.Event{}, err
+		return model.AccessGroup{}, nil, err
 	}
 	if held != ownerLogin {
 		if err := roomForAGroup(ctx, tx, ownerLogin); err != nil {
-			return model.AccessGroup{}, model.Event{}, err
+			return model.AccessGroup{}, nil, err
 		}
 	}
 	var revocations []string
 	if len(listing) != 0 {
 		revocations, err = removalPeople(ctx, tx, "", PrincipalGroup, name, people, true)
 		if err != nil {
-			return model.AccessGroup{}, model.Event{}, err
+			return model.AccessGroup{}, nil, err
 		}
 	}
 	var created bool
@@ -1196,45 +1198,70 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 		on conflict (name) do update set owner = excluded.owner
 		returning xmax = 0
 	`, name, ownerLogin).Scan(&created); err != nil {
-		return model.AccessGroup{}, model.Event{}, fmt.Errorf("write group %s: %w", name, err)
+		return model.AccessGroup{}, nil, fmt.Errorf("write group %s: %w", name, err)
 	}
-	// Read the members it removed for the session reach record.
-	var gone []string
+	// Detect membership changes and keep the removed members for the session reach record.
+	var gone, added []string
 	if err := tx.QueryRow(ctx, `
 		with gone as (
 			delete from access_group_members where group_name = $1 and person <> all($2)
 			returning person
-		), kept as (
+		), added as (
 			insert into access_group_members (group_name, person)
 			select $1, person from unnest($2::text[]) as person
 			on conflict do nothing
+			returning person
 		)
-		select array(select gone.person from gone)
-	`, name, people).Scan(&gone); err != nil {
-		return model.AccessGroup{}, model.Event{}, fmt.Errorf("write the members of group %s: %w", name, err)
+		select array(select gone.person from gone), array(select added.person from added)
+	`, name, people).Scan(&gone, &added); err != nil {
+		return model.AccessGroup{}, nil, fmt.Errorf("write the members of group %s: %w", name, err)
 	}
 	group, err := ReadGroup(ctx, tx, name)
 	if err != nil {
-		return model.AccessGroup{}, model.Event{}, err
+		return model.AccessGroup{}, nil, err
 	}
 	change := model.AccessGroupUpdated
 	if created {
 		change = model.AccessGroupCreated
 	}
-	event, err := ev.Append(ctx, tx, groupChangeEvent(name, change, by))
-	if err != nil {
-		return model.AccessGroup{}, model.Event{}, fmt.Errorf("append access_group.changed: %w", err)
+	var projects []string
+	if len(gone) > 0 || len(added) > 0 {
+		projects = listing
+		slices.Sort(projects)
+	}
+	appended := make([]model.Event, len(projects)+1)
+	projectEventIDs := make([]int64, len(projects))
+	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		for index, project := range projects {
+			event := projectChangeEvent(project, model.AccessGroupMembersChanged, by)
+			if err := ev.QueueAppend(batch, event, func(written model.Event) {
+				appended[index] = written
+				projectEventIDs[index] = written.ID
+			}); err != nil {
+				return err
+			}
+		}
+		return ev.QueueAppend(batch, groupChangeEvent(name, change, by), func(written model.Event) {
+			appended[len(projects)] = written
+		})
+	}); err != nil {
+		return model.AccessGroup{}, nil, fmt.Errorf("append the events of group %s's write: %w", name, err)
+	}
+	if len(projectEventIDs) > 0 {
+		if err := recordProjectChanges(ctx, tx, projectEventIDs, name); err != nil {
+			return model.AccessGroup{}, nil, err
+		}
 	}
 	if err := store.AnnounceAccessChange(ctx, tx); err != nil {
-		return model.AccessGroup{}, model.Event{}, err
+		return model.AccessGroup{}, nil, err
 	}
 	if err := recordRemovalRevocations(ctx, tx, revocations); err != nil {
-		return model.AccessGroup{}, model.Event{}, err
+		return model.AccessGroup{}, nil, err
 	}
 	if err := store.RecordReachedProjects(ctx, tx, listing, gone); err != nil {
-		return model.AccessGroup{}, model.Event{}, err
+		return model.AccessGroup{}, nil, err
 	}
-	return group, event, nil
+	return group, appended, nil
 }
 
 // roomForAGroup answers nil when owner may hold one more group, and ErrGroupsPerOwnerFull when they
