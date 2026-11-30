@@ -1,6 +1,7 @@
 import { ACTION_WORDS } from "../web/src/features/issue-page/approval-chip-box";
 import { statusGlyph } from "../web/src/features/issue-page/issue-status";
 import { CONTROL_LABELS, STATE_LINES } from "../web/src/features/issue-page/page-words";
+import { COPY_FALLBACK_ATTRIBUTE } from "../web/src/lib/clipboard";
 import {
   createAsk,
   createIssue,
@@ -71,6 +72,7 @@ import {
 import { onBody } from "./keyboard-issue";
 import { boxesApart } from "./layout";
 import { answeredPost, holdPosts, navigateInApp } from "./sends";
+import { settledState } from "./settled";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
@@ -3722,13 +3724,14 @@ test("Copy issue key pressed again by Enter while its write is out makes no seco
 });
 
 // Copy issue key keeps the focus on its button while its write is out (the row above), and gives a
-// focus that fell to the body back only where `copyText`'s fallback, the temporary text box the
-// copy focuses and removes, took it (`CopyButton`): this clipboard takes the write, so no box ever
-// runs. Here the reader moves to the parent's link in Details while the write is held, and the
-// parent is then cleared in Dispatch: the page reads the issue again through its live feed, the
-// link goes, and the focus falls to the body, where the write landing leaves it, scrolling
-// nothing. A copy that took any focus on the body as its write landed for the copy's own would
-// move it back to Copy issue key, the last element of the focus's trail still on the page.
+// focus that fell to the body back only to the control `copyText`'s fallback, the temporary text
+// box the copy focuses and removes, took it from (`CopyButton`): this clipboard takes the write,
+// so no box ever runs. Here the reader moves to the parent's link in Details while the write is
+// held, and the parent is then cleared in Dispatch: the page reads the issue again through its
+// live feed, the link goes, and the focus falls to the body, where the write landing leaves it,
+// scrolling nothing. A copy that took any focus on the body as its write landed for the copy's
+// own would move it back to Copy issue key, the one control the focus was on during the copy
+// that is still on the page.
 // Details is opened before the press, by its key from the page's body, so the header's keeper
 // watches no Details for the press.
 // SLOW(>=2s): one load with a clipboard that holds its writes, Details opened, and the held write
@@ -3765,6 +3768,71 @@ test("a copy of the issue key that lands after a live update took away the contr
     await clipboard.land();
     await expect(copied, "Copy issue key drew no Copied once its write landed").toBeVisible();
     await expectStillOnBody(page, offsets, before, "the copy's write landed");
+  });
+});
+
+// The row above, with a clipboard that refuses the held write rather than taking it. The refusal
+// comes once the live update has taken the parent's link away and the focus has fallen to the
+// body, so `copyText` copies through its fallback, whose text box takes the focus from the body
+// and leaves the page. The box took the focus from no control, so the copy gives none back: the
+// focus stays on the body, and nothing scrolls. A copy that gave the box's focus back to a
+// control the focus was on during the copy would move it to Copy issue key, the one still on the
+// page. Headless Chromium's `document.execCommand("copy")` may copy or refuse, so the row waits
+// for whichever line the button draws, Copied or Copy failed.
+// SLOW(>=2s): one load with a clipboard that holds its writes, Details opened, and the held write
+// refused across a write made in Dispatch, which the page reads through its live feed, with two
+// frames before the focus is read again.
+test("a copy of the issue key whose clipboard refuses after a live update took away the control the reader moved to leaves the focus on the body", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedHeader, async (page, seeded) => {
+    const clipboard = await holdClipboard(page);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectOpeningLanded(page);
+    await expectHeaderDrawn(page);
+    await openDetails(page);
+    const header = issueHeader(page);
+    const copy = header.getByRole("button", { name: new RegExp(`^Copy issue key ${seeded.key} `) });
+    const copied = header.getByText("Copied", { exact: true });
+    const failed = header.getByText(/^Copy failed - /);
+    await copy.focus();
+    await expect(copy).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => clipboard.writes(), {
+        message: "Enter on Copy issue key wrote nothing to the clipboard",
+      })
+      .toBe(1);
+    await expect(copied, "Copy issue key drew Copied while its write was held").toHaveCount(0);
+
+    await liveUpdateTakesTheParentLink(page, seeded.key, seeded.parentKey);
+    await nextFrames(page);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+    // What each focus the fallback's text box takes was taken from. A box that takes no focus,
+    // or takes it from a control, would leave this row nothing to prove, so it fails here.
+    const boxTookFrom = await page.evaluateHandle((attribute) => {
+      const from: string[] = [];
+      document.addEventListener("focusin", (event) => {
+        if (!(event.target instanceof Element) || !event.target.hasAttribute(attribute)) return;
+        const taken = event.relatedTarget;
+        from.push(taken instanceof Element ? taken.outerHTML : "the body");
+      });
+      return from;
+    }, COPY_FALLBACK_ATTRIBUTE);
+
+    await clipboard.refuse();
+    await settledState("Copy issue key's line once its clipboard refused", [
+      ["Copied", copied],
+      ["Copy failed", failed],
+    ]);
+    expect(
+      await boxTookFrom.evaluate((from) => [...from]),
+      "the fallback's text box took the focus from a control, or took none"
+    ).toEqual(["the body"]);
+    await expectStillOnBody(page, offsets, before, "the copy's clipboard refused");
+    await expect(copy, "the refused copy moved the focus to Copy issue key").not.toBeFocused();
   });
 });
 

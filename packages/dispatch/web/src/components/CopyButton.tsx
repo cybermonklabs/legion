@@ -47,19 +47,19 @@ export function CopyButton({
   // Inside `NoTooltips` the clipboard write is the button's own write. From a press until `status`
   // leaves `idle` the copy is out: the button carries `aria-disabled` (never `disabled`, which
   // would drop the focus to the page's body in a browser) and a press of it does nothing. The
-  // press records where the focus is meanwhile: its button, then each element the focus lands on
-  // after it. `copyText`'s fallback, which runs where the clipboard is missing or refuses, puts
-  // the focus in a temporary text box (`COPY_FALLBACK_ATTRIBUTE`) and removes it, which leaves the
-  // focus on the document (`focusOnDocument`); the focus then goes back to the last of those still
-  // on the page, the button or wherever the reader moved it while the copy was out: right after
-  // `copy` returns, where the fallback ran at once, and once `status` leaves `idle`, where it ran
-  // after the clipboard refused. Only that box makes a focus on the document the copy's own: a
-  // live update that took away a control the reader moved to while the copy was out, or a click
-  // on plain text, leaves the focus there too, and it stays there, so the focus goes back only
-  // where the last element the focus landed on is the box and it has left the page. A press
-  // clears `status` first, so a copy that lands "Copied" while the last one still shows it changes
-  // `status` too. The copy is no longer out then and the press is forgotten, so the next press
-  // copies again. A focus anywhere else is left where it is.
+  // press follows the focus meanwhile (`followFocus`). `copyText`'s fallback, which runs where
+  // the clipboard is missing or refuses, puts the focus in a temporary text box
+  // (`COPY_FALLBACK_ATTRIBUTE`) and removes it, which leaves the focus on the document
+  // (`focusOnDocument`). That loss is the copy's own, so the focus goes back to the control the
+  // box took it from, the button or the control the reader moved it to while the copy was out,
+  // where that control was on the page as the box took the focus and still is: right after `copy`
+  // returns, where the fallback ran at once, and once `status` leaves `idle`, where it ran after
+  // the clipboard refused. A box that took the focus from the body took it from no control, and
+  // the focus stays on the body: a live update that took away a control the reader moved to
+  // while the copy was out, or a click on plain text, left it there before the box ran. A press
+  // clears `status` first, so a copy that lands "Copied" while the last one still shows it
+  // changes `status` too. The copy is no longer out then and the press is forgotten, so the next
+  // press copies again. A focus anywhere else is left where it is.
   const trail = useRef<FocusTrail | null>(null);
   const [copyOut, setCopyOut] = useState(false);
   useEffect(() => {
@@ -94,7 +94,7 @@ export function CopyButton({
             copy(text);
             return;
           }
-          trail.current = followFocus(event.currentTarget);
+          trail.current = followFocus();
           setCopyOut(true);
           reset();
           copy(text);
@@ -155,36 +155,51 @@ export function CopyButton({
   );
 }
 
-/** Where the focus has been since a copy was pressed, its button first, and what stops the
- *  record. */
+/** Where the focus has gone since a copy was pressed, and what stops the record. */
 interface FocusTrail {
-  readonly focused: HTMLElement[];
+  /** The control `copyText`'s fallback box took the focus from, where it was on the page as the
+   *  box took the focus; null where the box took it from the body, or has taken none. */
+  readonly from: HTMLElement | null;
+  /** The element the focus last landed on, or null where it has landed on none since the press. */
+  readonly last: HTMLElement | null;
   readonly stop: () => void;
 }
 
-/** Records, from `button` on, each element the focus lands on, until `stop`. */
-function followFocus(button: HTMLElement): FocusTrail {
-  const focused = [button];
+/** Records, from a press on, the element the focus last lands on and, each time `copyText`'s
+ *  fallback box takes the focus, the control the box took it from, until `stop`. The box's
+ *  `focusin` names that control (`relatedTarget`), and names none where the focus was on the
+ *  body. A named control that has left the page, which a live update can take away with no
+ *  event, counts as the body too. */
+function followFocus(): FocusTrail {
+  let from: HTMLElement | null = null;
+  let last: HTMLElement | null = null;
   const record = (event: FocusEvent) => {
-    if (event.target instanceof HTMLElement) focused.push(event.target);
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return;
+    last = target;
+    if (!target.hasAttribute(COPY_FALLBACK_ATTRIBUTE)) return;
+    const taken = event.relatedTarget;
+    from = taken instanceof HTMLElement && taken.isConnected ? taken : null;
   };
   document.addEventListener("focusin", record);
-  return { focused, stop: () => document.removeEventListener("focusin", record) };
+  return {
+    get from() {
+      return from;
+    },
+    get last() {
+      return last;
+    },
+    stop: () => document.removeEventListener("focusin", record),
+  };
 }
 
-/** Puts a focus on the document back on the last element of `trail` still on the page, where the
- *  last element the focus landed on is `copyText`'s fallback box (`COPY_FALLBACK_ATTRIBUTE`) and
- *  it has left the page: the copy took the focus then. A focus on the document after any other
- *  element, which no act of the copy's put there, and a focus anywhere else stay where they are. */
+/** Gives a focus on the document back to the control `copyText`'s fallback box took it from,
+ *  where the last element the focus landed on is that box and it has left the page, and the
+ *  control is still on it: the copy took the focus from there. A box that took the focus from
+ *  the body gives none back. A focus on the document after any other element, which no act of
+ *  the copy's put there, and a focus anywhere else stay where they are. */
 function returnFocus(trail: FocusTrail): void {
-  const last = trail.focused.at(-1);
-  if (last === undefined || last.isConnected || !last.hasAttribute(COPY_FALLBACK_ATTRIBUTE)) return;
-  if (!focusOnDocument()) return;
-  for (let index = trail.focused.length - 1; index >= 0; index -= 1) {
-    const element = trail.focused[index];
-    if (element?.isConnected) {
-      element.focus();
-      return;
-    }
-  }
+  const { from, last } = trail;
+  if (last === null || last.isConnected || !last.hasAttribute(COPY_FALLBACK_ATTRIBUTE)) return;
+  if (from?.isConnected && focusOnDocument()) from.focus();
 }

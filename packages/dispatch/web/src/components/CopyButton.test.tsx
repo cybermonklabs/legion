@@ -1,10 +1,12 @@
 import { expect, jest, spyOn, test } from "bun:test";
 import { act, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 
 import { realClock } from "../__tests__/fake-clock";
 import { userOnFakeClock } from "../__tests__/user";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
+import { COPY_FALLBACK_ATTRIBUTE } from "../lib/clipboard";
 import { CopyButton } from "./CopyButton";
 
 function withClipboard(
@@ -16,6 +18,56 @@ function withClipboard(
   return run().finally(() => {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: original });
   });
+}
+
+/** A command `document.execCommand` was given, and whether `copyText`'s fallback box held the
+ *  focus as it was. */
+interface FallbackCommand {
+  boxFocused: boolean;
+  command: string;
+}
+
+/** Runs `run` with `copyText`'s fallback as a browser runs it: the temporary text box's `select()`
+ *  takes the focus, and `document.execCommand` copies. Each command it is given is recorded in
+ *  `commands`. */
+async function withCopyFallback(
+  run: (commands: FallbackCommand[]) => Promise<void>
+): Promise<void> {
+  const originalExecCommand = document.execCommand;
+  const commands: FallbackCommand[] = [];
+  Object.defineProperty(document, "execCommand", {
+    configurable: true,
+    value: (command: string) => {
+      const boxFocused = document.activeElement?.hasAttribute(COPY_FALLBACK_ATTRIBUTE) ?? false;
+      commands.push({ boxFocused, command });
+      return true;
+    },
+  });
+  // A browser's `select()` focuses the text box; happy-dom's only selects its text.
+  const select = spyOn(HTMLTextAreaElement.prototype, "select").mockImplementation(function (
+    this: HTMLTextAreaElement
+  ) {
+    this.focus();
+  });
+  try {
+    await run(commands);
+  } finally {
+    select.mockRestore();
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      value: originalExecCommand,
+    });
+  }
+}
+
+/** The copy button inside `NoTooltips`, with another control after it while `elsewhere` holds. */
+function copyBeside(elsewhere: boolean): ReactNode {
+  return (
+    <NoTooltips>
+      <CopyButton value="LEGION-2" what="issue key" />
+      {elsewhere ? <button type="button">Elsewhere</button> : null}
+    </NoTooltips>
+  );
 }
 
 test("CopyButton writes its value, confirms briefly, and returns to idle", async () => {
@@ -91,8 +143,8 @@ test("CopyButton reports a failure when neither clipboard path can copy", async 
   }
 });
 
-// Inside `NoTooltips` a copy gives a focus on the body back only where `copyText`'s fallback box
-// took it and left the page. Here the clipboard answers, so no box ever runs: the reader moves to
+// Inside `NoTooltips` a copy gives a focus on the body back only to the control `copyText`'s
+// fallback box took it from. Here the clipboard answers, so no box ever runs: the reader moves to
 // another control while the write is out, and a live update takes that control away, which drops
 // the focus to the body. The copy landing leaves it there, and the copy button takes no focus.
 test("inside NoTooltips a copy that lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
@@ -100,13 +152,7 @@ test("inside NoTooltips a copy that lands after a live update took away the cont
   const written = Promise.withResolvers<void>();
   const writeText = spyOn({ writeText: () => written.promise }, "writeText");
   await withClipboard({ writeText }, async () => {
-    const page = (elsewhere: boolean) => (
-      <NoTooltips>
-        <CopyButton value="LEGION-2" what="issue key" />
-        {elsewhere ? <button type="button">Elsewhere</button> : null}
-      </NoTooltips>
-    );
-    const view = render(page(true));
+    const view = render(copyBeside(true));
     try {
       const button = view.getByRole("button", { name: "Copy issue key LEGION-2" });
       button.focus();
@@ -115,7 +161,7 @@ test("inside NoTooltips a copy that lands after a live update took away the cont
       expect(button).toHaveAttribute("aria-disabled", "true");
 
       view.getByRole("button", { name: "Elsewhere" }).focus();
-      view.rerender(page(false));
+      view.rerender(copyBeside(false));
       expect(view.queryByRole("button", { name: "Elsewhere" })).not.toBeInTheDocument();
       expect(document.activeElement).toBe(document.body);
 
@@ -125,5 +171,39 @@ test("inside NoTooltips a copy that lands after a live update took away the cont
     } finally {
       view.unmount();
     }
+  });
+});
+
+// The row above, with a clipboard that refuses the write once the live update has taken the
+// control away, so `copyText` copies through its fallback: the box takes the focus from the body,
+// where the live update left it, and leaves the page. The box took the focus from no control, so
+// the copy gives none back: the focus stays on the body, and the copy button takes none.
+test("inside NoTooltips a copy whose clipboard refuses after a live update took away the control the reader moved to leaves the focus on the body", async () => {
+  const user = userEvent.setup();
+  const refused = Promise.withResolvers<void>();
+  const writeText = spyOn({ writeText: () => refused.promise }, "writeText");
+  await withCopyFallback(async (commands) => {
+    await withClipboard({ writeText }, async () => {
+      const view = render(copyBeside(true));
+      try {
+        const button = view.getByRole("button", { name: "Copy issue key LEGION-2" });
+        button.focus();
+        await user.keyboard("{Enter}");
+        await waitFor(() => expect(writeText).toHaveBeenCalledWith("LEGION-2"));
+        expect(button).toHaveAttribute("aria-disabled", "true");
+
+        view.getByRole("button", { name: "Elsewhere" }).focus();
+        view.rerender(copyBeside(false));
+        expect(view.queryByRole("button", { name: "Elsewhere" })).not.toBeInTheDocument();
+        expect(document.activeElement).toBe(document.body);
+
+        await act(async () => refused.reject(new Error("denied")));
+        expect(await view.findByText("Copied", { exact: true })).toBeTruthy();
+        expect(commands).toEqual([{ boxFocused: true, command: "copy" }]);
+        expect(document.activeElement).toBe(document.body);
+      } finally {
+        view.unmount();
+      }
+    });
   });
 });

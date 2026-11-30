@@ -22,9 +22,12 @@ export { TYPEFACE, typefaceAddress, typefaceStatuses } from "./issue-page-typefa
 
 declare global {
   interface Window {
-    /** `holdClipboard`'s clipboard: how many writes were made, and the resolve of each write
-     *  still held. */
-    __dispatchHeldClipboard?: { held: (() => void)[]; writes: number };
+    /** `holdClipboard`'s clipboard: how many writes were made, and the answers of each write
+     *  still held, its resolve and its reject. */
+    __dispatchHeldClipboard?: {
+      held: { reject: (reason: unknown) => void; resolve: () => void }[];
+      writes: number;
+    };
     /** `holdFrames`' release: hands every held animation frame to the browser's next frame and
      *  puts the page's own `requestAnimationFrame` back. */
     __dispatchReleaseFrames?: () => void;
@@ -916,28 +919,32 @@ export async function titleOfLines(page: Page, lines: number): Promise<string> {
 export interface HeldClipboard {
   /** Lets every held write land: each `writeText` promise still out resolves. */
   land(): Promise<void>;
+  /** Refuses every held write: each `writeText` promise still out rejects, as a browser's
+   *  clipboard rejects a write the page may not make (`NotAllowedError`), so `copyText` copies
+   *  through its fallback (`web/src/lib/clipboard.ts`). */
+  refuse(): Promise<void>;
   /** How many writes the page has made to the clipboard. */
   writes(): Promise<number>;
 }
 
 /**
  * Replaces the page's clipboard, before the page loads, with one that counts each
- * `navigator.clipboard.writeText` and holds the promise it returns until the row calls `land`,
- * so a row can press a copy control while its write is out. Called before the row's first
- * navigation, as `recordClipboard` (`clipboard.ts`) is. It lives in this file, not beside
+ * `navigator.clipboard.writeText` and holds the promise it returns until the row calls `land` or
+ * `refuse`, so a row can press a copy control while its write is out. Called before the row's
+ * first navigation, as `recordClipboard` (`clipboard.ts`) is. It lives in this file, not beside
  * `recordClipboard`, because this part changes no browser file of the suite but its own.
  */
 export async function holdClipboard(page: Page): Promise<HeldClipboard> {
   await page.addInitScript(() => {
-    const state = { held: [] as (() => void)[], writes: 0 };
+    const state: NonNullable<Window["__dispatchHeldClipboard"]> = { held: [], writes: 0 };
     window.__dispatchHeldClipboard = state;
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
       value: {
         writeText: () => {
           state.writes += 1;
-          const { promise, resolve } = Promise.withResolvers<void>();
-          state.held.push(resolve);
+          const { promise, reject, resolve } = Promise.withResolvers<void>();
+          state.held.push({ reject, resolve });
           return promise;
         },
       },
@@ -946,7 +953,13 @@ export async function holdClipboard(page: Page): Promise<HeldClipboard> {
   return {
     land: () =>
       page.evaluate(() => {
-        for (const resolve of window.__dispatchHeldClipboard?.held.splice(0) ?? []) resolve();
+        for (const write of window.__dispatchHeldClipboard?.held.splice(0) ?? []) write.resolve();
+      }),
+    refuse: () =>
+      page.evaluate(() => {
+        for (const write of window.__dispatchHeldClipboard?.held.splice(0) ?? []) {
+          write.reject(new DOMException("Write permission denied.", "NotAllowedError"));
+        }
       }),
     writes: () => page.evaluate(() => window.__dispatchHeldClipboard?.writes ?? 0),
   };
