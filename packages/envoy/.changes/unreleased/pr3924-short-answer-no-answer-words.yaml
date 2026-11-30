@@ -8,7 +8,10 @@ body: |-
   from the roster read, with that session's state, claims, last activity and open asks, and from a
   search of the issue its last activity is on, with what the session reported there in its own
   words. A link to an issue that a read of the run names by its key, such as a claim the roster
-  names, reaches the reader as an item, as a link to an item a search or a read gave does.
+  names, reaches the reader as an item, as a link to an item a search or a read gave does. An
+  answer that says Dispatch holds no text of something, such as a comment's words, before the run
+  made a search of its own, is asked to search for it, and the call that answers must make that
+  search.
   The answer is checked against the read that fills the block drawn beside it. Where the run made
   that read, an answer that says Dispatch holds no answer, or, beside a chart, a metric or a
   progress block, one that gives none of the counts that read holds, is refused. Where the run has

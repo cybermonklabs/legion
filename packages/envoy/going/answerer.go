@@ -103,16 +103,18 @@ const noAnswerWords = "Dispatch holds no answer"
 // run made any read that fills one: it names those kinds and those reads. The eighth is the same
 // answer to any other words, before the run called any read at all: it names every read the
 // request holds. The ninth is an answer of no answer beside no block the server draws, after a
-// read whose rows name an issue the words name: it names that read and that issue. The last four
+// read whose rows name an issue the words name: it names that read and that issue. The tenth is
+// an answer that says Dispatch holds no text of something, such as a comment's words, before the
+// run made a search of its own: it names the search and the issue to search for. The last four
 // are an answer to words that name a chart, a table or a kind of block that draws counts
 // (checkedKinds) that writes a number no read the run made returned, and one that names a chart
 // or a table beside no block the server draws: where the run can still make a read that fills a
 // kind of block among those the words name, each names those reads and asks for one, and
 // otherwise it asks for the answer without such a number and without naming a chart or a table.
-// Each of the seventh, the eighth and the two of the last four that name reads is sent through
-// askRead, which, where the run has made none of those reads, has the call that answers it call
-// one of them. The two beside a block filled by a read the run has not made are not: the server
-// makes that read to fill the block whatever the model does.
+// Each of the seventh, the eighth, the tenth and the two of the last four that name reads is sent
+// through askRead, which, where the run has made none of those reads, has the call that answers
+// it call one of them. The two beside a block filled by a read the run has not made are not: the
+// server makes that read to fill the block whatever the model does.
 const (
 	noAnswerBesideRead      = "Your answer says Dispatch holds no answer, but the read you made in this run that fills the block you drew, %s with %s, holds the answer: write the answer from what that read holds."
 	noCountBesideRead       = "Your answer gives none of the counts the question asks for, and the read you made in this run that fills the block you drew, %s with %s, holds them: write the answer with the counts that read holds."
@@ -123,6 +125,7 @@ const (
 	noAnswerBeforeRead      = "Your answer says Dispatch holds no answer, but the words ask for a %s, which %s fills, and you have made no such read in this run: call the read the question needs, then write the answer from what it holds, or, where it holds none, say so."
 	noAnswerBeforeAnyRead   = "Your answer says Dispatch holds no answer, and you have made no read in this run: call the read the question needs, of %s, then write the answer from what it holds, or, where it holds none, say so."
 	noAnswerBesideNamedRows = "Your answer says Dispatch holds no answer, but the read you made in this run, %s with %s, returned rows that name %s: write the answer from what those rows hold."
+	noTextBeforeSearch      = "Your answer says Dispatch holds no text of what it names, and you have not searched Dispatch for it in this run: call %s with %s, then write the answer from the text that search finds, in its own words, or, where it finds none, say so."
 	countsBeforeRead        = "Your answer gives a number that no read you made in this run returned: every number of the answer must be a count or a total that a read returned, or a number the person's words give, never one you work out from them. Call %s, then write the answer with the counts it holds, or, where it holds none, say so."
 	countsWithoutRead       = "Your answer gives a number that no read you made in this run returned, and this run can make no read that returns it: every number of the answer must be a count or a total that a read returned, or a number the person's words give, never one you work out from them. Write the answer without that number, and without naming a chart, a graph, a plot or a table."
 	chartBeforeRead         = "Your answer names a chart, a graph, a plot or a table, and no block is drawn beside it: call %s, then write the answer with the counts it holds, and draw a block that read fills or write the answer without naming one."
@@ -993,6 +996,10 @@ func (r *answerRun) replace(filter *answerFilter, refusal error) error {
 // the block after the answer by running the read its spec names (Block.Fill), whether or not the
 // run made that read, so the check holds the answer to that read. It refuses a reply only where:
 //
+//   - whatever block it draws, the answer says Dispatch holds no text of something, such as a
+//     comment's words (noTextWords), and the run has made no search of its own and has one left:
+//     the sentence asks for a search of the issue that text is on (unsearchedText,
+//     noTextBeforeSearch);
 //   - its block parses (ParseBlock), the words name the block's kind (Drawn), and the run made
 //     the block's read, with the same arguments (readSource): an answer that says Dispatch holds
 //     no answer (noAnswerWords, in any case), or, beside a block of a kind that draws counts
@@ -1060,6 +1067,9 @@ func (r *answerRun) check(value json.RawMessage) error {
 	if json.Unmarshal(value, &final) != nil {
 		return nil
 	}
+	if refusal := r.unsearchedText(final.Answer); refusal != nil {
+		return refusal
+	}
 	noAnswer := saysNoAnswer(final.Answer)
 	block, err := ParseBlock(final.Block)
 	if err != nil || !slices.Contains(r.named, block.Kind) {
@@ -1106,6 +1116,32 @@ func (r *answerRun) check(value json.RawMessage) error {
 		return fmt.Errorf(noAnswerBesideRead, source.tool, source.arguments)
 	}
 	return fmt.Errorf(noCountBesideRead, source.tool, source.arguments)
+}
+
+// noTextWords are the words of an answer that says Dispatch holds no text of something it could
+// be searched for - a comment's words, a document, a message - such as "Dispatch holds no words
+// from that comment", "Dispatch holds no comment text for what it reported there" or "Dispatch
+// holds no text of what that comment reported": the no-answer words narrowed to a text, in any
+// case, with at most two words between "no" and the text.
+var noTextWords = regexp.MustCompile(`(?i)\bDispatch holds no (?:[a-z]+ ){0,2}(?:words|text|texts|record|records|content|wording)\b`)
+
+// unsearchedText is check's refusal of an answer that says Dispatch holds no text of
+// something (noTextWords) where the run has made no search of its own and has one left, the
+// server's seeding search being the first (contracts.GoingSearchMax): a comment's, a document's
+// or a message's text is what a search answers, so the sentence asks for a search of the issue
+// the text is on, named by the first issue key the answer writes, else the words, and the call
+// that answers it must make that search (askRead, noTextBeforeSearch); nil otherwise, whatever
+// block the reply draws.
+func (r *answerRun) unsearchedText(answer string) error {
+	if !noTextWords.MatchString(answer) || r.searches > 1 || r.searches >= contracts.GoingSearchMax {
+		return nil
+	}
+	keys := append(issueKeys.FindAllString(answer, 1), issueKeys.FindAllString(r.request.Words, 1)...)
+	issue := "the issue that text is on"
+	if len(keys) > 0 {
+		issue = keys[0]
+	}
+	return r.askRead([]string{contracts.GoingSearchTool}, noTextBeforeSearch, contracts.GoingSearchTool, issue)
 }
 
 // noAnswerBesideNoBlock is check's refusal of an answer of no answer beside no block the server

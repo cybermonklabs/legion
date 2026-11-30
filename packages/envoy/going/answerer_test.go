@@ -1560,6 +1560,88 @@ func TestTheShortAnswerKeepsALinkToAnIssueAReadNames(t *testing.T) {
 	}
 }
 
+// TestTheShortAnswerOfNoTextBeforeAnySearchIsAskedToSearch: an answer that says Dispatch holds no
+// text of something - each wording a real model wrote of the planner's comment - before the run
+// made a search of its own, is asked for once more, with a sentence that names the search and the
+// issue the words name, on a call that must make that search; the model searches and answers
+// from what it found. The same answer after a search of the run's own stands.
+func TestTheShortAnswerOfNoTextBeforeAnySearchIsAskedToSearch(t *testing.T) {
+	t.Parallel()
+	const (
+		words      = "what is the planner doing on DEMO-7"
+		fromSearch = "The planner reports on DEMO-7: writing the plan, three tasks, about half done."
+		asked      = "Your answer says Dispatch holds no text of what it names, and you have not searched Dispatch for it in this run: call search_dispatch with DEMO-7, then write the answer from the text that search finds, in its own words, or, where it finds none, say so."
+	)
+	roster := goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_roster", Name: going.ReadRoster, Arguments: `{}`}}}
+	search := goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_search", Name: contracts.GoingSearchTool, Arguments: `{"q":"DEMO-7"}`}}}
+	reply := func(answer string) goingtest.Reply {
+		return goingtest.Reply{Final: &goingtest.Final{Answer: answer}, Chunk: 5}
+	}
+	type row struct {
+		name    string
+		replies []goingtest.Reply
+		asked   bool
+		answer  string
+	}
+	var rows []row
+	for _, wording := range []string{
+		"The planner holds the claim on DEMO-7 and is live; Dispatch holds no words from that comment.",
+		"The planner is live on DEMO-7. Dispatch holds no comment text for what it reported there.",
+		"The planner's last activity is a comment on DEMO-7, and Dispatch holds no text of what that comment reported.",
+	} {
+		rows = append(rows, row{name: "asked to search: " + wording, replies: []goingtest.Reply{roster, reply(wording), search, reply(fromSearch)}, asked: true, answer: fromSearch})
+	}
+	stands := "The planner is live on DEMO-7; Dispatch holds no words from that comment."
+	rows = append(rows, row{name: "after a search of the run's own the answer stands", replies: []goingtest.Reply{roster, search, reply(stands)}, answer: stands})
+	for _, c := range rows {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			model := goingtest.NewModel(t, c.replies...)
+			answerer := testAnswerer(t, model, going.AnswererConfig{})
+			stream := &answerStream{}
+			request := testReads().request(words, stream)
+			request.Reads = map[string]going.ReadFunc{going.ReadRoster: func(context.Context, json.RawMessage) (going.Read, error) {
+				return going.Read{Tables: map[string][]map[string]any{"sessions": {
+					{"session_id": "session-planner-01", "title": "DEMO planner", "state": "live", "last_activity_issue": "DEMO-7", "last_activity_type": "comment.created"},
+				}}}, nil
+			}}
+			if err := answerer.Run(t.Context(), request, stream.emit); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+
+			stream.ended(t)
+			requests := model.Requests()
+			if len(requests) != len(c.replies) || len(requests) > contracts.GoingModelCallMax {
+				t.Fatalf("model served %d calls, want %d within %d", len(requests), len(c.replies), contracts.GoingModelCallMax)
+			}
+			// The call that asks again, the third, ends with the refusal and names the search as
+			// its tool choice; no other call ends with a refusal.
+			for i, request := range requests {
+				last := request.Messages[len(request.Messages)-1]
+				refusal := last.Role == "user" && strings.HasPrefix(last.Content, "Your answer")
+				want := c.asked && i == 2
+				if refusal != want || (want && last.Content != asked) {
+					t.Errorf("call %d ends with the %s message %q; want the user message %q on the call that asks again alone (asked again: %t)", i+1, last.Role, last.Content, asked, c.asked)
+				}
+				var sent struct {
+					ToolChoice any `json:"tool_choice"`
+				}
+				if err := json.Unmarshal(request.Body, &sent); err != nil {
+					t.Fatalf("call %d's body: %v", i+1, err)
+				}
+				choice := map[string]any{"type": "function", "function": map[string]any{"name": contracts.GoingSearchTool}}
+				if required := reflect.DeepEqual(sent.ToolChoice, choice); required != want {
+					t.Errorf("call %d's tool_choice %v; want the search required on the call that asks again alone (asked again: %t)", i+1, sent.ToolChoice, c.asked)
+				}
+			}
+			outcome := stream.reported(t)
+			if outcome.StructuredOutput != going.StructuredOutputAccepted || outcome.Final == nil || outcome.Final.Answer != c.answer {
+				t.Errorf("outcome = %+v, want the reply %q accepted", outcome, c.answer)
+			}
+		})
+	}
+}
+
 // TestAnswerThroughAgentloopDropsALinkOutsideTheCitationSet: a link to something the model was
 // never given reaches a reader as its own text and no more - no target, no link syntax, no item
 // - and the stream says the answer was changed.
