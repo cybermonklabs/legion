@@ -46,8 +46,7 @@ func IsIssueKey(key string) bool { return issueKey.MatchString(key) }
 func IsProjectKey(key string) bool { return projectKey.MatchString(key) }
 
 // ProjectOfKey is the Dispatch project key names: its part before its first `-` (`LEGION` of
-// `LEGION-208`), the whole key where it has none, as a key of a project itself is. It is the one
-// reading of a key's project that KeyOfProject compares.
+// `LEGION-208`), the whole key where it has none, as a key of a project itself is.
 func ProjectOfKey(key string) string {
 	project, _, _ := strings.Cut(key, "-")
 	return project

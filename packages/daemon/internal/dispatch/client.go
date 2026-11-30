@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/tlsalert"
 )
@@ -991,8 +992,7 @@ func dispatchError(status int, statusText string, payload []byte) *Error {
 		// child entries are the children that hold the write.
 		for _, issue := range holding {
 			if issue.Relation == "child" {
-				project, _, _ := strings.Cut(issue.Key, "-")
-				refusal.Issues = append(refusal.Issues, ForeignChild{Key: issue.Key, Project: project, Status: issue.Status})
+				refusal.Issues = append(refusal.Issues, ForeignChild{Key: issue.Key, Project: claim.ProjectOfKey(issue.Key), Status: issue.Status})
 			}
 		}
 	}
