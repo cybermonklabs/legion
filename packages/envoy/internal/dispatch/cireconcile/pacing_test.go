@@ -356,9 +356,9 @@ func TestAPassWithNoWorkExpectedOfItPacesItselfAtTheFloor(t *testing.T) {
 }
 
 // The pass's queries go one at a time and leave GitHub the processing time its secondary limit
-// asks for: no two queries of a pass overlap, each is followed by a wait of a third of what the
-// query before it took, and the query time the pass sustains is three quarters of the clock,
-// which is 45 seconds of any minute.
+// asks for: no two queries of a pass overlap, each is followed by a wait of what the query before
+// it took, and the query time the pass sustains is half of the clock, which is 30 seconds of any
+// minute (GraphQLTimePerMinute).
 //
 // The stand-in answers every query in a fixed time, so the waits the pass leaves are the only
 // thing between one query and the next and the arithmetic is the pass's own.
@@ -373,7 +373,7 @@ func TestQueriesGoOneAtATimeInsideGitHubsGraphQLBudget(t *testing.T) {
 	h.github.everyQueryTakes(answersIn)
 
 	h.pass()
-	h.requireWaits(clock, 50*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond)
+	h.requireWaits(clock, answersIn, answersIn, answersIn)
 
 	asked := h.github.queriesAsked()
 	if len(asked) != 4 {
@@ -391,8 +391,9 @@ func TestQueriesGoOneAtATimeInsideGitHubsGraphQLBudget(t *testing.T) {
 			t.Errorf("query %d began at %s, before query %d ended at %s: the pass's queries overlapped",
 				i, query.started, i-1, before.ended)
 		}
-		// The clock measures both the query's processing time and the production gap exactly.
-		want := 50 * time.Millisecond
+		// The clock measures both the query's processing time and the production gap exactly: at
+		// 30 seconds of every 60 the wait is what the query before it took.
+		want := answersIn
 		if waited := query.started.Sub(before.ended); waited != want {
 			t.Errorf("the pass waited %s between queries %d and %d, want exactly %s: %s of query time a minute",
 				waited, i-1, i, want, GraphQLTimePerMinute)
@@ -403,8 +404,8 @@ func TestQueriesGoOneAtATimeInsideGitHubsGraphQLBudget(t *testing.T) {
 	}
 
 	// The rate the pass sustains, measured from the first query's start to the last one's: the
-	// query time inside that span is at most three quarters of it, which is GraphQL's 45
-	// seconds of every minute. The last query's own time is outside the span, since the wait
+	// query time inside that span is at most half of it, which is GraphQL's 30 seconds of every
+	// minute (GraphQLTimePerMinute). The last query's own time is outside the span, since the wait
 	// that pays for it comes before the query after it.
 	span := asked[len(asked)-1].started.Sub(asked[0].started)
 	var busy time.Duration
@@ -418,7 +419,7 @@ func TestQueriesGoOneAtATimeInsideGitHubsGraphQLBudget(t *testing.T) {
 			busy, span, allowed, GraphQLTimePerMinute, time.Minute)
 	}
 	// The same thing said as the limit itself says it: no 60-second window of the pass holds
-	// more than 45 seconds of query time.
+	// more than GraphQLTimePerMinute of query time.
 	if busiest := busiestMinute(asked); busiest > GraphQLTimePerMinute {
 		t.Errorf("one minute of the pass held %s of query time, want at most %s", busiest, GraphQLTimePerMinute)
 	}

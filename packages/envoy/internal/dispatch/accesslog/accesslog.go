@@ -90,8 +90,7 @@ type callerKey struct{}
 // copy.
 type recorder struct {
 	http.ResponseWriter
-	// mu guards kind, id, credential, searchKey and searchShape: Note and NoteSearch may run on
-	// another goroutine than the handler's while the handler is still writing.
+	// mu guards caller and search fields, which can be recorded from another goroutine.
 	mu   sync.Mutex
 	kind string
 	id   string
@@ -99,12 +98,12 @@ type recorder struct {
 	// names a session (which is text the caller wrote), so the line still says whose credential
 	// acted. Empty when the caller is that credential itself, a person, or the shared token.
 	credential string
-	// searchKey and searchShape are a search's keyed hash and the shape of the statement it chose
-	// (NoteSearch), empty on every other request.
-	searchKey   string
-	searchShape string
-	status      int
-	written     int64
+	// Search fields record the request hash, the primary statement and any fallback.
+	searchKey      string
+	searchShape    string
+	searchFallback string
+	status         int
+	written        int64
 	// request is the request's own context as net/http gave it, which net/http cancels when the
 	// connection stops reading or writing (MarkClosedByClient), and which no layer of Dispatch
 	// cancels.
@@ -330,6 +329,28 @@ func NoteSearch(ctx context.Context, key, shape string) {
 	rec.mu.Unlock()
 }
 
+// SearchShape returns the primary statement's shape for a diagnostic log.
+func SearchShape(ctx context.Context) string {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return ""
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	return rec.searchShape
+}
+
+// NoteSearchFallback records a second statement without replacing the primary shape.
+func NoteSearchFallback(ctx context.Context, fallback string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.searchFallback = fallback
+	rec.mu.Unlock()
+}
+
 // MarkClosedByClient reports whether the client of the request that w answers closed it before
 // its answer, and when it did, gives the request's line StatusClientClosed in place of the status
 // the request is answered with, whether that status was written before the close or after it.
@@ -391,7 +412,7 @@ func ClosedByClient(w http.ResponseWriter, err error) bool {
 func (rec *recorder) write(route string, r *http.Request, address string, elapsed time.Duration, aborted bool) {
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
-	searchKey, searchShape := rec.searchKey, rec.searchShape
+	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
 	rec.mu.Unlock()
 	status := rec.status
 	switch {
@@ -436,6 +457,9 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	}
 	if searchShape != "" {
 		attrs = append(attrs, "search_shape", searchShape)
+	}
+	if searchFallback != "" {
+		attrs = append(attrs, "search_fallback", searchFallback)
 	}
 	if aborted {
 		attrs = append(attrs, "aborted", true)

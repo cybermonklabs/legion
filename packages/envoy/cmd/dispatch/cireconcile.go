@@ -7,8 +7,11 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -144,6 +147,44 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		PassTimeout:  interval,
 		Instance:     instance.get,
 	}, nil
+}
+
+// windowCIRecords is the merge window reconcile's read of the listener's CI record bucket
+// (delivery.CIRecords), bound as ciReconciler's writer is: through the client's own connection
+// and JetStream context, so a read after a reconnect binds the connection the client now holds.
+// It binds once per connection rather than once per read. A bus that is down answers an error,
+// which marks the head's checks unread, and does not stop the boot.
+type windowCIRecords struct {
+	client *bus.Client
+	mu     sync.Mutex
+	conn   *nats.Conn
+	reader *cistore.Reader
+}
+
+func (r *windowCIRecords) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+	reader, err := r.bind()
+	if err != nil {
+		return cistore.State{}, false, err
+	}
+	return reader.Head(ctx, owner, repo, number, sha)
+}
+
+// bind is the reader of the client's current connection.
+func (r *windowCIRecords) bind() (*cistore.Reader, error) {
+	if !r.client.Connected() {
+		return nil, errors.New("NATS is not connected, so the CI record reader cannot be bound yet")
+	}
+	conn, js := r.client.Connection(), r.client.JS()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.reader == nil || r.conn != conn {
+		reader, err := cistore.OpenReader(conn, js)
+		if err != nil {
+			return nil, err
+		}
+		r.conn, r.reader = conn, reader
+	}
+	return r.reader, nil
 }
 
 // ciVerifyWatchEnd bounds the shutdown's end of the watch of the verify requests
