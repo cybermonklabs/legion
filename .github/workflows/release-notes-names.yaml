@@ -16,6 +16,10 @@ on:
   # file as it reads the release workflows. The check fails a push's or a dispatched run's scan
   # without the list, and a missing file, so a finding, an unmapped secret or an artifact without
   # the entries releases nothing of that package.
+  #
+  # The job reads the list from the `release` Environment, which admits runs from main alone; its
+  # callers pass no secret, since `on.workflow_call` cannot pass an Environment's
+  # (.github/scripts/check-workflow-secrets.py).
   workflow_call:
     inputs:
       artifact:
@@ -26,10 +30,6 @@ on:
         description: The build job's `notes` output, 'true' when fold-notes rendered entries; any other value checks nothing, as there is no file to check
         type: string
         required: true
-    secrets:
-      PRIVATE_NAME_TERMS:
-        description: The deployment's term list, from the Actions secret of that name
-        required: false
 
 # contents: read is for the checkout; each caller grants it to its calling job.
 permissions:
@@ -39,6 +39,9 @@ jobs:
   names:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    environment:
+      name: release
+      deployment: false
     permissions:
       contents: read
     steps:

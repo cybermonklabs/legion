@@ -3803,7 +3803,10 @@ two jobs of this file named for a required check. A pull request's title, body a
 messages reach main's squash commit, the generated release notes and GitHub's pages, and its
 comments and reviews are public on its page, so this job checks them, and that the title is a
 conventional commit subject, at every push to a pull request that is not a draft, when a
-draft is marked ready, and on the merge queue's group.
+draft is marked ready, and on the merge queue's group. It holds no secret, so it checks the
+rules check-private-names.sh spells; .github/workflows/private-names.yaml reports a second
+`pr-title` on each pull request's head, with the deployment's own list
+(.github/ci-notes/private-names.md).
 
 It posts nothing: pr-title is this job's own check run, which GitHub puts in this run's own
 check suite, where a check run created with POST /repos/.../check-runs under GITHUB_TOKEN
@@ -3863,9 +3866,13 @@ check-private-names.sh that one runs, so the .github cone is the whole checkout 
 
 ## What the pr-title check step maps, and how it runs its scripts
 
-PRIVATE_NAME_TERMS is the deployment's own list, which check-private-names.sh's fifth rule
-reads and requires on a merge group (that script's header). Both scripts run by the
-checkout's own path, the form every job that holds the list runs the check by;
+The step maps no secret: a merge group and a pull request's own events run that pull request's
+workflow files, which could print one. PRIVATE_NAME_PUBLIC_ONLY=yes runs check-private-names.sh's
+rules that the script spells, on every event, and refuses a term list it is handed (that script's
+header). The deployment's own list is checked on each pull request's head and text by
+.github/workflows/private-names.yaml, from main's copy of both scripts, and that job reports
+`pr-title` on the head as well, so a term it finds holds the pull request out of the queue
+(.github/ci-notes/private-names.md). Both scripts run by the checkout's own path;
 check-pr-text.sh runs check-private-names.sh from its own directory.
 
 ## The merge queue's cancel act. Main's queue builds each group on top

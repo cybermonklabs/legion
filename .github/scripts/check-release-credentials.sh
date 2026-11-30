@@ -71,9 +71,12 @@
 #    are what run the secret, and this check reads only those. So a names job pointed at
 #    worker-image.yaml, which runs a docker build, or a `secrets:` block added to worker_image, is
 #    refused here rather than passing unread. A call to a listed workflow carries no
-#    `secrets: inherit` either: it would hide from rule 8 which secret the call passes.
+#    `secrets: inherit` either: it would hide from rule 8 which secret the call passes. The notes
+#    names workflow's job reads the term list from its own Environment, so its callers pass none.
 # 8. A step that starts publishing a build job's output waits for that output's private-name check.
-#    A names job is a job whose text names secrets.PRIVATE_NAME_TERMS; it checks the output of
+#    A names job is a job whose text names secrets.PRIVATE_NAME_TERMS, or a job that calls the
+#    notes names workflow (`uses: ./.github/workflows/release-notes-names.yaml`), whose job reads
+#    that secret; it checks the output of
 #    each job it needs. In any other job, a step whose `if:` tests `needs.<build>.result ==
 #    'success'` for such a build, as a conjunction (no `||`), is the first step of that package's
 #    chain, since every later step of it reads the step before it: that `if:` also tests
@@ -823,7 +826,8 @@ def check_call(path: Path, name: str, job: Mapping, job_line: int) -> None:
             problem(
                 path, job.lines.get("secrets", job_line),
                 f"job '{name}' calls {uses} with 'secrets: inherit', which hands it every secret "
-                f"and hides from rule 8 the one it needs; pass that one secret by name",
+                f"and hides from rule 8 the one it needs; the called workflow's job reads its "
+                f"secret from its own Environment, so the call passes none",
             )
         return
     named = [
@@ -852,7 +856,10 @@ SUCCESS_TEST = re.compile(NEEDS_REF + r"result\s*==\s*'success'", re.IGNORECASE)
 def check_names_gates(path: Path, jobs: Mapping) -> None:
     names_of: dict[str, list[str]] = {}
     for name, job in jobs.items():
-        if isinstance(job, Mapping) and any(NAMES_SECRET.search(text) for _, _, text in texts_of(job)):
+        if isinstance(job, Mapping) and (
+            job.get("uses") == f"./{NOTES_NAMES}"
+            or any(NAMES_SECRET.search(text) for _, _, text in texts_of(job))
+        ):
             for build in needs_of(job):
                 names_of.setdefault(str(build).lower(), []).append(str(name))
     for name, job in jobs.items():

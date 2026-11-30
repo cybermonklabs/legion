@@ -19,8 +19,8 @@ inputs:
     required: true
   private-name-terms:
     description: >-
-      The deployment's term list, PRIVATE_NAME_TERMS, from the Actions secret of that name. The
-      check fails a push's or a dispatched run's scan without it.
+      The deployment's term list, PRIVATE_NAME_TERMS, from the secret of that name in the calling
+      job's `release` Environment. The check fails a push's or a dispatched run's scan without it.
     required: false
     default: ""
 

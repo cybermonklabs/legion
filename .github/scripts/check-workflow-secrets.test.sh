@@ -1,0 +1,257 @@
+#!/usr/bin/env bash
+# Tests for `check-workflow-secrets.py`: a job that a pull request's events, the merge queue's group,
+# a comment or another run can start names no stored secret, in any spelling GitHub reads (by dot,
+# by index, in any case, the whole context, through the workflow's own `env:`), and neither does a
+# local reusable workflow such a job calls, at any depth, nor one no local workflow calls; a job of
+# any other event reads a stored secret only from the GitHub Environment that holds it (DEPLOY_KEY
+# from `release`, PRIVATE_NAME_TERMS from `release` or `private-names`), and no job forwards one to
+# a reusable workflow or hands it every secret with `secrets: inherit`; private-names.yaml's job
+# reads the term list in its fixed shape alone, so a change of that shape that could run the pull
+# request's code, or read the list elsewhere, is refused; a directory with no workflow, or one the
+# check cannot read, is UNKNOWN, never clean; and the repository's own workflows pass.
+#
+# Each case writes workflows under a temporary directory and runs the check over that directory, so
+# the check under test is the file CI runs. The trusted scanner's cases start from the repository's
+# own private-names.yaml and change one thing.
+#
+# Run from anywhere: .github/scripts/check-workflow-secrets.test.sh
+# CI runs it in ci.yaml's test job.
+set -euo pipefail
+shopt -s inherit_errexit
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+check_script="$script_dir/check-workflow-secrets.py"
+repo_root=$(cd "$script_dir/../.." && pwd)
+trusted_file="$repo_root/.github/workflows/private-names.yaml"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# shellcheck source=.github/scripts/test-lib.sh
+source "$script_dir/test-lib.sh"
+
+# fixture <name>: an empty workflow directory under a fresh root. Echoes the root.
+fixture() {
+  local root="$work/$1"
+  if [ -e "$root" ]; then
+    echo "  FAIL: the fixture name '$1' is already taken by an earlier case" >&2
+    return 1
+  fi
+  mkdir -p "$root/.github/workflows"
+  echo "$root"
+}
+
+# run_check <root>: sets `out` to the combined output and `status` to the exit code.
+run_check() {
+  set +e
+  out=$(PYTHONDONTWRITEBYTECODE=1 python3 "$check_script" "$1" 2>&1)
+  status=$?
+  set -e
+}
+
+# workflow <trigger> <environment lines> <expression>: one job whose one step maps the expression.
+workflow() {
+  # shellcheck disable=SC2016 # the `${{ … }}` is the workflow's own text, written literally
+  printf 'on: %s\njobs:\n  test:\n    runs-on: ubuntu-24.04\n%s    steps:\n      - env:\n          VALUE: ${{ %s }}\n        run: ":"\n' \
+    "$1" "$2" "$3"
+}
+
+# one <name> <file> <text>: a fixture holding that one workflow, checked. Echoes nothing.
+one() {
+  local root
+  root=$(fixture "$1")
+  printf '%s' "$3" > "$root/.github/workflows/$2"
+  run_check "$root"
+}
+
+# mutate <file> <old> <new>: replaces the only literal occurrence of <old> with <new>. A file
+# without exactly one occurrence fails the run, so a case cannot pass by changing nothing.
+mutate() {
+  python3 - "$1" "$2" "$3" <<'PY'
+import sys
+
+path, old, new = sys.argv[1:4]
+text = open(path).read()
+if text.count(old) != 1:
+    sys.exit(f"{path}: expected exactly one occurrence of {old!r}, found {text.count(old)}")
+open(path, "w").write(text.replace(old, new))
+PY
+}
+
+release=$'    environment: release\n'
+names_env=$'    environment: private-names\n'
+
+echo "case: a pull request's job that names a stored secret, in each spelling GitHub reads"
+n=0
+for trigger in pull_request pull_request_target pull_request_review pull_request_review_comment merge_group issue_comment workflow_run; do
+  for expression in "secrets.DEPLOY_KEY" "secrets['DEPLOY_KEY']" 'secrets["DEPLOY_KEY"]' "secrets.deploy_key" \
+    "SECRETS.PRIVATE_NAME_TERMS" "secrets . DEPLOY_KEY" "toJSON(secrets)" "secrets[inputs.name]" "format('{0}', secrets)"; do
+    n=$((n + 1))
+    one "planted-$n" ci.yaml "$(workflow "$trigger" "" "$expression")"
+    check "$trigger, $expression: exits 1" "$(is "$status" 1)"
+    check "$trigger, $expression: names the file and job" "$(contains "$out" '^::error::.github/workflows/ci.yaml: job test: ')"
+  done
+done
+one planted-names ci.yaml "$(workflow pull_request "" "secrets['PRIVATE_NAME_TERMS']")"
+check "names the secret it read" "$(contains "$out" 'stored secret PRIVATE_NAME_TERMS')"
+one planted-whole ci.yaml "$(workflow pull_request "" "toJSON(secrets)")"
+check "names a read of the whole context as such" "$(contains "$out" '<the whole secrets context or a computed name>')"
+
+echo "case: the generated token, a comment and a string literal name no stored secret"
+one token-dot ci.yaml "$(workflow pull_request "" "secrets.GITHUB_TOKEN")"
+check "secrets.GITHUB_TOKEN on a pull request: exits 0" "$(is "$status" 0)"
+one token-index ci.yaml "$(workflow merge_group "" "secrets['github_token']")"
+check "secrets['github_token'] on a merge group: exits 0" "$(is "$status" 0)"
+one token-github ci.yaml "$(workflow pull_request "" "github.token")"
+check "github.token: exits 0" "$(is "$status" 0)"
+# shellcheck disable=SC2016 # the `${{ … }}` is the workflow's own text
+one comment ci.yaml "$(printf '# ${{ secrets.DEPLOY_KEY }}\n%s' "$(workflow pull_request "" "format('secrets.{0}', 'DEPLOY_KEY')")")"
+check "a comment and a literal that spell secrets.DEPLOY_KEY: exits 0" "$(is "$status" 0)"
+one step-id ci.yaml "$(workflow pull_request "" "steps.secrets.outputs.value")"
+check "a step whose id is secrets: exits 0" "$(is "$status" 0)"
+
+echo "case: a workflow's own env reaches every job"
+# shellcheck disable=SC2016 # the `${{ … }}` is the workflow's own text
+one workflow-env ci.yaml "$(printf 'env:\n  TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n%s' "$(workflow pull_request "" "github.token")")"
+check "a stored secret in the workflow's env, on a pull request: exits 1" "$(is "$status" 1)"
+check "charges the job it reaches" "$(contains "$out" '^::error::.github/workflows/ci.yaml: job test: ')"
+# shellcheck disable=SC2016 # the `${{ … }}` is the workflow's own text
+one workflow-env-push release.yaml "$(printf 'env:\n  KEY: ${{ secrets.DEPLOY_KEY }}\n%s' "$(workflow push "$release" "github.token")")"
+check "the same on a push job on release: exits 0" "$(is "$status" 0)"
+
+echo "case: an Environment admits no stored secret into a pull request's job"
+one pr-release ci.yaml "$(workflow pull_request "$release" "secrets.DEPLOY_KEY")"
+check "a pull request's job on release that reads DEPLOY_KEY: exits 1" "$(is "$status" 1)"
+one pr-names ci.yaml "$(workflow pull_request "$names_env" "secrets.PRIVATE_NAME_TERMS")"
+check "a pull request's job on private-names that reads the list: exits 1" "$(is "$status" 1)"
+
+echo "case: a job of any other event reads a stored secret only from the Environment that holds it"
+n=0
+for trigger in push workflow_dispatch schedule '[push, workflow_dispatch]'; do
+  n=$((n + 1))
+  one "deploy-bare-$n" release.yaml "$(workflow "$trigger" "" "secrets.DEPLOY_KEY")"
+  check "$trigger, DEPLOY_KEY with no Environment: exits 1" "$(is "$status" 1)"
+  one "deploy-release-$n" release.yaml "$(workflow "$trigger" "$release" "secrets.DEPLOY_KEY")"
+  check "$trigger, DEPLOY_KEY on release: exits 0" "$(is "$status" 0)"
+done
+one deploy-names release.yaml "$(workflow push "$names_env" "secrets.DEPLOY_KEY")"
+check "DEPLOY_KEY on private-names: exits 1" "$(is "$status" 1)"
+check "says DEPLOY_KEY is release's" "$(contains "$out" 'DEPLOY_KEY is read only on the Environment release')"
+one deploy-mapping release.yaml "$(workflow push $'    environment:\n      name: release\n      deployment: false\n' "secrets.DEPLOY_KEY")"
+check "DEPLOY_KEY on release written as a mapping with deployment: false: exits 0" "$(is "$status" 0)"
+one terms-names docs.yaml "$(workflow push "$names_env" "secrets.PRIVATE_NAME_TERMS")"
+check "PRIVATE_NAME_TERMS on private-names: exits 0" "$(is "$status" 0)"
+one terms-release release.yaml "$(workflow push "$release" "secrets.PRIVATE_NAME_TERMS")"
+check "PRIVATE_NAME_TERMS on release: exits 0" "$(is "$status" 0)"
+one terms-other docs.yaml "$(workflow push $'    environment: github-pages\n' "secrets.PRIVATE_NAME_TERMS")"
+check "PRIVATE_NAME_TERMS on another Environment: exits 1" "$(is "$status" 1)"
+one other-secret release.yaml "$(workflow push "$release" "secrets.NPM_TOKEN")"
+check "a secret outside the allowed list, on release: exits 1" "$(is "$status" 1)"
+check "says it is outside the allowed list" "$(contains "$out" 'NPM_TOKEN is outside the allowed list')"
+one whole-release release.yaml "$(workflow push "$release" "toJSON(secrets)")"
+check "the whole context, on release: exits 1" "$(is "$status" 1)"
+one dynamic-env release.yaml "$(workflow push $'    environment: ${{ inputs.where }}\n' "secrets.DEPLOY_KEY")"
+check "an Environment named by an expression: exits 1" "$(is "$status" 1)"
+
+echo "case: a local reusable workflow runs under its caller's events"
+root=$(fixture called-by-pr)
+printf 'on: pull_request\njobs:\n  caller:\n    uses: ./.github/workflows/called.yml\n' > "$root/.github/workflows/ci.yaml"
+workflow workflow_call "$release" "secrets.DEPLOY_KEY" > "$root/.github/workflows/called.yml"
+run_check "$root"
+check "a workflow a pull request's job calls, reading DEPLOY_KEY on release: exits 1" "$(is "$status" 1)"
+check "names the called file's job" "$(contains "$out" '^::error::.github/workflows/called.yml: job test: ')"
+root=$(fixture called-nested)
+printf 'on: merge_group\njobs:\n  caller:\n    uses: ./.github/workflows/middle.yaml\n' > "$root/.github/workflows/ci.yaml"
+printf 'on: workflow_call\njobs:\n  middle:\n    uses: ./.github/workflows/leaf.yaml\n' > "$root/.github/workflows/middle.yaml"
+workflow workflow_call "$release" "secrets.DEPLOY_KEY" > "$root/.github/workflows/leaf.yaml"
+run_check "$root"
+check "two calls down from a merge group: exits 1, naming the leaf" \
+  "$(is "$status:$(contains "$out" '^::error::.github/workflows/leaf.yaml: job test: ')" 1:true)"
+root=$(fixture called-by-push)
+printf 'on: push\njobs:\n  caller:\n    uses: ./.github/workflows/called.yml\n' > "$root/.github/workflows/release.yaml"
+workflow workflow_call "$release" "secrets.DEPLOY_KEY" > "$root/.github/workflows/called.yml"
+run_check "$root"
+check "the same workflow called by a push job alone: exits 0" "$(is "$status" 0)"
+one uncalled called.yml "$(workflow workflow_call "$release" "secrets.DEPLOY_KEY")"
+check "a reusable workflow no local workflow calls, whose callers are unknown: exits 1" "$(is "$status" 1)"
+
+echo "case: no job forwards a stored secret or hands over every secret"
+one inherit-pr ci.yaml $'on: pull_request\njobs:\n  test:\n    uses: ./.github/workflows/called.yaml\n    secrets: inherit\n'
+check "secrets: inherit on a pull request's call: exits 1" "$(is "$status" 1)"
+check "names inherit" "$(contains "$out" 'secrets: inherit')"
+one inherit-push release.yaml $'on: push\njobs:\n  test:\n    uses: ./.github/workflows/called.yaml\n    secrets: inherit\n'
+check "secrets: inherit on a push's call: exits 1" "$(is "$status" 1)"
+# shellcheck disable=SC2016 # the `${{ … }}` is the workflow's own text
+one forward-push release.yaml $'on: push\njobs:\n  test:\n    uses: ./.github/workflows/called.yaml\n    secrets:\n      TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n'
+check "a push's call that forwards the term list: exits 1" "$(is "$status" 1)"
+check "says the called workflow reads it from its own Environment" "$(contains "$out" "the called workflow's job reads it from its own Environment")"
+# shellcheck disable=SC2016 # the `${{ … }}` is the workflow's own text
+one forward-token ci.yaml $'on: pull_request\njobs:\n  test:\n    uses: ./.github/workflows/called.yaml\n    secrets:\n      TOKEN: ${{ secrets.GITHUB_TOKEN }}\n'
+check "a pull request's call that forwards GITHUB_TOKEN alone: exits 0" "$(is "$status" 0)"
+
+echo "case: private-names.yaml's job reads the term list, in its fixed shape alone"
+# trusted <name> [old new]: a fixture holding the repository's private-names.yaml, with one change.
+trusted() {
+  local root
+  root=$(fixture "$1")
+  if [ ! -f "$trusted_file" ]; then
+    status=missing
+    out="no $trusted_file"
+    return
+  fi
+  cp "$trusted_file" "$root/.github/workflows/private-names.yaml"
+  if [ $# -eq 3 ]; then mutate "$root/.github/workflows/private-names.yaml" "$2" "$3"; fi
+  run_check "$root"
+}
+check "the repository holds .github/workflows/private-names.yaml" "$(is "$([ -f "$trusted_file" ] && echo yes)" yes)"
+trusted trusted-as-is
+check "the repository's private-names.yaml as it is: exits 0" "$(is "$status" 0)"
+trusted trusted-runs-candidate '"$GITHUB_WORKSPACE/trusted/.github/scripts/check-private-names.sh"' \
+  '"$GITHUB_WORKSPACE/candidate/.github/scripts/check-private-names.sh"'
+check "the tree scan runs the head's copy of the script: exits 1" "$(is "$status" 1)"
+trusted trusted-text-candidate '"$GITHUB_WORKSPACE/trusted/.github/scripts/check-pr-text.sh"' \
+  '"$GITHUB_WORKSPACE/candidate/.github/scripts/check-pr-text.sh"'
+check "the text scan runs the head's copy of its script: exits 1" "$(is "$status" 1)"
+trusted trusted-head-scripts $'          path: trusted\n' $'          ref: ${{ github.event.pull_request.head.sha }}\n          path: trusted\n'
+check "the scripts' checkout takes the head: exits 1" "$(is "$status" 1)"
+trusted trusted-extra-step $'    steps:\n' $'    steps:\n      - run: bun install\n'
+check "a step of its own beside the four: exits 1" "$(is "$status" 1)"
+trusted trusted-defaults $'permissions: {}\n' $'permissions: {}\n\ndefaults:\n  run:\n    working-directory: candidate\n'
+check "a workflow default that moves every run into the head: exits 1" "$(is "$status" 1)"
+trusted trusted-persist $'          path: candidate\n          persist-credentials: false\n' $'          path: candidate\n          persist-credentials: true\n'
+check "the head's checkout keeps its credential: exits 1" "$(is "$status" 1)"
+trusted trusted-no-environment $'    environment:\n      name: private-names\n      deployment: false\n' ''
+check "no Environment: exits 1" "$(is "$status" 1)"
+trusted trusted-push-too $'  pull_request_target:\n' $'  push:\n  pull_request_target:\n'
+check "a second trigger: exits 1" "$(is "$status" 1)"
+trusted trusted-deploy-key $'          PRIVATE_NAME_SCAN_ROOT: ${{ github.workspace }}/candidate\n' \
+  $'          PRIVATE_NAME_SCAN_ROOT: ${{ github.workspace }}/candidate\n          KEY: ${{ secrets.DEPLOY_KEY }}\n'
+check "the job reads DEPLOY_KEY too: exits 1" "$(is "$status" 1)"
+trusted trusted-write $'      pull-requests: read\n' $'      pull-requests: write\n'
+check "a write scope: exits 1" "$(is "$status" 1)"
+trusted trusted-forks $'    if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id\n' ''
+check "no if: that keeps a fork's pull request out: exits 1" "$(is "$status" 1)"
+root=$(fixture trusted-elsewhere)
+status=missing
+if [ -f "$trusted_file" ]; then
+  cp "$trusted_file" "$root/.github/workflows/other.yaml"
+  run_check "$root"
+fi
+check "the same job in a file of another name: exits 1" "$(is "$status" 1)"
+
+echo "case: a directory the check cannot read in full is UNKNOWN, never clean"
+root=$(fixture empty)
+run_check "$root"
+check "no workflow file: exits 1" "$(is "$status" 1)"
+check "says UNKNOWN" "$(contains "$out" 'UNKNOWN')"
+one not-yaml ci.yaml $'on: [pull_request\njobs: {\n'
+check "a file that is not YAML: exits 1" "$(is "$status" 1)"
+check "says UNKNOWN for that file" "$(contains "$out" 'UNKNOWN.*ci.yaml')"
+one no-trigger ci.yaml $'jobs:\n  test:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: ":"\n'
+check "a workflow with no trigger: exits 1" "$(is "$status" 1)"
+
+echo "case: the repository's own workflows keep every stored secret behind a main-only Environment"
+run_check "$repo_root"
+check "exits 0" "$(is "$status" 0)"
+check "says how many workflows it read" "$(contains "$out" '^check-workflow-secrets: [0-9][0-9]* workflows checked')"
+
+summary "check-workflow-secrets.py"
