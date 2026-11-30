@@ -41,6 +41,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -471,6 +472,65 @@ func (s *e2eServer) deviceLogin(t *testing.T, key *ecdsa.PrivateKey, person, hos
 	return da
 }
 
+// deviceToken is one token request for da's device code (RFC 8628 section 3.4), the request
+// x/oauth2's DeviceAccessToken sends at each tick of its poll: the form golang.org/x/oauth2
+// v0.38.0 builds (deviceauth.go:177-184, the same at v0.37.0), with client_id in the body as
+// AuthStyleInParams puts it (internal/token.go:186-205), posted to the token endpoint through
+// the DPoP client ctx carries. Its answer is read as that library reads one
+// (internal/token.go:258-333): a status outside 200-299, a body naming an error, or one with no
+// access_token fails t, and the token keeps the body's fields as its extras and dates its expiry
+// from expires_in.
+// It exists because the step approves the code before it asks for the token, so
+// DeviceAccessToken's poll would only wait out its first interval, a real second on a ticker no
+// clock of Envoy's reaches; what the step proves is the broker's answer to a real device-code
+// grant, which this request still asks for.
+func deviceToken(ctx context.Context, t *testing.T, config *oauth2.Config, da *oauth2.DeviceAuthResponse) *oauth2.Token {
+	t.Helper()
+	form := url.Values{
+		"client_id":   {config.ClientID},
+		"grant_type":  {"urn:ietf:params:oauth:grant-type:device_code"},
+		"device_code": {da.DeviceCode},
+	}
+	if len(config.Scopes) > 0 {
+		form.Set("scope", strings.Join(config.Scopes, " "))
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, config.Endpoint.TokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatalf("build the device code's token request: %v", err)
+	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := ctx.Value(oauth2.HTTPClient).(*http.Client).Do(request)
+	if err != nil {
+		t.Fatalf("POST /v1/oauth/token (device code): %v", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read the device code's token response: %v", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		t.Fatalf("POST /v1/oauth/token (device code) = %d: %s", resp.StatusCode, body)
+	}
+	fields := decode[struct {
+		Error        string `json:"error"`
+		AccessToken  string `json:"access_token"`
+		TokenType    string `json:"token_type"`
+		RefreshToken string `json:"refresh_token"`
+		ExpiresIn    int64  `json:"expires_in"`
+	}](t, body)
+	if fields.Error != "" {
+		t.Fatalf("POST /v1/oauth/token (device code) = %d naming the error %q: %s", resp.StatusCode, fields.Error, body)
+	}
+	if fields.AccessToken == "" {
+		t.Fatalf("POST /v1/oauth/token (device code) = %d with no access_token: %s", resp.StatusCode, body)
+	}
+	tok := &oauth2.Token{AccessToken: fields.AccessToken, TokenType: fields.TokenType, RefreshToken: fields.RefreshToken}
+	if fields.ExpiresIn != 0 {
+		tok.Expiry = time.Now().Add(time.Duration(fields.ExpiresIn) * time.Second)
+	}
+	return tok.WithExtra(decode[map[string]any](t, body))
+}
+
 // --- the test ---
 
 func TestEndToEnd(t *testing.T) {
@@ -486,9 +546,9 @@ func TestEndToEnd(t *testing.T) {
 
 	// Step 1: machine login through the device grant (device authorization -> user code -> UI
 	// lookup by code -> approve by the operator's login with the code -> credential id -> the
-	// machine's token poll and a refresh, each naming that credential), then prove the enrollment
-	// routes accept a launcher proof ("lid") signed by the machine's own key by creating the box
-	// enrollment the later steps reuse.
+	// machine's device-code token request and a refresh, each naming that credential), then prove
+	// the enrollment routes accept a launcher proof ("lid") signed by the machine's own key by
+	// creating the box enrollment the later steps reuse.
 	t.Run("1_MachineLoginMintsCredentialAcceptedByEnrollmentRoutes", func(t *testing.T) {
 		machineKey := ciphertest.NewSigningKey(t)
 		da := ts.deviceLogin(t, machineKey, testApprover, "e2e-agents")
@@ -518,13 +578,7 @@ func TestEndToEnd(t *testing.T) {
 		launcherCredentialID := *approved.CredentialID
 
 		config, ctx := ts.deviceClient(machineKey)
-		// x/oauth2's own poll interval between token requests, which no clock of Envoy's
-		// reaches: the code is already approved, so the first poll is the only one.
-		da.Interval = 1
-		tok, err := config.DeviceAccessToken(ctx, da)
-		if err != nil {
-			t.Fatalf("POST /v1/oauth/token (device code): %v", err)
-		}
+		tok := deviceToken(ctx, t, config, da)
 		if got, _ := tok.Extra("credential_id").(string); got != launcherCredentialID || tok.RefreshToken == "" {
 			t.Fatalf("token = credential_id %v, refresh token %t; want %s and a refresh token", tok.Extra("credential_id"), tok.RefreshToken != "", launcherCredentialID)
 		}
