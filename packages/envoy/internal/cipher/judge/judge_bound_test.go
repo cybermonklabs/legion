@@ -1,8 +1,6 @@
-// packages/envoy/internal/cipher/judge/judge_bound_test.go
-// Round 4's B8 on cybermonklabs/legion#4135: every read of Dispatch a run makes is under the one
-// bound, requests.JudgeDispatchOn, and the run's request.judged row is written on a context of its
-// own, so neither a slow Dispatch nor the run's own deadline can leave a run that asked the model
-// without its row.
+// Every read of Dispatch a run makes is under the one bound, requests.JudgeDispatchOn, and the
+// run's request.judged row is written on a context of its own, so neither a slow Dispatch nor the
+// run's own deadline can leave a run that asked the model without its row.
 package judge
 
 import (
@@ -42,8 +40,9 @@ func (b *boundTransport) calls() []bool {
 	return append([]bool(nil), b.bounded...)
 }
 
-// TestEveryDispatchReadOfARunIsUnderTheOneBound is the judge's half of round 4's class test: the
-// policy check (JudgePolicy, which reads what Dispatch holds of a tagged name), the project check
+// TestEveryDispatchReadOfARunIsUnderTheOneBound is the judge's half of the class test whose
+// machine half is requests' TestNoDispatchReadOnTheJudgesPathSkipsItsBound: the policy check
+// (JudgePolicy, which reads what Dispatch holds of a tagged name), the project check
 // (JudgeProject) and both of the issue read's GETs run under requests.JudgeDispatchOn, the one
 // bound the run's arithmetic gives its Dispatch phase. A run that made none of them, or no GET, is
 // a failure too: a list without them cannot say whether they are bounded. It runs on the broker's
@@ -119,9 +118,9 @@ func TestTheJudgedRowIsWrittenOnAContextOfItsOwn(t *testing.T) {
 	}
 }
 
-// TestADispatchFailureAtTheApprovalIsNoRefusal is round 4's m6: an approval that fails because
-// Dispatch could not be asked whether the request is still the judge's, or because the broker
-// could not learn whether Dispatch calls the session's person a restricted member
+// TestADispatchFailureAtTheApprovalIsNoRefusal: an approval that fails because Dispatch could not
+// be asked whether the request is still the judge's, or because the broker could not learn
+// whether Dispatch calls the session's person a restricted member
 // (*projectaccess.MemberKindUncheckable, requests.Machine.restrictedOperator), is logged as that,
 // at WARN, and never as the ERROR saying the judge's grant was refused, which is for a refusal the
 // judge should never have reached. A member-kind read that failed because the run itself gave up

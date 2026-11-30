@@ -214,17 +214,18 @@ type Options struct {
 	// would have stopped. It is the negative control of the judge's own checks and is for
 	// the broker's local stack alone (BROKER_JUDGE_TEST_SKIP_CHECKS).
 	SkipChecks bool
-	// Clock is the time every bound of a run is armed on: the run's runBudget (Consider), its
-	// Dispatch phase (requests.JudgeDispatchOn), the ask read's dispatchBound (Runner.ask),
-	// each model call's modelBound and its one retry's pause (Model.Ask, through
+	// Clock is the time each bound the judge itself arms is armed on: the run's runBudget
+	// (Consider), its Dispatch phase (requests.JudgeDispatchOn), the ask read's dispatchBound
+	// (Runner.ask), each model call's modelBound and its one retry's pause (Model.Ask, through
 	// agentloop.Request.Clock), and the deadline the run's request.judged row is written under
-	// (rowContext). A nil Clock is the wall clock.
+	// (rowContext). The decision's own reads of Dispatch before its transaction
+	// (ApplyJudgeDecision) run under requests.JudgeDispatch on the wall clock, which the machine
+	// arms (requests.Machine's decisionReads). A nil Clock is the wall clock.
 	Clock clock.Clock
 }
 
 // Runner judges the pending requests a broker hands it. New takes the broker's serving
-// lifetime, which every run hangs off, so the runs end when the broker does. Every bound of a
-// run is armed on Options.Clock (Runner.clock).
+// lifetime, which every run hangs off, so the runs end when the broker does.
 type Runner struct {
 	ctx  context.Context
 	opts Options
@@ -238,10 +239,12 @@ func New(ctx context.Context, o Options) *Runner {
 // clock is the time a run's bounds are armed on: Options.Clock, or the wall clock when it is nil.
 func (r *Runner) clock() clock.Clock { return cmp.Or[clock.Clock](r.opts.Clock, clock.Real()) }
 
-// Consider starts one run for one pending request, on a goroutine of its own with runBudget off
-// the runner's context, and returns at once: the request that created p is already answered, and
-// nothing a run does belongs on its path. The run's end is armed on the run's clock and carried
-// in the run's context (runEnd), since a context a clock other than the wall clock made need not
+// Consider starts one run for one pending request, on a goroutine of its own off the runner's
+// context, and returns at once: the request that created p is already answered, and nothing a run
+// does belongs on its path. The run ends runBudget from its start, or at the runner's own deadline
+// when that comes first, since the run's context ends there too, and its Dispatch phase and its
+// row's deadline are reckoned from that end. The end is armed on the run's clock and carried in
+// the run's context (runEnd), since a context a clock other than the wall clock made need not
 // report its deadline (a clocktest.Fake's does not).
 //
 // There is no bound on the runs in flight and no queue. A queue would leave a legitimate request
@@ -252,6 +255,9 @@ func (r *Runner) Consider(p requests.PendingRequest) {
 	go func() {
 		c := r.clock()
 		end := c.Now().Add(runBudget)
+		if deadline, ok := r.ctx.Deadline(); ok && deadline.Before(end) {
+			end = deadline
+		}
 		ctx, cancel := c.WithDeadline(r.ctx, end)
 		defer cancel()
 		r.consider(context.WithValue(ctx, runEndKey{}, end), p)
@@ -262,7 +268,8 @@ func (r *Runner) Consider(p requests.PendingRequest) {
 type runEndKey struct{}
 
 // runEnd is when the run whose context ctx is ends: the end Consider carries in it, on the run's
-// clock; else the deadline ctx reports, as the context a caller other than Consider passes, such
+// clock, which is runBudget from the run's start or the runner's own deadline when that comes
+// first; else the deadline ctx reports, as the context a caller other than Consider passes, such
 // as a test's own, does; else zero, for a run with no end of its own.
 func runEnd(ctx context.Context) time.Time {
 	if end, ok := ctx.Value(runEndKey{}).(time.Time); ok {

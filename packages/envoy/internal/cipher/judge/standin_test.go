@@ -806,7 +806,7 @@ func testOptions(t *testing.T, d *dispatchStandIn, m *modelStandIn, r *fakeReque
 }
 
 // onFake is testOptions on one fake clock: the three stand-ins wait on it and the Runner arms
-// every bound of its runs on it (Options.Clock), so a test moves time past a bound only once the
+// each bound it arms itself on it (Options.Clock), so a test moves time past a bound only once the
 // code has armed it, and no load on the machine moves a bound or a wait. The fake stands at a
 // fixed moment until the test moves it.
 func onFake(t *testing.T, d *dispatchStandIn, m *modelStandIn, r *fakeRequests) (*clocktest.Fake, Options) {

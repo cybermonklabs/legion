@@ -663,7 +663,7 @@ var (
 // ubuntu-24.04-arm runner, 4 CPUs and 16 GB, beside the leg's other packages), running the whole of
 // TestTheHoldJournalModel at its default (every profile at bound 2, and v62 at bound 3) with four
 // large walks at once (failWalks) and its 4 GiB soft memory limit: peak RSS of the test binary
-// 1,345,952 kB, and the package 27.2 s, where two at once took 34.8 s in leg 1 of run 46413965283.
+// 1,345,952 kB, and the package 27.2 s.
 // Each large walk is 0.67 to 1.46 million states, the counts below.
 var pinnedBound2 = map[string]modelCount{
 	"v63":                        {1450140, 0, nil},

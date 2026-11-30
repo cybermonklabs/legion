@@ -198,8 +198,7 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 // wait the row must read in pg_stat_activity while it lasts. Its Clock is a fake, on which the
 // runner pauses between attempts: the test moves the fake past each pause once the runner has
 // armed it LockTimeoutRetryPause past the fake's moment, so no row waits out a real pause.
-// TestTheBrokersMigrationsRunUnderProductionsLockTimeout holds production's lock_timeout, which
-// these rows no longer read.
+// TestTheBrokersMigrationsRunUnderProductionsLockTimeout holds production's lock_timeout.
 //
 // Control: remove the Pin call from lockAndPin, and nothing bounds the wait, so each row fails
 // when the shared wait gives up, waiting for a WARN or for migrate to return. Remove the retry,
@@ -379,14 +378,17 @@ func TestMigrateBoundsTheWaitOfItsFirstVersionTableStatement(t *testing.T) {
 	}
 }
 
-// A Store that Open gave migrates under production's lock discipline, the zero pgmigrate.Locking:
-// every migration runs with lock_timeout at pgmigrate.LockTimeout, 5 s, which Postgres shows as
-// 5s. The rows that wait out a lock timeout set a shorter Timeout on their Store and read that one
-// (TestMigrateBoundsTheWaitOfItsFirstVersionTableStatement,
+// A Store that Open gave migrates under production's lock discipline, the zero pgmigrate.Locking,
+// whose lock_timeout is pgmigrate.LockTimeout, 5 s, which Postgres shows as 5s: each migration's
+// statements run under Exec's pin of it, and the runner's own statements on its version table run
+// under lockAndPin's. The rows that wait out a lock timeout set a shorter Timeout on their Store
+// and read that one (TestMigrateBoundsTheWaitOfItsFirstVersionTableStatement,
 // TestMigrateBoundsTheWaitForALockAnotherTransactionHolds and
 // TestMigrateLockWatchSignsInWithAFreshToken), so this row is what holds production's: an Open
-// that gives the Store another Locking, or a runner that pins another lock_timeout, fails it. The
-// migration reads the setting it runs under, and waits for no lock.
+// that gives the Store another Locking, or a runner whose Exec or lockAndPin pins another
+// lock_timeout for that Locking, fails it. The migration reads the setting its statements run
+// under, and a transaction of the test's own reads the one lockAndPin pins for the Store's
+// Locking; neither waits for any lock.
 func TestTheBrokersMigrationsRunUnderProductionsLockTimeout(t *testing.T) {
 	ctx := context.Background()
 	s := emptySchemaStore(t)
@@ -402,6 +404,18 @@ func TestTheBrokersMigrationsRunUnderProductionsLockTimeout(t *testing.T) {
 	}
 	if pinned != "5s" {
 		t.Errorf("a migration of a Store that Open gave ran under lock_timeout %q; want 5s, pgmigrate.LockTimeout (%s)", pinned, pgmigrate.LockTimeout)
+	}
+	var versionTablePinned string
+	if err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if err := lockAndPin(ctx, s.locking, tx); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, "select current_setting('lock_timeout')").Scan(&versionTablePinned)
+	}); err != nil {
+		t.Fatalf("read the lock_timeout lockAndPin pins: %v", err)
+	}
+	if versionTablePinned != "5s" {
+		t.Errorf("lockAndPin, which bounds the runner's own statements on its version table, pinned lock_timeout %q for the Locking of a Store that Open gave; want 5s, pgmigrate.LockTimeout (%s)", versionTablePinned, pgmigrate.LockTimeout)
 	}
 }
 
