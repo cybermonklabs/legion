@@ -20,13 +20,13 @@
 # (`packages/daemon/internal/claim/branch.go#BranchIssue`), whose review decision is not APPROVED: a
 # new check run on such a head wakes or messages that issue's Legion roles, and the pull request
 # takes the check at the push or edit that answers its review. An approved one is edited all the
-# same: its merger pushes and edits nothing, so nothing else would start the check before the merge,
-# and the roles the edit wakes are the ones about to act on it. A tracked pull request approved
+# same: main keeps an approval across pushes (`dismiss_stale_reviews_on_push` is false), and
+# nothing else would start the check on its head before the merge. A tracked pull request approved
 # after a sweep, with no push since the workflow merged, takes the check from the next run of the
-# sweep, which edits only heads still without one. A head that carries a
-# `private-names` check run of any state is passed over too: a failed one is a finding, not a
-# missing row. The check runs read are those of the head's first SUITES GitHub Actions check suites
-# (app 15368).
+# sweep, which edits only heads still without one: run it again until its --dry-run would edit
+# none. A head that carries a `private-names` check run of any state is passed over too: a failed
+# one is a finding, not a missing row. The check runs read are those of the head's first SUITES
+# GitHub Actions check suites (app 15368).
 #
 # The listing is GraphQL, PAGE (10) pull requests a call, so a sweep of 480 open pull requests reads
 # them in 48 calls. A larger page is refused live: 50 pull requests with 50 check suites each failed

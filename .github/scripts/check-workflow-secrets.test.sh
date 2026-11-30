@@ -253,6 +253,14 @@ refuses "BASH_ENV in the tree scan's env" "step 3, the scan of candidate/ carrie
   "$tree_env" "$tree_env"$'          BASH_ENV: candidate/x\n'
 refuses "BASH_ENV in the text check's env" "step 4, the check of the pull request.s text carries another env: than its fixed one: BASH_ENV is not in it" \
   "$text_env" "$text_env"$'          BASH_ENV: candidate/x\n'
+# A reason is printed on one `::error::` line, so a value of any length or shape stays on its line:
+# YAML folds a long one and writes a nested one over several lines, which cuts the reason in two.
+refuses "a long value in the tree scan's env" \
+  "step 3, the scan of candidate/ carries another env: than its fixed one: PRIVATE_NAME_SCAN_ROOT is .*would fold past its eightieth column, not .*/candidate; its fixed env: is " \
+  "$tree_env" $'          PRIVATE_NAME_SCAN_ROOT: ${{ github.workspace }}/candidate, a value a dump of eighty columns would fold past its eightieth column\n'
+refuses "a nested value in the tree scan's env" \
+  "step 3, the scan of candidate/ carries another env: than its fixed one: PRIVATE_NAME_SCAN_ROOT is ..candidate., .other.., not .*/candidate" \
+  "$tree_env" $'          PRIVATE_NAME_SCAN_ROOT:\n            - candidate\n            - other\n'
 refuses "a job env beside the timeout" "the job.s env sets BASH_ENV, which reaches every step" \
   $'      JOB_TIMEOUT_MINUTES: 10' $'      BASH_ENV: candidate/x\n      JOB_TIMEOUT_MINUTES: 10'
 refuses "job defaults" "the job carries defaults, which can change what its steps run" \

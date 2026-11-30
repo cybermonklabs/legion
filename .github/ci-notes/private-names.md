@@ -89,9 +89,11 @@ workflow, pr-title.yaml and large-pr-label.yaml (whose job skips), not ci.yaml, 
 again and no pull request leaves the queue. It passes over a pull request on a `legion/<KEY>`
 branch, the one a Legion daemon tracks, until it is approved: a new check run there wakes or
 messages that issue's Legion roles, and such a pull request takes the check at the push or edit
-that answers its review. An approved one is edited all the same, since its merger pushes and edits
-nothing; a tracked pull request approved after the sweep with no push since this workflow merged
-takes the check from a second run of the sweep. Its header says what it reads and when it stops.
+that answers its review. An approved one is edited all the same: main keeps an approval across
+pushes (`dismiss_stale_reviews_on_push` is false), and nothing else would start the check on its
+head before the merge. A tracked pull request approved after the sweep with no push since this
+workflow merged takes the check from a second run of the sweep, so the sweep is run again until
+its `--dry-run` would edit none. Its header says what it reads and when it stops.
 
 A fork's pull request is skipped, by the same-event id pair
 (docs/solutions/github/a-same-event-id-pair-answers-is-this-a-fork-and-needs-a-partner-clause-pr2734.md):

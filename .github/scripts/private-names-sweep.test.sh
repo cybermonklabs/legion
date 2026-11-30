@@ -167,7 +167,7 @@ check "removes the marker where the body ends with it, so the body changes once 
   "$(is "$(edited_body "$dir" 6)" 'Some text.')"
 check "edits a legion/ branch that names no issue key, which no daemon tracks" \
   "$(is "$(edited_body "$dir" 8)" "$(printf 'eight\n\n%s' "$marker")")"
-check "edits an approved pull request on a tracked branch, whose merger pushes and edits nothing" \
+check "edits an approved pull request on a tracked branch, whose head no later review need name" \
   "$(is "$(edited_body "$dir" 9 2> /dev/null)" "$(printf 'nine\n\n%s' "$marker")")"
 for number in 2 3 4 7 10; do
   check "edits nothing of #$number" "$(is "$([ -e "$dir/edited.$number" ] && echo edited || echo untouched)" untouched)"

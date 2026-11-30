@@ -43,6 +43,7 @@ CI runs it in ci.yaml's ci-filters job and in .github/workflows/workflow-files.y
 """
 
 from pathlib import Path
+import json
 import re
 import sys
 
@@ -149,8 +150,14 @@ def shown(keys):
 
 
 def as_yaml(key, value):
-    """One `key: value` line, as YAML writes it."""
-    return yaml.safe_dump({key: value}, default_flow_style=False, sort_keys=False).strip()
+    """One `key: value` line, as YAML writes it. A reason is printed on one `::error::` line, so the
+    value stays on its line: `safe_dump` is given no width to fold a long scalar at, and a value it
+    would write over several lines (a mapping, a list, a string holding a line break) is written as
+    JSON, which YAML reads too."""
+    if isinstance(value, str) and "\n" not in value:
+        return yaml.safe_dump({key: value}, default_flow_style=False, sort_keys=False,
+                              width=float("inf")).strip()
+    return f"{key}: {json.dumps(value, default=str)}"
 
 
 def differences(have, wanted):
