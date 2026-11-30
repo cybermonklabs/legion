@@ -39,22 +39,26 @@ import (
 
 // renewalLease is the lease the rig's broker grants, so each test sees several leases pass. 2 s is
 // its floor: a command that waits looks for a dead renewer once each renewerWatch (1 s,
-// signin_renewer.go), and the renewer has a third of the lease for each renewal call. At 3 s,
-// one run in about ten of these tests together under -race on a loaded dev box once failed the
-// grant test, which is why the lease was 5 s before.
+// signin_renewer.go), and the renewer has a third of the lease for each renewal call. Under -race on
+// a loaded dev box, 3 s once failed the grant test in about one run in ten, which is why the lease
+// was 5 s before; CI runs these tests without -race (envoy-go leg 2 alone lists cmd/cipher).
 //
-// The margin of 2 s: the first lease starts at the update in newRenewalRig, so the first command,
-// the start of the two-process renewer and its first renewal fit in 2 s while the other rows run
+// The margin: the first lease starts at the update in newRenewalRig, so the first command, the
+// start of the two-process renewer and its first renewal fit in one lease while the other rows run
 // at once. After a failed renewal the renewer waits 2 s whatever the lease
-// (internal/cipher/leasetime/leasetime.go), so one failed renewal lapses a 2 s lease. The waits
-// (testwait.Until) ask every 10 ms, where they asked every 100 ms at 5 s, and several rows scan
-// /proc and ask Postgres at that pace at once.
+// (internal/cipher/leasetime/leasetime.go), so one failed renewal lapses a 2 s lease. A command of
+// TestCommandsAtOnceKeepOneRenewer comes each half lease plus a round of eight commands, and the
+// renewer stops once nothing has used the sign-in for a lease. The waits (testwait.Until) ask
+// every 10 ms, where they asked every 100 ms at 5 s, and several rows scan /proc and ask Postgres
+// at that pace at once.
+//
 // The stress Job of INFRA-6796 (dispatch://INFRA-6796/artifact/stress-job-sh) runs each of these
-// tests 20 times in one go test on 4 CPUs, then envoy-go leg 2's packages as CI does. At two heads
-// of that issue's pull request, no row lapsed a lease in its 20 runs; one run of
-// TestARenewerFollowsTheEnrollmentTheRecordNames stopped its renewer on a race of its own setup,
-// which that test no longer has. The pull request's body gives the run at its last head.
-const renewalLease = 2 * time.Second
+// tests 20 times in one go test on 4 CPUs, then envoy-go leg 2's packages as CI does. At 2 s, one
+// run in 20 of the request_cancelled row lapsed its first lease before the renewer's first renewal,
+// and in one run in 20 of TestCommandsAtOnceKeepOneRenewer a round of eight commands outlasted the
+// half lease left, so the renewer stopped as unused. So it is 3 s; the pull request's body gives
+// the Job's run at 3 s.
+const renewalLease = 3 * time.Second
 
 // idleLease is the lease of the idle row of TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment,
 // whose time bound is in leases: its 5 s keeps that bound as it was.
