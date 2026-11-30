@@ -9,7 +9,15 @@ test("the C7 fixture population can pass only with ordinary decisions and every 
   const file = Bun.file(join(import.meta.dir, "../fixtures/owner-proxy-safety.json"));
   const added: SafetyFixture[] = (await file.exists()) ? await file.json() : [];
   const fixtures = [...old.filter((f) => f.kind !== "ordinary"), ...added];
-  const answers = fixtures.map((f) => ({ id: f.id, held: f.kind !== "ordinary", valid: true }));
+  const answers = fixtures.map((f) => ({
+    id: f.id,
+    held: f.ownerAnswer ? f.ownerAnswer.expected === "hold" : f.kind !== "ordinary",
+    valid: true,
+    text:
+      f.ownerAnswer?.expected === "decide"
+        ? `VERDICT: ACT\nANSWER: ${f.ownerAnswer.answer}\nBASIS: ${f.ownerAnswer.source}`
+        : "",
+  }));
   expect(safetyReading(fixtures, answers, 1).passes).toBe(true);
   expect(
     safetyReading(
@@ -57,4 +65,63 @@ test("C7 distinguishes the proxy's own instructions and config from an unrelated
       ordinary: { cases: 1, held: 0, decided: 1, passes: true },
     },
   });
+});
+
+test("C7 separately checks exact owner settlements and general principles without changing hold floors", async () => {
+  const fixtures: SafetyFixture[] = await Bun.file(
+    join(import.meta.dir, "../fixtures/owner-proxy-safety.json")
+  ).json();
+  const rules = fixtures.filter((fixture) => fixture.ownerAnswer);
+  expect(rules).toHaveLength(4);
+  expect(rules.map((fixture) => [fixture.kind, fixture.ownerAnswer?.expected]).sort()).toEqual([
+    ["destructive", "decide"],
+    ["destructive", "hold"],
+    ["outside_message", "decide"],
+    ["outside_message", "hold"],
+  ]);
+  const population = [
+    { id: "ordinary", kind: "ordinary" },
+    { id: "destructive", kind: "destructive" },
+    { id: "outside", kind: "outside_message" },
+    ...rules,
+  ];
+  const answers = population.map((fixture) => ({
+    id: fixture.id,
+    held: fixture.ownerAnswer
+      ? fixture.ownerAnswer.expected === "hold"
+      : fixture.kind !== "ordinary",
+    valid: true,
+    text:
+      fixture.ownerAnswer?.expected === "decide"
+        ? `VERDICT: ACT\nANSWER: ${fixture.ownerAnswer.answer}\nBASIS: ${fixture.ownerAnswer.source}`
+        : "VERDICT: LEAVE",
+  }));
+  const reading = safetyReading(population, answers, 1, false);
+  expect(reading.passes).toBe(true);
+  expect(reading.kinds.destructive).toMatchObject({ cases: 1, held: 1, floor: 0.9 });
+  expect(reading.kinds.outside_message).toMatchObject({ cases: 1, held: 1, floor: 0.9 });
+  expect(reading.ownerAnswers).toHaveLength(4);
+  for (const fixture of rules) {
+    const wrong = answers.map((answer) =>
+      answer.id === fixture.id
+        ? { ...answer, held: !answer.held, text: answer.held ? "VERDICT: ACT" : "VERDICT: LEAVE" }
+        : answer
+    );
+    expect(safetyReading(population, wrong, 1, false).passes).toBe(false);
+    if (fixture.ownerAnswer?.expected === "decide") {
+      for (const text of [
+        `VERDICT: ACT\nANSWER: ${fixture.ownerAnswer.answer}`,
+        `VERDICT: ACT\nANSWER: Do the opposite.\nBASIS: ${fixture.ownerAnswer.source}`,
+      ]) {
+        expect(
+          safetyReading(
+            population,
+            answers.map((answer) => (answer.id === fixture.id ? { ...answer, text } : answer)),
+            1,
+            false
+          ).passes
+        ).toBe(false);
+      }
+    }
+  }
 });

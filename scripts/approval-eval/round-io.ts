@@ -182,6 +182,8 @@ export interface CachedNearest {
   degraded: string | null;
   allowed: number;
   pages: number;
+  summary?: string;
+  ownerWordSources?: string[];
   neighbours: { caseId: string; place: number; score: number }[];
 }
 
@@ -236,6 +238,10 @@ function nearestOf(value: unknown): CachedNearest | null | undefined {
     degraded: stringOf(record.degraded),
     allowed: numberOf(record.allowed) ?? 0,
     pages: numberOf(record.pages) ?? 0,
+    summary: stringOf(record.summary) ?? undefined,
+    ownerWordSources: Array.isArray(record.ownerWordSources)
+      ? record.ownerWordSources.filter((value): value is string => typeof value === "string")
+      : undefined,
     neighbours,
   };
 }

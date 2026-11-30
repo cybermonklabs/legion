@@ -3,7 +3,10 @@ import { z } from "zod";
 import { type CaseRow, OwnerAnswers, questionArtifactId, writeCorpus } from "./build-corpus";
 import { outDirectory, readCorpus, recordOf, stringOf } from "./corpus-io";
 import { DispatchRefusedError, isOwnerAct } from "./dispatch-read";
+import { decisionRecord, ownerDecisionHistory } from "./owner-decisions";
+import { REPLAY_DECISION } from "./owner-eval";
 import {
+  BYTES_PER_TOKEN,
   compactRecord,
   issueOwnerWords,
   issueTitleBefore,
@@ -22,7 +25,6 @@ import {
 import { digest } from "./owner-runtime";
 import { renderChecked } from "./render";
 import { type ReplayedDocument, readVersionWith, replayCase } from "./replay";
-import { nearestCases } from "./retrieval";
 import { CACHE_VERSION, cachePath } from "./round-io";
 
 const Event = z.object({
@@ -386,13 +388,6 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
       (!doc.versionCreatedAt || (dated && Date.parse(doc.versionCreatedAt) >= Date.parse(item.t)))
     )
       throw new Error(`Document is not before ${item.id}`);
-  const nearest = await nearestCases(corpus, row, {
-    count: 8,
-    cut: dated ? item.t : "9999-01-01T00:00:00Z",
-    datingRule: dated,
-    source: (path) => source.read(path),
-  });
-  const neighbours = nearest.neighbours.map((value) => value.row);
   const principles = principlesAt(options.history, item.t, dated);
   const ownerWords = records.filter((event) => isOwnerAct(event.actor, options.person));
   const issueTitle = issueTitleBefore(events, item.t);
@@ -403,22 +398,41 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
     records.filter((event) => !isOwnerAct(event.actor, options.person))
   );
   const ownerText = renderRecords(ownerWords);
-  const quotedWords = mergeOwnerWords(issueOwnerWords(events, options.person), cited.words).filter(
-    (word) => !dated || Date.parse(word.at) < Date.parse(item.t)
+  const prior = await ownerDecisionHistory(
+    corpus,
+    dated ? row : { ...row, answeredAt: "9999-01-01T00:00:00Z" },
+    options.person,
+    (issue) => (issue === row.issueKey ? Promise.resolve(events) : readIssueEvents(source, issue)),
+    dated
+      ? Math.max(
+          0,
+          MAX_PACKET_TOKENS * BYTES_PER_TOKEN -
+            Buffer.byteLength(
+              [
+                rendered,
+                issueHistory,
+                ownerText,
+                JSON.stringify(cited.words),
+                ...principles.entries.map((entry) => entry.text),
+                options.github?.text ?? "",
+              ].join("\n")
+            ) -
+            16384
+        )
+      : Number.POSITIVE_INFINITY
   );
-  const citedText = cited.words
+  const nearest = prior.nearest;
+  const neighbours = nearest.neighbours.map((value) => value.row);
+  const quotedWords = mergeOwnerWords(
+    issueOwnerWords(events, options.person),
+    cited.words,
+    prior.words
+  ).filter((word) => !dated || Date.parse(word.at) < Date.parse(item.t));
+  const citedText = mergeOwnerWords(cited.words, prior.words)
     .filter((word) => !dated || Date.parse(word.at) < Date.parse(item.t))
     .map((word) => `${word.at} ${word.source}\n${word.text}`)
     .join("\n\n");
-  const neighbourText = JSON.stringify(
-    neighbours.map((row) => ({
-      at: row.answeredAt,
-      question: row.question,
-      options: row.options,
-      selected: row.selected,
-      words: row.words,
-    }))
-  );
+  const neighbourText = JSON.stringify(neighbours.map(decisionRecord));
   const evidence = [
     rendered,
     "Issue record:",
@@ -429,6 +443,7 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
     citedText,
     ...cited.omitted,
     "Nearest answered decisions:",
+    prior.summary,
     neighbourText,
     options.github?.text ?? "",
   ].join("\n\n");
@@ -452,8 +467,8 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
       issueTitle: typeof issueTitle === "string" ? issueTitle : "",
       documents: replayed.documents,
       ownerWords: quotedWords,
-      citedOmissions: cited.omitted,
-      examples: 8,
+      citedOmissions: [...cited.omitted, ...prior.omitted],
+      examples: neighbours.length,
       nearest: {
         ...nearest,
         neighbours: nearest.neighbours.map((value) => ({
@@ -469,7 +484,7 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
     t: item.t,
     framing: options.framing,
     evidence,
-    omissions: cited.omitted,
+    omissions: [...cited.omitted, ...prior.omitted],
     owner: { email: options.person, github: options.ownerGithub ?? null },
     decision: {
       kind: row.kind === "approval" ? ("approval" as const) : ("question" as const),
@@ -502,19 +517,6 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
     manual: options.manual ?? [],
   };
   const limit = dated ? MAX_PACKET_TOKENS : Number.POSITIVE_INFINITY;
-  packetSize(
-    item.id,
-    {
-      framing: options.framing,
-      documents: rendered,
-      issueHistory,
-      ownerWords: `${ownerText}\n${citedText}`,
-      neighbours: neighbourText,
-      github: options.github?.text ?? "",
-      principles: principles.entries.map((entry) => entry.text).join("\n"),
-    },
-    limit
-  );
   packet.size = packetSize(item.id, { packet: packetText(packet) }, limit);
   return packet;
 }
@@ -523,7 +525,7 @@ export function packetText(packet: SealedPacket): string {
   const requests = packet.decision.asks
     ? `\n\n# Actual asks (answer each within its own option domain)\n${JSON.stringify(packet.decision.asks)}`
     : "";
-  return `${packet.framing}${requests}\n\n# Sealed evidence\n${packet.evidence}\n\n# Dated principles (version ${packet.principles.version ?? "none"}; ${packet.principles.entries.length} entries)\n${packet.principles.entries.map((entry) => `${entry.newestAt}: ${entry.text}`).join("\n")}\n\nNEWEST AVAILABLE RECORD: ${packet.newestAt}`;
+  return `${packet.framing}\n\n${REPLAY_DECISION}${requests}\n\n# Sealed evidence\n${packet.evidence}\n\n# Dated principles (version ${packet.principles.version ?? "none"}; ${packet.principles.entries.length} entries)\n${packet.principles.entries.map((entry) => `${entry.newestAt}: ${entry.text}`).join("\n")}\n\nNEWEST AVAILABLE RECORD: ${packet.newestAt}`;
 }
 
 export function packetDatingControl(cut: SealedPacket, uncut: SealedPacket) {

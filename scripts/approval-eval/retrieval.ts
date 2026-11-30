@@ -284,3 +284,114 @@ export async function nearestCases(
     pages,
   };
 }
+
+function decisionTerms(text: string): Set<string> {
+  const clean = text.toLowerCase().replace(/(?:https?:\/\/|dispatch:\/\/)\S+/g, "");
+  return new Set([
+    ...(clean.match(/[a-z]+/g) ?? [])
+      .filter(
+        (word) =>
+          word.length >= TOKEN_CHARS &&
+          !/^(?:the|and|for|from|with|this|that|what|when|which|how|many|much|must|should|would|could|please|about|before|after|our|your|their|its|are|was|were|does|has|have|had|into|than|then|only|not|you|now|use|all|each|them|also|main)$/.test(
+            word
+          )
+      )
+      .map((word) => word.replace(/(?:ing|ed|s)$/, "").replace(/e$/, "")),
+    ...[...clean.matchAll(/\b(\d+)\s*[- ]\s*(day|week|month|year|hour|minute|second)s?\b/g)].map(
+      (match) => `@${match[1]}${match[2]}`
+    ),
+  ]);
+}
+
+export function nearestOwnerDecisions(
+  ownerAnswered: readonly CaseRow[],
+  heldOut: CaseRow,
+  context: ReadonlyMap<string, string> = new Map()
+): NearestAnswer & { queries: { query: string; found: number }[] } {
+  const latest = new Map<string, CaseRow>();
+  for (const row of ownerAnswered) {
+    if (
+      Date.parse(row.answeredAt) >= Date.parse(heldOut.answeredAt) ||
+      !Number.isFinite(Date.parse(row.answeredAt)) ||
+      (!row.selected.length && !row.words?.trim() && !row.verdict)
+    )
+      continue;
+    const key = row.askId ?? row.caseId,
+      previous = latest.get(key);
+    if (!previous || Date.parse(previous.answeredAt) < Date.parse(row.answeredAt))
+      latest.set(key, row);
+  }
+  const rows = [...latest.values()];
+  const documents = rows.map((row) =>
+    decisionTerms(
+      [
+        row.question,
+        ...row.options.map((option) => `${option.label} ${option.description ?? ""}`),
+        ...row.selected,
+        row.words,
+        context.get(row.askId),
+      ].join("\n")
+    )
+  );
+  const frequency = new Map<string, number>();
+  for (const words of documents)
+    for (const word of words) frequency.set(word, (frequency.get(word) ?? 0) + 1);
+  const question = heldOut.question ?? "";
+  const request = [
+    question,
+    ...heldOut.options.map((option) => `${option.label} ${option.description ?? ""}`),
+  ].join("\n");
+  const duration = [
+    ...question.matchAll(/\b\d+\s*[- ]\s*(?:day|week|month|year|hour|minute|second)s?\b/gi),
+  ].map((match) => match[0]);
+  const repeated = new Map<string, number>();
+  for (const word of wordsOf(question.replace(/\b[A-Z]+-\d+\b/g, "")))
+    for (const term of decisionTerms(word)) repeated.set(term, (repeated.get(term) ?? 0) + 1);
+  const subject =
+    [...repeated].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? "";
+  const seeds = [
+    ...new Set([
+      request,
+      question.split(/\n\s*\n/)[0],
+      duration.length ? [subject, ...duration].join(" ") : question,
+    ]),
+  ].filter(Boolean);
+  const queries: { query: string; found: number }[] = [];
+  const fused = new Map<string, Neighbour>();
+  for (const query of seeds.slice(0, 3)) {
+    const terms = decisionTerms(query);
+    const ranked = rows
+      .map((row, index) => {
+        let score = 0;
+        for (const term of terms)
+          if (documents[index].has(term))
+            score +=
+              (term.startsWith("@") ? 3 : 1) *
+              Math.log(1 + (rows.length + 1) / ((frequency.get(term) ?? 0) + 1));
+        return { row, score: score / Math.max(1, documents[index].size) ** 0.25, place: 0 };
+      })
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => b.score - a.score || a.row.caseId.localeCompare(b.row.caseId))
+      .slice(0, 50);
+    queries.push({ query, found: ranked.length });
+    for (const [index, entry] of ranked.entries()) {
+      const previous = fused.get(entry.row.caseId);
+      fused.set(entry.row.caseId, {
+        ...entry,
+        score: (previous?.score ?? 0) + 1 / (60 + index + 1),
+      });
+    }
+  }
+  const neighbours = [...fused.values()]
+    .sort((a, b) => b.score - a.score || a.row.caseId.localeCompare(b.row.caseId))
+    .map((entry, index) => ({ ...entry, place: index + 1 }));
+  return {
+    neighbours,
+    queries,
+    route: "lexical",
+    degraded: null,
+    allowed: rows.length,
+    excluded: ownerAnswered.length - rows.length,
+    pages: 0,
+  };
+}

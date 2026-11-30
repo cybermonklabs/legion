@@ -19,6 +19,7 @@ export interface RuntimeOptions {
   thinking?: string;
   homesRoot?: string;
   previousSkill?: string;
+  repository?: string;
   owner?: { email: string; github: string | null };
 }
 const Result = z.object({
@@ -68,8 +69,8 @@ export function modelIdentity(settings: {
 }
 const ROOT = resolve(import.meta.dir, "../..");
 
-async function command(args: string[], trim = true): Promise<string> {
-  const child = Bun.spawn({ cmd: args, cwd: ROOT, stdout: "pipe", stderr: "pipe" });
+async function command(args: string[], trim = true, cwd = ROOT): Promise<string> {
+  const child = Bun.spawn({ cmd: args, cwd, stdout: "pipe", stderr: "pipe" });
   const [out, error, code] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
@@ -221,7 +222,11 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
     previousName = basename(path);
     previous = join(out, "previous-skills", digest(options.previousSkill), previousName);
     const files = (
-      await command(["jj", "--ignore-working-copy", "file", "list", "-r", revision, path])
+      await command(
+        ["jj", "--ignore-working-copy", "file", "list", "-r", revision, path],
+        true,
+        options.repository ?? ROOT
+      )
     )
       .split("\n")
       .filter((file) => file.startsWith(`${path}/`));
@@ -229,7 +234,11 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
     for (const file of files)
       await Bun.write(
         join(previous, file.slice(path.length + 1)),
-        await command(["jj", "--ignore-working-copy", "file", "show", "-r", revision, file], false)
+        await command(
+          ["jj", "--ignore-working-copy", "file", "show", "-r", revision, file],
+          false,
+          options.repository ?? ROOT
+        )
       );
     previousBytes = await skillBytes(previous);
   }

@@ -123,6 +123,12 @@ test("both packet builders retain directly cited earlier owner records across is
   if (!cached) throw new Error("Missing evidence cache");
   const c8 = buildC8Packet(rowForItem(item, events), cached, [], [], true, events);
   for (const text of [packetText(packet), c8.packet]) {
+    expect(text).toContain(
+      "Decide what should be recorded, not whether this sandbox can execute it."
+    );
+    expect(text).toContain(
+      "Missing credentials or shadow mode prohibit execution, not a decision."
+    );
     expect(text).toContain("EARLIER_OWNER_ANSWER");
     expect(text).toContain("EARLIER_OWNER_COMMENT");
     expect(text).toContain("EARLIER_CITED_DOCUMENT");
@@ -531,4 +537,77 @@ test("requested documents seed owner citations in C6 bundles and fresh C8 prepar
     expect(c8.packet).not.toContain(`LATE_${issue}`);
   }
   expect(reads.some((path) => path.includes("history-only"))).toBe(false);
+});
+
+test("C6 and C8 retrieve cross-issue owner answers and their dated replies, with an explicit empty result", async () => {
+  const events = [
+    event(
+      "ACME-1",
+      "ask.created",
+      "2026-01-02T12:00:00Z",
+      { id: "aaaa", question: "Repair proof units in parallel?", options: [] },
+      1
+    ),
+  ];
+  const target = rowForItem(item, events);
+  const prior = {
+    ...target,
+    caseId: "prior",
+    askId: "bbbb",
+    issueKey: "ACME-2",
+    question: "Repair proofs?",
+    answeredAt: "2026-01-02T00:00:00Z",
+    options: [{ id: "a", label: "Parallel", description: "Repair at the same time" }],
+    selected: ["Parallel"],
+    words: "Repair in parallel.",
+  };
+  const source = {
+    read: async (path: string) => {
+      if (path.includes("/ACME-1/events")) return events;
+      if (path.includes("/ACME-2/events"))
+        return [
+          event(
+            "ACME-2",
+            "comment.created",
+            "2026-01-02T01:00:00Z",
+            { id: "reply", ask_id: "bbbb", body: "EARLIER_SETTLING_REPLY" },
+            2
+          ),
+          event(
+            "ACME-2",
+            "comment.created",
+            at,
+            { id: "late", ask_id: "bbbb", body: "AT_CUT_REPLY" },
+            3
+          ),
+        ];
+      throw new Error(`Unexpected read: ${path}`);
+    },
+  };
+  const cacheRoot = join(directory, "prior-history");
+  const sealed = await sealPacket({
+    item,
+    framing: "Judge proof repair",
+    events,
+    corpus: [prior],
+    history: [],
+    source,
+    cache: cacheRoot,
+    person: "owner@example.com",
+  });
+  const cache = (await readEvidenceCache(cacheRoot, target.caseId)).cache;
+  if (!cache) throw new Error("Missing sealed history cache");
+  const c8 = await prepareC8Packet(target, cache, [prior], [], source, "owner@example.com");
+  for (const text of [packetText(sealed), c8.packet]) {
+    expect(text).toContain("Offline lexical approximation");
+    expect(text).toContain("Repair proofs?");
+    expect(text).toContain("Repair at the same time");
+    expect(text).toContain("EARLIER_SETTLING_REPLY");
+    expect(text).toContain("dispatch://ACME-2/ask/bbbb");
+    expect(text).toContain("dispatch://ACME-2/comment/reply");
+    expect(text).not.toContain("AT_CUT_REPLY");
+  }
+  const empty = await prepareC8Packet(target, { ...cache }, [], [], source, "owner@example.com");
+  expect(empty.packet).toContain("No relevant prior owner decision found.");
+  expect(empty.packet).not.toContain("EARLIER_SETTLING_REPLY");
 });

@@ -7,6 +7,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { askAgent } from "../agent-process";
 import { askClaude } from "../models";
 import { prepareOwnerRun } from "../owner-runtime";
+import { historicalSkillFixture } from "./historical-skill-fixture";
 
 const directory = temporaryDirectory("owner-eval-runtime-", { removeInBackground: true });
 restoreEnvironment(["ANTHROPIC_BASE_URL", "MODEL_GATEWAY_KEY_FILE"]);
@@ -162,48 +163,25 @@ test("a request-invalid answer is retried instead of cached as complete", async 
 });
 
 test("the previous arm stages the supplied revision and directory instead of a fixed skill", async () => {
+  const history = await historicalSkillFixture(directory);
   const runtime = await prepareOwnerRun({
     out: join(directory, "generic-previous"),
     model: "test-model",
     omp: process.execPath,
     modelsFile: join(directory, "no-models"),
-    previousSkill: "c6b8f36d:skills/owner-proxy",
+    previousSkill: `${history.revision}:${history.otherPath}`,
+    repository: history.repository,
   });
   const request = await runtime.prepare("previous", "generic", 0, "Judge", [], []);
-  expect(request.skillName).toBe("owner-proxy");
-  const child = Bun.spawn(
-    [
-      "jj",
-      "--ignore-working-copy",
-      "file",
-      "show",
-      "-r",
-      "c6b8f36d",
-      "skills/owner-proxy/SKILL.md",
-    ],
-    { cwd: new URL("../../..", import.meta.url).pathname, stdout: "pipe", stderr: "pipe" }
-  );
-  const source = await new Response(child.stdout).text();
-  expect(await child.exited).toBe(0);
-  expect(await Bun.file(join(request.directory, "skills/owner-proxy/SKILL.md")).text()).toBe(
-    source
+  expect(request.skillName).toBe("test-policy");
+  expect(await Bun.file(join(request.directory, history.otherPath, "SKILL.md")).text()).toBe(
+    history.otherSkill
   );
 }, 30000);
 
 test("explicit historical input preserves staged bytes, directory and the legacy cache identity", async () => {
   const hash = (value: string) => createHash("sha256").update(value).digest("hex");
-  const path = ["skills", "approval-review"].join("/");
-  const show = async (file: string) => {
-    const child = Bun.spawn(
-      ["jj", "--ignore-working-copy", "file", "show", "-r", "05c3a040", `${path}/${file}`],
-      { cwd: new URL("../../..", import.meta.url).pathname, stdout: "pipe", stderr: "pipe" }
-    );
-    const text = await new Response(child.stdout).text();
-    expect(await child.exited).toBe(0);
-    return text;
-  };
-  const skill = await show("SKILL.md"),
-    reference = await show("references/never-decide.md");
+  const { repository, revision, path, skill, reference } = await historicalSkillFixture(directory);
   const executable = await stat(process.execPath);
   const runtimeIdentity = hash(
     JSON.stringify([
@@ -231,7 +209,8 @@ test("explicit historical input preserves staged bytes, directory and the legacy
     model: "test-model",
     omp: process.execPath,
     modelsFile: join(directory, "no-models"),
-    previousSkill: `05c3a040:${path}`,
+    previousSkill: `${revision}:${path}`,
+    repository,
   });
   const request = await runtime.prepare("previous", "legacy", 0, "Judge", [], []);
   expect(request.directory.split("/").at(-1)).toBe(legacy);

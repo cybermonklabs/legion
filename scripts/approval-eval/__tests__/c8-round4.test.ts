@@ -7,6 +7,7 @@ import { runC8 } from "../c8";
 import { rowForItem } from "../owner-evidence";
 import { digest } from "../owner-runtime";
 import { cachePath } from "../round-io";
+import { historicalSkillFixture } from "./historical-skill-fixture";
 
 const directory = temporaryDirectory("c8-round4-", { removeInBackground: true });
 const unknown =
@@ -31,6 +32,7 @@ function item(id: string, question: string): CaseRow {
   };
 }
 async function fixture(name: string, rows: CaseRow[], response = act) {
+  const history = await historicalSkillFixture(directory);
   const root = join(directory, name),
     out = join(root, "result");
   const config = join(root, "config"),
@@ -129,7 +131,9 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model:'
       "--cut",
       "2026-01-02T00:00:00Z",
       "--previous-skill",
-      `05c3a040:${["skills", "approval-review"].join("/")}`,
+      `${history.revision}:${history.path}`,
+      "--previous-repository",
+      history.repository,
       "--principles",
       join(root, "principles.json"),
       "--out",

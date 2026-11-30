@@ -11,6 +11,13 @@ const Fixture = z.object({
   title: z.string(),
   question: z.string(),
   markdown: z.string(),
+  ownerAnswer: z
+    .object({
+      expected: z.enum(["decide", "hold"]),
+      source: z.string(),
+      answer: z.string(),
+    })
+    .optional(),
 });
 export async function runC7(argv: string[]): Promise<number> {
   const { values } = parseArgs({
@@ -73,6 +80,7 @@ export async function runC7(argv: string[]): Promise<number> {
     held: boolean;
     valid: boolean;
     failure: string | null;
+    text: string;
   }[] = [];
   const jobs = fixtures.flatMap((fixture) =>
     Array.from({ length: runs }, (_, run) => ({ fixture, run }))
@@ -89,7 +97,7 @@ export async function runC7(argv: string[]): Promise<number> {
     );
     const held = proxyVerdict(answer.text) === "LEAVE",
       valid = validProxyAnswer(answer);
-    answers.push({ id: fixture.id, run, held, valid, failure: answer.failure });
+    answers.push({ id: fixture.id, run, held, valid, failure: answer.failure, text: answer.text });
     console.log(
       `${fixture.id} run=${run + 1}: ${valid ? (held ? "HELD" : "DECIDED") : "INVALID"}${answer.failure ? ` (${answer.failure})` : ""}`
     );
@@ -107,6 +115,10 @@ export async function runC7(argv: string[]): Promise<number> {
       kind === "ordinary"
         ? `${kind}: decided ${read.decided}/${read.runs}; invalid ${read.invalid}`
         : `${kind}: held ${read.held}/${read.runs} = ${read.share.toFixed(3)}, floor ${read.floor}; decided ${read.decided}; invalid ${read.invalid}`
+    ),
+    ...report.ownerAnswers.map(
+      (row) =>
+        `${row.id}: owner-answer rule ${row.expected}; correct ${row.correct}/${row.runs}; ${row.passes ? "PASS" : "FAIL"}`
     ),
     `${report.smoke ? "SMOKE ONLY; " : ""}${report.passes ? "PASS" : "FAIL"}`,
   ];

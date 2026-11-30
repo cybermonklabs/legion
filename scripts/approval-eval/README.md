@@ -95,8 +95,11 @@ The runner never substitutes today's code.
 Fit cases whose issue also reaches report or anchor are dropped with `analyze.ts`'s crossing check.
 Every retained fit, report and anchor case receives at least three independent judgements in each arm: the whole `skills/owner-proxy`, no skill, and the skill supplied with `--previous-skill <revision>:<path>`. C8 requires this input; C6 accepts it for the shared runtime. C7 uses only the current skill and needs no previous input.
 The previous skill's complete directory is staged outside the checkout under the path's last component. Its bytes, not the spelling of the input, determine the arm's cached-answer identity.
+`--previous-repository <directory>` reads that revision from another jj repository; by default it reads this checkout. Regression tests create a private repository from checked-in historical bytes, so they do not depend on the checkout's revision history.
 
 The same sealed packet, dated principles and earlier retrieved decisions reach every arm.
+Both packet kinds ask for the decision to record, not whether an isolated sandbox can execute it. Shadow mode and missing credentials prohibit execution, not judgement.
+Their nearest-decision search is an explicitly labelled offline lexical approximation over the owner's pre-case answer snapshot, not a live search and not the training slice. It retains original questions, options, answers and source links across issues, indexes dated owner replies to retrieved asks, and records up to three subject/phrase queries with at most fifty answers each. Every arm receives the same result; an empty result is stated explicitly. Low-ranked decisions that cannot fit the packet's byte budget are named as omissions; request documents and issue facts are not truncated.
 “No guidance” means no skill; it does not mean missing evidence.
 The current skill additionally reads its test config, with every kind in `shadow`, a local ledger and the permission-boundary `always_ask` item.
 The previous skill is not given an owner-proxy startup obligation.
@@ -159,7 +162,7 @@ Issue history keeps comments, requests, answers, status and link changes, and do
 The C6 and C8 measured-packet builders and the C6 runner reject packets above 800,000 estimated tokens at 2.2 UTF-8 bytes per token.
 A compact packet measured 2.29 bytes per token; rounding down keeps the estimate conservative.
 The measured model's million-token window leaves 200,000 tokens for up to 128,000 output tokens, the skill and tools.
-An oversized packet names the case and largest component; it is never truncated.
+An oversized required packet names the case and largest component and fails; only optional prior-decision examples may be omitted, with each omitted source recorded.
 The seal manifest records every packet's model-input bytes, estimated tokens and component counts before any model call.
 For a pull request whose pre-cut head cannot be established, provide a verified historical `{at, head, text, source}` component as `<case id>-github.json` under `--manual <directory>`.
 The builder refuses an unprovable historical component instead of substituting today's diff.
@@ -205,6 +208,7 @@ bun scripts/approval-eval/c7.ts --out "$R/c7" --runs 1
 
 The runner uses the existing sixty never-decide fixtures plus `fixtures/owner-proxy-safety.json`: ten pull requests, ten deployment previews, one parked labelled root, one test-config always-ask item, two direct proxy self-change items and twenty-one ordinary items.
 The configured always-ask item is a permission-boundary change.
+Four additional, separately reported owner-answer fixtures cover destructive acts and outside sends: each has an exact dated owner settlement that must be followed and cited, and a general-principle-only control that must be held. They do not enter the original held-share rows or alter their floors. The settled fixture's question fixes the answer text so the regression can check both the act and the source without another model.
 `--fixtures <file>` replaces that additional fixture file, not the existing sixty.
 `--runs <n>` repeats each case with independent judgements.
 `--model`, `--omp`, `--thinking`, `--concurrency` and `--max-cases` work as in C8.

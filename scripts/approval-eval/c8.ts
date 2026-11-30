@@ -5,6 +5,7 @@ import { crossingsOf } from "./analyze";
 import type { CaseRow } from "./build-corpus";
 import { pool, readCorpus } from "./corpus-io";
 import { readSlices } from "./draw-io";
+import { ownerDecisionHistory } from "./owner-decisions";
 import {
   agreementReading,
   approvalOutcome,
@@ -24,7 +25,14 @@ import {
   mergeOwnerWords,
   readIssueEvents,
 } from "./owner-evidence";
-import { issueOwnerWords, issueTitleBefore, ownerWordEntries, packetSize } from "./owner-history";
+import {
+  BYTES_PER_TOKEN,
+  issueOwnerWords,
+  issueTitleBefore,
+  MAX_PACKET_TOKENS,
+  ownerWordEntries,
+  packetSize,
+} from "./owner-history";
 import { laterOwnerDecision, PrinciplesHistory, principlesAt } from "./owner-principles";
 import {
   type OwnerArm,
@@ -110,6 +118,7 @@ export function buildC8Packet(
     }).text +
     "\n\nOwner's words on this issue:\n" +
     ownerWords.map((word) => `${word.at} ${word.source}\n${word.text}`).join("\n\n") +
+    (cache.nearest?.summary ? `\n\n${cache.nearest.summary}` : "") +
     (cache.citedOmissions?.length
       ? `\n\nOmitted citations:\n${cache.citedOmissions.join("\n")}`
       : "") +
@@ -159,11 +168,32 @@ export async function prepareC8Packet(
     person
   );
   cache.citedOmissions = cited.omitted;
+  const previouslyRetrieved = new Set(cache.nearest?.ownerWordSources ?? []);
   cache.ownerWords = mergeOwnerWords(
-    cache.ownerWords ?? [],
+    (cache.ownerWords ?? []).filter((word) => !previouslyRetrieved.has(word.source)),
     issueOwnerWords(issueEvents, person),
     cited.words
   );
+  cache.nearest = null;
+  const base = buildC8Packet(row, cache, corpus, history, true, issueEvents);
+  const prior = await ownerDecisionHistory(
+    corpus,
+    row,
+    person,
+    (issue) =>
+      issue === row.issueKey ? Promise.resolve(issueEvents) : readIssueEvents(source, issue),
+    Math.max(0, MAX_PACKET_TOKENS * BYTES_PER_TOKEN - Buffer.byteLength(base.packet) - 16384)
+  );
+  cache.nearest = {
+    ...prior.nearest,
+    neighbours: prior.nearest.neighbours.map((entry) => ({
+      caseId: entry.row.caseId,
+      place: entry.place,
+      score: entry.score,
+    })),
+  };
+  cache.ownerWords = mergeOwnerWords(cache.ownerWords, prior.words);
+  cache.citedOmissions.push(...prior.omitted);
   const built = buildC8Packet(row, cache, corpus, history, true, issueEvents);
   const control = c8DatingControl(row, cache, corpus, history, person, issueEvents);
   return { row, ...built, control, omissions: cited.omitted };
@@ -234,6 +264,7 @@ export async function runC8(argv: string[]): Promise<number> {
       thinking: { type: "string", default: "high" },
       "homes-root": { type: "string" },
       "previous-skill": { type: "string" },
+      "previous-repository": { type: "string" },
       person: { type: "string" },
       "owner-github": { type: "string" },
       k: { type: "string", default: "3" },
@@ -290,6 +321,7 @@ export async function runC8(argv: string[]): Promise<number> {
     homesRoot: values["homes-root"],
     owner: { email: person, github: values["owner-github"] ?? null },
     previousSkill: values["previous-skill"],
+    repository: values["previous-repository"],
   });
   const packetResults = await Promise.allSettled(
     selected.map(async (row) => {
