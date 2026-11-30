@@ -32,8 +32,8 @@ import (
 // waiting out any backoff; the test waits for whichever comes first, the loop returning or that
 // second call, and then requires the first with exactly one call. A loop that retries never
 // returns, so it can only fail. The register is given an hour's wait, which only the refusal can
-// end. Each wait goes through the shared wait (internal/testwait), which gives up only before the
-// test binary's deadline and names what it waited for.
+// end. The Server's timers run on a fake clock that nothing in the row moves, so the register's
+// hour never runs out. A refusal that does not wake the register leaves it unanswered.
 func TestARestrictedMembersEnrollmentIsAskedOnce(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -43,7 +43,7 @@ func TestARestrictedMembersEnrollmentIsAskedOnce(t *testing.T) {
 		Registry: NewRegistry(filepath.Join(t.TempDir(), "sessions.json")),
 		Broker: &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"),
 			MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Log: log, Clock: clocktest.New(time.Now())},
-		Hostname: "testhost", PeerOf: PeerOf, Log: log, MinRenew: time.Second,
+		Hostname: "testhost", PeerOf: PeerOf, Log: log, MinRenew: time.Second, Clock: clocktest.New(time.Now()),
 	}
 	t.Cleanup(srv.Broker.Close)
 	if _, err := srv.Broker.Login(context.Background(), "testhost"); err != nil {
