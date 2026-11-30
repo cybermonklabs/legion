@@ -15,6 +15,12 @@ import { everyRowDrawn, onRowsDrawnChange } from "./drawn-in-slices";
  * `Enter`, or a click on a row's text, before then starts it at once (`startNow`), and a later end
  * starts nothing more: one work for each page. Where the browser observes no `longtask` entry, the
  * second runs on the resource entries and the queries alone.
+ *
+ * The queries' cache tells the wait of every change, an observer a row adds or drops included, so
+ * a view's rows going off the page tell it of thousands in one task (1,942 in the leave of a press
+ * on Spec at 390 px). Whether a query fetches is read once for each task the cache tells of
+ * changes in, at the end of that task's script (`queueMicrotask`), so the quiet second starts in
+ * the task that brings the last answer, at the same moment as when each change was read as it came.
  */
 
 /** The second with no long task and no resource ending, after which the load has ended. */
@@ -116,7 +122,18 @@ export function watchLoadEnd({
     start();
   };
 
-  stops.push(queryClient.getQueryCache().subscribe(check));
+  // One `check` for the cache's changes of one task, at the end of its script (above).
+  let checkAsked = false;
+  const checkOnce = () => {
+    if (checkAsked || done) return;
+    checkAsked = true;
+    queueMicrotask(() => {
+      checkAsked = false;
+      check();
+    });
+  };
+
+  stops.push(queryClient.getQueryCache().subscribe(checkOnce));
   stops.push(subscribeReady(check));
   for (const type of ["longtask", "resource"] as const) {
     const stopObserving = observe(type, entryEnded);

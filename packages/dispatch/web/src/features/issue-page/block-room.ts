@@ -25,6 +25,8 @@ import { useOwnedIssueTree } from "./issue-tree-owner";
 import { KeptEditorParts, type ReferencesPress } from "./kept-editor-parts";
 import {
   BLOCK_EDITOR_START_MARK,
+  type LoadEnd,
+  type LoadEndOptions,
   observeEntryEnds,
   onRowsAndFontsChange,
   rowsAndFontsReady,
@@ -83,6 +85,12 @@ interface BindRequest<Editor> {
 export interface BlockRoom<Editor extends KeptEditor> {
   start(): void;
   requestBind(artifact: RoomArtifact, request: BindRequest<Editor>): () => void;
+  /** Calls `listener` as the spec's room opens - the room the end of the load opens (`start`),
+   *  which a reader's bind opens too where that room serves it: every bind of a converted issue,
+   *  and a bind of the spec itself - and at once where it is open already; answers how to stop. A
+   *  bind to another document of an issue not yet converted opens that document's room alone, and
+   *  calls nothing. */
+  onSpecRoom(listener: () => void): () => void;
   destroy(): void;
 }
 
@@ -168,6 +176,7 @@ export function createBlockRoom<Editor extends KeptEditor>({
   const pendingWaiter = createPendingWaiter();
   let alive = true;
   let started = false;
+  const specRoomListeners = new Set<() => void>();
   let box: HTMLElement | undefined;
   let editorRoot: HTMLElement | undefined;
   let scratch: Doc | undefined;
@@ -385,6 +394,10 @@ export function createBlockRoom<Editor extends KeptEditor>({
     };
     sessions.set(artifact.id, session);
     void open(artifact, session);
+    if (artifact.id === spec.id) {
+      for (const listener of specRoomListeners) listener();
+      specRoomListeners.clear();
+    }
     return session;
   }
 
@@ -417,6 +430,16 @@ export function createBlockRoom<Editor extends KeptEditor>({
         drainBinds();
       };
     },
+    onSpecRoom(listener) {
+      if (sessions.has(spec.id)) {
+        listener();
+        return () => {};
+      }
+      specRoomListeners.add(listener);
+      return () => {
+        specRoomListeners.delete(listener);
+      };
+    },
     destroy() {
       if (!alive) return;
       alive = false;
@@ -443,6 +466,26 @@ function heldTree(queryClient: QueryClient, issueKey: string): TreeAnswer | unde
     }
   }
   return newest;
+}
+
+/** The page's end of the load for `room` (`watchLoadEnd`), whose end opens the spec's room
+ *  (`start`). Once that room is open - by that end, by a reader's bind it serves, or by the room's
+ *  own start - the wait ends, so no change of the queries after it runs the wait's check; a later
+ *  end would open nothing more (`load-end.ts`). A bind to another document of an issue not yet
+ *  converted leaves the wait on, and its end still opens the spec's room. */
+export function watchRoomLoadEnd<Editor extends KeptEditor>(
+  room: BlockRoom<Editor>,
+  options: Omit<LoadEndOptions, "start">
+): LoadEnd {
+  const load = watchLoadEnd({ ...options, start: room.start });
+  const stopAtSpecRoom = room.onSpecRoom(load.destroy);
+  return {
+    destroy() {
+      stopAtSpecRoom();
+      load.destroy();
+    },
+    startNow: load.startNow,
+  };
 }
 
 /** Mount under the keyed issue page, not under a view that comes and goes. */
@@ -629,14 +672,13 @@ export function IssueBlockRoom({
       mark,
     });
     roomRef.current = room;
-    const load = watchLoadEnd({
+    const load = watchRoomLoadEnd(room, {
       queryClient,
       ready: rowsAndFontsReady,
       subscribeReady: onRowsAndFontsChange,
       now: () => performance.now(),
       observe: observeEntryEnds,
       mark,
-      start: room.start,
     });
     return () => {
       alive = false;
