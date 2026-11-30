@@ -37,7 +37,7 @@ import { gatedWrite, uploadIsDocument } from "../askgate-marker";
 import { bearerCredential } from "../bearer";
 import { cliRefusals } from "../dispatch-cli";
 import { linkFor } from "../dispatch-commands/links";
-import { edgeLine } from "../dispatch-commands/render-graph";
+import { edgeLine, inboundWords } from "../dispatch-commands/render-graph";
 import type { ExecFn } from "../dispatch-cwd";
 import {
   type DispatchToolResult,
@@ -17073,18 +17073,19 @@ describe("executeDispatchTool", () => {
   // Each end of an edge reads it from its own side. The node that writes the edge lists it under
   // `Links:` in the edge's own words; the node it points at lists it under `Referenced by:` in the
   // inverse words (`blocks`, `parent of`), or as `<kind> from` its source where the kind names no
-  // inverse. In the edge's own words a `Referenced by:` row read as the read issue's own edge:
-  // `- blocked_by issue dispatch://DSP-3` on DSP-2's read said DSP-2 waits on DSP-3, when it is
-  // DSP-3 that waits on DSP-2.
+  // inverse. The rows an issue read takes from its references answer read the same way: a row of
+  // `linked_from`, under `Referenced by:`, in the words of its kinds from the issue's side, and a
+  // row of `links`, under `References:`, the issue's own link, in its kinds as written.
   describe("each end of an edge reads it from its own side", () => {
     const nodes: Record<string, { kind: string; id: string; ref: string }> = {
       "dispatch://DSP-1": { kind: "issue", id: "DSP-1", ref: "dispatch://DSP-1" },
       "dispatch://DSP-2": { kind: "issue", id: "DSP-2", ref: "dispatch://DSP-2" },
       "dispatch://DSP-3": { kind: "issue", id: "DSP-3", ref: "dispatch://DSP-3" },
       "dispatch://DSP-1/spec": { kind: "artifact", id: "artifact-1", ref: "dispatch://DSP-1/spec" },
+      "dispatch://DSP-42": { kind: "issue", id: "DSP-42", ref: "dispatch://DSP-42" },
     };
     // DSP-2 and DSP-3 are children of DSP-1, DSP-3 waits on DSP-2, and DSP-1's spec cites DSP-3:
-    // newest first, as the server orders a read.
+    // newest first, as the server orders a read. DSP-42 is in no edge.
     const edges = [
       { kind: "mentions", from: "dispatch://DSP-1/spec", to: "dispatch://DSP-3", at: "10-23" },
       { kind: "blocked_by", from: "dispatch://DSP-3", to: "dispatch://DSP-2", at: "10-22" },
@@ -17111,7 +17112,36 @@ describe("executeDispatchTool", () => {
           })),
       };
     };
-    const readIssue = async (key: string) => {
+    /** `GET /api/v1/issues/<key>/references` over `edges`, one hop each way: `links` holds each
+     *  node the issue's own content (a document under its address, here DSP-1's spec) links to,
+     *  via that document, and `linked_from` each node that links to the issue, via the issue. A
+     *  structural edge (`child_of`, `blocked_by`) is in neither list: the read prints it from the
+     *  graph read. */
+    const issueReferences = (key: string): ReferencesAnswer => {
+      const issue = `dispatch://${key}`;
+      const related = edges.filter(
+        (edge) => edge.kind !== "child_of" && edge.kind !== "blocked_by"
+      );
+      const row = (ref: string, kind: string, via: ReferenceVia): ReferenceLinkRow => ({
+        node: nodes[ref],
+        name: ref,
+        kinds: [kind],
+        via,
+      });
+      return {
+        members: [],
+        truncated: false,
+        links: related
+          .filter((edge) => edge.from.startsWith(`${issue}/`))
+          .map((edge) => row(edge.to, edge.kind, { kind: "artifact", id: nodes[edge.from].id })),
+        linked_from: related
+          .filter((edge) => edge.to === issue)
+          .map((edge) => row(edge.from, edge.kind, { kind: "issue", id: key })),
+      };
+    };
+    /** `dispatch read --issue <key>` against a Dispatch that answers the graph reads over `edges`
+     *  and the issue's references read with `answer`. */
+    const readIssue = async (key: string, answer = issueReferences(key)) => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
         if (target.pathname === `/api/v1/issues/${key}`) {
@@ -17135,8 +17165,11 @@ describe("executeDispatchTool", () => {
           });
         }
         if (target.pathname === `/api/v1/issues/${key}/events`) return response([]);
+        if (target.pathname === `/api/v1/issues/${key}/references`) return response(answer);
         if (target.pathname === "/api/v1/references") return response(references(target));
-        // The references and coverage reads, which this case asserts nothing about.
+        // The coverage read (`/api/v1/issues/<key>/coverage`), the one read no answer above
+        // serves: its 404 prints `Coverage: unavailable` above `References:`, outside every line
+        // these cases check.
         return response({ error: "missing", code: "NOT_FOUND" }, 404);
       };
       return (
@@ -17172,7 +17205,7 @@ describe("executeDispatchTool", () => {
       [
         "DSP-3 reads its own blocked_by and child_of as written, and a mention, a kind with no named inverse, as mentions from",
         "DSP-3",
-        ["- mentions from artifact dispatch://DSP-1/spec (2026-10-23T00:00:00Z)"],
+        ["- mentions from artifact dispatch://DSP-1/spec · to issue DSP-3"],
         [
           "- blocked_by issue dispatch://DSP-2 (2026-10-22T00:00:00Z)",
           "- child_of issue dispatch://DSP-1 (2026-10-21T00:00:00Z)",
@@ -17181,6 +17214,81 @@ describe("executeDispatchTool", () => {
     ] as const)("%s", async (_name, key, referencedBy, links) => {
       expect(await readIssue(key)).toEndWith(
         ["Referenced by:", ...referencedBy, "Links:", ...links].join("\n")
+      );
+    });
+
+    // The rows of an issue read whose references answer has rows: a row of `linked_from`, under
+    // `Referenced by:`, reads its kinds from the issue's side, a kind with an inverse as that
+    // inverse and the others as written, then `from` once where one has no inverse; a row of
+    // `links`, under `References:`, the issue's own link, reads its kinds as written. DSP-42 is in
+    // no edge, so each section holds the one row the case gives, or says none.
+    const notes = {
+      kind: "artifact",
+      id: "artifact-notes",
+      ref: "dispatch://OPS/artifact/design-notes",
+    };
+    const toIssue: ReferenceVia = { kind: "issue", id: "DSP-42" };
+    const linkRows: [string, "links" | "linked_from", ReferenceLinkRow, string][] = [
+      [
+        "a mention of the issue under Referenced by as mentions from",
+        "linked_from",
+        { node: notes, name: "Design notes", kinds: ["mentions"], via: toIssue },
+        "- mentions from artifact dispatch://OPS/artifact/design-notes · to issue DSP-42",
+      ],
+      [
+        "a typed block's serves pointer at the issue under Referenced by as serves from",
+        "linked_from",
+        { node: notes, name: "Design notes", kinds: ["serves"], via: toIssue },
+        "- serves from artifact dispatch://OPS/artifact/design-notes · to issue DSP-42",
+      ],
+      [
+        "a blocked_by, a kind with an inverse, under Referenced by as blocks",
+        "linked_from",
+        {
+          node: { kind: "issue", id: "DSP-45", ref: "dispatch://DSP-45" },
+          name: "Waiting work",
+          kinds: ["blocked_by"],
+          via: toIssue,
+        },
+        "- blocks issue dispatch://DSP-45 · to issue DSP-42",
+      ],
+      [
+        "a mention and a serves pointer of one node under Referenced by as mentions,serves from",
+        "linked_from",
+        { node: notes, name: "Design notes", kinds: ["mentions", "serves"], via: toIssue },
+        "- mentions,serves from artifact dispatch://OPS/artifact/design-notes · to issue DSP-42",
+      ],
+      [
+        "the issue's own mention and serves pointer under References with its kinds as written",
+        "links",
+        {
+          node: { kind: "artifact", id: "artifact-r", ref: "dispatch://DSP-40/artifact/r-md" },
+          name: "r.md",
+          kinds: ["mentions", "serves"],
+          via: { kind: "artifact", id: "artifact-checks" },
+        },
+        "- mentions,serves artifact dispatch://DSP-40/artifact/r-md · via artifact artifact-checks",
+      ],
+    ];
+    test.each(linkRows)("an issue read prints %s", async (_case, list, linked, line) => {
+      const answer: ReferencesAnswer = {
+        members: [],
+        truncated: false,
+        links: list === "links" ? [linked] : [],
+        linked_from: list === "linked_from" ? [linked] : [],
+      };
+
+      expect(await readIssue("DSP-42", answer)).toEndWith(
+        [
+          "References:",
+          list === "links" ? line : "- none",
+          "Events:",
+          "- none",
+          "Referenced by:",
+          list === "linked_from" ? line : "- none",
+          "Links:",
+          "- none",
+        ].join("\n")
       );
     });
 
@@ -17225,6 +17333,18 @@ describe("executeDispatchTool", () => {
       expect(edgeLine(edge("out"), "out")).toBe(
         `- ${kind} issue dispatch://DSP-2 (2026-10-22T00:00:00Z)`
       );
+    });
+
+    // The words of one row's kinds pointing at the read node: each kind with an inverse reads as
+    // it, each other kind as itself, and `from` follows once where any kind has no inverse.
+    test.each([
+      [["blocked_by"], "blocks"],
+      [["mentions"], "mentions from"],
+      [["mentions", "serves"], "mentions,serves from"],
+      [["blocked_by", "mentions"], "blocks,mentions from"],
+      [[], ""],
+    ] as const)("the inbound kinds %p read %p", (kinds, words) => {
+      expect(inboundWords(kinds)).toBe(words);
     });
   });
 
@@ -18349,9 +18469,9 @@ describe("executeDispatchTool", () => {
           `- mentions issue dispatch://DSP-50 · via comment ${ownComment}`,
           ...between,
           "Referenced by:",
-          "- mentions artifact dispatch://CORE/artifact/e-md · to artifact DSP-42/checks-md",
-          "- mentions artifact dispatch://OPS/artifact/design-notes · to issue DSP-42",
-          `- mentions comment dispatch://DSP-50/comment/${theirComment} · to comment ${ownComment}`,
+          "- mentions from artifact dispatch://CORE/artifact/e-md · to artifact DSP-42/checks-md",
+          "- mentions from artifact dispatch://OPS/artifact/design-notes · to issue DSP-42",
+          `- mentions from comment dispatch://DSP-50/comment/${theirComment} · to comment ${ownComment}`,
           ...structuralInLines,
           ...linksSection,
         ].join("\n")
@@ -18396,7 +18516,7 @@ describe("executeDispatchTool", () => {
         "a comment its author deleted, under Referenced by, with the deleted mark",
         "linked_from",
         row({ ...nodes.theirs, ...deletion }, "See the parser's plan.", ["mentions"], viaComment),
-        `- mentions comment dispatch://DSP-50/comment/${theirComment} · Deleted by user alice at 2026-09-12T08:00:00Z · to comment ${ownComment}`,
+        `- mentions from comment dispatch://DSP-50/comment/${theirComment} · Deleted by user alice at 2026-09-12T08:00:00Z · to comment ${ownComment}`,
       ],
       [
         "a message its author edited, under References, with the edited mark",
