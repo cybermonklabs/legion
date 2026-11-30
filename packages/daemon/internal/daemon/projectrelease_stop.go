@@ -305,29 +305,36 @@ func (r *projectReleaser) writeClaims(ctx context.Context, run *releaseRun, pend
 // root the daemon keeps no record of; a claim of an issue the workflow has taken out that the
 // boot's rule does not start (workflow.OutOfWorkflowStartOf); and one of an issue the daemon keeps
 // no record of, whose claims the boot reads nothing of. A claim of no issue (the controller's) is
-// not in it: the release reads whether the boot starts that one from the claim alone. It reads
-// every claim in one read-only transaction at the outbox's clock, and the trees that run once for
-// all of them.
+// not in it: the release reads whether the boot starts that one from the claim alone. It reads,
+// once for all of them, the records of their issues and of those issues' tree roots and the trees
+// that run among those roots, in one read-only transaction at the outbox's clock, and reads
+// nothing where no claim stands on an issue.
 func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClaim) (map[claim.Token]bool, error) {
 	leaves := map[claim.Token]bool{}
+	keys := make([]string, 0, len(stop))
+	for _, c := range stop {
+		if c.Issue != "" {
+			keys = append(keys, c.Issue)
+		}
+	}
+	if len(keys) == 0 {
+		return leaves, nil
+	}
+	slices.Sort(keys)
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		issues, err := r.records.Issues(ctx, tx)
+		issues, err := record.ReadIssuesAndTreeRoots(ctx, tx, r.records, r.dispatchProject, keys)
 		if err != nil {
 			return err
 		}
-		running, err := record.ReadRunningRoots(ctx, tx, r.records, r.dispatchProject, issues, r.gatedSteps)
+		running, err := record.ReadRunningRoots(ctx, tx, r.records, r.dispatchProject, slices.Collect(maps.Values(issues)), r.gatedSteps)
 		if err != nil {
 			return err
-		}
-		byKey := make(map[string]record.Issue, len(issues))
-		for _, issue := range issues {
-			byKey[issue.Key] = issue
 		}
 		for _, c := range stop {
 			if c.Issue == "" {
 				continue
 			}
-			issue, ok := byKey[c.Issue]
+			issue, ok := issues[c.Issue]
 			switch {
 			case !ok:
 				leaves[c.Token] = true

@@ -265,22 +265,28 @@ func (e *Engine) startReleaseStopped(ctx context.Context, tx pgx.Tx, owners phas
 		if !run.Claim.ProjectReleased() {
 			continue
 		}
-		start := e.startStoppedClaim
-		switch out := stopped.out; {
-		case out.Look != nil && out.RetroRun != 0:
+		// Only a claim of an issue in the workflow has an answer that starts nothing: one of an
+		// issue taken out is a candidate only where its answer starts it.
+		if !stopped.out.Starts() {
+			if err := e.startStoppedClaim(ctx, tx, stopped, run); err != nil {
+				return err
+			}
+			continue
+		}
+		if stopped.out.Look != nil {
 			if err := e.startStoppedLook(ctx, tx, stopped, run); err != nil {
 				return err
 			}
-			start = e.startStoppedRetro
-		case out.Look != nil:
-			start = e.startStoppedLook
-		case out.RetroRun != 0:
-			start = e.startStoppedRetro
-		case out.RetroWake:
-			start = e.startStoppedRetroWake
 		}
-		if err := start(ctx, tx, stopped, run); err != nil {
-			return err
+		if stopped.out.RetroRun != 0 {
+			if err := e.startStoppedRetro(ctx, tx, stopped, run); err != nil {
+				return err
+			}
+		}
+		if stopped.out.RetroWake {
+			if err := e.startStoppedRetroWake(ctx, tx, stopped, run); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -325,15 +331,14 @@ func OutOfWorkflowStartOf(ctx context.Context, records record.Store, tx pgx.Tx, 
 	if err != nil {
 		return OutOfWorkflowStart{}, err
 	}
+	run, architect, err := RetroWakeOf(ctx, records, tx, issue, token, now)
+	if err != nil {
+		return OutOfWorkflowStart{}, err
+	}
 	if check != nil && check.Open() && check.LookOpen && check.Role == role {
-		run, _, err := RetroWakeOf(ctx, records, tx, issue, token, now)
-		if err != nil {
-			return OutOfWorkflowStart{}, err
-		}
 		return OutOfWorkflowStart{Look: check, RetroRun: run}, nil
 	}
-	run, architect, err := RetroWakeOf(ctx, records, tx, issue, token, now)
-	return OutOfWorkflowStart{RetroRun: run, RetroWake: architect}, err
+	return OutOfWorkflowStart{RetroRun: run, RetroWake: architect}, nil
 }
 
 // startStoppedLook gives the production check's role the release stopped mid-look the open

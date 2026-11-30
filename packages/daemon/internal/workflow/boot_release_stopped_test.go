@@ -355,13 +355,11 @@ func TestTheBootStartsTheRetroBesideTheHeldLookOfAClaimTheProjectReleaseStoppedT
 
 	lookOpened := retroOpened.Add(-time.Hour)
 	const lookID = "LOOKIDOFLEGION209LOOKTWO00"
-	seedRecord(t, r.pool, func(tx pgx.Tx) error {
-		return record.NewStore().PutProductionCheck(t.Context(), tx, record.ProductionCheck{
-			Issue: "LEGION-209", Project: "LEGION", Tree: "LEGION-208", Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43",
-			OpenedAt: lookOpened, BoundAt: lookOpened.Add(24 * time.Hour), Role: claim.RoleImplementer, Looks: 2, LookOpen: true,
-			LookWakeAt: &lookOpened, LastWakeKind: wakeMerge, LastWakeDetail: "merge-43", LastWakeAt: &lookOpened,
-			LookID: lookID, LookIDLook: 2, LookIDOpenedAt: lookOpened,
-		})
+	putProductionCheck(t, r.pool, record.ProductionCheck{
+		Issue: "LEGION-209", Project: "LEGION", Tree: "LEGION-208", Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43",
+		OpenedAt: lookOpened, BoundAt: lookOpened.Add(24 * time.Hour), Role: claim.RoleImplementer, Looks: 2, LookOpen: true,
+		LookWakeAt: &lookOpened, LastWakeKind: wakeMerge, LastWakeDetail: "merge-43", LastWakeAt: &lookOpened,
+		LookID: lookID, LookIDLook: 2, LookIDOpenedAt: lookOpened,
 	})
 	held := record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, CheckLook: 2,
 		CheckOpenedAt: lookOpened, LookID: lookID, Task: "Production check of LEGION-209."}
