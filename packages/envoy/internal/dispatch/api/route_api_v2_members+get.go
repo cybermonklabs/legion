@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/members", Auth: authAny,
+		Read:        readNoHistory,
 		Description: "List members in email order as a deployment administrator. limit 1 to 100 (default 100) and offset; {items, total, limit, offset}.",
 		Handler:     s.listMembers,
 		Resource:    "members", Kind: kindCollection, Key: "{email}",
