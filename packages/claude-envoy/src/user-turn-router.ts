@@ -48,7 +48,6 @@ import type { UserTurnState } from "./user-turn-state"
  */
 const ACCEPT_TIMEOUT_MS = 10_000
 
-/** How long the pictures a message embeds have to load before it goes in as text alone. */
 const PICTURES_TIMEOUT_MS = 20_000
 
 /**
@@ -70,7 +69,6 @@ const AWAITED_ROWS_MAX = 16
  *  session's life. */
 const ANSWERED_DELIVERIES_MAX = 64
 
-/** What a person is told while a command they sent has not finished. */
 export function commandStillRunning(command: string): string {
   return `${command} is still running: it waits for the turn this session is in, or for an answer at the session's own terminal. Its output follows in another reply.`
 }
@@ -87,12 +85,10 @@ export function commandPrintedNothing(command: string): string {
   return `${command} ran in this session and printed nothing.`
 }
 
-/** What a person is told once their model pick is in force. */
 export function modelPicked(model: string): string {
   return `The session's model is now ${model}.`
 }
 
-/** What a person is told once their thinking pick is in force. */
 export function thinkingPicked(effort: ModEffort): string {
   return `The session's thinking level is now ${effort}.`
 }
@@ -122,13 +118,6 @@ function mayHaveBeenPosted(error: unknown): boolean {
   )
 }
 
-/** What stderr says of a reply to message `messageId` whose post ended in `error`. One Dispatch
- *  made and gave no copy of its answer for (`DispatchWriteLandedError`) is posted, and the
- *  error's message says what was made; one that may have landed (`mayHaveBeenPosted`: a
- *  `DispatchWriteUnsettledError`, a 5xx or a 408) may or may not have been posted, and the line
- *  says so; any other was not posted, whether Dispatch refused it (another `DispatchServiceError`,
- *  such as a 409) or it never reached Dispatch, and the error's message says which. Every host of
- *  this package says it in these words (`./codex/codex-user-turns`). */
 export function replyWarning(messageId: string, error: unknown): string {
   if (error instanceof DispatchWriteLandedError) {
     return `a reply to message ${messageId} landed on Dispatch, which gave no copy of its answer — ${error.message}`
@@ -197,9 +186,7 @@ export interface UserTurnRouterOptions {
   /** This session as Dispatch knows it: the actor the accept names, and the author of its
    *  replies. Read at each use, since a `/clear` moves it. */
   readonly sessionId: () => string
-  /** What this session has already done with the attempts Dispatch sent it. */
   readonly state: UserTurnState
-  /** The Claude Code session itself (`./mod-session`). */
   readonly session: ModSession
   /** The session's Dispatch for one request, with `ms` to answer; undefined when Dispatch is not
    *  configured, and a rejection when its configuration cannot be read. */
@@ -233,8 +220,6 @@ export interface UserTurnRouterOptions {
   readonly effortPicked: (effort: ModEffort) => void
   /** Where a failure that must not stop the session is written. */
   readonly warn: (text: string) => void
-  /** How long a command runs before the person is told it is still running; `COMMAND_WAITING_MS`
-   *  by default, named by the tests that drive it. */
   readonly commandWaitingMs?: number
 }
 
@@ -288,13 +273,10 @@ function pickedEffort(value: string): ModEffort | undefined {
 
 export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRouter {
   const { reply, session, state, warn } = options
-  /** Whether this session is a Legion pane, which is exactly the session whose person messages
-   *  go to the bridge's inbox rather than to the mod. */
   const inPane = options.inbox !== undefined
   const waitingMs = options.commandWaitingMs ?? COMMAND_WAITING_MS
   /** The pictures this session has been shown, so one is sent once (`withDeliveredPictures`). */
   const shownPictures = new Set<string>()
-  /** The messages whose row of the conversation has not arrived yet, oldest first. */
   const awaited: AwaitedRow[] = []
   /** The deliveries this session has already answered, oldest first: every answer after the
    *  first has to ask Dispatch to post it (`post`). */
@@ -315,13 +297,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     })
   }
 
-  /**
-   * The turn Dispatch says this frame is, or undefined for every frame that keeps its card: the
-   * shared accept step (`@legion/pi-shared/accept-user-turn`), which both Envoy plugins take,
-   * with this session's record of handled attempts, its Dispatch and its stderr. The order of
-   * the steps is the rule itself, and it is stated where the step is written; the comment at
-   * the top of this file says what this host puts into it.
-   */
   const accepted = (rendered: RenderInboundResult): Promise<AcceptedUserTurnDelivery | undefined> =>
     acceptUserTurn({
       actorId: options.sessionId(),
@@ -547,8 +522,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       if (accept === undefined) return false
       const { delivery, turn } = accept
       if (turn.body.startsWith("/")) {
-        // The command runs for as long as it runs: the frame is answered now, and its output
-        // reaches the person as a reply when it comes.
         void runTyped(delivery, turn.body).catch((error: unknown) => {
           warn(`a command from Dispatch failed — ${messageFor(error)}`)
         })

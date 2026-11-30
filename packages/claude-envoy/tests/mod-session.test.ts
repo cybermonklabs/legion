@@ -14,7 +14,6 @@ import type { ModCallArguments, ModCallName, ModCallResults } from "../hooks/mod
 import { modSession } from "../src/mod-session"
 import { settled } from "./channel-session-harness"
 
-/** A card as the server hands one over: the rendered delivery's text, and the blocks it is. */
 const CARD = "Dispatch message from alice: the migration is approved."
 const BLOCKS = [{ text: CARD, type: "text" }]
 const MESSAGE = "33333333-3333-4333-8333-333333333333"
@@ -135,8 +134,6 @@ test("the rows the mod stamped are claimed by their uuids", () => {
     uuid: "row-pointer",
     wrote: "pointer",
   })
-  // Another installed mod's append, which reaches this session under a `plugin` origin of its
-  // own and carries no stamp, and a person's own prompt.
   mod.session.observe({
     door: "note",
     kind: "append",

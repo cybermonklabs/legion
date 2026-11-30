@@ -1,24 +1,16 @@
 import type { Socket } from "bun"
 
-/** One connection the gate accepted, by its ports. */
 export interface GateLeg {
-  /** The port the client dialed the gate from: its socket's local port. */
   readonly clientPort: number
-  /** The port the gate dialed the broker from, once that leg opened: what the broker sees as the
-   *  client's port. */
   upstreamPort: number | undefined
 }
 
 export interface NatsGate {
-  /** The address a channel server dials, in place of the broker's. */
   readonly url: string
   /** Connections the gate has accepted, shut or open: one per dial the client made. */
   readonly attempts: number
-  /** Every connection accepted, in order. */
   readonly legs: readonly GateLeg[]
-  /** Carry each new connection to the broker from now on. */
   open(): void
-  /** Close each new connection at once from now on; a connection already carried stays up. */
   shut(): void
   stop(): void
 }

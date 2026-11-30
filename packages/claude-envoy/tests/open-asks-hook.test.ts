@@ -522,7 +522,6 @@ test("says nothing of the unread old user file when a checkout's enabled: false 
     expect(result.exitCode).toBe(0)
     expect(result.stdout).toBe("")
 
-    // The same session without the old file prints the same.
     await rm(old)
     const withoutOld = await runHook({ ...hookInput, cwd: checkout }, { HOME: scratch })
     expect(withoutOld.exitCode).toBe(0)
@@ -584,8 +583,6 @@ test("names a checkout's unread .opencode/envoy.json and still summarises the as
     expect(result.stdout.split(rename)).toHaveLength(2)
     expect(requests).toEqual([`Bearer ${DISPATCH_TOKEN} /api/v1/asks/open`])
 
-    // With no user file the checkout's old file is all that ever configured Dispatch here: the
-    // hook still names it, beside the missing file's quiet off.
     await rm(join(scratch, ".config", "legion", "envoy.json"))
     const off = await runHook(
       { ...hookInput, cwd: checkout },
@@ -1232,9 +1229,7 @@ test("the hook's start-up and its jj, token command and Dispatch bounds end insi
   expect(total, JSON.stringify(spent)).toBeLessThan((timeouts[0] ?? 0) * 1000)
 })
 
-/** The census of the hook's timed waits and starts, preloaded into its process. */
 const timedWaitsPreload = resolve(import.meta.dir, "hook-timed-waits.ts")
-/** The repository's root, which the census's and the scan's file names are given against. */
 const repositoryRoot = resolve(import.meta.dir, "..", "..", "..")
 
 /** A wait or start the census must hold: the file of the hook's code that made it, its kind, the
@@ -1250,7 +1245,6 @@ type CensusEntry = {
   readonly cut?: true
 } & ({ readonly ms: number } | { readonly atMost: number; readonly inside?: CensusEntry })
 
-/** `wait`'s file, from the frame of the hook's code that made it, against the repository's root. */
 function madeIn(wait: TimedWait): string {
   const path = /\(?(\/[^():]+):\d+:\d+\)?$/.exec(wait.at)?.[1]
   if (path === undefined) return wait.at
@@ -1265,7 +1259,6 @@ function madeIn(wait: TimedWait): string {
   return relative(realpathSync(repositoryRoot), real)
 }
 
-/** The key an expected entry and a census entry are compared by. */
 function censusKey(entry: CensusEntry): string {
   const bound =
     "ms" in entry
@@ -1315,7 +1308,6 @@ async function runToItsTimedWaits(
   })
   // Written by this package's own preload in the hook's process, a step ago.
   const census: Census = JSON.parse(recorded)
-  // Every entry but a zero-length one: a start, or a wait with no bound (-1), counts too.
   const counted = census.waits.filter((wait) => wait.ms !== 0)
   const key = (wait: TimedWait): string => {
     const plain = {
@@ -1345,7 +1337,6 @@ async function runToItsTimedWaits(
         return censusKey(cut === true && wait.outcome !== "fired" ? { ...bare, cut } : bare)
       }
     }
-    // A wait the row expects cut keeps the mark only while it did not run to its bound.
     const cut = expected.some(
       ({ cut, ...bare }) => cut === true && censusKey(bare) === censusKey(plain),
     )
@@ -1376,7 +1367,6 @@ async function runToItsTimedWaits(
   return { ...result, census }
 }
 
-/** The jj start and its wait, which every row below makes the hook run to its bound. */
 const JJ_START: CensusEntry = {
   file: "packages/pi-shared/src/jj-attribution.ts",
   kind: "Bun.spawn",
@@ -1407,8 +1397,6 @@ const POOL_CPU_CEILING_MS = 10_000
 const COMMAND_ROW_CEILINGS = { zeroLengthTimers: 4, clockReads: 5, cpuMs: HOOK_CPU_CEILING_MS }
 const READ_ROW_CEILINGS = { zeroLengthTimers: 4, clockReads: 8, cpuMs: HOOK_CPU_CEILING_MS }
 const SUCCESS_ROW_CEILINGS = { zeroLengthTimers: 4, clockReads: 8, cpuMs: HOOK_CPU_CEILING_MS }
-/** The Dispatch read's deadline, and its credential's, which `credentialDeadline` (bearer.ts)
- *  computes from the read's time left less a reserve of min(1 s, half the deadline). */
 const DISPATCH_READ: CensusEntry = {
   file: "packages/envoy-client/src/dispatch-http.ts",
   kind: "AbortSignal.timeout",
@@ -1492,7 +1480,6 @@ test("a hook whose jj and token command each run out their time waits on exactly
       COMMAND_ROW_CEILINGS,
     )
 
-    // It met both waits: it gave up on jj, and its token command ran out its time.
     expect(result.exitCode).toBe(0)
     expect(await readFile(envFile, "utf8")).not.toContain("export JJ_CONFIG=")
     expect(result.stdout).toContain(`did not finish within ${COMMAND_TIMEOUT_MS / 1000} s`)
@@ -1511,7 +1498,6 @@ test("a hook whose jj and Dispatch read each run out their time waits on exactly
     scratch,
     `sleep ${(4 * JJ_BASE_CHAIN_TIMEOUT_MS) / 1000}; printf '%s\\n' ${JSON.stringify(join(scratch, "jj-user.toml"))}`,
   )
-  // A Dispatch that takes the read and never answers it.
   const reads: string[] = []
   const dispatch = Bun.serve({
     port: 0,
@@ -1539,7 +1525,6 @@ test("a hook whose jj and Dispatch read each run out their time waits on exactly
       READ_ROW_CEILINGS,
     )
 
-    // It met both waits: it gave up on jj, and its read reached Dispatch and was never answered.
     expect(result.exitCode).toBe(0)
     expect(await readFile(envFile, "utf8")).not.toContain("export JJ_CONFIG=")
     expect(reads.length).toBeGreaterThan(0)
@@ -1615,7 +1600,6 @@ test("a hook whose jj and Dispatch answer at once writes its summary with no sta
       SUCCESS_ROW_CEILINGS,
     )
 
-    // It took both answers: jj's chain is in the env file, and the summary names the ask.
     expect(result.exitCode).toBe(0)
     expect(await readFile(envFile, "utf8")).toContain("export JJ_CONFIG=")
     expect(reads).toEqual([`Bearer ${DISPATCH_TOKEN}`])
@@ -1670,11 +1654,6 @@ test("the census sees each child a script starts through node:child_process", as
   }
 })
 
-// The hook's other ways to end, each under the census: a machine with no Dispatch configured and no
-// Legion pane (no env file, so no exports and no jj), one whose only envoy.json is an old profile's
-// file the hook names (an env file, no Legion state, so its exports but no jj), and input the hook
-// cannot read, which it throws on before any wait. Each makes no start and no timed wait, so a wait
-// added on any of these paths fails its row by name.
 const OTHER_EXIT_PATHS: readonly {
   readonly name: string
   readonly setUp: (scratch: string) => Promise<Record<string, string>>
@@ -1869,9 +1848,7 @@ const BROKER_ROUTES: readonly {
   readonly name: string
   readonly env: (scratch: string, silent: string) => Promise<Record<string, string>>
   readonly preloads?: (scratch: string) => Promise<string[]>
-  /** The route's CPU ceiling where it is not `HOOK_CPU_CEILING_MS`. */
   readonly cpuMs?: number
-  /** What the row checks beyond the census, from the hook's own records and what it left. */
   readonly check?: (census: Census, scratch: string) => Promise<void>
   readonly expected: readonly CensusEntry[]
   /** The route's own clock reads (no zero-length timer on any route), with room for four more. */
@@ -1952,7 +1929,6 @@ const BROKER_ROUTES: readonly {
         ms: TRADE_ATTEMPT_MS,
         cut: true,
       },
-      // pool-identity.ts:39's POOL_TIMEOUT_MS, at :191.
       {
         file: "packages/cipher-client/src/pool-identity.ts",
         kind: "AbortSignal.timeout",
@@ -2059,7 +2035,6 @@ async function writeDeviceLogin(file: string, broker: string): Promise<string> {
   return file
 }
 
-/** A pod's projected token file under `scratch`, random as a real token is. */
 async function projectedTokenFile(scratch: string): Promise<string> {
   const file = join(scratch, "projected-token")
   await writeFile(file, `${fixtureSecret("proj")}\n`)
@@ -2342,7 +2317,6 @@ const REVIEWED_WAIT_SITES: readonly {
  *  (infra-1580-t27-j5-lqlps). */
 const SCAN_ROW_LIMIT_MS = 240_000
 
-/** claude-envoy's TypeScript settings, which the scan reads the hook's modules with. */
 const packageTsconfig = resolve(import.meta.dir, "..", "tsconfig.json")
 
 // The census sees only waits made through a timer or a process start. So every place the hook's
@@ -2365,7 +2339,6 @@ test(
       .flatMap((group) => group.hooks)
       .find((hook) => hook.args?.at(-1) === "open-asks")?.timeout
     expect(budgetSeconds).toBeGreaterThan(0)
-    // The scan runs in a process of its own, which is ended at this row's limit as the row is.
     const sites = await waitSites(
       modules,
       repositoryRoot,
@@ -2373,7 +2346,6 @@ test(
       (budgetSeconds ?? 0) * 1000,
       SCAN_ROW_LIMIT_MS,
     )
-    // The scan read the hook's code: the read's fetch and the pool identity's are in it, bounded.
     expect(
       sites
         .filter((site) => site.boundedBy !== undefined)
@@ -2393,8 +2365,6 @@ test(
           (entry.kind === undefined || entry.kind === site.kind),
       )
     const named = (site: WaitSite) => `${site.file}:${site.line} ${site.kind}: ${site.text}`
-    // One verdict names every site by its line: each one no entry reviews, and each site of an
-    // entry whose count changed, so a new site beside a reviewed one is named too.
     expect(
       {
         unreviewed: unbounded.filter((site) => reviewedBy(site) === undefined).map(named),

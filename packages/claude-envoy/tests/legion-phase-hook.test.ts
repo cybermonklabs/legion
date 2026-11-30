@@ -31,7 +31,6 @@ const SESSION = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
  * checkout's. */
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
 
-/** The pane's claim: the implementer of LEGION-208. */
 const implementer: ClaimCapability = {
   sessionID: SESSION,
   tree: "LEGION-208",
@@ -42,8 +41,6 @@ const implementer: ClaimCapability = {
   generation: 1,
 }
 
-/** What the stand-in daemon calls the work the claim owes, and the reminder that names it: the
- * reminder renders the daemon's answer and nothing of its own. */
 const WORK = "the implementing phase of LEGION-208"
 const REMINDER = owedReminder(WORK)
 /** The stand-in daemon's answers to `POST /legion/v1/claims/owed`. */
@@ -84,9 +81,7 @@ interface Harness {
   readonly daemonPaths: readonly string[]
   /** The lines this endpoint wrote into the bridge's inbox, in order. */
   readonly inbox: readonly string[]
-  /** Every message published to the Envoy listener, in order. */
   readonly published: readonly PublishInput[]
-  /** Every activity report this endpoint sent the daemon, in order. */
   readonly reports: readonly ActivityInput[]
   /** Every question this endpoint asked the daemon about what the claim owes, in order. */
   readonly asked: readonly unknown[]
@@ -104,7 +99,6 @@ async function harness(
   options: {
     readonly record?: string
     readonly claim?: ClaimCapability
-    /** Added to (and overriding) `QUICK_LIMITS` and `LEGION_PROJECT`. */
     readonly env?: Record<string, string | undefined>
     /** False for a session outside a Legion pane, which has no inbox at all. */
     readonly inbox?: boolean
@@ -239,7 +233,6 @@ test("a turn settling while the daemon says the claim owes work is blocked once,
       }),
     ).toEqual({ decision: "block", reason: REMINDER })
     expect(REMINDER).toContain(`Your turn ended with ${WORK} still owed`)
-    // The claim asked about itself, authenticated by its own secret.
     expect(asked).toEqual([
       { claimToken: implementer.claimToken, sessionId: SESSION, secret: implementer.secret },
     ])
@@ -249,9 +242,6 @@ test("a turn settling while the daemon says the claim owes work is blocked once,
     const said = { reported: false, lastMessage: "I pushed the branch." }
     expect(recordAtDaemonRead()).toEqual({ state: "active", count: 0, ...said })
     expect(await record()).toEqual({ state: "active", count: 1, ...said })
-    // The check asks what this claim owes and never reads the whole project
-    // (dispatch://INFRA-2694), which is what the channel server wires it to. The other route the
-    // Stop asks is its own activity report, which every Stop sends (dispatch://INFRA-2746).
     expect([...daemonPaths].sort()).toEqual([
       "/legion/v1/claims/activity",
       "/legion/v1/claims/owed",
@@ -309,9 +299,6 @@ test("a turn the daemon says owes nothing is blocked by nothing, from the Stop o
   }
 })
 
-// A daemon that does not answer — refusing, or answering what the contract does not describe —
-// has the worker reminded of nothing: the `Stop` is blocked by nothing, and the resume timer's own
-// read writes nothing into the session. The pane's log says why, once for the claim in the hour.
 test("a daemon that does not say what the claim owes blocks no Stop and sends no reminder", async () => {
   for (const [failure, answer] of [
     ["a refusal", () => Response.json({ error: "the daemon is restarting" }, { status: 503 })],
@@ -355,7 +342,6 @@ test("a timer that decides not to remind clears the wake and sends a report", as
     ["an answer that the claim owes nothing", owesNothing],
     ["a refusal", () => Response.json({ error: "the daemon is restarting" }, { status: 503 })],
   ] as const) {
-    // The restored count makes the settle's reminder a timer's.
     const { endpoint, inbox, reports, close } = await harness({
       record: recorded("active", 1),
       claim: implementer,
@@ -393,8 +379,6 @@ test("a timer that decides not to remind clears the wake and sends a report", as
 // counts as leaving background work. Every case here ends on a timer whose check finds nothing
 // owed.
 
-/** A launch's background reading as the record holds it: the claim's own launch unless
- * `generation` names another. */
 function backgroundReading(
   backgroundWork: boolean,
   toolSince: boolean,
@@ -411,8 +395,6 @@ test("a fresh launch whose first turn ends in StopFailure is reported by the tim
   })
   try {
     boot()
-    // The claim's task starts the launch's first turn, which the provider refuses before it ran
-    // any tool.
     await endpoint.handle({ event: "UserPromptSubmit", prompt: "Implement LEGION-208." })
     expect(
       await endpoint.handle({
@@ -508,8 +490,6 @@ test("a timer that clears the wake after a Stop repeats the background work that
     owed: owesNothing,
   })
   try {
-    // The running task puts the worker in its quiet wait, whose timer the daemon answers that the
-    // claim owes nothing: that timer clears the wake and reports the task the `Stop` saw.
     await endpoint.handle({
       event: "Stop",
       lastAssistantMessage: "Waiting for the build.",
@@ -662,15 +642,12 @@ test(
 
       // R7's literal bound, well inside Claude Code's 30 s hook limit, so a raised bound fails.
       expect(elapsed).toBeLessThan(7_000)
-      // The read failed, so the turn ends with no reminder.
       expect(answer).toEqual({})
       expect(inbox).toEqual([])
-      // Each bound aborted the request it cut off, rather than only ending the wait for it.
       expect(owed.signals).toHaveLength(1)
       expect(owed.signals[0]?.aborted).toBe(true)
       expect(activity.signals).toHaveLength(1)
       expect(activity.signals[0]?.aborted).toBe(true)
-      // Each failure is logged with its bound as its cause.
       expect(
         lines.filter(
           (line) =>
@@ -970,7 +947,6 @@ test("an update message sent to a role whose phase is closed produces no reminde
     expect(
       await endpoint.handle({ event: "Stop", lastAssistantMessage: "Still nothing." }),
     ).toEqual({})
-    // Each settle asked the daemon, and each answer was that nothing is owed.
     expect(asked).toHaveLength(3)
     // A case asserting that nothing happens has no condition to wait for.
     await Bun.sleep(60)
@@ -1058,11 +1034,9 @@ test("the architect is told at the threshold, asked again when the listener kept
     )
     await waitFor(async () => published.length === 1, "the architect to be told")
     const refused = (await record()) as { reported: boolean; reportKey: string }
-    // The refusal leaves the notice to be sent again, under the key it was minted with.
     expect(refused.reported).toBe(false)
     expect(refused.reportKey).toMatch(/^[0-9a-f-]{36}$/)
     expect(published[0]?.topic).toContain("architect")
-    // The notice names the work the daemon answered was owed.
     expect(published[0]?.message).toContain(
       `has let 2 reminders go unanswered: its turns keep ending with ${WORK} still owed`,
     )
@@ -1081,7 +1055,6 @@ test("the architect is told at the threshold, asked again when the listener kept
       lastMessage: "Still here.",
     })
 
-    // Accepted once is told once: the run's later reminders add no second notice.
     expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: "Still here." })).toEqual(
       {},
     )
@@ -1302,8 +1275,6 @@ test("the architect notice a resumed worker's reminder earns names what the work
     await before.close()
   }
 
-  // The relaunch: the same record, no task re-sent, so the resume reminder is the third
-  // unanswered one and earns the architect notice.
   const after = await harness({
     record: carried,
     claim: implementer,
@@ -1374,8 +1345,6 @@ test("a reminder made afresh reports nothing while the daemon answers that the c
   }
 })
 
-// `quiet` and `text-call` are what an earlier build recorded for a phase nothing had been
-// reminded about, so a session resumed on either stands at the rhythm's start.
 for (const deployed of ["quiet", "text-call"]) {
   test(`a record an earlier build wrote as ${deployed} reads as the rhythm's start, with no reminders yet`, async () => {
     const { endpoint, record, close } = await harness({
@@ -1473,7 +1442,6 @@ test("an inbox write the bridge refused is not counted, and the reminder comes a
     expect(lines.some((line) => line.includes("a phase reminder did not reach this worker"))).toBe(
       true,
     )
-    // One reminder reached the worker, so one is counted on top of the restored count.
     expect(await record()).toEqual({
       state: "active",
       count: 2,

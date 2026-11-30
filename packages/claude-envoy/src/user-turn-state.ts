@@ -25,7 +25,6 @@ import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import { pruneStateDirectory, writeAtomicStateFile, writtenLongAgo } from "./session-state"
 import { readStateFile } from "./state-file"
 
-/** The directory the records live in, named once for the writer, the reader and the sweep. */
 const TURNS_DIRECTORY = "turns"
 
 /** The most handled attempts one session's file keeps, oldest dropped first. A person sends far
@@ -37,7 +36,6 @@ const HANDLED_ATTEMPTS_MAX = 1_000
  *  ring, which holds far fewer messages than this. */
 const DELIVERED_ROWS_MAX = 1_000
 
-/** One row of the conversation this session delivered a person's message as. */
 const DeliveredRowSchema = z.object({ row: z.string(), message_id: z.string() })
 
 /**
@@ -72,10 +70,7 @@ export async function readUserTurnState(file: string): Promise<UserTurnStateFile
   )
 }
 
-/** One session's record, in memory and on disk. */
 export interface UserTurnState {
-  /** Whether this session already handled the attempt `key`
-   *  (`handledAttemptKey`, `@legion/pi-shared/dispatch-user-turn`), in this process or before it. */
   handled(key: string): boolean
   /**
    * Records the attempt `key` as handled, and resolves once the file holding it is in place. The
@@ -85,14 +80,10 @@ export interface UserTurnState {
   handle(key: string): Promise<void>
   /** The Dispatch message a delivered row is, or undefined for a row of the session's own. */
   messageOf(row: string): string | undefined
-  /** Records that row `row` of the conversation is the Dispatch message `messageId`. */
   delivered(row: string, messageId: string): Promise<void>
-  /** Resolves once every write asked for so far has finished, failed ones included. */
   idle(): Promise<void>
 }
 
-/** The record in `file`, starting from what it held (`restored`). Every write replaces the whole
- *  file with the record as it stands when it runs, one write at a time. */
 export function userTurnState(file: string, restored: UserTurnStateFile): UserTurnState {
   const handled = new Set(restored.handled)
   const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))

@@ -198,9 +198,6 @@ async function followingSession(session: string, topic: string) {
   return { deleting, calls, channel }
 }
 
-// A session follows a topic, and its stop begins: the shutdown's DELETE is still on the wire when
-// the topic is unfollowed. The session drops nothing and sends no removal, as `follow` adds
-// nothing once the stop has begun. The control row after it unfollows with no stop begun.
 test("unfollow once the stop has begun drops nothing and sends no removal", async () => {
   const session = "ses_unfollow_while_stopping"
   const topic = "notifications.dispatch.issue.DSP-7.>"
@@ -242,13 +239,6 @@ test("control: unfollow with no stop begun drops the topic and sends its removal
   }
 })
 
-/**
- * A session `ses_old` whose role record names `reviewer`, and which a `/clear` moves to
- * `ses_new` (`clear`): the heartbeat takes the role back from the old id's record, the claim
- * lands, the old record is removed, and the new one is written. `removing` settles when the
- * removal of the old record starts. Where `stopAtRemoval` is set, the server's stop begins then:
- * the server's stop aborts the start signal, which is the session's stop reading.
- */
 async function roleRestore(stopAtRemoval: boolean) {
   const stateDirectory = scratchState()
   const booting = new AbortController()
@@ -292,10 +282,6 @@ async function roleRestore(stopAtRemoval: boolean) {
   }
 }
 
-// A `/clear` moves the session to a new id, and the heartbeat takes the role back from the old
-// id's record: the claim lands, the old record is removed, and the new one is written. The stop
-// begins while that removal runs. The new record is not written. The control row after it is the
-// same restore with no stop begun.
 test("a role restore whose removal of the old record the stop overtakes writes no new record", async () => {
   const run = await roleRestore(true)
   try {
@@ -366,11 +352,6 @@ async function startWithForeignRecord(session: string, stopAtTitle: boolean) {
   }
 }
 
-// The server's stop begins while the session still starts, after the start's connection
-// confirmed its subscriptions: the start's first registration is being built. Nothing of the
-// start goes on after it: no registration is sent, no role is claimed back from the session's
-// record, and the record is left as it was. The control row after it is the same start with no
-// stop begun.
 test("a stop that begins after the start's flush registers nothing, claims nothing and writes no role record", async () => {
   const { record, written, calls, channel } = await startWithForeignRecord(
     "ses_stopped_while_starting",
@@ -403,8 +384,6 @@ test("control: a start with no stop begun registers, claims the record's role ba
   }
 })
 
-/** A session whose one queued delivery's write fails once the row lets it (`failing`), after the
- *  notifier was handed it (`writing`); `booting` is the server's stop reading. */
 async function failingDelivery() {
   const booting = new AbortController()
   const writing = held()
@@ -425,7 +404,6 @@ async function failingDelivery() {
   return { booting, writing, failing, channel }
 }
 
-/** Every byte written to stderr from now until `restore`, which nothing else then sees. */
 function stderrWrites(): { readonly written: string[]; readonly restore: () => void } {
   const written: string[] = []
   const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
@@ -445,7 +423,6 @@ test("a delivery queued before the stop that fails after the stop began says not
       .enqueue({ subject: directSubject, raw: deliveryRaw })
       .catch(() => false)
     await writing.promise
-    // The server's stop: the abort is the session's stop reading.
     booting.abort()
     failing.resolve()
     expect(await delivered).toBe(false)
@@ -458,7 +435,6 @@ test("a delivery queued before the stop that fails after the stop began says not
   }
 })
 
-// The control of the row above: the same failed write with no stop begun says so on stderr.
 test("control: a delivery that fails with no stop begun says so on stderr", async () => {
   const { writing, failing, channel } = await failingDelivery()
   const stderr = stderrWrites()
@@ -480,11 +456,6 @@ test("control: a delivery that fails with no stop begun says so on stderr", asyn
   }
 })
 
-/** A session whose notifier holds the first frame it is handed until the row lets it go
- *  (`release`), and takes every other write at once, recording each on `written`. The listener
- *  accepts each registration until the row queues its notice (`noticeBehindHeldFrame`), and
- *  refuses each from then on, as a listener that can give the session no consumer does.
- *  `booting` is the server's stop reading. */
 async function heldFrameSession() {
   const booting = new AbortController()
   const writing = held()
@@ -538,14 +509,11 @@ async function heldFrameSession() {
   }
 }
 
-// A notice queued before the stop waits its turn behind a frame the notifier still holds as the
-// stop begins. The queue reads the stop when the notice's turn comes, and shows it to nobody.
 test("a notice queued before the stop behind a frame still being written is shown to nobody once the stop has begun", async () => {
   const session = await heldFrameSession()
   const stderr = stderrWrites()
   try {
     const { delivered } = await session.noticeBehindHeldFrame()
-    // The server's stop: the abort is the session's stop reading.
     session.booting.abort()
     session.release()
     expect(await delivered).toBe(true)
@@ -560,8 +528,6 @@ test("a notice queued before the stop behind a frame still being written is show
   }
 })
 
-// The control of the row above: the same notice behind the same frame, with no stop begun, is
-// shown once the frame is written.
 test("control: a notice queued behind a frame still being written with no stop begun is shown after it", async () => {
   const session = await heldFrameSession()
   const stderr = stderrWrites()
@@ -622,9 +588,6 @@ test("a shutdown whose DELETE, drain and close fail writes those three lines on 
   }
 })
 
-/** An inbound-off session (`./envoy-off`) and a client whose listener grants a claim of
- *  `reviewer`. Where `stopsOnClaim` is set, the server's stop begins while the claim is on the
- *  wire. */
 function inboundOffClaim(stopsOnClaim: boolean) {
   const stateDirectory = scratchState()
   const identity = new SessionIdentity("ses_inbound_off", "/tmp")
@@ -659,9 +622,6 @@ function inboundOffClaim(stopsOnClaim: boolean) {
   }
 }
 
-// An inbound-off session (`./envoy-off`) reads the server's stop too: a role claim that was on the
-// wire when the stop began is refused when its answer comes, and leaves no record. The control row
-// after it is the same claim with no stop begun.
 test("inbound-off: an envoy_role_set claim the listener answers after the stop began keeps no record", async () => {
   const { session, record, claim } = inboundOffClaim(true)
 
@@ -680,9 +640,6 @@ test("control: inbound-off: an envoy_role_set claim the listener answers with no
   expect(await readPersistedRole(record)).toMatchObject({ role: "reviewer" })
 })
 
-// The live view's reads of the mod are on the wire when the server's stop begins; the stop closes
-// the mod's link, which rejects them. The view's warnings go through the server's tell gate, which
-// drops them. Whole processes: the mod is `./fake-mod`, which never answers those reads.
 test(
   "the live view's reads the stop's close of the mod link ends say nothing on stderr",
   async () => {
@@ -709,7 +666,6 @@ test(
         run.state,
         PROCESS_WAIT_MS,
       )
-      // An event of the conversation: the view reads the session's model and commands.
       await mod.send({ kind: "turn-start", turnId: "turn-at-stop" })
       const asked = mod
       await waitFor(
@@ -732,8 +688,6 @@ test(
   ROW_TIMEOUT_MS,
 )
 
-// The control of the row above: no stop begins, and the mod answers the view's read of the model
-// with an error. The view's warning is on stderr. The same whole processes.
 test(
   "control: a live view read that fails with no stop begun says so on stderr",
   async () => {
@@ -761,7 +715,6 @@ test(
         run.state,
         PROCESS_WAIT_MS,
       )
-      // An event of the conversation: the view reads the session's model, and the read fails.
       await mod.send({ kind: "turn-start", turnId: "turn-no-stop" })
       await waitFor(
         async () => run.stderr().includes(LIVE_VIEW_READ_FAILED),

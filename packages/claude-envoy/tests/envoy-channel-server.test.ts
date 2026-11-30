@@ -65,11 +65,8 @@ setDefaultTimeout(ROW_GUARD_MS)
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()
-/** A scratch HOME for a channel server this file runs as a child process of its own. */
 const temporaryHome = temporaryDirectories("claude-envoy-home")
-/** The plugin's entries in the repository's marketplace, which the two cases below read. */
 const marketplaceEntries = marketplace.plugins.filter((entry) => entry.name === plugin.name)
-/** The Dispatch token the channel answers a rejected frame with. */
 const DISPATCH_TOKEN = fixtureSecret("dsp")
 
 /**
@@ -80,18 +77,11 @@ function relayed(nats: FakeNats, seq: number, raw: string): void {
   nats.emitRelay("ses_claude", { subject: directSubject, seq, raw, reply: `_INBOX.${seq}` })
 }
 
-/** One answer `recordingReply` was asked to post: the delivery it answers, and the answer. */
 interface RecordedReply {
   readonly target: DispatchDelivery
   readonly result: { readonly body?: string; readonly error?: string; readonly followUp?: boolean }
 }
 
-/**
- * The session's answer to a delivery on Dispatch as `createChannelDelivery` is handed it, posting
- * nothing: each answer it was asked to post goes into `replies`. The real answer, which
- * `startChannelSession` builds, is read by "a session answers Dispatch under the User-Agent it
- * was started with".
- */
 function recordingReply(): {
   readonly reply: UserTurnRouterOptions["reply"]
   readonly replies: readonly RecordedReply[]
@@ -236,7 +226,6 @@ test("delivers each dedupe key once and answers each relayed frame, never a rece
     expect(notifier.notifications).toHaveLength(1)
     expect(nats.repliesOn("_INBOX.1")).toEqual(["received", "done"])
     expect(nats.repliesOn("_INBOX.2")).toEqual(["received", "done"])
-    // The only bodies on the bus are those four answers: no frame is answered a receipt.
     expect(nats.published).toHaveLength(4)
   } finally {
     await session.shutdown()
@@ -384,7 +373,6 @@ test("a card the mod never answered is written again when Envoy resends it", asy
           return Promise.reject(new Error(`the card path made an unexpected mod call: ${call}`))
         }
         written.push((args as ModCallArguments["session.message"]).message.text)
-        // A mod that answers nothing: the caller's own bound ends the wait, as the link's does.
         const held = Promise.withResolvers<ModCallResults[N]>()
         const timer = setTimeout(
           () =>
@@ -427,7 +415,6 @@ test("a card the mod never answered is written again when Envoy resends it", asy
     // The mod answers nothing, so the write rejects at its bound and the frame is naked: that
     // nak is the signal the first delivery is over, which no duration guesses at.
     await waitFor(async () => nats.repliesOn("_INBOX.1").includes("nak"), "the frame's nak")
-    // Envoy sends it again: the same event on the same stream sequence, a second delivery.
     nats.emitRelay("ses_claude", {
       subject: directSubject,
       seq: 1,
@@ -504,7 +491,6 @@ test("every frame with no event id is listed, since none of them names a copy", 
   expect(await delivery.enqueue({ subject: directSubject, raw: unnamed("the first") })).toBe(true)
   expect(await delivery.enqueue({ subject: directSubject, raw: unnamed("the second") })).toBe(true)
 
-  // Written twice, so listed twice: the inbox says what the session was handed.
   expect(notifier.notifications).toHaveLength(2)
   expect(delivery.inbox().map(({ summary }) => summary)).toEqual(["the second", "the first"])
 })
@@ -1147,7 +1133,6 @@ test("the user-turn router's Dispatch client trades under the session's id", asy
   const original = brokerVariables.map((name) => [name, process.env[name]] as const)
   const servers: Server<undefined>[] = []
   try {
-    // The session each trade asked the broker to write under, as its `session` form field.
     const trades: string[] = []
     servers.push(
       Bun.serve({
@@ -1214,19 +1199,8 @@ test("the user-turn router's Dispatch client trades under the session's id", asy
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
-// The rows below run the channel server as a child process of its own, with Bun's transpiler cache
-// off (`./transpiler-cache.ts`), and wait for what it answers or does: one that ends first is
-// named with its exit, and an answer or an exit that never comes fails the row by name before the
-// hang guard this file sets as its rows' default (`ROW_GUARD_MS`, 120 s, `./row-deadline.ts`). A
-// fixed 20 s decided these rows before: at a load near 1,000 a server that wrote that cache into
-// its empty HOME first had not answered its `initialize` in 20 s.
 beforeEach(rowStarted)
 
-/**
- * Runs the channel server as Claude Code does, in `env.HOME` with `env` as its whole environment:
- * it initializes over MCP, lists the tools, calls `envoy_whoami`, then each of `calls` (request ids
- * 4 and on), then closes stdin. Returns the exit code, each response by its request id, and stderr.
- */
 async function runChannelServer(
   env: Readonly<Record<string, string>> & { readonly HOME: string },
   calls: readonly { readonly name: string; readonly arguments: object }[] = [],
@@ -1247,7 +1221,6 @@ async function runChannelServer(
   const state = () =>
     `it answered requests [${[...responses.keys()].join(", ")}] and wrote to stderr: ${stderr.text()}`
   const waiters = new Map<number, () => void>()
-  // A response, or the server's exit naming the request it never answered.
   const answered = (id: number): Promise<void> => {
     if (responses.has(id)) return Promise.resolve()
     const waiting = Promise.withResolvers<void>()

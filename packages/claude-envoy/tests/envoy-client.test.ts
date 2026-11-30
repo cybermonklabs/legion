@@ -53,12 +53,9 @@ function keyTaken(target: string): Record<string, unknown> {
   }
 }
 
-/** The line `keyTakenText` writes for `keyTaken`'s answer. */
 const KEY_TAKEN_LINE =
   "not delivered: another sender's message (evt-alice) already holds this idempotency_key, so Envoy stored nothing for you; send it again without an idempotency_key; Envoy gives it a new one"
 
-/** result as a stored send's, which a test reads field by field; a key-taken result fails the
- *  test that expected a stored send. */
 function storedSend(result: SentEnvoyMessage | KeyTakenResult): SentEnvoyMessage {
   if (result.keyTaken !== undefined) {
     throw new Error(`expected a stored send, got key taken by ${result.keyTaken.eventId}`)
@@ -106,7 +103,6 @@ test("sends a direct message through Envoy's HTTP API under an idempotency key, 
     target_session: "ses_receiver",
     message: "adapter send proof",
   })
-  // No source session was named, so the transport leaves source_session off the wire.
   expect(requests[0]?.body).not.toHaveProperty("source_session")
   expect(String(requests[0]?.body["idempotency_key"])).toMatch(MINTED_KEY)
 })
@@ -147,9 +143,6 @@ test("a send no attempt of which was answered says it may have arrived, naming t
   expect(unconfirmed.message).toContain(`idempotency_key ${unconfirmed.idempotencyKey}`)
 })
 
-// A send whose key another sender's message holds stored nothing for this caller, and says so,
-// naming that message's event id. Before, sendEnvoyMessage dropped the client's answer, so
-// envoy-send printed its Sent line for a message that was never delivered and exited 0.
 test("a send whose key another sender's message holds answers key taken, not a stored send", async () => {
   requests.length = 0
   answers.push(() => Response.json(keyTaken("ses_receiver")))
@@ -177,8 +170,6 @@ test("envoy-send whose key another sender's message holds says it was not delive
   expect(requests).toHaveLength(1)
 })
 
-/** A credential that waits on the broker until its signal ends, then rejects with `words`, and
- *  answers with `token` once `ready()` says so. `given` keeps each signal it was handed. */
 function waitingCredential(words: string, ready: () => string | undefined = () => undefined) {
   const given: (AbortSignal | undefined)[] = []
   return {
@@ -346,19 +337,16 @@ async function runEnvoySend(
   return { code, stdout, stderr, file }
 }
 
-/** The ready-to-run resend an unconfirmed send printed, if it printed one. */
 function printedResend(stderr: string): string | undefined {
   return /To send it again safely, run: (.+)\n/.exec(stderr)?.[1]
 }
 
-/** The ready-to-run resend an unconfirmed send printed; the row fails where it printed none. */
 function mustResend(stderr: string): string {
   const resend = printedResend(stderr)
   if (resend === undefined) throw new Error(`no resend command was printed: ${stderr}`)
   return resend
 }
 
-/** A credential whose every `headers` answers `answer`'s headers, or throws what it throws. */
 function credentialOf(answer: () => Readonly<Record<string, string>>): RequestCredential {
   return { scheme: "DPoP", headers: answer, secret: () => "" }
 }
@@ -392,7 +380,6 @@ test("a send says what credential it went without, and nothing where it carried 
   )
   expect(carried.withoutCredential).toBeUndefined()
 
-  // The first attempt's credential rejects and the listener answers 503; the second carries it.
   answers.push(() => Response.json({ error: "listener restarting" }, { status: 503 }))
   let calls = 0
   const later = storedSend(
@@ -461,10 +448,6 @@ async function signedInEnvironment(
   }
 }
 
-// M3 (the review of 2fa6fbf7cf): a revoked sign-in is a final refusal of the send's credential.
-// A listener that asks for no credential stores the send made without it, so envoy-send says it
-// sent and exits 0, and names on one stderr line that it went without the credential, why, that
-// the refusal is final, and its remedy as the refusal words it. Before, it said only that it sent.
 test("envoy-send whose sign-in the issuer ended says it sent, and on one stderr line why it went without the credential", async () => {
   requests.length = 0
   const issuer = await stubIssuer({
@@ -533,7 +516,6 @@ test("envoy-send whose broker is down says it sent, and on one stderr line that 
   }
 }, 30_000)
 
-// The control of the two rows above: a send that carried its credential prints only that it sent.
 test("envoy-send whose credential works prints only that it sent", async () => {
   requests.length = 0
   const token = fixtureSecret("listener")
@@ -564,7 +546,6 @@ test("an unconfirmed envoy-send exits 75 and prints the command that resends it 
     `cd ${scratch} && ENVOY_CONFIG_FILE=${first.file} bun ${resolve(import.meta.dir, "../bin/envoy-send.ts")} --idempotency-key ${key} ses_receiver 'it may have landed'`,
   )
 
-  // The printed command, run as printed, sends the same message under the same key.
   const again = await runEnvoySend([], { command: resend })
   expect(again.code).toBe(0)
   expect(requests).toHaveLength(3)
@@ -759,7 +740,6 @@ test("envoy-send whose sender is rate limited sends its session as source_sessio
   expect(sent.stderr).toBe(
     `Claude Envoy send failed: ${RATE_LIMITED_SENTENCE} (reason: sender_rate_limited)\n`,
   )
-  // One request: a refusal is not sent again.
   expect(requests).toEqual([
     {
       path: "/v1/messages/send",

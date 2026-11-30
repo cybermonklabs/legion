@@ -51,28 +51,24 @@ type SessionStartHook = (
   next: (e: SessionStartInput) => Promise<SessionStartResult>,
 ) => Promise<SessionStartResult>
 
-/** The hook `on("turn.start", ...)` takes. */
 type TurnStartHook = (
   $: EngineInterface,
   e: TurnStartInput,
   next: (e: TurnStartInput) => Promise<TurnStartResult>,
 ) => Promise<TurnStartResult>
 
-/** The hook `on("turn.complete", ...)` takes. */
 type TurnCompleteHook = (
   $: EngineInterface,
   e: TurnCompleteInput,
   next: (e: TurnCompleteInput) => Promise<TurnCompleteResult>,
 ) => Promise<TurnCompleteResult>
 
-/** The hook `on("turn.step", ...)` takes, as `On` declares it. */
 type StepHook = (
   $: EngineInterface,
   e: TurnStepInput,
   next: (e: TurnStepInput) => HookStream<TurnStepChunk, TurnStepResult>,
 ) => AsyncGenerator<TurnStepChunk, TurnStepResult | undefined>
 
-/** The session this file drives, once it has started. */
 interface Session {
   readonly server: ModLink
   readonly engine: EngineInterface
@@ -104,12 +100,8 @@ const MESSAGE = "33333333-3333-4333-8333-333333333333"
  *  writes are read off these, as the live session's are read off its transcript. */
 const appends: { readonly uuid: string; readonly text: string }[] = []
 const submits: { readonly text: string; readonly asUser: boolean }[] = []
-/** What the engine's next `$.prompt.submit` answers, where a test wants a prompt refused, and
- *  what holds that call open, where a test wants a message handed over while it is in flight. */
 let dropNextPrompt: string | undefined
 let holdNextPrompt: PromiseWithResolvers<void> | undefined
-/** What holds the engine's next `$.session.append` open, where a test wants the session to move
- *  on while a row of it is still being stored. */
 let holdNextAppend: PromiseWithResolvers<void> | undefined
 /** This plugin's `$.store`, which is a JSON file on the live binary and a map here: values
  *  round-trip as `JSON.parse(JSON.stringify(value))` and `keys()` is insertion order, both
@@ -155,11 +147,8 @@ function fetchOverSocket(url: string, init: HttpInit = {}): Promise<HttpResponse
   return promise
 }
 
-/** Every request the mod made on the socket, as its `$.http.fetch` was given it. */
 const requested: { readonly method: string; readonly instance: string | undefined }[] = []
 
-/** The `$` the hooks are given: what the mod calls on it, and nothing else. A call no test makes
- *  rejects rather than answering something made up. */
 function engineOn(directory: string): EngineInterface {
   const unused = (call: string): Promise<never> =>
     Promise.reject(new Error(`$.${call} is no call of this test`))
@@ -237,12 +226,10 @@ function engineOn(directory: string): EngineInterface {
   }
 }
 
-/** The text of a row's blocks, joined, as this file's engine records what it was handed. */
 function rowText(content: readonly { readonly type: string; readonly [key: string]: unknown }[]) {
   return content.map((block) => (typeof block["text"] === "string" ? block["text"] : "")).join("\n")
 }
 
-/** A row id for each prompt Claude Code takes here. */
 let promptRows = 0
 
 /** The row Claude Code writes for a prompt a plugin submitted, run through this mod's own
@@ -267,13 +254,11 @@ async function promptRowWritten(text: string, asUser: boolean): Promise<string> 
   return uuid
 }
 
-/** The session, or the reason there is none to drive. */
 function started(): Session {
   if (session === undefined) throw new Error("the session did not start")
   return session
 }
 
-/** The engine beneath the hook: it keeps the request it was handed and streams one text chunk. */
 function beneath(
   seen: TurnStepInput[],
 ): (e: TurnStepInput) => HookStream<TurnStepChunk, TurnStepResult> {
@@ -301,8 +286,6 @@ async function runStep(input: TurnStepInput): Promise<TurnStepInput> {
   return requested
 }
 
-/** The step snapshot the server reads once the step is whole, with everything sent before it -
- *  the hello, the model and the step's streaming snapshots - passed over. */
 async function finishedStep(): Promise<Extract<ModEvent, { kind: "step" }>> {
   const { server } = started()
   for (;;) {
@@ -312,7 +295,6 @@ async function finishedStep(): Promise<Extract<ModEvent, { kind: "step" }>> {
   }
 }
 
-/** The event the mod sends for the row `uuid`, with everything before it passed over. */
 async function rowReported(uuid: string): Promise<Extract<ModEvent, { kind: "append" }>> {
   const { server } = started()
   for (;;) {
@@ -357,7 +339,6 @@ function promptLike(prompt: string | undefined): string {
   return text.replaceAll(fence, "<mark>")
 }
 
-/** One message into the session, as the server hands one over. */
 function message(
   text: string,
   eventId?: string,
@@ -462,8 +443,6 @@ test("a step of a model with no effort of its own runs and reports none, pick or
   expect(sent.effort).toBeUndefined()
 })
 
-// The other half of the same rule, and what makes a thinking pick work at all: a model Claude Code
-// names an effort for takes the picked one in place of it, and the step says so.
 test("a step of a model with an effort of its own runs and reports the picked one", async () => {
   const { server } = started()
   expect(await server.request("set-effort", { effort: "low" })).toEqual({ effort: "low" })
@@ -506,7 +485,6 @@ test("a message handed to a running turn is a row, reported as the row this plug
   expect(row.door).toBe("note")
   expect(row.origin).toEqual({ kind: "plugin", name: "claude-envoy" })
   expect(row.wrote).toBe("message")
-  // The row as the call answered it, `isMeta` and all.
   expect(row.message).toEqual({
     content: [{ text: card, type: "text" }],
     isMeta: true,
@@ -547,7 +525,6 @@ test("the same event id handed over twice is written once, at once or later", as
       message(card, "evt-once"),
     ])
     expect(second).toEqual(first)
-    // The copy that arrives after the first write has finished reads the record the store kept.
     expect(await message(card, "evt-once")).toEqual(first)
     expect(appends.length).toBe(before + 1)
   })
@@ -582,11 +559,8 @@ test("a row stored behind a prompt the session dropped is pointed at", async () 
   const sent = submits.length
   const held = Promise.withResolvers<void>()
   holdNextPrompt = held
-  // Nothing is running, so this message is the prompt — and the engine holds it open.
   const prompting = message("the first card, which the session will refuse")
   await until("the submit to be in flight", () => holdNextPrompt === undefined)
-  // Handed over while that prompt is in flight: a row of the turn it is about to start, never
-  // a second prompt behind it.
   const behind = "the second card, stored behind the first"
   expect((await message(behind)).as).toBe("row")
 
@@ -611,19 +585,15 @@ test("a row stored behind a prompt dropped while that row was being stored is po
   const sent = submits.length
   const held = Promise.withResolvers<void>()
   holdNextPrompt = held
-  // Nothing is running, so this message is the prompt — and the engine holds it open.
   const prompting = message("the first card, which the session will refuse", "evt-strand-1")
   await until("the submit to be in flight", () => holdNextPrompt === undefined)
 
-  // Handed over while that prompt is in flight: a row — and the engine holds its store open.
   const heldRow = Promise.withResolvers<void>()
   holdNextAppend = heldRow
   const behind = "the second card, stored while the first was being dropped"
   const storing = message(behind, "evt-strand-2")
   await until("the store of that row to be in flight", () => holdNextAppend === undefined)
 
-  // The prompt is dropped with the row still in flight: no turn ever runs, and the drop sees
-  // nothing of the row.
   dropNextPrompt = "a UserPromptSubmit hook blocked it"
   held.resolve()
   expect(await prompting).toEqual({ as: "prompt", deny: "a UserPromptSubmit hook blocked it" })
@@ -678,8 +648,6 @@ test("a subagent's turn inside the main turn is none of the main turn's", async 
   await turnStart(engine, { text: "go", turnId: "turn-main" }, async (e) => ({ turnId: e.turnId }))
   await runStep({ turnId: "turn-main", index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
 
-  // The subagent's whole turn, between two steps of the main one: its own turn id, and
-  // `agentId` on every event of it.
   await turnStart(engine, { agentId, text: "search the tree", turnId: "turn-sub" }, async (e) => ({
     turnId: e.turnId,
   }))
@@ -722,8 +690,6 @@ test("a subagent's turn inside the main turn is none of the main turn's", async 
   // rather than a prompt waiting behind everything the main turn has left to do.
   expect((await message(card)).as).toBe("row")
 
-  // No request of the main turn's read that row — the subagent's was not one — so the main
-  // turn's end points the model at it.
   await turnComplete(
     engine,
     { answer: "done", durationMs: 1, isAborted: false, reason: "answer", turnId: "turn-main" },
@@ -734,8 +700,6 @@ test("a subagent's turn inside the main turn is none of the main turn's", async 
     promptLike(unreadRowPrompt([{ kind: "card", text: card }])),
   )
 
-  // And nothing of that loop reached the live view: no turn of its own, no step of its own, no
-  // row of its own.
   const stream = await eventsThrough(
     (event) => event.kind === "turn-complete" && event.turnId === "turn-main",
   )
@@ -818,8 +782,6 @@ test("a subagent's step takes the session's pick and is still none of this sessi
   })
   expect(requested.effort).toBe("low")
 
-  // And it raised no count of this session's: the row stored before it is still unread, so the
-  // main turn's end points the model at it.
   await turnComplete(
     engine,
     { answer: "done", durationMs: 1, isAborted: false, reason: "answer", turnId: "turn-pick" },
@@ -855,7 +817,6 @@ test("a person's message and the card its resend becomes are one write", async (
     expect(await message(words, "evt-person")).toEqual(written)
     expect(appends.length).toBe(stored + 1)
   })
-  // One row, so one message went unread, and the turn's end quotes the person's own words once.
   await until("the prompt at the unread row", () => submits.length === sent + 1)
   expect(promptLike(submits[sent]?.text)).toBe(
     promptLike(unreadRowPrompt([{ kind: "person", messageId: MESSAGE, text: words }])),
@@ -877,8 +838,6 @@ test("a prompt the session took is recorded, so the resend of its event writes n
   expect(await message(words, "evt-taken", "person")).toEqual({ as: "prompt" })
   expect(submits[sent]).toEqual({ asUser: true, text: words })
 
-  // The write was recorded, so the card Envoy's resend becomes is answered from the record and
-  // the session is written nothing further.
   expect(await message(words, "evt-taken")).toEqual({ as: "prompt" })
   expect(submits.length).toBe(sent + 1)
   expect(appends.length).toBe(stored)
