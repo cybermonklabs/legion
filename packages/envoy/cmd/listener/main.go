@@ -245,15 +245,15 @@ const defaultSessionReapInterval = time.Minute
 // after a holder is gone its role is free.
 const defaultRoleClaimReapInterval = 5 * time.Minute
 
-// storeRequestWaitBuild is a test build's JetStream request wait for the listener's interest and
-// role claim registry (store.WithRequestWait), session registry (session.WithSessionRequestWait),
-// known-session store (session.WithKnownSessionServeWait) and Legion agent registry store
-// (legionagents.WithOpenWait, legionagents.WithReadWait), as time.ParseDuration reads it. The
-// rigs that run the listener's binary set it with -ldflags "-X main.storeRequestWaitBuild=2h0m0s"
-// (agent_subject_wake_test.go's aloneListenerBinary, which new_durable_replay_test.go's rig builds
-// too, and send_state_test.go's secondListenerBinary).
-// No shared test give-up reaches a child process, so those rigs set a value past every guard that
-// runs their rows, today envoy-go-race's 30-minute -timeout for cmd/listener
+// storeRequestWaitBuild is a test build's JetStream request wait for the listener's spent-proof
+// bucket (withSpentProofRequestWait), session registry (session.WithSessionRequestWait),
+// known-session store (session.WithKnownSessionServeWait), interest and role claim registry
+// (store.WithRequestWait) and Legion agent registry store (legionagents.WithOpenWait,
+// legionagents.WithReadWait), as time.ParseDuration reads it. The rigs that run the listener's
+// binary set it with -ldflags "-X main.storeRequestWaitBuild=2h0m0s" (agent_subject_wake_test.go's
+// aloneListenerBinary, which new_durable_replay_test.go's rig builds too, and send_state_test.go's
+// secondListenerBinary). No shared test give-up reaches a child process, so those rigs set a value
+// past every guard that runs their rows, today envoy-go-race's 30-minute -timeout for cmd/listener
 // (.github/workflows/ci-job-envoy-go-race.yaml). It is empty in every deployed build, where each
 // of those stores keeps its default: legionagents.ReadTimeout for the Legion agent registry's
 // reads, and 10 s for the rest.
@@ -1402,7 +1402,7 @@ func runListener(credentialWait time.Duration) {
 	// finds the one a full listener of this build made; a listener configured to take broker
 	// access tokens on a bus that cannot open it refuses to start, naming the setting, rather than
 	// recording spent proofs where its own replicas cannot see them (brokerTokens.open).
-	if err := brokerTokenAuth.open(starting, client.Conn, cfg.NATSReplicas); err != nil {
+	if err := brokerTokenAuth.open(starting, client.Conn, cfg.NATSReplicas, withSpentProofRequestWait(storeRequestWait())); err != nil {
 		log.Fatalf("open the spent-proof bucket: %v", err)
 	}
 	consumer := bus.ListenerDurable(cfg.MachineID)

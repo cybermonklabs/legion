@@ -161,8 +161,10 @@ type spentProofOpts struct {
 // withSpentProofRequestWait sets the JetStream MaxWait open gives the spent-proof bucket's handle,
 // which bounds the bucket's open and every proof's record and give-back made on it,
 // spentProofRequestWait (10 s) unless a test sets it: a test whose rows need each call answered
-// sets the time left to its shared give-up, so a call the server answers late is not ended at
-// 10 s. A d of zero or less keeps spentProofRequestWait. No deployment sets it.
+// sets the time left to its shared give-up where it opens the bucket in its own process, and
+// main.go passes storeRequestWait, the wait a test build sets for the listener processes its rigs
+// start, so a call the server answers late is not ended at 10 s. A d of zero or less keeps
+// spentProofRequestWait; storeRequestWait is 0 in every deployed build, so no deployment sets it.
 func withSpentProofRequestWait(d time.Duration) spentProofOption {
 	return func(o *spentProofOpts) {
 		if d > 0 {
@@ -179,7 +181,8 @@ func withSpentProofRequestWait(d time.Duration) spentProofOption {
 // that takes broker tokens on a bus with no JetStream fails here, naming EnvBrokerURL, rather than
 // falling back to a store in its own memory, which would let one replica accept a proof another
 // replica had already spent. ctx is the start's (bus.EnsureKeyValue), and options are a test's
-// (withSpentProofRequestWait).
+// own or main.go's withSpentProofRequestWait(storeRequestWait()), which carries 0 and changes
+// nothing in a deployed build.
 func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, options ...spentProofOption) error {
 	opts := spentProofOpts{requestWait: spentProofRequestWait}
 	for _, o := range options {

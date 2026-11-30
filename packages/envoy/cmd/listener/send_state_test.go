@@ -335,9 +335,10 @@ func (rig *knownSessionRig) storedOn(t *testing.T, subject string) uint64 {
 
 // secondListenerBinary is the listener binary startSecondListener runs: this tree's, built once
 // per test binary through cmdtest.BuildCommand's cache with only
-// -ldflags "-X main.storeRequestWaitBuild=<processStoreRequestWait>", so its session registry and
-// known-session store wait past every guard that runs these rows rather than ending at 10 s while
-// the row waits for it healthy.
+// -ldflags "-X main.storeRequestWaitBuild=<processStoreRequestWait>", so its spent-proof bucket,
+// session registry, known-session store, interest and role claim registry and Legion agent
+// registry store wait past every guard that runs these rows rather than ending at 10 s while the
+// row waits for it healthy.
 func secondListenerBinary(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{

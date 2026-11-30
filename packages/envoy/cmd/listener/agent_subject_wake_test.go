@@ -57,11 +57,12 @@ const (
 	// before the row moves it. Twice aloneProcessWindow, it is past every guard that value is past,
 	// today envoy-go-race's 30-minute -timeout for cmd/listener, and moves with it.
 	aloneProcessAckWait = 2 * aloneProcessWindow
-	// processStoreRequestWait is the JetStream request wait for the session registry and the
-	// known-session store in the listener binaries these rigs start (storeRequestWaitBuild,
-	// aloneListenerBinary and send_state_test.go's secondListenerBinary): past every guard that
-	// runs these rows, today envoy-go-race's 30-minute -timeout for cmd/listener
-	// (.github/workflows/ci-job-envoy-go-race.yaml), so no store call a row needs answered ends at 10 s.
+	// processStoreRequestWait is the JetStream request wait for the spent-proof bucket, session
+	// registry, known-session store, interest and role claim registry and Legion agent registry
+	// store in the listener binaries these rigs start (storeRequestWaitBuild, aloneListenerBinary
+	// and send_state_test.go's secondListenerBinary), so no store call a row needs answered ends at
+	// 10 s. It is past every guard that runs these rows, today envoy-go-race's 30-minute -timeout
+	// for cmd/listener (.github/workflows/ci-job-envoy-go-race.yaml).
 	processStoreRequestWait = 2 * time.Hour
 	// aloneWindow is the agent wait of the rows that run the listener's delivery handler in this
 	// process (startAloneDelivery's cfg.unplaceableRetryWindow): a NAK delay the server times, short,
@@ -442,7 +443,8 @@ func (r *processRig) readWakes(t *testing.T) {
 // deployment's is consumerAckWait, 60 s: a listener that held a delivery past 60 s would have the
 // server deliver it again, and that delivery would end the agent wait before the row moved it, so
 // row e would read a wake report stored before its session registered again. storeRequestWaitBuild
-// sets the session registry's and known-session store's JetStream request wait to
+// sets the JetStream request wait of the listener's spent-proof bucket, session registry,
+// known-session store, interest and role claim registry and Legion agent registry store to
 // processStoreRequestWait, so no bucket call during start or serving ends at 10 s. Built so, no
 // row's verdict depends on how soon an acknowledgement comes or how long a delivery's work takes.
 // No row reads any of these build values.
