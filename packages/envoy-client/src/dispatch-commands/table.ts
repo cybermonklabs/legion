@@ -31,6 +31,7 @@ import {
   planApproveCommand,
   requestApprovalCommand,
 } from "./documents";
+import { foldCommand } from "./fold";
 import { handoffReadCommand, handoffWriteCommand } from "./handoffs";
 import {
   claimCommand,
@@ -153,6 +154,7 @@ function readingOnSession(
 export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_issue: acting(issueCommand),
   dispatch_issue_update: acting(issueUpdateCommand),
+  dispatch_fold: acting(foldCommand),
   dispatch_claim: acting(claimCommand),
   dispatch_issues: acting(issuesCommand),
   dispatch_related: acting(relatedCommand),

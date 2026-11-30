@@ -971,8 +971,8 @@ export function createLegionTool(deps: {
         "Write done with a reason when the child's work is done, folded into another issue or no longer needed: " +
         "dispatch issue-update --issue <KEY> --status done --reason '<why>'. " +
         "For a fold, name the carrier in the reason: the issue that carries the work. " +
-        "Before the done of a fold, make each issue that is blocked_by the child wait on the carrier instead. " +
-        "Done starts those issues, and the Referenced by list of dispatch read names each of them as blocked_by. " +
+        "End a fold with dispatch fold --issue <child> --into <carrier> --reason '<why>', not a plain done: it gives the carrier the child's merge_after targets, makes each issue that waits on the child through blocked_by or merge_after wait on the carrier in the same list, and closes the child only once both hold. " +
+        "A plain done starts each issue that is blocked_by the child, and leaves each issue that merges after the child waiting for a merge that never comes. " +
         "Before done on a running child, have its worker push the work that the carrier needs. " +
         "Done ends the worker's turn and the pod at once, but keeps the agent and session of a retro it starts or finds running. " +
         "Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +

@@ -1643,7 +1643,7 @@ export const dispatchToolSpecs = [
       "its priority, set or clear its assignee, link a URL (the pull request that delivers it, a " +
       "run, a document), set its " +
       "route, set or clear its parent (--clear-parent clears it), replace the issues it is " +
-      "blocked by, replace the priorities it advances, attach it to " +
+      "blocked by or merges after, replace the priorities it advances, attach it to " +
       "architecture components, set the repository it targets, or move it on its project's " +
       "board. Status is one of " +
       `${ISSUE_STATUSES.join(", ")}; outside Legion, move it yourself as the work advances; inside ` +
@@ -1830,6 +1830,39 @@ export const dispatchToolSpecs = [
       message: ISSUE_UPDATE_RULE,
       refusal: (value) => issueUpdateProblem(value) ?? ISSUE_UPDATE_RULE,
     },
+    strict: true,
+  },
+  {
+    name: "dispatch_fold",
+    example: {
+      issue: "DSP-2",
+      into: "DSP-1",
+      reason: "Folded into DSP-1, which carries this work.",
+    },
+    description:
+      "Fold an issue into the issue that carries its work (the carrier), then close it. First the " +
+      "carrier takes each issue the folded issue merges after (merge_after), but the two issues " +
+      "themselves. Then each issue that waits on the folded issue waits on the carrier instead, " +
+      "in the same list: blocked_by stays blocked_by and merge_after stays merge_after, and every " +
+      "other link of that issue stays. Each write is one PATCH that carries the sequence of the " +
+      "read it answers (expected_sequence); a write refused because the issue changed is read and " +
+      "sent again. The fold then reads both issues again, and closes the folded issue with reason " +
+      "only when the carrier holds every order and no issue still waits on the folded issue. A " +
+      "refused write (a merge order the carrier's repository does not enforce, 409 " +
+      "MERGE_ORDER_UNAVAILABLE, or a dependency cycle) stops the fold and leaves the folded issue " +
+      "open. The writes are separate PATCHes, not one transaction: a fold that stops keeps the " +
+      `writes before it, and the result names them. ${ISSUE_REFERENCE}`,
+    arguments: (z) => ({
+      issue: z.string().describe(`The issue to fold, which closes. ${ISSUE_REFERENCE}`),
+      into: z
+        .string({ min: 1 })
+        .describe("The carrier: the issue that carries the folded issue's work."),
+      reason: z
+        .string({ min: 1 })
+        .describe(
+          `Why the issue is folded, naming the carrier. Posted on the folded issue as a message before it closes. ${BODY_BLOCK_RULE}`
+        ),
+    }),
     strict: true,
   },
   {

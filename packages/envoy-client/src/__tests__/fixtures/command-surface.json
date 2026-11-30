@@ -1,5 +1,5 @@
 {
-  "commands": 47,
+  "commands": 48,
   "refusals": 34,
   "runs": [
     {
@@ -924,6 +924,118 @@
       "outcome": "result",
       "text": [
         "Edited message 01234567-0000-4000-8000-000000000001 on DSP-1."
+      ]
+    },
+    {
+      "tool": "dispatch_fold",
+      "call": "valid",
+      "args": {
+        "into": "DSP-1",
+        "issue": "DSP-2",
+        "reason": "Folded into DSP-1, which carries this work."
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/DSP-2",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/DSP-1",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/DSP-1",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/DSP-2",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/DSP-2",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/issues/DSP-2/messages",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            },
+            "body": "Folded into DSP-1, which carries this work."
+          }
+        },
+        {
+          "method": "PATCH",
+          "path": "/api/v1/issues/DSP-2",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            },
+            "status": "done"
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "DSP-2 folded into DSP-1; no link changed",
+        "DSP-2: reason posted as message 01234567-0000-4000-8000-000000000001 (dispatch://DSP-2/message/01234567-0000-4000-8000-000000000001); status todo -> todo"
       ]
     },
     {

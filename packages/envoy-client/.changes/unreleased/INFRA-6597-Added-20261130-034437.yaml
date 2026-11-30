@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+    `dispatch fold --issue <child> --into <carrier> --reason <why>` folds an issue into the issue
+    that carries its work: the carrier takes the child's `merge_after` targets, each issue that
+    waits on the child waits on the carrier in the same list, each write is fenced on the sequence
+    it read and retried when the issue changed, and the child closes only once both hold. A refused
+    write stops the fold with the child open.
+time: 2026-11-30T03:44:37Z
+custom:
+    Issue: INFRA-6597

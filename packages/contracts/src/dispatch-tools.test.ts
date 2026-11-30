@@ -262,6 +262,7 @@ describe("dispatchToolSpecs", () => {
     expect(dispatchToolSpecs.map((spec) => spec.name)).toEqual([
       "dispatch_issue",
       "dispatch_issue_update",
+      "dispatch_fold",
       "dispatch_claim",
       "dispatch_ask",
       "dispatch_edit_ask",

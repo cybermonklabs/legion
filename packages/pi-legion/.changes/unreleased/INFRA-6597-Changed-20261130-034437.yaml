@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    The legion tool's description carries the daemon's new rule for ending a fold with
+    `dispatch fold`, and the architect skill's waits move to `references/waits.md`: start
+    prerequisite (`blocked_by`), merge order (`merge_after`) and list order.
+time: 2026-11-30T03:44:37Z
+custom:
+    Issue: INFRA-6597

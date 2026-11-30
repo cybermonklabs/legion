@@ -91,9 +91,7 @@ Your `gh` reads every repository your App is installed on (`-R owner/repo`).
 
 ## Recording a wait on other work
 
-When an issue must wait on a sibling, set its `blocked_by` list as `skill://dispatch`, "Choosing what to work on", says.
-A blocker's close is its Dispatch issue reaching `done`, not a merge or a deploy: pick a blocker whose close is the fact the issue needs.
-Legion starts the issue once its blockers close.
+Record each wait by what it holds, as `skill://legion-architect/references/waits.md` says: `blocked_by` when the issue needs the other's finished work to start, `merge_after` when only its merge must follow the other's, and no link for a list order alone.
 
 ## A root with no code of its own
 

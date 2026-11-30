@@ -131,7 +131,10 @@ Each round tests a large pull request whole again; one failure holds all the wor
 It can also conflict with the default branch.
 Many small pull requests each cost a workspace, an admission wait, review, CI, a queue wait and a deploy.
 They can conflict with each other, and dependent slices run in sequence.
-A child may wait on a sibling's merge in the same repository: release it with `--blocked-by` that sibling, and Legion holds it until the sibling is `done`.
+A child that needs a sibling's finished work before it can start is released with `--blocked-by` that sibling, and Legion holds its start until the sibling is `done`.
+A child that needs nothing of the sibling to start but must merge after it is released with `--merge-after` that sibling: Legion starts it at once, and the repository's `merge-window` check holds only its merge until the sibling's merge completes.
+Dispatch takes `--merge-after` only for a repository whose merge window enforces it, and answers `409 MERGE_ORDER_UNAVAILABLE` elsewhere.
+A list order alone is no wait, and needs no link.
 
 **Each child gets an architect of its own.** When the daemon starts a child's first phase, it also
 starts an architect on that child; no agent starts one. That architect owns the child to its close

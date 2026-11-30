@@ -59,7 +59,7 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
 - A root releases no child until every gated step is open:
   `design-approved`, and under more than one step `gatedSteps` in `read_record` showing each `approved`.
 
-- Set a child's dependencies as `skill://legion-architect/references/decomposition.md`, "Recording a wait on other work", says.
+- Set a child's waits on other work as `skill://legion-architect/references/waits.md` says.
 
 - Release each child once it is filed: `legion({ op: "release_children", issues: ["ACME-41", "ACME-42"] })`.
   Legion holds a child whose blockers are not `done`.

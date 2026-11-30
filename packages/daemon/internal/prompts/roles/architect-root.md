@@ -206,7 +206,10 @@ Each round tests a large pull request whole again; one failure holds all the wor
 It can also conflict with the default branch.
 Many small pull requests each cost a workspace, an admission wait, review, CI, a queue wait and a deploy.
 They can conflict with each other, and dependent slices run in sequence.
-A child may wait on a sibling's merge in the same repository: release it with `--blocked-by` that sibling, and Legion holds it until the sibling is `done`.
+Choose each wait between two children by what it holds (`skill://legion-architect/references/waits.md`).
+A child that needs a sibling's finished work before it can start: release it with `--blocked-by` that sibling, and Legion holds its start until the sibling is `done`.
+A child that needs nothing of the sibling to start but must merge after it: release it with `--merge-after` that sibling; it starts at once, and only its merge waits for the sibling's merge.
+A list order alone is no wait: record no link for it.
 A child is never a place for a to-do, a review fix of the issue's own code, a proof of the root's acceptance or a part of your own work (`skill://legion-architect/references/decomposition.md`, "Creating children").
 A repeated change is one child, never one per instance.
 A child that duplicates another issue and is not yet released is never released.
