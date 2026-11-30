@@ -2807,8 +2807,9 @@ func refuseCrossing(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, r, r
 // The with is read only where the find crosses a span. The find is weighed first as written over
 // by inline text that carries no mark, which crosses every span any text crosses: the marks written
 // text carries can only join to it a part of a bold or italic span that would meet it at a space,
-// which keeps that span whole, and blocks only drop the whitespace beside the find, which ends or
-// starts such a part off a space (pmdoc.TextblockAt.KeptOnSpace). Where that weigh crosses no span,
+// which keeps that span whole, and blocks, in a textblock that carries a block id, only drop the
+// whitespace beside the find, which ends or starts such a part off a space
+// (pmdoc.TextblockAt.KeptOnSpace). Where that weigh crosses no span,
 // no text crosses one, and where it crosses one for another reason than such a part, the with
 // changes nothing; otherwise the find is weighed again under the text the with writes.
 func crossedSpan(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, r, removed pmdoc.Range, spelled pmdoc.Spelling, byMarker bool) (span pmdoc.Span, crossing pmdoc.Crossing, written pmdoc.Written) {
