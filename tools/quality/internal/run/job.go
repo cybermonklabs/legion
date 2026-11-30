@@ -736,6 +736,8 @@ func (e *executor) composite(js *jobState, call *Step, caller Contexts, res *Ste
 	c := caller.Clone()
 	c.Steps, c.Unread = map[string]StepState{}, map[string]string{}
 	c.Inputs = map[string]any{}
+	c.Github = maps.Clone(c.Github)
+	c.Github["action_path"] = filepath.Join(e.opts.Workspace, strings.TrimPrefix(a.Path, "./"))
 	for name, in := range a.Inputs {
 		raw, ok := lookupFold(call.With, name)
 		if !ok {
