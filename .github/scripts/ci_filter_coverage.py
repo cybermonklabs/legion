@@ -4146,8 +4146,8 @@ def check() -> int:
     rules.check_binaries_fill(data.BINARIES_FILLS, problems)
     rules.check_workspace_table(data.WORKSPACES, problems)
     rules.check_one_merge_group_workflow(problems)
-    # Rule 27: what ci-results.yaml holds, and that each program check of .dispatch/spec names a
-    # job of it that reports.
+    # Rule 27: what ci-results.yaml and ci-results-push.yaml, the workflow that calls it, hold, and
+    # that each program check of .dispatch/spec names a job of ci-results.yaml that reports.
     rules.check_ci_results_workflow(problems)
     # Rule 26: a job that runs the results action runs go test only as a line of its list. Its
     # line says what it read of the jobs that run the action, zero included.
