@@ -848,10 +848,11 @@ and `http://envoy-hub.example-tailnet.ts.net:9020`.
 ## gcp:Dispatch
 
 `envoy-infra:gcp:Dispatch` deploys one private Autopilot cluster, its VPC and Cloud NAT, a
-private-IP Cloud SQL for PostgreSQL instance, and three Deployments: the app `<hostname>`, which
-runs `envoy-dispatch` beside the Cloud SQL Auth Proxy native sidecar; the front door
-`<hostname>-tailnet`, whose userspace Tailscale nodes host the Tailscale Service `svc:<hostname>`
-that the component declares itself; and `<hostname>-listener`, which runs `envoy-listener` alone.
+private-IP Cloud SQL for PostgreSQL instance, and the app Deployment `<hostname>`, which
+runs `envoy-dispatch` beside the Cloud SQL Auth Proxy native sidecar.
+The front door Deployment `<hostname>-tailnet` uses Tailscale to host `svc:<hostname>`.
+The listener Deployment `<hostname>-listener` runs `envoy-listener` alone.
+With `mergeWindowImage`, a separate Deployment runs the conflict worker.
 Tailscale Serve on the front door is the tailnet ingress on port 443, and proxies to the app's
 ClusterIP Service on port 8766, which also serves Dispatch's API in-cluster to the namespaces
 `allowedNamespaces` names; a NetworkPolicy refuses every other namespace. The front door's SOCKS5
@@ -884,6 +885,7 @@ resources each of those is, the sandbox and the public origin in the paragraph u
 | Three ClusterIP Services and three NetworkPolicies (two Services with `natsInCluster`) | Dispatch's API on port 8766, to the `allowedNamespaces` and the front door; the front door's SOCKS5 proxy on port 1055, to the app and the listener, neither the Service nor that rule rendered with `natsInCluster`, which leaves the front door's policy admitting nothing; the listener's API on port 9020, to the app. Each policy admits those sources alone among pods (Kubernetes still admits each pod's own node). | Not built |
 | Three Deployments | The app at `replicas` pods, the front door at `frontDoorReplicas` (2 by default) and the listener at `listenerReplicas` (1 by default), each `Recreate` at one pod and `RollingUpdate` (`maxUnavailable: 0`, `maxSurge: 1`) above one, by its own count. With `replaceUnderHold: true`, the app and the listener are `Recreate` at any count, with no `rollingUpdate` block, and carry `pulumi.com/skipAwait: "true"`; the front door keeps its strategy ([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)). Every pod carries required pod anti-affinity on `kubernetes.io/hostname` and a `topology.kubernetes.io/zone` spread with `minDomains: 2`, both over its own Deployment's pods, and every serving container a startup and a liveness probe ([The pods](#the-pods)). The app's pre-stop wait and termination grace period are `preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 seconds by default, around the stop it is built for; the listener has a five-second pre-stop wait and a 40-second grace period for its own. The front door has 60 seconds, for its drain ([The front door](#the-front-door)). Every container has equal requests and limits. A pod template whose Deployment has no PodDisruptionBudget carries `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`; one whose Deployment has a budget does not. | Not built |
 | Up to three PodDisruptionBudgets | `<hostname>` with `appPdbMinAvailable`, `<hostname>-tailnet` with `frontDoorPdbMinAvailable` and `<hostname>-listener` with `listenerPdbMinAvailable`, each over its own Deployment's pods (`app=<name>`) alone, with that `minAvailable` and Kubernetes' default `unhealthyPodEvictionPolicy`, so a drain cannot take that workload below that many ready pods. | Not built |
+| With `mergeWindowImage` only: Deployment, ClusterIP Service and NetworkPolicy `<hostname>-merge-window` | The merge window's conflict worker, `envoy-merge-window` from the image `mergeWindowImage` pins by digest: one pod (2 CPU, 4Gi of memory and 1Gi of ephemeral storage, `Recreate`, probes on `/livez`) that runs as the image's non-root user with a read-only root filesystem, mounts no account token, and holds no Dispatch secret, since each request carries the fetch token it needs. Like the pods of the three Deployments above, it names `priorityClassName` when that input is set, carries the required anti-affinity on `kubernetes.io/hostname` and the `topology.kubernetes.io/zone` spread over its own Deployment's pods, and, with no PodDisruptionBudget, `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`. Its clones live on a generic ephemeral volume of 20Gi at `/var/lib/merge-window`, made and deleted with the pod by the cluster's default StorageClass, because Autopilot rejects a pod with more than 10Gi of ephemeral storage, an `emptyDir` included. The Service serves port 8780 and the policy admits the app's pods alone, since the worker's API has no authentication of its own. The app's `DISPATCH_MERGE_WINDOW_WORKER_URL` is `http://<hostname>-merge-window.<namespace>.svc.cluster.local:8780`. The component renders no image pull secret, and the release's first push creates the GHCR package `ghcr.io/cybermonklabs/legion/envoy-merge-window` private, so an organization owner sets that package public after that first push; until then the pod's pull fails and so does the update that renders it. Without the input none of this renders and the app gets no such setting; `clusterOnly` refuses the input. | Not built |
 
 Four inputs change what the first four rows register:
 
@@ -1801,9 +1803,9 @@ list. Setting or unsetting it replaces the app's pods as any change to its pod t
 `listenerPdbMinAvailable` protect the pods from being displaced; with none set the component
 renders no priority class and no budget.
 
-`priorityClassName` is the `priorityClassName` of every pod of the three Deployments: the name, a
-DNS subdomain, of a PriorityClass that already exists in the cluster. The component never creates
-the class, but it reads it once, and all three Deployments wait on that read: Kubernetes refuses
+`priorityClassName` applies to the app, front door, listener and optional merge window worker.
+It names a PriorityClass, a DNS subdomain, that already exists in the cluster. The component
+reads the class once. Every Deployment waits for that read. Kubernetes refuses
 every pod that names a class the cluster does not have, and at one replica `Recreate` would
 already have stopped the old pod, so a missing class fails the update, and the preview too once
 the cluster exists (on a first deploy the cluster's provider is unknown at preview, so the read
@@ -1813,7 +1815,7 @@ the program that sets the name. The `system-` prefix is refused: Kubernetes rese
 cluster's own components are placed first. A pod's priority decides which pods the scheduler may
 preempt to place it, when its class allows preemption, and, among pods that alike exceed (or
 alike stay within) their requests, decides which a node under memory or disk pressure evicts
-first. Like `appCpu`, a change to it replaces the pods, here of all three Deployments.
+first. Changing it replaces the pods of each Deployment.
 
 `appPdbMinAvailable`, from 1 to `replicas`, registers the PodDisruptionBudget `<hostname>` over
 the app's pods; `frontDoorPdbMinAvailable`, from 1 to `frontDoorReplicas`, registers
@@ -5039,8 +5041,18 @@ so its seed can read, recreate and drain every consumer of the stream, each host
 consumer included, and create a push consumer that delivers the stream's messages to any subject,
 one it may not publish to included. Its `_INBOX.>` subscription receives every reply any client
 on the server gets, key-value reads and watch updates included, such as the listener's
-`envoy_roles` and `envoy_sessions` watchers. A `gcp:NatsHub` user with `daemon: true` receives
-this set; its seed belongs to the daemon, not to a host or session.
+`envoy_roles` and `envoy_sessions` watchers. A `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with
+`daemon: true` receives this set; its seed belongs to the daemon, not to a host or session. The
+set holds no consumer delete, so it cannot hold the delete a Legion daemon sends at each start
+for the consumer its earlier releases made,
+`$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server`.
+The server refuses that publish at every start of a daemon on this set: it logs
+`Publish Violation - Subject "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server"`,
+which an `aws:NatsService`'s `auth-error` filter counts into `AuthErrors`, and the daemon logs
+`NATS refused the daemon a permission` at error and
+`intake: an earlier release's durable consumer's delete was not answered in time` at warn, and
+starts. A daemon user that should delete that consumer takes `permissions` in place of
+`daemon: true`: this set's entries and that delete, for its project.
 
 `DispatchPermissions(machineID)` is the grant of Dispatch's one NATS user, shared by
 `envoy-dispatch` and the listener beside it. It adds to the base entries of
