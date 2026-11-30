@@ -86,6 +86,8 @@ func TestANamedTradeMintsUncheckedOnlyForAnEmptyList(t *testing.T) {
 // answers ErrBrokerRefused naming the file and asks Dispatch nothing, and every trade that would
 // ask, an entry's naming a project or none and a person's naming none, is refused server_error,
 // never minted unchecked.
+// The file cases run beside each other. Each case has two parallel subtests, each with its own
+// Dispatch server, client and broker fixture.
 func TestAnUnreadableAccessTokenFileRefusesTheTrade(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -103,36 +105,49 @@ func TestAnUnreadableAccessTokenFileRefusesTheTrade(t *testing.T) {
 		{"failing to read", func(t *testing.T) string { return t.TempDir() }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			server := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{project: {Visibility: "private", Owner: person}},
-				map[string]string{person: projectaccess.MemberRestricted})
-			client := projectaccess.New(server.URL, ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", c.path(t)), nil)
-			if _, err := client.Access(context.Background(), project, person); !errors.Is(err, dispatchread.ErrBrokerRefused) || !strings.Contains(err.Error(), "BROKER_PROJECT_ACCESS_TOKEN_FILE") {
-				t.Fatalf("Access with an unreadable account token = %v, want ErrBrokerRefused naming BROKER_PROJECT_ACCESS_TOKEN_FILE", err)
-			}
-			if err := projectaccess.ListAllowed(context.Background(), client, person, nil); !errors.Is(err, dispatchread.ErrBrokerRefused) || errors.Is(err, projectaccess.ErrUnchecked) {
-				t.Fatalf("ListAllowed(restricted, none) with an unreadable account token = %v, want ErrBrokerRefused and not ErrUnchecked", err)
-			}
-
+			t.Parallel()
 			const says = "BROKER_PROJECT_ACCESS_TOKEN_FILE"
-			named := newExchangeFixture(t, func(cfg *oauth.Config) { cfg.Exchange.Projects = client })
-			key := newKey(t)
-			named.registers(t, account, "pod-uid-1", "implementer-g1")
-			status, body := named.exchange(t, exchangeForm(named.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key)
-			refusedSaying(t, status, body, http.StatusInternalServerError, "server_error", says)
-			status, body = named.exchange(t, exchangeForm(named.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), key)
-			refusedSaying(t, status, body, http.StatusInternalServerError, "server_error", says)
+			t.Run("an entry naming a project and a person's trade", func(t *testing.T) {
+				t.Parallel()
+				server := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{project: {Visibility: "private", Owner: person}},
+					map[string]string{person: projectaccess.MemberRestricted})
+				client := projectaccess.New(server.URL, ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", c.path(t)), nil)
+				if _, err := client.Access(context.Background(), project, person); !errors.Is(err, dispatchread.ErrBrokerRefused) || !strings.Contains(err.Error(), "BROKER_PROJECT_ACCESS_TOKEN_FILE") {
+					t.Fatalf("Access with an unreadable account token = %v, want ErrBrokerRefused naming BROKER_PROJECT_ACCESS_TOKEN_FILE", err)
+				}
+				if err := projectaccess.ListAllowed(context.Background(), client, person, nil); !errors.Is(err, dispatchread.ErrBrokerRefused) || errors.Is(err, projectaccess.ErrUnchecked) {
+					t.Fatalf("ListAllowed(restricted, none) with an unreadable account token = %v, want ErrBrokerRefused and not ErrUnchecked", err)
+				}
 
-			public := newExchangeFixture(t, func(cfg *oauth.Config) {
-				cfg.Exchange.Policy = newPolicy(t, []exchange.AccountEntry{{Account: account, Person: person}}, nil)
-				cfg.Exchange.Projects = client
+				named := newExchangeFixture(t, func(cfg *oauth.Config) { cfg.Exchange.Projects = client })
+				key := newKey(t)
+				named.registers(t, account, "pod-uid-1", "implementer-g1")
+				status, body := named.exchange(t, exchangeForm(named.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key)
+				refusedSaying(t, status, body, http.StatusInternalServerError, "server_error", says)
+				status, body = named.exchange(t, exchangeForm(named.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), key)
+				refusedSaying(t, status, body, http.StatusInternalServerError, "server_error", says)
+
+				if calls := server.Calls(); calls != 0 {
+					t.Fatalf("Dispatch was asked %d times with no account token to present, want none", calls)
+				}
 			})
-			public.registers(t, account, "pod-uid-1", "public-session-1")
-			status, body = public.exchange(t, exchangeForm(public.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "public-session-1"), newKey(t))
-			refusedSaying(t, status, body, http.StatusInternalServerError, "server_error", says)
+			t.Run("an entry naming no project", func(t *testing.T) {
+				t.Parallel()
+				server := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{project: {Visibility: "private", Owner: person}},
+					map[string]string{person: projectaccess.MemberRestricted})
+				client := projectaccess.New(server.URL, ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", c.path(t)), nil)
+				public := newExchangeFixture(t, func(cfg *oauth.Config) {
+					cfg.Exchange.Policy = newPolicy(t, []exchange.AccountEntry{{Account: account, Person: person}}, nil)
+					cfg.Exchange.Projects = client
+				})
+				public.registers(t, account, "pod-uid-1", "public-session-1")
+				status, body := public.exchange(t, exchangeForm(public.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "public-session-1"), newKey(t))
+				refusedSaying(t, status, body, http.StatusInternalServerError, "server_error", says)
 
-			if calls := server.Calls(); calls != 0 {
-				t.Fatalf("Dispatch was asked %d times with no account token to present, want none", calls)
-			}
+				if calls := server.Calls(); calls != 0 {
+					t.Fatalf("Dispatch was asked %d times with no account token to present, want none", calls)
+				}
+			})
 		})
 	}
 }

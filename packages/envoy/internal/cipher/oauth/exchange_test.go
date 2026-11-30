@@ -853,31 +853,37 @@ func TestADevBoxSessionExchangesItsMachineToken(t *testing.T) {
 // session names the scopes its person approved, trades for a consented token on a broker that
 // serves Dispatch sign-ins, and is refused 400 invalid_scope DISPATCH_SIGNIN_OFF, minting nothing,
 // on one that does not. Control: a machine login's token trades on the broker that serves none.
+// The two broker cases run beside each other as subtests, each with its own fixture.
 //
 // The named revert: drop the sign-in gate from the trade, and the second broker mints the token.
 func TestADispatchSignInIsTradedOnlyWhereTheBrokerServesOne(t *testing.T) {
 	t.Parallel()
-	served := newExchangeFixture(t, func(c *oauth.Config) { c.DispatchSignIn = true })
-	key := newKey(t)
-	traded := served.exchanged(t, exchangeForm(served.signInToken(t, key, person, []string{oauthwire.ScopePerson}), oauthwire.SubjectTokenTypeAccessToken, "ada-signin"), key)
-	if got := served.introspected(t, traded); got.ProjectScope != oauthwire.ProjectScopeConsented || got.Scope != oauthwire.ScopePerson {
-		t.Fatalf("a sign-in's trade where sign-ins are served introspects as %q %q, want %q %q", got.ProjectScope, got.Scope, oauthwire.ProjectScopeConsented, oauthwire.ScopePerson)
-	}
-
-	off := newExchangeFixture(t, func(*oauth.Config) {})
-	key = newKey(t)
-	signIn := off.signInToken(t, key, person, []string{oauthwire.ScopePerson})
-	tokens := off.count(t, "oauth_access_tokens")
-	status, body := off.exchange(t, exchangeForm(signIn, oauthwire.SubjectTokenTypeAccessToken, "ada-signin"), key)
-	if description, _ := body["error_description"].(string); status != http.StatusBadRequest || body["error"] != "invalid_scope" || body["access_token"] != nil ||
-		description != "DISPATCH_SIGNIN_OFF: this broker serves no Dispatch sign-in: BROKER_DISPATCH_SIGNIN is off" {
-		t.Fatalf("a sign-in's trade where none is served = %d %v, want 400 invalid_scope DISPATCH_SIGNIN_OFF and no token", status, body)
-	}
-	if n := off.count(t, "oauth_access_tokens"); n != tokens {
-		t.Fatalf("the refused trade left %d access tokens beside the %d before it, want none more", n, tokens)
-	}
-	machineKey := newKey(t)
-	off.exchanged(t, exchangeForm(off.devBoxToken(t, machineKey, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), machineKey)
+	t.Run("a broker that serves Dispatch sign-ins", func(t *testing.T) {
+		t.Parallel()
+		served := newExchangeFixture(t, func(c *oauth.Config) { c.DispatchSignIn = true })
+		key := newKey(t)
+		traded := served.exchanged(t, exchangeForm(served.signInToken(t, key, person, []string{oauthwire.ScopePerson}), oauthwire.SubjectTokenTypeAccessToken, "ada-signin"), key)
+		if got := served.introspected(t, traded); got.ProjectScope != oauthwire.ProjectScopeConsented || got.Scope != oauthwire.ScopePerson {
+			t.Fatalf("a sign-in's trade where sign-ins are served introspects as %q %q, want %q %q", got.ProjectScope, got.Scope, oauthwire.ProjectScopeConsented, oauthwire.ScopePerson)
+		}
+	})
+	t.Run("a broker that serves none", func(t *testing.T) {
+		t.Parallel()
+		off := newExchangeFixture(t, func(*oauth.Config) {})
+		key := newKey(t)
+		signIn := off.signInToken(t, key, person, []string{oauthwire.ScopePerson})
+		tokens := off.count(t, "oauth_access_tokens")
+		status, body := off.exchange(t, exchangeForm(signIn, oauthwire.SubjectTokenTypeAccessToken, "ada-signin"), key)
+		if description, _ := body["error_description"].(string); status != http.StatusBadRequest || body["error"] != "invalid_scope" || body["access_token"] != nil ||
+			description != "DISPATCH_SIGNIN_OFF: this broker serves no Dispatch sign-in: BROKER_DISPATCH_SIGNIN is off" {
+			t.Fatalf("a sign-in's trade where none is served = %d %v, want 400 invalid_scope DISPATCH_SIGNIN_OFF and no token", status, body)
+		}
+		if n := off.count(t, "oauth_access_tokens"); n != tokens {
+			t.Fatalf("the refused trade left %d access tokens beside the %d before it, want none more", n, tokens)
+		}
+		machineKey := newKey(t)
+		off.exchanged(t, exchangeForm(off.devBoxToken(t, machineKey, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), machineKey)
+	})
 }
 
 // TestASignInSessionNamingNoListOfScopesIsTheBrokersOwnError: a login's session whose
@@ -1971,6 +1977,8 @@ func TestATokenStoredBeforeTheListIsNotLive(t *testing.T) {
 // only the projects that name them, the trade is refused; a broker with no check, and one whose
 // Dispatch cannot be asked, mint it as they would any list naming no project. A workflow entry
 // may not leave its project empty.
+// The cases with no check and with Dispatch down run beside each other as subtests, each with
+// its own fixture.
 func TestAnAccountEntryWithNoProjectMintsANamedTokenWithNoProject(t *testing.T) {
 	t.Parallel()
 	trade := func(t *testing.T, access projectaccess.Access) (*exchangeFixture, int, map[string]any) {
@@ -2006,11 +2014,17 @@ func TestAnAccountEntryWithNoProjectMintsANamedTokenWithNoProject(t *testing.T) 
 		refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "its entry names no project, and its person "+person+" is a restricted member")
 	})
 	t.Run("with no check, and with Dispatch down, it mints as a list naming no project does", func(t *testing.T) {
-		mints(t, nil)
-		down := newFakeAccess()
-		down.kinds[person] = projectaccess.MemberRestricted
-		down.down = true
-		mints(t, down)
+		t.Run("with no check", func(t *testing.T) {
+			t.Parallel()
+			mints(t, nil)
+		})
+		t.Run("with Dispatch down", func(t *testing.T) {
+			t.Parallel()
+			down := newFakeAccess()
+			down.kinds[person] = projectaccess.MemberRestricted
+			down.down = true
+			mints(t, down)
+		})
 	})
 	t.Run("a workflow entry may not leave its project empty", func(t *testing.T) {
 		if _, err := exchange.NewSet(nil, nil, []exchange.WorkflowEntry{{Repository: repository, Workflow: workflow, Ref: ref, Person: person}}, nil, nil, signInDomain); err == nil {
@@ -2101,6 +2115,7 @@ func (b *lockedBuffer) lines(fragments ...string) []string {
 // there too, so the older replica answers `"project":"ACME"`, which this release's readers refuse,
 // rather than a named token naming none, which they would read as the public-session shape and
 // hold to no project. A named token naming none, and a person token, store no such claim.
+// The two subtests run beside each other with a fixture of their own.
 func TestANamedTokenStoresItsProjectUnderTheOlderClaimToo(t *testing.T) {
 	t.Parallel()
 	olderClaim := func(t *testing.T, f *exchangeFixture, session string) any {
@@ -2112,26 +2127,31 @@ func TestANamedTokenStoresItsProjectUnderTheOlderClaimToo(t *testing.T) {
 		}
 		return claim
 	}
-	f := newExchangeFixture(t, func(*oauth.Config) {})
-	f.registers(t, account, "pod-uid-1", "implementer-g1")
-	f.exchanged(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), newKey(t))
-	if got := olderClaim(t, f, "implementer-g1"); got != project {
-		t.Fatalf("the named token's stored `project` claim = %#v, want %q, so an older replica answers it and this release's readers refuse it", got, project)
-	}
-	boxKey := newKey(t)
-	f.exchanged(t, exchangeForm(f.devBoxToken(t, boxKey, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), boxKey)
-	if got := olderClaim(t, f, "ada-devbox"); got != nil {
-		t.Fatalf("the person token's stored `project` claim = %#v, want none", got)
-	}
-
-	public := newExchangeFixture(t, func(c *oauth.Config) {
-		c.Exchange.Policy = newPolicy(t, []exchange.AccountEntry{{Account: account, Person: person}}, nil)
+	t.Run("a named token naming a project and a person token", func(t *testing.T) {
+		t.Parallel()
+		f := newExchangeFixture(t, func(*oauth.Config) {})
+		f.registers(t, account, "pod-uid-1", "implementer-g1")
+		f.exchanged(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), newKey(t))
+		if got := olderClaim(t, f, "implementer-g1"); got != project {
+			t.Fatalf("the named token's stored `project` claim = %#v, want %q, so an older replica answers it and this release's readers refuse it", got, project)
+		}
+		boxKey := newKey(t)
+		f.exchanged(t, exchangeForm(f.devBoxToken(t, boxKey, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), boxKey)
+		if got := olderClaim(t, f, "ada-devbox"); got != nil {
+			t.Fatalf("the person token's stored `project` claim = %#v, want none", got)
+		}
 	})
-	public.registers(t, account, "pod-uid-1", "public-session-1")
-	public.exchanged(t, exchangeForm(public.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "public-session-1"), newKey(t))
-	if got := olderClaim(t, public, "public-session-1"); got != nil {
-		t.Fatalf("the public-session token's stored `project` claim = %#v, want none", got)
-	}
+	t.Run("a named token naming no project", func(t *testing.T) {
+		t.Parallel()
+		public := newExchangeFixture(t, func(c *oauth.Config) {
+			c.Exchange.Policy = newPolicy(t, []exchange.AccountEntry{{Account: account, Person: person}}, nil)
+		})
+		public.registers(t, account, "pod-uid-1", "public-session-1")
+		public.exchanged(t, exchangeForm(public.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "public-session-1"), newKey(t))
+		if got := olderClaim(t, public, "public-session-1"); got != nil {
+			t.Fatalf("the public-session token's stored `project` claim = %#v, want none", got)
+		}
+	})
 }
 
 // TestDispatchRefusingTheBrokersTokenRefusesTheTrade: Dispatch answering 403 to the broker's own

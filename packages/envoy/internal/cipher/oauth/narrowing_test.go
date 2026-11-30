@@ -472,6 +472,8 @@ func sameAnswer(t *testing.T, plainStatus int, plain map[string]any, readStatus 
 // read-named token stored with no list of projects introspects not live, as a named one does. Only
 // the subtest that reads the log changes the default logger, so the other four run beside each
 // other once the test's own body, that subtest included, has returned.
+// The cases that mint for an entry naming a project run beside each other as subtests, each with
+// its own fixture.
 func TestANarrowedTradeIsCheckedAsItsBaseWord(t *testing.T) {
 	// Not parallel: logtest.SetDefault
 	row := narrowingRows["pod-entry"]
@@ -484,15 +486,18 @@ func TestANarrowedTradeIsCheckedAsItsBaseWord(t *testing.T) {
 	}
 	t.Run("an entry naming a project mints with no check and with one that sees it", func(t *testing.T) {
 		t.Parallel()
-		for _, access := range []*fakeAccess{nil, newFakeAccess()} {
-			f := newNarrowingFixture(t, func(c *oauth.Config) {
-				if access != nil {
-					c.Exchange.Projects = access
-				}
-			})
+		t.Run("with no check", func(t *testing.T) {
+			t.Parallel()
+			f := newNarrowingFixture(t, func(*oauth.Config) {})
 			_, status, body := both(t, f, func() narrowingTrade { return row.trade(t, f) })
 			f.introspectsProjects(t, accessTokenOf(t, status, body), oauthwire.ProjectScopeReadNamed, []string{project})
-		}
+		})
+		t.Run("with a check that sees it", func(t *testing.T) {
+			t.Parallel()
+			f := newNarrowingFixture(t, func(c *oauth.Config) { c.Exchange.Projects = newFakeAccess() })
+			_, status, body := both(t, f, func() narrowingTrade { return row.trade(t, f) })
+			f.introspectsProjects(t, accessTokenOf(t, status, body), oauthwire.ProjectScopeReadNamed, []string{project})
+		})
 	})
 	t.Run("an entry naming a project its person cannot see is refused naming it", func(t *testing.T) {
 		t.Parallel()
