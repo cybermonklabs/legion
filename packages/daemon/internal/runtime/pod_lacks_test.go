@@ -29,8 +29,8 @@ func TestWhatAPodLacksNamesTheSlotAndTheRoleOfALaunch(t *testing.T) {
 		{"a token that names no agent, on a role the pod lacks", "", "checker", "checker, the role of its step"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := PodLacks(lacks, tc.slot, tc.role); got != tc.want {
-				t.Errorf("PodLacks(slot %q, role %q) = %q, want %q", tc.slot, tc.role, got, tc.want)
+			if got := PodLacks(lacks, tc.slot, tc.role); got.String() != tc.want || got.Lacks() != (tc.want != "") {
+				t.Errorf("PodLacks(slot %q, role %q) = %#v, %q; want %q", tc.slot, tc.role, got, got, tc.want)
 			}
 		})
 	}

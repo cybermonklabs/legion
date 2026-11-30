@@ -65,9 +65,10 @@ func LingerAfterRetrosEventID(root string, generation uint64, ended time.Time) s
 }
 
 // RetroAgentRole is the role whose agent does an issue's retro after its close: the one place that
-// chooses it, so the close, the start, the claim the close keeps and a cancelled release's resume
-// of that agent (the daemon's releaseResume) all name the same role. It is the role that works the
-// retro phase (phase.RoleFor), the implementer.
+// chooses it, so the close, the close's start of the retro and the claim the close keeps name the
+// same role, and every start of that agent gives its claim this role, a wake or a cancelled
+// release's resume of it too, which names the role the claim held (the daemon's
+// readyClaimForStart). It is the role that works the retro phase (phase.RoleFor), the implementer.
 func RetroAgentRole() claim.Role {
 	return phase.RoleFor(phase.Retro)
 }

@@ -462,7 +462,10 @@ func heldSuspensions(view pods.IdleView) (byOperator, byController []string) {
 // podWaitHeldWords is what the controller is told of the roles waiting, whose start waits for
 // the pod of issue that a held suspension of its claims keeps, for the controller agent in plain
 // words. It names each claim by who suspended it: the operator (byOperator) or the controller
-// (byController).
+// (byController). It names no cause of the waits: the view lists the roles of the waiting starts
+// alone (pods.IdleView.StartsWaitingForPod), and a start waits there for a slot or a role the pod
+// was built without, for a launcher of its slot built before the credential wait, or after the pod
+// refused its claim's launch.
 func podWaitHeldWords(issue string, waiting []claim.Role, byOperator, byController []string, idle time.Duration) string {
 	names := make([]string, len(waiting))
 	for i, role := range waiting {
@@ -476,7 +479,7 @@ func podWaitHeldWords(issue string, waiting []claim.Role, byOperator, byControll
 	if len(byController) > 0 {
 		held += fmt.Sprintf("The controller suspended %s. ", strings.Join(byController, ", "))
 	}
-	return fmt.Sprintf("%s of %s cannot start. The pod of %s was made before the deployment defined the slot or the role that each of those starts needs, and no role runs in it. "+
+	return fmt.Sprintf("%s of %s cannot start. The pod of %s cannot run those starts, and no role runs in it. "+
 		"The daemon removes such a pod when it has had no activity for %d minutes, but not while the operator or the controller holds a claim of it. "+
 		"%sResume or stop that claim. Then the daemon replaces or removes the pod, and %s start in a new pod.",
 		roles, issue, issue, int(idle.Minutes()), held, roles)

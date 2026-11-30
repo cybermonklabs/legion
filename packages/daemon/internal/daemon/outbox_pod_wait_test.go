@@ -315,15 +315,17 @@ func TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce(t *testing.T) {
 	})
 }
 
-// A start of the checker that waits on the pod while a decline of that pod stands is told to the
-// controller once, whatever the idle release is, where the walk holds the pod's round back for
-// that decline: a claim records a process in the pod and the decline's read came after the start
-// was queued (podKeepStands), or no claim records a process in the pod or waits on it, so no round
-// can open and the idle release holds the pod for the decline. The notice names the checker, the
-// pod, what the read found and what ends the wait; the row's next try tells nobody. A decline read
-// before the start was queued holds no round back, since the walk opens the round over it, and
-// the start tells nobody. The control is the fence as it stood, which told only a wait under no
-// idle release with no process in the pod, so every case here was silent.
+// A start of the checker that waits on the pod while a decline of that pod stands, where no claim
+// of the issue records a pod (a process in it, or a launch that waits on it), is told to the
+// controller once by its own fence: no round can open, and the idle release holds the pod for the
+// decline. The notice names the checker, the pod, what the read found, what ends the wait and how
+// to start a role in the pod, and offers no update round on request, which the request refuses
+// where no claim records the pod (requestPodUpdate); the row's next try tells nobody. Where a
+// claim records a process in the pod, the walk decides the round and alone tells what holds it
+// back (TestADeclineHoldsBackOnlyTheRoundOfAWaitThatBeganBeforeItsRead), so the fence tells
+// nobody, whenever the decline was read. The controls are the fence as it stood, which told only
+// a wait under no idle release with no process in the pod, and the notice as it stood, which
+// offered the refused request.
 func TestAStartThatWaitsBehindAStandingDeclineIsToldOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -339,12 +341,11 @@ func TestAStartThatWaitsBehindAStandingDeclineIsToldOnce(t *testing.T) {
 		recorded     bool
 		declinedAt   time.Time
 		told         bool
-		round        bool
 	}{
 		{name: "a keep read after the start was queued, the idle release on", idleReleases: true, recorded: true,
-			declinedAt: queued.Add(time.Minute), told: true, round: true},
+			declinedAt: queued.Add(time.Minute)},
 		{name: "a keep read after the start was queued, the idle release off", recorded: true,
-			declinedAt: queued.Add(time.Minute), told: true, round: true},
+			declinedAt: queued.Add(time.Minute)},
 		{name: "a keep read before the start was queued", idleReleases: true, recorded: true,
 			declinedAt: queued.Add(-time.Minute)},
 		{name: "a keep of a pod no claim records a process in, the idle release on", idleReleases: true,
@@ -380,7 +381,7 @@ func TestAStartThatWaitsBehindAStandingDeclineIsToldOnce(t *testing.T) {
 			notices := outboxPodWaitHeld(t, runner, issue.Key)
 			if !tc.told {
 				if len(notices) != 0 {
-					t.Errorf("the try queued the pod-wait-held notices %q, want none: the walk opens the round over a decline read before the start", notices)
+					t.Errorf("the try queued the pod-wait-held notices %q, want none: a claim records a process in the pod, so the walk decides its round and tells what holds it", notices)
 				}
 				if first == nil || strings.HasPrefix(first.Error(), startWaitToldPrefix) {
 					t.Errorf("the try = %v, want a wait that does not begin %q", first, startWaitToldPrefix)
@@ -390,16 +391,19 @@ func TestAStartThatWaitsBehindAStandingDeclineIsToldOnce(t *testing.T) {
 			if len(notices) != 1 {
 				t.Fatalf("the first try queued %d pod-wait-held notices (%q), want one", len(notices), notices)
 			}
-			wants := []string{"checker", issue.Key, "pod-1", "work that no branch or tag on origin holds", "starts or runs a turn"}
-			if tc.round {
-				wants = append(wants, "opens the update round")
-			} else {
-				wants = append(wants, "opens no update round", "legion claims resume")
+			var role string
+			if err := runner.pool.QueryRow(ctx, `select coalesce(payload->>'role', '') from outbox where issue = $1 and kind = $2`,
+				issue.Key, string(record.OutboxKindControllerNotice)).Scan(&role); err != nil || role != "checker" {
+				t.Errorf("the controller notice is of the role %q (%v), want the checker", role, err)
 			}
-			for _, want := range wants {
+			for _, want := range []string{"checker", issue.Key, "pod-1", "work that no branch or tag on origin holds", "starts or runs a turn",
+				"opens no update round", "legion claims resume"} {
 				if !strings.Contains(notices[0], want) {
 					t.Errorf("the notice %q does not name %q", notices[0], want)
 				}
+			}
+			if strings.Contains(notices[0], "ask for an update round") {
+				t.Errorf("the notice %q offers an update round on request, which the request refuses where no claim records the pod", notices[0])
 			}
 			if first == nil || !strings.HasPrefix(first.Error(), startWaitToldPrefix) {
 				t.Errorf("the first try = %v, want a wait that begins %q", first, startWaitToldPrefix)

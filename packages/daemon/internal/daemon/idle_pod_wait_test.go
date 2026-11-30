@@ -53,7 +53,10 @@ func podWaitHeldNotices(t *testing.T, r *idleRig) []string {
 // A suspension the operator or the controller holds over a pod a role's start waits for is a
 // wait nothing ends until the one who suspended the claim acts: main's rule keeps the pod for the
 // suspension. The controller is told once for each streak of that hold, with what holds the pod
-// and who suspended the claim, and told again only when a later streak begins.
+// and who suspended the claim, and told again only when a later streak begins. The notice says
+// the pod cannot run the waiting starts and names no cause of their waits: a start waits for a
+// slot or a role the pod lacks, for its slot's credential, or after the pod refused its launch,
+// and the view lists their roles alone.
 func TestAnOperatorsSuspensionThatHoldsAWaitingPodIsToldOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -68,13 +71,17 @@ func TestAnOperatorsSuspensionThatHoldsAWaitingPodIsToldOnce(t *testing.T) {
 		if len(notices) != 1 {
 			t.Fatalf("the first pass queued %d pod-wait-held notices, want one", len(notices))
 		}
-		for _, want := range []string{"checker", rig.issue.Key, "The operator suspended implementer (suspended)."} {
+		for _, want := range []string{"checker of " + rig.issue.Key + " cannot start", "The pod of " + rig.issue.Key + " cannot run those starts",
+			"The operator suspended implementer (suspended)."} {
 			if !strings.Contains(notices[0], want) {
 				t.Errorf("the notice's reason %q does not name %q", notices[0], want)
 			}
 		}
 		if strings.Contains(notices[0], "The controller suspended") {
 			t.Errorf("the notice's reason %q names the controller, want the operator alone", notices[0])
+		}
+		if strings.Contains(notices[0], "the deployment defined") || strings.Contains(notices[0], "credential") {
+			t.Errorf("the notice's reason %q names a cause of the wait, want none: each waiting start may wait on another", notices[0])
 		}
 		if holds := rig.records(t).Holds; len(holds) != 1 {
 			t.Errorf("holds recorded = %+v, want the pass's one hold", holds)
