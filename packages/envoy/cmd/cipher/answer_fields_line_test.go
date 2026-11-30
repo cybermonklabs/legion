@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -53,7 +54,7 @@ func TestMachineLoginPrintsTheBrokersCodeAndPageOnOneLine(t *testing.T) {
 		t.Run(strconv.Quote(row.code)+" "+strconv.Quote(row.uri), func(t *testing.T) {
 			t.Setenv("AGENT_SECRETS_HELPER_SOCK", fakeLoginHelperAt(t, row.code, row.uri, []string{"issued"}))
 			var stdout, stderr bytes.Buffer
-			if exit := cmdMachineLogin(nil, &stdout, &stderr); exit != 0 {
+			if exit := cmdMachineLogin(clock.Real(), nil, &stdout, &stderr); exit != 0 {
 				t.Fatalf("machine login = %d (stderr %q), want 0", exit, stderr.String())
 			}
 			if stdout.String() != row.want {

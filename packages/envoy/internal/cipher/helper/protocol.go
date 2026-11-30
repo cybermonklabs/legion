@@ -419,24 +419,21 @@ func (e *noReplyError) Unwrap() []error { return []error{e.err, ErrNoReply} }
 // error after the whole request was written (no reply line within the timeout, or a reply that
 // is not one JSON object) also matches ErrNoReply, because the helper may have acted on the
 // request. A failed dial, marshal or write does not: the helper did not get the whole request.
-// It is CallContext under a context that ends at timeout, with the dial's 2 s of its own.
+// It is CallContext under a context that ends at timeout.
 func Call(sock string, req Request, timeout time.Duration) (Response, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	return callWith(ctx, &net.Dialer{Timeout: 2 * time.Second}, sock, req)
+	return CallContext(ctx, sock, req)
 }
 
 // CallContext is Call bounded by ctx in place of a timeout: the dial, the write and the read each
 // end once ctx ends, and a write or a read that ctx ended fails as a passed deadline does ("i/o
 // timeout"). It reads no deadline from ctx, so a context that ends without reporting one, as a
-// clocktest.Fake's deadline context does, ends the call the same way. The dial has no bound of its
-// own. ErrNoReply is in its errors as it is in Call's.
+// clocktest.Fake's deadline context does, ends the call the same way. The dial also gives up after
+// 2 s of its own on the wall clock, however long ctx lasts. ErrNoReply is in its errors as it is in
+// Call's.
 func CallContext(ctx context.Context, sock string, req Request) (Response, error) {
-	return callWith(ctx, &net.Dialer{}, sock, req)
-}
-
-// callWith is CallContext through dialer.
-func callWith(ctx context.Context, dialer *net.Dialer, sock string, req Request) (Response, error) {
+	dialer := net.Dialer{Timeout: 2 * time.Second}
 	conn, err := dialer.DialContext(ctx, "unix", sock)
 	if err != nil {
 		return Response{}, err

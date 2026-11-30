@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -81,7 +82,7 @@ func TestMachineLoginPrintsTheBrokersPageOnlyAsRedactPrintsIt(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Setenv("AGENT_SECRETS_HELPER_SOCK", fakeLoginHelperAt(t, "KQ7M-X4PZ", row.page, []string{"issued"}))
 			var stdout, stderr bytes.Buffer
-			if exit := cmdMachineLogin(nil, &stdout, &stderr); exit != 0 {
+			if exit := cmdMachineLogin(clock.Real(), nil, &stdout, &stderr); exit != 0 {
 				t.Fatalf("machine login = %d (stderr %q), want 0", exit, stderr.String())
 			}
 			wantNamedNotPrinted(t, "stdout and stderr", stdout.String()+stderr.String(), []string{row.want}, password, "tokuser5b8c")

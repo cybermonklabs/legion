@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -37,9 +38,11 @@ func refuseUnexpectedArgument(stderr io.Writer, form string) int {
 // login, prints the broker's confirmation code and where to type it — AGENT_SECRETS_APPROVE_URL's
 // /credentials/machine when that is set, else the broker's verification_uri the helper relays,
 // else the Dispatch credential page by name — then polls the helper until the login reaches a
-// terminal state. The login op waits helper.BrokerCallWait, because its answer is the outcome of
-// a broker call; each login-status poll reads the helper's own state and waits 10 s.
-func cmdMachineLogin(args []string, stdout, stderr io.Writer) int {
+// terminal state. clk bounds the login op and each login-status read (helper.CallContext): the
+// login op waits helper.BrokerCallWait, because its answer is the outcome of a broker call; each
+// read takes the helper's own state and waits 10 s. Between two reads it sleeps pollBackoff, 2 s
+// first and then nextBackoff's step. run passes the wall clock (clock.Real).
+func cmdMachineLogin(clk clock.Clock, args []string, stdout, stderr io.Writer) int {
 	flagArgs, positional := splitArgs(args, nil)
 	if err := newFlagSet("machine login", stderr).Parse(flagArgs); err != nil {
 		return exitUsage(err)
@@ -48,7 +51,9 @@ func cmdMachineLogin(args []string, stdout, stderr io.Writer) int {
 		return refuseUnexpectedArgument(stderr, "machine login")
 	}
 	sock, _ := helperSocket()
-	resp, err := helper.Call(sock, helper.Request{Op: "login"}, helper.BrokerCallWait)
+	ctx, cancel := clk.WithTimeout(context.Background(), helper.BrokerCallWait)
+	resp, err := helper.CallContext(ctx, sock, helper.Request{Op: "login"})
+	cancel()
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-secrets machine login: %v\n", err)
 		return 1
@@ -76,7 +81,9 @@ func cmdMachineLogin(args []string, stdout, stderr io.Writer) int {
 	}
 	backoff := 2 * time.Second
 	for {
-		resp, err := helper.Call(sock, helper.Request{Op: "login-status"}, 10*time.Second)
+		ctx, cancel := clk.WithTimeout(context.Background(), 10*time.Second)
+		resp, err := helper.CallContext(ctx, sock, helper.Request{Op: "login-status"})
+		cancel()
 		if err != nil {
 			fmt.Fprintf(stderr, "agent-secrets machine login: %v\n", err)
 			return 1
@@ -96,7 +103,7 @@ func cmdMachineLogin(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "agent-secrets machine login: %s\n", said)
 			return 1
 		}
-		time.Sleep(backoff)
+		pollBackoff(backoff)
 		backoff = nextBackoff(backoff)
 	}
 }

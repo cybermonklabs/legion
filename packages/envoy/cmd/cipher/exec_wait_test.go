@@ -284,9 +284,9 @@ const waitLimitEnv = "AGENT_SECRETS_TEST_WAIT_LIMIT"
 // runs on that one thread, whose run delay the fake reads (clientStepThreadDelay). Where
 // waitLimitEnv is set, it sets pollWaitLimit to it, or, for a value that is not a whole number of
 // seconds from 1 to record.MaxRequestWaitSeconds, names the variable on stderr and exits 2 before
-// the program asks anything. And it makes pollBackoff record each requested sleep. Only the
-// virtual-clock row replaces that sleep with a move of its broker's clock. No build of
-// agent-secrets but this test's has the hook.
+// the program asks anything. And it makes pollBackoff record each requested sleep, the exec form's
+// and machine login's. Only the virtual-clock row replaces that sleep with a move of its broker's
+// clock. No build of agent-secrets but this test's has the hook.
 const backoffHook = `package main
 
 import (
