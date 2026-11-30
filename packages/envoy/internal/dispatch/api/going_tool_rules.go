@@ -368,7 +368,7 @@ func goingIssueUpdateProblem(call goingRuleCall, _ string) string {
 	changes := call.isText("status") || call.isText("title") || call.isList("labels") || call.isList("labels_add") || numbered ||
 		(call.has("priority") && call["priority"] == nil) || call.isText("assignee") ||
 		(call.has("assignee") && call["assignee"] == nil) || call.isList("external_links") || call.isText("route") ||
-		call.isText("parent") || call.isList("blocked_by") || call.isList("advances") || components != nil ||
+		call.isText("parent") || (call.has("parent") && call["parent"] == nil) || call.isList("blocked_by") || call.isList("advances") || components != nil ||
 		call.isText("repo") || call.isText("before") || call.isText("after")
 	return goingIfBroken(changes, goingIssueUpdateFieldsRule)
 }

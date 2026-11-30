@@ -164,6 +164,7 @@ func TestEachPortedRuleRefusesThePartACallBreaks(t *testing.T) {
 		{"a reason beside no close", "dispatch_issue_update", map[string]any{"issue": "DSP-1", "status": "todo", "reason": "Why."},
 			"reason goes only with status done: it is the note posted on the issue as it closes, and status todo closes nothing. Drop reason, or set status done to close the issue."},
 		{"an update that clears the priority", "dispatch_issue_update", map[string]any{"issue": "DSP-1", "priority": nil}, ""},
+		{"an update that clears the parent", "dispatch_issue_update", map[string]any{"issue": "DSP-1", "parent": nil}, ""},
 		{"labels beside labels_add", "dispatch_issue_update", map[string]any{"issue": "DSP-1", "labels": []any{"board"}, "labels_add": []any{"api"}},
 			goingIssueUpdateLabelsRule},
 		{"an update that adds a label alone", "dispatch_issue_update", map[string]any{"issue": "DSP-1", "labels_add": []any{"api"}}, ""},
