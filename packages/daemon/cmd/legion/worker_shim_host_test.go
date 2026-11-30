@@ -400,8 +400,10 @@ func paneDir(t *testing.T, under, name string, mode os.FileMode) string {
 //
 // The daemon's environment here holds the three credentials a tmux daemon carries — its database
 // URL, its database password and its own NATS seed — and the switch is given the environment the
-// daemon computes for the pane user from it (tmux.PaneEnvironment), which is what every helper
-// runs under. The last row reads that none of the three reached the helper.
+// daemon computes for the pane user from it (tmux.PaneUserEnvironment, which drops those three
+// with everything else Legion owns, drops the names of the daemon's own account, and gives the
+// pane user's own HOME, USER and LOGNAME), which is what every helper runs under. The last row
+// reads that none of the three reached the helper.
 //
 // The rows of the ops a later work item adds — `gate`, `warm-codegraph`, `warm-codegraph-run`,
 // `workspace` (with the lock, slot and token the daemon answers on the helper's own input),
@@ -446,12 +448,12 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 	theDaemonsKeys := []string{"LEGION_POSTGRES_DSN", "PGPASSWORD", "NATS_DAEMON_NKEY_SEED"}
 
 	var paneEnviron []string
-	for name, value := range tmux.PaneEnvironment(theDaemonsOwn, stateDir) {
+	for name, value := range tmux.PaneUserEnvironment(theDaemonsOwn, stateDir, account) {
 		paneEnviron = append(paneEnviron, name+"="+value)
 	}
 	slices.Sort(paneEnviron)
 	// The marker that makes a copy of this test binary run as `legion`, which the daemon's own
-	// environment cannot carry: PaneEnvironment drops every LEGION_* name, this one among them.
+	// environment cannot carry: the pane environment drops every LEGION_* name, this one among them.
 	paneEnviron = append(paneEnviron, testMainEnv+"=1")
 	paneEnviron = append(paneEnviron, testDeadlineEnviron()...)
 

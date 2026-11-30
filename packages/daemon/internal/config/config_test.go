@@ -268,11 +268,16 @@ func defaultsFor(port int) Config {
 }
 
 func TestLoadMinimalFileAppliesDefaults(t *testing.T) {
-	cfg, err := Load(writeConfigFile(t, minimalFile), noEnv)
+	path := writeConfigFile(t, minimalFile)
+	cfg, err := Load(path, noEnv)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if want := defaultsFor(13370); !reflect.DeepEqual(cfg, want) {
+	want := defaultsFor(13370)
+	// The file holds postgres_dsn and both App keys, so the file itself is one of the keys the
+	// daemon reads, and the loader records where it is (DaemonKeyFiles).
+	want.ConfigFile = path
+	if !reflect.DeepEqual(cfg, want) {
 		t.Errorf("Load = %+v, want %+v", cfg, want)
 	}
 }
@@ -367,6 +372,9 @@ nats_nkey_seed_file: secrets/legion-pane.nk
 	}
 
 	want := defaultsFor(14000)
+	// The file holds postgres_dsn and both App keys, so the loader records where it is
+	// (DaemonKeyFiles).
+	want.ConfigFile = path
 	want.DaemonURL = "http://127.0.0.1:14000"
 	want.OmpInvocation = "mise x github:acme/omp@1 -- omp"
 	want.OmpLaunchPrefix = []string{"env", "OMP_PROFILE=legion", "--", "env", "OMP_PROFILE=legion", "--"}

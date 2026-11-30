@@ -25,7 +25,7 @@ func TestRoleConfigFilesReachEitherRuntime(t *testing.T) {
 		claim.RoleController:  {"/etc/legion-operator/fallback.yml", "/etc/legion-operator/controller.yml"},
 	}
 	cfg := config.Config{Runtime: config.Runtime{Name: "tmux"}, RoleConfigFiles: files}
-	if got := tmuxOptions(cfg, "test", nil, "", "", nil, paneuser.Account{}, quietLogger()).RoleConfigFiles; !reflect.DeepEqual(got, files) {
+	if got := tmuxOptions(cfg, "test", nil, "", "", nil, paneuser.Account{}, nil, quietLogger()).RoleConfigFiles; !reflect.DeepEqual(got, files) {
 		t.Errorf("tmux RoleConfigFiles = %v, want %v", got, files)
 	}
 	k := kubernetesConfig(t, "https://127.0.0.1:1")

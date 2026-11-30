@@ -53,6 +53,9 @@ func TestInnerCommand(t *testing.T) {
 // which the shell execs, told the same PATH and the workspace it runs the agent in. With provider
 // keys, the shim is pointed at the daemon-held directory whose files it exports into OMP's
 // environment alone; without, the flag is absent, as `--path` is for a pane with no PATH at all.
+// Where the deployment gives its panes a Unix user of their own, the shell execs the operator's
+// sudo on that user first, and the marker still runs as the daemon; the whole of that command is
+// read by TestAPaneRunsAsTheUserRuntimeTmuxNames.
 //
 // The last row is the launch's own choice of that PATH: `runtime.tmux.pane_env`'s where the
 // operator names one there, and the daemon's own otherwise. Whichever it is, it rides no -e pair.
@@ -66,6 +69,8 @@ func TestShimShellCommand(t *testing.T) {
 		"unix:///state/worker-stream.sock",
 		"/state/secrets/legion-omp-LEGION-42-architect",
 		"/state dir/secrets/provider-env",
+		"",
+		"",
 		"omp --mode rpc",
 	)
 	want := "/usr/bin/tmux set-option -w -t \"$TMUX_PANE\" @legion_owner legion-omp && export PATH='/state dir/bin:/usr/bin' && exec /opt/legion/legion worker-shim" +
@@ -75,7 +80,7 @@ func TestShimShellCommand(t *testing.T) {
 	if got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
-	if got := shimShellCommand("/usr/bin/tmux", "legion-omp", "", "/w", "/l", "unix:///s", "/t", "", "omp"); got != "/usr/bin/tmux set-option -w -t \"$TMUX_PANE\" @legion_owner legion-omp && exec /l worker-shim --dir /w --connect unix:///s --boot-token-file /t -- omp" {
+	if got := shimShellCommand("/usr/bin/tmux", "legion-omp", "", "/w", "/l", "unix:///s", "/t", "", "", "", "omp"); got != "/usr/bin/tmux set-option -w -t \"$TMUX_PANE\" @legion_owner legion-omp && exec /l worker-shim --dir /w --connect unix:///s --boot-token-file /t -- omp" {
 		t.Errorf("no PATH, no provider keys: got %q", got)
 	}
 	const operator = "/state/bin:/opt/toolchain/bin:/usr/bin"

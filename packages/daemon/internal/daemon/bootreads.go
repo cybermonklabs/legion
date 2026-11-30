@@ -1,13 +1,19 @@
 package daemon
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"os/user"
 	"slices"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/pgdsn"
 
@@ -241,6 +247,10 @@ type tmuxReads struct {
 	tools    map[string]string               // nil without a repository
 	paneUser paneuser.Account                // the zero Account where the deployment names no pane user
 	sudo     string                          // the sudo every helper runs through, "" with no pane user
+	// host is how every act the daemon may no longer make in its own process is made as the pane
+	// user (paneuser.NewSwitch over the pane user's own environment and that sudo), which boot
+	// builds once here and hands the runtime (tmux.Options.PaneSwitch); nil with no pane user.
+	host paneuser.Switch
 }
 
 // readTmux is tmux's share of readBoot: the daemon's own PATH and the PATH of
@@ -270,6 +280,12 @@ type tmuxReads struct {
 // runtime runs the same rule again when it is built, over the keys it reads from the
 // provider-env directory the daemon wrote; here they are the names `provider_keys` holds, so a
 // check that opens no secret store refuses what boot will.
+//
+// The probe comes last, and only under a pane user: the switch is built over the environment
+// that user's helpers run under, and it then runs as that user once to prove the operator's
+// sudo rule works and once to prove the daemon's own keys are unreadable and the panes'
+// overlays readable (paneUserProbe). Under a pane user that second run replaces
+// checkRoleConfigFiles, whose read is the daemon user's own and so answers for the wrong user.
 func readTmux(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool) (tmuxReads, error) {
 	var r tmuxReads
 	var err error
@@ -309,15 +325,254 @@ func readTmux(cfg config.Config, environ []string, getenv func(string) string, h
 	if r.launches, err = resolveLaunchers(cfg, lookup, getenv, hostOMP); err != nil {
 		return tmuxReads{}, err
 	}
-	if err := checkRoleConfigFiles(cfg); err != nil {
-		return tmuxReads{}, err
+	if r.paneUser == (paneuser.Account{}) {
+		if err := checkRoleConfigFiles(cfg); err != nil {
+			return tmuxReads{}, err
+		}
 	}
 	if _, ok := cfg.Projects[cfg.Project]; ok {
 		if r.tools, err = resolveTools(lookup, cfg.StateDir); err != nil {
 			return tmuxReads{}, err
 		}
 	}
+	if r.paneUser == (paneuser.Account{}) {
+		return r, nil
+	}
+	legion, err := os.Executable()
+	if err != nil {
+		return tmuxReads{}, fmt.Errorf("runtime.tmux.pane_user is %s: resolve this daemon's own binary, which that user's sudo rule names: %w", r.paneUser.Name, err)
+	}
+	paneUserEnv := tmux.PaneUserEnvironment(environ, cfg.StateDir, r.paneUser)
+	if r.host, err = paneuser.NewSwitch(r.paneUser, environPairs(paneUserEnv), r.sudo, legion); err != nil {
+		return tmuxReads{}, fmt.Errorf("runtime.tmux.pane_user is %s: %w", r.paneUser.Name, err)
+	}
+	probe := paneUserProbe{host: r.host, account: r.paneUser, cfg: cfg, paneEnv: paneUserEnv, lookup: lookup, readProc: os.ReadFile}
+	if err := probe.run(context.Background()); err != nil {
+		return tmuxReads{}, err
+	}
 	return r, nil
+}
+
+// defaultPaneProbeBound bounds a helper run of the probe where the configuration names no
+// slow_command_timeout_seconds, which is a test's configuration: a boot's own always names one.
+const defaultPaneProbeBound = 30 * time.Second
+
+// paneUserSudoRule is what every refusal of the probe's first run tells the operator to write.
+// It is the rule docs/deployment.md gives, named rather than quoted here: the file is where the
+// whole of it, with the daemon's own user and binary filled in, belongs.
+const paneUserSudoRule = "give the daemon's own user the sudo rule docs/deployment.md gives in \"The `runtime.tmux` block\" — NOPASSWD and SETENV on `legion worker-shim` as that user, and nothing else"
+
+// paneUserProbe is the boot's one read through the pane user's own switch, which both boot and
+// `legion config check` make (readTmux): one `self-test`, which proves the operator's sudo rule
+// works and that sudo dropped none of the pane environment, and one `can-read`, which proves
+// that the pane user reads none of the daemon's own keys and every overlay a pane names.
+//
+// It runs before the daemon has written anything, so an operator learns of a rule that is not
+// there, of a key the pane user can read, and of an overlay it cannot, from `legion config
+// check` rather than from a pane that will not start.
+//
+// readProc reads a file of /proc: os.ReadFile at boot, and a test's own for the rows that stand
+// in for a kernel that hides one user's processes from another.
+type paneUserProbe struct {
+	host     paneuser.Switch
+	account  paneuser.Account
+	cfg      config.Config
+	paneEnv  map[string]string
+	lookup   func(string) (string, bool)
+	readProc func(string) ([]byte, error)
+}
+
+// run makes both reads, the self-test first: what the second asks about is only worth asking
+// once the daemon knows the helper is the pane user at all.
+func (p paneUserProbe) run(ctx context.Context) error {
+	bound := p.cfg.SlowCommandTimeout
+	if bound <= 0 {
+		bound = defaultPaneProbeBound
+	}
+	ctx, done := context.WithTimeout(ctx, bound)
+	defer done()
+	if err := p.selfTest(ctx); err != nil {
+		return err
+	}
+	return p.keys(ctx)
+}
+
+// selfTest refuses a sudo rule that does not work, a helper that turned out to be the wrong
+// user, a kernel that hides that user's processes from the daemon, and a pane-environment name
+// that did not survive sudo.
+func (p paneUserProbe) selfTest(ctx context.Context) error {
+	var answer paneuser.SelfTestAnswer
+	lines := 0
+	if err := p.host.Host(ctx, paneuser.OpSelfTest, nil, func(line []byte) error {
+		lines++
+		return json.Unmarshal(line, &answer)
+	}); err != nil {
+		return fmt.Errorf("runtime.tmux.pane_user is %s, and this daemon could not run `legion worker-shim host` as that user: %w; %s", p.account.Name, err, paneUserSudoRule)
+	}
+	if lines != 1 {
+		return fmt.Errorf("runtime.tmux.pane_user is %s, and the self-test of `legion worker-shim host` answered %d lines, want one: %s", p.account.Name, lines, paneUserSudoRule)
+	}
+	switch {
+	case answer.UID == 0:
+		return fmt.Errorf("runtime.tmux.pane_user is %s, and `legion worker-shim host` ran as root (uid 0): the sudo rule must name that user and no other, so that a pane reads no more of this host than it does; %s", p.account.Name, paneUserSudoRule)
+	case answer.UID == os.Getuid():
+		return fmt.Errorf("runtime.tmux.pane_user is %s, and `legion worker-shim host` ran as this daemon's own user (uid %d): a pane under it reads every key the daemon reads, which is what a user of the panes' own is for; %s", p.account.Name, answer.UID, paneUserSudoRule)
+	case answer.UID != p.account.UID:
+		return fmt.Errorf("runtime.tmux.pane_user is %s (uid %d), and `legion worker-shim host` ran as uid %d: %s", p.account.Name, p.account.UID, answer.UID, paneUserSudoRule)
+	}
+	if err := p.refuseHiddenProcesses(answer.PID); err != nil {
+		return err
+	}
+	return p.refuseDroppedNames(answer.Names)
+}
+
+// refuseHiddenProcesses refuses a host whose /proc does not show the daemon a pane user's
+// process. Supervision reads /proc/<pid>/stat and /proc/<pid>/cmdline of every pane it watches
+// (the tmux runtime's verify), so under `hidepid` a daemon would read every pane as gone and
+// relaunch its claim over a process that is still running.
+//
+// pid is the helper's own, which the self-test answered. A read that is refused is the answer:
+// `hidepid=1` leaves the directory there and lets no other user read it. A pid that is not there
+// at all says nothing — the helper has done its one op and may already have exited — so the
+// setting itself is read instead, from the options the daemon's own /proc is mounted with
+// (proc(5), `hidepid=2` and `hidepid=invisible`, which hide the directory outright). A
+// mountinfo this host does not answer leaves the boot alone: a read the daemon cannot make is
+// no proof of anything, and a refusal here stops a deployment that may be perfectly good.
+func (p paneUserProbe) refuseHiddenProcesses(pid int) error {
+	hidden := func(how string) error {
+		return fmt.Errorf("runtime.tmux.pane_user is %s, and this host's /proc hides that user's processes from the daemon (%s): supervision reads /proc/<pid>/stat of every pane it watches, so each would be read as gone and its claim relaunched over a running agent. Mount /proc with hidepid=0, or put the daemon's own user in the gid the `gid=` option of hidepid names",
+			p.account.Name, how)
+	}
+	switch _, err := p.readProc(fmt.Sprintf("/proc/%d/stat", pid)); {
+	case err == nil:
+		return nil
+	case !errors.Is(err, fs.ErrNotExist):
+		return hidden(err.Error())
+	}
+	mountinfo, err := p.readProc("/proc/self/mountinfo")
+	if err != nil {
+		return nil
+	}
+	if option := hidepidOption(string(mountinfo)); option != "" && option != "0" && option != "off" {
+		return hidden("/proc is mounted hidepid=" + option)
+	}
+	return nil
+}
+
+// hidepidOption is the `hidepid` the /proc this daemon reads is mounted with, as
+// /proc/self/mountinfo prints it, and "" where /proc names none. Each line ends with ` - <fs
+// type> <source> <super options>` (proc(5), /proc/<pid>/mountinfo), and the mount point is the
+// fifth field of what stands before that separator.
+func hidepidOption(mountinfo string) string {
+	for line := range strings.SplitSeq(mountinfo, "\n") {
+		before, after, found := strings.Cut(line, " - ")
+		fields, options := strings.Fields(before), strings.Fields(after)
+		if !found || len(fields) < 5 || fields[4] != "/proc" || len(options) < 3 || options[0] != "proc" {
+			continue
+		}
+		for option := range strings.SplitSeq(options[2], ",") {
+			if value, ok := strings.CutPrefix(option, "hidepid="); ok {
+				return value
+			}
+		}
+	}
+	return ""
+}
+
+// refuseDroppedNames refuses a sudo rule under which a name of the pane environment did not
+// reach the helper, which is sudo's `env_delete` or `env_check` at work (sudoers(5)): a pane
+// that is missing a name the daemon's own environment gave it runs under an environment nobody
+// configured. It names the name and never its value, since the pane environment holds the
+// operator's own variables.
+//
+// PATH is exempt: sudo replaces it with its `secure_path`, which is why every request carries
+// the PATH a pane gets and the helper sets it first. The SUDO_* names are sudo's own additions,
+// never the daemon's to send.
+func (p paneUserProbe) refuseDroppedNames(arrived []string) error {
+	held := make(map[string]bool, len(arrived))
+	for _, name := range arrived {
+		held[name] = true
+	}
+	var dropped []string
+	for _, name := range slices.Sorted(maps.Keys(p.paneEnv)) {
+		if name != "PATH" && !strings.HasPrefix(name, "SUDO_") && !held[name] {
+			dropped = append(dropped, name)
+		}
+	}
+	if len(dropped) == 0 {
+		return nil
+	}
+	return fmt.Errorf("runtime.tmux.pane_user is %s, and sudo dropped %s from the environment a pane of this deployment runs under: write the rule with SETENV and with no env_delete or env_check of those names (docs/deployment.md, \"The `runtime.tmux` block\")",
+		p.account.Name, strings.Join(dropped, ", "))
+}
+
+// keys refuses a deployment whose pane user reads a key of the daemon's own
+// (config.DaemonKeyFiles) and one whose pane user cannot read an overlay a pane names
+// (paneOverlays). Both are one `can-read` run, since both are the same question asked of the
+// same user, and only of paths the daemon has already read as regular files itself.
+func (p paneUserProbe) keys(ctx context.Context) error {
+	keys, overlays := config.DaemonKeyFiles(p.cfg, p.lookup), paneOverlays(p.cfg)
+	paths := make([]string, 0, len(keys)+len(overlays))
+	for _, asked := range slices.Concat(keys, overlays) {
+		paths = append(paths, asked.Path)
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	answers := make(map[string]paneuser.CanReadAnswer, len(paths))
+	if err := p.host.Host(ctx, paneuser.OpCanRead, paneuser.CanReadRequest{Paths: paths}, func(line []byte) error {
+		var answer paneuser.CanReadAnswer
+		if err := json.Unmarshal(line, &answer); err != nil {
+			return fmt.Errorf("read what the pane user %s answered of a file it was asked about: %w", p.account.Name, err)
+		}
+		answers[answer.Path] = answer
+		return nil
+	}); err != nil {
+		return fmt.Errorf("runtime.tmux.pane_user is %s, and this daemon could not ask that user which of its files it reads: %w; %s", p.account.Name, err, paneUserSudoRule)
+	}
+	if len(answers) != len(paths) {
+		return fmt.Errorf("runtime.tmux.pane_user is %s, and `legion worker-shim host can-read` answered for %d of the %d files it was asked about: %s", p.account.Name, len(answers), len(paths), paneUserSudoRule)
+	}
+	for _, key := range keys {
+		if answers[key.Path].Readable {
+			return fmt.Errorf("runtime.tmux.pane_user is %s, and that user can read %s (%s), which is a key of this daemon's own: every pane would read it. Make it unreadable to that user — `chmod o-rwx,g-rwx %s` as its owner, or move it under a directory only the daemon's user may enter — and start the daemon again",
+				p.account.Name, key.Setting, key.Path, key.Path)
+		}
+	}
+	for _, overlay := range overlays {
+		if answer := answers[overlay.Path]; !answer.Readable {
+			return fmt.Errorf("%s names %s, which the pane user %s could not read (%s): a pane's Oh My Pi refuses to start on an overlay it cannot read, and every pane runs as that user",
+				overlay.Setting, overlay.Path, p.account.Name, answer.Why)
+		}
+	}
+	return nil
+}
+
+// paneOverlays is every Oh My Pi settings overlay a pane of this deployment names in its
+// PI_CONFIG_FILES, with the key the operator wrote each under: the operator's own
+// (`runtime.tmux.pi_config_files`), each role's own (`role_config_files`) and every declared
+// arm's, whatever its experiment's mode is, since a unit already drawn into an arm names that
+// arm's files under any mode. Legion names no overlay of its own, so these are the whole of it.
+func paneOverlays(cfg config.Config) []config.KeyFile {
+	var overlays []config.KeyFile
+	if block := cfg.Runtime.Tmux; block != nil {
+		for _, file := range block.PiConfigFiles {
+			overlays = append(overlays, config.KeyFile{Setting: "runtime.tmux.pi_config_files", Path: file})
+		}
+	}
+	for _, role := range config.RoleConfigRoles {
+		for _, file := range cfg.RoleConfigFiles[role] {
+			overlays = append(overlays, config.KeyFile{Setting: "role_config_files." + string(role), Path: file})
+		}
+	}
+	for _, declared := range cfg.ExperimentsDeclared() {
+		for _, variant := range declared.Variants {
+			for _, file := range variant.ConfigFiles {
+				overlays = append(overlays, config.KeyFile{Setting: variant.ConfigFilesField, Path: file})
+			}
+		}
+	}
+	return overlays
 }
 
 // refuseOutsideThePaneUsersGroup refuses a daemon that is not a member of the pane user's own

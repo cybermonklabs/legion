@@ -37,6 +37,15 @@ func innerCommand(prefix []string, invocation, resumeSessionFile, promptFile str
 // tmux is the absolute tmux the daemon resolved (resolveTmuxBinary), so the marker runs the very
 // tmux whose server the daemon drives, whatever the pane's own PATH leads with.
 //
+// sudo and paneUser are the deployment's pane user and the sudo boot resolved (Options.PaneSudo,
+// Options.PaneUser), and the shell then execs `<sudo> -n -E -H -u <paneUser> --` before the
+// shim, so the shim, the agent and every tool they run are that user's. An empty sudo is a
+// deployment whose panes run as the daemon's own user, and the command has no sudo part.
+// `-n` because the daemon answers no password prompt, `-E` because the pane environment the
+// daemon computed for that user is what the pane must hold (the operator's rule grants SETENV),
+// and `-H` because the pane's HOME is the pane user's own. The marker stands ahead of the
+// switch and runs as the daemon: only the daemon's own user reaches its private tmux server.
+//
 // PATH is exported here because it cannot ride a -e pair: tmux copies the -e pairs into a new
 // pane's environment and then replaces PATH from the spawning client's own (spawn.c, "The session
 // one is replaced from the client if there is one"), so a `-e PATH=…` never reaches a pane
@@ -46,26 +55,31 @@ func innerCommand(prefix []string, invocation, resumeSessionFile, promptFile str
 //
 // The shell execs the shim rather than running it as a child, so the pane's root process is the
 // shim itself: one process fewer to signal, and the pid tmux reports is the process whose command
-// line names the harness (verifyPane's runsAgent, which reads the shim's own argv). The workspace
-// rides as `--dir` in place of a `cd`, so the shim is what changes directory, under the pane user
-// where there is one.
+// line names the harness (verifyPane's runsAgent, which reads the shim's own argv). Under a pane
+// user that pid is sudo's, which execs the shim where it starts no PAM session and no pty, and
+// whose own command line names the shim either way. The workspace rides as `--dir` in place of a
+// `cd`, so the shim is what changes directory, under the pane user where there is one.
 //
 // The inner command is spliced in unquoted on purpose: its words are already quoted for the pane's
 // shell, which word-splits them, so the shim receives OMP's argv, not one string. The pane
 // marks its own window before it starts the shim: a crash after new-window created the pane but
 // before the daemon received its report leaves an ownership marker the next daemon can reap.
-func shimShellCommand(tmux, socket, path, workspace, legion, streamAddress, bootTokenFile, providerEnvDir, inner string) string {
+func shimShellCommand(tmux, socket, path, workspace, legion, streamAddress, bootTokenFile, providerEnvDir, sudo, paneUser, inner string) string {
 	marker := shellprefix.Word(tmux) + " set-option -w -t \"$TMUX_PANE\" @legion_owner " + shellprefix.Word(socket) + " && "
 	export, pathFlag := "", ""
 	if path != "" {
 		export = "export PATH=" + shellprefix.Word(path) + " && "
 		pathFlag = " --path " + shellprefix.Word(path)
 	}
+	switchUser := ""
+	if sudo != "" {
+		switchUser = shellprefix.Word(sudo) + " -n -E -H -u " + shellprefix.Word(paneUser) + " -- "
+	}
 	providerEnv := ""
 	if providerEnvDir != "" {
 		providerEnv = " --provider-env-dir " + shellprefix.Word(providerEnvDir)
 	}
-	return marker + export + "exec " + shellprefix.Word(legion) +
+	return marker + export + "exec " + switchUser + shellprefix.Word(legion) +
 		" worker-shim" + pathFlag + " --dir " + shellprefix.Word(workspace) +
 		" --connect " + shellprefix.Word(streamAddress) +
 		" --boot-token-file " + shellprefix.Word(bootTokenFile) + providerEnv +

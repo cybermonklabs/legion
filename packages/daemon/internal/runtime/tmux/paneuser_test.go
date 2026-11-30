@@ -7,7 +7,9 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -16,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -126,6 +129,104 @@ func paneUserMode(t *testing.T, rel string) (fs.FileMode, bool) {
 // `argv` and `environment` subtests read the pane's command and what it is told; `walk` reads
 // what the launch left on the disk.
 func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
+	// The sudo an operator's rule admits. Nothing here runs it: what the row reads is the command
+	// the daemon writes for the pane's shell, which the live run under a real sudo is the Job's
+	// (paneuser_real_test.go).
+	const sudo = "/usr/bin/sudo"
+
+	t.Run("argv", func(t *testing.T) {
+		account := thisAccount(t)
+		f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
+			o.PaneUser, o.PaneSudo, o.PaneSwitch = account, sudo, &recordingSwitch{}
+		})
+		spec := f.spec(t, claim.RoleTester)
+		if _, err := f.Spawn(context.Background(), spec); err != nil {
+			t.Fatalf("Spawn under a pane user: %v", err)
+		}
+		command := f.paneCommand(t)
+		// The marker runs before the switch and as the daemon: only the daemon's own user
+		// reaches its private tmux server.
+		marker, after, cut := strings.Cut(command, " && ")
+		if !cut || !strings.HasPrefix(marker, f.tmuxPath+" set-option -w -t \"$TMUX_PANE\" @legion_owner ") {
+			t.Fatalf("the pane's command begins %q, want the ownership marker run by the daemon's own tmux", command)
+		}
+		if strings.Contains(marker, sudo) {
+			t.Errorf("the ownership marker runs through sudo: %q", marker)
+		}
+		// The PATH the launch chose, which this spec names itself, exported for the pane's own
+		// process and told to the shim again, since sudo's secure_path replaces it.
+		path := spec.Env["PATH"]
+		want := "export PATH=" + shellprefix.Word(path) + " && exec " +
+			shellprefix.Word(sudo) + " -n -E -H -u " + shellprefix.Word(account.Name) + " -- " +
+			shellprefix.Word(f.legion) + " worker-shim --path " + shellprefix.Word(path) + " --dir "
+		if !strings.HasPrefix(after, want) {
+			t.Errorf("the pane runs\n%s\nwant it to begin\n%s", after, want)
+		}
+
+		// A deployment that names no pane user runs the same shim with no sudo at all.
+		own := newFakeServerRuntimeWith(t, staticCredential, nil, nil)
+		if _, err := own.Spawn(context.Background(), own.spec(t, claim.RoleTester)); err != nil {
+			t.Fatalf("Spawn with no pane user: %v", err)
+		}
+		if got := own.paneCommand(t); strings.Contains(got, " -u ") || strings.Contains(got, "sudo") {
+			t.Errorf("a pane of a deployment with no pane user switches user: %q", got)
+		}
+	})
+
+	t.Run("environment", func(t *testing.T) {
+		account := thisAccount(t)
+		stateDir := t.TempDir()
+		if err := paneuser.PrepareStateDir(stateDir, paneuser.ModesFor(account)); err != nil {
+			t.Fatalf("prepare the state directory under a pane user: %v", err)
+		}
+		// The daemon's own account, as the operator's shell gave it to the daemon: the three
+		// names of whoever started it, the XDG base directories under that user's home, and the
+		// four other names of that user's own resources (departure P3). LEDGER_ENDPOINT is the
+		// operator's own variable, which a pane still inherits.
+		daemonsOwn := []string{
+			"HOME=/home/legion-daemon", "USER=legion-daemon", "LOGNAME=legion-daemon",
+			"XDG_CONFIG_HOME=/home/legion-daemon/.config", "XDG_RUNTIME_DIR=/run/user/4040",
+			"TMPDIR=/run/user/4040/tmp", "MAIL=/var/mail/legion-daemon",
+			"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/4040/bus",
+			"SSH_AUTH_SOCK=/run/user/4040/keyring/ssh",
+			"LEDGER_ENDPOINT=https://ledger.example",
+		}
+		f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
+			o.StateDir = stateDir
+			o.Environ = append(slices.Clone(o.Environ), daemonsOwn...)
+			o.PaneUser, o.PaneSudo, o.PaneSwitch = account, sudo, &recordingSwitch{}
+		})
+		// The private tmux server is forked under this environment and every pane inherits it
+		// beneath its own -e pairs, so it is read here as the runtime holds it.
+		for name, want := range map[string]string{"HOME": account.Home, "USER": account.Name, "LOGNAME": account.Name} {
+			if got := f.paneEnv[name]; got != want {
+				t.Errorf("a pane's %s is %q, want the pane user's own %q", name, got, want)
+			}
+		}
+		for _, name := range []string{"XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "TMPDIR", "MAIL", "DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK"} {
+			if got, carried := f.paneEnv[name]; carried {
+				t.Errorf("a pane carries the daemon account's own %s=%q", name, got)
+			}
+		}
+		if got := f.paneEnv["LEDGER_ENDPOINT"]; got != "https://ledger.example" {
+			t.Errorf("a pane's LEDGER_ENDPOINT is %q, want the operator's own value", got)
+		}
+		for _, entry := range f.environ {
+			if name, _, _ := strings.Cut(entry, "="); strings.HasPrefix(name, "XDG_") {
+				t.Errorf("the private server is forked with %s, which belongs to the daemon's own account", name)
+			}
+		}
+
+		spec := f.spec(t, claim.RoleTester)
+		if _, err := f.Spawn(context.Background(), spec); err != nil {
+			t.Fatalf("Spawn under a pane user: %v", err)
+		}
+		want := "LEGION_STATE_DIR=" + paneuser.PaneStateDir(stateDir)
+		if !slices.Contains(f.pairs(t), want) {
+			t.Errorf("the pane's pairs are %q, want %q among them: the pane user writes its own state directory and not the daemon's", f.pairs(t), want)
+		}
+	})
+
 	t.Run("walk", func(t *testing.T) {
 		account := thisAccount(t)
 		stateDir := t.TempDir()

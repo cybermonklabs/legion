@@ -92,9 +92,17 @@ type Config struct {
 	// address on its own.
 	AdvertiseHost string
 	PostgresDSN   string
-	StateDir      string
-	Runtime       Runtime
-	AdmissionCap  int
+	// ConfigFile is the absolute path of the `legion.yaml` Load read, where that file itself
+	// holds a secret the daemon reads — `postgres_dsn`, or a GitHub App's `private_key` written
+	// in the file — and "" where it holds neither, and for a Config no loader made. It is
+	// recorded because the file is then one of the daemon's own keys, which no pane user may
+	// read (DaemonKeyFiles); nothing else reads it, and a deployment that keeps its database URL
+	// in LEGION_POSTGRES_DSN and its App keys behind a command or the secret store leaves it
+	// empty.
+	ConfigFile   string
+	StateDir     string
+	Runtime      Runtime
+	AdmissionCap int
 	// AdmissionP0Bound is `admission_p0_bound`: how many P0 issues may hold a slot at once outside
 	// the cap (R10 of dispatch://INFRA-3199), a whole number from 1 to 2147483647 (the most the
 	// store's integer column holds), or nil where the file gives none, which is no bound. It is the
@@ -591,8 +599,21 @@ func load(path string, env func(string) string, resolveAppKeys bool) (Config, er
 		return Config{}, err
 	}
 	cfg, err := resolve(file, env, filepath.Dir(path))
-	if err != nil || !resolveAppKeys || file.GitHubApps == nil {
-		return cfg, err
+	if err != nil {
+		return Config{}, err
+	}
+	// The file's own path, recorded only where the file holds a secret the daemon reads: the
+	// database URL it wrote here rather than in LEGION_POSTGRES_DSN, or an App key written in
+	// the file rather than behind private_key_command, private_key_secret or token_command. The
+	// inline key is read here because resolve has put it in PrivateKey and nothing has yet run
+	// the other three sources into the same field (ResolveGitHubApps, below).
+	if file.PostgresDSN != nil || cfg.GitHubApps.Implement.PrivateKey != "" || cfg.GitHubApps.Review.PrivateKey != "" {
+		if cfg.ConfigFile, err = filepath.Abs(path); err != nil {
+			return Config{}, fmt.Errorf("resolve the path of %s: %w", path, err)
+		}
+	}
+	if !resolveAppKeys || file.GitHubApps == nil {
+		return cfg, nil
 	}
 	apps, err := ResolveGitHubApps(cfg.GitHubApps)
 	if err != nil {
@@ -1935,4 +1956,152 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 		cfg.NatsDaemonServiceTokenFile = underConfig(*file.NatsDaemonServiceTokenFile, configDir)
 	}
 	return nil
+}
+
+// KeyFile is one file the daemon reads a secret of its own from: Setting is the key or the
+// variable the operator named it with, as a refusal prints it, and Path the file. Neither is a
+// secret, and no caller prints what the file holds.
+type KeyFile struct {
+	Setting string
+	Path    string
+}
+
+// DaemonKeyFiles is every file the daemon reads a secret of its own from, which a boot under a
+// pane user asks that user whether it can read (the daemon's readTmux): the configuration file
+// where the file itself holds the database URL or an App key (ConfigFile), each of the daemon's
+// own NATS files that is set, the operator bearer's file, the database connection's password
+// file and client key, and the daemon's own environment through /proc. The pane seed, the Envoy
+// token and the Dispatch token are every pane's by design and are no keys of the daemon's.
+//
+// lookup is the daemon's own environment, the form boot reads it in: the variables that name a
+// file here, and HOME, from which the two defaults libpq falls back to are made (`~/.pgpass`
+// and `~/.postgresql/postgresql.key`).
+//
+// Only a path the daemon itself reads as a regular file is answered, and each path once, under
+// the first setting that named it. That is what keeps a secret pasted where a path goes — a
+// password written into `passfile=` — out of the argv of the sudo the probe runs: it is no file,
+// so nothing is asked about it. A path that is not there is left out for the same reason: the
+// two home defaults exist on some hosts and not others, and a file nobody has is no key.
+//
+// The settings are written out here because the packages that own those names import this one
+// (internal/natsauth's DaemonSeedFileKey and ServiceTokenFileKey), and the keys are the key
+// table's own (keytable.go).
+func DaemonKeyFiles(cfg Config, lookup func(string) (string, bool)) []KeyFile {
+	value := func(name string) string { value, _ := lookup(name); return value }
+	home := value("HOME")
+	underHome := func(rest ...string) string {
+		if home == "" {
+			return ""
+		}
+		return filepath.Join(append([]string{home}, rest...)...)
+	}
+	// The password file and the client key, each the first of three places libpq reads it from:
+	// the DSN's own setting, the variable, and the daemon user's default.
+	password := firstKeyFile(
+		KeyFile{"postgres_dsn's passfile", dsnSetting(cfg.PostgresDSN, "passfile")},
+		KeyFile{"PGPASSFILE", value("PGPASSFILE")},
+		KeyFile{"the daemon user's ~/.pgpass", underHome(".pgpass")})
+	clientKey := firstKeyFile(
+		KeyFile{"postgres_dsn's sslkey", dsnSetting(cfg.PostgresDSN, "sslkey")},
+		KeyFile{"PGSSLKEY", value("PGSSLKEY")},
+		KeyFile{"the daemon user's ~/.postgresql/postgresql.key", underHome(".postgresql", "postgresql.key")})
+	candidates := []KeyFile{
+		{"the configuration file", cfg.ConfigFile},
+		{"nats_daemon_nkey_seed_file", cfg.NatsDaemonNkeySeedFile},
+		{"NATS_DAEMON_NKEY_SEED_FILE", value("NATS_DAEMON_NKEY_SEED_FILE")},
+		{"nats_daemon_service_token_file", cfg.NatsDaemonServiceTokenFile},
+		{"NATS_DAEMON_SERVICE_TOKEN_FILE", value("NATS_DAEMON_SERVICE_TOKEN_FILE")},
+		{"operator_token_file", cfg.OperatorTokenFile},
+		password,
+		clientKey,
+		{"this daemon's own environment", fmt.Sprintf("/proc/%d/environ", os.Getpid())},
+	}
+	var keys []KeyFile
+	seen := map[string]bool{}
+	for _, key := range candidates {
+		if key.Path == "" || seen[key.Path] || !readAsRegularFile(key.Path) {
+			continue
+		}
+		seen[key.Path] = true
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+// firstKeyFile is the first of the places a key is read from that names a path at all, and the
+// zero KeyFile where none does.
+func firstKeyFile(places ...KeyFile) KeyFile {
+	for _, place := range places {
+		if place.Path != "" {
+			return place
+		}
+	}
+	return KeyFile{}
+}
+
+// readAsRegularFile reports whether this process reads path as a regular file, which is the one
+// test a path passes before the daemon asks another user about it (DaemonKeyFiles). The file is
+// opened and closed unread: a path the daemon cannot open is one it reads no key from, whatever
+// stat says of it.
+func readAsRegularFile(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	file.Close()
+	return true
+}
+
+// dsnSetting is the value postgres_dsn gives one of its own keyword settings — `passfile` and
+// `sslkey`, the two that name a file the daemon reads a key from — and "" where the DSN names
+// it or parses as neither shape. A URL's settings are its query's, and a keyword DSN's are its
+// `key=value` pairs, read as libpq reads them: a value runs to the next space, or is quoted with
+// `'`, and a backslash takes the next character literally.
+//
+// A DSN pgx cannot parse is already refused by its own setting (pgdsn.Refusal, at load), and a
+// value read here that is no path names no file the daemon reads, so nothing is asked about it.
+func dsnSetting(dsn, key string) string {
+	if parsed, err := url.Parse(dsn); err == nil && (parsed.Scheme == "postgres" || parsed.Scheme == "postgresql") {
+		return parsed.Query().Get(key)
+	}
+	const space = " \t\n\r\v\f"
+	rest := strings.TrimLeft(dsn, space)
+	for rest != "" {
+		equals := strings.IndexByte(rest, '=')
+		if equals < 0 {
+			return ""
+		}
+		name := strings.Trim(rest[:equals], space)
+		rest = strings.TrimLeft(rest[equals+1:], space)
+		var value strings.Builder
+		quoted := strings.HasPrefix(rest, "'")
+		if quoted {
+			rest = rest[1:]
+		}
+		for rest != "" {
+			switch character := rest[0]; {
+			case character == '\\' && len(rest) > 1:
+				value.WriteByte(rest[1])
+				rest = rest[2:]
+				continue
+			case quoted && character == '\'':
+				rest = rest[1:]
+			case !quoted && strings.IndexByte(space, character) >= 0:
+			default:
+				value.WriteByte(character)
+				rest = rest[1:]
+				continue
+			}
+			break
+		}
+		if name == key {
+			return value.String()
+		}
+		rest = strings.TrimLeft(rest, space)
+	}
+	return ""
 }

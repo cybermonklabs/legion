@@ -75,19 +75,20 @@ func readProviderKeyNames(dir string) ([]string, error) {
 }
 
 // everyPaneCarries is every name a pane of this daemon holds whatever the operator writes: the
-// daemon's own environment a pane inherits (PaneEnvironment of environ and stateDir) and the
-// names the runtime gives a pane a value of its own (VariablesTheRuntimeSets, and the gh names it
-// sets to the empty value, VariablesTheRuntimeEmpties — the lists the deployment guide's
-// `runtime.tmux` table is written from, read here rather than written out a second time).
-// Under a pane user (a non-zero account) the pane's HOME, USER and LOGNAME are that account's,
-// which the runtime sets, rather than the daemon's own, which it inherits.
+// daemon's own environment a pane inherits (PaneUserEnvironment of environ, stateDir and the
+// account the panes run as) and the names the runtime gives a pane a value of its own
+// (VariablesTheRuntimeSets, and the gh names it sets to the empty value,
+// VariablesTheRuntimeEmpties — the lists the deployment guide's `runtime.tmux` table is written
+// from, read here rather than written out a second time). Under a pane user the names of the
+// daemon's own account are not among them and the pane's HOME, USER and LOGNAME are the pane
+// user's, which is exactly what that environment answers.
 //
 // DISPATCH_URL and DISPATCH_TOKEN_FILE are the runtime's only where the deployment configured
 // Dispatch (dispatchConfigured): a daemon with no dispatch_url tells a pane neither, so neither
 // is a name every pane carries.
 func everyPaneCarries(environ []string, stateDir string, account paneuser.Account, dispatchConfigured bool) map[string]bool {
 	carries := map[string]bool{}
-	for name := range PaneEnvironment(environ, stateDir) {
+	for name := range PaneUserEnvironment(environ, stateDir, account) {
 		carries[name] = true
 	}
 	for _, name := range slices.Concat(VariablesTheRuntimeSets, VariablesTheRuntimeEmpties) {
@@ -96,11 +97,6 @@ func everyPaneCarries(environ []string, stateDir string, account paneuser.Accoun
 	if !dispatchConfigured {
 		delete(carries, "DISPATCH_URL")
 		delete(carries, "DISPATCH_TOKEN_FILE")
-	}
-	if account != (paneuser.Account{}) {
-		for _, name := range []string{"HOME", "USER", "LOGNAME"} {
-			carries[name] = true
-		}
 	}
 	return carries
 }
@@ -239,6 +235,49 @@ func PaneEnvironment(environ []string, stateDir string) map[string]string {
 		}
 		env[name] = value
 	}
+	return env
+}
+
+// daemonAccountNames are the variables of the daemon's own Unix account that a pane running as a
+// user of its own inherits none of (PaneUserEnvironment, departure P3 of the plan of
+// dispatch://INFRA-3930). Each names a resource that belongs to the daemon's user and that the
+// pane user cannot use: a TMPDIR under the daemon's private directory fails every mktemp in the
+// pane, MAIL and the session bus are the daemon user's own, and the agent socket is the key
+// agent of whoever started the daemon. The XDG base directories go the same way and are a prefix
+// rather than a list (xdgPrefix), XDG_RUNTIME_DIR among them. An operator who wants a pane to
+// hold one of these names it in `runtime.tmux.pane_env`.
+var daemonAccountNames = []string{"TMPDIR", "MAIL", "DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK"}
+
+// xdgPrefix begins every XDG base directory variable. Under a pane user the daemon's own are
+// dropped: they name directories under the daemon user's home, which the pane user neither reads
+// nor writes.
+const xdgPrefix = "XDG_"
+
+// PaneUserEnvironment is the environment a pane gets under a deployment whose panes run as a Unix
+// user of their own: PaneEnvironment less the names of the daemon's own account
+// (daemonAccountNames and every XDG_*), with account's home, name and name again as HOME, USER
+// and LOGNAME — the three `sudo -H -u` gives the pane's own process anyway, written here so that
+// every reader of what a pane carries reads the same three (everyPaneCarries,
+// CheckOperatorNames). The zero Account is a deployment with no pane user, and answers exactly
+// PaneEnvironment, as the zero Modes is the modes every writer has always written
+// (paneuser.ModesFor).
+//
+// It is what the private tmux server is forked under and what each helper the daemon runs as the
+// pane user is given (paneuser.NewSwitch), so the pane and the helper hold one environment.
+func PaneUserEnvironment(environ []string, stateDir string, account paneuser.Account) map[string]string {
+	env := PaneEnvironment(environ, stateDir)
+	if account == (paneuser.Account{}) {
+		return env
+	}
+	for _, name := range daemonAccountNames {
+		delete(env, name)
+	}
+	for name := range env {
+		if strings.HasPrefix(name, xdgPrefix) {
+			delete(env, name)
+		}
+	}
+	env["HOME"], env["USER"], env["LOGNAME"] = account.Home, account.Name, account.Name
 	return env
 }
 

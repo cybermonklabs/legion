@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
@@ -1657,6 +1658,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	if o.paneAccount != (paneuser.Account{}) {
 		reads.tmux.paneUser = o.paneAccount
 	}
+	warnWhatEveryPaneReaches(cfg, reads, log)
 	paneModes := paneuser.ModesFor(reads.tmux.paneUser)
 	if err := paneuser.PrepareStateDir(cfg.StateDir, paneModes); err != nil {
 		return plan{}, fmt.Errorf("create state directory %s: %w", cfg.StateDir, err)
@@ -1718,6 +1720,27 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		return plan{}, err
 	}
 	return p, nil
+}
+
+// warnWhatEveryPaneReaches is the two lines a boot logs, at every boot, about what the agents
+// this daemon launches hold of its own credentials. Neither is a refusal: each is a deployment
+// an operator may have chosen, and each carries no value.
+//
+// The first is for a tmux deployment whose panes run as the daemon's own Unix user: the agent in
+// a pane is that user, so every key the daemon reads it reads too. `legion config check` logs
+// neither, since both are facts about this boot rather than refusals of the configuration.
+//
+// The second is for a daemon whose own NATS credential is the pane seed, under either runtime:
+// the seed every agent is handed is the one the daemon connects with, so every agent can act as
+// the daemon on the bus. It is logged with a pane user or without one, since giving the panes a
+// user of their own takes nothing away from the agent that holds the seed.
+func warnWhatEveryPaneReaches(cfg config.Config, reads bootReads, log *slog.Logger) {
+	if cfg.Runtime.Name != "kubernetes" && reads.tmux.paneUser == (paneuser.Account{}) {
+		log.Warn("legion daemon: every pane runs as this daemon's own Unix user, so an agent can read every key the daemon reads: its database URL (postgres_dsn, or LEGION_POSTGRES_DSN), its database password file, its own NATS credential and its operator token. Give the panes a Unix user of their own with runtime.tmux.pane_user (docs/deployment.md, \"The `runtime.tmux` block\")")
+	}
+	if reads.nats.credential.Source() == natsauth.SourcePaneSeed {
+		log.Warn("legion daemon: this daemon connects to NATS with the pane seed every agent it launches is handed, so every agent holds the daemon's own NATS identity. Give the daemon a credential of its own with nats_daemon_nkey_seed_file or nats_daemon_service_token_file")
+	}
 }
 
 // prepareTmux is what panes on this host need beyond readBoot's: the plugin gate on the OMP
@@ -1788,7 +1811,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 			}
 			return state
 		}
-		p.newRuntime = tmuxRuntime(cfg, p.project, launchers, providerEnvDir, dispatchTokenFile, p.tools["gh"], o.environment(), reads.paneUser, p.repositories.servesRepository, p.installed, p.left, log)
+		p.newRuntime = tmuxRuntime(cfg, p.project, launchers, providerEnvDir, dispatchTokenFile, p.tools["gh"], o.environment(), reads.paneUser, reads.sudo, reads.host, p.repositories.servesRepository, p.installed, p.left, log)
 	}
 	return nil
 }
@@ -1892,11 +1915,17 @@ func launchVariants(st *store.Store, declared []config.Experiment, stateDir stri
 // holds its write token for; a daemon with no GitHub Apps hands the runtime none, and its panes
 // hold no gh files. The private server's environment is scrubbed before anything is launched on
 // it.
-func tmuxRuntime(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile, gh string, environ []string, account paneuser.Account, served func(ghrepo.Repository) bool, installed *appauth.Installed, left *appauth.LeftOut, log *slog.Logger) runtimeFactory {
+//
+// account, sudo and host are the pane user boot read, the sudo a pane's own command switches to
+// it through and the switch every act the daemon may no longer make itself runs through
+// (tmuxReads), each the zero value for a deployment that names no pane user. The sudo is handed
+// over here beside the worker stream, rather than in tmuxOptions, because it is boot's own read
+// of this host and no part of the configuration.
+func tmuxRuntime(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile, gh string, environ []string, account paneuser.Account, sudo string, host paneuser.Switch, served func(ghrepo.Repository) bool, installed *appauth.Installed, left *appauth.LeftOut, log *slog.Logger) runtimeFactory {
 	return func(ctx context.Context, listener *stream.Listener, streamAddress string, tokens appauth.Source,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
-		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, environ, account, log)
-		opts.StreamAddress, opts.Conns = streamAddress, listener
+		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, environ, account, host, log)
+		opts.StreamAddress, opts.Conns, opts.PaneSudo = streamAddress, listener, sudo
 		if tokens != nil {
 			// The two records the credentials write, shared by both as the Kubernetes runtime's
 			// three share them (appauth.Installed and appauth.LeftOut, kubernetes.go's
@@ -1953,13 +1982,15 @@ func claimRepository(issueOf func(context.Context, claim.Token) (string, error),
 // checker of the deployment's shared leak check (leak_check), which every pane is told. account
 // is the Unix user the panes run as where the deployment names one (paneuser.Lookup) and the
 // zero Account where it names none, which is what every file a launch writes is given the group
-// and the modes of (paneuser.ModesFor).
+// and the modes of (paneuser.ModesFor); host is the switch every act the daemon may no longer
+// make in its own process runs through under that user, and nil without one.
 //
 // environ is the daemon's own environment as boot read it (overrides.environment()), which every
-// pane inherits less the names Legion owns (tmux.PaneEnvironment) and which the runtime resolves
+// pane inherits less the names Legion owns and, under a pane user, less the names of the
+// daemon's own account (tmux.PaneUserEnvironment), and which the runtime resolves
 // its tmux on (LEGION_TMUX_PATH, else PATH): the runtime reads the environment readBoot checked,
 // never this process's own, so a test and a daemon are told the same thing.
-func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, environ []string, account paneuser.Account, log *slog.Logger) tmux.Options {
+func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, environ []string, account paneuser.Account, host paneuser.Switch, log *slog.Logger) tmux.Options {
 	opts := tmux.Options{
 		Project:                 project,
 		StateDir:                cfg.StateDir,
@@ -1976,6 +2007,7 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 		RoleConfigFiles:         cfg.RoleConfigFiles,
 		LeakCheckManifestSHA256: cfg.LeakCheck.ManifestSHA256,
 		PaneUser:                account,
+		PaneSwitch:              host,
 		Environ:                 environ,
 		Log:                     log,
 	}

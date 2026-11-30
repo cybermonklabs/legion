@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
@@ -268,6 +270,11 @@ func secretFiles(stateDir string, spec runtime.SpawnSpec) []runtime.SecretFile {
 type PaneInputs struct {
 	StateDir, Workspace, DaemonURL, EnvoyURL, DispatchURL, DispatchTokenFile string
 	NATSURLs                                                                 []string
+	// PaneStateDir is the state directory the pane itself is told, its LEGION_STATE_DIR
+	// (panePairs): `<state_dir>/panes` under a pane user, which that user writes in
+	// (paneuser.PaneStateDir, departure P5), and "" without one, where the pane is told StateDir
+	// as every pane was told it before a deployment could give its panes a user of their own.
+	PaneStateDir string
 	// GHOwnersDir is the claim's gh bundle root (runtime.GHConfigDir), the pane's
 	// LEGION_GH_OWNERS_DIR, GHDefault the bundle's default owner, whose directory is the pane's
 	// GH_CONFIG_DIR, and GH the real gh the pane's `legion gh` runs, its LEGION_GH_PATH; an empty
@@ -296,10 +303,23 @@ type PaneInputs struct {
 	LeakCheck, LeakCheckManifestSHA256 string
 }
 
+// paneStateDir is what this runtime's panes are told as their LEGION_STATE_DIR
+// (PaneInputs.PaneStateDir): the panes' own directory under the state directory where the
+// deployment gives them a Unix user of their own, since that user may pass through the state
+// directory and not write in it (departure P5); "" where it names no pane user, under which a
+// pane is told the daemon's own state directory, as every pane was told it before.
+func (r *Runtime) paneStateDir() string {
+	if r.paneUser == (paneuser.Account{}) {
+		return ""
+	}
+	return paneuser.PaneStateDir(r.stateDir)
+}
+
 // panePairs are a pane's -e pairs, in one order: the variables every Legion pane is told (the
 // identity — a tree pane's tree and issue, and, where the project names its repository, the issue
 // key it stamps into its commits (LEGION_ISSUE_TRAILER, left out of a pane that stamps none), or
-// the controller's marker LEGION_CONTROLLER=1 — the daemon, state and, for a tree pane, workspace
+// the controller's marker LEGION_CONTROLLER=1 — the daemon, state (the panes' own state
+// directory under a pane user, PaneInputs.PaneStateDir) and, for a tree pane, workspace
 // variables; for the controller, its empty LEGION_SLACK_CHANNELS; the Envoy and Dispatch
 // variables; for a pane with a GHOwnersDir, GH_CONFIG_DIR, its default owner's directory of gh
 // files, with GH_TOKEN, GITHUB_TOKEN and GH_HOST set to the empty string, which gh ignores, so no
@@ -325,7 +345,7 @@ type PaneInputs struct {
 // through the export in the pane's own command instead (shimShellCommand); and neither is any
 // secret's value. No XDG base
 // directory is among them either: a pane reads the operator's own, as it reads the rest of the
-// daemon's environment (PaneEnvironment). No other tool path
+// daemon's environment, and under a pane user it reads none of them (PaneUserEnvironment). No other tool path
 // is told: a pane's jj and its git are the launcher directory's jj and git wrappers where
 // workerbin.Install writes each, and the first jj and the first git on that PATH otherwise.
 //
@@ -355,7 +375,7 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 	add("LEGION_GENERATION", strconv.FormatUint(spec.Generation, 10))
 	add("LEGION_PROJECT", spec.Project)
 	add("LEGION_DAEMON_URL", in.DaemonURL)
-	add("LEGION_STATE_DIR", in.StateDir)
+	add("LEGION_STATE_DIR", cmp.Or(in.PaneStateDir, in.StateDir))
 	if controller {
 		add("LEGION_SLACK_CHANNELS", "")
 	} else {
@@ -734,7 +754,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if err != nil {
 		return runtime.Locator{}, err
 	}
-	command := shimShellCommand(r.tmuxPath, r.socket, path, workDir, r.legion, r.streamAddress, files[0].Path, r.providerEnvDir, inner)
+	command := shimShellCommand(r.tmuxPath, r.socket, path, workDir, r.legion, r.streamAddress, files[0].Path, r.providerEnvDir, r.paneSudo, r.paneUser.Name, inner)
 	// The check is resolved here, once per launch, in the daemon's own environment, because a
 	// pane can resolve none of the three places itself (resolveLeakCheck). A machine that carries
 	// none is no launch failure. A broken setup on this machine — a check named and not there, a
@@ -758,7 +778,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		}
 	}
 	pairs := panePairs(spec, PaneInputs{
-		StateDir: r.stateDir, Workspace: workDir, DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL, NATSURLs: r.natsURLs,
+		StateDir: r.stateDir, PaneStateDir: r.paneStateDir(), Workspace: workDir, DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL, NATSURLs: r.natsURLs,
 		DispatchURL: r.dispatchURL, DispatchTokenFile: r.dispatchToken, GHOwnersDir: credential.root, GHDefault: ghDefault, GH: r.gh,
 		OperatorEnv: r.operatorEnv, PiConfigFiles: r.piConfigFiles, RoleConfigFiles: r.roleConfigFiles[spec.Role],
 		Variants: spec.Variants, LeakCheck: leakCheck, LeakCheckManifestSHA256: r.leakCheckManifestSHA256,
