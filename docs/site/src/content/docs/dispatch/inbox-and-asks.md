@@ -289,8 +289,9 @@ row.
 
 ![An ask card in the Inbox drawer: the question, its two options and Other, a note field, and Answer.](/legion/media/dispatch/ask-card.png)
 
-1. Read the question. The line under it names who asked, when, and the ask's `dispatch://`
-   reference, which you can copy.
+1. Read the question. The line above it shows the kind of ask, who asked, and when, and the
+   question uses the full width of the card. The copy button under the card's form copies the
+   ask's `dispatch://` reference.
 2. Pick an option. When the ask allows more than one, the options are checkboxes. To answer in your
    own words, pick **Other** and type your answer; Other needs text.
 3. Add a note if you want. You can type context beside any option.
@@ -358,14 +359,26 @@ before you send it, the card shows your text where the reply box was, for you to
 
 An agent can ask you to approve a document at a specific version.
 
-In the right column the Inbox opens the document's latest version, with **Approve** and
-**Request changes** at the head of the column. Where you approved the document before, every
-block that changed since the version you approved is marked, and **Next change** moves the
-column to the next one.
+In the right column the Inbox opens the document's latest version. The head of the column lists
+each document in the request and its version. It shows **Approved** or **Awaiting approval** once it
+knows the document's state. One press of **Approve** answers the whole request at the revision
+shown. It approves each document at its listed version. The first document's approval chip has
+its own **Request changes** button.
+
+If a document gets a new version after the column shows the request, Dispatch refuses the answer.
+The column says nothing was approved. It offers the request again with the new versions.
+
+For other refusals from Dispatch, you see Dispatch's reason. If Dispatch refuses **Approve**
+because of the form of The Spec, the reason appears only once. While the first document awaits
+this request, the reason appears below its header chip. In that case, **Request changes** opens
+with Dispatch's reason filled in. Otherwise, the reason appears in the column.
+
+Where you approved the document before, every block that changed since the version you approved is
+marked, and **Next change** moves the column to the next one.
 
 Where there is no second column the request is a card. The card reads **Approval requested**,
 and its question is `Approve <document> (version N)?`, followed by the agent's summary of what
-that version proposes. The column and the card both offer two fixed choices and no Other row:
+that version proposes. The card offers two fixed choices and no Other row:
 
 - **Approve** approves that version.
 - **Request changes** needs a reason, which goes back to the agent.
@@ -455,5 +468,13 @@ you scroll the item down and comes back as you scroll up, or as you move the foc
 stays while **⋯** is open. The item's words start right under the strip, also while the keyboard
 is up. The keys reach the controls under **⋯**: `h` and `y` open it first, and `f` opens the
 search box.
+
+The strip's approval state depends on how many documents the request lists:
+
+- For one document, the strip shows its approval chip. Tap it to open the document's reviews.
+- For several documents, the strip shows the name and version of the one known to await your
+  approval. If more than one is known to wait, the strip shows how many.
+- Once all documents are approved at the listed versions, the strip shows the first document's
+  approval chip.
 
 The [keyboard shortcuts](/legion/dispatch/keyboard/#inbox) page lists the Inbox's keys.
