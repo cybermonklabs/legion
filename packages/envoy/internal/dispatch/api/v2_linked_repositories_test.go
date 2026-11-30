@@ -1,7 +1,6 @@
 package api
 
 import (
-	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -11,8 +10,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
@@ -94,12 +91,12 @@ func TestV2RecordsAndReadsAResultAtALinkedRepositorysCommit(t *testing.T) {
 // A read of a linked pull request that did not answer, where no repository is shown to hold the
 // commit, refuses the /api/v2 record and its dry run alike with 502 GITHUB_UNREADABLE, and nothing
 // is stored; a 500 is refused in the same words by both. A rate-limited dry run names GitHub's wait
-// in Retry-After. The record after it words its refusal by the limit Dispatch then holds, sending
+// in Retry-After. The record after it words its refusal by the limit Dispatch then holds and sends
 // GitHub nothing, so its words are not the dry run's. Its Retry-After names that limit's wait as
-// the database's clock reads it, so the verdict does not depend on how much time passes between the
-// dry run and the record. That limit must have been recorded with the wait GitHub named, or the
-// record's Retry-After would be held to a wait GitHub never gave. The negative control is the same
-// body where GitHub answers the linked read: the record takes it.
+// the database's clock reads it, so the row bounds it by GitHub's wait less the time the database's
+// clock moved between the dry run and the record, and its verdict does not depend on how much time
+// passes. That limit must have been recorded with the wait GitHub named. The negative control is
+// the same body where GitHub answers the linked read: the record takes it.
 func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 	t.Parallel()
 	const linkedCommit = "9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9e"
@@ -135,34 +132,45 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 			linkPullRequests(t, handler, issue, "https://github.com/acme/tools/pull/7")
 			body := resultBody("k1", "pass", linkedCommit, nil)
 
-			dry := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/results/dry-run", body, "alice")
-			// heldWait reads the wait left on scope's stored limit with the test's own query, on the
-			// database's clock, which judges the limit, and not through the product's reader.
-			heldWait := func(when string) time.Duration {
+			// databaseNow reads the database's clock, which records and judges the limit, with the
+			// test's own query; when names the read in a failure.
+			databaseNow := func(when string) time.Time {
 				t.Helper()
-				var seconds float64
-				err := database.Pool.QueryRow(t.Context(), `
-					select extract(epoch from until - now()) from github_rate_limits where scope = $1
-				`, scope).Scan(&seconds)
-				if errors.Is(err, pgx.ErrNoRows) {
-					t.Fatalf("github_rate_limits holds no rate limit under %s %s the record", scope, when)
+				var now time.Time
+				if err := database.Pool.QueryRow(t.Context(), `select now()`).Scan(&now); err != nil {
+					t.Fatalf("read the database's clock %s: %v", when, err)
 				}
-				if err != nil {
-					t.Fatalf("read the wait left on the rate limit under %s %s the record: %v", scope, when, err)
-				}
-				return time.Duration(seconds * float64(time.Second))
+				return now
+			}
+			// toolsReads is every read GitHub has had of acme/tools so far: its pull requests' states,
+			// the read-throughs and the compare reads.
+			toolsReads := func() int {
+				stateReads, readThroughs := linked.counts("acme/tools")
+				return stateReads + readThroughs + linked.compareReads("acme/tools")
 			}
 			// wholeSecondsUp is a wait in the whole seconds Retry-After names, rounded up.
 			wholeSecondsUp := func(wait time.Duration) int { return int(math.Ceil(wait.Seconds())) }
-			var heldBefore, heldAfter time.Duration
+			// Where heldLimit is true, the dry run records the limit to end GitHub's wait after the
+			// database's now(), and the record answers with the wait left at a later now(); both lie
+			// from t0 to t1. The record's Retry-After then lies from GitHub's wait less t1 - t0,
+			// rounded up, to GitHub's wait, however long the record comes after the dry run.
+			var t0, t1 time.Time
 			if row.heldLimit {
-				if heldBefore = heldWait("before"); heldBefore <= 0 {
-					t.Fatalf("the limit Dispatch holds on %s before the record waits %v, want one in force from the rate-limited dry run", scope, heldBefore)
-				}
+				t0 = databaseNow("before the dry run")
+			}
+			dry := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/results/dry-run", body, "alice")
+			var readsBeforeRecord int
+			if row.heldLimit {
+				readsBeforeRecord = toolsReads()
 			}
 			recorded := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/results", body, "alice")
 			if row.heldLimit {
-				heldAfter = heldWait("after")
+				t1 = databaseNow("after the record")
+				// The limit the dry run left Dispatch holding refuses the record, so the record sends
+				// GitHub nothing; that limit must have been recorded with the wait GitHub named.
+				if reads := toolsReads() - readsBeforeRecord; reads > 0 {
+					t.Errorf("GitHub got %d reads of acme/tools from the /api/v2 record, want none: the limit Dispatch holds refuses the record, which must send GitHub nothing", reads)
+				}
 				if recordedWait := githubapptest.RecordedWait(t, database, scope); recordedWait != rateLimitWait {
 					t.Errorf("the limit Dispatch holds on %s was recorded with a wait of %v where GitHub named %v", scope, recordedWait, rateLimitWait)
 				}
@@ -196,9 +204,9 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 				}
 				header := answer.response.Header().Get("Retry-After")
 				if answer.held {
-					least, most := wholeSecondsUp(heldAfter), wholeSecondsUp(heldBefore)
+					least, most := wholeSecondsUp(rateLimitWait-t1.Sub(t0)), int(rateLimitWait/time.Second)
 					if seconds, err := strconv.Atoi(header); err != nil || seconds < least || seconds > most {
-						t.Errorf("the /api/v2 %s carries Retry-After %q, want whole seconds from %d to %d, the wait of the limit Dispatch holds on the database's clock after and before the record, rounded up",
+						t.Errorf("the /api/v2 %s carries Retry-After %q, want whole seconds from %d to %d: GitHub's wait less the time the database's clock moved from before the dry run to after the record, rounded up, and GitHub's wait",
 							answer.name, header, least, most)
 					}
 				} else if header != row.dryRetryAfter {
