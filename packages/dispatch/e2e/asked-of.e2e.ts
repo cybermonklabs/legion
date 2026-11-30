@@ -89,7 +89,8 @@ async function conversationCard(page: Page, issueKey: string, askId: string): Pr
 // SLOW(>=2s): one hand-on read on nine surfaces at once - two Inboxes, two Agents pages, two
 // issue pages, two Replies lists and a document - each of which must follow the move with no
 // reload, so the row pays for every one of those pages and the four hand-ons it drives.
-test("a person hands an ask to another person and it moves between the two Inboxes", async ({
+// WebKit: a pointer press opens Hand on's shared listbox and a press on a person picks them.
+test("a person hands an ask to another person and it moves between the two Inboxes @webkit", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(240_000);

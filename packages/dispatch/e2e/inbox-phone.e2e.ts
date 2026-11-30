@@ -1,8 +1,8 @@
 /**
  * The Inbox page on a phone (`PhoneInboxBar`, `PhoneReadingView`): how much of the screen the
  * list and an opened item give to their words, what holds still, and how the page's one bar and
- * an item's one strip reach every control by touch and by key. Each row runs in the `iphone`
- * project alone (`@phone-only`), at a phone's whole screen.
+ * an item's one strip reach every control by touch and by key. Each row runs at a phone's whole
+ * screen in `iphone` and `webkit-iphone`, not at desktop width (`@phone-only`).
  */
 import { CONTROL } from "../web/src/components/control-names";
 import { createAsk, createIssue, createProject, resolveAsk } from "./api";

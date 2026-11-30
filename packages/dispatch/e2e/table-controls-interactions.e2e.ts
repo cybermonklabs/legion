@@ -233,7 +233,8 @@ const READING_WIDTHS = [
 ];
 
 // SLOW(>=2s): twenty-two seeded questions, the row's keyboard order walked at five widths.
-test("a chip of the Inbox's row that has the keyboard focus is shown whole, with its whole name, at every width", async ({
+// WebKit: Tab reaches the chips past the closed Inbox options trigger and walks the overflow panel.
+test("a chip of the Inbox's row that has the keyboard focus is shown whole, with its whole name, at every width @webkit", async ({
   page,
 }) => {
   await seedLongInbox();
@@ -399,7 +400,9 @@ const SIXTEEN_NARROWINGS = `/?${[
 
 // SLOW(>=2s): twenty-two seeded questions, the row's chips read at five widths with the panel of
 // its +N more opened at each, and a chip taken off from that panel.
-test("the Inbox's chips that the line has no room for are listed behind one +N more, each drawn once, and a pointer takes one off from its panel, at every width", async ({
+// WebKit: a pointer press focuses the first chip in the Inbox's overflow panel; Escape returns
+// the focus to its trigger, and a pointer can remove an overflow chip at phone width.
+test("the Inbox's chips that the line has no room for are listed behind one +N more, each drawn once, and a pointer takes one off from its panel, at every width @webkit", async ({
   page,
 }) => {
   await seedLongInbox();
@@ -650,7 +653,8 @@ test("a chip taken off from the keyboard hands the focus to the next chip, then 
 });
 
 // SLOW(>=2s): two pages at two widths, each page's selection bar taken away from the keyboard.
-test("the selection bar gone from the keyboard hands the focus to the row marked last, else to the row now at its place, never the body, on the Inbox and the project List", async ({
+// WebKit: Escape on the closed Inbox options trigger clears selection without moving its focus.
+test("the selection bar gone from the keyboard hands the focus to the row marked last, else to the row now at its place, never the body, on the Inbox and the project List @webkit", async ({
   page,
 }) => {
   await seedLongInbox();
@@ -1060,7 +1064,8 @@ test("selecting a row moves no row, and the bar that appears is fixed over the l
 
 // SLOW(>=2s): three pages at two widths, a press in each shared control that takes away, hides or
 // holds the control it was made on.
-test("no press in the shared controls drops the keyboard focus onto the page, at every width", async ({
+// WebKit: when Mark all read goes, focus moves to Blocked on you inside the open Inbox options panel.
+test("no press in the shared controls drops the keyboard focus onto the page, at every width @webkit", async ({
   page,
 }) => {
   // Three pages at two widths, each press waiting out its write. Measured in an issue pod at
@@ -2684,15 +2689,11 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
 // list's rows, hands the focus to the mark of the row now at the deferred row's place, and a
 // row's Snooze, with the reading column drawn, to the column's own stop; at 390 the row reads none.
 // A list that holds no text box is named and the row goes on, so one run names every such list.
-// It runs in Chromium alone. What an engine decides here is one component's, the same in every
-// list, and two rows read it in Firefox and WebKit at a fraction of this row's cost: the keys the
-// list's text box takes, as each engine delivers them, in `keyboard-agents-picker`'s rows of the
-// composer's Issue list, and where a Tab or Shift+Tab out of the text box leaves the focus - on
-// the trigger - on a page and in a dialog, in the row that Tab and Escape never leave a panel for
-// the page behind it. This row in Firefox read no more than that one: with the list's own hand-off
-// to its trigger taken out, it passed there too (2026-11-18). In both engines it took 2.1 min of
-// its shard (full-lane run 44206548149), which put that shard over its 9-minute step.
-test("every list of options a reader picks from holds a text box that narrows it, at 1440 and 390", async ({
+// WebKit: opening Hand on focuses the shared list's text box; typing narrows its listbox to Nobody
+// and bob, Tab and Escape leave the value alone, and Enter picks the person. The other lists use
+// the same component. Firefox keeps the cheaper keyboard checks in `keyboard-agents-picker` and
+// the Tab and Escape panel row: this full sweep took 2.1 min per engine in run 44206548149.
+test("every list of options a reader picks from holds a text box that narrows it, at 1440 and 390 @webkit", async ({
   page,
 }) => {
   // Sixteen page loads and a dialog at each width, with the lists read between them. Measured in
@@ -4661,9 +4662,8 @@ test("a second Enter on the held Snooze selected asks leaves the focus where the
 // 183 of the 210 px it can go and leaves the last chip, Waiting on you, 19 of its 44 px below the
 // box's bottom, the same 600 ms later (builds Jobs infra-3135-c2-h-wp7ns and infra-3135-c3-h-rjqps
 // at 683f1fdf). A keyboard reader then sees part of the chip Enter takes off, which round 13
-// failed. The row above that walks the same panel by Tab, "a chip of the Inbox's row that has the
-// keyboard focus is shown whole", runs in Chromium alone and reads a chip's clip sideways alone
-// (`shownOf`), so a chip cut at the panel's bottom passes it.
+// failed. The earlier chip focus row walks the same panel by Tab but reads a chip's clip sideways
+// alone (`shownOf`), so a chip cut at the panel's bottom passes it.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-25 tester pinned (e2e/playwright.config.ts).
 // SLOW(>=2s): twenty-two seeded questions, eleven narrowings, and their panel walked chip by chip.

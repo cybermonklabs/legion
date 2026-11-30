@@ -318,6 +318,14 @@ const parallelProjects = [
   // drive that list from the keyboard, and the row of `table-controls-interactions` that Tab
   // and Escape never leave a panel for the page behind it. It leaves a list's text box by Tab
   // on a page and by Shift+Tab in a dialog, and reads the focus on the list's trigger.
+  // A press opens Hand on's shared listbox and a person can be picked: the Inbox move rows in
+  // `asked-of` and `issue-page-m`. Where the shared list focuses its text box, which options
+  // typing leaves, and which keys close the list or pick a person: the list sweep in
+  // `table-controls-interactions`.
+  // Focus at the phone Inbox options panel and the chips beside it: four
+  // `table-controls-interactions` rows walk the chips by Tab, open the overflow panel and pick
+  // a chip by pointer, press Escape on the closed Inbox options trigger with selection active,
+  // and recover focus inside Inbox options when Mark all read goes.
   // A send held open across two in-app navigations, with the row's draft, its picker and its
   // Reply held until the server answers: `keyboard-agents-picker`'s row back after the reader
   // left mid-send, which carries `@webkit` alone because each of its six measured failures was
@@ -454,22 +462,34 @@ const parallelProjects = [
   // pill's ellipsis (the two engines lay out a flex child's min-width differently), the
   // header's model and thinking pickers on a phone, what the Conversation's floating pills
   // cover on a phone, and the one-socket invariant also run in WebKit, the engine iOS Safari
-  // uses; only those rows, since the rest of each spec is engine-agnostic.
-  // This project keeps its file `testMatch` and its title `grep` rather than an engine tag: 13
-  // rows is already as narrow as a tag would make it, and Playwright reads an array of regexes
-  // as OR (`createTitleMatcher` answers on the first that matches), so a tag beside the titles
-  // below would widen the project rather than narrow it. That OR is what lets the `grep` below
-  // be an array: the titles this project owns, then the one constant below.
+  // uses. So do the nine phone Inbox rows (bar and chips, reading strip, keyboard and navigation),
+  // the two Snooze refusals that must wrap without widening the page, and the phone reading view
+  // row that answers, reviews and hands on a question.
+  // This project keeps its file `testMatch` and its title `grep` rather than an engine tag. The
+  // titles select only those rows. Playwright reads an array of regexes as OR
+  // (`createTitleMatcher` answers on the first that matches), so adding a tag beside the titles
+  // below would widen the project rather than narrow it.
   // One of those rows, `delivery-live.e2e.ts`'s phone row, is this project's alone, and
   // `chromium` inverts it. Both name `webkitPhoneDeliveryRow`, the one place that title
   // fragment is written, and the comment above it says why the row is this project's.
   {
     name: "webkit-iphone",
     testMatch:
-      /(agent-view|agent-view-settings|phone-conversation|delivery-live|live-socket)\.e2e\.ts/,
+      /\/(?:agent-view|agent-view-settings|phone-conversation|delivery-live|live-socket|inbox-phone|inbox|inbox-reading-pane)\.e2e\.ts$/,
     grep: [
       /on a phone the live view|a document-scrolling route|covers none of|a capped model name|the header shows the session's reported model|a tab holds one live socket for every live view/,
       webkitPhoneDeliveryRow,
+      /on a phone the Inbox lists its first row/,
+      /on a phone an opened item's words start/,
+      /on a phone with the keyboard up an opened item/,
+      /on a phone the navigation is one tap away while the Inbox loads/,
+      /on a phone a narrowed Inbox shows its filter chips/,
+      /on a phone emptying a search the address brought/,
+      /on a phone an opened item's strip comes first in the focus order/,
+      /on a phone f opens the search and h opens More/,
+      /on a phone a question withdrawn while the reader answers it/,
+      /a refused snooze wraps beside its own control and never widens the page:/,
+      /on a phone the reading view answers a decision block/,
     ],
     use: { ...devices["iPhone 13"] },
   },

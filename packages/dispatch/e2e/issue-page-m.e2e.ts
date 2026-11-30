@@ -2959,7 +2959,8 @@ async function handsOff(page: Page): Promise<void> {
 // turned on, so the Inbox, the Agents page and the document stay today's; each reads the ask's
 // facts in Details, its row focused through the outline (`askFacts`), because the ask's own
 // address does not focus its row yet.
-test("a person hands an ask to another person and it moves between the two Inboxes", async ({
+// WebKit: a pointer press opens Hand on's shared listbox and a press on a person picks them.
+test("a person hands an ask to another person and it moves between the two Inboxes @webkit", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(240_000);
