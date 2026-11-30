@@ -15,10 +15,14 @@
 // Usage:
 //
 //	go run ./cmd/dispatch-seed --database-url <url> [--scale <f>] [--no-migrate]
+//	go run ./cmd/dispatch-seed --plan [--scale <f>]
+//
+// --plan prints the counts of searchable items as JSON without reading or writing a database.
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -43,9 +47,8 @@ func main() {
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// run parses the command's arguments, seeds the database they name and reports what it wrote on
-// stdout. Every refusal is written to stderr and answers a non-zero status, so a caller script
-// reads the status and a person reads the reason.
+// run reports what the seed wrote, or what search coverage would count after a seed. Refusals
+// go to stderr with a non-zero status.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	// Go's flag package quotes the argument it refuses (`invalid value "--database-url=<dsn>" for
 	// flag -scale`, `bad flag syntax: ---database-url=<dsn>`), so its own output is discarded and
@@ -55,6 +58,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
 	scale := flags.Float64("scale", 1, "multiplier on every row count; 1 is ten times production, 0.01 is what the CI test runs")
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database; use it as somebody else migrated it")
+	plan := flags.Bool("plan", false, "print searchable item counts as JSON without a database")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintf(stderr, "dispatch-seed: %s; the argument is not printed, since it can be a database URL and its password\n", flagRefusal(err))
@@ -68,30 +72,55 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "dispatch-seed: %d unexpected argument(s), not printed, since one can be a database URL and its password; the command takes flags alone: give the database as --database-url\n", flags.NArg())
 		return 2
 	}
-	if strings.TrimSpace(*databaseURL) == "" {
-		fmt.Fprintln(stderr, "dispatch-seed: --database-url is required")
-		return 2
-	}
-	// Before the store reads it: the store's refusal and its parse error name DATABASE_URL, the
-	// server's setting, so a value given here is refused, or named as one the pool cannot parse
-	// (pgx's own settings and the pool_* ones the store's pool reads), by the flag that holds it.
-	if err := pgdsn.Refusal("--database-url", *databaseURL); err != nil {
+	if *plan {
+		forbidden := false
+		flags.Visit(func(f *flag.Flag) {
+			if f.Name == "database-url" || f.Name == "no-migrate" {
+				fmt.Fprintf(stderr, "dispatch-seed: --%s cannot be used with --plan\n", f.Name)
+				forbidden = true
+			}
+		})
+		if forbidden {
+			return 2
+		}
+	} else if err := checkDatabaseURL(*databaseURL); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
-		return 2
-	}
-	if _, err := pgxpool.ParseConfig(*databaseURL); err != nil {
-		fmt.Fprintf(stderr, "dispatch-seed: %v\n", pgdsn.ConnectError("--database-url", *databaseURL, err))
 		return 2
 	}
 	if !(*scale > 0) || *scale > 1000 {
 		fmt.Fprintf(stderr, "dispatch-seed: --scale must be above 0 and at most 1000, not %v\n", *scale)
 		return 2
 	}
+	if *plan {
+		counts, err := planSearch(ctx, *scale)
+		if err == nil {
+			err = json.NewEncoder(stdout).Encode(counts)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
+			return 1
+		}
+		return 0
+	}
 	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Scale: *scale, Migrate: !*noMigrate, Out: stdout}); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 1
 	}
 	return 0
+}
+
+func checkDatabaseURL(databaseURL string) error {
+	if strings.TrimSpace(databaseURL) == "" {
+		return errors.New("--database-url is required")
+	}
+	// Report the flag the operator set, not the store's DATABASE_URL setting.
+	if err := pgdsn.Refusal("--database-url", databaseURL); err != nil {
+		return err
+	}
+	if _, err := pgxpool.ParseConfig(databaseURL); err != nil {
+		return pgdsn.ConnectError("--database-url", databaseURL, err)
+	}
+	return nil
 }
 
 // flagRefusal is err, a parse error of Go's flag package, in words that name the flag and never
