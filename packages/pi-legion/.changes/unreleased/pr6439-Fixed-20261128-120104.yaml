@@ -20,7 +20,9 @@ body: |-
   not counted among the worker's reminders, and the next run's first settle still continues that
   run. No timer is armed for it either, so the report says no reminder is due, and the daemon's
   silence repair wakes the worker. The `legion: a turn ended` debug line carries
-  `closedWithNoPass: true` when `agent_end` sends the report.
+  `closedWithNoPass: true` when the activity report's own `agent_end` handler sends the report;
+  when the model fallback's `agent_end` handler sends it, for a cyber_policy rung the host did not
+  take, the field is false.
 time: 2026-11-28T12:01:04Z
 custom:
     Issue: pr6439

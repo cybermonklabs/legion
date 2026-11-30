@@ -1195,10 +1195,10 @@ export default function legionExtension(pi: PiApi): void {
   const ladderReportedEnds = new WeakSet<AgentEndEvent>();
 
   /**
-   * The end of a turn the host closed with no `session_stop` pass, whose pass was aborted, or whose
-   * pass the runner stopped waiting for at its timeout, made at its `agent_end`: what that pass
-   * does, but for two steps `agent_end` cannot take, since it answers the host nothing and the
-   * host has already ended the run, the daemon's prompt with it.
+   * The end of a turn that no `session_stop` pass reported, made at its `agent_end` (the map of
+   * which end reports which turn, above `reportingStopPasses`, says at which ends): what a pass
+   * that reports its turn does, but for two steps `agent_end` cannot take, since it answers the
+   * host nothing and the host has already ended the run, the daemon's prompt with it.
    *
    * - **The cyber_policy ladder.** It climbs a rung only by answering `session_stop` with a
    *   continuation, which keeps the run and the daemon's prompt open so that the prompt reads the
@@ -1217,7 +1217,9 @@ export default function legionExtension(pi: PiApi): void {
    *   undone) answers only whether that reminder was due, for the warning below, so the report
    *   says no reminder is due, which is so: the daemon then does not read the worker's quiet as
    *   explained (`ReportExplainsQuiet`), and its silence repair is what wakes a worker nothing
-   *   else does.
+   *   else does. A turn whose pass answered a cyber_policy rung the host did not take loses
+   *   nothing here: its reply is the refused one, and a refused turn earns the timer above and
+   *   never that reminder.
    *
    * The settle reads `reply`, the run's reply as the turn-outcome report read it (`runReply` in
    * src/turn-outcome.ts), and not the event's last assistant message: the event carries the
@@ -1284,9 +1286,9 @@ export default function legionExtension(pi: PiApi): void {
       event.willContinue !== true &&
       !pendingMessages;
     // With the line session_stop logs, this tells a turn the host closed with no session_stop
-    // pass from one whose pass ran. `closedWithNoPass` says that this end reports the turn, which
-    // it does for a turn closed with no pass, one whose pass was aborted, and one whose pass the
-    // runner stopped waiting for.
+    // pass from one whose pass ran. `closedWithNoPass` says that this end reports the turn, a turn
+    // that no `session_stop` pass reported: the map of which end reports which turn, above
+    // `reportingStopPasses`, says at which ends.
     logger.debug("legion: a turn ended", {
       willContinue: event.willContinue === true,
       awaitingAsyncWork: event.awaitingAsyncWork === true,
@@ -1295,8 +1297,8 @@ export default function legionExtension(pi: PiApi): void {
     });
     // Side by side: the outcome's send is retried for as long as the daemon restarts, and the
     // activity report waits on nothing of it. The outcome takes its place in the count before
-    // its first await, and reads the run's reply there (`runReply`), which a turn closed with no
-    // pass settles on.
+    // its first await, and reads the run's reply there (`runReply`): `endClosedTurn` settles a
+    // turn that no `session_stop` pass reported on that reply.
     const outcome = turnOutcomes.report(sessionID, event);
     await Promise.all([
       outcome,
