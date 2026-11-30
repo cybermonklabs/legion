@@ -44,7 +44,9 @@ func (r startRecorder) Fatalf(format string, args ...any) {
 
 // The leak check holds a server a test starts for itself too (armServerLeakCheck): a client the
 // test leaves open on it fails the test, named by id and name, though the server is removed when
-// the test ends. The control is the same row closing its client: nothing is reported.
+// the test ends. The control is the same row closing its client: nothing is reported. Nothing
+// closes the row's client before the check runs, so the check reads the server once while that
+// client is open, and waits as its own wait does once it is closed (leakWaitsEndAtOnce).
 func TestAClientLeftOnATestsOwnServerFailsTheCheck(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -56,6 +58,7 @@ func TestAClientLeftOnATestsOwnServerFailsTheCheck(t *testing.T) {
 			var conn *nats.Conn
 			var recorder *leakRecorder
 			started := false
+			leakWaitsEndAtOnce(t, func() bool { return conn != nil && !conn.IsClosed() })
 			t.Run("the test that starts the server", func(t *testing.T) {
 				recorder = &leakRecorder{TB: t}
 				url := StartNkeyAuthorized(startRecorder{recorder}, public)
