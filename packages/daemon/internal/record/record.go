@@ -345,10 +345,10 @@ type Issue struct {
 	// released_for_wait_at: every write site that records the root holds a copy read before its own
 	// fact, and a copy read before the clear would otherwise owe the members a second return.
 	MembersOwed bool
-	// StepRole is the role of the step at the place of the issue's task, running or stopped: read
-	// with the issue from its run's plan rows (plan_tasks and plan_steps at the issue's
-	// generation), "" where the run has no plan rows or its task stands at no step. It is read
-	// only: PutIssue writes nothing of it.
+	// StepRole is the role of the step at the place of the issue's task, running or stopped, at
+	// whatever phase the issue stands: read with the issue from its run's plan rows
+	// (pods.StepRoleSQL), "" where the run has no plan rows or its task stands at no step. It is
+	// read only: PutIssue writes nothing of it.
 	StepRole claim.Role
 	// ClaimLeft is why the newest claim release that judged the issue's Dispatch holder left that
 	// holder's claim (ClaimRelease, which the outbox's releaseClaim runs), nil for none: a release

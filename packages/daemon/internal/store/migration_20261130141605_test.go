@@ -4,61 +4,11 @@ import (
 	"context"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // deploymentRolesVersion is the version of the migration this file tests, so a test can migrate
 // through everything before it whatever lands beside it.
 const deploymentRolesVersion = 20261130141605
-
-// wayBackOpening opens the way back in a migration's header, and wayBackClosing ends it: what
-// stands between them is what psql reads on its standard input.
-const (
-	wayBackOpening = "psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 <<'SQL'"
-	wayBackClosing = "SQL"
-)
-
-// heredocWayBackOf is the way back in the header of migration version as an operator copies it
-// out of the file: the lines between the psql line and the heredoc's end, each without the comment
-// marker and the header's own indent. A header with no such block, or a block that never ends,
-// stops the test, since running nothing would pass every assertion that the way back refuses. It
-// is not migrations.WayBack (wayBackOf), which reads a header whose last paragraph is the block
-// itself: this header ends with the heredoc's closing line.
-func heredocWayBackOf(t *testing.T, version int) string {
-	t.Helper()
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	for _, migration := range all {
-		if migration.Version != version {
-			continue
-		}
-		var block []string
-		opened := false
-		for _, line := range strings.Split(migration.SQL, "\n") {
-			comment, isComment := strings.CutPrefix(line, "--")
-			if !isComment {
-				break
-			}
-			switch text := strings.TrimSpace(comment); {
-			case !opened && text == wayBackOpening:
-				opened = true
-			case opened && text == wayBackClosing:
-				if len(block) == 0 {
-					t.Fatalf("the way back in the header of %s holds no statement", migration.Name)
-				}
-				return strings.Join(block, "\n")
-			case opened:
-				block = append(block, strings.TrimPrefix(comment, "   "))
-			}
-		}
-		t.Fatalf("the header of %s holds no way back that opens with %q and ends with %q", migration.Name, wayBackOpening, wayBackClosing)
-	}
-	t.Fatalf("no migration of version %d is embedded", version)
-	return ""
-}
 
 // runWayBack runs sql as psql runs it under ON_ERROR_STOP, on a connection of its own: a
 // statement that fails ends the run with its error, and the transaction it stood in is rolled
@@ -82,13 +32,15 @@ func runWayBack(t *testing.T, store *Store, sql string) error {
 }
 
 // 20261130141605 lets the store hold a role a deployment defines: a claim, a phases row and an
-// idle release of a name of the role grammar, `^[a-z][a-z0-9-]{0,31}$`, and an issue that stands
-// at the phase step, where such a role works, or is held from it. A name outside the grammar is
-// still refused by the same checks, and the controller's claim keeps its own shape. Before the
-// migration the claim of checker is refused: that refusal is the control which shows each write
-// after it is the migration's to take. A parent that waits on its open children stands across the
-// migration and its way back, since 20261114232555_awaiting_children wrote that phase into the
-// check before this file: a phase list that left it out would refuse the whole migration.
+// idle release of a name claim.IsRole takes, one of the role grammar `^[a-z][a-z0-9-]{0,31}$` but
+// controller and sub-owner, and an issue that stands at the phase step, where such a role works,
+// or is held from it. A name outside the grammar is still refused by the same checks, and so are
+// a claim of sub-owner and a phases row or an idle release of controller or sub-owner; the
+// controller's claim keeps its own shape. Before the migration the claim of checker is refused:
+// that refusal is the control which shows each write after it is the migration's to take. A
+// parent that waits on its open children stands across the migration and its way back, since
+// 20261114232555_awaiting_children wrote that phase into the check before this file: a phase list
+// that left it out would refuse the whole migration.
 //
 // The way back in the header refuses while a row of such a role or such an issue stands, since
 // the restored checks would refuse that row with no word of which it is, and it names the first
@@ -156,6 +108,7 @@ func TestTheStoreTakesADeploymentRoleAndTheStepPhase(t *testing.T) {
 	mustExec("the release of an unowned pod", releaseOf("LEGION-210", "", "unowned"))
 	mustExec("a parent that waits on its open children", waitingParent("LEGION-207", "testing"))
 
+	refusedBy("the claim of checker before the migration", claimOf("legion-legion-legion-208-checker", "LEGION-208", "checker"), "claims_role_check")
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through the deployment's roles: %v", err)
 	}
@@ -172,15 +125,20 @@ func TestTheStoreTakesADeploymentRoleAndTheStepPhase(t *testing.T) {
 		{"a claim of Checker", claimOf("legion-legion-legion-208-Checker", "LEGION-208", "Checker"), "claims_role_check"},
 		{"a claim of a role of 33 characters", claimOf("legion-legion-legion-208-"+long, "LEGION-208", long), "claims_role_check"},
 		{"the controller's claim on an issue", claimOf("legion-legion-legion-208-controller", "LEGION-208", "controller"), "claims_controller_shape"},
+		{"a claim of sub-owner", claimOf("legion-legion-legion-208-sub-owner", "LEGION-208", "sub-owner"), "claims_role_check"},
 		{"a phases row of Checker", phasesRowOf("LEGION-208", "Checker"), "phases_role_check"},
+		{"a phases row of controller", phasesRowOf("LEGION-208", "controller"), "phases_role_check"},
+		{"a phases row of sub-owner", phasesRowOf("LEGION-208", "sub-owner"), "phases_role_check"},
 		{"an idle release of Checker", releaseOf("LEGION-211", "Checker", "idle"), "issue_releases_role_check"},
+		{"an idle release of controller", releaseOf("LEGION-211", "controller", "idle"), "issue_releases_role_check"},
+		{"an idle release of sub-owner", releaseOf("LEGION-211", "sub-owner", "idle"), "issue_releases_role_check"},
 		{"an unowned release that names checker", releaseOf("LEGION-211", "checker", "unowned"), "issue_releases_role_check"},
 		{"an issue at a phase of no name", issueAt("LEGION-212", "stepping", ""), "issues_phase_check"},
 	} {
 		refusedBy(refusal.what, refusal.sql, refusal.constraint)
 	}
 
-	wayBack := heredocWayBackOf(t, deploymentRolesVersion)
+	wayBack := headerWayBack(t, deploymentRolesVersion)
 	for _, stand := range []struct {
 		named, then string
 	}{

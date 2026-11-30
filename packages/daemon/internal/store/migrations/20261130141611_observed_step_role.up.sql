@@ -1,34 +1,29 @@
--- 20261130141611_observed_step_role.up.sql — the role of the running step that Dispatch last
--- observed of an issue, for the state event that moves it.
+-- 20261130141611_observed_step_role.up.sql — the role of the step an issue stands at, as the
+-- issue's last write left it.
 --
--- An issue at step, or held from it, is worked by the role of its task's running step, a role the
--- deployment defines, which the state route serves as the issue's `stepRole` (record.Issue.StepRole,
--- read from the plan rows of the issue's generation). Dispatch observes it as it observes the
--- phase, and puts a step's hours on that role. A state event names each field of an issue that a
--- write moved (record's PutIssue), comparing the row it replaces with the row it writes. The role
--- lives in the plan rows, not on the issues row, and the workflow moves the task before it writes
--- the issue (its moveTask, then WriteIssue), so read from the plan rows the role before the write
--- is already the role after it: a move from one step of the deployment to another, with the issue
--- at step on both sides, would name nothing. issues.observed_step_role keeps the role as the issue's
--- last write left it, empty where the issue is neither at step nor held from it, so the next write
--- compares against it. PutIssue writes it from the plan rows on every write.
+-- An issue at step, or held from it, is worked by the role of its task's step, a role the
+-- deployment defines, which no phase names. That role lives in the plan rows of the issue's
+-- generation, not on the issues row (pods.StepRoleSQL reads it there). issues.observed_step_role
+-- records it on the issues row: record's PutIssue writes the column on every write of an issue,
+-- the role of the step the issue stands at where it stands at step (record.StandsAt), read from
+-- the plan rows as that write finds them, which a move of the task wrote first, and empty at every
+-- other phase. No statement of this release reads the column, and no surface serves it.
 --
 -- Every row takes the default, empty, but an issue at step or held from step whose plan rows of
--- its generation name a running step, which takes that step's role: the value its next write would
--- write, so that write names no change the upgrade made up.
+-- its generation place its task at a step, which takes that step's role: the value its next write
+-- would write.
 --
 -- The release before this one names each column of the table it writes (record's PutIssue) and
--- reads none of this one, so every row it inserts takes the default. A daemon of this release then
--- writing such an issue at step names its step role from null, which the issue held all along: the
--- value Dispatch's next whole read of the state finds too.
+-- reads none of this one, so every row it inserts takes the default, and the next write of this
+-- release writes the column again.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
 -- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. issues holds the rows
--- of every project that shares the database, and a daemon of this release reads the column in every
--- write of a record (record's observedIssueColumns), so one still running for another project after
--- the drop would fail every write of an issue.
+-- of every project that shares the database, and a daemon of this release names the column in
+-- every write of an issue (record's PutIssue), so one still running for another project after the
+-- drop would fail every write of an issue.
 --
 -- The drop and the delete of this migration's row go together. The release before this one needs
 -- neither to run, since it never names the column: the delete is what makes the version the store

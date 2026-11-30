@@ -17,10 +17,10 @@ const observedStepRoleVersion = 20261130141611
 
 // observedStepRoleRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
-const observedStepRoleRelease = "the release whose state events name the role of an issue's running step"
+const observedStepRoleRelease = "the release whose writes of an issue record the role of the step it stands at"
 
-// 20261130141611 adds issues.observed_step_role, the role of the running step that Dispatch last
-// observed of an issue, and fills it as the issue's next write would: an issue at step takes the
+// 20261130141611 adds issues.observed_step_role, the role of the step an issue stands at as its
+// last write left it, and fills it as the issue's next write would: an issue at step takes the
 // role of its task's running step, and so does an issue held from step, whose task keeps its
 // place. An issue at a phase of Legion's own takes none whatever its plan rows say runs there, and
 // so does an issue at step whose plan rows are of another generation. Its way back, the last

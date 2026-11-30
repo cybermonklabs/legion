@@ -12,11 +12,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The idle view reads the role that runs the issue's step as the issue's own record reads it
-// (record.Issue.StepRole): store and record import neither each other, so the view writes the
-// record's subquery a second time (issueColumns), and this holds the two to one answer. An issue
-// whose task stands at step 2 of `implementer checker` reads checker in both, one at step 1 reads
-// implementer in both, and an issue with no plan rows reads none in both.
+// The idle view reads the role that runs the issue's own step, as the issue's own record reads it
+// (record.Issue.StepRole): the view's read of the issue and its tree root embeds pods.StepRoleSQL
+// over the issue, not over its root. An issue whose task stands at step 2 of `implementer checker`
+// reads checker in both, a child of it whose task stands at step 1 reads implementer in both,
+// though its root's step is the checker's, and an issue with no plan rows reads none in both.
 func TestTheIdleViewAndTheIssueReadOneRunningRole(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -52,7 +52,9 @@ func TestTheIdleViewAndTheIssueReadOneRunningRole(t *testing.T) {
 	}
 	want := map[string]claim.Role{"LEGION-208": "checker", "LEGION-209": claim.RoleImplementer, "LEGION-210": ""}
 	if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-		for _, seeded := range []record.Issue{issue("LEGION-208", phase.Step), issue("LEGION-209", phase.Implementing), issue("LEGION-210", phase.Implementing)} {
+		child := issue("LEGION-209", phase.Implementing)
+		child.Tree = "LEGION-208"
+		for _, seeded := range []record.Issue{issue("LEGION-208", phase.Step), child, issue("LEGION-210", phase.Implementing)} {
 			if err := records.PutIssue(ctx, tx, seeded); err != nil {
 				return err
 			}

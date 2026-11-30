@@ -818,14 +818,6 @@ func deleteIssueRelease(ctx context.Context, tx pgx.Tx, project, issue string) e
 	return err
 }
 
-// issueStepRoleColumn is the role of the step the task of issue i's generation stands at, "" where
-// its plan rows hold none or the task stands at no step: the subquery record.issueColumns ends
-// with, written here a second time over the alias i, since store and record import neither each
-// other. The idle view reads it, so it names the worker of a step's open phase as the issue's own
-// record does (record.Issue.StepRole).
-const issueStepRoleColumn = `coalesce((select s.role from plan_tasks t join plan_steps s on s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = t.position
-			where t.issue = i.key and t.generation = i.generation and t.running_kind = 'step'), '')`
-
 // IdleRecords is the record's half of the idle view: through tx, the view's own transaction, it
 // gives each of claims, the claims of issue's pod while issue stands at at, what the workflow's
 // record holds of its role (pods.IdleClaim's RowEntry, RowCompleted, MergeForwardHeld and
@@ -874,9 +866,8 @@ func (s *Store) idleRecordsOf() IdleRecords {
 // clear. The root is read through the issue's own tree and needs no check of its own: a record
 // takes its root's project when the workflow writes it, so the root of a record of this project
 // is this project's too. Whether a retro after a close holds the pod (pods.IdleView.RetroHolds) is
-// read in the same statement (retroHoldsPod).
-//
-// The view's StepRole is issueStepRoleColumn.
+// read in the same statement (retroHoldsPod), and so is the role of the issue's running step
+// (pods.IdleView.StepRole, over the issue's own key and generation).
 func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records IdleRecords) (pods.IdleView, error) {
 	view := pods.IdleView{Issue: issue}
 	var issueGeneration, rootGeneration int64
@@ -884,7 +875,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	err := tx.QueryRow(ctx, `select i.tree, i.phase, i.status, i.generation, i.linger_until,
 		root.phase, root.status, root.generation, root.linger_until,
 		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, `+retroHoldsPod+`,
-		`+issueStepRoleColumn+`
+		`+pods.StepRoleSQL("i.key", "i.generation")+`
 		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`, issue, project).Scan(
 		&view.Tree, &issuePhase, &view.Status, &issueGeneration, &view.LingerUntil,
 		&rootPhase, &view.Root.Status, &rootGeneration, &view.Root.LingerUntil,

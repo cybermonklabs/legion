@@ -27,7 +27,14 @@ func checkerPlan(issue string, generation uint64, state TaskState, place TaskPla
 // SlottedIssues and TreeIssues alike, and RoleAt(step) answers it. An issue held from that step
 // reads it too, so RoleAt of the phase its hold left answers checker while RoleAt(held) answers
 // none. An issue with no plan rows of its run reads none, and so does one whose rows are of another
-// generation. An issue at step keeps its slot and is at work.
+// generation. An issue at implementing whose task stands at the checker's step reads checker too,
+// whatever its phase. An issue at step keeps its slot and is at work.
+//
+// Each write of an issue records in issues.observed_step_role the role of the step it stands at,
+// read from the plan rows as the write finds them: written again after its task moved, as the
+// workflow writes an issue after its task, the issue at step and the one held from it record
+// checker, and the issue with no plan rows, the one whose rows are of another generation and the
+// one at implementing, which stands at no step, record none.
 func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -38,8 +45,10 @@ func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 	held.Phase, held.Hold = phase.Held, &Hold{From: phase.Step, Reason: HoldEscalated}
 	bare := issueFixture("LEGION-210")
 	earlier := issueFixture("LEGION-211")
+	implementing := issueFixture("LEGION-212")
+	issues := []Issue{running, held, bare, earlier, implementing}
 	inTx(t, st, func(tx pgx.Tx) {
-		for i, issue := range []Issue{running, held, bare, earlier} {
+		for i, issue := range issues {
 			must(t, records.PutIssue(ctx, tx, issue))
 			must(t, records.PutSlot(ctx, tx, Slot{Issue: issue.Key, Index: i, AdmittedAt: planGivenAt}))
 		}
@@ -50,9 +59,25 @@ func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 		putPlan(t, tx, v, tasks, steps)
 		v, tasks, steps = checkerPlan(earlier.Key, earlier.Generation-1, TaskRunning, atStep)
 		putPlan(t, tx, v, tasks, steps)
+		v, tasks, steps = checkerPlan(implementing.Key, implementing.Generation, TaskRunning, atStep)
+		putPlan(t, tx, v, tasks, steps)
+		for _, issue := range issues {
+			must(t, records.PutIssue(ctx, tx, issue))
+		}
 	})
 
-	want := map[string]claim.Role{running.Key: "checker", held.Key: "checker", bare.Key: "", earlier.Key: ""}
+	recorded := map[string]string{running.Key: "checker", held.Key: "checker", bare.Key: "", earlier.Key: "", implementing.Key: ""}
+	inTx(t, st, func(tx pgx.Tx) {
+		for key, wanted := range recorded {
+			var got string
+			must(t, tx.QueryRow(ctx, `select observed_step_role from issues where key = $1`, key).Scan(&got))
+			if got != wanted {
+				t.Errorf("the write of %s recorded the observed step role %q, want %q", key, got, wanted)
+			}
+		}
+	})
+
+	want := map[string]claim.Role{running.Key: "checker", held.Key: "checker", bare.Key: "", earlier.Key: "", implementing.Key: "checker"}
 	inTx(t, st, func(tx pgx.Tx) {
 		reads := map[string]func() ([]Issue, error){
 			"Issues":        func() ([]Issue, error) { return records.Issues(ctx, tx) },

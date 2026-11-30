@@ -455,7 +455,8 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 // order: the planner at any place, and the tester, the reviewer and the acceptance in any order
 // after the implementer. A task that names no steps runs the project's default steps, which the
 // configuration loader holds to these same checks, so none of its step causes apply. Its reasons
-// are bounded as reasons bounds each kind.
+// are bounded as reasons bounds each kind. The read of the role of an issue's running step reads
+// a run's one task (pods.StepRoleSQL), so a release that takes more than one changes it too.
 func Supported(p Plan) []Refusal {
 	var found reasons
 	if len(p.Tasks) > 1 {
