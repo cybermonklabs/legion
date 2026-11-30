@@ -5,10 +5,11 @@
 // The boundary carries process facts, and the gh credential of each slot: a runtime spawns, stops,
 // and observes processes, and says `Alive`, `Gone`, `NotRecordedProcess`, or `Uncertain` about
 // them, and it writes a slot's gh credential and says whether the slot holds it (SlotCredentials),
-// which the daemon asks of it for an act of an owner's: a step or a retro. What the agent inside the
-// process is doing — that it connected, acknowledged a prompt, started or ended a turn — is the
-// worker stream's to report, a peer source beside this one. Both reach the supervisor, which is the
-// only place the two kinds of fact meet.
+// which the daemon asks of it for an act of an owner's: a step the owner does, of any role, its
+// retro, and a merge forward asked of it (ActsAs). What the agent inside the process is doing — that
+// it connected, acknowledged a prompt, started or ended a turn — is the worker stream's to report,
+// a peer source beside this one. Both reach the supervisor, which is the only place the two kinds
+// of fact meet.
 //
 // The connection contract (`Conn`, `Conns`) lives here rather than in the stream package so that
 // this package and its fake depend on methods rather than on the stream's structs; the stream's
@@ -528,6 +529,18 @@ func AwaitsPodUpdate(pod Locator, issue, lacks string) error {
 type IssuePodRoles interface {
 	PodLacksRole(issue string, role claim.Role) (pod string, lacks bool)
 	SlotWaitsForCredential(issue string, slot claim.Agent) (pod string, waits bool, err error)
+}
+
+// SlotCredentialChecks answers whether the launcher of slot in the issue's live pod answers a check
+// of what the slot's gh files hold (SlotCredentials.SlotHoldsCredential), with the pod's uid where
+// it does not: a launcher of an image before the check, whose slot can hold no App of another role
+// that the daemon can confirm, so an act told to the issue's owner as such a role waits on its row
+// until the pod's update round, which that waiting act opens (DriftCredentialCheck,
+// internal/daemon's ownerCheckDrift), replaces the pod with launchers that answer it. It answers
+// that the launcher checks where no launcher of the slot is connected, and refuses a slot no claim
+// token of the issue carries. A runtime with no pods (tmux) does not implement it.
+type SlotCredentialChecks interface {
+	SlotChecksCredential(issue string, slot claim.Agent) (pod string, checks bool, err error)
 }
 
 // PlanSlotsDrift answers the one reason an issue's pod drifts by that the issue's plan in force
@@ -1262,10 +1275,12 @@ func (id GitIdentity) Env() map[string]string {
 
 // ActsAs answers, for a claim token, the role whose App the claim's slot holds while it does some
 // other work than its stored role's, and false where it gives none. The daemon's owner function
-// decides it (internal/daemon's ownerActsAs, which lists the owner's acts): a step of the owner's
-// own plan, and the owner's retro of a task whose last implementation step was its own. A runtime
-// is given one in its options (nil by default). Acting is the one ask of it, and SlotRole, the one
-// function that answers a slot's App role, answers from that ask.
+// decides it (internal/daemon's ownerActsAs, which lists the owner's acts): a merge forward asked
+// of the owner that has not ended, an act as the implementer whatever place the owner works then;
+// a step of the owner's own plan, as that step's role; and the owner's retro of a task whose last
+// implementation step was its own, as that step's role. A runtime is given one in its options (nil
+// by default). Acting is the one ask of it, and SlotRole, the one function that answers a slot's
+// App role, answers from that ask.
 type ActsAs func(ctx context.Context, token claim.Token) (claim.Role, bool, error)
 
 // Acting is the one ask of actsAs for token: the role actsAs gives the token and true, and false
@@ -1304,16 +1319,16 @@ func SlotRole(ctx context.Context, actsAs ActsAs, token claim.Token, role claim.
 }
 
 // SlotCredentials writes and reads the gh credential of a slot, which the daemon asks of a runtime
-// before it tells an owner an act whose App the owner's slot must hold (a step or a retro: ActsAs),
-// and at that act's end. Both runtimes answer it.
+// before it tells an owner an act whose App the owner's slot must hold (ActsAs: a step, a retro, or
+// a merge forward asked of the owner), and at that act's end. Both runtimes answer it.
 type SlotCredentials interface {
 	// WriteSlotCredential brings the slot of token to the gh credential of the App of the role
 	// SlotRole answers for it now, where the slot does not hold it already. The runtime decides that
 	// role itself, in the one serialization every write of the slot is made under (the tmux
 	// runtime's launch lock, the slot Secret's resourceVersion), as its refresh and a launch do: so
 	// no write judged before another lands after it, and no caller's earlier reading of which act
-	// of the owner's runs, a step or a retro, decides the App. A slot with no live process to read
-	// it is left to the claim's next launch, which judges and writes the same way.
+	// of the owner's runs, a step, a retro or a merge forward, decides the App. A slot with no live
+	// process to read it is left to the claim's next launch, which judges and writes the same way.
 	WriteSlotCredential(ctx context.Context, token claim.Token) error
 	// SlotHoldsCredential answers nil once the slot's gh files hold the credential of the App of
 	// role, a wait (ErrSlotCredentialPending) while they do not, and ErrAwaitsPodUpdate for a pod

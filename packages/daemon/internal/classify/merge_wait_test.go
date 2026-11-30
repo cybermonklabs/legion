@@ -106,7 +106,7 @@ func TestARoundWaitsOnTheMergeStateOnlyWhereAnApprovalStandsOnAHeadGitHubWillNot
 // review on GitHub still writes its decision on the reviewer's row, so an approval can stand on a
 // head GitHub will not merge from; the round waits on no answer all the same, so the state shows no
 // mergeWait for it and the engine owes no read of GitHub's merge state for it. The same approval at
-// a review step another agent does, with plan rows or with none, waits as it always has.
+// a review step another agent does, with plan rows or with none, waits for GitHub's merge state.
 //
 // The control: RoundWaitsOnMergeState without its owner's case waits at `reviewer:owner`.
 func TestNoRoundWaitsOnTheMergeStateAtAReviewStepTheOwnerDoes(t *testing.T) {

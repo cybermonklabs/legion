@@ -258,7 +258,7 @@ func (r *acceptanceRig) told() (told, wakes int) {
 // LEGION-2's, whose issue holds no open run, or LEGION-4's, whose own session says it waits on
 // background work. The same sweep before the bound has passed mints none for the owner. A later
 // run of LEGION-1's acceptance, with the owner still silent, is a fact under another id. A phase
-// worker's silence is minted as before.
+// worker's silence is minted by the same sweep, keyed on its own claim.
 //
 // The control: tellSilentPhaseWorkers with its append of a silent architect to the owners dropped,
 // and the architect branch's continue kept, skips every architect's claim and mints the tester's

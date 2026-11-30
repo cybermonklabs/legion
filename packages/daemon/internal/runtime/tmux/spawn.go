@@ -764,8 +764,9 @@ func (r *Runtime) mintGitHubCredential(ctx context.Context, spec runtime.SpawnSp
 // bundle's default owner, the directory GH_CONFIG_DIR names: "" when the runtime mints no
 // credential or the controller's gh acts as nobody. The pane's role is judged again here, under
 // the launch lock every write of a pane's gh files is made under (writePaneCredential), and where
-// it is no longer the role the mint judged, an owner's step or retro having started
-// or ended in the mint, the bundle is minted again for the role judged now: so the App the pane's
+// it is no longer the role the mint judged, an act of the owner's, a step, a retro or a merge
+// forward asked of it, having started or ended in the mint, the bundle is minted again for the role
+// judged now: so the App the pane's
 // files hold is decided with the write, and an act's write of the slot made in the mint is never
 // undone by this one.
 func (r *Runtime) writeGitHubCredential(ctx context.Context, spec runtime.SpawnSpec, credential launchGitHubCredential) (string, error) {

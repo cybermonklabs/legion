@@ -102,9 +102,10 @@ type launcherSession struct {
 	// credentialCheck is whether this launcher's hello said it answers a check of its slot's gh
 	// files (shimwire.LauncherHello.CredentialCheck). A launcher of an image before that frame
 	// says nothing and is sent no check, so Runtime.SlotHoldsCredential answers
-	// runtime.ErrAwaitsPodUpdate. An owner-step of another role's App then waits for the pod's
-	// update round. One of the owner's own App is told at once, since the slot held that App from
-	// its launch (the daemon's ownerSlotHolds).
+	// runtime.ErrAwaitsPodUpdate. An owner-step or a merge-forward ask of another role's App then
+	// waits for the pod's update round, which that wait opens (Runtime.SlotChecksCredential, the
+	// daemon's ownerCheckDrift). One of the owner's own App is told at once, since the slot held
+	// that App from its launch (the daemon's ownerSlotHolds).
 	credentialCheck bool
 	// readsWorkspace is whether this launcher's hello said it answers the workspace read on its
 	// own connection (shimwire.LauncherHello.ReadsWorkspace). A launcher built before it closes
@@ -322,6 +323,25 @@ func (d *launchers) credentialChecker(token claim.Token, podUID string) (*launch
 		return nil, false
 	}
 	return session, session.credentialCheck
+}
+
+// credentialChecks is the pod uid of the launcher of token, a slot's token, and whether its hello
+// said it answers a check of its slot's gh files (launcherSession.credentialCheck). It answers ""
+// and true where no launcher of the slot is connected, as credentialWaits does: a launcher that
+// connects later is judged by its own hello at the next ask (credentialChecker).
+func (d *launchers) credentialChecks(token claim.Token) (string, bool) {
+	d.mu.Lock()
+	session := d.sessions[token]
+	d.mu.Unlock()
+	if session == nil {
+		return "", true
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.closed {
+		return "", true
+	}
+	return session.podUID, session.credentialCheck
 }
 
 // workspaceReader is a connected, ready launcher session of issue's pod podUID whose hello said it

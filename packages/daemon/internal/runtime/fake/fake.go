@@ -175,6 +175,7 @@ type Runtime struct {
 	holdResume func()
 	holdProbe  func(runtime.Locator)
 	slotHolds  func(claim.Role) error
+	slotWrite  error
 	queue      []runtime.Observation
 	minted     int
 	// probesOf is the answers queued for the probes of one claim's locators alone (ScriptProbeOf).
@@ -499,13 +500,21 @@ func (r *Runtime) ScriptSlotHoldsRole(holds func(claim.Role) error) {
 	r.slotHolds = holds
 }
 
-// WriteSlotCredential records its call and writes nothing: the fake holds no slots, and judges no
-// role for one.
+// ScriptSlotWrite makes every later WriteSlotCredential answer err, as a runtime answers a write it
+// could not make; nil, the default, is a write made.
+func (r *Runtime) ScriptSlotWrite(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.slotWrite = err
+}
+
+// WriteSlotCredential records its call and answers what ScriptSlotWrite set, nil by default. It
+// writes nothing: the fake holds no slots, and judges no role for one.
 func (r *Runtime) WriteSlotCredential(_ context.Context, token claim.Token) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, Call{Method: "WriteSlotCredential", Token: token})
-	return nil
+	return r.slotWrite
 }
 
 // SlotHoldsCredential records its call and answers what ScriptSlotHolds or ScriptSlotHoldsRole

@@ -22,9 +22,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The release this one upgrades from holds P1 of dispatch://INFRA-4382 and writes a pull request's
-// merge-forward record with no agent, no role and no told mark (record.MergeForward), and its
-// merge-forward messages with no covers (record.MergeForwardMessage.Covers). A database that release
+// The release this one upgrades from tells the owner its acceptance as a notice owner-step, writes
+// a pull request's merge-forward record with no agent, no role and no told mark
+// (record.MergeForward), and writes its merge-forward messages with no covers
+// (record.MergeForwardMessage.Covers). A database that release
 // wrote, filled by plain SQL in its columns (it adds no column of its own here, so its schema is
 // every migration's), holds LEGION-208 at accepting on the default steps, its run of step 5 open;
 // LEGION-210 at retro, its retro's run open, whose pull request #43 holds the merge forward that

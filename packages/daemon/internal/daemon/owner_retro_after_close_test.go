@@ -19,8 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The daemon's paths of R7 of dispatch://INFRA-4382 (rule 17 of its plan, form (A)): an owner's
-// retro after a close is told only as an owner-step, with the retro's task id, its place and its
+// The daemon's paths of the owner's retro after a close: such a retro is told only as an
+// owner-step, with the retro's task id, its place and its
 // run's count of starts, through every path that tells an owner's step, past each one's reading of
 // an issue out of the workflow, and a start of the kept owner only launches its claim. Each rig
 // runs the plan `tester`, whose retro is the owner's (record.PlaceWorker), a plan this release
@@ -169,7 +169,7 @@ func (r *acceptanceRig) reportFrom(told record.Notice, at time.Time) {
 
 // retroWakes fails unless the outbox holds exactly wakes starts of the owner's claim a backstop's
 // wake queued, each of them the start of the retro after the close of run 1 with no task, which
-// only launches the claim (rule 17's form (A)).
+// only launches the claim: the retro is told as an owner-step, never as a start's task.
 func (r *acceptanceRig) retroWakes(wakes int) {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select payload from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'

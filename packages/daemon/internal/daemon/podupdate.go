@@ -4097,9 +4097,12 @@ type podDrift struct {
 // then a reason for each start of waiting, the starts that wait for the issue's pod, whose claim's
 // slot or step's role the pod lacks, or whose claim, retired or not, runs in a slot whose launcher
 // there was built before the credential wait (waitingStartDrift, a reason of runtime.DriftRoles or
-// runtime.DriftCredentialWait), and then the repository the pod was built from read against the
-// repository the issue's record holds now (repositoryDrift, a reason of runtime.DriftRepository),
-// with the reading that says what the reasons are worth (podReading). A claim's awaited pod is
+// runtime.DriftCredentialWait), then a reason for each act told to an owner of the issue that waits
+// because the pod's launcher of the owner's slot answers no credential check (ownerCheckDrift, a
+// reason of runtime.DriftCredentialCheck), and then the repository the pod was built from read
+// against the repository the issue's record holds now (repositoryDrift, a reason of
+// runtime.DriftRepository), with the reading that says what the reasons are worth (podReading). A
+// claim's awaited pod is
 // asked about as the pod of a process there is, by the locator the refusal named, which carries the
 // claim's token, so it is read for the claim's slot: the runtime refused that claim's launch
 // because the pod lacks the exchange identity a pod built now carries, drift PodDrift reports of
@@ -4175,6 +4178,7 @@ func (s *supervision) groupDrift(ctx context.Context, issue string, group []supe
 	}
 	if pod, split := groupPod(group); !split {
 		reasons = reasons.Union(s.waitingStartDrift(issue, pod, waiting)...)
+		reasons = reasons.Union(ownerCheckDrift(s.runtime, s.supervisor, issue, pod)...)
 		reasons = reasons.Union(awaitingRoleDrift(s.runtime, issue, pod, group)...)
 	}
 	repository, err := podRepository(ctx, s.runtime, slices.Values(group))
@@ -4342,7 +4346,9 @@ func podMade(slot claim.Agent, role claim.Role, lacking string) string {
 // waitBegan is the moment the oldest wait on pod, issue's pod, began: of each start of waiting
 // that waits on pod (startWait: a slot or role the pod lacks, or a slot whose launcher was built
 // before the credential wait), the moment its oldest row was queued (record.WaitingClaim.QueuedAt),
-// and of each claim of group that records no process and whose launch waits on pod
+// of each act told to an owner of the issue that waits on the pod's launcher of its slot, which
+// answers no credential check (ownerCheckWaitsOn), the moment its first ask met it, and of each
+// claim of group that records no process and whose launch waits on pod
 // (supervise.Claim.AwaitsPod), the moment that wait began (AwaitsPodSince). The walk reads a
 // decline of the pod against it (podKeepStands), and so does a start's own fence
 // (startHeldByDecline), for both kinds a start waits on alike. Nothing it can date is the zero
@@ -4354,6 +4360,9 @@ func waitBegan(rt runtime.Runtime, sup *supervisor, issue, pod string, group []s
 		if _, lacking, credential := startWait(rt, sup, issue, pod, w); lacking != "" || credential {
 			oldest = olderWait(oldest, w.QueuedAt)
 		}
+	}
+	for _, held := range ownerCheckWaitsOn(rt, sup, issue, pod) {
+		oldest = olderWait(oldest, held.since)
 	}
 	for _, c := range group {
 		if awaitsPod(c, pod) {

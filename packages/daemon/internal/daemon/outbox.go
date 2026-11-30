@@ -736,7 +736,9 @@ func (r *outbox) redueRequeued(ctx context.Context, row record.OutboxRow) {
 // nothing else would: the message is the daemon's only word on the issue for what it carries. A
 // hook prompt that ends undelivered (keptRoleMessageEnded) is named in the message on the issue
 // for its role's undelivered prompts, one held for an hour from the first of them
-// (tellHookPromptUndelivered), since their words reach no session otherwise.
+// (tellHookPromptUndelivered), since their words reach no session otherwise. A write-back of an
+// owner's slot whose last attempt failed (slotWriteBackDropped) tells nobody, and its line says
+// the slot was not written back (slotWriteBackDroppedLine).
 // Each of those rows is written in the finish's own transaction, which owns the commit hook
 // that write registers (projectRecords, store.OnCommit), so the notice's lane is woken as the
 // finish commits and the notice is published without a sweep. Only the hand-over's finish takes
@@ -873,6 +875,13 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		told = func() {
 			r.log.Warn("outbox hook prompt finished undelivered; the issue's message names it", "row", row.ID, "issue", row.Issue,
 				"hook", value.Hook, "role", value.Role, "message_posts_at", posts, "error", kept)
+		}
+	case record.SuperviseRequest:
+		// Nobody is told, and the line is what says the slot was not written back: permanentRefusal
+		// ended a supervise row only on a write-back whose last attempt failed
+		// (slotWriteBackDropped), and the notices to the owner behind it go on once it commits.
+		told = func() {
+			r.log.Error(slotWriteBackDroppedLine, "row", row.ID, "issue", row.Issue, "claim", value.Claim, "error", kept)
 		}
 	}
 	finish := func(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
@@ -1152,6 +1161,11 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		// meets the same answer, and the finish posts the message on the issue that says so.
 		var undelivered *keptRoleMessageUndelivered
 		return errors.As(err, &undelivered)
+	case record.OutboxKindSupervise:
+		// A write-back of an owner's slot whose last attempt failed (slotWriteBackDropped): the row
+		// would hold every later notice to the owner for as long as the failure lasts.
+		var dropped slotWriteBackDropped
+		return errors.As(err, &dropped)
 	default:
 		return false
 	}
@@ -2170,9 +2184,11 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // owner's retro of its own implementation step acts as that step's App. The slot is written first
 // only for a step or a retro of another role's App, and the runtime judges the App it writes as it
 // writes it (WriteSlotCredential); a pod whose launcher cannot say what its gh files hold holds
-// back no step of the owner's own App (slotHoldsApp). The end of a step or a retro the owner did as
-// another App queues the write of its slot back to its own App, and every notice to the architect
-// queued after that write waits until it ran (slotWritePending). A role
+// back no step of the owner's own App, and holds a step of another App until the pod's update
+// round, which that wait opens, replaces the pod (slotHoldsApp, ownerCheckDrift). The end of a
+// step, a retro or a merge forward the owner did as another App queues the write of its slot back
+// to its own App, and every notice to the architect queued after that write waits until it ran, or
+// until its last attempt failed (slotWritePending, slotWriteBackAttempts). A role
 // topic with no live holder refuses the publish (notify.ErrNoHolder): while the architect's claim
 // can hold its role again — relaunching, a suspended root whoever suspended it (the operator's or
 // the controller's suspension until that holder's resume, or the operator's, lifts it), or the
@@ -2381,9 +2397,10 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect)
 		return nil
 	}
-	// An owner-step names the run of the acceptance it tells (record.Notice.OwnerStep), and a run
-	// that ended, or an issue that a hold or a move took off its acceptance, makes it stale: it
-	// finishes undelivered with one line, before it wakes anyone (ownerStepRuns).
+	// An owner-step names the run it tells (record.Notice.OwnerStep): the run of a step the owner
+	// does, of any role, or of the owner's retro. A run that ended, or an issue that a hold or a
+	// move took off that place, makes it stale: it finishes undelivered with one line, before it
+	// wakes anyone (ownerStepRuns).
 	if payload.OwnerStep != nil {
 		runs, err := r.ownerStepRuns(ctx, row.Issue, *payload.OwnerStep)
 		if err != nil {
@@ -2455,7 +2472,8 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	// of an act of the owner's own App queues none on its
 	// walk, since its slot held the owner's own App throughout: its retro done as itself, and a step
 	// of its own App, such as its tester, reviewer or acceptance step (workflow's actsAsOwnApp). A
-	// notice queued after such a write waits until that write ran. Under tmux the write changes the
+	// notice queued after such a write waits until that write ran, or until the write-back's last
+	// attempt failed and finished its row (slotWriteBackAttempts). Under tmux the write changes the
 	// pane's gh files at once. Under Kubernetes it changes the slot's Secret, and the kubelet's sync
 	// of that Secret into the pod is not waited for here. So a notice of another kind can reach the
 	// owner while its gh files still hold the act's App. The next owner-step waits for the slot's gh
@@ -3499,9 +3517,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	}
 	// A slot_credential row writes the owner's slot back to the owner's own App (slotCredential).
 	// It writes only where the slot's role, read from the record when the row runs, acts as that
-	// App, and else nothing. It runs whatever the issue's generation, phase or tree.
+	// App, and else nothing. It runs whatever the issue's generation, phase or tree, and makes
+	// slotWriteBackAttempts attempts at most.
 	if payload.Op == "slot_credential" {
-		return r.slotCredential(ctx, row.Issue, payload)
+		return r.slotCredential(ctx, row, payload)
 	}
 	issue, err := r.issue(ctx, row.Issue)
 	if err != nil {
@@ -5226,7 +5245,7 @@ func (r *outbox) issueSandboxName(issue string) string {
 //
 // A cancel while the project is paused queues no resume: the store records each role the release
 // had stopped as stopped by the pause, holds the pod, and arms the backstop of the claim the
-// workflow names as the stop transaction arms one (decision 12 of dispatch://INFRA-3759). The
+// workflow names as the stop transaction arms one (projectPause.stopTx). The
 // backstop is the idle release's own (outbox.backstop), its claim is the owner's at a step of its
 // own and elsewhere the claim the record gives the open phase's step (workflow.BackstopTargetAt,
 // backstopTarget), read in the cancel's transaction, and whether a worker's claim gets a backstop

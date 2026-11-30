@@ -47,8 +47,8 @@ func (r *retroOutboxRig) published() []string {
 	return topics
 }
 
-// R7 of dispatch://INFRA-4382 needs the owner's slot (rule 17's fourth case): the owner's retro
-// after a close of a run whose last step of the type implementation was the owner's, the plan
+// The owner's retro after a close of a run whose last step of the type implementation was the
+// owner's, the plan
 // `implementer:owner reviewer`, is done as the implement App, the App that opened the pull request,
 // as the owner's retro inside the workflow is. The slot reads the steps of the run that owes that
 // retro (internal/daemon's ownersRetroSteps): the open retro after the close whose agent is the
@@ -102,7 +102,7 @@ func TestTheOwnersRetroAfterACloseIsToldOnceItsSlotHoldsTheImplementApp(t *testi
 			slotHoldsOneApp(t, r, &held)
 
 			// The start of the retro after the close launches the kept owner with no task, and its
-			// ready tells the retro as one owner-step (rule 17's form (A)).
+			// ready tells the retro as one owner-step and hands the claim no task.
 			start := mustOutboxRow(t, closed.Key, record.SuperviseRequest{Op: "start", Tree: closed.Tree, Role: claim.RoleArchitect, Claim: owner,
 				Generation: closed.Generation, RetroRun: run}, time.Now())
 			start.ID = 81

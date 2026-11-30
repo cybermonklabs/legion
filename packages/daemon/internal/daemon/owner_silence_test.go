@@ -20,7 +20,8 @@ import (
 // whose issue holds no open run, is none; LEGION-3's, over a run that started ten minutes ago, is
 // none, since the run's own notice has had less than the bound; LEGION-4's, whose own session
 // says it waits on background work, is none. A later run of LEGION-1's place, with the owner
-// still silent, is a fact under another id. A phase worker's silence is minted as before.
+// still silent, is a fact under another id. A phase worker's silence is minted by the same sweep,
+// keyed on its own claim.
 //
 // The control: the sweep before the owner's silence skipped every architect's claim and minted
 // the tester's fact alone.

@@ -427,8 +427,8 @@ func (r *stepWaitRig) nextRunNames(t *testing.T, commit string) {
 	}
 }
 
-// An owner's step told before a merge forward was asked of the owner waits for it
-// (dispatch://INFRA-4382, P6). On `implementer:owner reviewer:owner` with pull request #42, the
+// An owner's step told before a merge forward was asked of the owner waits for it. On
+// `implementer:owner reviewer:owner` with pull request #42, the
 // owner-step of `reviewer:owner` is told while the owner's slot holds the review App; GitHub's read
 // then finds head X conflicting, and the merge forward is asked of the owner, the agent of the
 // implementation step: the slot holds the implement App, and the ask, which covers the hold, says

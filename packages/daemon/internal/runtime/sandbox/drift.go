@@ -1035,3 +1035,27 @@ func (r *Runtime) SlotWaitsForCredential(issue string, slot claim.Agent) (string
 	}
 	return pod, false, nil
 }
+
+var _ runtime.SlotCredentialChecks = (*Runtime)(nil)
+
+// SlotChecksCredential satisfies runtime.SlotCredentialChecks: the uid of the issue's pod whose
+// launcher of slot is connected and said in its hello it answers no credential check
+// (launchers.credentialChecks), and false; "" and true where that launcher answers one, or where
+// no launcher of the slot is connected. The slot's token is read as SlotWaitsForCredential reads
+// it, and a slot no claim token of the issue carries is refused the same way. It reads the
+// launchers this runtime accepted and makes no API call.
+func (r *Runtime) SlotChecksCredential(issue string, slot claim.Agent) (string, bool, error) {
+	project, err := claim.ProjectToken(r.project)
+	if err != nil {
+		return "", false, fmt.Errorf("the credential check of the slot %s of %s: %w", slot, issue, err)
+	}
+	token, err := issuePod{}.claimToken(project, issue, slot)
+	if err != nil {
+		return "", false, fmt.Errorf("the credential check of the slot %s of %s: %w", slot, issue, err)
+	}
+	pod, checks := r.launchers.credentialChecks(token)
+	if checks {
+		return "", true, nil
+	}
+	return pod, false, nil
+}

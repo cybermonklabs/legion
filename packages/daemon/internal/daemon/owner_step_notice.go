@@ -14,12 +14,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// ownerStepStaleLine is the line of an owner-step that finished undelivered (deliverNotice).
-const ownerStepStaleLine = "outbox owner-step finished undelivered: its acceptance no longer runs"
+// ownerStepStaleLine is the line of an owner-step that finished undelivered (deliverNotice): the
+// run of the owner's step or retro it tells no longer runs.
+const ownerStepStaleLine = "outbox owner-step finished undelivered: the owner's step or retro it tells no longer runs"
 
-// ownerStepRuns says whether the run of issue's acceptance an owner-step names still runs: the
-// issue stands unheld, and the place's latest run is open at the count of starts the notice names.
-// A run that ended, one a later start replaced, and a hold of the issue make the notice stale.
+// ownerStepRuns says whether the run an owner-step names still runs, the run of an owner's step,
+// of any role, or of the owner's retro: the issue stands unheld, and the place's latest run is open
+// at the count of starts the notice names. A run that ended, one a later start replaced, and a hold
+// of the issue make the notice stale.
 func (r *outbox) ownerStepRuns(ctx context.Context, issue string, step record.NoticeStep) (bool, error) {
 	var runs bool
 	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -40,10 +42,11 @@ func (r *outbox) ownerStepRuns(ctx context.Context, issue string, step record.No
 // ownerStepTold records on the run step names whom its owner-step reached
 // (record.Store.MarkOwnerStepTold), in a transaction of its own before the row is finished, by the
 // one rule of told (ownerToldMark). A published row is deleted, so this is what the owner's
-// catch-up at a later ready reads to tell the acceptance only to a session that was not given it
-// (workflow's claimReady): between the publish and the row's deletion the row itself is still
-// queued, which that ready reads as the acceptance being told already. A mark that names nobody
-// records nothing. It writes no end of the notice: the row's finish writes that (finishOwnerStep).
+// catch-up at a later ready reads to tell the owner's step or retro only to a session that was not
+// given it (workflow's claimReady): between the publish and the row's deletion the row itself is
+// still queued, which that ready reads as the step or retro being told already. A mark that names
+// nobody records nothing. It writes no end of the notice: the row's finish writes that
+// (finishOwnerStep).
 func (r *outbox) ownerStepTold(ctx context.Context, issue string, step record.NoticeStep, told supervise.Claim, recipient string) error {
 	mark, ok := ownerToldMark(told, recipient)
 	if !ok {
@@ -118,10 +121,10 @@ func (r *outbox) finishOwnerStep(ctx context.Context, tx pgx.Tx, row record.Outb
 // before names the session it left, whose launch is not the fresh session's. So the fresh session
 // is recorded, by its session alone, and its ready tells it nothing more. A listener that names
 // no recipient leaves told alone, launch and session, so the same relaunch then tells the fresh
-// session the acceptance once more: a repeat, never an acceptance left untold. The catch-up
+// session the owner's step or retro once more: a repeat, never a step left untold. The catch-up
 // decides a mark that names a session by that session alone, and only a mark with no session, a
 // claim that recorded none, by its launch (workflow's toldThisSession). ok is false for a mark that
-// names nobody, which records nothing, so the owner's next ready tells the acceptance again.
+// names nobody, which records nothing, so the owner's next ready tells the step or retro again.
 func ownerToldMark(told supervise.Claim, recipient string) (record.OwnerTold, bool) {
 	mark := record.OwnerTold{Launch: told.Generation, Session: told.Session}
 	if recipient != "" && !told.HoldsSession(recipient) {

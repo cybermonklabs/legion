@@ -208,7 +208,7 @@ func TestAStaleOwnerStepIsNotDelivered(t *testing.T) {
 	})
 }
 
-// R20: no notice waits on a credential the owner's slot already holds. The owner's acceptance of
+// No notice waits on a credential the owner's slot already holds. The owner's acceptance of
 // the default steps acts as the review App, the App of the owner's own role, so with the pod on the
 // image before this release (its launcher cannot say what the slot holds,
 // runtime.ErrAwaitsPodUpdate) the acceptance's owner-step is published after one ask and no write,

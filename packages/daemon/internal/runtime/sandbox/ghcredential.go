@@ -356,9 +356,9 @@ func (r *Runtime) refreshGitHubCredential(ctx context.Context, pod *corev1.Pod, 
 // the slot is written for (slotAppRole, over held, the stored claims by slot): the judgment of
 // every write of a slot of a pod that is running (writeSlotCredential) but a launch's, which judges
 // for the role it launches (writeLaunchCredential). It reads the runtime's ActsAs at each read of
-// the Secret, so under that read's resourceVersion: a step or a retro of the owner that began or
-// ended since is in the judgment, or the Secret was written since and the
-// write is refused and judged again.
+// the Secret, so under that read's resourceVersion: an act of the owner's that began or ended since,
+// a step, a retro or a merge forward asked of it, is in the judgment, or the Secret was written since
+// and the write is refused and judged again.
 func (r *Runtime) judgeSlot(held map[slotKey]slotHolder, sandbox string, slot claim.Agent) func(context.Context, *corev1.Secret) (claim.Role, error) {
 	return func(ctx context.Context, secret *corev1.Secret) (claim.Role, error) {
 		return r.slotAppRole(ctx, held, sandbox, slot, secret.Annotations[launchedRoleAnnotation])
@@ -677,7 +677,7 @@ func (r *Runtime) renderSlot(ctx context.Context, pod *corev1.Pod, slot claim.Ag
 // claimBundle is one ask of a claim's gh bundle, with no memo (appauth.ClaimBundle): what a write
 // of one slot outside the refresher's walk mints from — a launch into a pod it keeps
 // (writeLaunchCredential), and the write and the check the daemon asks of a slot before it tells
-// the owner a step or a retro, and at that act's end
+// the owner an act, a step, a retro or a merge forward asked of it, and at that act's end
 // (WriteSlotCredential, SlotHoldsCredential).
 func (r *Runtime) claimBundle(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository, owner string) (ghconfig.Bundle, error) {
 	return appauth.ClaimBundle(ctx, r.gitHubCredential, r.controllerCredential, issue, role, repo, owner)

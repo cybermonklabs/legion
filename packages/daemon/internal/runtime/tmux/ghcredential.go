@@ -83,7 +83,7 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // every page of its App's installations under a fresh JWT (appauth.GitHubCredential), so the panes
 // of one issue whose roles are Legion's and run as one App cost the tick one read rather than one
 // apiece. The memo is the walk's and is dropped at its end, so every tick reads GitHub for what its
-// bundles hold (INFRA-2543 R2).
+// bundles hold.
 //
 // A pane's bundle is asked for on its claim's issue, whose plan can define the pane's role and
 // then decides its App (appauth.RoleApps.Of): the issue the launch recorded, or, for a pane this
@@ -127,7 +127,7 @@ type paneWrite struct {
 
 // writePaneCredential writes entry's pane's gh files for the App of the role the pane works as
 // (paneRole), and is every write of a watched pane's gh files: the refresh's and the one the
-// daemon asks of a slot for an act of the owner's, a step or a retro
+// daemon asks of a slot for an act of the owner's, a step, a retro or a merge forward asked of it
 // (WriteSlotCredential). The role is judged once to mint its bundle before the launch lock, since a
 // mint is a network call every launch would wait out, and judged again under the launch lock, which
 // the write is made under and every launch's write of the claim's gh directory too

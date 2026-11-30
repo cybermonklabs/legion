@@ -160,7 +160,7 @@ func releaseBackstop(cfg config.Config) time.Duration {
 // it served last, or the worker of the issue's open phase, the claim the record gives the step of
 // the open phase's role (workflow.OpenRoleOf, which at step is the role of the running step),
 // where it gets one by the rule a release's backstop reads (getsBackstop, told that phase and that
-// role, dispatch://INFRA-2746 R1). That rule reads the run and the entry the worker serves from the
+// role). That rule reads the run and the entry the worker serves from the
 // whole claim, as the owed answer reads them (supervise.Claim.ServingAt), so the stop reads no run
 // of its own and asks it whatever run the claim was left serving: a fresh claim whose first task
 // of the issue's run is not yet delivered serves that task's run and owes its phase. A worker that

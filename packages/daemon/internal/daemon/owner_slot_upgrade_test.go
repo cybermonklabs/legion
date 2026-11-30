@@ -22,9 +22,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The release this one upgrades from holds P1 of dispatch://INFRA-4382 (the notice owner-step of
-// the owner's acceptance) and no write of an owner's slot: no slot_credential row, and no launcher
-// that answers a credential check. A database that release wrote, filled by plain SQL in its
+// The release this one upgrades from tells the owner its acceptance as a notice owner-step, and
+// writes no owner's slot: it queues no slot_credential row, and its launchers answer no credential
+// check. A database that release wrote, filled by plain SQL in its
 // columns (it adds no column of its own here, so its schema is every migration's), holds LEGION-208
 // at accepting on the default steps, its run of step 5 open and its owner-step queued, and
 // LEGION-210 at retro, its retro's run open. The daemon boots on this release over a runtime whose

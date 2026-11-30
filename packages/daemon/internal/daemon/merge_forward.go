@@ -22,8 +22,8 @@ import (
 // slot to hold the App of the role it asks an act as (ownerSlotActs).
 var errMergeForwardWaits = wait.New("the merge-forward message waits for its owner's slot")
 
-// mergeForwardMessage publishes one message of a merge forward (record.MergeForwardMessage,
-// dispatch://INFRA-4374 R1) to the Envoy topic of the claim it reaches on the row's issue, and to
+// mergeForwardMessage publishes one message of a merge forward (record.MergeForwardMessage) to the
+// Envoy topic of the claim it reaches on the row's issue, and to
 // nothing else: the ask that the agent of the task's implementation step, or in merging the
 // merger, merge the base forward and push, the hold that tells the worker of the step the issue
 // stands at to stop writing the workspace while it does, and, once the merge lands, the landed to
@@ -194,8 +194,10 @@ func (r *outbox) mergeForwardTold(ctx context.Context, issue, head string, agent
 // of that role first (ownerSlotFor, the gate an owner-step passes too). The ask is an act as the
 // agent of the task's implementation step, the merge forward the record holds asked of the owner,
 // for which the slot acts as the implementer (record.OwnersMergeForward), so the runtime writes the
-// slot and the ask waits until its gh files
-// hold the implement App. The review a landing asks of the reviewer is an act as the reviewer, an
+// slot and the ask waits until its gh files hold the implement App; in a pod whose launcher of the
+// owner's slot cannot answer a credential check, the ask waits until the pod's update round, which
+// that wait opens, replaces the pod (slotHoldsApp, ownerCheckDrift). The review a landing asks of the
+// reviewer is an act as the reviewer, an
 // approval GitHub refuses from the pull request's author, the implement App, so it waits while the
 // owner's slot acts as an App of another role, through the owner's retro of its own implementation
 // step and through a merge forward asked of it, and then until the write-back of the owner's own

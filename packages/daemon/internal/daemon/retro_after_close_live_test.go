@@ -12,12 +12,12 @@
 // `-tags e2e` and owns the nats-server and the PostgreSQL it runs against, through the run
 // lib/live-daemon-proof.sh makes around every whole-daemon live proof.
 //
-// Step 24 adds INFRA-4382's owner's case (R7, rule 17 of its plan, form (A)): where the task of the
-// run that owes the retro has no step of the type implementation, the task's owner, the issue's own
-// architect, does the retro (record.PlaceWorker), and the close tells it that retro as one notice
-// owner-step on its role topic, with the task, the place and the run's count of starts, and never
-// as a worker's start task; it starts no implementer, keeps the owner's claim, and takes the owner's
-// complete_step of step 0 with a plan rating on the done issue.
+// Step 24 is the owner's case of the retro after a close: where the task of the run that owes the
+// retro has no step of the type implementation, the task's owner, the issue's own architect, does
+// the retro (record.PlaceWorker), and the close tells it that retro as one notice owner-step on its
+// role topic, with the task, the place and the run's count of starts, and never as a worker's start
+// task; it starts no implementer, keeps the owner's claim, and takes the owner's complete_step of
+// step 0 with a plan rating on the done issue.
 //
 // The daemon is the whole daemon: run, the function `legion start` calls, through this package's
 // whole-daemon harness (startDaemonLogging). Facts enter only by the transports production has: the
@@ -43,22 +43,22 @@
 // plan (ownersPlan): the Dispatch stand-in serves no plan document for register_plan to read, so
 // the driver writes the plan rows register_plan records for an issue the daemon has not recorded.
 //
-// Of INFRA-5602's change the driver names no production symbol: it reads what the daemon records of
-// a retro through the Dispatch stand-in's step rows, the daemon's HTTP routes, the prompts the
-// agents were given and the claims the runtime launched, and three tables through SQL: run_retros,
-// for an issue's retros after a close (retrosAfterClose, which reads none where the table does not
-// exist, as on main before INFRA-5602, and retroAfterCloseRow), tree_lifecycles, for a lifecycle's
-// epoch (lifecycleEpoch) and whether its cleanup is reserved (treeCleanup), and outbox, for the
+// The driver names no production symbol of the retro after a close: it reads what the daemon
+// records of a retro through the Dispatch stand-in's step rows, the daemon's HTTP routes, the
+// prompts the agents were given and the claims the runtime launched, and three tables through SQL:
+// run_retros, for an issue's retros after a close (retrosAfterClose, which reads none where the
+// table does not exist, and retroAfterCloseRow), tree_lifecycles, for a lifecycle's epoch
+// (lifecycleEpoch) and whether its cleanup is reserved (treeCleanup), and outbox, for the
 // linger_close row a park queues, which it brings due with the issue's linger_until (endLinger), for
 // the linger_close rows that name the end of a tree's last retro after a close (retrosEndedRows),
 // which it brings due with that end and the tree's run_retros ends moved an hour back
-// (passHourAfterRetros), and for a retro phase's start row still queued (queuedRetroStarts). So the
-// file of steps 1 to 23 built and ran on main beside INFRA-5602's linger_end_test.go (endLinger) and
-// its change of the Dispatch stand-in (dispatch_board_test.go), which the script's negative control
-// laid over main with it (scripts/e2e/README.md, "retro-after-close.sh"). Step 24 names INFRA-4382's
-// owner steps (the notice owner-step's record.NoticeStep, api.CompleteStepRequest and the plan rows
-// record.NameAgents names), so the file builds only on a tree that holds them; that step's control
-// is a change of the daemon's code, which the README names.
+// (passHourAfterRetros), and for a retro phase's start row still queued (queuedRetroStarts). So
+// steps 1 to 23 build against a daemon that has no retro after a close, beside linger_end_test.go
+// (endLinger) and the Dispatch stand-in (dispatch_board_test.go), which the script's negative
+// control lays over such a daemon (scripts/e2e/README.md, "retro-after-close.sh"). Step 24 names
+// the owner's steps (the notice owner-step's record.NoticeStep, api.CompleteStepRequest and the
+// plan rows record.NameAgents names), so the file builds only on a tree that holds them; that
+// step's control is a change of the daemon's code, which the README names.
 //
 // Each step runs on its own and prints `== <step>`, then `ok <step>` or `FAIL <step> at
 // <assertion>`; a step that fails does not stop the next, and the test fails at the end if any
@@ -180,11 +180,11 @@ type retroLive struct {
 }
 
 // TestTheRetroRunsAfterTheCloseLive drives the proof's steps against one booted daemon: steps 1 to 9,
-// 17, 18, 14, 19, 24 and 20, then the root's (11) and the member's retro it leaves open (10), then
-// 21, then the parked roots (12, 22 on R2, and 13), then 23 on R4. Steps 15 and 16 are the plan's
-// after INFRA-3570's branch is merged in. Steps 19 to 23 are the tester's live probes of the fixes of
-// review rounds 1 to 4, which the architect made steps of the proof. Step 24 is INFRA-4382's owner's
-// case (R7, rule 17 of its plan), which runs on a child of T while T is in the workflow and ends its
+// 17, 18, 14, 19, 24 and 20, then the root's (11) and the member's retro it leaves open (10), then 21,
+// then the parked roots (12, 22 on R2, and 13), then 23 on R4. Steps 15 and 16 are the plan's after
+// INFRA-3570's branch is merged in. Steps 19 to 23 are the tester's live probes of the fixes of
+// review rounds 1 to 4, which the architect made steps of the proof.
+// Step 24 is the owner's case, which runs on a child of T while T is in the workflow and ends its
 // retro within the step, so step 20's retro stays the last open one of T's tree.
 func TestTheRetroRunsAfterTheCloseLive(t *testing.T) {
 	fixtureenv.Live(t)
@@ -767,10 +767,10 @@ func (r *retroLive) todoDropsHeldTask() {
 // task names handoff_complete.
 const ownersRetroCall = "complete_step, step 0"
 
-// owners-retro-after-close (step 24, R7 of dispatch://INFRA-4382, rule 17's form (A)): T's architect
-// gives another child the owner's plan `tester` before the daemon records it (ownersPlan): a task
-// with no step of the type implementation, whose retro its owner, the child's own architect, does
-// (record.PlaceWorker). A person's todo under T starts its first step in testing beside its own
+// owners-retro-after-close (step 24): T's architect gives another child the owner's plan `tester`
+// before the daemon records it (ownersPlan): a task with no step of the type implementation, whose
+// retro its owner, the child's own architect, does (record.PlaceWorker). A person's todo under T
+// starts its first step in testing beside its own
 // architect, which the driver registers and readies, and its tester takes its task; a person then
 // closes the child before its retro. The close tells the owner the retro after the close as exactly
 // one owner-step on the owner's role topic, of task a's retro (step 0) at its run's count of starts,

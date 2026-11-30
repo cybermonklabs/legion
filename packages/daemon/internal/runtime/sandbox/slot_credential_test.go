@@ -32,6 +32,9 @@ type checkingLauncher struct {
 	sent   []shimwire.Frame
 	asked  chan shimwire.LauncherCredentialCheck
 	writer *shimwire.Writer
+	// conn is the launcher's end of its connection, which a case closes as a pod's replacement
+	// closes its launchers'.
+	conn net.Conn
 }
 
 // connectChecking connects a checkingLauncher of token's slot from its issue's pod in place of the
@@ -61,7 +64,7 @@ func (l *checkingLauncher) connect(t *testing.T, g *rig, token claim.Token, chec
 		LauncherID: "checking-" + string(token), PodUID: string(pod.UID), CredentialWait: true, CredentialCheck: checks,
 	})
 	t.Cleanup(func() { _ = client.Close() })
-	l.writer = shimwire.NewWriter(client)
+	l.writer, l.conn = shimwire.NewWriter(client), client
 	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
 	go func() {
 		_ = l.writer.WriteFrame(shimwire.LauncherState{})
@@ -169,7 +172,8 @@ func storeOwner(g *rig) {
 // Once ActsAs gives the architect no other role, as when its step ended and no other act of the
 // owner's runs, the write puts the review App's back. A launcher whose hello says it answers no
 // check is sent none: the write still happens, and the answer is runtime.ErrAwaitsPodUpdate, which
-// only the pod's update round or its release ends.
+// the pod's update round ends, the round the daemon opens for the act that waits on it
+// (runtime.DriftCredentialCheck).
 func TestASlotSaysWhenItsFilesHoldTheCredential(t *testing.T) {
 	t.Parallel()
 	var acting atomic.Value
@@ -268,8 +272,9 @@ func TestASlotSaysWhenItsFilesHoldTheCredential(t *testing.T) {
 // A slot's launcher whose hello does not say it answers a credential check
 // (shimwire.LauncherHello.CredentialCheck), a launcher of an image before the check, is sent no
 // check, since it would end its connection on a frame it does not know: SlotHoldsCredential
-// answers runtime.ErrAwaitsPodUpdate, which only the pod's update round or its release ends. A
-// launcher whose hello names it is sent the check, and its answer is the read's.
+// answers runtime.ErrAwaitsPodUpdate, and SlotChecksCredential names the pod, whose update round
+// the act waiting on it opens (runtime.DriftCredentialCheck). A launcher whose hello names it is
+// sent the check, and its answer is the read's; SlotChecksCredential names no pod for it.
 //
 // The control: credentialChecker that answers that a check is possible whatever the hello said
 // sends the first launcher a check.
@@ -291,15 +296,70 @@ func TestASlotOfALauncherThatCannotCheckAwaitsThePodsUpdate(t *testing.T) {
 			launcher := connectChecking(t, g, rootToken, tc.checks, staticCredentialToken(claim.RoleArchitect))
 			err := g.r.SlotHoldsCredential(g.ctx, rootToken, claim.RoleArchitect)
 			checks := launcher.checks()
+			pod, checking, checkErr := g.r.SlotChecksCredential(testTree, claim.Agent(claim.RoleArchitect))
+			if checkErr != nil {
+				t.Fatalf("SlotChecksCredential of the architect's slot = %v", checkErr)
+			}
 			if !tc.checks {
 				if !errors.Is(err, runtime.ErrAwaitsPodUpdate) || len(checks) != 0 {
 					t.Fatalf("SlotHoldsCredential through a launcher that answers no check = %v, sending the checks %+v; want runtime.ErrAwaitsPodUpdate and no check",
 						err, checks)
 				}
+				if want := string(g.pod(SandboxName(rootToken)).UID); checking || pod != want {
+					t.Fatalf("SlotChecksCredential of a launcher that answers no check = %q, %t; want the pod %q and false", pod, checking, want)
+				}
 				return
 			}
 			if err != nil || len(checks) != 1 {
 				t.Fatalf("SlotHoldsCredential through a launcher that answers a check = %v, sending the checks %+v; want nil after one check", err, checks)
+			}
+			if !checking || pod != "" {
+				t.Fatalf("SlotChecksCredential of a launcher that answers a check = %q, %t; want no pod and true", pod, checking)
+			}
+		})
+	}
+}
+
+// A check that reaches no answer is the wait for the slot's files (runtime.ErrSlotCredentialPending),
+// not a failure of the read: the launcher's connection closes before it answers, as the launchers of
+// a pod being replaced close theirs, or the read's context ends first, as at the bound of apiTimeout
+// each ask is held to (call). The row that asked waits on its backoff, and its next ask reaches the
+// launcher that connects then.
+//
+// The control: an answer that carries Error is a failure of the read, which is no wait.
+func TestACheckThatReachesNoAnswerWaits(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		end   func(l *checkingLauncher, check shimwire.LauncherCredentialCheck, cancel context.CancelFunc)
+		waits bool
+	}{
+		{name: "the launcher's connection closes before it answers", waits: true,
+			end: func(l *checkingLauncher, _ shimwire.LauncherCredentialCheck, _ context.CancelFunc) {
+				_ = l.conn.Close()
+			}},
+		{name: "the read's context ends before an answer comes", waits: true,
+			end: func(_ *checkingLauncher, _ shimwire.LauncherCredentialCheck, cancel context.CancelFunc) { cancel() }},
+		{name: "control: the launcher answers with Error",
+			end: func(l *checkingLauncher, check shimwire.LauncherCredentialCheck, _ context.CancelFunc) {
+				_ = l.writer.WriteFrame(shimwire.LauncherCredentialCheckResult{ID: check.ID, Error: "the gh file is not under the slot's gh directory"})
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var acting atomic.Value
+			g := newRig(t, nil, actingOwner(&acting))
+			g.spawn(rootSpec(t))
+			storeOwner(g)
+			scripted := connectScripted(t, g, rootToken)
+			ctx, cancel := context.WithCancel(g.ctx)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- g.r.SlotHoldsCredential(ctx, rootToken, claim.RoleArchitect) }()
+			tc.end(scripted, testwait.Receive(t, "the check the read sends", scripted.asked), cancel)
+			err := testwait.Receive(t, "the read", done)
+			if waits := errors.Is(err, runtime.ErrSlotCredentialPending) && errors.Is(err, wait.ErrWaiting); waits != tc.waits || err == nil {
+				t.Fatalf("SlotHoldsCredential where %s = %v; want a wait that is runtime.ErrSlotCredentialPending: %t", tc.name, err, tc.waits)
 			}
 		})
 	}

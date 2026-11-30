@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -69,7 +71,9 @@ func (r *outbox) ownerSlotFor(ctx context.Context, row record.OutboxRow, owner c
 	if err != nil {
 		return err
 	}
-	if !r.sameApp(ctx, row.Issue, slot, role) {
+	if same, err := r.sameApp(ctx, row.Issue, slot, role); err != nil {
+		return err
+	} else if !same {
 		return fmt.Errorf("%w: %s's %s %d of %s waits for its slot to act as %s, and it acts as %s", waits, owner, what, row.ID, row.Issue, role, slot)
 	}
 	return r.slotHoldsApp(ctx, row, owner, role, waits, what)
@@ -85,18 +89,29 @@ func (r *outbox) ownerSlotFor(ctx context.Context, row record.OutboxRow, owner c
 // flight waits in the runtime for that launch's own end, the runtime making no write of a slot whose
 // start waits for the token its launch wrote, and where the row's context ends first it is a wait
 // (runtime.ErrSlotCredentialPending). A wait holds the row on its backoff, wrapped in waits, the
-// wait of the row's kind (errNoticeWaits for a notice), and what names the row in it. A pod whose
-// launcher cannot say (runtime.ErrAwaitsPodUpdate) holds the row the same way for an App of another
-// role, and holds nothing for the owner's own App, which the slot of a pod built before the slot's
-// write held from its launch; a slot that answers its files do not hold the owner's own App yet
-// (runtime.ErrSlotCredentialPending) holds the row until they do. Any other failure is the row's
-// error. A runtime that holds no slots writes none and holds nothing.
+// wait of the row's kind (errNoticeWaits for a notice), and what names the row in it. A slot that
+// answers its files do not hold the owner's own App yet (runtime.ErrSlotCredentialPending) holds the
+// row until they do. Any other failure is the row's error. A runtime that holds no slots writes none
+// and holds nothing.
+//
+// A pod whose launcher cannot say (runtime.ErrAwaitsPodUpdate), a launcher of an image before the
+// credential check, holds nothing for the owner's own App, which the slot of a pod built before the
+// slot's write held from its launch. For an App of another role it holds the row the same way as a
+// wait, and records the wait (supervisor.slotChecks): no launcher of that pod will ever answer, and
+// the row holds the pod from its idle release, so the update-round walk opens the pod's round for
+// the wait (ownerCheckDrift, runtime.DriftCredentialCheck), and the act is told once the pod that
+// replaces it answers the check. Until then the slot's Secret holds the act's App, which the write
+// here and the runtime's credential refresh both judge, and the owner is not told the act. Every
+// other answer of the check ends the wait it records.
 func (r *outbox) slotHoldsApp(ctx context.Context, row record.OutboxRow, owner claim.Token, role claim.Role, waits error, what string) error {
 	slots, ok := r.supervisor.deps.Runtime.(runtime.SlotCredentials)
 	if !ok {
 		return nil
 	}
-	own := r.ownApp(ctx, row.Issue, role)
+	own, err := r.ownApp(ctx, row.Issue, role)
+	if err != nil {
+		return err
+	}
 	if !own {
 		if err := slots.WriteSlotCredential(ctx, owner); errors.Is(err, wait.ErrWaiting) {
 			return fmt.Errorf("%w: %s's %s %d waits to write its slot for the App of %s: %w", waits, owner, what, row.ID, role, err)
@@ -104,16 +119,16 @@ func (r *outbox) slotHoldsApp(ctx context.Context, row record.OutboxRow, owner c
 			return fmt.Errorf("write %s's slot for the App of %s: %w", owner, role, err)
 		}
 	}
-	if err := slots.SlotHoldsCredential(ctx, owner, role); err != nil {
-		switch {
-		case own && errors.Is(err, runtime.ErrAwaitsPodUpdate):
-			return nil
-		case errors.Is(err, wait.ErrWaiting) || errors.Is(err, runtime.ErrAwaitsPodUpdate):
-			return fmt.Errorf("%w: %s's %s %d waits for its slot to hold the App of %s: %w", waits, owner, what, row.ID, role, err)
-		}
-		return fmt.Errorf("ask whether %s's slot holds the App of %s: %w", owner, role, err)
+	err = slots.SlotHoldsCredential(ctx, owner, role)
+	checkless := errors.Is(err, runtime.ErrAwaitsPodUpdate)
+	r.supervisor.slotChecks.asked(owner, checkless && !own, time.Now())
+	switch {
+	case err == nil || own && checkless:
+		return nil
+	case errors.Is(err, wait.ErrWaiting) || checkless:
+		return fmt.Errorf("%w: %s's %s %d waits for its slot to hold the App of %s: %w", waits, owner, what, row.ID, role, err)
 	}
-	return nil
+	return fmt.Errorf("ask whether %s's slot holds the App of %s: %w", owner, role, err)
 }
 
 // retroSteps is the plan rows of the one task of the run that owes issue's owner its retro
@@ -139,22 +154,37 @@ func (r *outbox) retroSteps(ctx context.Context, issue string) ([]record.PlanSte
 
 // ownApp is whether role acts as the App of the owner's own role, the architect's, on issue
 // (sameApp): the App the owner's slot holds whenever the owner does no other act.
-func (r *outbox) ownApp(ctx context.Context, issue string, role claim.Role) bool {
+func (r *outbox) ownApp(ctx context.Context, issue string, role claim.Role) (bool, error) {
 	return r.sameApp(ctx, issue, role, claim.RoleArchitect)
 }
 
-// sameApp is whether roles a and b act as one App on issue (appauth.RoleApps.Of). A role whose App
-// cannot be read is not known to share one, so the slot is written and asked for it.
-func (r *outbox) sameApp(ctx context.Context, issue string, a, b claim.Role) bool {
+// sameApp is whether roles a and b act as one App on issue (appauth.RoleApps.Of). A role that acts
+// as no App there (appauth.ErrRoleNotDefined) shares none. A read of the issue's plan that fails is
+// the error, and no answer: the row that asked is retried on its backoff, so no write-back finishes
+// with no write, and no act is told, on a read that failed for a moment.
+func (r *outbox) sameApp(ctx context.Context, issue string, a, b claim.Role) (bool, error) {
 	if a == b {
-		return true
+		return true, nil
 	}
-	appA, err := r.roleApps.Of(ctx, issue, a)
+	appA, err := r.appOf(ctx, issue, a)
+	if err != nil || appA == "" {
+		return false, err
+	}
+	appB, err := r.appOf(ctx, issue, b)
+	return err == nil && appA == appB, err
+}
+
+// appOf is the App role acts as on issue (appauth.RoleApps.Of), and "" for a role that acts as
+// none there (appauth.ErrRoleNotDefined). A read that fails is its error.
+func (r *outbox) appOf(ctx context.Context, issue string, role claim.Role) (appauth.AppRole, error) {
+	app, err := r.roleApps.Of(ctx, issue, role)
+	if errors.Is(err, appauth.ErrRoleNotDefined) {
+		return "", nil
+	}
 	if err != nil {
-		return false
+		return "", fmt.Errorf("read the App of %s on %s: %w", role, issue, err)
 	}
-	appB, err := r.roleApps.Of(ctx, issue, b)
-	return err == nil && appA == appB
+	return app, nil
 }
 
 // slotCredential runs a supervise row slot_credential of issue, which the end of each act its
@@ -171,7 +201,27 @@ func (r *outbox) sameApp(ctx context.Context, issue string, a, b claim.Role) boo
 // slot is written once at that end too, and a write-back queued before that act never undoes the
 // App the owner is told it holds. Notices to the owner queued after the row wait for it
 // (deliverNotice). A runtime that holds no slots has nothing to write.
-func (r *outbox) slotCredential(ctx context.Context, issue string, payload record.SuperviseRequest) error {
+//
+// A write-back whose attempts all fail would hold every later notice to the owner, a catch-up
+// among them, for as long as the failure lasts: a render of the owner's own App the runtime cannot
+// make, such as an App whose installation left the repository's owner, fails on every attempt. So
+// the row makes slotWriteBackAttempts attempts at most, and the failure of its last is one no retry
+// repairs (slotWriteBackDropped, permanentRefusal): the row is finished with the line that names why
+// (slotWriteBackDroppedLine), and the notices queued after it go on. The slot then holds whatever
+// App it held, until a write that judges it again: the runtime's credential refresh at each of its
+// ticks, which writes the App runtime.SlotRole answers, the write of the owner's next act of another
+// App, or its next launch. An owner-step of the owner's own App still waits for the slot's gh files
+// to hold that App (ownerSlotHolds).
+func (r *outbox) slotCredential(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
+	err := r.writeBack(ctx, row.Issue, payload)
+	if err == nil || row.Attempts+1 < slotWriteBackAttempts {
+		return err
+	}
+	return slotWriteBackDropped{attempts: row.Attempts + 1, err: err}
+}
+
+// writeBack is one attempt of a slot_credential row of issue (slotCredential).
+func (r *outbox) writeBack(ctx context.Context, issue string, payload record.SuperviseRequest) error {
 	slots, ok := r.supervisor.deps.Runtime.(runtime.SlotCredentials)
 	if !ok {
 		return nil
@@ -180,13 +230,37 @@ func (r *outbox) slotCredential(ctx context.Context, issue string, payload recor
 	if err != nil {
 		return err
 	}
-	if !r.ownApp(ctx, issue, role) {
+	if own, err := r.ownApp(ctx, issue, role); err != nil {
+		return err
+	} else if !own {
 		return nil
 	}
 	if err := slots.WriteSlotCredential(ctx, payload.Claim); err != nil {
 		return fmt.Errorf("write %s's slot back to its own App: %w", payload.Claim, err)
 	}
 	return nil
+}
+
+// slotWriteBackAttempts is the most attempts a slot_credential row makes (slotCredential). On the
+// row's backoff (record.RetryBackoff) its last comes about four minutes after its first: a short
+// outage of the API server or of the store passes within it, and a failure that lasts holds the
+// owner's later notices that long, not for ever.
+const slotWriteBackAttempts = 10
+
+// slotWriteBackDroppedLine is the line of a slot_credential row that finished with its slot not
+// written back, its last attempt failed (slotWriteBackDropped, finishRefused).
+const slotWriteBackDroppedLine = "outbox write-back of an owner's slot dropped after its last attempt; later notices to the owner no longer wait for it, and the slot holds its App until the runtime's credential refresh or the owner's next act or launch writes it"
+
+// slotWriteBackDropped is the failure of the last attempt of a slot_credential row
+// (slotWriteBackAttempts), which permanentRefusal reads as one no retry repairs. It wraps nothing, so
+// a last attempt that was a wait is no wait either: settle finishes the row rather than retry it.
+type slotWriteBackDropped struct {
+	attempts int
+	err      error
+}
+
+func (e slotWriteBackDropped) Error() string {
+	return fmt.Sprintf("the write-back made %d attempts, and the last failed: %v", e.attempts, e.err)
 }
 
 // slotWritePending is whether the outbox still holds a write of owner's slot back to its own App

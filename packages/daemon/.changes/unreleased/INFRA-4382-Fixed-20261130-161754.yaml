@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  An owner's act that waits on a launcher built before the credential check, a step, its retro
+  or a merge forward asked of it as another App than its own, opens the pod's update round at
+  once through a new drift kind, `credential_check`, which drains, so it no longer waits for
+  ever. A write of the owner's own App back to its slot that never succeeds is given up after
+  ten attempts, with an error line naming the claim and the last error, so the notices behind it
+  to the architect go on. A failed read of a plan role's App makes the write-back retry, and a
+  launcher connection that closes during the credential check is read as the wait it is.
+time: 2026-11-30T16:17:54Z
+custom:
+    Issue: INFRA-4382

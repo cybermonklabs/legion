@@ -74,11 +74,14 @@ func (r *Runtime) WriteSlotCredential(ctx context.Context, token claim.Token) er
 // once it is written for role (renderSlot, which writes nothing) and asks the slot's launcher,
 // once, whether the slot's gh files hold that token now (shimwire.LauncherCredentialCheck). It
 // answers nil once they do; runtime.ErrSlotCredentialPending, a wait, while the Secret or the
-// files hold another credential, the issue has no live pod, or no launcher of the slot is
-// connected from it; and runtime.ErrAwaitsPodUpdate where the slot's launcher said in its hello it
-// answers no check, a launcher of an image before the check, which only the pod's update round or
-// its release replaces. A slot whose gh acts as nobody, and a runtime with no credential function,
-// hold nothing to wait for.
+// files hold another credential, the issue has no live pod, no launcher of the slot is connected
+// from it, or the ask reaches no answer: the launcher's connection closes before it answers, as the
+// launchers of a pod being replaced close theirs, or no answer comes within apiTimeout or ctx; and
+// runtime.ErrAwaitsPodUpdate where the slot's launcher said in its hello it answers no check, a
+// launcher of an image before the check, which the pod's update round replaces (the daemon's
+// ownerCheckDrift opens it for the act that waits). A launcher that answers with Error, or with
+// another frame, is a failure of the read. A slot whose gh acts as nobody, and a runtime with no
+// credential function, hold nothing to wait for.
 func (r *Runtime) SlotHoldsCredential(ctx context.Context, token claim.Token, role claim.Role) error {
 	if r.gitHubCredential == nil {
 		return nil
@@ -125,7 +128,7 @@ func (r *Runtime) SlotHoldsCredential(ctx context.Context, token claim.Token, ro
 	answer, _, err := r.launchers.requestSession(asking, session, check, check.ID)
 	cancel()
 	if err != nil {
-		return fmt.Errorf("ask the launcher of %s what its slot's gh files hold: %w", token, err)
+		return fmt.Errorf("ask the launcher of %s what its slot's gh files hold: %w: %w", token, err, runtime.ErrSlotCredentialPending)
 	}
 	result, ok := answer.(shimwire.LauncherCredentialCheckResult)
 	switch {
