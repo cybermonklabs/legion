@@ -135,7 +135,8 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	add(claudelaunch.SessionVariable, claude, false)
 	add(runtime.SessionExclusiveVariable, "Legion's runtime sets on every launch that resumes a recorded Oh My Pi session, to hold it to that session", false)
 	// The settings overlays are this runtime's to compose, from the operator's own pod env and the
-	// role's own files (roleOperatorEnv): the operator sets the pod's value, which is where its own
+	// role's own files (roleOperatorEnv), or in a pod a launch keeps from the entries that pod was
+	// made with and can be shown to hold: the operator sets the pod's value, which is where its own
 	// overlays come from, but a provider key of that name would be exported over a value every
 	// role's agent already starts with. They are a composed name, and are named here, before the
 	// loop over composed, so the refusal says what they are composed from.

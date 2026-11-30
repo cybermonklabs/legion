@@ -99,12 +99,16 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // unpushed on it (INFRA-484). A launch into a drifted pod is therefore an ordinary launch, the
 // install of a stale-plugin pair (spec.Plugins, LEGION-164) included, which brings this launch's
 // agent onto the current plugin without a fresh pod. Its role is started as the kept pod was
-// built, from the volumes and mounts of that pod's own stored template (keptBy, keptPod) and not
-// from the configuration as it now reads: two of those drift facets, the broker's enrollment and
-// the role's overlays, are named in the role's own start command, and a process started against
-// what its pod cannot carry refuses to run, never registers, and so never answers a round. A pod
-// whose template says nothing this daemon can read is replaced at the launch instead, as every
-// drifted pod was before the round.
+// built and not as the configuration now reads: two of those drift facets, the broker's
+// enrollment and the role's overlays, are named in the role's own start command, and a process
+// started against what its pod cannot carry refuses to run, never registers, and so never answers
+// a round. The enrollment is read from the volumes of that pod's own stored template (keptBy,
+// keptPod), and the role's PI_CONFIG_FILES is the entries the pod's record says it was made with
+// (settingsOverlaysAnnotation; the configuration's, for a pod with no record), then its unit's
+// arms' files, each where the pod can be shown to hold it (keptOverlays, overlayHolding). A
+// launch that leaves any entry out says so in one line once its start is sent. A pod whose
+// template says nothing this daemon can read is replaced at the launch instead, as every drifted
+// pod was before the round.
 //
 // Such a pod is kept unless the update round over it is over by the daemon's rule for a round with
 // no process in its pod (Options.RoundPodEnds, dispatch://INFRA-4109 R7): no role process runs in
@@ -388,12 +392,13 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if !replace {
 		// The pod is kept, so this role is started as that pod was built rather than as the
 		// configuration now reads (keptBy): a drifted pod carries neither an enrollment nor an
-		// overlay the configuration gained after it was created, and a start naming either would
-		// refuse to run and never register — never working in a pod kept until its release, nor
-		// answering a round over drift that breaks the pod (INFRA-484). Where the stored template
-		// says nothing the daemon can read, it cannot tell what the pod carries, and the launch
-		// replaces the pod where it stands, which is what every launch into a drifted pod did
-		// before the round existed.
+		// overlay mount the configuration gained after it was created, and a start naming either
+		// would refuse to run and never register — never working in a pod kept until its release,
+		// nor answering a round over drift that breaks the pod (INFRA-484). So the role is told the
+		// overlays the pod was made with that it can be shown to hold (keptOverlays). Where the
+		// stored template says nothing the daemon can read, it cannot tell what the pod carries, and
+		// the launch replaces the pod where it stands, which is what every launch into a drifted pod
+		// did before the round existed.
 		kept, readable := r.keptBy(s, string(pod.UID), l)
 		if !readable {
 			replace = true
@@ -681,7 +686,9 @@ func (r *Runtime) launchTaken(ctx context.Context, l launch, s *sandbox, pod *co
 // keptBy is what the live pod podUID of the Sandbox read as s was built with, for the role l starts
 // in it: the enrollment decision for that role in that pod (enrollsIn, which reads the broker's
 // volumes the pod carries), the settings overlays its role is told there and the arms it runs in
-// (keptOverlays), the session store it was built under
+// (keptOverlays: the entries the pod's record holds, or for a pod with no record the
+// configuration's, then the files of its unit's arms, each where the pod can be shown to hold
+// it), the session store it was built under
 // (heldSessionStore, the URL file its generation is pointed at), and the leak check digest the pod
 // records (recordedLeakChecker: its template's, else the one this daemon pushed into it, the one
 // its install hashes to). A launch that keeps such a pod
@@ -737,8 +744,9 @@ const (
 	// names for the role, among the operator's entries or the role's own.
 	recordedOverlaySource = "recorded"
 	// overlayNotRecorded is why a launch that keeps a pod with a record leaves out an entry the
-	// configuration names and the record does not: the pod keeps the settings it was made with
-	// until its idle release, so the entry is not told even where the pod holds a file at it.
+	// configuration names and the record does not: the role is told the entries the pod was made
+	// for until the pod's idle release, so the entry is not told even where the pod holds a file
+	// at it.
 	overlayNotRecorded = "not in the pod's record"
 )
 

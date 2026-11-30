@@ -481,7 +481,9 @@ func (r *Runtime) movedInPod(pod *corev1.Pod, role claim.Role) []movedAddress {
 // (movedSessionStore), and the gh directories its gh volume projects (movedGhDirs). Each is fixed
 // for the pod's life, and each leaves the workers already in the pod running and able to reach
 // this daemon. In a pod a round covers each is drift of its own kind (driftedFacets, PodDrift):
-// the daemon opens a round for the kinds that break and keeps the pod for the kinds that drain.
+// the daemon opens a round for the kinds that break and keeps the pod for the kinds that drain,
+// where a launch starts its role as the pod was built (keptBy) — for the overlays, with the
+// entries the pod was made with that it can be shown to hold (keptOverlays).
 // The two facets whose worker cannot be reached at all are movedInPod's and are never a round's —
 // and for a pod no round covers (roundCovers), the project controller's today, so are these five:
 // no round is opened over such a pod, so movedInPod holds every facet there and its launch
@@ -737,15 +739,19 @@ func ghDirsName(dirs []string) string {
 // not the deepest mount at or above the file in that container as a role sees it (an issue pod's
 // HomeMountsDir view mapped back to the image's home): another volume, sub_path or mount path, a
 // mount that hides it there or none at all, or a volume of that name filled from another ConfigMap
-// or Secret, or projecting other items (movedOverlay). Every role of the pod reports the same
-// move, as for the secrets broker's enrollment, so the whole pod is replaced at the boot's
-// re-adoption of any role running in it, or, with none running, at the first launch into it; a
-// named role's next generation is started with the file in its PI_CONFIG_FILES (roleOperatorEnv),
-// on which its Oh My Pi would refuse to start in the old pod — unless the launch keeps that pod,
-// which starts the role with the overlays the pod does hold (heldRoleOverlays).
+// or Secret, or projecting other items (movedOverlay). It is the drift of a role's overlays
+// (runtime.DriftRoleOverlays, driftedFacets), and every role of the pod reports the same move, as
+// for the secrets broker's enrollment. In an issue pod, which a round covers, it drains: no round
+// opens for it and no launch replaces the pod, a launch that keeps the pod tells its role the
+// entries the pod was made with that it can be shown to hold (keptOverlays), and the file reaches
+// the issue's next pod. In the controller's pod, which no round covers, it is a moved address
+// (movedInPod): the pod is replaced at the boot's re-adoption of the controller running in it, or,
+// with none running, at the first launch into it, and the controller's next generation is started
+// with the file in its PI_CONFIG_FILES (roleOperatorEnv).
 //
-// It is asked of a running pod's spec and of a Sandbox's stored pod template alike: the template
-// is the pod's own build, which is what a launch that keeps the pod reads.
+// It reads a running pod's spec. What a launch that keeps a pod tells its role is read from the
+// pod's stored template by the held test (overlayHolding) instead, which compares nothing with the
+// configuration's mounts.
 func (r *Runtime) movedRoleOverlays(pod corev1.PodSpec, role claim.Role) (movedAddress, bool) {
 	if len(r.roleConfigFiles) == 0 && len(r.variantFiles) == 0 {
 		return movedAddress{}, false
@@ -849,6 +855,9 @@ func roleMounts(pod corev1.PodSpec, role claim.Role) ([]corev1.VolumeMount, bool
 // compared, so the fields the API server defaults on a stored volume never read as a move. A file
 // no operator mount holds is never moved: the daemon has no mount to compare it by, and a
 // configuration naming one is refused before the runtime is built (config's checkRoleConfigMount).
+// Its one caller is the drift, movedRoleOverlays: a moved file is not a file the pod lacks, since
+// a volume whose items or sub_path changed may still hold it, and what a kept pod's role is told
+// is the held test's (overlayHolding).
 func (r *Runtime) movedOverlay(seen []corev1.VolumeMount, volumes []corev1.Volume, file string) (held, want string, moved bool) {
 	holder := holderMount(r.pod.VolumeMounts, file)
 	if holder == nil {
@@ -1183,9 +1192,9 @@ func sessionStoreInPod(spec *corev1.PodSpec) string {
 // the writer audience too where the pod carries them, so each still names a store of its own
 // (sessionStoreName).
 //
-// It is asked of a running pod's spec and of a Sandbox's stored pod template alike, as
-// movedRoleOverlays is: the template is the pod's own build, which is what a launch that keeps
-// the pod reads to tell its role the URL file that pod can actually give it (keptBy, keptPod).
+// It is asked of a running pod's spec (sessionStoreInPod) and of a Sandbox's stored pod template
+// alike: the template is the pod's own build, which is what a launch that keeps the pod reads to
+// tell its role the URL file that pod can actually give it (keptBy, keptPod).
 func heldSessionStore(pod corev1.PodSpec) (ompsessions.StoreKind, string, []string) {
 	for _, volume := range pod.Volumes {
 		if volume.Name != providersVolume || volume.Secret == nil {
