@@ -41,8 +41,10 @@ func TestTheReadBackOfAMoveIntoAParentNamesNoBlockRemoved(t *testing.T) {
 			if markdown := documentMarkdown(t, handler, issue.PrimaryArtifactID); !strings.Contains(markdown, test.holds) {
 				t.Fatalf("document after the move = %q, want it to hold %q", markdown, test.holds)
 			}
-			if strings.Contains(edited.Written, moved+" paragraph: removed") {
-				t.Fatalf("written = %q, want no line saying the moved paragraph %s was removed: the document holds it", edited.Written, moved)
+			// The read-back names a block by its id only on a line that names the block, so the moved
+			// paragraph's id anywhere in it is such a line: the document holds the paragraph.
+			if strings.Contains(edited.Written, moved) {
+				t.Fatalf("written = %q, want no line naming the moved paragraph %s: the document holds it", edited.Written, moved)
 			}
 			if !strings.Contains(edited.Written, test.holds) {
 				t.Fatalf("written = %q, want the parent the block landed in, holding it: %q", edited.Written, test.holds)

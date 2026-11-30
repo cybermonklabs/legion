@@ -157,7 +157,7 @@ async function listDocumentBlocks(
  * The token the refusal gives is one to compare with the token the caller's own read listed,
  * never one to send, and Dispatch's refusal says how to answer it (`unguardedReason` in
  * packages/envoy/internal/dispatch/docs/edits.go). Every other error is returned as it is, so a
- * refusal naming no such block, an older server's among them, reads as it always did.
+ * refusal naming no such block, an older server's among them, reads as Dispatch wrote it.
  */
 function withUnguardedBlocks(error: unknown): unknown {
   if (!dispatchAnswered(error, 409) || error.code !== "PRECONDITION_FAILED") return error;
@@ -273,7 +273,7 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
   // it carries now (withUnguardedBlocks). The guard may still have covered one, through a block it
   // names that holds it, so the line says only that the guard did not name it, and gives its
   // token to compare with the one the caller's own read listed. An edit under no block guard, or
-  // an older server, carries none, and the result reads as it always did.
+  // an older server, carries none, and the result then prints no Block guard line.
   const unguarded = edited.unguarded_blocks ?? [];
   const unguardedLines =
     unguarded.length === 0

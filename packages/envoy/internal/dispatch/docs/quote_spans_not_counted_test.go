@@ -78,7 +78,7 @@ func TestAQuoteWithOneMatchInsideABlockAppliesWhateverSpansItAlsoHas(t *testing.
 	}
 }
 
-// A quote whose only matches run across blocks is refused as spanning blocks, as it was: at
+// A quote whose only matches run across blocks is refused as spanning blocks: at
 // version 51 neither `v46). The` nor `v46). The errors` is inside one block.
 func TestAQuoteWhoseOnlyMatchesSpanBlocksIsRefusedAsSpanningThem(t *testing.T) {
 	t.Parallel()

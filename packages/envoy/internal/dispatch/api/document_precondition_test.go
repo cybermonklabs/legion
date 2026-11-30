@@ -647,7 +647,7 @@ func TestAMarkerDeleteUnderNoGuardRemovesTheWholeItem(t *testing.T) {
 // A delete of an item's whole text with no list marker, under a guard on that paragraph alone, is
 // taken, with the nested list as it was read and after another writer changed a nested item: the
 // item's one nested list takes its place, so the delete removes the item's text alone and keeps
-// every nested item, the other writer's change included, as main does, and its answer names no
+// every nested item, the other writer's change included, and its answer names no
 // block.
 func TestATextDeleteThatHoistsANestedListIsTakenUnderAGuardOnItsParagraph(t *testing.T) {
 	t.Parallel()
