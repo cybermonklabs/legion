@@ -143,10 +143,11 @@ test("CopyButton reports a failure when neither clipboard path can copy", async 
   }
 });
 
-// Inside `NoTooltips` a copy gives a focus on the body back only to the control `copyText`'s
-// fallback box took it from. Here the clipboard answers, so no box ever runs: the reader moves to
-// another control while the write is out, and a live update takes that control away, which drops
-// the focus to the body. The copy landing leaves it there, and the copy button takes no focus.
+// Inside `NoTooltips` a copy gives a focus on the body back only where `copyText`'s fallback box
+// took it, and only where the reader did not move on first. Here the clipboard answers, so no box
+// ever runs: the reader moves to another control while the write is out, and a live update takes
+// that control away, which drops the focus to the body. The copy landing leaves it there, and the
+// copy button takes no focus.
 test("inside NoTooltips a copy that lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
   const user = userEvent.setup();
   const written = Promise.withResolvers<void>();
@@ -176,8 +177,9 @@ test("inside NoTooltips a copy that lands after a live update took away the cont
 
 // The row above, with a clipboard that refuses the write once the live update has taken the
 // control away, so `copyText` copies through its fallback: the box takes the focus from the body,
-// where the live update left it, and leaves the page. The box took the focus from no control, so
-// the copy gives none back: the focus stays on the body, and the copy button takes none.
+// where the live update left it, and leaves the page. The reader moved the focus off the copy
+// button before the box ran, so the body is the live update's, and the copy gives the focus to no
+// control: it stays on the body, and the copy button takes none.
 test("inside NoTooltips a copy whose clipboard refuses after a live update took away the control the reader moved to leaves the focus on the body", async () => {
   const user = userEvent.setup();
   const refused = Promise.withResolvers<void>();
@@ -201,6 +203,93 @@ test("inside NoTooltips a copy whose clipboard refuses after a live update took 
         expect(await view.findByText("Copied", { exact: true })).toBeTruthy();
         expect(commands).toEqual([{ boxFocused: true, command: "copy" }]);
         expect(document.activeElement).toBe(document.body);
+      } finally {
+        view.unmount();
+      }
+    });
+  });
+});
+
+// The reader's own copy gives its focus back even where the fallback box takes it from the body.
+// Safari focuses no button a pointer press lands on, so its press of the copy button leaves the
+// focus on the body from the press on, and where the clipboard then refuses, the box takes the
+// focus from the body and leaves the page. No element took the focus between the press and the
+// box, so the loss is the copy's own, and the focus goes back to the copy button. The press here
+// is a click whose `mousedown` default, the move of the focus to the button, is prevented, and the
+// row checks that the focus was on the body as the click landed.
+test("inside NoTooltips a pointer press of copy, as Safari makes it, whose clipboard refuses gives the focus back to the copy button", async () => {
+  const user = userEvent.setup();
+  const refused = Promise.withResolvers<void>();
+  const writeText = spyOn({ writeText: () => refused.promise }, "writeText");
+  await withCopyFallback(async (commands) => {
+    await withClipboard({ writeText }, async () => {
+      const view = render(copyBeside(false));
+      try {
+        const button = view.getByRole("button", { name: "Copy issue key LEGION-2" });
+        const focusAtClick: (Element | null)[] = [];
+        button.addEventListener("mousedown", (event) => event.preventDefault(), { once: true });
+        button.addEventListener("click", () => focusAtClick.push(document.activeElement), {
+          capture: true,
+          once: true,
+        });
+        expect(document.activeElement).toBe(document.body);
+        await user.click(button);
+        expect(focusAtClick).toEqual([document.body]);
+        await waitFor(() => expect(writeText).toHaveBeenCalledWith("LEGION-2"));
+        expect(button).toHaveAttribute("aria-disabled", "true");
+        expect(document.activeElement).toBe(document.body);
+
+        await act(async () => refused.reject(new Error("denied")));
+        expect(await view.findByText("Copied", { exact: true })).toBeTruthy();
+        expect(commands).toEqual([{ boxFocused: true, command: "copy" }]);
+        expect(document.activeElement).toBe(button);
+      } finally {
+        view.unmount();
+      }
+    });
+  });
+});
+
+// A press elsewhere is the reader moving on too, though it sends no focus: a click on plain text
+// drops the focus to the body with no `focusin`. The reader presses the copy button with Enter
+// and, while the write is out, clicks on plain text beside it; the clipboard then refuses, and
+// the box takes the focus from the body the click left it on. The reader moved before the box
+// ran, so the focus stays on the body, and the copy button takes none.
+test("inside NoTooltips a copy whose clipboard refuses after the reader clicked on plain text leaves the focus on the body", async () => {
+  const user = userEvent.setup();
+  const refused = Promise.withResolvers<void>();
+  const writeText = spyOn({ writeText: () => refused.promise }, "writeText");
+  await withCopyFallback(async (commands) => {
+    await withClipboard({ writeText }, async () => {
+      const view = render(
+        <NoTooltips>
+          <CopyButton value="LEGION-2" what="issue key" />
+          <p>Plain text</p>
+        </NoTooltips>
+      );
+      try {
+        const button = view.getByRole("button", { name: "Copy issue key LEGION-2" });
+        button.focus();
+        await user.keyboard("{Enter}");
+        await waitFor(() => expect(writeText).toHaveBeenCalledWith("LEGION-2"));
+        expect(button).toHaveAttribute("aria-disabled", "true");
+
+        const focusedDuringClick: (EventTarget | null)[] = [];
+        const noteFocus = (event: FocusEvent) => focusedDuringClick.push(event.target);
+        document.addEventListener("focusin", noteFocus);
+        try {
+          await user.click(view.getByText("Plain text", { exact: true }));
+        } finally {
+          document.removeEventListener("focusin", noteFocus);
+        }
+        expect(focusedDuringClick).toEqual([]);
+        expect(document.activeElement).toBe(document.body);
+
+        await act(async () => refused.reject(new Error("denied")));
+        expect(await view.findByText("Copied", { exact: true })).toBeTruthy();
+        expect(commands).toEqual([{ boxFocused: true, command: "copy" }]);
+        expect(document.activeElement).toBe(document.body);
+        expect(button).not.toHaveFocus();
       } finally {
         view.unmount();
       }
