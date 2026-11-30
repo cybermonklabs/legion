@@ -2,12 +2,13 @@ kind: Added
 body: |-
     The migration `20261130141605_deployment_roles` widens the role and phase checks, and an
     earlier release cannot read a row at `step` or of a role the deployment defines. Before a
-    rollback past this release, finish each issue whose plan names such a role, or take it out of
-    the workflow with a Dispatch status such as `backlog`: a `stop_task` holds the issue from
-    `step`, which the way back refuses. `docs/kubernetes.md`, "Rolling back the release whose
-    deployment defines roles", gives the way back. The migration
-    `20261130141611_observed_step_role` adds `issues.observed_step_role`, which each write of an
-    issue at `step` records the role of its step in, and its header gives its way back.
+    rollback past this release, with the daemon still running, finish each issue whose plan names
+    such a role, or take it out of the workflow with a Dispatch status such as `backlog`, which the
+    daemon writes done: a `stop_task` holds the issue from `step`, which the way back refuses.
+    `docs/kubernetes.md`, "Rolling back the release whose deployment defines roles", gives the way
+    back. The migration `20261130141611_observed_step_role` adds `issues.observed_step_role`, which
+    each write of an issue at `step` records the role of its step in, and its header gives its way
+    back.
 time: 2026-11-30T14:32:40Z
 custom:
     Issue: pr6515

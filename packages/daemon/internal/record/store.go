@@ -80,8 +80,8 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 // judgedTables is every table an admission judgement reads (blockers.JudgeLine over
 // ReadLineFacts): the issue records, the slots, the tree lifecycles, the design gates, the outbox
 // rows of the starts owed (OwedStarts), the Dispatch mirror with its claims (DispatchIssuesOf,
-// DispatchChildren), and the plan rows each issue's record reads the role of its running step
-// from (issueColumns' last column, Issue.StepRole). TestAnAdmissionJudgementReadsOnlyTheJudgedTables
+// DispatchChildren), and the plan rows each issue's record reads the role of the step its task
+// stands at from (issueColumns' last column, Issue.StepRole). TestAnAdmissionJudgementReadsOnlyTheJudgedTables
 // holds a judgement's reads to this list.
 var judgedTables = []string{"issues", "slots", "tree_lifecycles", "design_gates", "outbox", "dispatch_issues", "dispatch_claims",
 	"plan_tasks", "plan_steps"}
@@ -151,12 +151,17 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // AssignmentsFor), and nothing this release's daemon runs reads the columns but the back-fill of
 // 20261111045636_experiment_assignments. Its last column is no column of issues: it is the role
 // of the step the issue's task stands at (Issue.StepRole, pods.StepRoleSQL over the issue's key
-// and generation).
+// and generation). So issueColumns is no constant, and each statement that selects it is a
+// package variable built from it once (issueByKeySQL and those beside each reader below), never
+// text built again at every read.
 var issueColumns = `key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, claim_left, ` +
 	pods.StepRoleSQL("issues.key", "issues.generation")
 
+// issueByKeySQL is Issue's statement.
+var issueByKeySQL = "select " + issueColumns + " from issues where key = $1"
+
 func (s *Postgres) Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error) {
-	issue, err := scanIssue(tx.QueryRow(ctx, "select "+issueColumns+" from issues where key = $1", key))
+	issue, err := scanIssue(tx.QueryRow(ctx, issueByKeySQL, key))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -166,13 +171,23 @@ func (s *Postgres) Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, er
 	return issue, nil
 }
 
+// issuesSQL is Issues' statement.
+var issuesSQL = "select " + issueColumns + " from issues order by key"
+
 func (s *Postgres) Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error) {
-	issues, err := queryIssues(ctx, tx, "select "+issueColumns+" from issues order by key")
+	issues, err := queryIssues(ctx, tx, issuesSQL)
 	if err != nil {
 		return nil, fmt.Errorf("list issues: %w", err)
 	}
 	return issues, nil
 }
+
+// liveIssuesSQL is LiveIssues' statement.
+var liveIssuesSQL = "select " + issueColumns + ` from issues
+		where project = $1 and (phase <> 'done' or status = 'todo')
+		union all select ` + issueColumns + ` from issues
+		where project = $1 and phase = 'done' and status <> 'todo' and key in (select issue from slots)
+		order by key`
 
 // LiveIssues is every record of project that is not finished, by key: each not in phase done, each
 // set back to todo (a done root a person re-admits, a parked child of a live tree), and each done
@@ -181,16 +196,15 @@ func (s *Postgres) Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error) {
 // which admission's cap bounds, and never with the done records a project keeps for good; the
 // last comes through the slots, which the cap bounds too.
 func (s *Postgres) LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
-	issues, err := queryIssues(ctx, tx, "select "+issueColumns+` from issues
-		where project = $1 and (phase <> 'done' or status = 'todo')
-		union all select `+issueColumns+` from issues
-		where project = $1 and phase = 'done' and status <> 'todo' and key in (select issue from slots)
-		order by key`, project)
+	issues, err := queryIssues(ctx, tx, liveIssuesSQL, project)
 	if err != nil {
 		return nil, fmt.Errorf("list the live issues of project %s: %w", project, err)
 	}
 	return issues, nil
 }
+
+// issuesOfSQL is IssuesOf's statement.
+var issuesOfSQL = "select " + issueColumns + " from issues where project = $1 and key = any($2) order by key"
 
 // IssuesOf is the record of each of keys that is an issue of project, by key; a key with no record
 // is left out. No keys read nothing.
@@ -198,12 +212,15 @@ func (s *Postgres) IssuesOf(ctx context.Context, tx pgx.Tx, project string, keys
 	if len(keys) == 0 {
 		return []Issue{}, nil
 	}
-	issues, err := queryIssues(ctx, tx, "select "+issueColumns+" from issues where project = $1 and key = any($2) order by key", project, keys)
+	issues, err := queryIssues(ctx, tx, issuesOfSQL, project, keys)
 	if err != nil {
 		return nil, fmt.Errorf("read issues %v of project %s: %w", keys, project, err)
 	}
 	return issues, nil
 }
+
+// issuesByKeySQL is IssuesByKey's statement.
+var issuesByKeySQL = "select " + issueColumns + " from issues where key = any($1) order by key"
 
 // IssuesByKey is the record of each of keys, whatever its project, by key; a key with no record is
 // left out. No keys read nothing.
@@ -211,12 +228,21 @@ func (s *Postgres) IssuesByKey(ctx context.Context, tx pgx.Tx, keys []string) ([
 	if len(keys) == 0 {
 		return []Issue{}, nil
 	}
-	issues, err := queryIssues(ctx, tx, "select "+issueColumns+" from issues where key = any($1) order by key", keys)
+	issues, err := queryIssues(ctx, tx, issuesByKeySQL, keys)
 	if err != nil {
 		return nil, fmt.Errorf("read issues %v: %w", keys, err)
 	}
 	return issues, nil
 }
+
+// ancestorsOfSQL is AncestorsOf's statement.
+var ancestorsOfSQL = `with recursive chain as (
+			select key, parent from issues where project = $1 and key = any($2)
+			union
+			select above.key, above.parent from issues above
+				join chain on above.key = chain.parent and above.project = $1
+		)
+		select ` + issueColumns + ` from issues where project = $1 and key in (select key from chain) order by key`
 
 // AncestorsOf is the record of each of keys and of every issue above it on the chain of recorded
 // parents, by key order, for the issues of project; a key with no record contributes nothing. No
@@ -231,23 +257,20 @@ func (s *Postgres) AncestorsOf(ctx context.Context, tx pgx.Tx, project string, k
 	if len(keys) == 0 {
 		return []Issue{}, nil
 	}
-	issues, err := queryIssues(ctx, tx, `with recursive chain as (
-			select key, parent from issues where project = $1 and key = any($2)
-			union
-			select above.key, above.parent from issues above
-				join chain on above.key = chain.parent and above.project = $1
-		)
-		select `+issueColumns+` from issues where project = $1 and key in (select key from chain) order by key`, project, keys)
+	issues, err := queryIssues(ctx, tx, ancestorsOfSQL, project, keys)
 	if err != nil {
 		return nil, fmt.Errorf("read the issues above %v of project %s: %w", keys, project, err)
 	}
 	return issues, nil
 }
 
-func (s *Postgres) QueuedRootsUnder(ctx context.Context, tx pgx.Tx, key string) ([]Issue, error) {
-	issues, err := queryIssues(ctx, tx, "select "+issueColumns+` from issues
+// queuedRootsUnderSQL is QueuedRootsUnder's statement.
+var queuedRootsUnderSQL = "select " + issueColumns + ` from issues
 		where status = 'todo' and handed_over and key = tree and $1 = any(ancestry)
-		order by key`, key)
+		order by key`
+
+func (s *Postgres) QueuedRootsUnder(ctx context.Context, tx pgx.Tx, key string) ([]Issue, error) {
+	issues, err := queryIssues(ctx, tx, queuedRootsUnderSQL, key)
 	if err != nil {
 		return nil, fmt.Errorf("list the queued roots whose chain holds %s: %w", key, err)
 	}
@@ -272,6 +295,11 @@ func queryIssues(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]I
 	return issues, rows.Err()
 }
 
+// slottedIssuesSQL is SlottedIssues' statement.
+var slottedIssuesSQL = `select ` + issueColumns + ` from issues
+		join (select index, issue from slots) slot (slot_index, slot_issue) on slot.slot_issue = issues.key
+		where issues.project = $1 order by slot.slot_index, slot.slot_issue`
+
 // SlottedIssues is the record of each issue of project that holds an admission slot, in slot order
 // (index, then issue), in one read: what admission judges when it releases the slots a fact has
 // finished with (admit's releaseSlots), on every pass (the pass rule on admit's Admission.Apply)
@@ -281,9 +309,7 @@ func queryIssues(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]I
 // column scanIssue scans: the slots join is a derived table whose columns are renamed, so no
 // column of issueColumns is ambiguous.
 func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
-	rows, err := tx.Query(ctx, `select `+issueColumns+` from issues
-		join (select index, issue from slots) slot (slot_index, slot_issue) on slot.slot_issue = issues.key
-		where issues.project = $1 order by slot.slot_index, slot.slot_issue`, project)
+	rows, err := tx.Query(ctx, slottedIssuesSQL, project)
 	if err != nil {
 		return nil, fmt.Errorf("list the slotted issues of project %s: %w", project, err)
 	}
@@ -301,6 +327,39 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 	}
 	return issues, nil
 }
+
+// putIssueSQL is PutIssue's upsert, returning what Dispatch observes of the row it wrote
+// (observedIssueColumns) and the transaction's time. It embeds pods.StepRoleSQL, so it is no
+// constant: it is built once, here, and never again at a write.
+var putIssueSQL = `insert into issues (key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, hold_reason, dispatch_status, repo, default_branch, github_repo,
+		awaiting_ask, awaiting_gate_version, awaiting_artifact, awaiting_answered_at, awaiting_answered_by, awaiting_answered_detail, awaiting_since_seq, awaiting_since,
+		ancestry, handed_over_from, told_parent, awaiting_answered_version, awaiting_answered_document_at, awaiting_answered_artifact, awaiting_answered_step, view_of,
+		children_wait_start, children_wait_task, children_wait_reason, children_wait_since, children_wait_children, children_waited_at, priority,
+		resolved_known, resolved_priority, priority_from, observed_step_role)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, nullif($15::text, ''), $16, $17, $18, $19, $20, $21, $22, $23, nullif($24::text, ''), nullif($25::text, ''), $26, $27,
+		coalesce($28::text[], '{}'), $29, nullif($30::text, ''), nullif($31::integer, 0), $32, nullif($33::text, ''), nullif($34::text, ''), nullif($35::text, ''),
+		$36, $37, $38, $39, nullif($40::text[], '{}'), $41, $42, $43, $44, $45, case when $46::boolean then ` + pods.StepRoleSQL("$1", "$7") + ` else '' end)
+		on conflict (key) do update set tree = excluded.tree, project = excluded.project, title = excluded.title,
+		parent = excluded.parent, phase = excluded.phase, generation = excluded.generation,
+		status = excluded.status, rank = excluded.rank, handed_over = excluded.handed_over, taken_back = excluded.taken_back,
+		linger_until = excluded.linger_until,
+		held_from = excluded.held_from, last_dispatch_seq = excluded.last_dispatch_seq,
+		hold_reason = excluded.hold_reason, dispatch_status = excluded.dispatch_status,
+		awaiting_ask = excluded.awaiting_ask, awaiting_gate_version = excluded.awaiting_gate_version,
+		awaiting_artifact = excluded.awaiting_artifact,
+		awaiting_answered_at = excluded.awaiting_answered_at, awaiting_answered_by = excluded.awaiting_answered_by,
+		awaiting_answered_detail = excluded.awaiting_answered_detail,
+		awaiting_answered_version = excluded.awaiting_answered_version, awaiting_answered_document_at = excluded.awaiting_answered_document_at,
+		awaiting_answered_artifact = excluded.awaiting_answered_artifact, awaiting_answered_step = excluded.awaiting_answered_step,
+		awaiting_since_seq = excluded.awaiting_since_seq, awaiting_since = excluded.awaiting_since,
+		ancestry = excluded.ancestry, handed_over_from = excluded.handed_over_from, told_parent = excluded.told_parent,
+		view_of = excluded.view_of,
+		children_wait_start = excluded.children_wait_start, children_wait_task = excluded.children_wait_task,
+		children_wait_reason = excluded.children_wait_reason, children_wait_since = excluded.children_wait_since,
+		children_wait_children = excluded.children_wait_children, children_waited_at = excluded.children_waited_at,
+		priority = excluded.priority, resolved_known = excluded.resolved_known, resolved_priority = excluded.resolved_priority,
+		priority_from = excluded.priority_from, observed_step_role = excluded.observed_step_role
+		returning ` + observedIssueColumns + `, now()`
 
 func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 	switch {
@@ -402,40 +461,13 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 	// (awaiting_answered_document_at), because a daemon of an earlier release names none of the
 	// four columns: its write of a later answer leaves them as they were, and the read
 	// (issueColumns) takes the document only while that moment is the answer's now standing. A
-	// zero version and an empty document or step are written as null, as the migration leaves them.
+	// zero version and an empty document or step are written as null, as the migration leaves them
+	// (putIssueSQL names each column and parameter).
 	// observed_step_role is no value of the issue handed in: where the issue stands at step
 	// (StandsAt, $46), it is read from the plan rows as they stand when the issue is written
 	// (pods.StepRoleSQL over the key, $1, and the generation, $7), which a move of the task wrote
 	// first, and it is empty at every other phase. So each write records in the column the role of
 	// the step the issue stands at as that write left it.
-	statement := `insert into issues (key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, hold_reason, dispatch_status, repo, default_branch, github_repo,
-		awaiting_ask, awaiting_gate_version, awaiting_artifact, awaiting_answered_at, awaiting_answered_by, awaiting_answered_detail, awaiting_since_seq, awaiting_since,
-		ancestry, handed_over_from, told_parent, awaiting_answered_version, awaiting_answered_document_at, awaiting_answered_artifact, awaiting_answered_step, view_of,
-		children_wait_start, children_wait_task, children_wait_reason, children_wait_since, children_wait_children, children_waited_at, priority,
-		resolved_known, resolved_priority, priority_from, observed_step_role)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, nullif($15::text, ''), $16, $17, $18, $19, $20, $21, $22, $23, nullif($24::text, ''), nullif($25::text, ''), $26, $27,
-		coalesce($28::text[], '{}'), $29, nullif($30::text, ''), nullif($31::integer, 0), $32, nullif($33::text, ''), nullif($34::text, ''), nullif($35::text, ''),
-		$36, $37, $38, $39, nullif($40::text[], '{}'), $41, $42, $43, $44, $45, case when $46::boolean then ` + pods.StepRoleSQL("$1", "$7") + ` else '' end)
-		on conflict (key) do update set tree = excluded.tree, project = excluded.project, title = excluded.title,
-		parent = excluded.parent, phase = excluded.phase, generation = excluded.generation,
-		status = excluded.status, rank = excluded.rank, handed_over = excluded.handed_over, taken_back = excluded.taken_back,
-		linger_until = excluded.linger_until,
-		held_from = excluded.held_from, last_dispatch_seq = excluded.last_dispatch_seq,
-		hold_reason = excluded.hold_reason, dispatch_status = excluded.dispatch_status,
-		awaiting_ask = excluded.awaiting_ask, awaiting_gate_version = excluded.awaiting_gate_version,
-		awaiting_artifact = excluded.awaiting_artifact,
-		awaiting_answered_at = excluded.awaiting_answered_at, awaiting_answered_by = excluded.awaiting_answered_by,
-		awaiting_answered_detail = excluded.awaiting_answered_detail,
-		awaiting_answered_version = excluded.awaiting_answered_version, awaiting_answered_document_at = excluded.awaiting_answered_document_at,
-		awaiting_answered_artifact = excluded.awaiting_answered_artifact, awaiting_answered_step = excluded.awaiting_answered_step,
-		awaiting_since_seq = excluded.awaiting_since_seq, awaiting_since = excluded.awaiting_since,
-		ancestry = excluded.ancestry, handed_over_from = excluded.handed_over_from, told_parent = excluded.told_parent,
-		view_of = excluded.view_of,
-		children_wait_start = excluded.children_wait_start, children_wait_task = excluded.children_wait_task,
-		children_wait_reason = excluded.children_wait_reason, children_wait_since = excluded.children_wait_since,
-		children_wait_children = excluded.children_wait_children, children_waited_at = excluded.children_waited_at,
-		priority = excluded.priority, resolved_known = excluded.resolved_known, resolved_priority = excluded.resolved_priority,
-		priority_from = excluded.priority_from, observed_step_role = excluded.observed_step_role`
 	args := []any{issue.Key, issue.Tree, issue.Project, issue.Title, issue.Parent, string(issue.Phase), int64(issue.Generation), issue.Status,
 		issue.Rank, issue.HandedOver, issue.TakenBack, issue.LingerUntil, heldFrom, issue.LastDispatchSeq, string(holdReason), issue.DispatchStatus,
 		issue.Repo, issue.DefaultBranch, issue.GitHubRepo, awaitingAsk, awaitingGate, awaitingArtifact, answeredAt, string(answeredBy), answeredDetail,
@@ -464,7 +496,7 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 		}
 	}
 	var due time.Time
-	after, err := scanObservedIssue(tx.QueryRow(ctx, statement+` returning `+observedIssueColumns+`, now()`, args...), &due)
+	after, err := scanObservedIssue(tx.QueryRow(ctx, putIssueSQL, args...), &due)
 	if err != nil {
 		return fmt.Errorf("put issue %s: %w", issue.Key, err)
 	}
@@ -578,14 +610,17 @@ func (s *Postgres) UnnamedIssues(ctx context.Context, tx pgx.Tx, project string)
 	return s.issuesWhere(ctx, tx, "project = $1 and repo <> '' and github_repo = ''", project, "with no GitHub spelling of their repository")
 }
 
+// handedOffSQL is HandedOffWithoutOpenOrMergedPullRequest's statement.
+var handedOffSQL = "select " + issueColumns + ", implementer.handoff_commit from issues" +
+	" join (select issue, handoff_commit from phases where role = '" + string(claim.RoleImplementer) + "' and handoff_commit <> '')" +
+	" implementer (implementer_issue, handoff_commit) on implementer.implementer_issue = issues.key" +
+	" where project = $1 and github_repo <> '' and phase = '" + string(phase.Implementing) + "'" +
+	" and key not in (select issue from pull_requests where state = any($2))" +
+	" order by key"
+
 func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error) {
 	const what = "in implementing with a recorded handoff and no open or merged pull request"
-	rows, err := tx.Query(ctx, "select "+issueColumns+", implementer.handoff_commit from issues"+
-		" join (select issue, handoff_commit from phases where role = '"+string(claim.RoleImplementer)+"' and handoff_commit <> '')"+
-		" implementer (implementer_issue, handoff_commit) on implementer.implementer_issue = issues.key"+
-		" where project = $1 and github_repo <> '' and phase = '"+string(phase.Implementing)+"'"+
-		" and key not in (select issue from pull_requests where state = any($2))"+
-		" order by key", project, implementationMoveSQLStates)
+	rows, err := tx.Query(ctx, handedOffSQL, project, implementationMoveSQLStates)
 	if err != nil {
 		return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
 	}
@@ -4617,8 +4652,11 @@ func (s *Postgres) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow,
 	return tag.RowsAffected() > 0, nil
 }
 
+// treeIssuesSQL is TreeIssues' statement.
+var treeIssuesSQL = "select " + issueColumns + " from issues where tree = $1 order by key"
+
 func (s *Postgres) TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error) {
-	rows, err := tx.Query(ctx, "select "+issueColumns+" from issues where tree = $1 order by key", tree)
+	rows, err := tx.Query(ctx, treeIssuesSQL, tree)
 	if err != nil {
 		return nil, fmt.Errorf("list the issues of %s: %w", tree, err)
 	}

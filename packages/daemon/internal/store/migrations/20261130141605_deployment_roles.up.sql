@@ -22,11 +22,12 @@
 -- a row of either, naming the check and no row. So the way back first refuses while such a row
 -- stands, and names the first it finds: an issue at step, held from it or waiting on its children
 -- to start it, then a claim, a phases row or an idle release of a role outside the six (the
--- controller's claim and an unowned release pass). Finish each issue whose plan names a role of
--- the deployment first, or take it out of the workflow (a Dispatch status such as backlog), which
--- writes it done: a stop_task holds the issue from step, which the way back refuses. Its rows of
--- that role stay after the issue is done, so delete each row the way back names once its issue
--- is done
+-- controller's claim and an unowned release pass). First, with the issue's project's daemon
+-- running, finish each issue whose plan names a role of the deployment, or take it out of the
+-- workflow (a Dispatch status such as backlog), which that daemon writes done: a stop_task holds
+-- the issue from step, which the way back refuses. Wait until its record reads done, then stop
+-- every daemon of the database. Its rows of that role stay after the issue is done, so delete each
+-- row the way back names once its issue is done
 -- (delete from claims where token = '<token>'; delete from phases where issue = '<issue>' and
 -- role = '<role>'; delete from issue_releases where issue = '<issue>'), and run the way back
 -- again. With none left, it writes each check again as the release before wrote it and deletes
@@ -42,25 +43,25 @@
 --     select key into found_key from issues
 --       where phase = 'step' or held_from = 'step' or children_wait_start = 'step' order by key limit 1;
 --     if found then
---       raise exception 'issue % stands at step, is held from it or waits on its children to start it, which the earlier release cannot read: finish it, or take it out of the workflow (a Dispatch status such as backlog), which writes it done, then run this again; a stop_task holds it from step, which this refuses', found_key;
+--       raise exception 'issue % stands at step, is held from it or waits on its children to start it, which the earlier release cannot read: with its project''s daemon running, finish it, or take it out of the workflow (a Dispatch status such as backlog), which that daemon writes done; once its record reads done, stop every daemon of the database and run this again. A stop_task holds it from step, which this refuses', found_key;
 --     end if;
 --     select token, role into found_key, found_role from claims
 --       where role not in ('architect', 'planner', 'implementer', 'tester', 'reviewer', 'merger', 'controller')
 --       order by token limit 1;
 --     if found then
---       raise exception 'claim % is of the role %, which the earlier release has not: once its issue is done, delete its row, then run this again', found_key, found_role;
+--       raise exception 'claim % is of the role %, which the earlier release has not: once its issue is done, which its project''s daemon writes while it runs, delete its row with every daemon of the database stopped, then run this again', found_key, found_role;
 --     end if;
 --     select issue, role into found_key, found_role from phases
 --       where role not in ('architect', 'planner', 'implementer', 'tester', 'reviewer', 'merger')
 --       order by issue, role limit 1;
 --     if found then
---       raise exception 'the phases row of % on % names a role the earlier release has not: once the issue is done, delete the row, then run this again', found_role, found_key;
+--       raise exception 'the phases row of % on % names a role the earlier release has not: once the issue is done, which its project''s daemon writes while it runs, delete the row with every daemon of the database stopped, then run this again', found_role, found_key;
 --     end if;
 --     select issue, role into found_key, found_role from issue_releases
 --       where kind = 'idle' and role not in ('architect', 'planner', 'implementer', 'tester', 'reviewer', 'merger')
 --       order by issue limit 1;
 --     if found then
---       raise exception 'the idle release of % names the role %, which the earlier release has not: once the release ends or the issue is done, delete its row, then run this again', found_key, found_role;
+--       raise exception 'the idle release of % names the role %, which the earlier release has not: once the release ends or the issue is done, which its project''s daemon writes while it runs, delete its row with every daemon of the database stopped, then run this again', found_key, found_role;
 --     end if;
 --   end
 --   $$;
