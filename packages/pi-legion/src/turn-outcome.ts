@@ -3,6 +3,7 @@ import { type LegionDaemonClient, retryWhileDaemonRestarts } from "@legion/pi-sh
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
 import { assistantRefusal } from "@legion/pi-shared/phase-stall";
 import type { AgentEndEvent, InputEvent } from "@legion/pi-shared/pi-types";
+import { lastAssistantMessage } from "@legion/pi-shared/provider-refusal";
 import { createRunEnds, turnGoesOn } from "./turn-end";
 
 /**
@@ -169,10 +170,7 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
         deps.log.debug("legion: skipped a republished turn end", { issue: claim.issue });
         return;
       }
-      const last =
-        end === "no-reply"
-          ? undefined
-          : event.messages?.findLast((message) => message.role === "assistant");
+      const last = end === "no-reply" ? undefined : lastAssistantMessage(event);
       const refusal = assistantRefusal(last);
       // A refusal Oh My Pi goes on from ends no turn (`turnGoesOn`): the host has already scheduled
       // a retry or the next model of its fallback chain, and the end of that attempt is the turn's
