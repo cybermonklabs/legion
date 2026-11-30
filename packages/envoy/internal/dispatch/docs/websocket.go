@@ -825,12 +825,12 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 // takes; an OnUpdate observer cannot, since it runs on the goroutine that committed, which can be
 // a settlement holding that lock.
 // An unbounded apply can fail after parking bytes, so its error does not skip the durable append.
+// An update carrying the history a rebuild replaced is refused before the apply, which then never
+// runs (refuseRetiredClients).
 // An update that reaches the hook once its socket's request context has ended is refused first,
 // and neither the apply nor the durable append runs (refuseClosedSocket). ygo drops a message
 // whose first frame arrives after the close. It reads whole a message whose first frame came
 // before the close, though, so such a message reaches this hook during the closing handshake.
-// An update carrying the history a rebuild replaced is refused before the apply, which then never
-// runs (refuseRetiredClients).
 func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error) error {
 	if refusal := refuseClosedSocket(info.Context); refusal != nil {
 		return refusal
