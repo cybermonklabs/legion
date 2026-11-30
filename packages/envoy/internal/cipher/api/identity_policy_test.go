@@ -19,7 +19,7 @@ func kubernetesRegistry(accounts []kubernetes.AccountEntry) (*identity.Registry,
 	if err != nil {
 		return nil, err
 	}
-	return identity.NewRegistry([]identity.Provider{pods}, []identity.Provider{pods}, nil)
+	return identity.NewRegistry([]identity.Provider{pods}, nil)
 }
 
 // kubernetesPolicy is kubernetesRegistry's listed identities: the set the request machine reads
@@ -45,7 +45,7 @@ func identities(t testing.TB, machines ...google.GoogleEntry) *identity.Registry
 	if err != nil {
 		t.Fatalf("google.New: %v", err)
 	}
-	registry, err := identity.NewRegistry([]identity.Provider{pods, fleets}, []identity.Provider{pods, fleets}, nil)
+	registry, err := identity.NewRegistry([]identity.Provider{pods, fleets}, nil)
 	if err != nil {
 		t.Fatalf("identity.NewRegistry: %v", err)
 	}

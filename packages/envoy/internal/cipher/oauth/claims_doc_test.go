@@ -192,7 +192,7 @@ func claimsDecider(t *testing.T) (*Provider, []claimsSubject) {
 	if err != nil {
 		t.Fatalf("github.New: %v", err)
 	}
-	registry, err := identity.NewRegistry([]identity.Provider{pods, runs, machines}, []identity.Provider{pods, runs, machines}, nil)
+	registry, err := identity.NewRegistry([]identity.Provider{pods, runs, machines}, nil)
 	if err != nil {
 		t.Fatalf("identity.NewRegistry: %v", err)
 	}

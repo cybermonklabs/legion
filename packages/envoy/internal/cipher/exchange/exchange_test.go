@@ -136,7 +136,7 @@ func build(accounts []kubernetes.AccountEntry, reads []kubernetes.ReadEntry, wor
 	// The providers in the order the registry asks them (rank) and in the order their listings
 	// join the policy, which is the broker's own: a pod's entries, then a workflow's, then a
 	// machine's (identity/boot's listingRank).
-	registry, err := identity.NewRegistry([]identity.Provider{pods, fleets, runs}, []identity.Provider{pods, runs, fleets}, nil)
+	registry, err := identity.NewRegistry([]identity.Provider{pods, runs, fleets}, nil)
 	if err != nil {
 		return listedSet{}, err
 	}

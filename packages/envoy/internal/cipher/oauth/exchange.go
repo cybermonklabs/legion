@@ -1476,7 +1476,10 @@ func (p *Provider) machineCredential(ctx context.Context, r *http.Request, subje
 	if !ok {
 		return "", MachineCredential{}, oauth2.ErrInvalidRequest.WithHint("The subject token names no expiry, so there is nothing to expire the machine's credential with.")
 	}
-	subject, host := p.launcherSubject(subjectTokenType, session, thumbprint)
+	subject, host, err := p.launcherSubject(subjectTokenType, session, thumbprint)
+	if err != nil {
+		return "", MachineCredential{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+	}
 	cred := MachineCredential{
 		Subject:    subject,
 		Service:    session.Fleet,
@@ -1554,8 +1557,11 @@ func (p *Provider) personSignIn(ctx context.Context, subjectTokenType string, se
 		return oauth2.ErrServerError.WithDebugf("the exchange reached a person's sign-in with person (%t), machine (%t), bound key (%t), issuer (%t) and subject (%t)",
 			person != "", machine != "", thumbprint != "", issuer != "", subject != "")
 	}
-	credentialSubject, _ := p.launcherSubject(subjectTokenType, session, thumbprint)
-	err := p.exchange.PersonSignIns(ctx, PersonSignIn{
+	credentialSubject, _, err := p.launcherSubject(subjectTokenType, session, thumbprint)
+	if err != nil {
+		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+	}
+	err = p.exchange.PersonSignIns(ctx, PersonSignIn{
 		Person: person, Thumbprint: thumbprint, Machine: machine,
 		Issuer: oidc.CanonicalIssuer(issuer), Subject: subject, CredentialSubject: credentialSubject,
 	})
@@ -1603,7 +1609,10 @@ func (p *Provider) personSignIn(ctx context.Context, subjectTokenType string, se
 // with it.
 func (p *Provider) signInCredential(ctx context.Context, subjectTokenType string, session *oauthstore.ExchangeSession) error {
 	person, _ := session.Extra[ClaimPerson].(string)
-	subject, _ := p.launcherSubject(subjectTokenType, session, session.GetDPoPJWKThumbprint())
+	subject, _, err := p.launcherSubject(subjectTokenType, session, session.GetDPoPJWKThumbprint())
+	if err != nil {
+		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+	}
 	id, err := oauthstore.LockHeldCredential(ctx, subject)
 	switch {
 	case errors.Is(err, oauthstore.ErrNoCredentialHeld):
@@ -1640,7 +1649,7 @@ func (p *Provider) signInCredential(ctx context.Context, subjectTokenType string
 // own recorded subject, which a credential carrying an operator never writes
 // (enroll.Service.Create).
 //
-// The credential is keyed by the sign-in (the google identity provider's PersonSubject: the person, the machine's
+// The credential is keyed by the sign-in (google.PersonSubject: the person, the machine's
 // account and the box key) and bound to that box key, so two people signed in on one box hold a
 // credential each, one person signed in on two boxes holds one per box, and no sign-in's trade
 // moves another's.
@@ -1655,7 +1664,10 @@ func (p *Provider) personCredential(ctx context.Context, r *http.Request, subjec
 	if !ok {
 		return "", MachineCredential{}, oauth2.ErrInvalidRequest.WithHint("The subject token names no expiry, so there is nothing to expire the sign-in's credential with.")
 	}
-	subject, host := p.launcherSubject(subjectTokenType, session, thumbprint)
+	subject, host, err := p.launcherSubject(subjectTokenType, session, thumbprint)
+	if err != nil {
+		return "", MachineCredential{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+	}
 	cred := MachineCredential{
 		Subject:    subject,
 		Service:    session.Fleet,
@@ -1692,23 +1704,24 @@ func (p *Provider) launcher(subjectTokenType string) identity.Launcher {
 // launcherSubject is the subject and host of the credential the trade on session mints, as the
 // provider of its subject token type spells them, thumbprint being the key its DPoP proof
 // presented. The person and the machine a sign-in names are the ones the decision wrote onto the
-// session.
-func (p *Provider) launcherSubject(subjectTokenType string, session *oauthstore.ExchangeSession, thumbprint string) (subject, host string) {
+// session. It refuses rather than answer an empty subject: a credential is keyed by its subject,
+// and one keyed by "" would be every such credential's. The registry already refuses a launcher
+// type whose provider writes no subject (identity.NewRegistry), so this refusal is a provider's
+// own fault, answered as the broker's.
+func (p *Provider) launcherSubject(subjectTokenType string, session *oauthstore.ExchangeSession, thumbprint string) (subject, host string, err error) {
 	_, registered, ok := p.exchange.Registry.TokenType(subjectTokenType)
-	if !ok {
-		return "", ""
-	}
-	// A type whose trades mint a launcher credential belongs to a provider that writes its
-	// subject; a type that mints none is answered the empty subject the caller takes as "no
-	// credential", as a type no provider registers is.
-	provider, ok := registered.(identity.LauncherProvider)
-	if !ok {
-		return "", ""
+	provider, writes := registered.(identity.LauncherProvider)
+	if !ok || !writes {
+		return "", "", fmt.Errorf("oauth: the token type %s mints a launcher credential and names no provider that writes its subject", subjectTokenType)
 	}
 	person, _ := session.Extra[ClaimPerson].(string)
 	machine, _ := session.Extra[ClaimMachine].(string)
 	trade := identity.Trade{TokenType: subjectTokenType, Subject: session.GetSubjectToken(), Actor: session.GetActorToken()}
-	return provider.LauncherSubject(trade, exchange.Claims{Person: person, Actor: machine}, thumbprint)
+	subject, host = provider.LauncherSubject(trade, exchange.Claims{Person: person, Actor: machine}, thumbprint)
+	if subject == "" {
+		return "", "", fmt.Errorf("oauth: the %s provider wrote no launcher subject for a trade of %s", registered.Kind(), subjectTokenType)
+	}
+	return subject, host, nil
 }
 
 // proofKey is the public key of the DPoP proof on r, as JSON, which the machine's launcher

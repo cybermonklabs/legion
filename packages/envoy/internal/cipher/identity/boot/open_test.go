@@ -70,7 +70,7 @@ func everyIssuer(i issuers) map[string]string {
 
 // TestOpenBuildsEachProviderFromItsSettings: Open reads each issuer's keys once and builds every
 // provider of the build from the broker's settings: the four subject token types and the machine
-// actor type, the API's callers in rank order, and the pod verifier.
+// actor type, the API's callers in the providers' order, and the pod verifier.
 func TestOpenBuildsEachProviderFromItsSettings(t *testing.T) {
 	i := newIssuers(t)
 	reads := &countingKeys{reads: map[string]int{}}
@@ -82,10 +82,12 @@ func TestOpenBuildsEachProviderFromItsSettings(t *testing.T) {
 	for _, tt := range b.Registry.TokenTypes() {
 		names = append(names, tt.Name)
 	}
+	// The providers' order, which is the order their listings join the policy (listingRank): the
+	// exchange registers the types by name, so their order decides nothing a caller sees.
 	want := []string{
 		oauthwire.SubjectTokenTypeKubernetes,
-		oauthwire.SubjectTokenTypeGoogle, oauthwire.SubjectTokenTypePerson, oauthwire.ActorTokenTypeMachine,
 		oauthwire.SubjectTokenTypeGitHub,
+		oauthwire.SubjectTokenTypeGoogle, oauthwire.SubjectTokenTypePerson, oauthwire.ActorTokenTypeMachine,
 	}
 	if !slices.Equal(names, want) {
 		t.Errorf("TokenTypes() = %v, want %v", names, want)

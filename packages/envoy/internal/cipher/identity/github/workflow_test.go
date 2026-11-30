@@ -50,7 +50,7 @@ func build(workflows []github.WorkflowEntry) (*identity.Registry, error) {
 	if err != nil {
 		return nil, err
 	}
-	return identity.NewRegistry([]identity.Provider{p}, []identity.Provider{p}, nil)
+	return identity.NewRegistry([]identity.Provider{p}, nil)
 }
 
 // decide is a run's trade of token naming session and projects.
@@ -181,7 +181,7 @@ func TestNewSetTakesAManagedUsersRepository(t *testing.T) {
 // TestTheReservationsAreTheNamesTheEntriesFix: the session name the nightly entry fixes is
 // reserved for its principal, and the release workflow, which fixes none, reserves nothing.
 func TestTheReservationsAreTheNamesTheEntriesFix(t *testing.T) {
-	registry, err := identity.NewRegistry([]identity.Provider{listed(t)}, []identity.Provider{listed(t)}, nil)
+	registry, err := identity.NewRegistry([]identity.Provider{listed(t)}, nil)
 	if err != nil {
 		t.Fatalf("NewRegistry: %v", err)
 	}

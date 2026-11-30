@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
 // secondSignInType is the subject token type of the stand-in below: a second provider whose
@@ -58,41 +60,81 @@ func (secondSignIn) Principal(address string) string { return "second-sign-in:" 
 // This is the rule a kind-named branch would skip. Before the branches read
 // identity.LauncherSignIn, this provider's read trade was given a token bound to no holder key.
 func TestASecondSignInProviderIsHeldToTheHolderRule(t *testing.T) {
-	registry, err := identity.NewRegistry([]identity.Provider{secondSignIn{}}, []identity.Provider{secondSignIn{}}, nil)
+	registry, err := identity.NewRegistry([]identity.Provider{secondSignIn{}}, nil)
+	if err != nil {
+		t.Fatalf("identity.NewRegistry: %v", err)
+	}
+	// Each half runs on its own, so one that fails does not keep the other from running.
+	t.Run("the DPoP-Holder rule", func(t *testing.T) {
+		p := &Provider{exchange: ExchangeConfig{Registry: registry}}
+		if !p.signIn(secondSignInType) {
+			t.Fatalf("the registry does not read %s as a sign-in, though its provider declares LauncherSignIn", secondSignInType)
+		}
+		// A read trade of that type with no DPoP-Holder proof: refused, naming the proof the
+		// sign-in must send, as a Google sign-in's read trade is.
+		request := httptest.NewRequest(http.MethodPost, "https://broker.example/v1/oauth/token", nil)
+		session := &oauthstore.ExchangeSession{}
+		key, err := p.holderKey(t.Context(), request, secondSignInType, session, true)
+		if err == nil {
+			t.Fatalf("a sign-in's read trade with no DPoP-Holder proof was given the holder key %q, want the refusal", key)
+		}
+		if !strings.Contains(describe(err), "DPoP-Holder") {
+			t.Errorf("the refusal reads %q, which does not name the DPoP-Holder proof", describe(err))
+		}
+		// A trade that asks for no read may send none, as before.
+		if key, err := p.holderKey(t.Context(), request, secondSignInType, session, false); err != nil || key != "" {
+			t.Errorf("a trade asking for no read = %q, %v; want no holder key and no refusal", key, err)
+		}
+	})
+
+	// The approve capability answers a sign-in and nothing else. The broker below serves it, so a
+	// trade reaches the question this half asks — whether its type mints a person's sign-in —
+	// rather than being refused first for a capability the broker does not serve.
+	t.Run("the approve capability", func(t *testing.T) {
+		st, err := store.Open(t.Context(), storetest.URL(t))
+		if err != nil {
+			t.Fatalf("open the store: %v", err)
+		}
+		t.Cleanup(st.Close)
+		p := &Provider{
+			exchange: ExchangeConfig{Registry: registry},
+			store:    oauthstore.New(st.Pool),
+			approve: &ApproveSettings{
+				EntryDigest: strings.Repeat("ab", 32), ProxyURL: "http://proxy.test:3128", Host: "dispatch.test",
+			},
+		}
+		// The second provider's sign-in passes the question: whatever the trade answers next (no
+		// credential-1 is stored, so the grant is not written), it is not the refusal of a type
+		// that mints no sign-in.
+		_, err = p.grantApprove(t.Context(), oauthstore.NewExchangeSession(), secondSignInType, "credential-1")
+		if err != nil && strings.Contains(describe(err), approveTypeRefusal) {
+			t.Errorf("grantApprove of the second provider's sign-in was refused as a type that mints no sign-in: %q", describe(err))
+		}
+		// A pod's trade mints no sign-in, and is refused by the same question.
+		_, err = p.grantApprove(t.Context(), oauthstore.NewExchangeSession(), oauthwire.SubjectTokenTypeKubernetes, "credential-1")
+		if err == nil || !strings.Contains(describe(err), approveTypeRefusal) {
+			t.Errorf("grantApprove of a pod's trade = %v, want the refusal of a type that mints no sign-in", err)
+		}
+	})
+}
+
+// approveTypeRefusal is the words of grantApprove's refusal of a trade that is no person's
+// sign-in.
+const approveTypeRefusal = "Only a person's sign-in is traded for the approve capability's proxy placeholder"
+
+// TestALauncherSubjectIsNeverEmpty: a provider that writes an empty launcher subject is refused,
+// not stored. A launcher credential is keyed by its subject, so one keyed by "" would be every
+// such credential's; the registry refuses a launcher type whose provider writes no subject at
+// all (identity.NewRegistry), and this is the provider that writes one and leaves it empty.
+func TestALauncherSubjectIsNeverEmpty(t *testing.T) {
+	registry, err := identity.NewRegistry([]identity.Provider{secondSignIn{}}, nil)
 	if err != nil {
 		t.Fatalf("identity.NewRegistry: %v", err)
 	}
 	p := &Provider{exchange: ExchangeConfig{Registry: registry}}
-	if !p.signIn(secondSignInType) {
-		t.Fatalf("the registry does not read %s as a sign-in, though its provider declares LauncherSignIn", secondSignInType)
-	}
-
-	// A read trade of that type with no DPoP-Holder proof: refused, naming the proof the sign-in
-	// must send, as a Google sign-in's read trade is.
-	request := httptest.NewRequest(http.MethodPost, "https://broker.example/v1/oauth/token", nil)
-	session := &oauthstore.ExchangeSession{}
-	key, err := p.holderKey(t.Context(), request, secondSignInType, session, true)
-	if err == nil {
-		t.Fatalf("a sign-in's read trade with no DPoP-Holder proof was given the holder key %q, want the refusal", key)
-	}
-	if !strings.Contains(describe(err), "DPoP-Holder") {
-		t.Errorf("the refusal reads %q, which does not name the DPoP-Holder proof", describe(err))
-	}
-
-	// A trade that asks for no read may send none, as before.
-	if key, err := p.holderKey(t.Context(), request, secondSignInType, session, false); err != nil || key != "" {
-		t.Errorf("a trade asking for no read = %q, %v; want no holder key and no refusal", key, err)
-	}
-
-	// The approve capability answers a sign-in and nothing else: with no approve entry this
-	// broker serves none, so the refusal is the capability's, not the token type's.
-	_, err = p.grantApprove(t.Context(), &oauthstore.ExchangeSession{}, secondSignInType, "credential-1")
-	if err == nil || !strings.Contains(describe(err), "approve capability") {
-		t.Errorf("grantApprove of a sign-in on a broker serving no approve capability = %q, want its own refusal", describe(err))
-	}
-	// A type that mints no sign-in is refused by the same question.
-	if _, err := p.grantApprove(t.Context(), &oauthstore.ExchangeSession{}, oauthwire.SubjectTokenTypeKubernetes, "credential-1"); err == nil {
-		t.Error("grantApprove of a pod's trade was answered, want the refusal")
+	subject, _, err := p.launcherSubject(secondSignInType, oauthstore.NewExchangeSession(), "thumbprint")
+	if err == nil || !strings.Contains(err.Error(), "wrote no launcher subject") {
+		t.Errorf("launcherSubject of a provider that writes \"\" = %q, %v; want the refusal", subject, err)
 	}
 }
 

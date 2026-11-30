@@ -279,7 +279,7 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 	// rather than a nil one, so the exchange composes and refuses every caller by name instead of
 	// faulting on a map nobody built.
 	if c.Exchange.Registry == nil {
-		registry, err := identity.NewRegistry(nil, nil, nil)
+		registry, err := identity.NewRegistry(nil, nil)
 		if err != nil {
 			return nil, fmt.Errorf("oauth: the empty identity registry: %w", err)
 		}

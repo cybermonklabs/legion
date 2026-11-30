@@ -74,7 +74,7 @@ func identities(t testing.TB) *identity.Registry {
 	if err != nil {
 		t.Fatalf("google.New: %v", err)
 	}
-	registry, err := identity.NewRegistry([]identity.Provider{pods, fleets}, []identity.Provider{pods, fleets}, nil)
+	registry, err := identity.NewRegistry([]identity.Provider{pods, fleets}, nil)
 	if err != nil {
 		t.Fatalf("identity.NewRegistry: %v", err)
 	}

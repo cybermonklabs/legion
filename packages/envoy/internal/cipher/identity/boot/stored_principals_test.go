@@ -169,7 +169,7 @@ func storedProviders(t *testing.T, row recordedRow) *identity.Registry {
 	if err != nil {
 		t.Fatalf("github.New: %v", err)
 	}
-	registry, err := identity.NewRegistry([]identity.Provider{pods, fleets, runs}, []identity.Provider{pods, fleets, runs}, nil)
+	registry, err := identity.NewRegistry([]identity.Provider{pods, fleets, runs}, nil)
 	if err != nil {
 		t.Fatalf("identity.NewRegistry: %v", err)
 	}
@@ -424,7 +424,7 @@ func storedEnrollment(t *testing.T, row recordedRow) (*enroll.Service, enroll.Cr
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
 	}
-	registry, err := identity.NewRegistry([]identity.Provider{pods}, []identity.Provider{pods}, nil)
+	registry, err := identity.NewRegistry([]identity.Provider{pods}, nil)
 	if err != nil {
 		t.Fatalf("identity.NewRegistry: %v", err)
 	}

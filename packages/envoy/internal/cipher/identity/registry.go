@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 )
 
-// Registry is the identity providers of one broker, in rank order, with the caller verifiers it
+// Registry is the identity providers of one broker, in the order given, with the caller verifiers it
 // authenticates each use's callers with and the listed identities of every provider. It is
 // immutable once built.
 type Registry struct {
@@ -24,30 +24,28 @@ type registeredType struct {
 	provider  Provider
 }
 
-// NewRegistry builds the registry of providers, in the order given (the boot passes rank order,
-// which ReadSubject asks them in), with listing the providers in the order their listed
-// identities join the exchange's policy, and callers, kept in the order given. It refuses a kind two
-// providers answer, a token type two providers register, two pod providers, and a type configured
-// in part (TokenType.Validate), and it composes every provider's Listings into one exchange.Set.
-func NewRegistry(providers, listing []Provider, callers map[Use][]CallerVerifier) (*Registry, error) {
+// NewRegistry builds the registry of providers, in the order given, and callers, kept in the
+// order given. The order of providers is the order their listed identities join the exchange's
+// policy, which decides which of two entries that fix one session name a refusal names first, and
+// the order ReadSubject asks them in; the boot passes them in that order (listingRank). It refuses
+// a kind two providers answer, a token type two providers register, two pod providers, a type
+// configured in part (TokenType.Validate), and a type that mints a launcher credential from a
+// provider that writes no launcher subject (LauncherProvider), and it composes every provider's
+// Listings into one exchange.Set.
+func NewRegistry(providers []Provider, callers map[Use][]CallerVerifier) (*Registry, error) {
 	r := &Registry{
 		providers: providers,
 		byKind:    make(map[Kind]Provider, len(providers)),
 		types:     map[string]registeredType{},
 		callers:   make(map[Use][]CallerVerifier, len(callers)),
 	}
-	// The listings join the policy in the order given, which the broker composes in rather than
-	// in the order it asks the providers questions: which of two entries that fix one session
-	// name a refusal names first follows from it.
 	var listings []exchange.Listing
-	for _, p := range listing {
-		listings = append(listings, p.Listings()...)
-	}
 	for _, p := range providers {
 		if _, twice := r.byKind[p.Kind()]; twice {
 			return nil, fmt.Errorf("identity: two providers answer the kind %q", p.Kind())
 		}
 		r.byKind[p.Kind()] = p
+		listings = append(listings, p.Listings()...)
 		if pods, ok := p.(PodProvider); ok {
 			if r.pods != nil {
 				return nil, fmt.Errorf("identity: the providers %q and %q both serve pods, and pods are one provider's", r.pods.Kind(), p.Kind())
@@ -60,6 +58,11 @@ func NewRegistry(providers, listing []Provider, callers map[Use][]CallerVerifier
 			}
 			if err := tt.Validate(); err != nil {
 				return nil, err
+			}
+			// A trade of a launcher type mints a credential keyed by the subject its provider
+			// writes, so a provider that writes none could only key it by "".
+			if _, writes := p.(LauncherProvider); tt.Launcher != LauncherNone && !writes {
+				return nil, fmt.Errorf("identity: the provider %q registers the token type %s, which mints a launcher credential, and writes no launcher subject (identity.LauncherProvider)", p.Kind(), tt.Name)
 			}
 			r.types[tt.Name] = registeredType{tokenType: tt, provider: p}
 			r.order = append(r.order, tt.Name)
@@ -76,7 +79,7 @@ func NewRegistry(providers, listing []Provider, callers map[Use][]CallerVerifier
 	return r, nil
 }
 
-// Providers is every provider, in rank order. The slice is the caller's own.
+// Providers is every provider, in the order given. The slice is the caller's own.
 func (r *Registry) Providers() []Provider { return append([]Provider(nil), r.providers...) }
 
 // Provider is the provider of kind, and false for a kind this registry does not hold.
@@ -92,7 +95,7 @@ func (r *Registry) TokenType(name string) (TokenType, Provider, bool) {
 	return registered.tokenType, registered.provider, ok
 }
 
-// TokenTypes is every configured type, in rank order and then each provider's own order: the ones
+// TokenTypes is every configured type, in the providers' order and then each one's own: the ones
 // the exchange registers with the library.
 func (r *Registry) TokenTypes() []TokenType {
 	var types []TokenType

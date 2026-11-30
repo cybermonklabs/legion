@@ -386,21 +386,20 @@ func Open(ctx context.Context, s Settings, keysFor KeysFunc) (Boot, error) {
 		return k, nil
 	}
 	var b Boot
-	// The providers in the order their listings join the policy, which is not the order the
-	// registry asks them questions in (listingRank).
-	listing := make([]identity.Provider, 0, len(entries))
+	// The providers are opened, and handed to the registry, in the order their listed identities
+	// join the exchange's policy (listingRank): a pod's entries, then a workflow's, then a
+	// machine's. A provider refuses an entry it cannot serve as it is built, so this is also the
+	// order of those refusals.
+	byListing := append([]entry(nil), entries...)
+	slices.SortStableFunc(byListing, func(a, b entry) int { return a.listingRank - b.listingRank })
 	providers := make([]identity.Provider, 0, len(entries))
 	callers := map[identity.Use][]identity.CallerVerifier{}
 	settings := map[string]string{}
-	byListing := append([]entry(nil), entries...)
-	slices.SortStableFunc(byListing, func(a, b entry) int { return a.listingRank - b.listingRank })
-	built := make(map[identity.Kind]identity.Provider, len(entries))
-	for _, e := range entries {
+	for _, e := range byListing {
 		opened, err := s.configOf(e.kind).Open(keys)
 		if err != nil {
 			return Boot{}, err
 		}
-		built[e.kind] = opened.Provider
 		providers = append(providers, opened.Provider)
 		for _, use := range []identity.Use{identity.UseAPI, identity.UseNATS} {
 			if verifier, ok := opened.Callers[use]; ok {
@@ -417,10 +416,7 @@ func Open(ctx context.Context, s Settings, keysFor KeysFunc) (Boot, error) {
 			return Boot{}, fmt.Errorf("identity: the %s provider's settings fields: %w", e.kind, err)
 		}
 	}
-	for _, e := range byListing {
-		listing = append(listing, built[e.kind])
-	}
-	registry, err := identity.NewRegistry(providers, listing, callers)
+	registry, err := identity.NewRegistry(providers, callers)
 	if err != nil {
 		return Boot{}, err
 	}
