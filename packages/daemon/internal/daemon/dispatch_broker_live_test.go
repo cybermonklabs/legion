@@ -1699,7 +1699,7 @@ func (r *dispatchBrokerRig) commandScript(role *rigRole, env []string, run strin
 	issue := r.pIssue
 	body := r.file("handoff-"+run+".json", fmt.Sprintf(`{"schemaVersion": 1, "phase": "implement", "issue": %q, "summary": "the %s run's handoff through the dispatch command"}`, issue, run))
 	command("handoff-write", "handoff-write", "--issue", issue, "--phase", "implement", "--body-file", body)
-	command("result", "result", "--issue", issue, "--check", rigCheck, "--role", "tester", "--verdict", "pass", "--commit", rigCommit,
+	command("result", "result", "--issue", issue, "--check", rigCheck, "--verdict", "pass", "--commit", rigCommit,
 		"--surface", "api", "--run", "bash scripts/e2e/dispatch-broker.sh", "--observed", "the "+run+" run's result through the dispatch command",
 		"--negative-control", "a token of another session is refused 403 SESSION_SCOPE on an upload into the conversation of this role")
 	command("comment", "comment", "--issue", issue, "--body", "The "+run+" run's comment through the dispatch command.")

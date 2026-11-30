@@ -4747,7 +4747,7 @@ Each item below names a case and how it is driven, then what must hold for it to
   and the last envelope moves a head without moving its attribution, which appends no event, so an event marks a change and never a pass
 
 - `dash-refused` — one issue with the `before_merge` check `k1`, and eight calls of the command, in order.
-  Step 1 is the reported call, `dispatch result --issue <issue> --check k1 --role implementer --verdict pass --commit <commit> --run - --observed - --negative-control -`, with a here-document on stdin.
+  Step 1 is the reported call, `dispatch result --issue <issue> --check k1 --verdict pass --commit <commit> --run - --observed - --negative-control -`, with a here-document on stdin.
   Step 2 gives `--run=-` alone, and step 3 gives `--observed -` with `--dry-run`.
   Step 4 is `dispatch comment --issue <issue> --body -`, and step 5 is `dispatch message --issue <issue> --body -`.
   Step 6 is `dispatch issue --project VRF --title -`.

@@ -9,9 +9,13 @@ The pull request body's `Checks` lines are in `skill://legion-worker/references/
   what it `serves`, its `surface` (`browser`, `cli` or `api`), its `run`, its `when` (`before_merge`, `after_merge` or `default_branch`) and its `negative_control`.
   The architect writes the checks; one carrying `ci_check` is CI's (`skill://legion-worker/references/ci-checks.md`).
 
-- **A result** is one run of one check: `dispatch result --issue <issue> --check <block id> --role <your role> --verdict pass --commit <sha>`, with `--surface`, `--run`, `--observed` and `--negative-control`.
+- **A result** is one run of one check: `dispatch result --issue <issue> --check <block id> --verdict pass --commit <sha>`, with `--surface`, `--run`, `--observed` and `--negative-control`.
   These refuse a bare `-`: use `--run-file` and its kin, one reading stdin per call.
   Put the printed line into the body unchanged.
+
+- Dispatch records the role that your session holds on the issue; the Legion daemon gives your session that role.
+  Pass no `--role`: the command does not send it.
+  If the answer says that your result has no role, do what the answer says: it says when a second record helps.
 
 - The surface is production-like (the real-process harness, a sandbox repository, a real browser, a development stack, staging) and has the resource the change touches;
   `--run` or `--observed` links to the run.

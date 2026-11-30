@@ -649,7 +649,7 @@ expect move "r1 keeps both edges that serve it through the move" 2 \
 # below print the tester's passes by that role, so this run's session holds the tester role of
 # each issue it records on before its first result there.
 hold_roles result "$root" "tester=$session"
-record result "record a pass for c1" "$root" --check c1 --role tester --verdict pass \
+record result "record a pass for c1" "$root" --check c1 --verdict pass \
   --commit "$commit_one" --surface cli --run "bash e2e/acceptance/verification.sh" \
   --observed "every check passed" --negative-control "Deleted the check and the flag came back."
 grep -qF "Pull request body line:" "$work/out" ||
@@ -679,7 +679,7 @@ refused_result result "a pass counting a skipped case" "$root" \
 hold_roles closed "$child" "tester=$session"
 close_issue closed "$child"
 record closed "record a pass for the after-merge check on the closed $child" "$child" \
-  --check cafter --role tester --verdict pass --commit "$commit_two" --surface api \
+  --check cafter --verdict pass --commit "$commit_two" --surface api \
   --run "curl the production route" --observed "the production route answered"
 refused_result closed "a result for a before-merge check on a closed issue" "$child" \
   "$(jq -cn --arg s "$session" --arg c "$commit_two" \
@@ -848,13 +848,13 @@ else
   # The incident, driven: a result at a commit that reads like the head, and then the head's
   # own results, every one of which the read prints.
   record reading "record a pass at the commit that reads like the head" "$root" --check c1 \
-    --role tester --verdict pass --commit "$commit_lookalike" --surface cli \
+    --verdict pass --commit "$commit_lookalike" --surface cli \
     --run "bash e2e/acceptance/verification.sh" --observed "the result at the look-alike"
-  record reading "record a pass at the pull request's head" "$root" --check c1 --role tester \
+  record reading "record a pass at the pull request's head" "$root" --check c1 \
     --verdict pass --commit "$commit_two" --surface cli --run "bash e2e/acceptance/verification.sh" \
     --observed "the first result at the head"
   record reading "record the newest pass at the pull request's head" "$root" --check c1 \
-    --role tester --verdict pass --commit "$commit_two" --surface cli \
+    --verdict pass --commit "$commit_two" --surface cli \
     --run "bash e2e/acceptance/verification.sh" --observed "the last of the three results"
   run reading "read the results of $root" results --issue "$root"
   grep -qE "^- c1 \(before_merge\)\. Compared with the head of pull request #7 at ${commit_two}.*\. A pass stands: yes, from tester\.$" \

@@ -444,6 +444,23 @@ const server = Bun.serve({
     if (pathname === "/api/v1/issues/DSP-1/results/dry-run" && request.method === "POST") {
       return Response.json({ line: RESULT_DRY_RUN_LINE });
     }
+    if (pathname === "/api/v1/issues/DSP-1/results" && request.method === "POST") {
+      return Response.json(
+        {
+          line: RESULT_DRY_RUN_LINE,
+          result: {
+            id: "res-1",
+            verdict: body.verdict,
+            role: "implementer",
+            session: "ses-1",
+            check_block_id: body.check,
+            check_issue_key: "DSP-1",
+            commit_sha: body.commit,
+          },
+        },
+        { status: 201 }
+      );
+    }
     if (pathname === "/api/v1/issues/DSP-1/comments" && request.method === "POST") {
       const refusal = bodyRefusal(body.body as string);
       if (refusal !== undefined) return Response.json(refusal, { status: 400 });
@@ -917,7 +934,6 @@ const unasked = (why: string): string =>
 const RESULT_ARGS = {
   issue: "DSP-1",
   check: "k1",
-  role: "implementer",
   verdict: "pass",
   commit: "1111111111111111111111111111111111111111",
 };
@@ -1098,8 +1114,6 @@ describe("the dispatch CLI", () => {
       "DSP-1",
       "--check",
       "k1",
-      "--role",
-      "implementer",
       "--verdict",
       "pass",
       "--commit",
@@ -1116,7 +1130,7 @@ describe("the dispatch CLI", () => {
       '- --run - sends the one character "-". --run-file <path> reads --run from a file, and --run-file - reads it from stdin. One flag of a call may read stdin.',
       '- --observed - sends the one character "-". --observed-file <path> reads --observed from a file, and --observed-file - reads it from stdin. One flag of a call may read stdin.',
       '- --negative-control - sends the one character "-". --negative-control-file <path> reads --negative-control from a file, and --negative-control-file - reads it from stdin. One flag of a call may read stdin.',
-      "- Example: dispatch result --issue DSP-1 --check k1 --role implementer --verdict pass --commit 1111111111111111111111111111111111111111",
+      "- Example: dispatch result --issue DSP-1 --check k1 --verdict pass --commit 1111111111111111111111111111111111111111",
       "",
     ].join("\n");
     for (const call of [argv, [...argv, "--dry-run"]]) {
@@ -1215,7 +1229,42 @@ describe("the dispatch CLI", () => {
     ]);
     const { issue: _, ...body } = args;
     expect(requests[0]?.body).toMatchObject(body);
+    expect(requests[0]?.body).not.toHaveProperty("role");
     expect(existsSync(join(stateDir, "sessions", "ses-1", "results.jsonl"))).toBe(false);
+  });
+
+  // The command sends no role: Dispatch records the role that the session holds on the issue.
+  // It takes --role for one release, because the role prompts and skills that sessions already
+  // run tell them to pass it, and it warns on stderr that it did not send it.
+  test("dispatch result records with no --role, and sends no role where the call names one", async () => {
+    const recorded = [
+      "Recorded pass for check k1 of DSP-1 at 1111111111111111111111111111111111111111, as implementer.",
+      "",
+      "Pull request body line:",
+      RESULT_DRY_RUN_LINE,
+      "",
+    ].join("\n");
+    const unsent =
+      "dispatch: warning: the command did not send --role. Dispatch records the role that this session holds on DSP-1. Record results without --role: a later release refuses it.\n";
+    expect(await run(RESULT_ARGV, omp)).toEqual({ code: 0, stdout: recorded, stderr: "" });
+    expect(await run([...RESULT_ARGV, "--role", "tester"], omp)).toEqual({
+      code: 0,
+      stdout: recorded,
+      stderr: unsent,
+    });
+    const dry = await run([...RESULT_ARGV, "--role", "tester", "--dry-run"], omp);
+    expect({ code: dry.code, stderr: dry.stderr }).toEqual({ code: 0, stderr: unsent });
+
+    expect(requests.map((request) => `${request.method} ${request.path}`)).toEqual([
+      "POST /api/v1/issues/DSP-1/results",
+      "POST /api/v1/issues/DSP-1/results",
+      "POST /api/v1/issues/DSP-1/results/dry-run",
+    ]);
+    const { issue: _, ...fields } = RESULT_ARGS;
+    for (const request of requests) {
+      expect(request.body, request.path).toMatchObject(fields);
+      expect(request.body, request.path).not.toHaveProperty("role");
+    }
   });
 
   // The dry run needs Dispatch as the record does, so with Dispatch off it is refused in the

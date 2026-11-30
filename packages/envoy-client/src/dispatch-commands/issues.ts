@@ -867,6 +867,18 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
     };
   }
   const issue = stringArg(args, "issue");
+  // The command sends no role: Dispatch records the role that the session holds on the issue.
+  // It still takes `--role` for one release, because the role prompts and skills that sessions
+  // already run tell them to pass it, and it warns that it did not send it. The warning names no
+  // value, so whatever the flag held stays one line.
+  const unsent =
+    optionalString(args, "role") === undefined
+      ? {}
+      : {
+          warnings: [
+            `dispatch: warning: the command did not send --role. Dispatch records the role that this session holds on ${issue}. Record results without --role: a later release refuses it.`,
+          ],
+        };
   // Each optional field is omitted rather than passed as `undefined`: the input's optional
   // properties are exact (`exactOptionalPropertyTypes`, which claude-envoy compiles this
   // file under), so `{ surface: undefined }` is not the same shape as `{}`.
@@ -883,7 +895,6 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
   const input = {
     actor,
     check: stringArg(args, "check"),
-    role: stringArg(args, "role"),
     verdict: stringArg(args, "verdict") as "pass" | "fail",
     commit: stringArg(args, "commit"),
     ...optional,
@@ -893,6 +904,7 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
     return {
       text: `Nothing was recorded: this is a dry run.\n\nPull request body line:\n${dry.line}`,
       details: { issue, check: input.check, verdict: input.verdict, line: dry.line },
+      ...unsent,
     };
   }
   let recorded: CheckResultRecorded;
@@ -932,6 +944,7 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
       verdict: stored.verdict,
       line: recorded.line,
     },
+    ...unsent,
   };
 }
 
