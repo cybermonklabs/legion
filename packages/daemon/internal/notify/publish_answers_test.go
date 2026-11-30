@@ -4,9 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"regexp"
 	"slices"
@@ -110,22 +108,7 @@ var capturedAnswerRules = map[string]capturedAnswerRule{
 		status: 504, fields: map[string]any{"reason": ReasonReceiptTimeout}},
 }
 
-var (
-	capturedCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	capturedSHA256 = regexp.MustCompile(`^[0-9a-f]{64}$`)
-)
-
-// readCapturedFixture is publishfixture.Read of the fixture id in dir, but for a fixture whose
-// body_gzip names a file dir does not hold, which it answers with a nil body and no error.
-// testdata/publish holds neither of the gzipped request bodies its two 413 fixtures name, so the
-// tests check those two bodies by their name and the shape of their digest alone.
-func readCapturedFixture(dir, id string) (publishfixture.Fixture, []byte, error) {
-	fixture, body, err := publishfixture.Read(dir, id)
-	if fixture.Request.BodyGzip != "" && errors.Is(err, fs.ErrNotExist) {
-		return fixture, nil, nil
-	}
-	return fixture, body, err
-}
+var capturedCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // capturedAnswerProblems is every way the fixtures in dir fall short of the list: an answer with
 // no fixture, a fixture that names no answer of the list, and a fixture that is not the answer it
@@ -174,7 +157,7 @@ func capturedFixtureProblems(dir, id string) []string {
 	fail := func(format string, args ...any) {
 		problems = append(problems, id+": "+fmt.Sprintf(format, args...))
 	}
-	fixture, body, err := readCapturedFixture(dir, id)
+	fixture, body, err := publishfixture.Read(dir, id)
 	if err != nil {
 		fail("%v", err)
 		return problems
@@ -229,10 +212,9 @@ func capturedFixtureProblems(dir, id string) []string {
 // capturedRequestProblems is every way the request saved with the fixture of id is not a captured
 // role publish request: POST /v1/messages/publish with the bearer and a JSON body naming a role's
 // topic, keep: false and handoff: false, and no source_session, whose bytes (body, as
-// publishfixture.Read gives them) are the ones body_sha256 names. A body that body_gzip names is
-// <id>.request.json.gz, and the fixture holds no inline body beside it. Where body is nil, a
-// gzipped body that testdata/publish does not hold (readCapturedFixture), the request is checked
-// by that name and the shape of its body_sha256 alone.
+// publishfixture.Read gives them: the inline body compacted, or the bytes of the gzipped file) are
+// the ones body_sha256 names. A body that body_gzip names is <id>.request.json.gz, and the fixture
+// holds no inline body beside it.
 func capturedRequestProblems(id string, request publishfixture.Request, body []byte) []string {
 	var problems []string
 	fail := func(format string, args ...any) {
@@ -246,12 +228,6 @@ func capturedRequestProblems(id string, request publishfixture.Request, body []b
 	}
 	if request.BodyGzip != "" && (request.BodyGzip != id+".request.json.gz" || len(request.Body) != 0) {
 		fail("names its body %q beside an inline one of %d bytes", request.BodyGzip, len(request.Body))
-		return problems
-	}
-	if body == nil {
-		if !capturedSHA256.MatchString(request.BodySHA256) {
-			fail("names a body_sha256 %q that is no SHA-256 digest", request.BodySHA256)
-		}
 		return problems
 	}
 	digest := sha256.Sum256(body)

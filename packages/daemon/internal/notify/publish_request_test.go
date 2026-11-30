@@ -16,29 +16,21 @@ import (
 )
 
 // publishCaptured publishes, through Publish, the topic, message, payload and dedupe key of the
-// request fixture saved (sent, its bytes as readCapturedFixture gives them, or a stand-in role
-// publish for the two 413 fixtures, whose gzipped request bodies testdata/publish does not hold),
-// to a stand-in listener that answers with the answer fixture captured: its status, its headers
-// but Content-Length, and its body. It answers what Publish answered. The payload is the notice as
-// the request carried it, a JSON document in a string, handed to Publish as that document
+// request fixture saved (sent, its bytes as publishfixture.Read gives them), to a stand-in
+// listener that answers with the answer fixture captured: its status, its headers but
+// Content-Length, and its body. It answers what Publish answered. The payload is the notice as the
+// request carried it, a JSON document in a string, handed to Publish as that document
 // (json.RawMessage), whose encoding is its own bytes.
 func publishCaptured(t *testing.T, fixture publishfixture.Fixture, sent []byte) (string, error) {
 	t.Helper()
-	request := struct {
+	var request struct {
 		Topic     string `json:"topic"`
 		Message   string `json:"message"`
 		Payload   string `json:"payload"`
 		DedupeKey string `json:"dedupe_key"`
-	}{
-		Topic:     RoleTopicPrefix + "legion-acme-acme-9001-architect",
-		Message:   "captured publish",
-		Payload:   "{}",
-		DedupeKey: "legion-outbox:0",
 	}
-	if len(sent) > 0 {
-		if err := json.Unmarshal(sent, &request); err != nil {
-			t.Fatalf("decode the request %s saved: %v", fixture.Answer, err)
-		}
+	if err := json.Unmarshal(sent, &request); err != nil {
+		t.Fatalf("decode the request %s saved: %v", fixture.Answer, err)
 	}
 	var mu sync.Mutex
 	var requests int
@@ -130,7 +122,7 @@ func TestPublishAnswersTheHolderTheListenerForwardedTo(t *testing.T) {
 		reading := capturedAnswerRules[id].reading
 		t.Run(id, func(t *testing.T) {
 			t.Parallel()
-			fixture, saved, err := readCapturedFixture(capturedAnswersDir, id)
+			fixture, saved, err := publishfixture.Read(capturedAnswersDir, id)
 			if err != nil {
 				t.Fatalf("read the fixture %s: %v", id, err)
 			}

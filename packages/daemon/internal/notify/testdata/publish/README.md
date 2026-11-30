@@ -27,11 +27,10 @@ The fixture's type, and the one reader of a fixture both tests use, are
 
 - `<id>.json`: one fixture per answer, named by the answer's id (`200-holder.json`). The id opens
   with the answer's status.
-- `request.body_gzip` names `<id>.request.json.gz` for the two fixtures whose request body passes
-  256 KiB: `413-body` (a 4.5 MiB payload) and `413-forward-too-large` (1.5 MiB). This directory
-  holds neither of those two files, so the tests check those two request bodies by their name and
-  the shape of their `body_sha256` alone. Every other fixture's request body is inline, and the
-  tests check it against its `body_sha256`.
+- `<id>.request.json.gz`: the request body of a fixture whose body passes 256 KiB, gzipped, which
+  the fixture's `request.body_gzip` names: `413-body` (a 4.5 MiB payload) and
+  `413-forward-too-large` (1.5 MiB). Every other fixture's request body is inline. The tests check
+  each body, inline or gzipped, against its `body_sha256`.
 
 A fixture holds:
 
@@ -45,7 +44,7 @@ A fixture holds:
 | `request.method`, `request.path` | `POST`, `/v1/messages/publish` |
 | `request.headers` | the request's headers as `Publish` set them, with `Host`; `Authorization` keeps its scheme alone (`Bearer <redacted>`) |
 | `request.body` | the JSON body, indented as the fixture is: compacted (`json.Compact`), it is the bytes `request.body_sha256` names |
-| `request.body_gzip` | in place of `request.body`, the name of the file beside the fixture that holds the body gzipped (this directory holds neither of the two files the `413` fixtures name) |
+| `request.body_gzip` | in place of `request.body`, the name of the file beside the fixture that holds the body gzipped |
 | `request.body_sha256` | the SHA-256 of the body's bytes as they read here, after the names below were replaced: `request.body` compacted, or the bytes the gzipped file holds |
 | `response.status` | the answer's status |
 | `response.headers` | every header of the answer but `Date`, each one's values joined by `, `; `Content-Length` is the length of `response.body` as it reads here |
