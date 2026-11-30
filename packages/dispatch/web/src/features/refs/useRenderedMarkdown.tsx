@@ -97,7 +97,8 @@ export interface RenderedMarkdown {
    *  for every `ask` shell, which portals into the shell's slots itself; rendered inside it. */
   portals: ReactNode;
   /** Every reference the element draws, each with the element that is it (`ReferenceAnchor`),
-   *  in the order the element holds them: what a copy of the body reads its references from
+   *  in the order the element holds them: what the page's one copy handler reads this
+   *  element's references from, with those of every other body a selection crosses
    *  (`copy-references.ts`). */
   referenceAnchors: readonly ReferenceAnchor[];
 }

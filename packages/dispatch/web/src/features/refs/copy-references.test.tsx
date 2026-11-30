@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
@@ -11,10 +12,12 @@ import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 
 /**
- * R3 of dispatch://INFRA-6289: a copy of a selection of a body that holds a reference writes the
- * reference's address into the plain text, so a person who pastes it into Dispatch gets a
- * reference that opens, and keeps the reference's link in the rich text. The rows copy out of the
- * shared body renderer, as a reader's copy does, and read what the copy event was given.
+ * R3 of dispatch://INFRA-6289: a copy of a selection that holds a reference the body renderer drew
+ * writes the reference's address into the plain text, so a person who pastes it into Dispatch
+ * gets a reference that opens, and keeps the reference's link in the rich text. The copy reads
+ * the whole selection, so one that starts outside every body, or runs from one body into the
+ * next, keeps the address of each reference it holds. The rows copy out of the shared body
+ * renderer, as a reader's copy does, and read what the copy event was given.
  *
  * Everything here is made up: this repository is public, so nothing names a real person or
  * project.
@@ -96,17 +99,20 @@ afterEach(() => {
   }
 });
 
-/** `markdown` drawn by the body renderer, as a comment, a message or a document's body is. */
-function body(markdown: string) {
+/** `content` drawn as a page draws it, each body in it through the body renderer. */
+function page(content: ReactNode) {
   return render(
     <QueryClientProvider
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
     >
-      <MemoryRouter>
-        <MarkdownBody markdown={markdown} />
-      </MemoryRouter>
+      <MemoryRouter>{content}</MemoryRouter>
     </QueryClientProvider>
   );
+}
+
+/** `markdown` drawn by the body renderer, as a comment, a message or a document's body is. */
+function body(markdown: string) {
+  return page(<MarkdownBody markdown={markdown} />);
 }
 
 /** The `n`th paragraph the body drew. */
@@ -216,7 +222,7 @@ test("a selection that holds no reference is left to the browser's own copy", as
     await waitFor(() =>
       expect(paragraph(view.container).textContent).toBe(`See ${CITATION} first.`)
     );
-    // The same body's paragraph that holds the reference is copied by the handler, so the row
+    // A paragraph of the same body that holds the reference is copied by the handler, so the row
     // below reads the selection, not the body.
     expect(copy(whole(paragraph(view.container))).prevented).toBe(true);
     const copied = copy(whole(paragraph(view.container, 1)));
@@ -246,6 +252,73 @@ test("a selection that starts inside a reference's words copies the whole refere
     expect(links).toHaveLength(1);
     expect(links[0]?.getAttribute("href")).toBe(COMMENT_PAGE);
     expect(links[0]?.textContent).toBe(CITATION);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a selection that starts in a turn's head, outside every body, copies the body's references as their addresses", async () => {
+  const view = page(
+    <article>
+      <header>alice replied</header>
+      <MarkdownBody markdown={`See ${COMMENT} first.`} />
+    </article>
+  );
+  try {
+    await waitFor(() =>
+      expect(paragraph(view.container).textContent).toBe(`See ${CITATION} first.`)
+    );
+    const head = view.container.querySelector("header");
+    if (head === null) {
+      throw new Error("The turn drew no head.");
+    }
+    const sentence = paragraph(view.container);
+    const range = document.createRange();
+    range.setStart(head, 0);
+    range.setEnd(sentence, sentence.childNodes.length);
+    const copied = copy(range);
+    expect(copied.prevented).toBe(true);
+    expect(copied.text).toContain("alice replied");
+    expect(copied.text).toContain(`See ${COMMENT} first.`);
+    expect(copied.text).not.toContain(CITATION);
+    const links = markup(copied.html).querySelectorAll("a");
+    expect(links).toHaveLength(1);
+    expect(links[0]?.getAttribute("href")).toBe(COMMENT_PAGE);
+    expect(links[0]?.textContent).toBe(CITATION);
+    expect(markup(copied.html).querySelector("header")?.textContent).toBe("alice replied");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a selection that runs from one body into the next copies each body's references as their addresses", async () => {
+  const view = page(
+    <>
+      <MarkdownBody markdown={`See ${COMMENT} first.`} />
+      <MarkdownBody markdown={`Ask ${PERSON} about the mirror.`} />
+    </>
+  );
+  try {
+    await waitFor(() => {
+      expect(paragraph(view.container, 0).textContent).toBe(`See ${CITATION} first.`);
+      expect(paragraph(view.container, 1).textContent).toBe(
+        "Ask dana@example.test about the mirror."
+      );
+    });
+    const last = paragraph(view.container, 1);
+    const range = document.createRange();
+    range.setStart(paragraph(view.container, 0), 0);
+    range.setEnd(last, last.childNodes.length);
+    const copied = copy(range);
+    expect(copied.prevented).toBe(true);
+    expect(copied.text).toContain(`See ${COMMENT} first.`);
+    expect(copied.text).toContain(`Ask ${PERSON} about the mirror.`);
+    expect(copied.text).not.toContain(CITATION);
+    expect(copied.text).not.toContain("Ask dana@example.test");
+    const links = markup(copied.html).querySelectorAll("a");
+    expect(links).toHaveLength(1);
+    expect(links[0]?.getAttribute("href")).toBe(COMMENT_PAGE);
+    expect(markup(copied.html).textContent).toContain("Ask dana@example.test about the mirror.");
   } finally {
     view.unmount();
   }
