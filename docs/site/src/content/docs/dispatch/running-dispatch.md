@@ -13,8 +13,8 @@ sign-in. Its source is `packages/envoy/cmd/dispatch`, and the web app it serves 
 Pin the image by digest. Each `ghcr.io/cybermonklabs/legion/envoy:<commit>` image that
 `.github/workflows/release-envoy-listener.yaml` publishes carries a GitHub artifact attestation
 from that workflow (images published before attestation began carry none), and a tag does not say
-which run pushed it (a run dispatched by hand from any branch pushes one too), so accept a digest
-only when a run on `main` built it:
+which run pushed it (a branch's run gets one too, pushed by `.github/workflows/image-candidate.yaml`
+with no attestation), so accept a digest only when a run on `main` built it:
 
 ```bash
 gh attestation verify oci://ghcr.io/cybermonklabs/legion/envoy@sha256:… --repo cybermonklabs/legion \
@@ -729,7 +729,7 @@ one. Three things have to be true first; Dispatch checks the first for you.
   database while it lasts.
 
 A second server also costs connections, and Postgres counts them per server. Each server opens up
-to 64 connections for requests, up to 30 for the work it runs once across the servers, the
+to 64 connections for requests, up to 31 for the work it runs once across the servers, the
 intakes' holds and the keyword fill's hold, up to 8 for saving what people type in documents,
 up to 4 for loading
 documents, up to 2 for compacting documents, up to 2 for the background fill of documents'
@@ -743,7 +743,7 @@ background work when the rows that work reads change included. The other servers
 database find each server by the name of that shared connection. The fifth sends the cursors of
 the server's document sessions and its questions and answers to the other servers about a
 document. It opens the first time the server has one to send. A document edit's own notification
-goes out in the transaction that writes the edit, and needs no connection of its own. That is 121
+goes out in the transaction that writes the edit, and needs no connection of its own. That is 122
 connections for one server at its ceiling, and twice that for two, past a default Postgres's
 limit of 100. Check the database's connection limit before you start the second server: a limit
 sized for one server, with whatever else uses that database counted in, is the thing that runs
