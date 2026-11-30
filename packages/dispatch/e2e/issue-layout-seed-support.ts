@@ -291,6 +291,10 @@ export async function seedIssueWithDocuments(shape: IssueShape): Promise<SeededS
     title: shape.title,
   });
   const specArtifactId = issue.primary_artifact_id ?? "";
+  // The server's index makes the spec's open question an ask on its own time, and the issue's
+  // tree read orders the asks under the issue by when each was made, so the seed waits for that
+  // ask before it writes the answered question, whose ask is then made after it.
+  const openQuestionAskId = await awaitBlockAsk(issue.key, OPEN_QUESTION_BLOCK_ID);
   // The server keeps what it last read of a repository - its default branch, or that the App
   // cannot read it - for five minutes, across rows, and the after-merge checks stand on that
   // answer once the App is gone. A repository of this seed's own is read afresh here, while the
@@ -403,7 +407,7 @@ export async function seedIssueWithDocuments(shape: IssueShape): Promise<SeededS
     commentThreads,
     decisions: Array.from({ length: shape.decisions }, (_, index) => decisionBlockId(index + 1)),
     key: issue.key,
-    openQuestionAskId: await awaitBlockAsk(issue.key, OPEN_QUESTION_BLOCK_ID),
+    openQuestionAskId,
     parentKey: parent.key,
     planArtifactId: plan.artifact.id,
     specArtifactId,
