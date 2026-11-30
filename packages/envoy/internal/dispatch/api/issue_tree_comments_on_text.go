@@ -34,6 +34,13 @@ import (
 // (placeTextComments), each under what it answers, the first under the node its anchored_in names,
 // which keep lifts to that node's nearest ancestor the answer holds where no read returns it, as a
 // paragraph of a role document.
+//
+// A node of another issue the answer returns carries the comments on its text as a node of the
+// issue does, whatever issue they are written on (readOtherText): a node of an issue under the
+// issue that the read of the others adds, and a context node of another issue, as an ancestor's
+// requirement on a child's spec view. The walk takes none of them, so the read adds each once it
+// knows every node it returns, a comment R2's test passes as a node of the tree, each marked with
+// its issue, and they count toward the same page (pageOtherText).
 
 // treeTextComment is one comment of a thread on text as the read holds it: the id of its thread's
 // first comment, the one on text; the comment a reply answers, coalesce(answers, reply_to), zero on
@@ -49,11 +56,13 @@ type treeTextComment struct {
 
 // treeTextThread is one thread on text: the node its first comment's anchored_in names (on); the
 // node of the walk that names it (node), on itself or the node its moved_to tuples carry it to,
-// zero where neither is one (resolveTextThreads); and whether a person wrote in it, R2's test of
-// a comment's thread (voiced).
+// zero where neither is one (resolveTextThreads), and for a thread of another issue the node whose
+// text it is on (readOtherText); whether a person wrote in it, R2's test of a comment's thread
+// (voiced); and the issue it is written on where that is not the issue read, "" otherwise.
 type treeTextThread struct {
 	on, node refs.Target
 	voiced   bool
+	issue    string
 }
 
 // textCommentAnchoredIn is the far end of the current anchored_in of the comment c at the read's
@@ -94,7 +103,18 @@ var textCommentsStatement = `
 		) held
 		where c.issue_key = $1 and c.node_anchor is not null and c.created_at <= $2
 		  and c.reply_to is null and c.answers is null and c.ask_id is null
-	),
+	),` + textThreadsSQL + `
+	select m.head::text, m.id::text, m.created_at, m.answers::text, m.voiced, h.to_kind, h.to_id,
+	       case when not m.voiced then array(
+	         select b.node_id from comment_blocks b where b.comment_id = m.id and b.position is not null order by b.position) end
+	from members m join heads h on h.id = m.head`
+
+// textThreadsSQL is the threads of the first comments a statement's heads holds, its common table
+// expressions after heads: each comment written by $2 whose reply_to chain climbs to one of them,
+// the climb bounded at $5 links, as R2's test climbs a thread (thread), and each comment of them
+// with its thread's first comment, when it was written, what it answers and whether a person wrote
+// in its thread by $2, R2's test: a comment of kind user (members).
+const textThreadsSQL = `
 	thread as (
 		select h.id as head, h.id, 0 as depth from heads h
 		union all
@@ -106,11 +126,146 @@ var textCommentsStatement = `
 		select thread.head, c.id, c.created_at, coalesce(c.answers, c.reply_to) as answers,
 		       bool_or(coalesce(c.author->>'kind' = 'user', false)) over (partition by thread.head) as voiced
 		from thread join comments c on c.id = thread.id
-	)
-	select m.head::text, m.id::text, m.created_at, m.answers::text, m.voiced, h.to_kind, h.to_id,
-	       case when not m.voiced then array(
-	         select b.node_id from comment_blocks b where b.comment_id = m.id and b.position is not null order by b.position) end
+	)`
+
+// otherTextCommentsStatement is, at the cut, every comment of a thread on the text of one of the
+// nodes the arrays $6 and $7 name by their kind and their id, the nodes of other issues the answer
+// returns (readOtherText), that no comment of the issue $1 begins, which textCommentsStatement
+// reads. The text of such a node is the node and each block under it that is no typed block, at
+// most $8 links down (pmdoc.MaxTreeDepth), each placed under the one above by its current part_of
+// and whose node row's supertag is a block's (texts): a paragraph of a typed block's words, which
+// a document anchor names, is no node the read returns, and the read with no view lifts a comment
+// on one of the issue's own to the typed block (keep).
+//
+// An address reaches a text, as refs.TreeMovedTo carries the address of a comment of the issue's
+// own to a node (resolveTextThreads), where it is one, and where it is the start of a walk of
+// moved_to tuples of at most graphstore.MovedToHops steps, each the newest standing moved_to of its
+// address (otherTextMovedToStep), that ends at a block of a text or at the same block id in a
+// document edited in that block's room (block_room_address, read as headRowsView reads it), the
+// end holding no such step of its own (ends): the walk is read back from its end, each step into
+// an address through graph_tuples_as_of_in and tested against that address's own step (reached).
+//
+// The heads are each first comment written by $2, of another issue, one that answers nothing,
+// that holds an anchor, and whose current anchored_in (textCommentAnchoredIn) names an address
+// that reaches a text, found through the anchored_in tuples into it; each stands on the node whose
+// text it reaches. Each comment of a head's thread comes with it (textThreadsSQL). Each row is a
+// row of textCommentsStatement, the node it answers that node, with the issue the thread is written
+// on, and with the comment's current blocks whether or not a person wrote in its thread: no walk of
+// the issue takes a comment of another issue. The tuples into each address, which
+// graph_tuples_as_of_in keys by their far end and kind, and each comment they come from, by its
+// key, are read in lateral subqueries Postgres keeps (`offset 0`), so the read starts from the
+// nodes, as the issue's own starts from its documents.
+var otherTextCommentsStatement = `
+	with recursive nodes (kind, id) as (
+		select * from unnest($6::text[], $7::text[])
+	),
+	texts (kind, id, node_kind, node_id, depth) as (
+		select nodes.kind, nodes.id, nodes.kind, nodes.id, 0 from nodes
+		union all
+		select '` + refs.BlockNodeKind + `', below.from_id, texts.node_kind, texts.node_id, texts.depth + 1
+		from texts
+		cross join lateral (
+			select distinct t.from_id from graph_tuples t
+			where t.to_kind = texts.kind and t.to_id = texts.id and t.kind = '` + graphstore.TuplePartOf + `'
+			  and t.from_kind = '` + refs.BlockNodeKind + `' and t.seq <= $3 and ($4::timestamptz is null or t.at <= $4)
+			offset 0
+		) below
+		cross join lateral (
+			select parents.to_kind, parents.to_id from (
+				` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.seq, t.asserted`,
+	`t.from_kind = '`+refs.BlockNodeKind+`' and t.from_id = below.from_id and t.kind = '`+graphstore.TuplePartOf+`'
+				  and t.to_kind <> '`+graphstore.KindValue+`' and t.seq <= $3 and ($4::timestamptz is null or t.at <= $4)`) + `
+			) parents
+			where parents.asserted
+			order by parents.seq desc limit 1
+		) placed
+		left join graph_nodes typed on typed.kind = '` + refs.BlockNodeKind + `' and typed.id = below.from_id
+		where texts.kind = '` + refs.BlockNodeKind + `' and texts.depth < $8
+		  and placed.to_kind = texts.kind and placed.to_id = texts.id
+		  and coalesce(nullif(typed.supertag, ''), '` + refs.BlockNodeKind + `') = '` + refs.BlockNodeKind + `'
+	),
+	ends (id, node_kind, node_id) as (
+		select ended.id, ended.node_kind, ended.node_id from (
+			select texts.id, texts.node_kind, texts.node_id from texts where texts.kind = '` + refs.BlockNodeKind + `'
+			union
+			select document.ref_key || substr(texts.id, strpos(texts.id, '#')), texts.node_kind, texts.node_id
+			from texts
+			join artifacts tree on tree.ref_key = split_part(texts.id, '#', 1)
+			join document_rooms room on room.room = tree.id
+			join artifacts document on document.id = room.artifact_id
+			where texts.kind = '` + refs.BlockNodeKind + `' and document.ref_key is not null
+		) ended
+		where not exists (
+			select 1 from (` + otherTextMovedToStep("ended.id") + `
+			) step
+			where step.to_kind = '` + refs.BlockNodeKind + `')
+	),
+	reached (id, node_kind, node_id, hop) as (
+		select ends.id, ends.node_kind, ends.node_id, 0 from ends
+		union all
+		select entering.from_id, reached.node_kind, reached.node_id, reached.hop + 1
+		from reached
+		cross join lateral (
+			select distinct t.from_id from graph_tuples t
+			where t.to_kind = '` + refs.BlockNodeKind + `' and t.to_id = reached.id and t.kind = '` + graphstore.TupleMovedTo + `'
+			  and t.from_kind = '` + refs.BlockNodeKind + `' and t.seq <= $3 and ($4::timestamptz is null or t.at <= $4)
+			offset 0
+		) entering
+		cross join lateral (` + otherTextMovedToStep("entering.from_id") + `
+		) step
+		where reached.hop < ` + fmt.Sprint(graphstore.MovedToHops) + `
+		  and step.to_kind = '` + refs.BlockNodeKind + `' and step.to_id = reached.id
+	),
+	addresses (kind, id, node_kind, node_id) as (
+		select texts.kind, texts.id, texts.node_kind, texts.node_id from texts
+		union
+		select '` + refs.BlockNodeKind + `', reached.id, reached.node_kind, reached.node_id from reached
+	),
+	heads as (
+		select distinct on (c.id) c.id, c.issue_key, anchoring.node_kind as to_kind, anchoring.node_id as to_id
+		from (
+			select distinct addresses.kind, addresses.id, addresses.node_kind, addresses.node_id, anchored.from_id
+			from addresses
+			cross join lateral (
+				select t.from_id from graph_tuples t
+				where t.to_kind = addresses.kind and t.to_id = addresses.id and t.kind = '` + graphstore.TupleAnchoredIn + `'
+				  and t.from_kind = '` + graphstore.KindComment + `' and t.seq <= $3 and ($4::timestamptz is null or t.at <= $4)
+				offset 0
+			) anchored
+		) anchoring
+		cross join lateral (
+			select c.id, c.issue_key from comments c
+			where c.id = anchoring.from_id::uuid and c.issue_key <> $1 and c.created_at <= $2
+			  and (c.anchor is not null or c.node_anchor is not null)
+			  and c.reply_to is null and c.answers is null and c.ask_id is null
+			offset 0
+		) c
+		cross join lateral (` + textCommentAnchoredIn + `
+		) held
+		where held.to_kind = anchoring.kind and held.to_id = anchoring.id
+		order by c.id, anchoring.node_kind, anchoring.node_id
+	),` + textThreadsSQL + `
+	select m.head::text, m.id::text, m.created_at, m.answers::text, m.voiced, h.to_kind, h.to_id, h.issue_key,
+	       array(select b.node_id from comment_blocks b where b.comment_id = m.id and b.position is not null order by b.position)
 	from members m join heads h on h.id = m.head`
+
+// otherTextMovedToStep is one step of a walk of the moved_to tuples from the block address the
+// SQL from names, at the read's cut, as refs.TreeMovedTo takes one (refs' movedToStepSQL): of its
+// moved_to tuples, the newest to each far end by time and then seq, kept while it asserts and ends
+// at a block or an ask, the newest of those, read through graph_tuples_as_of_out.
+func otherTextMovedToStep(from string) string {
+	return `
+				select held.to_kind, held.to_id from (
+					select distinct on (t.to_kind, t.to_id) t.to_kind, t.to_id, t.asserted, t.at, t.seq
+					from graph_tuples t
+					where t.from_kind = '` + refs.BlockNodeKind + `' and t.from_id = ` + from + ` and t.kind = '` + graphstore.TupleMovedTo + `'
+					  and t.to_kind <> '` + graphstore.KindValue + `' and t.seq <= $3 and ($4::timestamptz is null or t.at <= $4)
+					order by t.to_kind, t.to_id, t.at desc, t.seq desc
+				) held
+				where held.asserted and held.to_kind in ('` + refs.BlockNodeKind + `', '` + graphstore.KindAsk + `')
+				order by held.at desc, held.seq desc
+				limit 1`
+}
 
 // viewTextCommentsStatement is textCommentsStatement over the newest comments of threads on text
 // alone, which a view's read of its rows chooses from (chooseViewText): of every comment of a
@@ -284,7 +439,7 @@ func (b *issueTreeBuilder) queueTextComments(batch *pgx.Batch) {
 			if err := rows.Scan(&head, &id, &madeAt, &answers, &voiced, &onKind, &onID, &blocks); err != nil {
 				return fmt.Errorf("read a comment on the text of a node of %s: %w", b.key, err)
 			}
-			b.holdTextComment(head, id, madeAt, answers, voiced, onKind, onID, blocks)
+			b.holdTextComment(head, id, madeAt, answers, voiced, onKind, onID, "", blocks)
 		}
 		if err := rows.Err(); err != nil {
 			return fmt.Errorf("read the comments on the text of the nodes of %s: %w", b.key, err)
@@ -296,9 +451,10 @@ func (b *issueTreeBuilder) queueTextComments(batch *pgx.Batch) {
 
 // holdTextComment holds one comment of a thread on text as a statement of them answers it
 // (textCommentsStatement): its thread's first comment, the comment, when it was written, what it
-// answers, whether a person wrote in its thread, the node the thread is on and, of a thread no
-// person wrote in, the comment's current blocks.
-func (b *issueTreeBuilder) holdTextComment(head, id string, madeAt time.Time, answers *string, voiced bool, onKind, onID string, blocks []string) {
+// answers, whether a person wrote in its thread, the node the thread is on, the issue it is
+// written on where that is not the issue read ("" otherwise) and, of a thread no person wrote in
+// or of another issue, the comment's current blocks.
+func (b *issueTreeBuilder) holdTextComment(head, id string, madeAt time.Time, answers *string, voiced bool, onKind, onID, issue string, blocks []string) {
 	text := treeTextComment{head: head, madeAt: madeAt}
 	if answers != nil && id != head {
 		text.answers = refs.Target{Kind: graphstore.KindComment, ID: *answers}
@@ -310,7 +466,7 @@ func (b *issueTreeBuilder) holdTextComment(head, id string, madeAt time.Time, an
 	b.textComments[target] = text
 	b.textOrder = append(b.textOrder, target)
 	if _, held := b.textThreads[head]; !held {
-		b.textThreads[head] = &treeTextThread{on: refs.Target{Kind: onKind, ID: onID}, voiced: voiced}
+		b.textThreads[head] = &treeTextThread{on: refs.Target{Kind: onKind, ID: onID}, voiced: voiced, issue: issue}
 	}
 }
 
@@ -323,7 +479,7 @@ func (b *issueTreeBuilder) orderTextComments() {
 
 // readViewTextComments reads, for a view, the issue's comments of threads on text
 // (queueTextComments) and, beside comments_before, whether the issue holds a comment older than
-// it, in one batch: a comments_before no older comment of the issue follows is 400 INVALID_QUERY.
+// it, in one batch (readViewText).
 func (b *issueTreeBuilder) readViewTextComments() error {
 	return b.readViewText(b.queueTextComments)
 }
@@ -338,7 +494,9 @@ func (b *issueTreeBuilder) readViewTextChoice() error {
 
 // readViewText reads, in one batch, what queue queues of the comments of threads on text and,
 // beside comments_before, whether the issue holds a comment older than it: a comments_before no
-// older comment of the issue follows is 400 INVALID_QUERY.
+// older comment of the issue follows is past the end (pastEnd), which the read refuses 400
+// INVALID_QUERY unless a comment on the text of a node of another issue follows it
+// (pageOtherText).
 func (b *issueTreeBuilder) readViewText(queue func(*pgx.Batch)) error {
 	batch := &pgx.Batch{}
 	queue(batch)
@@ -351,9 +509,7 @@ func (b *issueTreeBuilder) readViewText(queue func(*pgx.Batch)) error {
 	if err := b.q.SendBatch(b.ctx, batch).Close(); err != nil {
 		return fmt.Errorf("read the comments on the text of the nodes of %s: %w", b.key, err)
 	}
-	if b.before != nil && !older {
-		return errorf(http.StatusBadRequest, "INVALID_QUERY", "%s", commentsBeforeRefusal(b.key))
-	}
+	b.pastEnd = b.before != nil && !older
 	return nil
 }
 
@@ -388,7 +544,7 @@ func (b *issueTreeBuilder) queueViewTextComments(batch *pgx.Batch) {
 			if id == nil {
 				continue
 			}
-			b.holdTextComment(*head, *id, *madeAt, answers, *voiced, *onKind, *onID, blocks)
+			b.holdTextComment(*head, *id, *madeAt, answers, *voiced, *onKind, *onID, "", blocks)
 		}
 		if err := rows.Err(); err != nil {
 			return fmt.Errorf("read the comments on the text of the nodes of %s: %w", b.key, err)
@@ -396,6 +552,129 @@ func (b *issueTreeBuilder) queueViewTextComments(batch *pgx.Batch) {
 		b.orderTextComments()
 		return nil
 	})
+}
+
+// readOtherText reads, once every node the answer returns is known, the comments of the threads on
+// the text of each node of another issue it returns: each node of an issue under the issue read
+// that the read of the others added (readOthers: through part_of, through serves or through the
+// plan view's ordered read) that the reader may see (visible) and no query of the tree leaves out
+// (excluded), but a child issue's own node, whose text is no node's; and each context node of
+// another issue (readContext), such as an ancestor's requirement a child's spec view carries. It
+// reads them in one statement where the answer returns any (otherTextCommentsStatement), into
+// textComments, textThreads and textOrder beside the issue's own, each thread with the issue it is
+// written on and on the node whose text it is on; pages them (pageOtherText); and adds each its
+// page holds, every one of a view, to the answer's candidates (addTextComments), reads what each
+// states and whether the reader may see it (readFacts), and keeps it as keep would (keepAdded). A
+// comment holds no has_kind, constrained_by, changed_by_run or decided_by, so it brings in no
+// context.
+func (b *issueTreeBuilder) readOtherText() error {
+	var kinds, ids []string
+	other := func(target refs.Target) bool {
+		return b.entries[target].issue != "" && target.Kind != graphstore.KindIssue
+	}
+	for _, target := range b.extras {
+		if other(target) && b.visible(target) && !b.excluded(target) {
+			kinds, ids = append(kinds, target.Kind), append(ids, target.ID)
+		}
+	}
+	for _, target := range b.context {
+		if other(target) {
+			kinds, ids = append(kinds, target.Kind), append(ids, target.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return b.pageOtherText()
+	}
+	seq, at := treeCutBounds(b.cut)
+	rows, err := b.q.Query(b.ctx, otherTextCommentsStatement, b.key, b.cut.At, seq, at, refs.IssueDepthCap, kinds, ids, pmdoc.MaxTreeDepth)
+	if err != nil {
+		return fmt.Errorf("read the comments on the text of the nodes of other issues the tree of %s returns: %w", b.key, err)
+	}
+	var head, id, onKind, onID, issue string
+	var answers *string
+	var voiced bool
+	var blocks []string
+	var madeAt time.Time
+	if _, err := pgx.ForEachRow(rows, []any{&head, &id, &madeAt, &answers, &voiced, &onKind, &onID, &issue, &blocks}, func() error {
+		b.holdTextComment(head, id, madeAt, answers, voiced, onKind, onID, issue, blocks)
+		return nil
+	}); err != nil {
+		return fmt.Errorf("read the comments on the text of the nodes of other issues the tree of %s returns: %w", b.key, err)
+	}
+	b.orderTextComments()
+	if err := b.pageOtherText(); err != nil {
+		return err
+	}
+	var placing []refs.Target
+	for _, target := range b.textOrder {
+		if thread := b.textThreads[b.textComments[target].head]; thread.issue != "" && (b.skeleton == nil || b.textPage[target.ID]) {
+			thread.node = thread.on
+			placing = append(placing, target)
+		}
+	}
+	if len(placing) == 0 {
+		return nil
+	}
+	b.addTextComments(placing)
+	added := make([]refs.Target, 0, len(placing))
+	for _, target := range placing {
+		added = append(append(added, target), b.textComments[target].blocks...)
+	}
+	if err := b.readFacts(added); err != nil {
+		return err
+	}
+	b.keepAdded(added)
+	return nil
+}
+
+// errOtherTextPaged is a read with no view, or with kind, whose comments on the text of the nodes
+// of other issues would take a place on its comment page from a comment its walk took
+// (pageOtherText): readIssueTree reads it again with those comments in its page from its start
+// (otherText).
+var errOtherTextPaged = errors.New("the comments on the text of other issues' nodes take places on the read's comment page")
+
+// pageOtherText pages the comments on the text of the nodes of other issues the read holds
+// (readOtherText), those older than the read's position, which count toward its one page as the
+// issue's own do. A position past the end (pastEnd) that none of them follows is 400
+// INVALID_QUERY. A view pages them with its own comments on text (pageViewComments). The read with
+// no view and the read with kind chose their page, whose conversation comments the walk takes,
+// before they knew the others (mergeCommentPage): each of them stands on that page (textPage)
+// where the page and they hold at most issueTreeCommentPageSize comments and no older comment
+// remains, and all of them stand on a later page where older comments remain and each is older
+// than the page's oldest; otherwise one would take a place from a comment of the page, and the
+// read is read again with them merged into its page (errOtherTextPaged). A read again (otherText)
+// paged them already.
+func (b *issueTreeBuilder) pageOtherText() error {
+	if b.otherText != nil {
+		return nil
+	}
+	var others []refs.CommentPosition
+	for _, target := range b.textOrder {
+		text := b.textComments[target]
+		if b.textThreads[text.head].issue != "" && commentOlder(text.madeAt, target.ID, b.before) {
+			others = append(others, refs.CommentPosition{MadeAt: text.madeAt, ID: target.ID})
+		}
+	}
+	if b.pastEnd && len(others) == 0 {
+		return errorf(http.StatusBadRequest, "INVALID_QUERY", "%s", commentsBeforeRefusal(b.key))
+	}
+	if b.skeleton == nil || len(others) == 0 {
+		return nil
+	}
+	page := b.skeleton.Comments
+	switch {
+	case page.Next == nil && len(page.IDs)+len(b.textPage)+len(others) <= issueTreeCommentPageSize:
+		for _, other := range others {
+			b.textPage[other.ID] = true
+		}
+	case page.Next != nil && !slices.ContainsFunc(others, func(other refs.CommentPosition) bool {
+		return !commentOlder(other.MadeAt, other.ID, page.Next)
+	}):
+	default:
+		b.otherText = others
+		return errOtherTextPaged
+	}
+	return nil
 }
 
 // viewTextChoice is how many of the comments on text a view's read of its rows reads first, the
@@ -504,12 +783,15 @@ const commentTimesStatement = `select c.id::text, c.created_at from comments c w
 
 // mergeCommentPage is the comment page of the read with no view, and of the read with kind, out of
 // page, the page of the issue's conversation comments older than the read's position (pastEnd
-// where none is), and the comments of threads on text no person wrote in older than it whose node
-// the skeleton can answer (textOnSkeleton): the issueTreeCommentPageSize newest of both, by each
-// comment's own time and then its id, the conversation's in the page it answers, which the walk
-// takes, and the others in textPage, which placeTextComments adds. Its Next names the oldest of them
-// where older ones remain. The times of the conversation's comments it holds no row of are read in
-// one statement. A position no older comment follows is 400 INVALID_QUERY.
+// where none is), the comments of threads on text no person wrote in older than it whose node the
+// skeleton can answer (textOnSkeleton), and, of a read again (otherText), the comments on the text
+// of the nodes of other issues its first read held: the issueTreeCommentPageSize newest of them, by
+// each comment's own time and then its id, the conversation's in the page it answers, which the
+// walk takes, and the others in textPage, which placeTextComments adds. Its Next names the oldest
+// of them where older ones remain. The times of the conversation's comments it holds no row of are
+// read in one statement. A position no older comment of them follows is past the end (pastEnd),
+// which the read refuses 400 INVALID_QUERY unless a comment on the text of a node of another issue
+// follows it (pageOtherText).
 func (b *issueTreeBuilder) mergeCommentPage(page refs.CommentPage, pastEnd bool, documents map[string]bool) (refs.CommentPage, error) {
 	b.textPage = map[string]bool{}
 	var candidates []refs.CommentPosition
@@ -520,10 +802,9 @@ func (b *issueTreeBuilder) mergeCommentPage(page refs.CommentPage, pastEnd bool,
 			candidates = append(candidates, refs.CommentPosition{MadeAt: text.madeAt, ID: target.ID})
 		}
 	}
+	candidates = append(candidates, b.otherText...)
 	if len(candidates) == 0 {
-		if pastEnd {
-			return refs.CommentPage{}, errorf(http.StatusBadRequest, "INVALID_QUERY", "%s", commentsBeforeRefusal(b.key))
-		}
+		b.pastEnd = pastEnd
 		return page, nil
 	}
 	merged := make([]refs.CommentPosition, 0, len(page.IDs)+len(candidates))
@@ -624,18 +905,15 @@ func (b *issueTreeBuilder) resolveTextThreads() error {
 }
 
 // placeTextComments adds to the answer's candidates each comment of a thread on text no person
-// wrote in, which the walk does not take: of a view, each of them, of a view's read of its rows
-// each whose row it read (viewRows); of the read with no view and the read with kind, those of the
-// comment page (textPage). Each stands under what it answers, the first of its thread under the
-// node of the walk it is on, and each of its blocks under it, each marked as on text (treeEntry's
-// onText). A thread on a node the walk does not hold comes with no answer, and a reply whose
-// comment the answer does not hold stands under the issue, naming that comment (named).
+// wrote in, which the walk does not take (addTextComments): of a view, each of them, of a view's
+// read of its rows each whose row it read (viewRows); of the read with no view and the read with
+// kind, those of the comment page (textPage). A thread on a node the walk does not hold comes with
+// no answer.
 func (b *issueTreeBuilder) placeTextComments() error {
 	if err := b.resolveTextThreads(); err != nil {
 		return err
 	}
-	adding := map[refs.Target]bool{}
-	var added []refs.Target
+	var placing []refs.Target
 	for _, target := range b.textOrder {
 		text := b.textComments[target]
 		thread := b.textThreads[text.head]
@@ -645,12 +923,27 @@ func (b *issueTreeBuilder) placeTextComments() error {
 		if _, held := b.headRow(target); b.viewRows() && !held {
 			continue
 		}
-		adding[target] = true
-		added = append(added, target)
+		placing = append(placing, target)
 	}
-	for _, target := range added {
+	b.addTextComments(placing)
+	return nil
+}
+
+// addTextComments adds each of comments, comments of threads on text in the order each was
+// written, to the answer's candidates: each under what it answers, the first of its thread under
+// the node it is on (treeTextThread's node), and each of its blocks under it, each marked with the
+// issue its thread is written on and, where no person wrote in its thread, as on text (treeEntry's
+// onText). A reply whose comment the answer does not hold stands under the issue, naming that
+// comment (named).
+func (b *issueTreeBuilder) addTextComments(comments []refs.Target) {
+	adding := make(map[refs.Target]bool, len(comments))
+	for _, target := range comments {
+		adding[target] = true
+	}
+	for _, target := range comments {
 		text := b.textComments[target]
-		parent := b.textThreads[text.head].node
+		thread := b.textThreads[text.head]
+		parent := thread.node
 		if text.answers != (refs.Target{}) {
 			parent = text.answers
 			if _, held := b.entries[parent]; !held && !adding[parent] {
@@ -658,14 +951,13 @@ func (b *issueTreeBuilder) placeTextComments() error {
 				parent = b.root()
 			}
 		}
-		entry := b.add(target, parent, "")
-		entry.typ, entry.madeAt, entry.onText = graphstore.KindComment, text.madeAt, true
+		entry := b.add(target, parent, thread.issue)
+		entry.typ, entry.madeAt, entry.onText = graphstore.KindComment, text.madeAt, !thread.voiced
 		for _, block := range text.blocks {
-			blockEntry := b.add(block, target, "")
-			blockEntry.typ, blockEntry.madeAt, blockEntry.onText = block.Kind, text.madeAt, true
+			blockEntry := b.add(block, target, thread.issue)
+			blockEntry.typ, blockEntry.madeAt, blockEntry.onText = block.Kind, text.madeAt, !thread.voiced
 		}
 	}
-	return nil
 }
 
 // textHost is the node a thread on text stands with: the nearest node at or above the node of the

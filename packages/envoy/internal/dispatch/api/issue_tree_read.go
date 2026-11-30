@@ -196,7 +196,10 @@ func commentsBeforeRefusal(key string) string {
 // (issueTreeBuilder.documentPositions, issueTreeBuilder.countDocuments,
 // issueTreeBuilder.anchorOccurrences). trees is the request's reader of the display trees, nil for
 // a caller that asked for none. A page holds at most Deps.IssueTreePageSize nodes,
-// issueTreePageSize where it is zero.
+// issueTreePageSize where it is zero. A view's read of its rows that chose too few of its comments
+// on text is read again with every one of them (errViewTextShort), and a read whose comments on
+// the text of other issues' nodes take places on its comment page again with those in its page
+// (errOtherTextPaged), each in the same transaction.
 func (s *server) readIssueTree(ctx context.Context, who model.Actor, query treeReadQuery, trees *displayTreeReader) (model.IssueTreeRead, treePagePlan, error) {
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -206,14 +209,18 @@ func (s *server) readIssueTree(ctx context.Context, who model.Actor, query treeR
 	if err := refs.TurnJITOff(ctx, tx); err != nil {
 		return model.IssueTreeRead{}, treePagePlan{}, err
 	}
-	newBuilder := func(everyText bool) *issueTreeBuilder {
+	newBuilder := func(everyText bool, otherText []refs.CommentPosition) *issueTreeBuilder {
 		return &issueTreeBuilder{ctx: ctx, q: tx, who: who, treeReadQuery: query,
-			pageSize: cmp.Or(s.deps.IssueTreePageSize, issueTreePageSize), serverURL: s.deps.ServerURL, everyText: everyText}
+			pageSize: cmp.Or(s.deps.IssueTreePageSize, issueTreePageSize), serverURL: s.deps.ServerURL, everyText: everyText, otherText: otherText}
 	}
-	builder := newBuilder(false)
+	builder := newBuilder(false, nil)
 	err = builder.build()
-	if errors.Is(err, errViewTextShort) {
-		builder = newBuilder(true)
+	switch {
+	case errors.Is(err, errViewTextShort):
+		builder = newBuilder(true, nil)
+		err = builder.build()
+	case errors.Is(err, errOtherTextPaged):
+		builder = newBuilder(false, builder.otherText)
 		err = builder.build()
 	}
 	if err != nil {
@@ -253,7 +260,8 @@ type treeEntry struct {
 	// role is what the node is to the answer (treeRoleTree, treeRoleQuery, treeRoleContext).
 	role string
 	// onText marks a comment of a thread on text no person wrote in, and each of its blocks, which
-	// the read adds to the walk's and answers as context (placeTextComments).
+	// the read adds to the walk's and answers as context (placeTextComments). A comment of another
+	// issue's thread a person wrote in, which the read adds too, is no such comment.
 	onText bool
 	// served is, for a node of an issue under the issue read reached through serves, the first
 	// requirement of the walk it serves (readServing).
@@ -301,16 +309,25 @@ type issueTreeBuilder struct {
 	named map[refs.Target]refs.Target
 
 	// textComments, textThreads and textOrder are each comment of a thread on text, each such
-	// thread, and those comments in the order each was written (queueTextComments); textPage is,
-	// of the read with no view and the read with kind, each comment of a thread no person wrote
-	// in that its comment page holds (mergeCommentPage); viewPage is a view's comment page, and
-	// viewNext the position of its oldest comment where older ones remain (pageViewComments).
+	// thread, and those comments in the order each was written (queueTextComments), those on the
+	// text of the nodes of other issues among them (readOtherText); textPage is, of the read with no
+	// view and the read with kind, each comment of a thread no person wrote in and each comment of
+	// another issue's thread that its comment page holds (mergeCommentPage, pageOtherText);
+	// viewPage is a view's comment page, and viewNext the position of its oldest comment where
+	// older ones remain (pageViewComments).
 	textComments map[refs.Target]treeTextComment
 	textThreads  map[string]*treeTextThread
 	textOrder    []refs.Target
 	textPage     map[string]bool
 	viewPage     map[refs.Target]bool
 	viewNext     *refs.CommentPosition
+	// pastEnd says the read's comments_before is a position no older comment of the issue follows,
+	// which the read refuses unless a comment on the text of a node of another issue follows it
+	// (pageOtherText); otherText is, of a read with no view or with kind read again, the positions
+	// of the comments on the text of the nodes of other issues its first read held, which its page
+	// merges from its start (mergeCommentPage, errOtherTextPaged).
+	pastEnd   bool
+	otherText []refs.CommentPosition
 	// everyText says a view's read of its rows reads every comment on text older than the read's
 	// position, where the first read, of the newest of them alone, held too few that its answer
 	// carries (errViewTextShort); textMore whether more comments on text remain than such a read
@@ -441,8 +458,11 @@ func (b *issueTreeBuilder) root() refs.Target {
 // later page whose cursor names a seq the head has moved past (issueTreeReadCut), and a read of an
 // issue no mark names, walks the tuples (docs.WalkIssueTree), a view the whole tree. Every read
 // reads the comments of the issue's threads on text (queueTextComments), and adds to the walk's
-// those no person wrote in (placeTextComments). A view's read of its rows that chose too few of the
-// comments on text for its comment page is errViewTextShort (viewTextHolds).
+// those no person wrote in (placeTextComments); once it knows every node it returns, its context
+// among them, it reads and adds those of the threads on the text of the nodes of other issues it
+// returns (readOtherText). A view's read of its rows that chose too few of the comments on text
+// for its comment page is errViewTextShort (viewTextHolds), and a read whose comments of other
+// issues take places on its comment page is errOtherTextPaged.
 func (b *issueTreeBuilder) build() error {
 	cut, past, err := issueTreeReadCut(b.ctx, b.q, b.treeReadQuery)
 	if err != nil {
@@ -501,6 +521,10 @@ func (b *issueTreeBuilder) build() error {
 	if err := b.readContext(); err != nil {
 		return err
 	}
+	if err := b.readOtherText(); err != nil {
+		return err
+	}
+	b.keepCommentsAlone()
 	if err := b.window(); err != nil {
 		return err
 	}
@@ -662,8 +686,8 @@ var issueTreeDocumentsStatement = `
 // the read lists in document_nodes (listed), in one batch with the comments of the issue's threads
 // on text (issueTreeDocumentsStatement, queueTextComments); and the comment page from the read's
 // position on, of the conversation's comments (refs.ReadCommentPage) and the comments on text no
-// person wrote in (mergeCommentPage), where a position that no older comment follows is 400
-// INVALID_QUERY.
+// person wrote in (mergeCommentPage), where a position that no older comment follows is past the
+// end (pastEnd, pageOtherText).
 func (b *issueTreeBuilder) readSkeleton() ([]string, error) {
 	skeleton := &docs.Skeleton{Documents: map[string]bool{}}
 	var documents []string
@@ -1435,15 +1459,13 @@ func (b *issueTreeBuilder) hiddenBlock(target refs.Target) bool {
 }
 
 // keep decides which candidates the answer holds - each the reader may see and that no query of
-// the tree leaves out - and under which node each stands: its parent where the answer holds it,
-// else the nearest node above it the answer holds, the issue at worst - the issue too for a node
-// under a block of a document the skeleton does not open (hiddenBlock) - or for a node whose
-// parent is a node of an issue above, that node. The read answers nothing of a node it leaves
-// out, so the answer is the one it would be if that node did not exist. A comment on text no
-// person wrote in stands so under the nearest node the answer holds at or above the node it is
-// on, as a child of that node's own. A comments_before read with no view and no kind then keeps
-// the comments of its page and the nodes under them but their own blocks (keepCommentsAlone); one
-// with a view or kinds keeps them, with the nodes under them, once its filter has run (ordered).
+// the tree leaves out - and under which node each stands (standing). The read answers nothing of a
+// node it leaves out, so the answer is the one it would be if that node did not exist. A comment
+// on text no person wrote in stands so under the nearest node the answer holds at or above the
+// node it is on, as a child of that node's own. A comments_before read with no view and no kind
+// then keeps the comments of its page and the nodes under them but their own blocks, once it holds
+// the comments on the text of other issues' nodes too (keepCommentsAlone); one with a view or
+// kinds keeps them, with the nodes under them, once its filter has run (ordered).
 func (b *issueTreeBuilder) keep() {
 	b.kept = make(map[refs.Target]bool, len(b.entries))
 	for target, entry := range b.entries {
@@ -1454,53 +1476,81 @@ func (b *issueTreeBuilder) keep() {
 	}
 	b.effective = make(map[refs.Target]refs.Target, len(b.entries))
 	for target, kept := range b.kept {
-		if !kept || target == b.root() {
-			continue
+		if kept && target != b.root() {
+			b.effective[target] = b.standing(target)
 		}
-		parent := b.entries[target].parent
-		for steps := 0; steps <= len(b.entries); steps++ {
-			if parent == (refs.Target{}) || parent == b.root() || b.kept[parent] {
-				break
-			}
-			above, held := b.entries[parent]
-			if !held {
-				if b.hiddenBlock(parent) {
-					parent = b.root()
-				}
-				break
-			}
-			if above.parent == (refs.Target{}) {
-				parent = b.root()
-				break
-			}
-			parent = above.parent
-		}
-		if parent == (refs.Target{}) {
-			parent = b.root()
-		}
-		b.effective[target] = parent
 	}
 	for target, entry := range b.entries {
 		if parent, standing := b.effective[target]; standing && entry.onText && target.Kind == graphstore.KindComment {
 			entry.parent = parent
 		}
 	}
-	if b.before != nil && b.view == "" && len(b.kinds) == 0 {
-		b.keepCommentsAlone()
+}
+
+// standing is the node target, a node the answer holds, stands under (keep): its parent where the
+// answer holds it, else the nearest node above it the answer holds, the issue at worst - the issue
+// too for a node under a block of a document the skeleton does not open (hiddenBlock) - or for a
+// node whose parent is a node of an issue above, that node.
+func (b *issueTreeBuilder) standing(target refs.Target) refs.Target {
+	parent := b.entries[target].parent
+	for steps := 0; steps <= len(b.entries); steps++ {
+		if parent == (refs.Target{}) || parent == b.root() || b.kept[parent] {
+			break
+		}
+		above, held := b.entries[parent]
+		if !held {
+			if b.hiddenBlock(parent) {
+				parent = b.root()
+			}
+			break
+		}
+		if above.parent == (refs.Target{}) {
+			parent = b.root()
+			break
+		}
+		parent = above.parent
+	}
+	if parent == (refs.Target{}) {
+		return b.root()
+	}
+	return parent
+}
+
+// keepAdded keeps each of added, the comments on the text of other issues' nodes and their blocks
+// (readOtherText), which the read adds once keep has run, as keep keeps a node: each the reader may
+// see and that no query of the tree leaves out, under the node it stands under (standing), a
+// comment of a thread no person wrote in so as a child of that node's own.
+func (b *issueTreeBuilder) keepAdded(added []refs.Target) {
+	for _, target := range added {
+		b.kept[target] = b.visible(target) && !b.excluded(target)
+	}
+	for _, target := range added {
+		if !b.kept[target] {
+			continue
+		}
+		parent := b.standing(target)
+		b.effective[target] = parent
+		if entry := b.entries[target]; entry.onText && target.Kind == graphstore.KindComment {
+			entry.parent = parent
+		}
 	}
 }
 
-// keepCommentsAlone leaves out of a comments_before read with no view and no kind every node but
-// the comments of its page (the walk's, docs.WalkIssueSkeleton) and the nodes under them, the
-// issue's own node among those it leaves out, and of the nodes under them each comment's own
-// blocks (R8: "A read with `comments_before` answers those comments alone, with their tuples, and
-// no other node of the skeleton"). A comment answers its whole words and their reading itself, so
-// its blocks would answer them again. A node a person placed under a comment, such as a criterion
-// written under it, stays, as the read with kinds answers it (c-kind-filter). Each node it keeps
-// stands under the node keep found for it, so a comment whose parent it leaves out - the issue, an
-// ask, a comment of another page, the block of a comment it replies to - names that parent (node)
-// and stands at the top of the answer (ordered).
+// keepCommentsAlone leaves out of a comments_before read with no view and no kind, and of no other
+// read, every node but the comments of its page (the walk's, docs.WalkIssueSkeleton, and those on
+// text the read adds, readOtherText's among them) and the nodes under them, the issue's own node
+// among those it leaves out, and of the nodes under them each comment's own blocks (R8: "A read
+// with `comments_before` answers those comments alone, with their tuples, and no other node of the
+// skeleton"). A comment answers its whole words and their reading itself, so its blocks would
+// answer them again. A node a person placed under a comment, such as a criterion written under it,
+// stays, as the read with kinds answers it (c-kind-filter). Each node it keeps stands under the
+// node keep found for it, so a comment whose parent it leaves out - the issue, an ask, a comment of
+// another page, the block of a comment it replies to, the node of another issue whose text it is
+// on - names that parent (node) and stands at the top of the answer (ordered).
 func (b *issueTreeBuilder) keepCommentsAlone() {
+	if b.before == nil || b.view != "" || len(b.kinds) > 0 {
+		return
+	}
 	for target, kept := range b.kept {
 		if !kept {
 			continue

@@ -64,10 +64,11 @@ func (b *issueTreeBuilder) compareSiblings(left, right refs.Target) int {
 // lifted to it from under a node the answer leaves out, in the tree's order of siblings
 // (compareSiblings); then each node whose parent is a node members does not hold - the walk's
 // second part, under a node of an issue above, and a node reached through serves whose issue's
-// node the answer does not hold - each with its subtree, in the walk's order and then the order
-// the others were read in. Where members holds no issue's node, as a comments_before read, each
-// node whose parent it does not hold stands at the top, by when each was made and then by its
-// address, each with its subtree.
+// node the answer does not hold - or a context node, which the answer orders apart (contextOrder),
+// as a comment on the text of another issue's node of its context (readOtherText), each with its
+// subtree, in the walk's order and then the order the others were read in. Where members holds no
+// issue's node, as a comments_before read, each node whose parent it does not hold stands at the
+// top, by when each was made and then by its address, each with its subtree.
 func (b *issueTreeBuilder) arrange(members map[refs.Target]bool) []refs.Target {
 	direct := map[refs.Target][]refs.Target{}
 	lifted := map[refs.Target][]refs.Target{}
@@ -78,7 +79,7 @@ func (b *issueTreeBuilder) arrange(members map[refs.Target]bool) []refs.Target {
 		}
 		parent := b.effective[target]
 		switch {
-		case !members[parent]:
+		case !members[parent] || b.inContext[parent]:
 			outside = append(outside, target)
 		case parent == b.entries[target].parent:
 			direct[parent] = append(direct[parent], target)
@@ -150,13 +151,17 @@ func (b *issueTreeBuilder) ordered() []refs.Target {
 
 // viewOrder is the view's answer out of order, the whole tree's in its order: each node the view
 // answers (inView), in its role, and each comment of a thread on the text of a node it answers
-// (carriedText), with its blocks, as context, of the view's comment page alone (pageViewComments).
-// The plan view orders them by their positions in the one order of the whole tree, the issue's
-// node first where that order holds it. Each node it answers as context that a has_kind,
-// constrained_by, changed_by_run or decided_by tuple names, such as a constraint of the issue a
-// tie brings in (readTies), it takes out of that order (untie).
+// (carriedText), a context node it carries among them (readContext), with its blocks, as context,
+// of the view's comment page alone (pageViewComments). The plan view orders them by their
+// positions in the one order of the whole tree, the issue's node first where that order holds it.
+// Each node it answers as context that a has_kind, constrained_by, changed_by_run or decided_by
+// tuple names, such as a constraint of the issue a tie brings in (readTies), it takes out of that
+// order (untie).
 func (b *issueTreeBuilder) viewOrder(order []refs.Target) []refs.Target {
-	in := make(map[refs.Target]bool, len(order))
+	in := make(map[refs.Target]bool, len(order)+len(b.context))
+	for _, target := range b.context {
+		in[target] = true
+	}
 	var viewed []refs.Target
 	for _, target := range order {
 		role, answered := b.inView(target)

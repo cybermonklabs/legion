@@ -14,24 +14,33 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The words of c-comments-on-text's issues: the requirement and the decision of the issue born
-// converted, and those of the issue that is not converted.
+// converted, those of the issue that is not converted, the spec and the plan task of the child of
+// the converted issue, whose spec holds no requirement of its own (a view of its parent's), and the
+// requirement of the issue above the child whose views carry it.
 const (
 	commentsOnTextRequirement      = "The list orders each urgent ask first, then by its age."
 	commentsOnTextDecision         = "We sort the asks on the server, in one query."
 	commentsOnTextOtherRequirement = "The board shows each open ask."
 	commentsOnTextOtherDecision    = "We read the board from one table."
+	commentsOnTextChildSpec        = "The child builds the list's query."
+	commentsOnTextChildTask        = "Write the query that sorts the asks."
+	commentsOnTextAboveRequirement = "The board lists the oldest ask first."
 )
 
 // commentsOnTextNode is what c-comments-on-text reads of a node of a tree read: its kind, id,
-// supertag and role, the node it stands under, and the anchor a comment on text answers.
+// supertag and role, the issue it belongs to where that is not the issue read and whether it is
+// read-only, the node it stands under, and the anchor a comment on text answers.
 type commentsOnTextNode struct {
 	Kind     string `json:"kind"`
 	ID       string `json:"id"`
 	Supertag string `json:"supertag"`
 	Role     string `json:"role"`
+	Issue    string `json:"issue"`
+	ReadOnly bool   `json:"read_only"`
 	Parent   *struct {
 		Kind string `json:"kind"`
 		ID   string `json:"id"`
@@ -264,6 +273,51 @@ func (read commentsOnTextRead) requireCommentPage(t *testing.T, want []string, n
 	}
 }
 
+// requireIssue fails t where read answers a comment of comments, each written on the issue owner,
+// another issue than the one read, without owner as its issue or other than read-only: a node of
+// another issue the tree read answers is marked with its issue.
+func (read commentsOnTextRead) requireIssue(t *testing.T, comments []commentOnText, owner string) {
+	t.Helper()
+	for _, comment := range comments {
+		for _, node := range read.named(graphstore.KindComment, comment.id) {
+			if node.Issue != owner || !node.ReadOnly {
+				t.Errorf("%s answers %s %s with the issue %q, read-only %t, want the issue %s, read-only: a node of another issue is marked with its issue",
+					read.label, comment.name, comment.id, node.Issue, node.ReadOnly, owner)
+			}
+		}
+	}
+}
+
+// commentsOnTextMoveAnchor moves the anchor of the comment comment to the block address away, which
+// no node holds, as a write of the release before would, by plain SQL in one statement: it takes
+// back the comment's anchored_in and part_of, states both to away, and states a moved_to from away
+// to the block its anchor named, so only that moved_to carries the comment to the block.
+func commentsOnTextMoveAnchor(t *testing.T, database *store.Store, comment, away string) {
+	t.Helper()
+	ctx := context.Background()
+	anchored, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindComment, comment, []string{graphstore.TupleAnchoredIn})
+	if err != nil || len(anchored) != 1 {
+		t.Fatalf("the comment %s states the anchored_in %+v (%v), want the one to the block its anchor names: this case proves nothing", comment, anchored, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select distinct t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id, clock_timestamp(), '`+headWho+`'::jsonb, 0::bigint, false
+		from graph_tuples t
+		where t.from_kind = $1::text and t.from_id = $2::text and t.kind in ($3::text, $4::text) and t.asserted
+		union all
+		select $1::text, $2::text, held.kind, $5::text, $6::text, clock_timestamp(), '`+headWho+`'::jsonb, 0::bigint, true
+		from unnest(array[$3::text, $4::text]) held (kind)
+		union all
+		select $5::text, $6::text, $7::text, $5::text, $8::text, clock_timestamp(), '`+headWho+`'::jsonb, 0::bigint, true`,
+		graphstore.KindComment, comment, graphstore.TupleAnchoredIn, graphstore.TuplePartOf, refs.BlockNodeKind, away,
+		graphstore.TupleMovedTo, anchored[0].ToID); err != nil {
+		t.Fatalf("move the anchor of the comment %s from %s to %s: %v", comment, anchored[0].ToID, away, err)
+	}
+	if held, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindComment, comment, []string{graphstore.TupleAnchoredIn}); err != nil || len(held) != 1 || held[0].ToID != away {
+		t.Fatalf("the comment %s states the anchored_in %+v (%v) once its anchor moved, want the one to %s alone", comment, held, err, away)
+	}
+}
+
 // TestEveryTreeReadCarriesTheCommentsOnItsNodesText is c-comments-on-text (R2, R8, R31). A person
 // creates an issue born converted, whose spec holds the requirement r1 and, written by the agent's
 // session, the decision d1, and whose Verification document holds the check c1. The agent writes a
@@ -278,6 +332,28 @@ func (read commentsOnTextRead) requireCommentPage(t *testing.T, want []string, n
 // names that comment is refused 400 INVALID_OP through the spec's edit route, as no conversation
 // node, and no criterion is stored.
 //
+// A child of that issue, born converted, holds in its spec a criterion whose parent is a person's
+// comment of the issue (R2), in its Verification document a check that serves r1 (R3, R23), and in
+// its plan a plan task. The person comments on the criterion's text and the agent replies; the
+// agent comments on the check's text and replies; the agent comments on the plan task's text and
+// the person replies. The issue's read with no view, ?view=verification, ?kind=criterion and
+// ?view=plan each answer each comment on the text of a node of the child that the read returns as
+// they answer the issue's own, each marked with the child's key and read-only, and none on the
+// text of a node of the child it does not return: the read with no view the comments on the
+// criterion's and the check's text, ?view=verification those on the check's, ?kind=criterion
+// those on the criterion's and ?view=plan those on the plan task's.
+//
+// A second pair, an issue born converted whose spec holds a requirement and a child of it, born
+// converted, whose Verification document holds a check that serves that requirement: the person
+// comments on the requirement's text and the agent replies, which the child's ?view=spec and
+// ?view=verification carry as context with the requirement they carry as context (R8, R23), each
+// marked with the key of the issue above and read-only, and the child's read with no view, which
+// returns no node of the issue above, does not. The agent comments on the child's check's text and
+// the person replies; a write of the release before then moves that comment's anchor to an address
+// no node holds, whose moved_to carries it to the block its anchor named: the issue above's read
+// with no view and ?view=verification answer both under the child's check as the issue's own are
+// answered, and its ?view=spec, which returns no check, neither.
+//
 // A second live process whose capabilities hold no issue_room makes the next issue born not
 // converted (createDigestIssue), whose spec holds a requirement and the agent's decision: the
 // person comments on the decision's words and the agent on the requirement's text. It answers
@@ -285,16 +361,21 @@ func (read commentsOnTextRead) requireCommentPage(t *testing.T, want []string, n
 // ?view=decisions, which returns no requirement, the person's alone, under the decision.
 //
 // The agent then writes 249 more comments on r1's text and the person one reply to the first of
-// them. ?view=spec answers the 200 newest of the 251 comments on r1's text, the reply among them,
-// with the comments_before of the oldest of them; the read with that comments_before beside
-// view=spec answers the 51 older ones and comments_before null. The read with no view and
-// ?kind=requirement answer the reply as a node of the tree under the comment it answers.
+// them, and the agent replies once more in its thread on the child's check. ?view=spec answers
+// the 200 newest of the 251 comments on r1's text, the reply among them, with the comments_before
+// of the oldest of them; the read with that comments_before beside view=spec answers the 51 older
+// ones and comments_before null. The read with no view and ?kind=requirement answer the reply as a
+// node of the tree under the comment it answers. The read with no view answers at most 200
+// comments, the agent's last reply on the child's check among them, as context, naming the comment
+// it answers, which is older than every comment of that page.
 //
 // The person then changes r1's words so they no longer hold the quote of the agent's first
 // comment: its anchor is marked orphaned in the store, its anchored_in and its part_of to the node
 // it was on are gone, and no page of the read with no view, of ?view=spec and of
 // ?kind=requirement&kind=comment answers it, while GET /api/v1/issues/{key}/comments lists it
-// with its quote and orphaned true, and lists every comment the test wrote on both issues.
+// with its quote and orphaned true, and lists every comment the test wrote on both issues. The
+// pages of the read with no view each answer at most 200 comments, and together each comment on
+// the text of the child's criterion and check once.
 func TestEveryTreeReadCarriesTheCommentsOnItsNodesText(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -387,6 +468,102 @@ func TestEveryTreeReadCarriesTheCommentsOnItsNodesText(t *testing.T) {
 		}
 	}
 
+	// A node of another issue that a read of the issue returns carries the comments on its text,
+	// with their threads, as a node of the issue does (R8): a criterion of a child, which stands
+	// under a person's comment of the issue (R2), the child's check that serves r1 (R3, R23), and
+	// the child's plan task, which the plan view of the whole tree carries.
+	asked := person(map[string]any{"body": "Which asks does the list hold?"})
+	child := createDigestChild(t, handler, database, "TEXT", "The child of the comments on text", commentsOnTextChildSpec+"\n", key, false)
+	editSpec(t, handler, child.Key, []map[string]any{{"op": "insert", "after": "end", "markdown": criterionUnder("dispatch://" + key + "/comment/" + asked)}})
+	uploadDocument(t, handler, "/api/v1/issues/"+child.Key, "verification.md", checkServing("c1", "dispatch://"+key+"/spec#b-r1"))
+	uploadDocument(t, handler, "/api/v1/issues/"+child.Key, "plan.md", queryBlockMarkdown("plan_task", "t1", commentsOnTextChildTask))
+	childSpec := readDecisionDocument(t, database, child.Key, "spec")
+	childVerification, childPlan := readDecisionDocument(t, database, child.Key, "verification-md"), readDecisionDocument(t, database, child.Key, "plan-md")
+	criterion, childCheck, task := childSpec.address("k1"), childVerification.address("c1"), childPlan.address("t1")
+	childAgent := func(input map[string]any) string {
+		t.Helper()
+		input["actor"] = sessionActor()
+		return createThreadComment(t, handler, child.Key, input, "").ID
+	}
+	childPerson := func(input map[string]any) string {
+		t.Helper()
+		return createThreadComment(t, handler, child.Key, input, "alice").ID
+	}
+	onCriterion := commentOnText{name: "the person's comment on the text of the child's criterion", on: criterion, quote: "urgent asks first", person: true}
+	onCriterion.id = childPerson(map[string]any{"body": "Urgent by whose word?", "anchor": anchor(childSpec.id, "k1", onCriterion.quote)})
+	criterionReply := commentOnText{name: "the agent's reply in the person's thread on the child's criterion", on: criterion, answers: onCriterion.id, person: true}
+	criterionReply.id = childAgent(map[string]any{"body": "By the asker's.", "reply_to": onCriterion.id})
+	onChildCheck := commentOnText{name: "the agent's comment on the text of the child's check", on: childCheck, quote: "proves it"}
+	onChildCheck.id = childAgent(map[string]any{"body": "The child's run proves it.", "anchor": anchor(childVerification.id, "c1", onChildCheck.quote)})
+	checkReply := commentOnText{name: "the agent's reply in its thread on the child's check", on: childCheck, answers: onChildCheck.id}
+	checkReply.id = childAgent(map[string]any{"body": "On every push.", "reply_to": onChildCheck.id})
+	onTask := commentOnText{name: "the agent's comment on the text of the child's plan task", on: task, quote: "sorts the asks", person: true}
+	onTask.id = childAgent(map[string]any{"body": "One query sorts them.", "anchor": anchor(childPlan.id, "t1", onTask.quote)})
+	taskReply := commentOnText{name: "the person's reply in the agent's thread on the child's plan task", on: task, answers: onTask.id, person: true}
+	taskReply.id = childPerson(map[string]any{"body": "In the server, yes.", "reply_to": onTask.id})
+	childText := []commentOnText{onCriterion, criterionReply, onChildCheck, checkReply, onTask, taskReply}
+	for _, read := range []struct {
+		query    string
+		view     bool
+		returned []string
+	}{
+		{"", false, []string{requirement, check, decision, criterion, childCheck}},
+		{"?view=verification", true, []string{check, requirement, childCheck}},
+		{"?kind=criterion", false, []string{criterion}},
+		{"?view=plan", true, []string{task}},
+	} {
+		answer, ok := commentsOnTextGet(t, handler, key, read.query, label(read.query, converted)+", with its child "+child.Key)
+		if !ok {
+			continue
+		}
+		answer.requireComments(t, read.view, read.returned, slices.Concat(comments, childText), status)
+		answer.requireIssue(t, childText, child.Key)
+	}
+
+	// A context node of another issue carries the comments on its text too: a child's spec view and
+	// its Verification view carry the requirement above that the child's check serves (viewContext).
+	// And a comment of another issue whose anchor its moved_to tuples carry to the text of a node the
+	// read returns stands on that node, as a comment of the issue's own does (resolveTextThreads).
+	above := createDigestIssue(t, handler, database, "TEXT", "The issue above a child's views", requirementMarkdown("r1", commentsOnTextAboveRequirement), false)
+	aboveSpec := readDecisionDocument(t, database, above.Key, "spec")
+	aboveRequirement := aboveSpec.address("r1")
+	below := createDigestChild(t, handler, database, "TEXT", "The child whose views carry the requirement above", commentsOnTextChildSpec+"\n", above.Key, false)
+	uploadDocument(t, handler, "/api/v1/issues/"+below.Key, "verification.md", checkServing("c1", "dispatch://"+above.Key+"/spec#b-r1"))
+	belowVerification := readDecisionDocument(t, database, below.Key, "verification-md")
+	belowCheck := belowVerification.address("c1")
+	onAbove := commentOnText{name: "the person's comment on the text of the requirement above", on: aboveRequirement, quote: "oldest ask", person: true}
+	onAbove.id = createThreadComment(t, handler, above.Key, map[string]any{"body": "Oldest by its first post?", "anchor": anchor(aboveSpec.id, "r1", onAbove.quote)}, "alice").ID
+	aboveReply := commentOnText{name: "the agent's reply in the person's thread on the requirement above", on: aboveRequirement, answers: onAbove.id, person: true}
+	aboveReply.id = createThreadComment(t, handler, above.Key, map[string]any{"body": "By its first post.", "reply_to": onAbove.id, "actor": sessionActor()}, "").ID
+	moved := commentOnText{name: "the agent's comment on the text of the child's check, whose anchor moved", on: belowCheck, quote: "proves it", person: true}
+	moved.id = createThreadComment(t, handler, below.Key, map[string]any{"body": "The board's run proves it.", "anchor": anchor(belowVerification.id, "c1", moved.quote), "actor": sessionActor()}, "").ID
+	movedReply := commentOnText{name: "the person's reply in the agent's thread on the child's check, whose anchor moved", on: belowCheck, answers: moved.id, person: true}
+	movedReply.id = createThreadComment(t, handler, below.Key, map[string]any{"body": "On every push?", "reply_to": moved.id}, "alice").ID
+	commentsOnTextMoveAnchor(t, database, moved.id, belowVerification.address("moved-away"))
+	aboveText, movedText := []commentOnText{onAbove, aboveReply}, []commentOnText{moved, movedReply}
+	for _, read := range []struct {
+		key, query string
+		view       bool
+		returned   []string
+		comments   []commentOnText
+		owner      string
+		others     []commentOnText
+	}{
+		{above.Key, "", false, []string{aboveRequirement, belowCheck}, slices.Concat(aboveText, movedText), below.Key, movedText},
+		{above.Key, "?view=verification", true, []string{aboveRequirement, belowCheck}, slices.Concat(aboveText, movedText), below.Key, movedText},
+		{above.Key, "?view=spec", true, []string{aboveRequirement}, slices.Concat(aboveText, movedText), below.Key, movedText},
+		{below.Key, "?view=spec", true, []string{aboveRequirement}, aboveText, above.Key, aboveText},
+		{below.Key, "?view=verification", true, []string{belowCheck, aboveRequirement}, aboveText, above.Key, aboveText},
+		{below.Key, "", false, []string{belowCheck}, aboveText, above.Key, aboveText},
+	} {
+		answer, ok := commentsOnTextGet(t, handler, read.key, read.query, label(read.query, read.key))
+		if !ok {
+			continue
+		}
+		answer.requireComments(t, read.view, read.returned, read.comments, status)
+		answer.requireIssue(t, read.others, read.owner)
+	}
+
 	other := createDigestIssue(t, handler, database, "TEXT", "Comments on the text of an issue that is not converted",
 		requirementMarkdown("r1", commentsOnTextOtherRequirement), true)
 	commentsOnTextAgentEdits(t, handler, other.Key, ":::decision{#d1}\n"+commentsOnTextOtherDecision+"\n:::\n")
@@ -427,6 +604,10 @@ func TestEveryTreeReadCarriesTheCommentsOnItsNodesText(t *testing.T) {
 		}))
 	}
 	newest := person(map[string]any{"body": "The urgent asks come first, yes.", "reply_to": notes[0]})
+	// The agent replies in its thread on the child's check after all of them: the newest comment
+	// the read with no view carries, which counts toward its page of 200 as every comment does.
+	late := commentOnText{name: "the agent's late reply in its thread on the child's check", on: childCheck, answers: onChildCheck.id}
+	late.id = childAgent(map[string]any{"body": "It passed again.", "reply_to": onChildCheck.id})
 	listed := commentsOnTextListed(t, handler, key)
 	onText := append([]string{first.id, newest}, notes...)
 	for _, id := range onText {
@@ -478,6 +659,19 @@ func TestEveryTreeReadCarriesTheCommentsOnItsNodesText(t *testing.T) {
 		}
 		page.requireNoStatusNote(t, status)
 	}
+	if page, ok := commentsOnTextGet(t, handler, key, "", "page 1 of the read with no view of "+key); ok {
+		if held := page.comments(); len(held) > issueTreeCommentPageSize {
+			t.Errorf("%s answers %d comments, want at most %d: a comment on the text of a child's node counts toward the page", page.label, len(held), issueTreeCommentPageSize)
+		}
+		switch held := page.named(graphstore.KindComment, late.id); {
+		case len(held) != 1:
+			t.Errorf("%s answers %s %s %d times, want it once: it is the newest comment the read carries", page.label, late.name, late.id, len(held))
+		case held[0].Role != treeRoleContext || held[0].Parent == nil || held[0].Parent.Kind != graphstore.KindComment || held[0].Parent.ID != onChildCheck.id:
+			t.Errorf("%s answers %s %s as %q under %+v, want it as %q, naming the comment it answers, %s, which is older than the page",
+				page.label, late.name, late.id, held[0].Role, held[0].Parent, treeRoleContext, onChildCheck.id)
+		}
+		page.requireIssue(t, []commentOnText{late}, child.Key)
+	}
 
 	// The person's words leave the quote of the agent's first comment: its anchor is orphaned, and
 	// it is in no answer of the tree read (R2, R31).
@@ -506,11 +700,31 @@ func TestEveryTreeReadCarriesTheCommentsOnItsNodesText(t *testing.T) {
 		}
 	}
 	for _, query := range []string{"", "?view=spec", "?kind=requirement&kind=comment"} {
+		seen := map[string]int{}
 		for _, page := range commentsOnTextPages(t, handler, key, query, label(query, converted)) {
 			if len(page.named(graphstore.KindComment, first.id)) > 0 {
 				t.Errorf("%s answers %s %s, whose anchor is orphaned and in whose thread no person wrote: no tree answer returns it", page.label, first.name, first.id)
 			}
 			page.requireNoStatusNote(t, status)
+			if query != "" {
+				continue
+			}
+			held := page.comments()
+			if len(held) > issueTreeCommentPageSize {
+				t.Errorf("%s answers %d comments, want at most %d", page.label, len(held), issueTreeCommentPageSize)
+			}
+			for _, id := range held {
+				seen[id]++
+			}
+		}
+		if query != "" {
+			continue
+		}
+		for _, comment := range []commentOnText{onCriterion, criterionReply, onChildCheck, checkReply, late} {
+			if seen[comment.id] != 1 {
+				t.Errorf("the pages of %s answer %s %s %d times, want it on one page: a comment on the text of a child's node counts toward the pages as the issue's own do",
+					label(query, converted), comment.name, comment.id, seen[comment.id])
+			}
 		}
 	}
 

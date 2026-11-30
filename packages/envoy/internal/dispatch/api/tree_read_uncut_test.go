@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -56,10 +57,19 @@ func (s *server) readUncutIssueTree(ctx context.Context, who model.Actor, query 
 	if err := whole.readWholeTree(cut); err != nil {
 		return model.IssueTreeRead{}, treePagePlan{}, err
 	}
-	builder := &issueTreeBuilder{ctx: ctx, q: tx, who: who, treeReadQuery: query, pageSize: pageSize,
-		serverURL: s.deps.ServerURL, past: past}
-	builder.takeReadsOf(whole)
-	if err := builder.applySkeleton(cut); err != nil {
+	// A read whose comments on the text of other issues' nodes take places on its comment page is
+	// applied again with them in its page, as the route reads it again (errOtherTextPaged).
+	apply := func(otherText []refs.CommentPosition) (*issueTreeBuilder, error) {
+		builder := &issueTreeBuilder{ctx: ctx, q: tx, who: who, treeReadQuery: query, pageSize: pageSize,
+			serverURL: s.deps.ServerURL, past: past, otherText: otherText}
+		builder.takeReadsOf(whole)
+		return builder, builder.applySkeleton(cut)
+	}
+	builder, err := apply(nil)
+	if errors.Is(err, errOtherTextPaged) {
+		builder, err = apply(builder.otherText)
+	}
+	if err != nil {
 		return model.IssueTreeRead{}, treePagePlan{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -84,8 +94,9 @@ func (s *server) readUncutIssueTree(ctx context.Context, who model.Actor, query 
 // readWholeTree reads, at cut, everything the un-cut walk reads before it applies anything: the
 // walk of the whole tree over the tuples (docs.WalkIssueTree), every comment of a thread on text,
 // the others, the facts of every candidate, every node the answer of the whole tree keeps and its
-// context, and the members of all of them (readMembers over every kept node). It applies no
-// skeleton, no comment page, no kind, no comments_before and no page window.
+// context, every comment on the text of the others and of that context (readOtherText), and the
+// members of all of them (readMembers over every kept node). It applies no skeleton, no comment
+// page, no kind, no comments_before and no page window.
 func (b *issueTreeBuilder) readWholeTree(cut refs.TreeCut) error {
 	b.cut = cut
 	if err := b.readViewTextComments(); err != nil {
@@ -113,6 +124,9 @@ func (b *issueTreeBuilder) readWholeTree(cut refs.TreeCut) error {
 	if err := b.readContext(); err != nil {
 		return err
 	}
+	if err := b.readOtherText(); err != nil {
+		return err
+	}
 	b.inAnswer = map[refs.Target]bool{}
 	for target, kept := range b.kept {
 		if kept {
@@ -134,8 +148,9 @@ func (b *issueTreeBuilder) takeReadsOf(whole *issueTreeBuilder) {
 // applySkeleton is build less its reads of the members, at cut: the skeleton and the comment page
 // of the read with no view (readSkeleton) or a view's comments on text, the walk of the tuples
 // that takes them (docs.WalkIssueSkeleton with no head rows, docs.WalkIssueTree), the others, the
-// nodes the answer keeps and its context, and the page window from the read's cursor on, each step
-// reading only what the reads taken from the whole tree (takeReadsOf) do not hold.
+// nodes the answer keeps and its context, the comments on the text of the others and of that
+// context (readOtherText), and the page window from the read's cursor on, each step reading only
+// what the reads taken from the whole tree (takeReadsOf) do not hold.
 func (b *issueTreeBuilder) applySkeleton(cut refs.TreeCut) error {
 	b.cut = cut
 	var err error
@@ -172,6 +187,10 @@ func (b *issueTreeBuilder) applySkeleton(cut refs.TreeCut) error {
 	if err := b.readContext(); err != nil {
 		return err
 	}
+	if err := b.readOtherText(); err != nil {
+		return err
+	}
+	b.keepCommentsAlone()
 	return b.window()
 }
 
