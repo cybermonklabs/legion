@@ -4674,6 +4674,7 @@ This makes `owner` creatable without changing its node.
 Migration `20261130044849` requires `20261129030553` to be applied first.
 It adds the attribute nodes of a change request (`requirement`'s `kind`, `under`, `supports`, `about`, `base` and `removes`, `check`'s `statement`, `procedure`, `runner`, `selector`, `job`, `time_limit`, `base` and `removes`), makes `component` a block type with its attribute nodes `name`, `kind`, `under`, `joins`, `base` and `removes`, adds the block type `conclusion` with its attribute nodes `statement`, `difference` and `no_statement`, each read from version 12 and created from version 13, and moves every block type to version 12.
 This makes `merges` creatable without changing its node.
+It also requires `20261129073743_pull_request_window_facts` to be applied first: that migration's `create sequence` takes the census's size exemptions from every later pending migration, as `btree_gin`'s `create extension` does, so its release, `legion-envoy-v35.69.0`, is applied before this one, and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes this migration's census with the migrations through `20261129073743` applied first.
 
 ### The view over the store
 

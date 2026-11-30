@@ -230,10 +230,13 @@ func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *test
 // release that holds a later migration, in ascending order: 20261125125703_btree_gin, whose `create
 // extension` takes the census's size exemptions from every pending migration after it, so its
 // release note (the change entry btree-gin-extension of packages/envoy) requires its release to be
-// applied first. A deployment meets each type migration numbered above one of these over a store
-// where it is applied already, and the census judges it there
+// applied first; and 20261129073743_pull_request_window_facts, whose `create sequence` is of a kind
+// off the census's keep-on list (listedKind in internal/pgmigrate), so it takes the same exemptions,
+// and the release note of type migration 20261130044849 requires legion-envoy-v35.69.0, the first
+// release that holds it, to be applied first. A deployment meets each type migration numbered above
+// one of these over a store where it is applied already, and the census judges it there
 // (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
-var appliedBeforeLaterMigrations = []int{20261125125703}
+var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743}
 
 // backfillComments is how many comments writeRowsBeforeTheStore writes, each a node and its tuples
 // once the backfill states them.
