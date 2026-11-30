@@ -2616,12 +2616,15 @@ export class DispatchClient {
   async reviewArtifact(
     artifactID: string,
     version: number,
-    input: { readonly state: "approved" | "changes_requested"; readonly reason?: string }
+    input: {
+      readonly actor?: Actor;
+      readonly state: "approved" | "changes_requested";
+      readonly reason?: string;
+    }
   ): Promise<ArtifactReview> {
     const path = ["api", "v1", "artifacts", artifactID, "versions", String(version), "reviews"];
-    // Built from the two members the route takes, so nothing else a caller's object carries can
-    // reach the wire; JSON leaves out a reason that is undefined.
-    const body = { state: input.state, reason: input.reason };
+    // Only the route's declared members reach the wire; JSON leaves out undefined values.
+    const body = { actor: input.actor, state: input.state, reason: input.reason };
     try {
       // A person's sign-in on this machine approves only through Cipher's proxy; the review is
       // the same keyed write either way, its 2xx read into the same row.

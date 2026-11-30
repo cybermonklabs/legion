@@ -371,16 +371,17 @@ func (s *server) listArtifactReviews(w http.ResponseWriter, r *http.Request) {
 // /api/v1/artifacts/{id}/reviews and POST /api/v1/artifacts/{id}/versions/{number}/reviews, and,
 // beside the version it names, of POST /api/v2/artifacts/{id}/reviews (artifactReviewV2Input).
 type createArtifactReviewInput struct {
-	State  string  `json:"state" required:"true"`
-	Reason *string `json:"reason"`
+	Actor  *model.Actor `json:"actor"`
+	State  string       `json:"state" required:"true"`
+	Reason *string      `json:"reason"`
 }
 
-// POST /api/v1/artifacts/{id}/reviews  {state, reason?}  (the person and approve scopes)
+// POST /api/v1/artifacts/{id}/reviews  {state, reason?, actor?}  (the person and approve scopes)
 func (s *server) createArtifactReview(w http.ResponseWriter, r *http.Request) {
 	s.recordArtifactReview(w, r, false)
 }
 
-// POST /api/v1/artifacts/{id}/versions/{number}/reviews  {state, reason?}  (the person and approve scopes)
+// POST /api/v1/artifacts/{id}/versions/{number}/reviews  {state, reason?, actor?}  (the person and approve scopes)
 //
 // The review a caller sends when the version it read is a guard: {number} is that version, and a
 // review that would record any other version of this document is refused with nothing written.
@@ -408,6 +409,10 @@ func (s *server) recordArtifactReview(w http.ResponseWriter, r *http.Request, ve
 		return
 	}
 	actor, ok := s.actingPerson(w, r)
+	if !ok {
+		return
+	}
+	actor, ok = actSessionFromBody(w, r, actor, input.Actor)
 	if !ok {
 		return
 	}
