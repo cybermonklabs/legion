@@ -153,6 +153,7 @@ packages/daemon:
       - internal/api                            # 84 s
       - internal/runtime/tmux                   # 38 s
       - internal/classify                       # 38 s
+      - internal/classify/lean
       - internal/testnats                       # 28 s
       - internal/supervise                      # 13 s
       - internal/shim                           # 12 s
@@ -458,6 +459,7 @@ packages/envoy:
       - internal/clock/clocktest
       - internal/shapetest
       - testparallel
+      - leanwire
       - testpool
       - fileerr
       - githubrate
