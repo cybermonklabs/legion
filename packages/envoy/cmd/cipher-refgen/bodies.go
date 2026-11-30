@@ -158,7 +158,7 @@ func (g *graph) storeSettingsFields(tag, where string) ([]jsonField, error) {
 		}
 		out = append(out, fields...)
 	}
-	providers, err := g.providerPackages()
+	providers, err := providerPackages(g.src.root, g.pkg)
 	if err != nil {
 		return nil, err
 	}

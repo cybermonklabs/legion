@@ -247,25 +247,3 @@ func readConfig(root string) ([]variable, error) {
 	}
 	return out, nil
 }
-
-// constOf is the string an expression naming another package's constant, pkg.Name, is set to, as
-// that package declares it; it answers false for anything else.
-func constOf(src *source, file *ast.File, e ast.Expr) (string, bool) {
-	sel, ok := e.(*ast.SelectorExpr)
-	if !ok {
-		return "", false
-	}
-	pkg, ok := sel.X.(*ast.Ident)
-	if !ok {
-		return "", false
-	}
-	dir, ok := importDir(file, pkg.Name)
-	if !ok {
-		return "", false
-	}
-	other, err := parseDir(src.root, dir)
-	if err != nil {
-		return "", false
-	}
-	return other.stringConst(sel.Sel.Name)
-}

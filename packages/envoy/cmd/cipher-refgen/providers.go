@@ -15,8 +15,7 @@ const (
 
 // providerPackages is the package of each caller identity provider the tree at root registers,
 // in registry file order, each read through parse. Every rule that reads what the providers
-// declare walks them through here: readConfig for their variables, parsing each package itself,
-// and the route rules through graph.providerPackages, which reads each package once.
+// declare walks them through here.
 func providerPackages(root string, parse func(dir string) (*source, error)) ([]*source, error) {
 	kinds, err := registryIDs(root, identityRegistryDir, "boot.go")
 	if err != nil {
@@ -31,11 +30,6 @@ func providerPackages(root string, parse func(dir string) (*source, error)) ([]*
 		out = append(out, provider)
 	}
 	return out, nil
-}
-
-// providerPackages is the providers' packages of g's tree, each parsed once (graph.pkg).
-func (g *graph) providerPackages() ([]*source, error) {
-	return providerPackages(g.src.root, g.pkg)
 }
 
 // providerReasons is every sentence the registered providers give a token that verifies and names
@@ -54,7 +48,7 @@ func (g *graph) providerReasons(info funcInfo, message ast.Expr) ([]string, erro
 	if !ok || info.declared[base.Name] != noAccountType {
 		return nil, nil
 	}
-	providers, err := g.providerPackages()
+	providers, err := providerPackages(g.src.root, g.pkg)
 	if err != nil {
 		return nil, err
 	}
