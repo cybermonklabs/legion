@@ -121,12 +121,14 @@ func (tree IssueTree) question(node TreeNode) bool {
 // keys it; the node it stands under in the walk; its type (refs.TreeNodeType: its supertag, or for
 // a block the typed block its text opens), which a query takes it by; its rank, and whether it
 // holds one; when it was made, which orders it among its siblings of the conversation and among
-// those that hold no rank (refs.CompareSiblings); whether it stands in the walk's second part,
-// under a node of an issue above or in such a node's subtree; and its supertag and whether the
-// walk read its row (Row). The walk reads the row of each node it takes off a children read
-// (refs.TreeChild), so Supertag and MadeAt are then what refs.TreeNodeRows answers of it - the
-// empty supertag and the zero time where the store holds no row; it reads no row of the issue's
-// node, nor of its conversation's items and their blocks.
+// those that hold no rank (refs.CompareSiblings), and for an ask its place in the document that
+// holds its block, which breaks a tie of when two asks were made there (refs.DocumentPlace, as the
+// conversation read answers it); whether it stands in the walk's second part, under a node of an
+// issue above or in such a node's subtree; and its supertag and whether the walk read its row
+// (Row). The walk reads the row of each node it takes off a children read (refs.TreeChild), so
+// Supertag and MadeAt are then what refs.TreeNodeRows answers of it - the empty supertag and the
+// zero time where the store holds no row; it reads no row of the issue's node, nor of its
+// conversation's items and their blocks.
 type TreeNode struct {
 	Kind, ID string
 	Parent   refs.Target
@@ -134,6 +136,7 @@ type TreeNode struct {
 	Rank     string
 	Ranked   bool
 	MadeAt   time.Time
+	Place    refs.DocumentPlace
 	Above    bool
 	Supertag string
 	Row      bool
@@ -197,9 +200,11 @@ type IssueTree struct {
 // conversation item, its own blocks come first, in their position order. Then, under every node,
 // its children in the tree's order of siblings (R8 of the issue-tree spec, refs.CompareSiblings):
 // the conversation nodes - an ask, a comment, a message, a lens, a risk - by when each was made, an
-// item whose row has no node yet by its row's created_at; then the ranked children by increasing
-// rank; then the rest - a block that holds no rank yet, new in a deferred version, or a result - by
-// when each was made; each tie by the lower address (R14 at spec v247). Under the issue's node the
+// item whose row has no node yet by its row's created_at, two asks made at one time - the asks one
+// index pass makes of one document - by their places in the document that holds their blocks, the
+// earlier block first (refs.DocumentPlace); then the ranked children by increasing rank; then the
+// rest - a block that holds no rank yet, new in a deferred version, or a result - by when each was
+// made; each tie by the lower address (R14 at spec v247). Under the issue's node the
 // memo stands first, before the conversation (memoFirst). A rank and an address compare byte for
 // byte. The walk does not enter an issue under the issue, nor a node of another issue, so a
 // parent's record holds no node of a child.
@@ -618,7 +623,7 @@ func (w *treeWalk) readConversation(ctx context.Context, q Queryer) error {
 		if node.MadeAt != nil {
 			made = *node.MadeAt
 		}
-		w.nodes[item] = TreeNode{Kind: item.Kind, ID: item.ID, Type: item.Kind, MadeAt: made}
+		w.nodes[item] = TreeNode{Kind: item.Kind, ID: item.ID, Type: item.Kind, MadeAt: made, Place: excerpted.Place}
 		w.loaded[item] = node.Parent
 		w.excerpts[item] = excerpted
 		w.conversation = append(w.conversation, item)
@@ -887,8 +892,9 @@ func (w *treeWalk) hang(item, parent refs.Target) {
 // ordered is the children of parent in the walk's order: a conversation item's own blocks first,
 // in their position order; then every part_of child and every item that hangs under it, in the
 // tree's order of siblings (refs.CompareSiblings): the conversation nodes by when each was made,
-// then the ranked ones by rank, then the rest by when each was made, each tie by the lower
-// address. Under the issue's node the memo stands first (memoFirst).
+// two asks of one time by their places in their document, then the ranked ones by rank, then the
+// rest by when each was made, each tie by the lower address. Under the issue's node the memo
+// stands first (memoFirst).
 func (w *treeWalk) ordered(parent refs.Target) []refs.Target {
 	blocks := w.blocks[parent]
 	children := slices.Concat(blocks, w.children[parent], w.hanging[parent])
@@ -903,7 +909,7 @@ func (w *treeWalk) ordered(parent refs.Target) []refs.Target {
 // sibling is node as the tree's order of siblings reads it (refs.CompareSiblings).
 func (w *treeWalk) sibling(node refs.Target) refs.TreeChild {
 	held := w.nodes[node]
-	return refs.TreeChild{Node: node, Rank: held.Rank, Ranked: held.Ranked, MadeAt: held.MadeAt}
+	return refs.TreeChild{Node: node, Rank: held.Rank, Ranked: held.Ranked, MadeAt: held.MadeAt, Place: held.Place}
 }
 
 // memoFirst moves the memo to the front of siblings, the issue's children in the tree's order of

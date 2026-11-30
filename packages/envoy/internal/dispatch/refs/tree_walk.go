@@ -135,14 +135,21 @@ func asOfValue(kind, id, attribute, bound string, opening bool) string {
 }
 
 // asOfPlacement is a lateral's body reading, at the cut the SQL predicate bound names, the parent
-// of the node whose kind and id the SQL kind and id name: of its part_of tuples, the newest of
-// each far end kept while it asserts, and of those the newest, so a node stands under one parent
-// at a time.
+// of the node whose kind and id the SQL kind and id name: its newest part_of (asOfRelation), so a
+// node stands under one parent at a time.
 func asOfPlacement(kind, id, bound string) string {
+	return asOfRelation(kind, id, graphstore.TuplePartOf, bound)
+}
+
+// asOfRelation is a lateral's body reading, at the cut the SQL predicate bound names, the far end
+// of the relation of kind relation out of the node whose kind and id the SQL kind and id name: of
+// its tuples of that kind, the newest of each far end kept while it asserts, and of those the
+// newest, as to_kind and to_id.
+func asOfRelation(kind, id, relation, bound string) string {
 	return `select held.to_kind, held.to_id from (
 			select distinct on (t.to_kind, t.to_id) t.to_kind, t.to_id, t.asserted, t.at, t.seq
 			from graph_tuples t
-			where t.from_kind = ` + kind + ` and t.from_id = ` + id + ` and t.kind = '` + graphstore.TuplePartOf + `'
+			where t.from_kind = ` + kind + ` and t.from_id = ` + id + ` and t.kind = '` + relation + `'
 			  and t.to_kind <> '` + graphstore.KindValue + `' and ` + bound + `
 			order by t.to_kind, t.to_id, t.at desc, t.seq desc
 		) held
@@ -237,10 +244,18 @@ func siblingClass(kind string, ranked bool) int {
 // conversation nodes by the time each was made, then by address, then the children that hold a
 // rank in increasing rank, the lower address first on a tie, and then the other children that hold
 // no rank by the time each was made, then by address"). The conversation nodes come first because
-// their ids are random, so a read answers the discussion in the order it was written. Every
-// comparison is byte for byte (CompareAddresses; a rank is a base-62 string of mixed case). A child
-// the store holds no row of was made at the zero time, and stands first of its class.
-// treeChildOrder is the same order in SQL.
+// their ids are random, so a read answers the discussion in the order it was written. Two made at
+// one time - the asks one index pass makes of one document, each made at the pass's transaction
+// time (docs' createAskBlock) - stand by their place in the document that holds their blocks
+// (DocumentPlace), the earlier block first, so two questions one edit wrote stand in the order the
+// person reads them there and not in the order of their ids; the address is the last tie-break.
+// The place is one key, its document and then the block's place in that document's reading order,
+// so the order is total, as a sort needs: of two nodes made at one time, one with no place (a
+// comment, a message, every child a children read answers) stands before one with a place, and
+// two of two documents stand by their documents. Every comparison is byte for byte
+// (CompareAddresses; a rank is a base-62 string of mixed case). A child the store holds no row of
+// was made at the zero time, and stands first of its class. treeChildOrder is the same order in
+// SQL.
 func CompareSiblings(left, right TreeChild) int {
 	class := siblingClass(left.Node.Kind, left.Ranked)
 	if other := siblingClass(right.Node.Kind, right.Ranked); class != other {
@@ -249,14 +264,16 @@ func CompareSiblings(left, right TreeChild) int {
 	if class == siblingRanked {
 		return cmp.Or(strings.Compare(left.Rank, right.Rank), CompareAddresses(left.Node, right.Node))
 	}
-	return cmp.Or(left.MadeAt.Compare(right.MadeAt), CompareAddresses(left.Node, right.Node))
+	return cmp.Or(left.MadeAt.Compare(right.MadeAt), left.Place.compare(right.Place), CompareAddresses(left.Node, right.Node))
 }
 
 // treeChildOrder is the order of one parent's children, CompareSiblings in SQL, over the SQL rank,
 // made_at, kind and id of a child: its class - a conversation node, then a ranked child, then the
 // rest - then a ranked child's rank, then any other's made_at, a child with no row first, as the
 // zero time stands first, then its address, `<kind>:<id>`, each text compared byte for byte
-// (collate "C").
+// (collate "C"). No child a children read answers holds a DocumentPlace - the conversation read
+// alone answers one, beside each ask (ConversationNodes) - so the place's tie-break orders none of
+// them, and is no column here.
 func treeChildOrder(rank, madeAt, kind, id string) string {
 	conversation := kind + ` in (` + store.QuoteLiterals(conversationKinds) + `)`
 	return `case when ` + conversation + ` then 0 when ` + rank + ` is not null then 1 else 2 end, ` +
@@ -328,7 +345,9 @@ func treeOwnsSQL(owner, kind, id string) string {
 
 // TreeChild is one node a walk's read answers under a parent at a cut: the parent and the node;
 // its rank, and whether it holds one; its supertag and when it was made, off its row (the zero
-// time where the store holds none); and its type (TreeNodeType).
+// time where the store holds none); its type (TreeNodeType); and its place in the document that
+// holds its block (DocumentPlace), which only an ask the conversation read answers holds, and
+// which a children read leaves zero.
 type TreeChild struct {
 	Parent, Node Target
 	Rank         string
@@ -336,6 +355,30 @@ type TreeChild struct {
 	Supertag     string
 	MadeAt       time.Time
 	Type         string
+	Place        DocumentPlace
+}
+
+// DocumentPlace is where an ask stands in the document that holds its block, as the conversation
+// read answers it beside the ask (ConversationNodes), at the read's time: the document, the
+// ref_key of the document node the block's text_parent chain reaches (TupleTextParent) - a
+// fragment's, for a block of an issue's room - and the block's path in that document's text, the
+// text_rank of each block of the chain from the document's top level down to the block
+// (AttributeTextRank), each joined to the next by a space. A text_rank orders a block only among
+// the blocks that share its text parent, so the path is what orders two blocks of one document in
+// reading order whatever block each stands in: a text_rank is a string of base-62 digits, which
+// all sort above the space, so two paths compare byte for byte as their ranks do one by one, an
+// enclosing block before every block it holds. The zero place is none: a comment's, a message's,
+// an ask's on no block, or whose block's chain holds no text_rank at some step or reaches no
+// document, and every node a children read answers. CompareSiblings breaks a tie of made_at by
+// it.
+type DocumentPlace struct {
+	Document, Path string
+}
+
+// compare orders two places as one key: by document and then by path, each byte for byte, the
+// zero place first.
+func (place DocumentPlace) compare(other DocumentPlace) int {
+	return cmp.Or(strings.Compare(place.Document, other.Document), strings.Compare(place.Path, other.Path))
 }
 
 // TreeChildren is the children of each of parents at cut, each parent's in the order

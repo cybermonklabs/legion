@@ -912,15 +912,17 @@ func Nodes(ctx context.Context, q Queryer, who model.Actor, targets []Target) (m
 // of the node itself answers it whole (resolvedNode's wholeText: a run's words, spec requirement
 // r-interaction), read by the same loader and so behind the same predicate, and "" for every
 // other node: a read that answers nodes, as the tree read does, answers a run's words uncut, and
-// an edge at the run its excerpt. AskKind is what a read of an issue's conversation alone
-// (ConversationNodes) answers beside each ask: the kind the ask's row holds (asks.kind),
-// `question`, or `approval` for a request of a document's approval. It is empty on every other
-// node and on every other read.
+// an edge at the run its excerpt. AskKind and Place are what a read of an issue's conversation
+// alone (ConversationNodes) answers beside each ask: the kind the ask's row holds (asks.kind),
+// `question`, or `approval` for a request of a document's approval; and its place in the document
+// that holds its block (DocumentPlace), which the tree's order of siblings breaks a tie of made_at
+// by (CompareSiblings). Both are zero on every other node and on every other read.
 type ExcerptedNode struct {
 	Node    model.GraphNode
 	Excerpt *model.GraphExcerpt
 	Whole   string
 	AskKind string
+	Place   DocumentPlace
 }
 
 // ExcerptedNodes is Nodes with each node's excerpt beside it, cut as an edge at the node cuts it,

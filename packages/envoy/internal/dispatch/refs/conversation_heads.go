@@ -59,7 +59,7 @@ func ConversationPageNodesOfHeads(ctx context.Context, q Queryer, who model.Acto
 	if err != nil {
 		return nil, false, fmt.Errorf("list the items of %s: %w", issueKey, err)
 	}
-	listed, askKinds, err := scanConversationItems(rows, issueKey)
+	listed, asks, err := scanConversationItems(rows, issueKey)
 	if err != nil {
 		return nil, false, err
 	}
@@ -105,7 +105,7 @@ func ConversationPageNodesOfHeads(ctx context.Context, q Queryer, who model.Acto
 	if err := resolveHeadComments(kept, heads, blocksOf, blocks, resolved); err != nil {
 		return nil, false, err
 	}
-	return conversationAnswer(kept, blocks, resolved, askKinds, serverURL), true, nil
+	return conversationAnswer(kept, blocks, resolved, asks, serverURL), true, nil
 }
 
 // headReserved is whether the store holds the node of head reserved for its author.

@@ -43,8 +43,9 @@ func (b *issueTreeBuilder) isMemo(target refs.Target) bool {
 // compareSiblings orders two children of one parent as the walk does (docs' treeWalk.ordered): a
 // conversation item's own blocks and the issue's memo first, in the order the walk gave them
 // (leadClass), then the rest in the tree's order of siblings (refs.CompareSiblings): the
-// conversation nodes by when each was made, the ranked ones by rank, the others by when each was
-// made, each tie by the lower address, every comparison byte for byte.
+// conversation nodes by when each was made, two asks of one time by their places in the document
+// that holds their blocks, the ranked ones by rank, the others by when each was made, each tie by
+// the lower address, every comparison byte for byte.
 func (b *issueTreeBuilder) compareSiblings(left, right refs.Target) int {
 	leftLead, rightLead := b.leadClass(left), b.leadClass(right)
 	if leftLead != rightLead {
@@ -55,8 +56,8 @@ func (b *issueTreeBuilder) compareSiblings(left, right refs.Target) int {
 		return l.walk - r.walk
 	}
 	return refs.CompareSiblings(
-		refs.TreeChild{Node: left, Rank: l.rank, Ranked: l.ranked, MadeAt: l.madeAt},
-		refs.TreeChild{Node: right, Rank: r.rank, Ranked: r.ranked, MadeAt: r.madeAt})
+		refs.TreeChild{Node: left, Rank: l.rank, Ranked: l.ranked, MadeAt: l.madeAt, Place: l.place},
+		refs.TreeChild{Node: right, Rank: r.rank, Ranked: r.ranked, MadeAt: r.madeAt, Place: r.place})
 }
 
 // arrange is the nodes members holds but the context in the tree's order: the issue's node, each

@@ -26,7 +26,12 @@ function resolutionOf(node: IssueTreeNode): DecisionEntry["resolution"] {
   }
 }
 
-/** Keep the screen's entry shape and order while reading the Decisions query's nodes. */
+/**
+ * Keep the screen's entry shape and order while reading the Decisions query's nodes: open entries
+ * first, then by when each was answered, resolved, changed or made, and two of one time in the
+ * order the read answered them, which is the tree's order of siblings - so two questions one edit
+ * wrote, made at one time, stand as their blocks do in the document, not by their ids.
+ */
 export function decisionsFromTree(
   issue: string,
   nodes: readonly IssueTreeNode[],
@@ -56,7 +61,7 @@ export function decisionsFromTree(
     if (held === undefined) readings.set(parent, [reading]);
     else held.push(reading);
   }
-  const ordered: { entry: DecisionEntry; madeAt: string | null }[] = [];
+  const ordered: { entry: DecisionEntry; madeAt: string | null; read: number }[] = [];
   for (const node of nodes) {
     if (node.role !== "query") continue;
     const { ask, decision, document } = node;
@@ -78,6 +83,7 @@ export function decisionsFromTree(
     const title = decider === undefined ? undefined : byAddress.get(address(decider))?.title;
     ordered.push({
       madeAt: node.made_at,
+      read: ordered.length,
       entry: {
         answer: ask?.answer ?? null,
         answer_tree: ask?.answer_tree,
@@ -136,9 +142,7 @@ export function decisionsFromTree(
           ? 1
           : compareTimestamps(left, right);
     if (time !== 0) return time;
-    const first = address(a.entry.node);
-    const second = address(b.entry.node);
-    return first < second ? -1 : first > second ? 1 : 0;
+    return a.read - b.read;
   });
   return {
     decisions: [],

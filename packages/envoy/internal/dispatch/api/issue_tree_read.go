@@ -253,6 +253,9 @@ type treeEntry struct {
 	rank   string
 	ranked bool
 	madeAt time.Time
+	// place is an ask's place in the document that holds its block, as the walk read it
+	// (docs.TreeNode's Place), the zero place for every other node.
+	place refs.DocumentPlace
 	// above is a node of the walk's second part, whose parent is a node of an issue above.
 	above bool
 	// issue is the issue the node belongs to where it is not the issue read.
@@ -585,7 +588,7 @@ func (b *issueTreeBuilder) enterWalk() {
 		target := refs.Target{Kind: node.Kind, ID: node.ID}
 		b.entries[target] = &treeEntry{
 			walk: index, parent: node.Parent, typ: node.Type,
-			rank: node.Rank, ranked: node.Ranked, madeAt: node.MadeAt, above: node.Above,
+			rank: node.Rank, ranked: node.Ranked, madeAt: node.MadeAt, place: node.Place, above: node.Above,
 		}
 		b.walked = append(b.walked, target)
 	}

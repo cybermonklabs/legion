@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -142,15 +143,43 @@ func ConversationPageNodes(ctx context.Context, q Queryer, who model.Actor, issu
 }
 
 // conversationItemsStatement lists an issue's items, its comments those comments selects, as c,
-// each ask with the kind its row holds (asks.kind), which is empty for a comment and a message.
+// each ask with the kind its row holds (asks.kind), which is empty for a comment and a message,
+// and its place in the document that holds its block (DocumentPlace), as of $2. The place climbs
+// from the block node the ask's row names, `<ref_key>#<block_id>`, as its asked_on names it
+// (graphstore.AskPlaces.On), up its text_parent chain (up), one block a step, reading at each step
+// the block's text_rank and its text_parent, until the chain reaches a document's node, at most
+// authoredChainDepth steps: the place is that document's ref_key and the text_ranks of the chain,
+// the top level's first, joined by spaces. Both are null for an ask on no block, whose chain holds
+// no text_rank at some step or reaches no document, and for a comment and a message. Each step reads
+// the tuples out of its block as the walk reads a node's value and its placement (asOfValue,
+// asOfRelation), through graph_tuples_as_of_out - or graph_tuples_current for the text_parent,
+// keyed on the block and the kind as well, where the planner costs it lower - and the block's
+// document by artifacts' key, all in this one statement.
 func conversationItemsStatement(comments string) string {
 	return `
-		select kind, id, ask_kind from (
-			select 'ask' as kind, k.id::text as id, k.created_at, k.kind as ask_kind from asks k where k.issue_key = $1 and k.created_at <= $2
+		with recursive asked (id, created_at, ask_kind, address) as (
+			select k.id, k.created_at, k.kind, block.ref_key || '#' || k.block_id
+			from asks k
+			left join lateral (select a.ref_key from artifacts a where a.id = k.block_artifact_id and k.block_id is not null) block on true
+			where k.issue_key = $1 and k.created_at <= $2
+		), up (ask, kind, id, depth, path) as (
+			select asked.id, '` + BlockNodeKind + `'::text, asked.address, 0, null::text from asked where asked.address is not null
 			union all
-			select 'comment', c.id::text, c.created_at, '' from ` + comments + `
+			select up.ask, parent.to_kind, parent.to_id, up.depth + 1, rank.held || coalesce(' ' || up.path, '')
+			from up
+			cross join lateral (` + asOfValue(`up.kind`, `up.id`, AttributeTextRank, `t.at <= $2`, false) + `) rank
+			cross join lateral (` + asOfRelation(`up.kind`, `up.id`, TupleTextParent, `t.at <= $2`) + `) parent
+			where up.kind = '` + BlockNodeKind + `' and rank.held is not null and up.depth < ` + strconv.Itoa(authoredChainDepth) + `
+		)
+		select kind, id, ask_kind, place_document, place_path from (
+			select 'ask' as kind, asked.id::text as id, asked.created_at, asked.ask_kind,
+			       placed.id as place_document, placed.path as place_path
+			from asked
+			left join up placed on placed.ask = asked.id and placed.kind = '` + graphstore.KindArtifact + `'
 			union all
-			select 'message', id::text, created_at, '' from messages where issue_key = $1 and created_at <= $2
+			select 'comment', c.id::text, c.created_at, '', null, null from ` + comments + `
+			union all
+			select 'message', id::text, created_at, '', null, null from messages where issue_key = $1 and created_at <= $2
 		) items
 		order by created_at, kind, id
 	`
@@ -178,7 +207,7 @@ func conversationNodes(ctx context.Context, q Queryer, who model.Actor, issueKey
 	if err != nil {
 		return nil, fmt.Errorf("list the items of %s: %w", issueKey, err)
 	}
-	written, askKinds, err := scanConversationItems(rows, issueKey)
+	written, asks, err := scanConversationItems(rows, issueKey)
 	if err != nil {
 		return nil, err
 	}
@@ -216,39 +245,52 @@ func conversationNodes(ctx context.Context, q Queryer, who model.Actor, issueKey
 	if err != nil {
 		return nil, err
 	}
-	return conversationAnswer(kept, blocks, resolved, askKinds, serverURL), nil
+	return conversationAnswer(kept, blocks, resolved, asks, serverURL), nil
+}
+
+// conversationAsk is what an items read (conversationItemsStatement) answers of an ask beside its
+// id: the kind its row holds (asks.kind) and its place in the document that holds its block.
+type conversationAsk struct {
+	kind  string
+	place DocumentPlace
 }
 
 // scanConversationItems reads the rows of an items statement of the issue issueKey
-// (conversationItemsStatement) and closes them: the items in their order, and the kind of each
-// ask by its id, as askKindOf reads it.
-func scanConversationItems(rows pgx.Rows, issueKey string) ([]edgeRow, map[string]string, error) {
+// (conversationItemsStatement) and closes them: the items in their order, and the kind and the
+// place of each ask by its id, as conversationAnswer reads them.
+func scanConversationItems(rows pgx.Rows, issueKey string) ([]edgeRow, map[string]conversationAsk, error) {
 	defer rows.Close()
 	var items []edgeRow
-	askKinds := map[string]string{}
+	asks := map[string]conversationAsk{}
 	for rows.Next() {
 		var item edgeRow
 		var askKind string
-		if err := rows.Scan(&item.otherKind, &item.otherID, &askKind); err != nil {
+		var document, path *string
+		if err := rows.Scan(&item.otherKind, &item.otherID, &askKind, &document, &path); err != nil {
 			return nil, nil, fmt.Errorf("scan an item of %s: %w", issueKey, err)
 		}
 		items = append(items, item)
 		if ItemKind(item.otherKind) == ItemAsk {
-			askKinds[item.otherID] = askKind
+			ask := conversationAsk{kind: askKind}
+			if document != nil && path != nil {
+				ask.place = DocumentPlace{Document: *document, Path: *path}
+			}
+			asks[item.otherID] = ask
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, nil, fmt.Errorf("list the items of %s: %w", issueKey, err)
 	}
-	return items, askKinds, nil
+	return items, asks, nil
 }
 
 // conversationAnswer is the conversation's nodes: each item of kept that resolved holds, in
 // kept's order, followed by each of its blocks resolved holds, in their order, each with the
 // excerpt an edge at it shows, cut around the dashboard URLs of the deployment at serverURL
-// (excerptOf), and an ask with its kind (askKindOf). An item that stands under a node of the
+// (excerptOf), and an ask with its kind and its place in the document that holds its block, as the
+// items read answered them (asks, by the ask's id). An item that stands under a node of the
 // conversation the answer leaves out is left out too, with its blocks (leftOutThreads).
-func conversationAnswer(kept []edgeRow, blocks map[[2]string][]edgeRow, resolved map[[2]string]resolvedNode, askKinds map[string]string, serverURL string) []ExcerptedNode {
+func conversationAnswer(kept []edgeRow, blocks map[[2]string][]edgeRow, resolved map[[2]string]resolvedNode, asks map[string]conversationAsk, serverURL string) []ExcerptedNode {
 	left := leftOutThreads(kept, blocks, resolved)
 	nodes := make([]ExcerptedNode, 0, len(resolved))
 	for _, item := range kept {
@@ -257,7 +299,11 @@ func conversationAnswer(kept []edgeRow, blocks map[[2]string][]edgeRow, resolved
 		if !found || left[key] {
 			continue
 		}
-		nodes = append(nodes, ExcerptedNode{Node: node.GraphNode, Excerpt: excerptOf(node, serverURL), AskKind: askKindOf(item, askKinds)})
+		excerpted := ExcerptedNode{Node: node.GraphNode, Excerpt: excerptOf(node, serverURL)}
+		if ask, held := asks[item.otherID]; held && ItemKind(item.otherKind) == ItemAsk {
+			excerpted.AskKind, excerpted.Place = ask.kind, ask.place
+		}
+		nodes = append(nodes, excerpted)
 		for _, block := range blocks[key] {
 			if node, found := resolved[[2]string{block.otherKind, block.otherID}]; found {
 				nodes = append(nodes, ExcerptedNode{Node: node.GraphNode, Excerpt: excerptOf(node, serverURL)})
@@ -329,15 +375,6 @@ func conversationParentKey(parent *model.NodeParent) [2]string {
 		}
 	}
 	return [2]string{parent.Kind, parent.ID}
-}
-
-// askKindOf is the kind of the ask item is, as the items read answered its row (askKinds, by the
-// ask's id), and empty for a comment and a message.
-func askKindOf(item edgeRow, askKinds map[string]string) string {
-	if ItemKind(item.otherKind) != ItemAsk {
-		return ""
-	}
-	return askKinds[item.otherID]
 }
 
 // conversationBlocks is the current blocks of each item of items, by the item's kind and id, in
