@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -364,4 +366,68 @@ func TestAResultsReadResolvesTheDefaultRepositoryWithRepoProjectsDropped(t *test
 	result := decodeBody[recordedResult](t, recorded)
 	standsAt(t, readResults(t, handler, issue.Key), "k2", result.Result.ID,
 		"a result at a default-branch commit of the default repository", model.CommitAtBasis, false)
+}
+
+// An issue read at a cut resolves its project's default repository without the repository mapping
+// table. With the table dropped, a cut before migration 20261119000230's applied_at answers 200
+// with resolved_repo null because the default is unknown there. A cut at the present time answers
+// 200 with the project's present default.
+func TestAnIssueReadAtACutResolvesNoDefaultWithTheMappingTableDropped(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	ctx := t.Context()
+	createTestProject(t, handler, "RESY")
+	setDefaultRepository(t, handler, "RESY", "acme/widgets")
+	if _, err := database.Pool.Exec(ctx, `
+		insert into repo_projects (repo, project, is_default, created_by)
+		values ('acme/mapped', 'RESY', true, '{"kind":"user","id":"alice"}'::jsonb)
+	`); err != nil {
+		t.Fatalf("insert RESY's mapping: %v", err)
+	}
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "RESY", "title": "An issue with no repository of its own"}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create RESY-1: status=%d body=%s", created.Code, created.Body.String())
+	}
+
+	// Move the migration after the issue's events so the earlier cut can still see the issue.
+	time.Sleep(10 * time.Millisecond)
+	var lastEvent time.Time
+	if err := database.Pool.QueryRow(ctx, `select max(created_at) from events`).Scan(&lastEvent); err != nil {
+		t.Fatalf("read the newest event's time: %v", err)
+	}
+	tag, err := database.Pool.Exec(ctx, `
+		update schema_migrations set applied_at = $1 where version = 20261119000230
+	`, lastEvent.Add(2*time.Millisecond))
+	if err != nil {
+		t.Fatalf("move the migration's applied_at: %v", err)
+	}
+	if tag.RowsAffected() != 1 {
+		t.Fatalf("moving the migration's applied_at updated %d rows, want 1", tag.RowsAffected())
+	}
+	time.Sleep(10 * time.Millisecond)
+	if _, err := database.Pool.Exec(ctx, `drop table repo_projects`); err != nil {
+		t.Fatalf("drop repo_projects: %v", err)
+	}
+
+	for _, row := range []struct {
+		name string
+		cut  time.Time
+		want *string
+	}{
+		{"before the migration", lastEvent.Add(time.Millisecond), nil},
+		{"at the present time", time.Now(), new("acme/widgets")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			query := url.Values{"as_of": {row.cut.UTC().Format(time.RFC3339Nano)}}.Encode()
+			response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/RESY-1?"+query, nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("read RESY-1 at the cut: status=%d body=%s, want 200", response.Code, response.Body.String())
+			}
+			got := decodeBody[model.Issue](t, response).ResolvedRepo
+			if (got == nil) != (row.want == nil) || (got != nil && *got != *row.want) {
+				t.Errorf("RESY-1 resolved_repo = %s, want %s", repoName(got), repoName(row.want))
+			}
+		})
+	}
 }
