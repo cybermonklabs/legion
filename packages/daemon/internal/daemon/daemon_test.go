@@ -1691,19 +1691,13 @@ func (s *shim) prompt() shimwire.Prompt {
 	return prompt
 }
 
-// repoProjectsBoard is the Dispatch of a daemon whose project names no repository: the calls every
-// boot makes (servedBootCall) and an empty listing of issues, with every other call answered 404.
-// A request under /api/v1/settings/repo-projects, Dispatch's repo-projects table, is answered 404
-// too, and told to onRepoProjects, since the daemon reads nothing of it: that case proves the
-// daemon sends the route no request (dispatch://INFRA-4401 check a-go, item 1), and
-// dispatch://INFRA-3532's own change deletes it, with the rename pass.
-func repoProjectsBoard(t *testing.T, project string, onRepoProjects func(*http.Request)) string {
+// noRepositoryBoard stands in for Dispatch when the daemon's project names no repository.
+// It answers the calls every boot makes (servedBootCall) and lists no issues.
+// All other calls receive 404.
+func noRepositoryBoard(t *testing.T, project string) string {
 	t.Helper()
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case strings.HasPrefix(r.URL.Path, "/api/v1/settings/repo-projects"):
-			onRepoProjects(r)
-			http.NotFound(w, r)
 		case servedBootCall(t, w, r, project):
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
 			w.Header().Set("Content-Type", "application/json")
@@ -1716,14 +1710,11 @@ func repoProjectsBoard(t *testing.T, project string, onRepoProjects func(*http.R
 	})
 }
 
-// liveTreeBoard is the Dispatch of a daemon booted over a live tree (bootOverALiveTree),
-// repoProjectsBoard failing the test on a request under /api/v1/settings/repo-projects, a case
-// dispatch://INFRA-3532's own change deletes with the rename pass.
+// liveTreeBoard stands in for Dispatch when the daemon boots over a live tree.
+// The tree's repository comes from the daemon's records, not from Dispatch.
 func liveTreeBoard(t *testing.T, project string) string {
 	t.Helper()
-	return repoProjectsBoard(t, project, func(r *http.Request) {
-		t.Errorf("Dispatch request = %s %s: the daemon reads no repo-projects table", r.Method, r.URL.Path)
-	})
+	return noRepositoryBoard(t, project)
 }
 
 // bootOverALiveTree boots a daemon whose store holds one live tree of its project, its root
