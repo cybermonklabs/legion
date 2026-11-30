@@ -200,6 +200,10 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/workflow/retro_hold.go", fn: "retroHeldNotice"}: {calls: 1, tests: []string{"TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"}},
 	{file: "internal/workflow/review.go", fn: "Engine.tellChecks"}: {calls: 1, tests: []string{
 		"TestASettlementMovesNothingAndTellsTheThreeRoles", "TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole"}},
+	// The role of the step a freed agent's waiting task stands at: only a step waits for its agent,
+	// so the place it reads is a step's, never the architect's at admitted.
+	{file: "internal/workflow/run_end.go", fn: "Engine.handOn"}: {calls: 1, tests: []string{
+		"TestAFreedAgentTakesTheStepThatWaitedLongest", "TestAnAgentFreedByAMoveToANextStepGoesToItsWaiter"}},
 	{file: "internal/workflow/standing.go", fn: "reportsBefore"}: {calls: 1, tests: []string{"TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt"}},
 	// The role the step's agent runs the step as, which its start compares with the role the
 	// agent's claim holds now (Engine.keepStartTotals, record.AgentLaunches.StartTotals): the

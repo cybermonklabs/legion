@@ -72,6 +72,10 @@ var runningStepsReaders = map[readerSite]roleForReader{
 		"TestEachResumePathReachesEachRunningStep", "TestTheResumePathsGiveTheRunningDeploymentRoleItsWork",
 		"TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole",
 		"TestARefusedLaunchOfTheRolesWorkerIsSentTheOwedEntryWhateverClaimItsRowNames"}},
+	// The start whose step waited for its agent and starts now, which reads the issue's running steps
+	// again so its copy holds that step: every running step of the issue, read from the store.
+	{file: "internal/workflow/effects.go", fn: "Engine.waitForAgent"}: {calls: 1, tests: []string{
+		"TestAStepWaitsForItsAgentInAnotherTask", "TestAFreedAgentTakesTheStepThatWaitedLongest"}},
 	{file: "internal/workflow/engine.go", fn: "Engine.retryPhase"}: {calls: 1, tests: []string{"TestARetryOfADeploymentStepRestartsItsRole"}},
 	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}: {calls: 2, tests: []string{
 		"TestABackwardMoveToStepNamesWhichStep", "TestADeploymentRoleMovesItsTaskBack"}},
@@ -101,6 +105,10 @@ var runningStepsReaders = map[readerSite]roleForReader{
 		"TestEachResumePathReachesEachRunningStep", "TestTheResumePathsGiveTheRunningDeploymentRoleItsWork"}},
 	{file: "internal/workflow/review.go", fn: "Engine.tellChecks"}: {calls: 1, tests: []string{
 		"TestASettlementMovesNothingAndTellsTheThreeRoles", "TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole"}},
+	// The hand-on of a freed agent, which starts no step of an agent that runs a step of the issue
+	// (StepOfAgent), a held step among them: a step that waits is no running step.
+	{file: "internal/workflow/run_end.go", fn: "Engine.handOn"}: {calls: 1, tests: []string{
+		"TestAFreedAgentTakesTheStepThatWaitedLongest", "TestAStepThatWaitsIsNoRunningStep"}},
 	// The readers that turn a fact into a task's scope: the step of the claim's agent, a held step
 	// among them (StepOfAgent), and the first running step of the role for a fact that names no
 	// agent (scopeOfAgent); the step of a completion's agent (completionScope); the step of a worker's

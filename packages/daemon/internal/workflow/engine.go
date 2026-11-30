@@ -3787,14 +3787,15 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// start begins: no merger runs it, so it starts here under the agent its step names
 	// (startStandingStep), and its close ends it. Every other move starts what a move into its
 	// phase starts (start): the phase's worker, and for accepting, whose role is the architect, a
-	// child's failed architect started again and the accepting step.
+	// child's failed architect started again and the accepting step. Where the step's agent does a
+	// step of another task, the step waits for it (waitForAgent) and keeps this start whole: the
+	// report of the step that ended and the pull request, the move's reason, and its mark of a move
+	// back with the phase it left, which the start after the wait tells and raises in its turn.
 	if mergedAlready {
 		if err := e.startStandingStep(ctx, tx, s); err != nil {
 			return err
 		}
-	} else if err := e.start(ctx, tx, s, starting, func(at Standing) string {
-		return task(issue, at, handoff, pr, reason)
-	}, from, movedBack); err != nil {
+	} else if err := e.start(ctx, tx, s, starting, stepStart{report: startReport(issue, handoff, pr), reason: reason, from: from, movedBack: movedBack}); err != nil {
 		return err
 	}
 	if err := e.queueMovedNews(ctx, tx, issue); err != nil {

@@ -199,6 +199,29 @@ func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, gen
 	return nil
 }
 
+// KeepWaitedStart writes start as what the start of the step at the place of the running task of
+// the plan of issue at generation kept for after the wait of that step for its agent
+// (PlanTask.WaitedStart), in place of what the row kept: the workflow's Engine.start writes it in
+// the transaction that finds the step waiting, after its wait (SetStepWait), so the start after the
+// wait raises the entry and tells the task that start would have. Every move and every stop of the
+// task clears it (MoveTask, StopTask), and a carry that carries its run copies it (CarryPlan). A
+// task that is not running, whose step does not wait for its agent, or that the plan does not hold
+// is refused, naming it.
+func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error {
+	describe := fmt.Sprintf("keep the start of the step of task %s of %s at generation %d for after its wait", task, issue, generation)
+	tag, err := tx.Exec(ctx, `update plan_tasks set step_wait_from = $4, start_report = $5, start_reason = $6, start_task = $7, start_moved_back = $8
+		where issue = $1 and generation = $2 and task = $3 and state = 'running' and step_wait = 'agent'`,
+		issue, int64(generation), task, string(start.StepWaitFrom), start.StartReport, start.StartReason, start.StartTask, start.StartMovedBack)
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%s: the plan holds no such task that is running with a step that waits for its agent", describe)
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
 // SetHeldStart writes start as the start of task of the plan of issue at generation that the open
 // Dispatch children of its issue hold (PlanTask.HeldStart), in place of what the task held: the
 // move into awaiting_children writes it on a task of a plan of several, which stands running at the

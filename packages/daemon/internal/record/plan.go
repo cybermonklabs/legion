@@ -30,8 +30,9 @@ import (
 // 20261128210914_task_copies): AssignTaskBranch (plan_tasks.go) writes it at each name it gives and
 // decides by it, a carried CarryPlan copies it, and neither DeleteTasks nor DeletePlan deletes it.
 // A task's hold is a column of its row (store migration 20261129171703_task_held), and so are the
-// wait of the step at its place and why a move back started that step (store migration
-// 20261130064330_step_wait).
+// wait of the step at its place and why the start of that step was given (store migration
+// 20261130064330_step_wait), and what else that start kept for after the wait (store migration
+// 20261130072042_waited_starts).
 
 const (
 	// PlanSourceOwner is a version the issue's owner gave (register_plan), at the version of its
@@ -226,9 +227,9 @@ type ReturnCounts struct {
 // the plan holds several tasks (SetHeldStart), and the zero HeldStart for every other task.
 // StepWait and StepWaitSince are what the step at a running task's place waits for and since when,
 // StepWaitNone and nil where it waits for nothing (SetStepWait); a move and a stop of the task end
-// its wait. StartReason is why the step the task stands at was started, where a move back gave it
-// a reason, so the step that starts after its wait for its agent is told why: "" for every other
-// start and after any later move.
+// its wait. WaitedStart is what the start that found that step waiting for its agent kept for the
+// start after the wait (KeepWaitedStart), the zero WaitedStart where no start kept one and after
+// any later move or stop.
 type PlanTask struct {
 	Issue       string
 	Generation  uint64
@@ -256,7 +257,28 @@ type PlanTask struct {
 	HeldStart      HeldStart
 	StepWait       StepWait
 	StepWaitSince  *time.Time
+	WaitedStart
+}
+
+// WaitedStart is what the start of the step at a running task's place keeps on the task's row when
+// it finds that step waiting for its agent (KeepWaitedStart, store migration
+// 20261130072042_waited_starts), so that the start after the wait, once the agent is free (the
+// workflow's hand-on), raises the entry and tells the task that start would have, had the step
+// waited for nothing. StepWaitFrom is the phase the start moved the issue from, which its entry
+// names (PhaseRow.EntryFrom), and StartMovedBack whether that move was a move back
+// (PhaseRow.EntryMovedBack). StartReport is what the start tells between where the work stands and
+// its reason: the report of the step before it and the task's pull request, as the move read them;
+// StartReason is the start's reason, a move back's or a restart's (store migration
+// 20261130064330_step_wait); and StartTask is a task the start tells as written in place of one
+// composed, the task the return out of awaiting_children hands its start. Each is empty, or false,
+// where the start held none of it, and the zero WaitedStart is the row of every task whose step
+// waited for nothing since its last move.
+type WaitedStart struct {
+	StepWaitFrom   phase.Phase
+	StartReport    string
 	StartReason    string
+	StartTask      string
+	StartMovedBack bool
 }
 
 // BranchOf is the GitHub branch task works on, for the task of the issue keyed issueKey: the branch
@@ -763,7 +785,8 @@ const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.tas
 	plan_tasks.pass, plan_tasks.rounds, plan_tasks.conflict_rounds, plan_tasks.backward_moves, plan_tasks.cap_told,
 	plan_tasks.branch, plan_tasks.join_conflicts, plan_tasks.hold_reason,
 	plan_tasks.children_wait_start, plan_tasks.children_wait_task, plan_tasks.children_wait_reason,
-	plan_tasks.step_wait, plan_tasks.step_wait_since, plan_tasks.start_reason`
+	plan_tasks.step_wait, plan_tasks.step_wait_since, plan_tasks.start_reason,
+	plan_tasks.step_wait_from, plan_tasks.start_report, plan_tasks.start_task, plan_tasks.start_moved_back`
 
 // scanPlanTasks reads every row of a query of planTaskColumns and closes rows.
 func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
@@ -777,7 +800,8 @@ func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
 			&task.OwnerRole, &task.Merges, &task.StepsByDefault, &task.State, &task.StoppedReason, &task.Place.Kind, &task.Place.Position,
 			&task.Counts.Pass, &task.Counts.Rounds, &task.Counts.ConflictRounds, &moves, &task.Counts.CapTold,
 			&task.Branch, &task.JoinConflicts, &task.HoldReason, &task.HeldStart.Start, &task.HeldStart.Task, &task.HeldStart.Reason,
-			&task.StepWait, &task.StepWaitSince, &task.StartReason); err != nil {
+			&task.StepWait, &task.StepWaitSince, &task.StartReason,
+			&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack); err != nil {
 			return nil, err
 		}
 		task.Generation = uint64(generation)
@@ -892,14 +916,14 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 // branch, the needs whose join conflicted, the start a wait on children holds of it (HeldStart),
 // since the carried run keeps its phase and its wait (Issue.ChildrenWait), whose return sends each
 // task's held start, and the wait of its step for its agent since when (StepWait, StepWaitSince)
-// with why a move back started that step (StartReason), since a step that waits goes on waiting for
-// an agent that still runs another task's step; and to keeps every name from gave a task
-// (AssignTaskBranch), since the run goes on in those branches. Without carried, the plan starts
-// from its start: each task waits at no act with no hold, no held start and no step wait, every
-// count 0 and no branch, and to has given no name yet, so the first of its tasks to start takes the
-// issue's branch. Neither copies a count of starts, which step_starts keeps by place alone. Where
-// from has no plan rows it writes nothing, so an issue that ran before plans goes on as it did; a
-// generation to that holds a plan already is refused.
+// with what the start that found it waiting kept for the start after the wait (WaitedStart), since
+// a step that waits goes on waiting for an agent that still runs another task's step; and to keeps
+// every name from gave a task (AssignTaskBranch), since the run goes on in those branches. Without
+// carried, the plan starts from its start: each task waits at no act with no hold, no held start,
+// no step wait and no kept start, every count 0 and no branch, and to has given no name yet, so the
+// first of its tasks to start takes the issue's branch. Neither copies a count of starts, which
+// step_starts keeps by place alone. Where from has no plan rows it writes nothing, so an issue that
+// ran before plans goes on as it did; a generation to that holds a plan already is refused.
 func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error {
 	describe := fmt.Sprintf("carry the plan of %s from generation %d to %d", issue, from, to)
 	if from == to {
@@ -925,11 +949,11 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges,
 			steps_by_default, state, stopped_reason, hold_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves,
 			cap_told, branch, join_conflicts, children_wait_start, children_wait_task, children_wait_reason,
-			step_wait, step_wait_since, start_reason)
+			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back)
 			select issue, $3, task, plan_version, block_text, needs, part_of, parent_ref, owner_role, merges, steps_by_default,
 			state, stopped_reason, hold_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves,
 			cap_told, branch, join_conflicts, children_wait_start, children_wait_task, children_wait_reason,
-			step_wait, step_wait_since, start_reason
+			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back
 			from plan_tasks where issue = $1 and generation = $2`
 		names = []string{`insert into plan_branches (issue, generation, branch, one_task)
 			select issue, $3, branch, one_task from plan_branches where issue = $1 and generation = $2 on conflict do nothing`}
@@ -1001,10 +1025,10 @@ func (s *Postgres) DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, gen
 // left (TaskLeft): a stopped task whose issue leaves the workflow keeps why it was stopped, the one
 // record of why it was not done. A move ends a hold's reason, since only a held task holds one, the
 // task's held start (HeldStart), which was the start of the place it moves from, and the wait of
-// the step it stood at (StepWait), whose start it no longer waits to deliver, with why a move back
-// started that step (StartReason), which a move back writes after its move. A place no task can
-// stand at, a step the task does not have, a task the plan does not hold and a task that left the
-// workflow, which nothing moves again, are refused.
+// the step it stood at (StepWait), whose start it no longer waits to deliver, with what that start
+// kept for after the wait (WaitedStart): the start that follows the move writes its own where its
+// step waits. A place no task can stand at, a step the task does not have, a task the plan does not
+// hold and a task that left the workflow, which nothing moves again, are refused.
 func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place TaskPlace, state TaskState) error {
 	describe := fmt.Sprintf("move task %s of %s at generation %d to %s %d, %s", task, issue, generation, place.Kind, place.Position, state)
 	switch state {
@@ -1022,7 +1046,8 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, issue string, genera
 	tag, err := tx.Exec(ctx, `update plan_tasks set running_kind = $4, position = $5, state = $6,
 		stopped_reason = case when $6 = 'left' then stopped_reason else '' end, hold_reason = '',
 		children_wait_start = '', children_wait_task = '', children_wait_reason = '',
-		step_wait = '', step_wait_since = null, start_reason = ''
+		step_wait = '', step_wait_since = null, start_reason = '',
+		step_wait_from = '', start_report = '', start_task = '', start_moved_back = false
 		where issue = $1 and generation = $2 and task = $3 and state <> 'left'
 		and ($4 <> 'step' or exists (select 1 from plan_steps where plan_steps.issue = $1 and plan_steps.generation = $2
 			and plan_steps.task = $3 and plan_steps.position = $5))`,
@@ -1040,8 +1065,9 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, issue string, genera
 // StopTask writes task of the plan of issue at generation stopped for reason, at the place it
 // stands, which a later start of the task reads. A stop of a held task ends its hold, and with it
 // the hold's reason, and a stop ends the task's held start (HeldStart), whose start a restart at
-// the task's first step makes again, and the wait of the step at its place (StepWait): a stopped
-// task's step waits for nothing. A stop without its reason, of a task that is done or left the
+// the task's first step makes again, and the wait of the step at its place (StepWait), with what
+// its start kept for after the wait (WaitedStart): a stopped task's step waits for nothing, and
+// its restart is a start of its own. A stop without its reason, of a task that is done or left the
 // workflow, or of a task the plan does not hold, is refused.
 func (s *Postgres) StopTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, reason string) error {
 	describe := fmt.Sprintf("stop task %s of %s at generation %d", task, issue, generation)
@@ -1050,7 +1076,8 @@ func (s *Postgres) StopTask(ctx context.Context, tx pgx.Tx, issue string, genera
 	}
 	tag, err := tx.Exec(ctx, `update plan_tasks set state = 'stopped', stopped_reason = $4, hold_reason = '',
 		children_wait_start = '', children_wait_task = '', children_wait_reason = '',
-		step_wait = '', step_wait_since = null
+		step_wait = '', step_wait_since = null, start_reason = '',
+		step_wait_from = '', start_report = '', start_task = '', start_moved_back = false
 		where issue = $1 and generation = $2 and task = $3 and state not in ('done', 'left')`, issue, int64(generation), task, reason)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
