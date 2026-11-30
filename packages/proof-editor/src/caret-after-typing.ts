@@ -25,13 +25,13 @@ interface TypedText {
  * block, at offset 0, in front of the character. Measured in Chromium 156 in a 2-CPU gVisor
  * pod: the keystroke that works reports `<p>s</p>` with the caret in the text node at offset 1,
  * the one that does not `<p>s<br class="ProseMirror-trailingBreak"></p>` with the caret on the
- * `<p>` at offset 0 (dispatch://INFRA-341).
+ * `<p>` at offset 0.
  *
  * The editor then takes that caret as the reader's own, and every character after it goes in
  * ahead of the first: a word typed into a fresh block was stored as `urvives a read-only
  * admissions` rather than `survives a read-only admission`, and the editor wrote that to the
  * Yjs document, where the server kept it (`e2e/offline-edits.e2e.ts`'s read-only admission row
- * in Dispatch, CI run 42504071017).
+ * in Dispatch).
  *
  * So a character the reader typed is held to what typing means: the caret ends after it. Only
  * their own typing is corrected - `handleTextInput` is the editor's own typing path and runs
@@ -46,11 +46,10 @@ interface TypedText {
  * repository pins prosemirror-view 1.42.3, and the row "a word typed into a block the reader
  * has just made is stored as typed" of `packages/dispatch/e2e/build-typing.e2e.ts` is red three
  * times of three with this plugin unregistered on **1.42.9**, the newest release at the time of
- * writing (2026-10-31), which the run installed through a `prosemirror-view` override in the
- * root manifest. Nothing between 1.42.4 and 1.42.9 claims this fix either; the nearest entries
- * are 1.42.9's two about the selection around focus, which is why that version was the one
- * tried. So when the pin moves, unregister this plugin, run that row, and delete the plugin if
- * the row stays green.
+ * writing, which the run installed through a `prosemirror-view` override in the root manifest.
+ * Nothing between 1.42.4 and 1.42.9 claims this fix either; the nearest entries are 1.42.9's two
+ * about the selection around focus, which is why that version was the one tried. So when the pin
+ * moves, unregister this plugin, run that row, and delete the plugin if the row stays green.
  */
 export const caretAfterTypingPlugin = $prose(() => {
   let typed: TypedText | undefined;

@@ -1,16 +1,16 @@
 // What `createProofEditor` does with a document of many blocks: it builds the editor a batch of
 // blocks at a time, each batch its own task, shows the reader each batch as it lands, takes
 // their edits in the blocks it has built, and has the collab binding adopt what the batches made
-// (`src/progressive-build.ts`, dispatch://INFRA-341 R11). These rows read what that makes true of
-// the editor a reader is handed: every block of the document is in its DOM, the root is shown
-// with part of the document in it, the host is told which blocks each batch built, an edit the
-// reader makes in a built block is in the Yjs document before the last batch, another person's
-// change to a built block is in the editor in the task it arrives in, and the end of the build is
-// three tasks - the last batch, the binding's adoption, and the host's continuation (which runs
-// when `createProofEditor` resolves) - rather than the one task of 1,370 ms the three were on a
-// phone at 4x CPU throttling. What the host has of the build beside those blocks - its own node
-// views, the thread each batch hands back, and the hold it may put there in that hand-back's
-// place - is `progressive-build-host.test.ts`'s.
+// (`src/progressive-build.ts`). These rows read what that makes true of the editor a reader is
+// handed: every block of the document is in its DOM, the root is shown with part of the document
+// in it, the host is told which blocks each batch built, an edit the reader makes in a built block
+// is in the Yjs document before the last batch, another person's change to a built block is in the
+// editor in the task it arrives in, and the end of the build is three tasks - the last batch, the
+// binding's adoption, and the host's continuation (which runs when `createProofEditor`
+// resolves) - rather than the one task of 1,370 ms the three were on a phone at 4x CPU throttling.
+// What the host has of the build beside those blocks - its own node views, the thread each batch
+// hands back, and the hold it may put there in that hand-back's place - is
+// `progressive-build-host.test.ts`'s.
 import { describe, expect, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { Plugin, TextSelection } from "@milkdown/kit/prose/state";
@@ -21,6 +21,7 @@ import * as Y from "yjs";
 
 import { constructProofEditor, createProofEditor, type ProofEditorConstruction } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
+import { endOfTask } from "../src/progressive-build";
 import { withDomWindow } from "./dom-window";
 import { pastePlainText, withHTMLElementGlobal } from "./paste";
 import {
@@ -48,6 +49,14 @@ function sections(count: number): string {
   return `${Array.from(
     { length: count },
     (_, index) => `## Section ${index}\n\n${paragraph(index)}`
+  ).join("\n\n")}\n`;
+}
+
+/** A document of `BLOCKS` blocks in which each block at an index of `at` is a heading of
+ *  `words`, and every other block is the paragraph of its own index. */
+function headingsAt(at: readonly number[], words: string): string {
+  return `${Array.from({ length: BLOCKS }, (_, index) =>
+    at.includes(index) ? `## ${words}` : paragraph(index)
   ).join("\n\n")}\n`;
 }
 
@@ -109,6 +118,20 @@ function sendToTheEditor(peer: Y.Doc, ydoc: Y.Doc): void {
 function paragraphBlock(id: string, text: string): Y.XmlElement {
   const block = new Y.XmlElement("paragraph");
   block.setAttribute("blockId", id);
+  const content = new Y.XmlText();
+  content.insert(0, text);
+  block.insert(0, [content]);
+  return block;
+}
+
+/** A heading block, as a collaborator's client builds one: with no `id`, which Milkdown's
+ *  `syncHeadingIdPlugin` gives it once it is in the editor. */
+function headingBlock(id: string, text: string): Y.XmlElement {
+  const block = new Y.XmlElement("heading");
+  block.setAttribute("blockId", id);
+  // A number, as the schema's `level` is and as y-prosemirror writes it from a heading node; Yjs
+  // types an element's attributes as strings unless told otherwise.
+  (block as Y.XmlElement<Record<string, string | number>>).setAttribute("level", 2);
   const content = new Y.XmlText();
   content.insert(0, text);
   block.insert(0, [content]);
@@ -222,12 +245,15 @@ interface MidBuild {
   readonly ydoc: Y.Doc;
 }
 
-/** The other two moments of a build a row acts in, each a task of the build's own. */
+/** The other moments of a build a row acts in, each a task of the build's own. */
 interface Hooks {
   /** Once the binding has adopted the batches' mapping and the handle is in hand: the reader's
    *  next keystroke, which is what carries whatever the build left in the editor into the Yjs
    *  document. */
   readonly afterwards?: (what: MidBuild) => void;
+  /** With the build held after its first batch (`betweenBatches`): the editor holds that
+   *  batch's blocks and no more, and the build places no other batch until this has run. */
+  readonly heldAfterTheFirstBatch?: (what: MidBuild) => void;
   /** In the task between the last batch and the binding's adoption - the build's own
    *  `await endOfTask()` before it adopts. A socket message lands there like any other. */
   readonly inTheGap?: (what: MidBuild) => void;
@@ -235,7 +261,7 @@ interface Hooks {
 
 /**
  * Builds the editor over a Y.Doc holding `markdown`, with `act` run the first time the build is
- * found partway through and `hooks` run at the two moments after it, and answers what the build
+ * found partway through and `hooks` run at the moments they name, and answers what the build
  * left behind.
  */
 async function build(
@@ -259,10 +285,22 @@ async function build(
       act({ fragment, root, view, ydoc });
     });
     let gap = hooks.inTheGap;
+    const held = hooks.heldAfterTheFirstBatch;
     const handle = await createProofEditor(root, {
       beforeBuild: (built) => {
         view = built;
       },
+      // Held only for a row that acts there: in a task of its own after the first batch, and the
+      // build goes on once the row has acted. Every other row leaves the build its own hand-back.
+      betweenBatches:
+        held === undefined
+          ? undefined
+          : async (batchesDone) => {
+              await endOfTask();
+              if (batchesDone !== 1) return;
+              if (view === undefined) throw new Error("the build never handed its view over");
+              held({ fragment, root, view, ydoc });
+            },
       heatMapMode: "hidden",
       onBatch: (ids) => {
         const before = blocksBuilt(root);
@@ -396,7 +434,7 @@ describe("a document built in batches", () => {
   // Yjs document - the batch's blocks a second time - and then, a batch later, with the
   // frontier counting that batch twice, deleted blocks the batches had still to reach. What
   // the reader was left with was a document missing blocks of its own, and blocks under ids
-  // nothing had indexed (dispatch://INFRA-341, R11).
+  // nothing had indexed.
   test("leaves the Yjs document's blocks as it found them, under the ids it was given", async () => {
     const built = await build(sections(BLOCKS / 2));
 
@@ -408,11 +446,10 @@ describe("a document built in batches", () => {
 });
 
 // The two phases available to a host whose document is still arriving: the editor is constructed
-// with nothing of the document in it, and the binding builds the document into it
-// (dispatch://INFRA-341, R11, `src/lib.ts`). A host whose document arrives over a socket can
-// construct as the socket is admitted and bind when the room's answer has been applied, so what
-// the construction must never do is put an empty editor on the screen before the first batch
-// lands.
+// with nothing of the document in it, and the binding builds the document into it (`src/lib.ts`).
+// A host whose document arrives over a socket can construct as the socket is admitted and bind
+// when the room's answer has been applied, so what the construction must never do is put an empty
+// editor on the screen before the first batch lands.
 describe("an editor constructed before its document arrives", () => {
   /** The editor built over a Y.Doc holding `markdown`, with nothing bound to it yet; its view
    *  comes from `beforeBuild`, which the construction calls over the empty document. */
@@ -516,13 +553,23 @@ describe("an editor constructed before its document arrives", () => {
     });
   });
 
+  // The construction's `setAccess` is the handle's, which does nothing once the view is gone: an
+  // admission that lands after the host let the construction go finds nothing to change.
+  test("takes an access set after it was destroyed without throwing", async () => {
+    await withDomWindow(async (window) => {
+      const { construction } = await construct(window, paragraphs(8));
+
+      await construction.destroy();
+      expect(() => construction.setAccess("read")).not.toThrow();
+    });
+  });
+
   // A host's effect that re-runs while a construction is still standing hands the same element
   // to a second construction, which finds it hidden: the first hid it, and nothing but this
   // module writes that root's `display`. An editor that remembered the value it found would
   // remember `none`, and its `reveal` would put the root back to hidden - which is how a
   // version deep link came to draw its quote into an editor the reader could not see, and no
-  // host can prevent it, since tearing a construction down is itself a promise away
-  // (dispatch://INFRA-341, R11).
+  // host can prevent it, since tearing a construction down is itself a promise away.
   test("is shown when it was built into a root a construction before it had hidden", async () => {
     await withDomWindow(async (window) => {
       const first = await construct(window, paragraphs(8));
@@ -608,7 +655,7 @@ describe("a reader's edit in a block the batches have built", () => {
   // Dispatch's pending store keeps a local write of y-prosemirror's origin only when it carries
   // the `addToHistory` meta, and y-prosemirror's undo manager skips one whose meta is false. The
   // binding's typed path sets that meta from the editor's transaction, and the write path the
-  // build runs before the binding sets it the same way (dispatch://INFRA-6248, R5).
+  // build runs before the binding sets it the same way.
   test("is written with the editor transaction's addToHistory as its Yjs meta", async () => {
     const metas: unknown[] = [];
     await build(paragraphs(BLOCKS), ({ view, ydoc }) => {
@@ -748,8 +795,7 @@ describe("another person's change while the batches run", () => {
   // of its own after it. A block another person appends in that gap - a peer pressing Enter at
   // the end of the document - reaches `restructure` at the frontier, where the batch loop used
   // to be left to draw it and no batch ran again: the editor never held it, and the binding's
-  // first write of the editor's document over the fragment deleted it from the Yjs document
-  // (dispatch://INFRA-341, R11).
+  // first write of the editor's document over the fragment deleted it from the Yjs document.
   test("keeps a block they append in the gap between the last batch and the adoption", async () => {
     let afterwards: string[] = [];
     const built = await build(paragraphs(BLOCKS), () => {}, {
@@ -781,8 +827,7 @@ describe("another person's change while the batches run", () => {
   // y-prosemirror's own origin that never comes back to the observer here, so what the
   // conversion made - not what the batch or the insert held - is what the frontier moves by:
   // counting the refused block left the window one block wider than the editor, and the first
-  // block the batches had not reached was read and then deleted from the Yjs document
-  // (dispatch://INFRA-341, R11).
+  // block the batches had not reached was read and then deleted from the Yjs document.
   test("loses no block of its own to one of theirs the schema refuses", async () => {
     let afterwards: string[] = [];
     const built = await build(
@@ -898,6 +943,80 @@ describe("another person's change while the batches run", () => {
     expect(built.text).not.toContain(paragraph(0));
     expect(built.text).toContain(paragraph(BLOCKS - 1));
   });
+
+  // Milkdown's `syncHeadingIdPlugin` gives a heading its `id` in a dispatch of its own, inside
+  // the dispatch that puts their change in the editor and before the frontier has moved to match
+  // it. The write path read that as the reader's edit and wrote the editor's blocks through a
+  // window as wide as the stale frontier: a heading they added put a paragraph into the Yjs
+  // document twice, a heading they removed took out a paragraph the batches had still to reach,
+  // and a paragraph they made a heading went back in beside the heading.
+
+  /** The top-level block texts of the Yjs document once the build is done, read before anything
+   *  else writes to it, and the room's - the peer's copy - after `change` was made on that copy
+   *  with the build held after its first batch, and sent to the editor there. */
+  async function afterTheirChangeAtTheHold(
+    markdown: string,
+    change: (theirs: Y.XmlFragment, peer: Y.Doc) => void
+  ): Promise<{ readonly built: Built; readonly ours: string[]; readonly room: string[] }> {
+    let ours: string[] = [];
+    let room: string[] = [];
+    const built = await build(markdown, () => {}, {
+      afterwards: ({ fragment }) => {
+        ours = everyBlockText(fragment);
+      },
+      heldAfterTheFirstBatch: ({ ydoc }) => {
+        const peer = peerOf(ydoc);
+        const theirs = peer.getXmlFragment("prosemirror");
+        change(theirs, peer);
+        sendToTheEditor(peer, ydoc);
+        room = everyBlockText(theirs);
+      },
+    });
+    return { built, ours, room };
+  }
+
+  test("keeps a heading they add inside the built run, and no block twice", async () => {
+    const { built, ours, room } = await afterTheirChangeAtTheHold(paragraphs(BLOCKS), (theirs) => {
+      theirs.insert(1, [headingBlock("added-while-building", "Pangolin.")]);
+    });
+
+    expect(ours).toEqual(room);
+    expect(ours.length).toBe(BLOCKS + 1);
+    expect(built.blocks).toBe(BLOCKS + 1);
+  });
+
+  // Two headings of the same words: the second's `id` is the first's with a count after it, so
+  // removing the first gives the second a new one.
+  test("loses no block to a heading they remove from the built run", async () => {
+    const { built, ours, room } = await afterTheirChangeAtTheHold(
+      headingsAt([1, 2], "Same"),
+      (theirs) => {
+        theirs.delete(1, 1);
+      }
+    );
+
+    expect(ours).toEqual(room);
+    expect(ours.length).toBe(BLOCKS - 1);
+    expect(built.blocks).toBe(BLOCKS - 1);
+  });
+
+  test("keeps a paragraph they make a heading once, as the heading", async () => {
+    const { built, ours, room } = await afterTheirChangeAtTheHold(
+      paragraphs(BLOCKS),
+      (theirs, peer) => {
+        // One transaction, as a client that changes a block's type writes it: the paragraph
+        // out, and a heading of its words in at its index.
+        peer.transact(() => {
+          theirs.delete(1, 1);
+          theirs.insert(1, [headingBlock("retyped-while-building", paragraph(1))]);
+        });
+      }
+    );
+
+    expect(ours).toEqual(room);
+    expect(ours.length).toBe(BLOCKS);
+    expect(built.blocks).toBe(BLOCKS);
+  });
 });
 
 // A block whose own content is blocks - a list item, a quote, a table cell, a typed block
@@ -907,7 +1026,7 @@ describe("another person's change while the batches run", () => {
 // inside a child: `list_item(paragraph("X"))` put at a position inside the reader's own
 // paragraph, which ProseMirror fits by splitting the paragraph and the item around it. One list
 // item became three, all three under the one `blockId`, and the binding's first write after the
-// adoption carried that into the Yjs document (dispatch://INFRA-341, R11).
+// adoption carried that into the Yjs document.
 describe("another person's edit inside a nested block", () => {
   /** The Yjs shape of the document's first block, after another person typed `X` two characters
    *  into the text at `path` inside it while the batches ran, and the reader typed a character

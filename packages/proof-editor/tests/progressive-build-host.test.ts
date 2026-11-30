@@ -22,7 +22,7 @@ import { type Batch, BLOCKS, blocksBuilt, paragraphs } from "./progressive-build
 // with a new `nodeViews` map re-runs ProseMirror's view update over the whole document, which
 // destroys every node view the batches made and creates the host's in its place. For Dispatch's
 // typed blocks over the 406,319-character document that was one task of 1,218 ms on a phone at
-// 4x CPU throttling, longer than any batch of the build it followed (dispatch://INFRA-341, R11).
+// 4x CPU throttling, longer than any batch of the build it followed.
 describe("the host's own node views", () => {
   test("are installed before the first batch, and built a batch at a time with it", async () => {
     const { parseMarkdown } = await createHeadlessProof({});
@@ -126,7 +126,7 @@ function thePageSetsATimer(order: string[]): void {
 // screenful of the 406,319-character document and minutes over a whole drawn one - no socket
 // message, no fetch callback and no timer ran. `scheduler.postTask()` at its default priority
 // left the socket message served in 7 ms and a timer waiting 19,945 ms, because Chromium runs
-// a web-scheduling task of that priority ahead of a timer (dispatch://INFRA-341, R11).
+// a web-scheduling task of that priority ahead of a timer.
 describe("the thread a batch hands back", () => {
   test("is handed back behind a task the page is already waiting on", async () => {
     const order: string[] = [];
@@ -237,8 +237,7 @@ function startTheBuild(
 
 // A host may hold the build between two batches (`betweenBatches`), to put a write between two
 // batches it names rather than wherever the machine's speed leaves it. A host that passes no
-// hold leaves the build handing the thread back exactly as it did before there was a hold to
-// pass (dispatch://INFRA-341, R11).
+// hold leaves the build handing the thread back exactly as it did before there was a hold to pass.
 describe("a hold between two batches", () => {
   test("is the build's own hand-back where the host passes none", async () => {
     const update = await theDocumentAsAnUpdate();

@@ -1,7 +1,7 @@
 /**
  * Building a document's editor a batch of blocks at a time, in front of the reader, so that no
  * one task of the build freezes the page and the blocks it has built are a document they can
- * read and write before the rest of it arrives (dispatch://INFRA-341, R11).
+ * read and write before the rest of it arrives.
  *
  * What the one task was. `collabService.connect()` installs y-prosemirror's sync plugin, whose
  * plugin view calls `ProsemirrorBinding._forceRerender()`
@@ -172,7 +172,7 @@ function nextBatch(blocks: number, costMs: number): number {
  * A **timer**, so the continuation queues behind everything the page is already waiting on,
  * which is the whole point of handing the thread back. Two other ways were measured in a 2-CPU
  * gVisor pod, Playwright's iPhone profile at 4x CPU throttling, over a 406,319-character document
- * in Dispatch (dispatch://INFRA-341, R11), and each of them starves the page:
+ * in Dispatch, and each of them starves the page:
  *
  * - `scheduler.yield()` stood here. The browser serves its continuation ahead of every posted
  *   task, so for as long as a build lasted nothing else on the page ran at all: no socket
@@ -206,9 +206,9 @@ export function endOfTask(): Promise<void> {
  * collapsed at the start of the block they were writing in: their next keystroke was then read
  * off that caret and applied there - a word's characters driven into the front of the block in
  * the order that undid each of them - and the editor wrote the result to the Yjs document, where
- * the server kept it (dispatch://INFRA-341, R11). `focus()` is ProseMirror's own way to write the
- * DOM selection back from the editor's state, which still holds the reader's place, and is asked
- * for only where the reader was in the editor to begin with.
+ * the server kept it. `focus()` is ProseMirror's own way to write the DOM selection back from the
+ * editor's state, which still holds the reader's place, and is asked for only where the reader was
+ * in the editor to begin with.
  */
 export function keepingTheReadersCaret(view: EditorView, redraw: () => void): void {
   const theReaderWasInIt = view.hasFocus();
@@ -278,12 +278,11 @@ export interface ProgressiveBuild {
  * document, and in the real DOM, when this resolves.
  *
  * The last batch, the adoption, the peer cursors and the host's continuation (which runs when
- * `createProofEditor` resolves) are four tasks, not one (dispatch://INFRA-341, R11): together
- * they were 1,370 ms on a phone at 4x CPU throttling, over the 500 ms a reader feels as a freeze.
- * The task between the last batch and the adoption is this function's; the two after it are
- * `bind`'s (`./lib.ts`, what `constructProofEditor` answers), which installs the peer cursors a
- * task after the adoption and answers its handle a task after that, so the host's continuation
- * joins neither.
+ * `createProofEditor` resolves) are four tasks, not one: together they were 1,370 ms on a phone
+ * at 4x CPU throttling, over the 500 ms a reader feels as a freeze. The task between the last
+ * batch and the adoption is this function's; the two after it are `bind`'s (`./lib.ts`, what
+ * `constructProofEditor` answers), which installs the peer cursors a task after the adoption and
+ * answers its handle a task after that, so the host's continuation joins neither.
  */
 export async function buildTheDocumentInBatches({
   adopt,
@@ -301,8 +300,9 @@ export async function buildTheDocumentInBatches({
    *  document is those blocks and nothing else, which is what makes the window below a prefix
    *  of the fragment and its indices the fragment's own. */
   let built = 0;
-  /** Whether a write of this module's own is running, so the transactions it causes are not
-   *  read as the reader's and written again. */
+  /** Whether a write of this module's own is running - the reader's edit going through the
+   *  window, or another person's change going into the editor - so the transactions it causes
+   *  are not read as the reader's and written through the window. */
   let writing = false;
   const liveWindow = writableWindowOnto(fragment, () => built);
 
@@ -333,7 +333,7 @@ export async function buildTheDocumentInBatches({
    * `EditorView.updateState`). The reader's next keystroke then landed against a caret they
    * had not put there: typed into the block the build had just finished instead of the one
    * they had clicked in, or one character behind their own word, which the editor then wrote
-   * to the Yjs document and the server kept (dispatch://INFRA-341, R11).
+   * to the Yjs document and the server kept.
    *
    * A caret and a selected range are carried this way; a node selection is left to the
    * transaction's own mapping, which keeps it a node selection.
@@ -375,7 +375,7 @@ export async function buildTheDocumentInBatches({
    *  `transact` inside `updateYFragment` joins this one, so meta and origin are one transaction.
    *  Dispatch's pending store (`pending-sync.ts`) and y-prosemirror's undo manager read that
    *  meta: without it a reader's edit made during the build reads as the editor's repair, and
-   *  the pending store does not keep it (dispatch://INFRA-6248, R5). */
+   *  the pending store does not keep it. */
   const writeTheReadersEdits = (tr: Transaction): void => {
     const { doc } = view.state;
     ydoc.transact((ytr) => {
@@ -388,9 +388,12 @@ export async function buildTheDocumentInBatches({
 
   const dispatch = view.dispatch;
   /** Reads every transaction the editor applies, and writes the reader's own through the window
-   *  in the task they made it. Wrapping `dispatch` rather than adding a plugin keeps the write
-   *  path exactly as long as the build: Milkdown's collab service reconfigures the view from
-   *  `prosePluginsCtx` when it connects, which a plugin added here is not in. */
+   *  in the task they made it. The write path has to end in the task the binding starts in
+   *  (`adopt`), and wrapping `dispatch` ends it there: `stopWatching` puts the view's own
+   *  `dispatch` back just before the adoption. A plugin added here would not end there, since
+   *  `adopt` (`./lib.ts`'s `bind`) carries every plugin on the view that `prosePluginsCtx`
+   *  lacks into the binding's plugin set, and it would go on writing through the window beside
+   *  the binding. */
   const installTheWritePath = (): void => {
     view.dispatch = (tr) => {
       dispatch(tr);
@@ -424,9 +427,8 @@ export async function buildTheDocumentInBatches({
    * fragment of blocks put at a position inside a text node is fitted by splitting the
    * paragraph and the item around it. Another person typing one character into `- item zero`
    * made three list items of the one, all three under its one `blockId`, and the binding's
-   * first write after the adoption carried that split into the Yjs document
-   * (dispatch://INFRA-341, R11). A slice carries the depths it is open to, so the same range
-   * goes in as the characters it is.
+   * first write after the adoption carried that split into the Yjs document. A slice carries the
+   * depths it is open to, so the same range goes in as the characters it is.
    */
   const redraw = (index: number): number => {
     const block = fragment.get(index) as Block | undefined;
@@ -517,21 +519,34 @@ export async function buildTheDocumentInBatches({
   ): void => {
     // The window's own writes come back through here; they are already in the editor.
     if (transaction.origin === ySyncPluginKey || view.isDestroyed) return;
-    for (const event of events) {
-      if (event.target === fragment) {
-        restructure((event as Y.YEvent<Y.XmlFragment>).changes.delta);
+    // Nothing the editor writes while their change goes in is the reader's edit. A plugin view
+    // writes inside the dispatch that brings it - Milkdown's `syncHeadingIdPlugin` gives a
+    // heading its `id` there - while the frontier does not yet match the editor, and through a
+    // window of that width `updateYFragment` wrote blocks twice or deleted ones the batches had
+    // still to reach. That write is the editor's own, and the next diff of the editor's blocks
+    // against the fragment carries it - the reader's next edit, or the binding's first write once
+    // it has adopted - as y-prosemirror carries a plugin's write made while it applies a remote
+    // change.
+    writing = true;
+    try {
+      for (const event of events) {
+        if (event.target === fragment) {
+          restructure((event as Y.YEvent<Y.XmlFragment>).changes.delta);
+        }
       }
-    }
-    const changed = new Set<number>();
-    for (const event of events) {
-      const [index] = event.path;
-      if (typeof index === "number" && index < built) changed.add(index);
-    }
-    // A block the schema refuses is gone from the fragment and from the editor by the redraw
-    // that found it, so every index read before that redraw has moved down by one.
-    let shift = 0;
-    for (const index of [...changed].sort((left, right) => left - right)) {
-      shift += redraw(index - shift);
+      const changed = new Set<number>();
+      for (const event of events) {
+        const [index] = event.path;
+        if (typeof index === "number" && index < built) changed.add(index);
+      }
+      // A block the schema refuses is gone from the fragment and from the editor by the redraw
+      // that found it, so every index read before that redraw has moved down by one.
+      let shift = 0;
+      for (const index of [...changed].sort((left, right) => left - right)) {
+        shift += redraw(index - shift);
+      }
+    } finally {
+      writing = false;
     }
   };
 
@@ -573,7 +588,7 @@ export async function buildTheDocumentInBatches({
       // add the batch to a second time, which took the window past the editor on the next
       // batch and had the same call delete the blocks the batches had still to reach. The
       // document the reader opened came out of it with blocks of its own missing and others
-      // under ids nothing had indexed (dispatch://INFRA-341, R11).
+      // under ids nothing had indexed.
       //
       // It counts what the conversion made rather than what the batch held, which is the same
       // number except for a block `initProseMirrorDoc` refused: it deletes such a block from
@@ -610,7 +625,7 @@ export async function buildTheDocumentInBatches({
     // reaches it, and the loop above had already ended: nothing drew the block, so the editor
     // stood one block short of the fragment and the binding's first write over the whole
     // fragment deleted it from the Yjs document - a reader pressing Enter at the end of the
-    // document in that one task lost the block they had just made (dispatch://INFRA-341, R11).
+    // document in that one task lost the block they had just made.
     // Synchronously, because no socket message can arrive inside this loop, so it ends.
     while (built < fragment.length) batchOfBlocks();
     stopWatching();

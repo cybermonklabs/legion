@@ -55,7 +55,12 @@ import { clipboard } from '@milkdown/plugin-clipboard';
 import { nord } from '@milkdown/theme-nord';
 import { yCursorPluginKey, ySyncPluginKey } from 'y-prosemirror';
 import { collabCursorPlugin } from './collab-cursor-plugin';
-import { buildTheDocumentInBatches, endOfTask, keepingTheReadersCaret } from './progressive-build';
+import {
+  buildTheDocumentInBatches,
+  endOfTask,
+  keepingTheReadersCaret,
+  type ProsemirrorMapping,
+} from './progressive-build';
 import type { Awareness } from 'y-protocols/awareness';
 import type * as Y from 'yjs';
 import type { EditorView } from '@milkdown/kit/prose/view';
@@ -215,9 +220,9 @@ export interface CreateProofEditorOptions {
    * with a new `nodeViews` map re-runs ProseMirror's view update over every node of the
    * document, which destroys each node view the build made and creates the host's in its
    * place. For Dispatch's typed blocks over a 406,319-character document, on a phone at 4x CPU
-   * throttling, that one task was 1,218 ms - longer than any batch of the build it followed
-   * (dispatch://INFRA-341, R11). Installed here, the build creates each node view once, inside
-   * the batch that builds its block, where the batches' own budget bounds it.
+   * throttling, that one task was 1,218 ms - longer than any batch of the build it followed.
+   * Installed here, the build creates each node view once, inside the batch that builds its
+   * block, where the batches' own budget bounds it.
    *
    * The document is empty when this is called, so a node view installed here draws nothing yet
    * and a plugin added here sees the build as it happens.
@@ -225,8 +230,7 @@ export interface CreateProofEditorOptions {
   beforeBuild?: (view: EditorView) => void;
   /**
    * Optional hook that hands a host each batch of the build as it lands, for a host that draws
-   * the document itself and wants its own draw to give way block by block
-   * (dispatch://INFRA-341, R11).
+   * the document itself and wants its own draw to give way block by block.
    *
    * It is called in the batch's own task, with the `data-block-id` of every block that batch is
    * about to build, and what it answers - where it answers anything - is called in that same
@@ -484,8 +488,8 @@ function installCreationGate(ctx: Ctx, blockSchema: BlockSchema): void {
  *
  * The two phases are available to a host whose document is still arriving over a socket:
  * construction cost 415 ms of the main thread for an 81,294-character document and 493 ms for a
- * 406,319-character one, on a phone at 4x CPU throttling (dispatch://INFRA-341, R11), so such a
- * host can construct while the room's answer is still arriving and bind once it has been applied.
+ * 406,319-character one, on a phone at 4x CPU throttling, so such a host can construct while the
+ * room's answer is still arriving and bind once it has been applied.
  * `createProofEditor` runs the two back to back, which is how Dispatch's `createEditor`
  * (`features/doc/editor.ts`) and this package's own tests build.
  *
@@ -533,9 +537,9 @@ export async function constructProofEditor(
   // off the root and written back: a host builds its next editor in the same element, and an
   // effect that re-runs while a construction is still standing hands that element to a second
   // construction hidden. One that remembered what it found would remember `none` and give the
-  // reader a hidden editor, however the two finish (dispatch://INFRA-341, R11). Removing the
-  // property gives the root back to the stylesheet instead, so every path out - revealed,
-  // built, destroyed, or thrown - leaves it visible.
+  // reader a hidden editor, however the two finish. Removing the property gives the root back to
+  // the stylesheet instead, so every path out - revealed, built, destroyed, or thrown - leaves it
+  // visible.
   hide(root);
   try {
     return await theConstruction(root, opts);
@@ -884,20 +888,17 @@ async function theConstruction(
   const bind = async (): Promise<ProofEditorHandle> => {
     // The document is built a batch of blocks at a time, each batch a task of its own, and the
     // binding adopts the document and the mapping those batches made instead of drawing the
-    // whole document itself in one task (./progressive-build.ts, dispatch://INFRA-341 R11). The
-    // root has been hidden since the construction, and is shown in the task the first batch
-    // lands in: from there the reader has the editor's own first block and every block after it
-    // as it is built, and an optional `onBatch` hook lets a host that draws the document itself
-    // take its own draw of each batch's blocks off the page in that same task, so no frame holds
-    // a block twice. `data-write-path="live"` says the blocks on the screen take edits that reach the
-    // Yjs document - through the window onto the blocks already built until the last batch,
-    // through the binding after it - so a test or a measurement can tell from the root when the
-    // editor's first block is usable.
+    // whole document itself in one task (./progressive-build.ts). The root has been hidden since
+    // the construction, and is shown in the task the first batch lands in: from there the reader
+    // has the editor's own first block and every block after it as it is built, and an optional
+    // `onBatch` hook lets a host that draws the document itself take its own draw of each batch's
+    // blocks off the page in that same task, so no frame holds a block twice.
+    // `data-write-path="live"` says the blocks on the screen take edits that reach the Yjs
+    // document - through the window onto the blocks already built until the last batch, through
+    // the binding after it - so a test or a measurement can tell from the root when the editor's
+    // first block is usable.
     try {
       await buildTheDocumentInBatches({
-        // `mapping` is `ySyncPlugin`'s own option - the one `initProseMirrorDoc` exists to fill -
-        // and Milkdown's `YSyncOpts`, written before y-prosemirror had it, does not name it;
-        // CollabService passes the whole object through to the plugin (`#createPlugins`).
         adopt: (mapping) => {
           // Milkdown's collab service draws the view's plugins from `prosePluginsCtx` as it
           // connects, and a plugin a host put on the view itself - a row of an issue's outline
@@ -906,7 +907,11 @@ async function theConstruction(
           const held = editor.ctx.get(prosePluginsCtx);
           const hosts = view.state.plugins.filter((plugin) => !held.includes(plugin));
           if (hosts.length > 0) editor.ctx.set(prosePluginsCtx, [...held, ...hosts]);
-          collabService.mergeOptions({ ySyncOpts: { mapping } as unknown as YSyncOpts });
+          // `mapping` is `ySyncPlugin`'s own option - the one `initProseMirrorDoc` exists to fill -
+          // and Milkdown's `YSyncOpts`, written before y-prosemirror had it, does not name it;
+          // CollabService passes the whole object through to the plugin (`#createPlugins`).
+          const ySyncOpts: YSyncOpts & { mapping: ProsemirrorMapping } = { mapping };
+          collabService.mergeOptions({ ySyncOpts });
           collabService.connect();
         },
         betweenBatches: opts.betweenBatches,
@@ -933,7 +938,7 @@ async function theConstruction(
     // document that is 266 ms of main thread. It used to run in the task the host's continuation
     // runs in (when `createProofEditor` resolves) - the two together held the page for 465 ms of
     // the build's last second, the longest task of the whole build - so the task boundary below
-    // is what keeps each of them its own (dispatch://INFRA-341, R11).
+    // is what keeps each of them its own.
     await endOfTask();
 
     if (opts.awareness) {
@@ -952,7 +957,7 @@ async function theConstruction(
   return {
     bind,
     destroy: () => handle.destroy(),
-    setAccess: applyAccess,
+    setAccess: (access) => handle.setAccess(access),
     view,
   };
 }
