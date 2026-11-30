@@ -1,0 +1,5 @@
+kind: Added
+body: 'The shapes of a deleted document: `ArtifactSchema` has the optional `deleted_at` and `deleted_by`, the event `artifact.restored` (payload `{artifact}`) is in the event union, the ask resolution kind `document_deleted` is new, and the tool specs `dispatch_artifact_delete` and `dispatch_artifact_restore` give the two new commands.'
+time: 2026-11-30T20:44:50.150983881Z
+custom:
+    Issue: pr6573
