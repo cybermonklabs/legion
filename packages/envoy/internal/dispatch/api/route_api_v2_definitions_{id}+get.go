@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/definitions/{id}", Auth: authAny,
+		Read: readNoHistory, // Reads one of the caller's definitions rows.
 		Description: "One of the caller's own definitions (POST /definitions), the asking session's answer with it once it " +
 			"came. Another person's, or none, is 404 DEFINITION_NOT_FOUND. It needs the person scope.",
 		Handler:  s.getDefinition,
