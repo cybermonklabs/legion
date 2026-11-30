@@ -54,7 +54,7 @@ case $name in
       case $1 in
         http*) url=$1 ;;
         --output) out=$2; shift ;;
-        pageToken=*) page=${1#*=} ;;
+        pageToken@*) page=$(<"${1#*@}") ;;
         prefix=*) prefix=${1#*=} ;;
       esac
       shift

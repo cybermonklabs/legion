@@ -173,7 +173,10 @@ list_bucket() {
   storage_url="https://storage.googleapis.com/storage/v1/b/$bucket/o"
   if [[ -n $night ]]; then list_prefix+="$night/"; fi
   while :; do
-    storage_get "$storage_url" --get --data-urlencode "prefix=$list_prefix" --data-urlencode "pageToken=$page" \
+    # The listing's page cursor is no credential, but curl reads it from a file all the same,
+    # so no command line of the pod carries a token-shaped field.
+    printf '%s' "$page" > "$work/page-cursor"
+    storage_get "$storage_url" --get --data-urlencode "prefix=$list_prefix" --data-urlencode "pageToken@$work/page-cursor" \
       --data-urlencode 'fields=items(name,generation,timeCreated),nextPageToken' > "$work/page.json"
     jq -j '.items[]? |
       (if .name == null or .name == false then "" | halt_error(1) else .name end), "\u0000",
