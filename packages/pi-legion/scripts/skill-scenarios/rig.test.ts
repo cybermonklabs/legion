@@ -2179,7 +2179,8 @@ describe("label_tree", () => {
   });
 
   // Catches: a D whose tree takes out more than #4902's own lines (a manifest line too many, a
-  // patch of another file), which would make D's control a control of something else.
+  // patch of another file), or other lines than the patch adds where its numstat reads the patch's,
+  // which would make D's control a control of something else.
   test("D's tree differs from its commit in the patch's lines alone, at #4902's head's two files", () => {
     const { repo, head } = repo4902();
     const patch = path.join(controls, "patches/owner-walk-D.patch");
@@ -2214,6 +2215,30 @@ describe("label_tree", () => {
       stdout:
         "the label tree ctl-d differs from its commit in the lines of owner-walk-D.patch alone: 0 2 packages/daemon/internal/prompts/go/architect-common.md\n",
       stderr: "",
+    });
+    // A tree whose index has one line of architect-common.md edited after labelTree built it: its
+    // diff.numstat still reads the patch's, reversed, but the patch put back on it is not the
+    // commit, so the check fails it and names the file.
+    const editedWork = freshDir("d-edited-holds");
+    expect(
+      labelTree(repo, scenarios, editedWork, "ctl-d", head, path.join(controls, "owner-walk-D.txt"))
+        .code
+    ).toBe(0);
+    const editedTree = path.join(editedWork, "label-trees/ctl-d/tree");
+    const architect = "packages/daemon/internal/prompts/go/architect-common.md";
+    const lines = readFileSync(path.join(editedTree, architect), "utf8").split("\n");
+    // The tree's tenth line, below the six lines of the patch's one hunk, so the patch applies.
+    expect(lines[9]?.startsWith("`stop_task` (")).toBe(true);
+    lines[9] = "Other text in place of the line on `stop_task`.";
+    writeFileSync(path.join(editedTree, architect), lines.join("\n"));
+    git(editedTree, "add", "-A");
+    expect(readFileSync(path.join(editedWork, "label-trees/ctl-d/diff.numstat"), "utf8")).toBe(
+      `0\t2\t${architect}\n`
+    );
+    expect(holds(editedWork, "ctl-d")).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: `skill-scenarios: the label tree ctl-d with ${realpathSync(patch)} put back is not its commit ${head}: they differ in ${architect}\n`,
     });
     // D-strict's tree takes out three lines more, so the same check fails it.
     const strictWork = freshDir("d-strict-holds");
@@ -5709,7 +5734,7 @@ describe("separate-pod", () => {
     );
     expect({ code: tree.code, stderr: tree.stderr }).toEqual({ code: 0, stderr: "" });
     expect(tree.stdout).toBe(
-      "the label tree ctl-4611 differs from its commit in the lines of separate-pod.patch alone: 23 53 packages/daemon/internal/prompts/go/architect-common.md\n14 25 packages/daemon/internal/prompts/go/worker-common.md\n"
+      "the label tree ctl-4611 differs from its commit in the lines of separate-pod.patch alone: 24 92 packages/daemon/internal/prompts/go/architect-common.md\n17 57 packages/daemon/internal/prompts/go/worker-common.md\n"
     );
     const made = path.join(work, "label-trees/ctl-4611/tree/packages/daemon/internal/prompts/go");
     // The blobs' sha256 at 5dfd9cdbb0a^ (controls/patches/README.md).
