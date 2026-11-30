@@ -18,12 +18,11 @@ import (
 )
 
 // A publish whose context has already ended sends nothing and says so: never a message on the wire
-// behind an answer of failure. The core transport put it there before: its publish kept the
-// caller's spent deadline, ensureConnWithContext returned at once on a healthy connection, and
-// publishConfirmed published before it found the window gone. So a role lane's holder received a
-// message its sender was told failed, and the sender's retry (the HTTP client retries every 5xx)
-// delivered it again over a subject with no duplicate window. The route that reaches it is
-// publishHandler, whose reads before the publish can spend the route's deadline before it begins.
+// behind an answer of failure. A core publish sent once its context has ended reaches a role
+// lane's holder while its sender is told it failed, and the sender's retry of the 5xx (its HTTP
+// client retries every 5xx) delivers it again over a subject with no duplicate window. The route
+// that reaches it is publishHandler, whose reads before the publish can spend the route's deadline
+// before it begins.
 //
 // The JetStream transport is pinned beside it. It has no fix of its own: nats.go refuses an ended
 // context before sending the publish request (publishJetStream says where), and this is what

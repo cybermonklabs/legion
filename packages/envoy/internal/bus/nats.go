@@ -424,28 +424,22 @@ func WithStartClock(c clock.Clock) ConnectOption {
 // open, ReadStreamState, GetFromLeader, and the read of a bucket's largest value behind an
 // ErrTooLarge); the bound of a publish that names no deadline (PublishReportingDuplicate, Publish),
 // through clock.WithShownTimeout, so nats.go still sees a deadline; the bound of a core publish
-// (PublishCoreContext) and the window of a forward (StartRequestStoredTo), each a deadline context
-// on c shown a deadline nats.go reads (windowOn), which ends when c's timer fires at the bound's or
-// window's end, and is read only through that end: the publish before it sends and before its
-// flush reads that context's error, and never c's present (publishConfirmedWithin's windowSpent
-// and confirmFlushed, which read the deadline the context reports on the wall clock), and its
-// flush waits on that context, under WithWindowClock's timeout too for a client with one
-// (flushWithin; on clock.Real with no window clock the flush is nats.go's FlushTimeout, given what
-// is left until that deadline); the forward's Wait for the stream's acknowledgement, which ends
-// at the window's deadline on c (PendingForward.Wait); the back-off between two
-// attempts of a recovery (recoverUntilHealthy); the re-read of a connection a send waits for
-// (reconnectRecheck); Drain's deadline and its deliveries' share of it; the period of each
-// connection's life check (lifeCheckEvery); and, with WithConnectInBackground, the second between
-// two reads of the first connection's refusals of the credential (reportRefusalsUntilConnected), in
-// the constructor's client and in Dial. The wait between a connect's tries runs on
-// WithDialClock's clock, so a test that holds this one still keeps no connect from trying again; a
-// stored publish (publishStoredEnvelope, publishStoredRaw) keeps its bound on
-// WithPublishAcknowledgementClock's clock, the credential wait's own waits stay on WithStartClock's,
-// the keeper's period on WithKeepClock's and a publish window's on WithWindowClock's. nil keeps
-// clock.Real. A test hands it a clocktest.Fake, which reports each wait the client arms (Armed,
-// AwaitArmedAt), and moves the fake past a wait once the code has armed it, rather than wait it
-// out. It is exported for the tests of the programs that connect through this package, as
-// WithKeepInterval is: no deployment sets it, and no caller outside a test may.
+// (PublishCoreContext) and the window of a forward (StartRequestStoredTo), each armed by windowOn;
+// the forward's Wait for the stream's acknowledgement, which ends at the window's deadline on c
+// (PendingForward.Wait); the back-off between two attempts of a recovery (recoverUntilHealthy);
+// the re-read of a connection a send waits for (reconnectRecheck); Drain's deadline and its
+// deliveries' share of it; the period of each connection's life check (lifeCheckEvery); and, with
+// WithConnectInBackground, the second between two reads of the first connection's refusals of the
+// credential (reportRefusalsUntilConnected), in the constructor's client and in Dial. The wait
+// between a connect's tries runs on WithDialClock's clock, so a test that holds this one still
+// keeps no connect from trying again; a stored publish (publishStoredEnvelope, publishStoredRaw)
+// keeps its bound on WithPublishAcknowledgementClock's clock, the credential wait's own waits
+// stay on WithStartClock's, the keeper's period on WithKeepClock's and a publish window's on
+// WithWindowClock's. nil keeps clock.Real. A test hands it a clocktest.Fake, which reports each
+// wait the client arms (Armed, AwaitArmedAt), and moves the fake past a wait once the code has
+// armed it, rather than wait it out. It is exported for the tests of the programs that connect
+// through this package, as WithKeepInterval is: no deployment sets it, and no caller outside a
+// test may.
 func WithClock(c clock.Clock) DialOption {
 	return func(o *connectOpts) { o.clock = c }
 }
@@ -3330,13 +3324,12 @@ func preconditionLost(err error) bool {
 // it only by the publish's and the flush's waits for nats.go's connection lock, which they take
 // before they wait on ctx: a publish made while a reconnect's handshake holds that lock waits for
 // the attempt (readWithin lists such calls).
+//
 // The bound taken below is the earlier of ctx's own deadline and publishBound from now on the
 // client's clock (WithClock): a deadline context of that clock (windowOn), which keeps the
 // parent's deadline when that is the earlier one; publishBound is what bounds a caller that passed
-// none. The bound ends when the client's clock fires its timer there, and is read only through
-// that end: the publish reads the context's error, and the deadline the context reports on the
-// wall clock, and its flush waits on the context (publishConfirmedWithin). On the real clock the
-// bound is context.WithTimeout(ctx, publishBound), and ctx's deadline is the bound's end.
+// none. The bound ends and is read as clientWindow says (publishConfirmedWithin). On the real clock
+// the bound is context.WithTimeout(ctx, publishBound), and ctx's deadline is the bound's end.
 //
 // A ctx that has ended puts nothing on the wire: ensureConnWithContext returns its error rather
 // than wait for a reconnect or dial one, and publishConfirmedWithin refuses it immediately before
@@ -3401,14 +3394,12 @@ var ErrForwardNotStored = errors.New("bus: the stream did not acknowledge storin
 // StartRequestStoredTo publishes a forward of item to subject and returns once the server has it,
 // leaving the wait for the stream's acknowledgement to the returned forward's Wait, so a caller
 // can publish forwards in order on one goroutine and wait for each on another. The window,
-// timeout, starts with this call, on the client's clock (WithClock), and ends when that clock's
-// timer fires at its end (windowOn): the window's context, shown a deadline nats.go reads
-// (clock.WithShownDeadline), ends the wait for a connection here; the publish reads the window
-// only through that context's end, before it sends and before its flush, and its flush waits on
-// that context (publishConfirmedWithin); and Wait waits for the stream's acknowledgement until the
-// window's end on the same clock. Every holder is reached this way: no session subscribes to its
-// agent subject any more, so the forward's one lasting copy is the stored one, which the holder's
-// session consumer delivers through the listener's relay, with acknowledgement and redelivery.
+// timeout, starts with this call, on the client's clock (WithClock, windowOn), and is read as
+// clientWindow says: its context ends the wait for a connection here and bounds the publish
+// (publishConfirmedWithin), and Wait waits for the stream's acknowledgement until the window's end
+// on the same clock. Every holder is reached this way: no session subscribes to its agent subject
+// any more, so the forward's one lasting copy is the stored one, which the holder's session
+// consumer delivers through the listener's relay, with acknowledgement and redelivery.
 //
 // The forward carries msgID as its Nats-Msg-Id header, and an empty msgID is refused
 // ErrNoForwardMsgID before anything is sent. A sender that forwards one

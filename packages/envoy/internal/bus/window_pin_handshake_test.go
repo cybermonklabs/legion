@@ -35,13 +35,10 @@ import (
 // called while the constructor runs waits on a clocktest.Fake of the helper's own and reports its
 // deadline to the helper, which moves its fake there. ConnectLettingRetries runs connect on a
 // goroutine of its own, never waits for a retry, returns as soon as connect does, and fails t
-// through testwait.Context if connect never returns. That goroutine marks the constructor done
-// (constructorDone) only after connect has returned, so a Sleep called in between, on a goroutine
-// connect left running, still waits on the helper's fake, which the helper moves until it has
-// connect's answer; one whose deadline the helper has not taken before ConnectLettingRetries
-// returns waits its whole span on the row's own clock instead (stopped). Everything else stays on
-// the row's own clock: Now, timers, deadline contexts, and any Sleep called once the constructor
-// is marked done.
+// through testwait.Context if connect never returns. retrySleepClock says what becomes of a Sleep
+// called after connect has returned and before that goroutine marks the constructor done
+// (constructorDone). Everything else stays on the row's own clock: Now, timers, deadline contexts,
+// and any Sleep called once the constructor is marked done.
 func ConnectLettingRetries(t testing.TB, connect func([]string, ...ConnectOption) (*Client, error), urls []string, options ...ConnectOption) (*Client, error) {
 	t.Helper()
 	parsed := parseConnectOptions(options)
