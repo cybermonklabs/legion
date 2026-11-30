@@ -1090,6 +1090,41 @@ test("a search the reader asks again after 503 SEARCH_TIMEOUT is asked once more
   }
 });
 
+test("a post correction restarts a manual search that followed marked keyword hits", async () => {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryKey = ["search", "astrolabe"];
+  type Result = { degraded?: string; text: string };
+  const pending: ((data: Result) => void)[] = [];
+  const observer = new QueryObserver(client, {
+    queryFn: () => {
+      const { promise, resolve } = Promise.withResolvers<Result>();
+      pending.push(resolve);
+      return promise;
+    },
+    queryKey,
+  });
+  const unsubscribe = observer.subscribe(() => {});
+  try {
+    await settle();
+    const marked = { degraded: "meaning_timeout", text: "keyword hit" };
+    pending[0]?.(marked);
+    await settle();
+    void observer.refetch();
+    await settle();
+    expect(pending).toHaveLength(2);
+    replaceQueryData(client, queryKey, { ...marked, text: "edited keyword hit" });
+    await settle();
+    expect(pending).toHaveLength(3);
+    pending[1]?.({ text: "old hit" });
+    pending[2]?.({ text: "new hit" });
+    await settle();
+    expect(client.getQueryData(queryKey)).toEqual({ text: "new hit" });
+  } finally {
+    unsubscribe();
+    client.clear();
+  }
+});
+
 // A post's correction that lands on a search held after `503 SEARCH_TIMEOUT` while no read of it
 // is out is a write by hand (`replaceQueryData`), which keeps the timeout but marks the query
 // fresh for the app's 30 s `staleTime`. The write marks it stale again, so the reader who opens

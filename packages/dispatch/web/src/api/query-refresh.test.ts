@@ -78,6 +78,32 @@ function servedQuery(
   return { mostInFlight: () => most, starts, stop: unsubscribe };
 }
 
+test.each(["success", "busy"])(
+  "a %s retry of a marked search does not lose a live refresh",
+  async (outcome) => {
+    const queryClient = newClient();
+    const key = ["search", "astrolabe"];
+    const search = servedQuery(queryClient, key, 400, (fetch) => {
+      if (fetch === 1) return { degraded: "meaning_timeout", results: [{ id: "ACME-1" }] };
+      if (fetch === 2 && outcome === "busy") {
+        return Promise.reject(new ApiError(503, { code: "DATABASE_BUSY", error: "busy" }));
+      }
+      return { results: [{ id: "ACME-1" }] };
+    });
+    try {
+      await advance(2_000);
+      void queryClient.refetchQueries({ queryKey: key });
+      await advance(outcome === "busy" ? 500 : 100);
+      refreshQueries(queryClient, [{ queryKey: key }]);
+      await advance(2_000);
+      expect(search.starts).toEqual([0, 2_000, 3_000]);
+    } finally {
+      search.stop();
+      queryClient.clear();
+    }
+  }
+);
+
 function newClient(): QueryClient {
   const queryClient = new QueryClient();
   trackQueryFetches(queryClient);

@@ -380,11 +380,46 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		if fallback, _ := horizontest.Field(line, "search_fallback"); fallback != "keyword" {
 			t.Errorf("the request line did not record the keyword fallback: %s", line)
 		}
-		if !strings.Contains(logged.String(), "search_key="+key) || !strings.Contains(logged.String(), "SQLSTATE 57014") {
-			t.Error("the search did not log its PostgreSQL cancellation")
-		}
+		requireSearchWarning(t, logged, "dispatch search: meaning statement ended", key)
 		requireNoQueryOnTheLine(t, line, query)
 	})
+
+	t.Run("failed keyword fallback keeps the meaning timeout", func(t *testing.T) {
+		bound := 100 * time.Millisecond
+		endSearchStatementsAt(t, bound)
+		settings := searchKeywordScan
+		searchKeywordScan = []string{`set local statement_timeout = 'not a duration'`}
+		t.Cleanup(func() { searchKeywordScan = settings })
+		release := holdMeaningStatements(t, database)
+		defer release()
+		before := len(accessLines(t, logged))
+		answer := searchBeforeTheBinaryDeadline(t, handler, aliceSearch(t.Context(), "/api/v1/search", "q=lighthouse&kind=issue"))
+		requireSearchTimedOut(t, answer, bound, issue.Key)
+		lines := accessLines(t, logged)[before:]
+		if len(lines) != 1 {
+			t.Fatalf("fallback wrote %d access lines, want one", len(lines))
+		}
+		key, _ := horizontest.Field(lines[0], "search_key")
+		requireSearchWarning(t, logged, "dispatch search: keyword fallback failed", key)
+	})
+}
+
+func requireSearchWarning(t *testing.T, logged *logBuffer, message, key string) {
+	t.Helper()
+	for line := range strings.SplitSeq(logged.String(), "\n") {
+		if !strings.Contains(line, `msg="`+message+`"`) {
+			continue
+		}
+		got, _ := horizontest.Field(line, "search_key")
+		if got != key || key == "" {
+			continue
+		}
+		if shape, _ := horizontest.Field(line, "search_shape"); shape != "meaning-every" {
+			t.Fatalf("%s lost the meaning statement shape: %s", message, line)
+		}
+		return
+	}
+	t.Fatalf("no %q warning for search_key=%s", message, key)
 }
 
 // requireNoQueryOnTheLine fails the test when line, a search's request line, carries the query

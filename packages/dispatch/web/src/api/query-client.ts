@@ -101,10 +101,13 @@ function answersAFetch(event: QueryCacheNotifyEvent): boolean {
  * The correction keeps a held query stale so that a later deliberate search can fetch again.
  */
 export function heldAfterSearchTimeout(query: {
-  readonly state: { readonly fetchFailureReason: unknown; readonly data?: unknown };
+  readonly state: Pick<Query["state"], "fetchFailureReason" | "data" | "status" | "fetchStatus">;
 }): boolean {
   return (
-    isSearchTimeout(query.state.fetchFailureReason) || isMeaningTimeoutResult(query.state.data)
+    isSearchTimeout(query.state.fetchFailureReason) ||
+    (query.state.status === "success" &&
+      query.state.fetchStatus === "idle" &&
+      isMeaningTimeoutResult(query.state.data))
   );
 }
 
@@ -443,10 +446,8 @@ export async function askSignInAgain(client: QueryClient): Promise<void> {
  * and answers both. A refetch that waited on the cancelled read - the invalidation that started
  * it - waits on the read asked again instead (`DispatchQueryClient`), so a hold through it
  * (`api/read-bound.ts`) ends on that read's answer and not at the cancel. The state the cancel
- * puts back can be a search's answer that it ran past the server's bound, which no invalidation
- * reads again (`heldAfterSearchTimeout`), though the read cancelled was asked over that answer, as
- * only the reader asks one. So where something shows the query, that answer is cleared before the
- * invalidation: the hold stands on a failure the server answered, not on one a cancel put back.
+ * puts back can be a search timeout. An automatic invalidation skips that query, so repeat the
+ * canceled read directly if the query is active. This does not clear the cached fallback notice.
  * With no read out, the query is not read again, and a search held after such an answer stays
  * held: a write by hand leaves its last answer, the timeout, but marks the query fresh for its
  * `staleTime`, so the palette opened again and the words typed, or the same words typed again,
@@ -467,13 +468,8 @@ export function replaceQueryData<T>(
   const query = client.getQueryCache().find({ exact: true, queryKey });
   if (fetchStatus !== "idle") {
     if (query?.isActive() && heldAfterSearchTimeout(query)) {
-      // A reader already asked for the read the write canceled. Repeat that read without
-      // clearing the fallback notice or allowing an automatic refresh of a held result.
-      if (isMeaningTimeoutResult(query.state.data)) {
-        void query.fetch().catch(() => undefined);
-        return written;
-      }
-      query.setState({ fetchFailureReason: null });
+      void query.fetch().catch(() => undefined);
+      return written;
     }
     void client.invalidateQueries({ exact: true, queryKey, refetchType: "active" });
   } else if (query !== undefined && heldAfterSearchTimeout(query)) {
