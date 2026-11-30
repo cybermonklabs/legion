@@ -8,4 +8,4 @@ body: |-
     step role an issue's last write served, and its header gives its way back.
 time: 2026-11-30T14:32:40Z
 custom:
-    Issue: INFRA-4333
+    Issue: pr6515
