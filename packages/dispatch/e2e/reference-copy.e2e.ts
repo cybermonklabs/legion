@@ -10,6 +10,7 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { conversationTurn } from "./reference-surfaces";
 import { expect, type Locator, type Page, test } from "./test";
 
 /**
@@ -112,12 +113,16 @@ test("a copied sentence citing a comment holds the comment's address, and pasted
 });
 
 /** Selects everything from the start of `from` to the end of `to`, as a drag from one to the
- *  other does, and copies it with the platform's shortcut: the browser's own text of the
- *  selection, and the clipboard's text/plain and the address of each link of its text/html. */
+ *  other does (a drag takes the focus off a field the page focused), and copies it with the
+ *  platform's shortcut: the browser's own text of the selection, and the clipboard's text/plain
+ *  and the address of each link of its text/html. */
 async function copyBetween(page: Page, from: Locator, to: Locator) {
   const own = await page.evaluate(
     ([start, end]) => {
       const selection = document.getSelection();
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
       if (start === null || end === null || selection === null) {
         throw new Error("Nothing to select.");
       }
@@ -206,5 +211,47 @@ test("a copy that runs past one body, from a reply's head into its body or from 
   expect(acrossTwo.text).not.toContain(citation);
   expect(acrossTwo.links).toEqual(
     expect.arrayContaining([commentPage(first.id), commentPage(second.id)])
+  );
+});
+
+// SLOW(>=2s): an issue, a cited comment, a live session list and a citing comment seeded, one
+// cold load of the issue's Conversation, and one copy through the system clipboard.
+test("a copy of a comment on the issue page's Conversation holds the address of each reference in it", async ({
+  context,
+  page,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Replay the mirror" });
+  await setLiveSessions([THREAD_SESSION, OTHER_SESSION]);
+  const cited = await createComment(
+    issue.key,
+    { body: "Hold the deploy." },
+    asSession(OTHER_SESSION)
+  );
+  const address = `dispatch://${issue.key}/comment/${cited.id}`;
+  const citation = `${issue.key} · comment by ${OTHER_SESSION.title}`;
+  const citing = await createComment(
+    issue.key,
+    { body: `Read ${address} before you ship.` },
+    asSession(THREAD_SESSION)
+  );
+
+  await page.goto(`/issues/${issue.key}/conversation`);
+  const turn = conversationTurn(page, "comment", citing.id);
+  const link = turn.locator(`a[data-dispatch-ref="${address}"]`);
+  await expect(link).toHaveText(citation);
+  // The inner locator is queried inside each body, so it names the link alone.
+  const body = turn
+    .locator(".dispatch-markdown")
+    .filter({ has: page.locator(`a[data-dispatch-ref="${address}"]`) });
+  await expect(body).toHaveCount(1);
+
+  const copied = await copyBetween(page, body, body);
+  expect(copied.own).toContain(`Read ${citation} before you ship.`);
+  expect(copied.text).toContain(`Read ${address} before you ship.`);
+  expect(copied.text).not.toContain(citation);
+  expect(copied.links).toContain(
+    new URL(`/issues/${issue.key}/comments/${cited.id}`, page.url()).href
   );
 });
