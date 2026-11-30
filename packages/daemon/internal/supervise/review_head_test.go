@@ -206,6 +206,50 @@ func TestAReviewersTaskWaitsForAProcessWhoseHeadTheMachineKnows(t *testing.T) {
 	})
 }
 
+// A relaunch raised for a reviewer's head is decided once the decision of its event returns,
+// whichever way that decision returns. One that returned before the fence, at its settle, leaves the
+// next send free to raise the relaunch again; otherwise every later task of that reviewer would wait
+// unsent, with no relaunch, until the daemon restarts. Here the turn ends with the store refusing
+// the task's retirement over another delivery in the row (ErrOtherDelivery), so the next settle
+// writes the delivery again and retires it; the relaunch's decision meets a store that fails that
+// retirement, which is owed and ends the decision at its settle. Once the store takes writes again,
+// the reviewer's next round raises the relaunch at the new head and goes to the relaunched process.
+func TestARelaunchWhoseDecisionFailedIsRaisedAgain(t *testing.T) {
+	h, recorded := newReviewerHarness(t, "head-1")
+	h.reach(StateWorking)
+	h.store.fail("RetireDelivery", ErrOtherDelivery)
+	if err := h.handle(StreamTurnEnd{Claim: h.token}); !errors.Is(err, ErrOtherDelivery) {
+		t.Fatalf("turn end over a row holding another delivery returned %v, want the store's refusal", err)
+	}
+	recorded.set("head-2")
+	h.specs.setReviewHead("head-2")
+
+	// A message the daemon holds for the reviewer raises the relaunch, and the decision of the
+	// relaunch fails at its settle.
+	h.store.fail("RetireDelivery", errBoom)
+	if holds, err := h.m.ReviewHeadHolds(h.ctx); err != nil || holds {
+		t.Fatalf("ReviewHeadHolds = %t, %v; want the message held while the relaunch runs", holds, err)
+	}
+	h.m.Wait()
+	h.wantCalls("Resume", 0)
+	if lines := h.logs.lines("the relaunch at the reviewer's head", "boom"); len(lines) != 1 {
+		t.Fatalf("the failed relaunch logged %q, want one line naming the store's error", lines)
+	}
+
+	// The store takes writes again, and the reviewer's next round is handed to it.
+	h.store.fail("RetireDelivery", nil)
+	h.must(RequestDeliver{Claim: h.token, Task: "review round two"})
+	h.m.Wait()
+	if got := h.wantCalls("Resume", 1)[0].Spec.ReviewHead; got != "head-2" {
+		t.Fatalf("the relaunch gave the reviewer head %q, want head-2", got)
+	}
+	h.relaunched()
+	h.m.Wait()
+	if prompts := h.wantPrompts(2); !strings.Contains(prompts[1].Message, "review round two") {
+		t.Fatalf("the relaunched reviewer was sent %q, want the round's task", prompts[1].Message)
+	}
+}
+
 // Only a reviewer's task asks for the head: every other role works the issue's shared workspace,
 // which every push reaches, and its task reads no record of a head.
 func TestOnlyAReviewersTaskReadsTheHead(t *testing.T) {

@@ -78,11 +78,12 @@ func TestTheMergersAskSaysTheMergeIsItsOwn(t *testing.T) {
 
 // The hold tells the worker of the phase the issue stays in that the implementer merges the base
 // forward in the issue workspace. Every worker but the reviewer works that workspace, and is told
-// it shares it and to stop writing it. The reviewer works in a clone of its own, so its hold says
-// its $LEGION_WORKSPACE is that clone, which the merge does not change, that it is started again
-// in a clone at the new head before it is told that head, and to stop its review; it says nothing
-// of a workspace it shares. The control is the tester's hold, which keeps the shared workspace's
-// words.
+// it shares it, to stop writing it, and to keep its session and its turn's jobs. The reviewer works
+// in a clone of its own, so its hold says its $LEGION_WORKSPACE is that clone, which the merge does
+// not change, that it is started again in a clone at the new head before it is told that head, and
+// to stop its review; it says nothing of a workspace it shares. That relaunch keeps its session and
+// ends its process with the jobs of its turn, so the hold says that, and does not tell it to keep
+// those jobs. The control is the tester's hold, which keeps the shared workspace's words.
 func TestTheReviewersHoldNamesItsOwnClone(t *testing.T) {
 	reviewer := MergeForwardMessage{Role: claim.RoleReviewer, Step: MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Reviewing,
 		PullRequest: 42, Why: ConflictCheckNotGreen}
@@ -93,14 +94,15 @@ func TestTheReviewersHoldNamesItsOwnClone(t *testing.T) {
 		"Before the daemon tells you the new head, it starts your process again in a clone at that head.",
 		"The issue stays in reviewing. Stop your review now.",
 		"Do not complete your phase at head c0de.",
+		"Your session is kept. The relaunch at the new head ends this process and the jobs of your turn.",
 	} {
 		if !strings.Contains(said, want) {
 			t.Errorf("the reviewer's hold reads %q, want it to say %q", said, want)
 		}
 	}
-	for _, never := range []string{"share", "Stop writing the workspace"} {
+	for _, never := range []string{"share", "Stop writing the workspace", "Keep your session and the jobs of your turn"} {
 		if strings.Contains(said, never) {
-			t.Errorf("the reviewer's hold reads %q, want no %q: its workspace is its own clone", said, never)
+			t.Errorf("the reviewer's hold reads %q, want no %q: its workspace is its own clone, and its relaunch ends its jobs", said, never)
 		}
 	}
 	tester := reviewer
@@ -109,13 +111,16 @@ func TestTheReviewersHoldNamesItsOwnClone(t *testing.T) {
 	for _, want := range []string{
 		"The implementer is asked to merge main forward in the issue workspace, $LEGION_WORKSPACE, which you share with it.",
 		"The issue stays in testing. Stop writing the workspace now.",
+		"Keep your session and the jobs of your turn.",
 	} {
 		if !strings.Contains(said, want) {
 			t.Errorf("control: the tester's hold reads %q, want it to say %q", said, want)
 		}
 	}
-	if strings.Contains(said, "own clone") {
-		t.Errorf("control: the tester's hold reads %q, want none of the reviewer's words", said)
+	for _, never := range []string{"own clone", "The relaunch at the new head"} {
+		if strings.Contains(said, never) {
+			t.Errorf("control: the tester's hold reads %q, want none of the reviewer's words", said)
+		}
 	}
 }
 

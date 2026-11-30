@@ -2854,6 +2854,8 @@ func mergeForwardReason(why ConflictWhy, base string) string {
 // $LEGION_WORKSPACE is its own clone of the issue, which the merge does not change, and the daemon
 // starts it again in a clone at the new head before it tells it that head (supervise's
 // ReviewHeadHolds), so its hold says so, and tells it to stop its review rather than its writes.
+// That relaunch keeps its session and ends its process and the jobs of its turn, so its hold says
+// that instead of telling it to keep those jobs.
 //
 // The landed names both heads and how to read what changed (readMerge): for a merge of the base,
 // `git show --remerge-diff` for how the merge resolved the conflict and `git diff --stat` against
@@ -2894,7 +2896,7 @@ func (p MergeForwardMessage) Message(issue, repo string) string {
 			issue, pull, p.Head, p.Base, p.Phase, mergeForwardReason(p.Why, p.Base), p.Base, own)
 	case MergeForwardHold:
 		where := fmt.Sprintf(" The implementer is asked to merge %s forward in the issue workspace, $LEGION_WORKSPACE, which you share with it.", p.Base)
-		stop, merger := " Stop writing the workspace now.", ""
+		stop, merger, keep := " Stop writing the workspace now.", "", " Keep your session and the jobs of your turn."
 		switch p.Role {
 		case claim.RoleMerger:
 			merger = " Do not merge the pull request, and do not put it in the merge queue."
@@ -2903,13 +2905,14 @@ func (p MergeForwardMessage) Message(issue, repo string) string {
 				" Your $LEGION_WORKSPACE is your own clone of the issue, not that workspace, and the merge does not change it."+
 				" Before the daemon tells you the new head, it starts your process again in a clone at that head.", p.Base)
 			stop = " Stop your review now."
+			keep = " Your session is kept. The relaunch at the new head ends this process and the jobs of your turn."
 		}
 		return fmt.Sprintf("%s: %s at head %s conflicts with its base branch %s. %s%s"+
 			" The issue stays in %s.%s%s"+
-			" Do not complete your phase at head %s. Complete it at the new head that the daemon names."+
-			" Keep your session and the jobs of your turn. The daemon tells you the new head when it lands."+
+			" Do not complete your phase at head %s. Complete it at the new head that the daemon names.%s"+
+			" The daemon tells you the new head when it lands."+
 			" A result you recorded at head %s stays a result of head %s.",
-			issue, pull, p.Head, p.Base, mergeForwardReason(p.Why, p.Base), where, p.Phase, stop, merger, p.Head, p.Head, p.Head)
+			issue, pull, p.Head, p.Base, mergeForwardReason(p.Why, p.Base), where, p.Phase, stop, merger, p.Head, keep, p.Head, p.Head)
 	case MergeForwardLanded:
 		merge := ""
 		if p.Role == claim.RoleMerger && p.Phase == phase.Merging {
