@@ -58,6 +58,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/specpush"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
@@ -1323,11 +1324,14 @@ func main() {
 		// it has, whether or not delivery settings are saved. The intake hands each push of a branch
 		// to the architecture importer the ticker and the routes share, which imports the enabled
 		// sources on that repository and branch at once; a push it hands over once the importer's
-		// Close has begun starts nothing (architecture.Importer.Pushed).
+		// Close has begun starts nothing (architecture.Importer.Pushed). It hands the same push to
+		// the comparer of the spec files, which stores the spec files of the pushed commit and of
+		// its base for each project that names the repository a spec source (specpush).
 		connectIntake := func(name string) (*bus.Client, error) {
 			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name))...)
 		}
-		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor)
+		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(),
+			specpush.NewComparer(database, appCtx.GitHub()), attributor)
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
 			os.Exit(1)

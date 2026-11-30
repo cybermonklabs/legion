@@ -66,6 +66,8 @@ func reserveDurableLeases(callers *store.LeaseCallers, durable string) (intakeLe
 // server's event broker, through which Intake appends issue.deployed (RecordDeployedEvents).
 // pushes is what Intake hands a push of a branch to (PushImports): in the server, the
 // architecture importer, which imports nothing without the App either. nil hands pushes nowhere.
+// specs is what Intake hands the same push to with its commit (SpecPushes): in the server, the
+// comparer of the spec files. nil hands pushes to no comparer.
 //
 // leases is each intake's reservation of the lease pool (ReserveIntakeLeases), taken by the
 // caller while it wires itself rather than here, so that a configuration these intakes are idle
@@ -102,14 +104,14 @@ func reserveDurableLeases(callers *store.LeaseCallers, durable string) (intakeLe
 // every envoy-dispatch process one delivers from each durable at a time -- and so that neither
 // intake's take-over can block the other's, which one lease over both durables did (the
 // measurement is on consumerLease).
-func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor) (stop func(), err error) {
-	return startIntakes(ctx, newIntakeTuning(), connect, pool, leases, github, broker, settingsWake, pushes, attributor)
+func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, specs SpecPushes, attributor *Attributor) (stop func(), err error) {
+	return startIntakes(ctx, newIntakeTuning(), connect, pool, leases, github, broker, settingsWake, pushes, specs, attributor)
 }
 
 // startIntakes is StartIntakes with both intakes, and the settings cache they route by, timed by
 // tuning and logging to its logger (intakeTuning.log): production's values from StartIntakes, or a
 // test's.
-func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor) (stop func(), err error) {
+func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, specs SpecPushes, attributor *Attributor) (stop func(), err error) {
 	if github == nil {
 		tuning.log.Info("dispatch delivery: no GitHub App key — the intakes are idle")
 		return func() {}, nil
@@ -126,6 +128,7 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name s
 	settings := newSettingsCache(pool, settingsWake, tuning.log)
 	intake := newIntake(tuning, intakeClient, pool, leases.events, github, broker, settings, attributor)
 	intake.pushes = pushes
+	intake.specs = specs
 	job := newJobIntake(tuning, jobClient, pool, leases.jobs, github, realJobClock{}, settings)
 	var running sync.WaitGroup
 	running.Go(func() { settings.Run(ctx) })
