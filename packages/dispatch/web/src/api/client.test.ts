@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE, type Sleep, sleep } from "@legion/contracts";
 
+import { runningPage } from "../__tests__/running-page";
 import {
   ApiError,
   createApiClient,
@@ -162,21 +163,11 @@ test("a request aborted during a no-route wait rejects at once with the abort an
   expect(stub.requests).toHaveLength(1);
 });
 
-/** A page whose `index.html` names `entry` as its entry chunk, as the built app's does; remove the
- *  element it returns when the row ends. */
-function pageOfBuild(entry: string): HTMLScriptElement {
-  const script = document.createElement("script");
-  script.type = "application/json";
-  script.src = entry;
-  document.head.append(script);
-  return script;
-}
-
 // Every request the page makes names its build, so Dispatch's request log tells the requests of
 // a tab of one build from another's: a read, a write, a write answered with no route and sent
 // again, and an upload, which goes through the upload transport rather than fetch.
 test("every request names the page's entry chunk in Dispatch-Web-Build", async () => {
-  const script = pageOfBuild("/assets/index-current.js");
+  const script = runningPage("/assets/index-current.js");
   const stub = scriptedFetch([
     () => Response.json({ event_head: "0", kind: "user", login: "alice" }),
     () => noRoute("POST", "/api/v1/issues"),

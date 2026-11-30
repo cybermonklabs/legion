@@ -10,18 +10,22 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 )
 
-// DashboardEntryChunk is the path of a dashboard build's entry chunk (`/assets/index-*.js`), which
-// its index.html names, dashboard_builds.entry records, and a page names its build by. It lives
-// here rather than in package dashboard, which reads a page's entry with it, for the reason
-// LiveDashboardBuilds does.
-var DashboardEntryChunk = regexp.MustCompile(`^/assets/index-[^/]+\.js$`)
+// dashboardEntryChunk is the path of a dashboard build's entry chunk (`/assets/index-*.js`), which
+// a page names its build by and dashboard_builds.entry records.
+var dashboardEntryChunk = regexp.MustCompile(contracts.DashboardEntryChunkPattern)
 
-// buildRetiredAfter is how long the one build every live server process serves must have served
-// before a live socket of another build is closed as retired (retiredBuild), so a tab loaded just
-// before a release keeps its socket through the release's first hour.
+// pageBuildMaxBytes bounds the build a live socket names that retiredBuild reads at all: an entry
+// chunk's path is a few dozen bytes, and the request line keeps the same 256 bytes of it.
+const pageBuildMaxBytes = 256
+
+// buildRetiredAfter is how long after Dispatch announced that every live server process serves one
+// build's commit (server_build_announcements, internal/dispatch/startup) a live socket of another
+// build is closed as retired (retiredBuild), so a tab loaded before the release, or before a
+// rollback, keeps its socket through the hour after the fleet came to serve one build.
 const buildRetiredAfter = time.Hour
 
 // dashboardBuilds is GET /api/v1/dashboard/builds: the entry chunk of the dashboard build this
@@ -92,13 +96,18 @@ func (s *server) liveDashboardEntries(ctx context.Context) ([]string, error) {
 // retiredBuild reports whether a page of build, the entry chunk its live socket names
 // (contracts.LiveSocketWebBuildParam), runs a retired build, and answers the entry chunk of the
 // live build when it does. A build is retired when the live server processes serve exactly one
-// dashboard build (LiveDashboardBuilds), that build first started more than buildRetiredAfter ago
-// (dashboard_builds.first_started_at, on the database's clock), and its entry chunk is another. A
-// value that names no entry chunk - none, an agent's, Vite's dev server's build id - is never
-// retired, and neither is any build while two are live, as during a rolling update or a rollback,
-// when a reload could land on either.
+// dashboard build (LiveDashboardBuilds) whose entry chunk is another, the latest announcement that
+// every live process serves one commit (server_build_announcements) names that build's commit and
+// is more than buildRetiredAfter old, and that build first started (dashboard_builds.first_started_at)
+// more than buildRetiredAfter ago, every time on the database's clock. The announcement is made once
+// the last process of the build before has gone, and again on a rollback, so the hour counts from
+// when the fleet came to serve one build, however long the rollout took and however long ago the
+// build first served. A value that names no entry chunk - none, an agent's, Vite's dev server's
+// build id - or one longer than pageBuildMaxBytes is never retired, and neither is any build while
+// two are live, as during a rolling update or a rollback, when a reload could land on either, nor
+// one whose commit no announcement names yet.
 func (s *server) retiredBuild(ctx context.Context, build string) (live string, retired bool, err error) {
-	if !DashboardEntryChunk.MatchString(build) {
+	if len(build) > pageBuildMaxBytes || !dashboardEntryChunk.MatchString(build) {
 		return "", false, nil
 	}
 	builds, err := LiveDashboardBuilds(ctx, s.deps.Store.Pool)
@@ -106,8 +115,13 @@ func (s *server) retiredBuild(ctx context.Context, build string) (live string, r
 		return "", false, err
 	}
 	err = s.deps.Store.Pool.QueryRow(ctx, `
-		select entry, entry <> '' and entry <> $2 and first_started_at < now() - make_interval(secs => $3)
-		from dashboard_builds where build = $1`, builds[0], build, buildRetiredAfter.Seconds()).Scan(&live, &retired)
+		select b.entry,
+			b.entry <> '' and b.entry <> $2 and b.commit <> '' and a.commit = b.commit
+			and a.announced_at < now() - make_interval(secs => $3)
+			and b.first_started_at < now() - make_interval(secs => $3)
+		from dashboard_builds b
+		cross join lateral (select commit, announced_at from server_build_announcements order by seq desc limit 1) a
+		where b.build = $1`, builds[0], build, buildRetiredAfter.Seconds()).Scan(&live, &retired)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}

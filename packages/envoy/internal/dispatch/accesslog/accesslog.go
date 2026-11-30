@@ -71,6 +71,11 @@ const Message = "dispatch: request"
 // (Refused), as an unmatched path's line names the router's own "unmatched".
 const RefusedRoute = "refused"
 
+// LiveSocketRoute is the route of the page's live socket (GET /ws/live), the one route whose line
+// reads the page's build off the query (pageBuild), since a browser sets no header on a websocket.
+// Package api mounts the socket under it.
+const LiveSocketRoute = "/ws/live"
+
 // fieldBytes bounds the caller-written text the line keeps (the request path and a named
 // session's id), as the previous-token log bounds the caller fields it writes
 // (auth.previousTokenCallerBytes).
@@ -440,7 +445,7 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	if searchShape != "" {
 		attrs = append(attrs, "search_shape", searchShape)
 	}
-	if build := pageBuild(r); build != "" {
+	if build := pageBuild(route, r); build != "" {
 		attrs = append(attrs, "web_build", clip(build))
 	}
 	if aborted {
@@ -458,11 +463,12 @@ func peerAddress(r *http.Request) string {
 	return clip(r.RemoteAddr)
 }
 
-// pageBuild is the build a dashboard page names on r: its request header, else the query parameter
-// its live socket's upgrade names it in. A request that names neither, an agent's or a CLI's among
-// them, names none; only a query that holds something is parsed.
-func pageBuild(r *http.Request) string {
-	if build := r.Header.Get(contracts.DispatchWebBuildHeader); build != "" || r.URL.RawQuery == "" {
+// pageBuild is the build a dashboard page names on r, served under route: its request header, else,
+// on the live socket's route alone (LiveSocketRoute), the query parameter its upgrade names it in.
+// A request that names neither, an agent's or a CLI's among them, names none, and no other route's
+// query is parsed for it.
+func pageBuild(route string, r *http.Request) string {
+	if build := r.Header.Get(contracts.DispatchWebBuildHeader); build != "" || route != LiveSocketRoute {
 		return build
 	}
 	return r.URL.Query().Get(contracts.LiveSocketWebBuildParam)

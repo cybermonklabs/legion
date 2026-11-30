@@ -16,6 +16,7 @@ import unsubscribe from "../fixtures/live/unsubscribe.json";
 import { AGENT_STREAM_PROTOCOL, type AgentStreamResponder } from "./agent-stream";
 import {
   type AgentLiveView,
+  DASHBOARD_ENTRY_CHUNK_PATTERN,
   type DeliveryLiveCounts,
   type DeliveryLiveDelta,
   type DeliveryLiveFreshness,
@@ -358,4 +359,27 @@ test("a page names its build in Dispatch-Web-Build and web_build, and a retired 
   expect(DISPATCH_WEB_BUILD_HEADER).toBe("Dispatch-Web-Build");
   expect(LIVE_SOCKET_WEB_BUILD_PARAM).toBe("web_build");
   expect(LIVE_SOCKET_BUILD_RETIRED_CLOSE).toBe(4002);
+});
+
+// A page names its build by its entry chunk, the path the build registry records: one pattern,
+// which the server's retirement and the page's build check both read.
+test("an entry chunk is one /assets/index-*.js path and nothing else", () => {
+  const matches = [
+    "/assets/index-DlehwQaL.js",
+    "/assets/index-a.js",
+    "/assets/index-.js",
+    "/assets/vendor-DlehwQaL.js",
+    "/assets/index-a/b.js",
+    "/assets/index-a.js?v=1",
+    "1764470000000",
+  ].map((path) => [path, DASHBOARD_ENTRY_CHUNK_PATTERN.test(path)]);
+  expect(matches).toEqual([
+    ["/assets/index-DlehwQaL.js", true],
+    ["/assets/index-a.js", true],
+    ["/assets/index-.js", false],
+    ["/assets/vendor-DlehwQaL.js", false],
+    ["/assets/index-a/b.js", false],
+    ["/assets/index-a.js?v=1", false],
+    ["1764470000000", false],
+  ]);
 });

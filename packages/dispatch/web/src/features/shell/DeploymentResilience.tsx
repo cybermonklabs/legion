@@ -1,7 +1,7 @@
-import { DISPATCH_WEB_BUILD_HEADER } from "@legion/contracts";
+import { DASHBOARD_ENTRY_CHUNK_PATTERN, DISPATCH_WEB_BUILD_HEADER } from "@legion/contracts";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
-import { ENTRY_CHUNK_PATH, runningBuild } from "../../api/build";
+import { runningBuild } from "../../api/build";
 import { REQUEST_DEADLINE_MS } from "../../api/client";
 import { subscribeReload } from "../../api/event-compatibility";
 import { useFootInset } from "../../hooks/useFootInset";
@@ -79,7 +79,9 @@ async function deploymentChanged(): Promise<boolean> {
     return false;
   }
   const [newest] = live;
-  return typeof newest === "string" && ENTRY_CHUNK_PATH.test(running) && newest !== running;
+  return (
+    typeof newest === "string" && DASHBOARD_ENTRY_CHUNK_PATTERN.test(running) && newest !== running
+  );
 }
 
 // Set from the start of a navigation away from this page (`beforeunload`, or the Navigation API's
@@ -158,7 +160,9 @@ function recentChunkReloads(now: number): number[] {
 /**
  * Spends one of the tab's recovery reloads at `now` and says whether one was left: true records
  * `now` (dropping the times that have left the window) and the caller reloads; false records
- * nothing. The same rule as `web/index.html`'s inline script, which shares the key.
+ * nothing, and so does a write the browser refuses (a full quota, a storage it denies the page),
+ * since a reload no record counts could repeat for ever. The same rule as `web/index.html`'s
+ * inline script, which shares the key and stops its own reload when the write fails.
  */
 export function spendChunkReload(now: number): boolean {
   const recent = recentChunkReloads(now);
@@ -166,7 +170,11 @@ export function spendChunkReload(now: number): boolean {
     return false;
   }
   recent.push(now);
-  window.sessionStorage.setItem(CHUNK_RELOADS_STORAGE_KEY, JSON.stringify(recent));
+  try {
+    window.sessionStorage.setItem(CHUNK_RELOADS_STORAGE_KEY, JSON.stringify(recent));
+  } catch {
+    return false;
+  }
   return true;
 }
 
@@ -183,11 +191,8 @@ function spendAskedChunkReload(): void {
     return;
   }
   chunkReloadAskedAt = undefined;
-  try {
-    spendChunkReload(askedAt);
-  } catch {
-    // A storage the browser refuses the page keeps no record; the reload still happens.
-  }
+  // A storage the browser refuses the page keeps no record; the reload still happens.
+  spendChunkReload(askedAt);
 }
 
 // Reloads the page for a chunk that failed to download while online, from the tab's budget.
@@ -266,11 +271,59 @@ export async function importWhenOnline<T>(load: () => Promise<T>): Promise<T> {
   }
 }
 
+// The input types a reader types text into: a field of another type (a checkbox, a date, a
+// colour) holds a choice the page's own state can show again, not words the reader would lose.
+const TEXT_INPUT_TYPES: Readonly<Record<string, true>> = {
+  email: true,
+  number: true,
+  password: true,
+  search: true,
+  tel: true,
+  text: true,
+  url: true,
+};
+
+// The editable regions a reader types into besides a field: `contenteditable` set to anything but
+// "false", as the document editor sets it.
+const EDITABLE_REGION = '[contenteditable]:not([contenteditable="false"])';
+
+// An open dialog, which holds what the reader was doing even where no field in it holds text yet.
+const OPEN_DIALOG = 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]';
+
+/**
+ * Whether the page holds something a reload would throw away that no store keeps: an open dialog
+ * (the create-issue dialog keeps its title and spec in its own fields), a text field that is not
+ * empty, or an editable region with text in it. The draft stores keep only the composers' text
+ * (`draft-store.ts`) and the write store only what the reader pressed (`write-storage.ts`), so a
+ * page that reloads by itself (a retired build, below) does so only where this is false.
+ */
+function holdsUnkeptInput(): boolean {
+  if (document.querySelector(OPEN_DIALOG) !== null) {
+    return true;
+  }
+  for (const field of document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+    "input, textarea"
+  )) {
+    const typed = field instanceof HTMLTextAreaElement || TEXT_INPUT_TYPES[field.type] === true;
+    if (typed && !field.disabled && !field.readOnly && field.value !== "") {
+      return true;
+    }
+  }
+  for (const region of document.querySelectorAll(EDITABLE_REGION)) {
+    if ((region.textContent ?? "").trim() !== "") {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Keeps long-lived Dispatch tabs able to render Markdown after a SPA deployment, and offers a
  * deliberate reload once every live server process serves one build other than the page's. A page
  * whose build Dispatch retired (`LIVE_SOCKET_BUILD_RETIRED_CLOSE`) reloads by itself while it is
- * hidden, holds no write still out and has a recovery reload left; any other page offers Reload.
+ * hidden, holds no write still out and nothing typed or open that a reload would lose
+ * (`holdsUnkeptInput`), and has a recovery reload left; any other retired page offers Reload, even
+ * where the reader dismissed the notice before, since its live updates have stopped.
  */
 export function DeploymentResilience(): ReactNode {
   const [updateAvailable, setUpdateAvailable] = useState(false);
@@ -293,16 +346,18 @@ export function DeploymentResilience(): ReactNode {
   useEffect(
     () =>
       subscribeReload((reason) => {
+        const retired = reason === "build-retired";
         if (
-          reason === "build-retired" &&
+          retired &&
           document.visibilityState === "hidden" &&
           !writeStorage().holdsUnconfirmed() &&
+          !holdsUnkeptInput() &&
           spendChunkReload(Date.now())
         ) {
           window.location.reload();
           return;
         }
-        if (!dismissed.current) setUpdateAvailable(true);
+        if (retired || !dismissed.current) setUpdateAvailable(true);
       }),
     []
   );

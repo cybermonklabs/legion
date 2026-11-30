@@ -89,9 +89,19 @@ const REPLACED = 4000;
  *  handling (`isDeliveryNotConfigured`, the shared retry policy) reads a live refusal as it read
  *  the route's. Any other code is the server's own failure. */
 const ERROR_STATUS: Readonly<Partial<Record<string, number>>> = {
+  BUILD_RETIRED: 410,
   DELIVERY_NOT_CONFIGURED: 404,
   INVALID_FRAME: 400,
   INVALID_QUERY: 400,
+};
+
+/** What each subscription of a page whose build Dispatch retired (`LIVE_SOCKET_BUILD_RETIRED_CLOSE`)
+ *  fails with, as Dispatch's refusal of it would read: no socket carries it again until the page
+ *  reloads. */
+const BUILD_RETIRED: LiveError = {
+  type: "error",
+  code: "BUILD_RETIRED",
+  message: "This page runs a version of Dispatch that is retired: reload it to receive updates",
 };
 
 export type LiveSocketConnection = "connecting" | "open" | "reconnecting" | "closed";
@@ -433,6 +443,19 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     });
   };
 
+  /** Fails `sub` as Dispatch's refusal of it would (`BUILD_RETIRED`), once the page's build is
+   *  retired: a delivery view's first load rejects and an answered one reads as a failed refetch,
+   *  keeping its data (`failDelivery`), and an agent view is let go and told it is unavailable. The
+   *  event feed holds no load to fail; the shell offers Reload. */
+  const failRetired = (sub: Subscription) => {
+    if (sub.kind === "delivery") {
+      failDelivery(sub, BUILD_RETIRED);
+    } else if (sub.kind === "agent") {
+      remove(sub, false);
+      sub.handlers.onUnavailable(BUILD_RETIRED.code, BUILD_RETIRED.message);
+    }
+  };
+
   const onError = (frame: LiveError) => {
     const sub = frame.sub === undefined ? undefined : subs.get(frame.sub);
     if (sub === undefined) {
@@ -638,10 +661,12 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     const wasOpen = isOpen;
     detach();
     if (code === LIVE_SOCKET_BUILD_RETIRED_CLOSE) {
-      // The page's build is retired: no reconnect, no listener to bring one back, and the shell
-      // offers Reload, or reloads a page nobody is looking at.
+      // The page's build is retired: no reconnect, no listener to bring one back, every
+      // subscription fails so its view draws its failed line, and the shell offers Reload, or
+      // reloads a page nobody is looking at.
       retired = true;
       shutDown();
+      for (const sub of [...subs.values()]) failRetired(sub);
       requireBuildReload();
       return;
     }
@@ -701,9 +726,14 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   const add = (sub: Subscription) => {
     subs.set(sub.id, sub);
     if (sub.kind === "agent") reportAgentSubscriptions();
+    if (retired) {
+      // No socket opens for a retired page, so a subscription it makes after fails at once.
+      failRetired(sub);
+      return;
+    }
     if (socket !== null) {
       sendSubscribe(sub);
-    } else if (cancelReconnect === undefined && !retired) {
+    } else if (cancelReconnect === undefined) {
       document.addEventListener("visibilitychange", onVisibility);
       window.addEventListener("offline", onOffline);
       window.addEventListener("online", onOnline);

@@ -824,15 +824,22 @@ export const LIVE_SOCKET_MAX_AGE_MS = 3_600_000;
  *  `TOO_MANY_SUBSCRIPTIONS` error frame. */
 export const LIVE_SOCKET_MAX_SUBSCRIPTIONS = 64;
 /** The close code Dispatch ends a live socket with at once when the socket's page is of a retired
- *  build (`LIVE_SOCKET_WEB_BUILD_PARAM`): every live server process has served one other build for
- *  over an hour. Dispatch accepts the upgrade first, so the page reads the code; the page stops
- *  reconnecting and offers Reload, or reloads at once while it is hidden and holds no unconfirmed
- *  write. Generated into Go as `contracts.LiveSocketBuildRetiredClose`. */
+ *  build (`LIVE_SOCKET_WEB_BUILD_PARAM`): the live server processes serve one other dashboard build,
+ *  and an hour has passed since Dispatch announced that every live process serves its commit
+ *  (`DISPATCH_SERVER_STARTED_SUBJECT`), which a rollback announces again. Dispatch accepts the
+ *  upgrade first, so the page reads the code; the page stops reconnecting and offers Reload, or
+ *  reloads at once while it is hidden and holds nothing the reader could lose. Generated into Go as
+ *  `contracts.LiveSocketBuildRetiredClose`. */
 export const LIVE_SOCKET_BUILD_RETIRED_CLOSE = 4002;
+/** The path of a dashboard build's entry chunk, the one script its `index.html` loads under
+ *  `/assets/index-*`: what `dashboard_builds.entry` records, what `GET /api/v1/dashboard/builds`
+ *  names a build by, and the value a page names its build by. Generated into Go as
+ *  `contracts.DashboardEntryChunkPattern`. */
+export const DASHBOARD_ENTRY_CHUNK_PATTERN = /^\/assets\/index-[^/]+\.js$/;
 /** The request header a dashboard page puts on every request it makes: its build, the entry chunk
- *  its page names (`/assets/index-*.js`, which `GET /api/v1/dashboard/builds` names a build by), or
- *  Vite's build id where the page names none. Dispatch writes it on the request's log line as
- *  `web_build` and grants nothing by it. Generated into Go as `contracts.DispatchWebBuildHeader`. */
+ *  its page names (`DASHBOARD_ENTRY_CHUNK_PATTERN`), or Vite's build id where the page names none.
+ *  Dispatch writes it on the request's log line as `web_build` and grants nothing by it. Generated
+ *  into Go as `contracts.DispatchWebBuildHeader`. */
 export const DISPATCH_WEB_BUILD_HEADER = "Dispatch-Web-Build";
 /** The query parameter a page's `GET /ws/live` names its build in, the value
  *  `DISPATCH_WEB_BUILD_HEADER` carries, since a browser sets no header on a websocket. Generated

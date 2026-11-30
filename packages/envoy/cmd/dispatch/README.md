@@ -5299,6 +5299,7 @@ Each item below names a field of the line, then what it holds.
 
   Only on a dashboard page's line: the build the page names, its entry chunk (`/assets/index-*.js`) or, under Vite's dev server, its build id.
   A request carries it in `Dispatch-Web-Build` (`contracts.DispatchWebBuildHeader`), on every read, write, upload and builds check the page makes; the live socket's upgrade carries it as the query parameter `web_build` (`contracts.LiveSocketWebBuildParam`), since a browser sets no header on a websocket, and the header wins where a request carries both.
+  The line reads that parameter on the live socket's line alone, and parses no other route's query for it.
   It grants nothing: authentication and permission never read it.
   A line with none is an agent's, a CLI's, or a page loaded from a build before pages named theirs.
 
@@ -5991,12 +5992,13 @@ Each item below names a path with its method and identity, then its purpose.
   the agent view's 8 MiB bounds only what it buffers while the socket writes slower than the session produces.
   A socket rotates with 4001 at a random age from 30 to 60 minutes, and under `DISPATCH_IDENTITY=iap` also once the IAP assertion its upgrade carried expires (reason `credential expired`, Identity, above);
   it closes with 1012 on restart, 1008 when its caller stops resolving, and 1013 when the hub queue fills.
-  The page names its build in the query parameter `web_build`, the entry chunk its `index.html` loaded.
-  Its build is retired when the value is an entry chunk, the live server processes serve exactly one dashboard build, that build's entry chunk is another, and that build first started (`dashboard_builds.first_started_at`) more than an hour ago (`retiredBuild`, `api/dashboard_builds.go`).
+  The page names its build in the query parameter `web_build`, the entry chunk its `index.html` loaded (`contracts.DashboardEntryChunkPattern`).
+  Its build is retired when the value is an entry chunk of at most 256 bytes, the live server processes serve exactly one dashboard build, that build's entry chunk is another, the latest announcement that every live process serves one commit (`server_build_announcements`, the `server.started` record) names that build's commit and was made more than an hour ago, and that build first started (`dashboard_builds.first_started_at`) more than an hour ago (`retiredBuild`, `api/dashboard_builds.go`).
+  The announcement is made once the last process of the build before has gone, and made again on a rollback, so the hour counts from when the fleet came to serve one build: a rollout that kept two builds live for longer, and a rollback to a build that first served days ago, each give the pages of the other build their hour.
   The socket of a retired build is accepted and closed at once with 4002 (`contracts.LiveSocketBuildRetiredClose`, reason `build retired`), and the line `dispatch: live socket closed: its page's build is retired` names the live build's entry (`live_entry`); the upgrade's own request line names the page's (`web_build`).
   It is accepted first so the page reads the code: a refused upgrade reaches a page only as 1006.
-  Every other socket is served as before: one naming the live build, a value that is no entry chunk, no value (an agent's, a CLI's, a page from before pages named their build), and any socket while two builds are live, while the one live build first started less than an hour ago, or when that read fails.
-  On 4002 the page stops reconnecting and offers Reload (`/api/v1/dashboard/builds`, below).
+  Every other socket is served as before: one naming the live build, a value that is no entry chunk or is longer than 256 bytes, no value (an agent's, a CLI's, a page from before pages named their build), and any socket while two builds are live, before the announcement of the live build's commit, within the hour after it or after the build's first start, or when that read fails.
+  On 4002 the page stops reconnecting, every live view it holds fails with `BUILD_RETIRED` and draws its failed line, a view it opens after fails at once, and it offers Reload (`/api/v1/dashboard/builds`, below).
 
   - A page that receives an event whose type or payload it cannot read refreshes only what the ids in its JSON name (`unknownEventTargets` in `web/src/api/event-refresh.ts`): every read whose key names its issue or document, the backlink panels whose node is in either, the asks, ask threads, comments and documents whose cached answer belongs to that issue, and the question maps of the issue's documents, where a read the page holds lists that document.
     When the event names a document, they are instead the asks, ask threads, comments, documents and question maps in that document, whether or not a cached read lists it.
@@ -6285,7 +6287,9 @@ Each item below names a path with its method and identity, then its purpose.
   An event whose type or payload the tab cannot read offers the same Reload notice immediately, without a build check.
   Dismissing the notice keeps later unknown events from opening it again in that page.
   The tab never reloads automatically for an unknown event and keeps unsent work.
-  A live socket closed with 4002, its build retired (`/ws/live`, above), offers the same notice, and reloads the page at once instead while the page is hidden, holds no write still out (the page would ask to confirm leaving) and has one of the tab's three recovery reloads in five minutes left; a reload keeps kept writes and drafts, which the tab's storage holds across it.
+  A live socket closed with 4002, its build retired (`/ws/live`, above), offers the same notice even where the reader dismissed it before, since the page's live updates have stopped.
+  It reloads the page at once instead while the page is hidden, holds no write still out (the page would ask to confirm leaving), no open dialog and no text field or editable region with text in it, which no store keeps across a reload (the create-issue dialog's title and spec among them), and has one of the tab's three recovery reloads in five minutes left; a storage that refuses the record of that reload offers the notice instead.
+  A reload keeps kept writes and the composers' drafts, which the tab's storage holds across it.
   While a rolling update still serves both builds, a Reload can load the old build again, which offers Reload again at the next event it cannot read; nothing is lost.
 
 - `/api/v1/issues?project=&status=&parent=&priority=&advances=&own=&updated_since=&closed_since=&closed_before=&route_status=&moved=&limit=&offset=` (GET; cookie, trusted header, or bearer)
