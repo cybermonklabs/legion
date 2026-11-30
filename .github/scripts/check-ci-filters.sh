@@ -32,8 +32,10 @@
 # Those globs are expanded over the repository's files (tracked, and untracked ones git does not
 # ignore, so an uncommitted new file counts and a build output does not), and the filter is
 # written from the files (ci_filter_coverage.compute_filters): `<dir>/**`, `<dir>/*` or the path,
-# and `!` patterns keeping it off the Go test files those select and the job does not compile,
-# read under dorny/paths-filter v4.0.3's `some-with-excludes` (workflow_paths.PathsFilter). Each
+# and `!` patterns keeping it off the Go test files those select and the job does not compile, and
+# off each file of a module with a workspace of its own that a hand glob as written selects and no
+# read names (ci_filter_coverage.verbatim_globs), read under dorny/paths-filter v4.0.3's
+# `some-with-excludes` (workflow_paths.PathsFilter). Each
 # filter is checked against its read set before it is written: it must select exactly those
 # files. For a Bun gate the TypeScript half of its reads is listed by the tools that compile it:
 # where a filter names a tree file by file (.github/scripts/ci_ts_programs.py, LISTED), the
@@ -617,9 +619,19 @@
 # a cd, another line in its step - counts as reading every Go file of the repository, every file
 # under a Go module's directory (each directory holding a go.mod: testdata, embedded files and
 # all) and every go.mod, go.sum, go.work and go.work.sum, and fails naming the command unless its
-# filter selects all of them. So a cd, a `go -C` naming another directory than the Run's or a step
-# in one can only widen what it reads. It fails wide, never narrow: a new evasion is answered by
-# falling to everything, not by more parsing.
+# filter selects all of them. The one exception is a module with a workspace of its own (a
+# directory other than the root that holds a go.mod and a go.work and lies under no other module's
+# directory, as tools does): go reads it only from inside it or from a workspace whose go.work uses
+# it, so such a command reads nothing under it unless its Run runs in it, or its last path element
+# stands in the command, its step's directory, script or env, the env or defaults of its job or
+# its workflow file, the job's earlier steps (for a script's command, the script and every step of
+# each job that may run it) or another go.work (ci_filter_coverage.modules_left_out). So a cd, a
+# `go -C` naming another directory than the Run's or a step in one widens what it reads, with one
+# narrowing: a move into such a module that does not name it (a glob such as `cd ../t*`, or a path
+# the command builds as it runs) reads files the check counts as unread. That is the price of not
+# counting every go command of the repository as reading the module, which only its own Runs read.
+# Every other evasion fails wide, never narrow: it is answered by falling to everything, not by
+# more parsing.
 #
 # What it reads, and what it does not: ci.yaml's own steps and those of the jobs of a local
 # workflow one of its jobs calls (their run: text, shell, working directory and env: blocks),
