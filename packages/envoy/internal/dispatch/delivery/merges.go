@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// merge_holds.go owns what Dispatch knows of the merge of an issue's work: which merged pull
+// merges.go owns what Dispatch knows of the merge of an issue's work: which merged pull
 // requests are an issue's, in its own repository and in a repository it links one in, newest
 // merge first (MergeOfIssue, MergeIn); which merged pull requests landed a branch on the base it
 // merged into (LandingOf); one merged pull request by its number (MergedPullRequestOf); and
