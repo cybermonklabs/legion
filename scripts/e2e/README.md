@@ -1321,7 +1321,7 @@ This script keeps its key file and gateway.
 
 **Devbox only; CI does not run this script.**
 It proves `worker_backends` on the tmux runtime: a real Go daemon whose `legion.yaml` puts the implementer on Claude Code (`worker_backends:
-{implementer: claude}`) drives one scratch Dispatch issue, a real Oh My Pi architect and planner take it to implementing, and the implementer runs as `legion claude-bridge -- claude -p …` in its pane.
+{implementer: claude}`) drives one scratch Dispatch issue, a real Oh My Pi architect and planner take it to implementing, the implementer runs as `legion claude-bridge -- claude -p …` in its pane, and its completion moves the issue to testing, where the daemon starts an Oh My Pi tester.
 The checks:
 
 - `claude-implementer-registers`: the implementer's claim registers its Claude Code transcript, `<state>/claude/<claim token>/projects/<cwd>/<session id>.jsonl`, as its session file and the session id as its session;
@@ -1363,7 +1363,7 @@ The checks:
 Inputs.
 The App inputs ([`lib/github-apps.sh`](#libgithub-appssh)) name the two role Apps:
 `LEGION_E2E_IMPLEMENT_APP_ID`, `LEGION_E2E_IMPLEMENT_APP_SECRET` and `LEGION_E2E_REVIEW_APP_ID` are optional, and a run here sets none of them and takes this deployment's own, while `LEGION_E2E_REVIEW_APP_KEY_COMMAND`, shell text that prints the review App's PEM private key on stdout, is required and has no default.
-`LEGION_E2E_MODEL_ROUTE` (required, as Stage 2's and Stage 3's is) picks the Oh My Pi agents' route — the architect's and the planner's:
+`LEGION_E2E_MODEL_ROUTE` (required, as Stage 2's and Stage 3's is) picks the Oh My Pi agents' route, every pane on the run's Oh My Pi profile — the architect's, the planner's and, once the implementer's completion moves the issue to testing, the tester's:
 
 - `gateway`: the Hawk model gateway, as in [`stage3-devbox-workflow.sh`](#stage3-devbox-workflowsh), with `LEGION_E2E_MODEL_GATEWAY_URL` (required in this mode) and `hawk-token` on `PATH` ([`lib/install-model-gateway.sh`](#libinstall-model-gatewaysh)).
 
@@ -1452,8 +1452,9 @@ the rig of [`claude-backend-tmux.sh`](#claude-backend-tmuxsh) on the cluster of 
 A real Go daemon on the devbox, whose `legion.yaml` carries `worker_backends: {implementer: claude}` and `runtime: kubernetes`, drives one scratch Dispatch issue;
 a real Oh My Pi architect and planner take it to implementing in the issue's pod, and the implementer then runs in that pod's one `roles` container, in namespaces of its own (`legion launcher role-init`), as `legion claude-bridge -- claude -p
 …` — the Claude Code its pod's start script installed at launch from the image's pin (the image carries the pin, `/opt/legion/claude-code`, and no Claude Code), the image's `@sjawhar/claude-envoy` as its MCP server and Legion plugin, its `mcp.json` written by the launcher into the generation's private directory, and its `CLAUDE_CONFIG_DIR` at `/legion/scratch/state/implementer/claude`, the state home of the implementer's slot, its claim's agent's, on the pod's own disk, which dies with the pod (`docs/kubernetes.md`, "The disk dies with its pod").
+The implementer's completion moves the issue to testing, where the daemon starts an Oh My Pi tester in the same pod.
 Every pod of the run keeps its sessions in a scratch session database of the run's own (`session_store: postgres`):
-the architect's and planner's Oh My Pi sessions are only there, and the implementer's launcher saves its transcript there as a row keyed by the file's absolute path and restores it from there in a replacement pod (`docs/kubernetes.md`, "Where a Claude Code session lives across pods").
+the Oh My Pi sessions of the architect, the planner and the tester are only there, and the implementer's launcher saves its transcript there as a row keyed by the file's absolute path and restores it from there in a replacement pod (`docs/kubernetes.md`, "Where a Claude Code session lives across pods").
 It is the first rig to run `runtime: kubernetes`, so what the tmux proof reads from `/proc` and a pane's own files this one reads with `kubectl exec` and `kubectl get` against that pod, and the session table with `psql` in the session database's container;
 it judges the transcript, read in the pod, with the tmux proof's own checks ([`lib/claude-transcript.sh`](#libclaude-transcriptsh)), and starts the session database with Stage 4b's `session_db_start` ([`lib/session-db.sh`](#libsession-dbsh)).
 The planner, told to plan, has 2700 s to reach implementing, Stage 4b's planning budget (its plan checks, gap analyst and plan-review rounds run on the operator route's own models), and the run prints the time it took beside that budget.
@@ -1494,6 +1495,7 @@ The checks, in order, which is the tmux proof's:
   — and the transcript its launcher restored from the table begins with the same bytes (the same `sha256sum`, taken in the new pod).
   The issue's architect and planner, which ran in the same pod, each run a later generation in the replacement pod (its uid) and register there:
   each is an Oh My Pi that loads its session index from the table with the Claude Code rows in it.
+  The tester the daemon started when the issue reached testing ran in that pod too; the check reads neither its claim nor its relaunch.
   The resumed session, asked to quote the marker its implementation instruction carried, quotes it, so the earlier turns are in its context and not only in the table.
 
 The image.

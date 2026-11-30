@@ -9,7 +9,8 @@
 # carries the pin and no Claude Code), the image's `@sjawhar/claude-envoy` plugin as its MCP server
 # and its Legion plugin, its `mcp.json` written by the launcher into the generation's private
 # directory, and its `CLAUDE_CONFIG_DIR` a directory of the role's state home on the pod's own disk,
-# which dies with the pod (docs/kubernetes.md, "The disk dies with its pod").
+# which dies with the pod (docs/kubernetes.md, "The disk dies with its pod"). The implementer's
+# completion moves the issue to testing, where the daemon starts an Oh My Pi tester in the same pod.
 # The proof holds, in this order, that the Claude Code implementer's pod launches and its claim
 # registers that pod's Claude Code transcript as its session; that the implementer's command line
 # holds `claude-bridge --` and `--session-id <id>`, and runs the Claude Code the generation's start
@@ -119,7 +120,8 @@
 #   URL named must refuse a call with no key, and the alias its `GET /key/info` names for the
 #   key is noted.
 # - LEGION_E2E_MODEL_ROUTE (required, `gateway` or `key-file`) is the route the pod's *Oh My Pi*
-#   roles take, the architect and the planner, which is the operator route's own
+#   roles take — the architect, the planner and, once the implementer's completion moves the issue
+#   to testing, the tester — which is the operator route's own
 #   (deploy/kubernetes/operator-route) as Stage 4a takes it: under `gateway`,
 #   {pod,models}.yml with LEGION_E2E_MODEL_GATEWAY_URL (required) as the models' baseUrl and
 #   LEGION_E2E_MODEL_GATEWAY_AUDIENCE (required) as the audience of the projected ServiceAccount
@@ -1204,7 +1206,7 @@ case "$model_route" in
       fail "LEGION_E2E_MODEL_GATEWAY_AUDIENCE is not a token audience the operator route's pod.yml can carry (the reason is above)"
     ;;
   key-file) ;;
-  *) fail "LEGION_E2E_MODEL_ROUTE must be gateway or key-file, not '$model_route': it is the route the pod's Oh My Pi architect and planner take" ;;
+  *) fail "LEGION_E2E_MODEL_ROUTE must be gateway or key-file, not '$model_route': it is the route the pod's Oh My Pi roles take, the architect, the planner and the tester" ;;
 esac
 case "$pod_reachability" in
   aws-private-ip) port_kind="a port the devbox's security group admits from the Legion nodes (scripts/e2e/README.md's port-admission note)" ;;
@@ -1618,10 +1620,12 @@ pass
 # just before the deletion along with that pod's uid, so the wait and the uid check both name the
 # process the run deleted. The replacement fetched Claude Code again at its own launch: its bridge
 # runs the binary under the new generation's directory, and the deleted generation's install went
-# with the deleted pod's disk. The same pod ran the issue's architect and planner, Oh My Pi roles
-# whose sessions are rows of the same table: each runs a later generation in the replacement pod
-# and registers there, so an Oh My Pi that loads its session index from the table with the Claude
-# Code rows in it still starts.
+# with the deleted pod's disk. The same pod ran the issue's Oh My Pi roles, whose sessions are rows
+# of the same table: the architect and the planner, whose generations this check reads before the
+# deletion, each run a later generation in the replacement pod and register there, so an Oh My Pi
+# that loads its session index from the table with the Claude Code rows in it still starts. The
+# tester the daemon started when the issue reached testing ran there too; this check reads neither
+# its claim nor its relaunch.
 begin pod-deleted-resumes-the-same-claude-session
 size=$(transcript_size)
 prefix=$(transcript_prefix_sha "$size")

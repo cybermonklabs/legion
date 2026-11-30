@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The Claude Code backend's live proof on tmux. A real Go daemon whose legion.yaml puts the
 # implementer on Claude Code (`worker_backends: {implementer: claude}`) drives one scratch Dispatch
-# issue: a real Oh My Pi architect and planner take it to implementing, and the implementer then runs
-# as `legion claude-bridge -- claude -p …` in its pane. The proof holds that the Claude Code
+# issue: a real Oh My Pi architect and planner take it to implementing, the implementer then runs
+# as `legion claude-bridge -- claude -p …` in its pane, and its completion moves the issue to
+# testing, where the daemon starts an Oh My Pi tester. The proof holds that the Claude Code
 # implementer registers its transcript as its session and takes its phase, is reminded by Claude
 # Code's own `Stop` hook when a turn of its ends with that phase still open, completes the phase
 # through the `legion` MCP tool's handoff_complete naming the Dispatch handoff record it wrote with
@@ -12,7 +13,8 @@
 #
 # Run it as `LEGION_E2E_MODEL_ROUTE=<gateway|key-file> … bash scripts/e2e/claude-backend-tmux.sh`.
 # LEGION_E2E_MODEL_ROUTE is required, as Stage 2's and Stage 3's is, and picks how the Oh My Pi
-# agents (the architect and the planner) reach their model:
+# agents (the architect, the planner and, once the implementer's completion moves the issue to
+# testing, the tester: every pane on the run's Oh My Pi profile) reach their model:
 #   - `gateway`: the Hawk model gateway, as Stage 3's agents do, with
 #     LEGION_E2E_MODEL_GATEWAY_URL (required in this mode; lib/install-model-gateway.sh) and
 #     hawk-token on PATH; LEGION_E2E_CLAUDE_KEY_FILE names the Claude Code pane's own key file.
