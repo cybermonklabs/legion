@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -36,6 +37,7 @@ const withdrawnDecision = "\n:::ask{#close-decision urgency=\"med\" multiple=\"f
 // approved.
 func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 	t.Parallel()
+
 	// edited sets the text of the first paragraph of the first requirement or check block to edit.
 	edited := func(edit string) func(document *pmdoc.Node) error {
 		return func(document *pmdoc.Node) error {
@@ -56,7 +58,8 @@ func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 			broken := fault.node != control.node
 			name := path + ", " + fault.name + ", in an edit while the issue is closed"
 			t.Run(name, func(t *testing.T) {
-				tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentSocket: true, settle: 20 * time.Millisecond})
+				t.Parallel()
+				tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentSocket: true, documentClock: clocktest.New(time.Now())})
 				documents := tree.deps.Docs.(*docs.Service)
 				issue := createFormIssue(t, tree.handler, tree.root, name, fault.document(fault.clean))
 				request := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, nil)).Ask.ID
@@ -92,6 +95,7 @@ func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 				}
 				if broken {
 					requireLeftResolved(t, tree.handler, tree.database, issue.Key, seq, request, strings.Join(fault.lines(2), "\n"), actor)
+					awaitSettled(t, tree.database, issue.PrimaryArtifactID)
 					if after := readFormState(t, tree.database, issue.Key).reviews; after != reviews {
 						t.Fatalf("the restore that left the request resolved wrote %d reviews", after-reviews)
 					}
@@ -112,12 +116,9 @@ func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 				name, edit = "a reopen that leaves "+owed+", a broken edit while the issue is closed", fault.broken
 			}
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				unsettled := owed == "an edit not yet settled"
-				settle := 20 * time.Millisecond
-				if unsettled {
-					settle = time.Hour
-				}
-				tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentSocket: true, settle: settle})
+				tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentSocket: true, documentClock: clocktest.New(time.Now())})
 				documents := tree.deps.Docs.(*docs.Service)
 				body := fault.document(fault.clean)
 				if !unsettled {
@@ -137,6 +138,8 @@ func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 				closeIssueThroughPatch(t, tree.handler, tree.database, issue.Key)
 				change := edited(edit)
 				if unsettled {
+					// The browser's edit arms its settlement on the fake clock of the tree's server, which
+					// no wait moves until the explicit settlement after the reopen: the reopen finds it unsettled.
 					stored := storedUpdateCount(t, tree.database, issue.PrimaryArtifactID)
 					peer.edit(t, change)
 					peer.barrier(t)
@@ -151,6 +154,8 @@ func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 				if response := dispatchRequest(t, tree.handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "todo"}, "alice"); response.Code != http.StatusOK {
 					t.Fatalf("reopen %s: status=%d body=%s", issue.Key, response.Code, response.Body.String())
 				}
+				// The settlement that the reopen leaves owed waits on the fake clock of the tree's server,
+				// which moves only in the awaitSettled below, so the request reads as the reopen left it.
 				if state, named := readBlockAsk(t, tree.handler, request).State, readCarriedAsk(t, tree.handler, request).Approval.Version; state != "open" || named != 1 {
 					t.Fatalf("after the reopen the request is %s at version %d, want open at version 1, the clean version that the reopen judged", state, named)
 				}

@@ -6,7 +6,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
@@ -59,7 +61,7 @@ func requireFormRows(t *testing.T, tree specFormTree, rows []formRow) {
 // sentences that hard breaks join. The other rows are the review's other places of a stored space.
 func TestTheFormJudgesTheBlocksAndTheTextsThatThePersonReads(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	requireFormRows(t, tree, []formRow{
 		{name: "a requirement in a block quote",
 			spec: "> :::requirement{#quoted}\n> Dispatch keeps each comment. Dispatch indexes each comment. Dispatch shows each comment.\n> :::\n",
@@ -90,7 +92,7 @@ func TestTheFormJudgesTheBlocksAndTheTextsThatThePersonReads(t *testing.T) {
 // form counts are both short: each is refused, by the rule of ste-lint.
 func TestEachHardFindingOfSteLintRefusesTheRequest(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	requireFormRows(t, tree, []formRow{
 		{name: "two quoted stops, 26 words for ste-lint",
 			spec: ":::requirement{#quote}\nDispatch shows the person each question of each issue with the label \"Open.\" " +
@@ -111,7 +113,7 @@ func TestEachHardFindingOfSteLintRefusesTheRequest(t *testing.T) {
 // order, each with a capital letter. An e-mail address has a domain whose last label is letters.
 func TestThePersonRuleReadsTheNameOfOnePerson(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	seedPeople(t, tree.database, "will.hart@example.com", "sam.page@example.com")
 	requireFormRows(t, tree, []formRow{
 		{name: "two name pieces of two people",
@@ -134,7 +136,7 @@ func TestThePersonRuleReadsTheNameOfOnePerson(t *testing.T) {
 // spaces and hyphens also breaks the rule term-name of R50, on the definition.
 func TestTheReferenceRulesJudgeTheNameOfATerm(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	requireFormRows(t, tree, []formRow{
 		{name: "a term named by a link",
 			spec: "## Terms\n\n- **dispatch://ACME-12**: One record of a request.\n",
@@ -204,7 +206,7 @@ var formContainers = []struct {
 // and a stop in code font breaks no rule of a sentence (the statement's one finding).
 func TestTheFormJudgesEachBlockThatTheApplicationLists(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	const statement = "Dispatch keeps each [record](https://example.com/Web.Config) in `Web.Config`. Dispatch reads each record. Dispatch shows each record."
 	const claim = "Legion merges each [change](https://example.com/guide#12), as `#`12 says."
 	if len(formContainers) < 20 {
