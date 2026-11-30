@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -420,8 +421,9 @@ func refuseRoleHoldersQueue(t *testing.T, s *Store) {
 // A claim write that changes the role holder and the queue of its publication commit together or
 // not at all: when the outbox refuses the row, each of the four writes fails and the claim row is
 // the row it was, so no change of a holder stands that nothing owes a publication. The machine
-// owes such a write as it owes any other (supervise's writeOwed), and its repair queues the row
-// when it lands. A write that changes no holder queues nothing, so the refusal does not reach it.
+// owes such a write as it owes any other (supervise.SortClaimWriteFailure), and its repair queues
+// the row when it lands. A write that changes no holder queues nothing, so the refusal does not
+// reach it.
 func TestAClaimWriteAndThePublicationItQueuesCommitTogether(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -468,5 +470,99 @@ func TestAClaimWriteAndThePublicationItQueuesCommitTogether(t *testing.T) {
 	}
 	if got := queuedRoleHolders(t, s); len(got) != 0 {
 		t.Fatalf("the refused writes left the role-holder publications of %v, want none", got)
+	}
+}
+
+// A queue that meets the row under a lane's lease marks that lease queued again (queueAgainLeaseSQL),
+// and only the run that holds the marked lease frees the row at its end (record's FinishLeasedOutbox):
+// a second queue inside the same run keeps the one mark, and the run's end clears the lease and
+// leaves the row due now, with no attempt and no error, since that run succeeded or was refused for
+// good. A queue of a row no lane holds leaves it unleased. An end under any other lease changes
+// nothing: a lane that never held the row, the same run's end a second time, over the unleased row,
+// and the run whose lease lapsed and that another lane leased the row from.
+func TestOnlyTheRunWhoseLeaseAQueueMarkedMakesTheRowDueAgain(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := migratedStore(t)
+	records := record.NewStore()
+	queue := func(what string) {
+		t.Helper()
+		if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+			queued, err := EnqueueRoleHolders(ctx, tx, "LEGION", holderIssue, time.Now().UTC())
+			if err == nil && !queued {
+				t.Errorf("%s: the publication of %s was refused as another project's", what, holderIssue)
+			}
+			return err
+		}); err != nil {
+			t.Fatalf("%s: queue the publication of %s: %v", what, holderIssue, err)
+		}
+	}
+	var id int64
+	type leased struct {
+		token    string
+		held     bool
+		due      bool
+		attempts int
+	}
+	read := func(what string) leased {
+		t.Helper()
+		var row leased
+		if err := s.pool.QueryRow(ctx, `select id, lease_token, lease_until is not null, next_at <= now(), attempts from outbox
+			where kind = $1 and issue = $2`, roleHoldersPublishKind, holderIssue).Scan(&id, &row.token, &row.held, &row.due, &row.attempts); err != nil {
+			t.Fatalf("%s: read the publication of %s: %v", what, holderIssue, err)
+		}
+		return row
+	}
+	lease := func(token string) {
+		t.Helper()
+		if _, err := s.pool.Exec(ctx, `update outbox set lease_token = $3, lease_until = now() + interval '30 seconds', attempts = 2
+			where kind = $1 and issue = $2`, roleHoldersPublishKind, holderIssue, token); err != nil {
+			t.Fatalf("lease the publication of %s as %s: %v", holderIssue, token, err)
+		}
+	}
+	end := func(what, token string, want bool) {
+		t.Helper()
+		var err error
+		if txErr := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+			err = records.FinishLeasedOutbox(ctx, tx, id, token)
+			return nil
+		}); txErr != nil {
+			t.Fatalf("%s: end the run of the publication under %s: %v", what, token, txErr)
+		}
+		if err != nil && !errors.Is(err, record.ErrOutboxLeaseLost) {
+			t.Fatalf("%s: end the run of the publication under %s: %v", what, token, err)
+		}
+		if freed := err == nil; freed != want {
+			t.Fatalf("%s: the end under %s freed the row = %t (%v), want %t", what, token, freed, err, want)
+		}
+	}
+
+	queue("the first queue")
+	if row := read("the first queue"); row.token != "" || row.held {
+		t.Fatalf("the first queue left the row leased %q (held %t), want it unleased", row.token, row.held)
+	}
+	lease("lane-a")
+	queue("a queue under lane-a's run")
+	queue("a second queue under lane-a's run")
+	if row := read("two queues under lane-a's run"); row.token != "lane-a+queued-again" || !row.held {
+		t.Fatalf("two queues under lane-a's run left the lease %q (held %t), want %q, still held", row.token, row.held, "lane-a+queued-again")
+	}
+	end("a lane that never held the row", "lane-b", false)
+	end("lane-a's run", "lane-a", true)
+	if row := read("lane-a's end"); row.token != "" || row.held || !row.due || row.attempts != 0 {
+		t.Fatalf("lane-a's end left the row %+v, want it unleased, due now and with no attempt", row)
+	}
+	end("lane-a's end a second time", "lane-a", false)
+	queue("a queue of the row no lane holds")
+	if row := read("a queue of the row no lane holds"); row.token != "" || row.held {
+		t.Fatalf("a queue of the row no lane holds left it leased %q (held %t), want it unleased", row.token, row.held)
+	}
+
+	lease("lane-c")
+	queue("a queue under lane-c's run")
+	lease("lane-d")
+	end("lane-c's run, whose lease lane-d took after it lapsed", "lane-c", false)
+	if row := read("lane-c's late end"); row.token != "lane-d" || !row.held {
+		t.Fatalf("lane-c's late end left the lease %q (held %t), want lane-d's, still held", row.token, row.held)
 	}
 }

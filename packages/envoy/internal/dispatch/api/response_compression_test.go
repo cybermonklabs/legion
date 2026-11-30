@@ -272,6 +272,38 @@ func TestOnlyAnAcceptEncodingThatTakesGzipIsAnsweredWithIt(t *testing.T) {
 	}
 }
 
+// AcceptsEncoding reads one coding of an Accept-Encoding header by the same rule for each coding:
+// the coding named with a weight above zero, or `*` with one where the coding is not named. A
+// coding named with `q=0` is refused, and that outranks a `*` beside it. The static handler asks it
+// for br and gzip (routes.serveAsset), this layer for gzip.
+func TestAcceptsEncodingReadsEachCoding(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		header   string
+		br, gzip bool
+	}{
+		{header: "br, gzip", br: true, gzip: true},
+		{header: "gzip", br: false, gzip: true},
+		{header: "br;q=0, gzip", br: false, gzip: true},
+		{header: "*", br: true, gzip: true},
+		{header: "identity", br: false, gzip: false},
+		{header: "", br: false, gzip: false},
+		{header: "gzip;q=0, *", br: true, gzip: false},
+		{header: "*;q=0", br: false, gzip: false},
+		{header: "BR;q=0.5", br: true, gzip: false},
+		{header: "gzip, deflate, br, zstd", br: true, gzip: true},
+	} {
+		t.Run(test.header, func(t *testing.T) {
+			if got := AcceptsEncoding(test.header, "br"); got != test.br {
+				t.Errorf("AcceptsEncoding(%q, br) = %t, want %t", test.header, got, test.br)
+			}
+			if got := AcceptsEncoding(test.header, "gzip"); got != test.gzip {
+				t.Errorf("AcceptsEncoding(%q, gzip) = %t, want %t", test.header, got, test.gzip)
+			}
+		})
+	}
+}
+
 // An answer too small to be worth a compressor - a refusal, a 404, the small writes a page makes
 // while a person types - goes out as it is however the caller asks.
 func TestAnAnswerUnderTheThresholdIsNotCompressed(t *testing.T) {
