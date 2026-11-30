@@ -3,6 +3,10 @@ package refs
 import (
 	"context"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // ForgetDocument deletes what the reference tables hold for the document artifactID, inside the
@@ -28,17 +32,24 @@ import (
 // id alone is read there, where a source settling its own index reads both (settleOwed). The
 // forms queue is settled after the delete from refs, which owes it the document whose edges it
 // deletes (migration 20261117025906).
-func ForgetDocument(ctx context.Context, q Execer, artifactID string) error {
-	if _, err := q.Exec(ctx, `delete from refs where from_kind = 'artifact' and from_id = $1`, artifactID); err != nil {
+//
+// The refs rows are deleted as the owner (store.AsOwner, in tx), as Replacement.Queue writes
+// them: a row whose far end the remover does not see is the document's too, and would otherwise
+// outlive it as a backlink its viewers read. The delete returns no row.
+func ForgetDocument(ctx context.Context, tx pgx.Tx, artifactID string) error {
+	if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `delete from refs where from_kind = 'artifact' and from_id = $1`, artifactID)
+		return err
+	}); err != nil {
 		return fmt.Errorf("delete the references of the removed document %s: %w", artifactID, err)
 	}
-	if _, err := q.Exec(ctx, `
+	if _, err := tx.Exec(ctx, `
 		with grammar as (delete from refs_grammar_owed where id = $1::uuid)
 		delete from refs_forms_owed where kind = 'artifact' and id = $1::uuid
 	`, artifactID); err != nil {
 		return fmt.Errorf("settle the index owed by the removed document %s: %w", artifactID, err)
 	}
-	return ClearExcerptBackoff(ctx, q, artifactID)
+	return ClearExcerptBackoff(ctx, tx, artifactID)
 }
 
 // DocumentIsCited answers whether any other node cites the document whose id is artifactID and

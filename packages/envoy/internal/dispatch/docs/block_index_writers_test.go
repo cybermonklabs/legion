@@ -656,6 +656,13 @@ var indexPasses = map[string]string{
 	// which it reads off those rows' marks (graphstore's nodeMarks). It reads the store's own rows
 	// its write just wrote, no projection, and mends nothing.
 	"graphstore/write.go#queueAppendStatement": "the tuples its caller states and the node rows its own node write marked",
+	// queueUnheld retracts the links of a stale document's blocks that its version no longer holds
+	// (graphstore.UnheldLinks): it reads, as the owner, the links the store states now out of the
+	// block nodes its caller names, and appends a retraction of each its caller does not keep. What
+	// stands is the version's render, which its caller's kept links are; the read is of the store's
+	// own rows, to state the store's next fact of each, as heldDocumentBlocks read them before for
+	// the Go pass that retracted them, so it reads no projection and mends nothing.
+	"graphstore/write.go#queueUnheld": "the links the store states now out of the nodes its caller names, and the links its caller keeps",
 	// FillScopes states the project of a node an earlier build stored with none: it locks and
 	// updates the rows of the nodes its caller names, reading of each only whether it carries a
 	// project already and its own made_at, made_by and cause, which the fact it states takes. The
