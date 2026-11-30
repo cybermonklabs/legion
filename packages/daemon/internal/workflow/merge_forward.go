@@ -516,6 +516,7 @@ func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, deployment pla
 	if pr == nil {
 		return nil, nil
 	}
+	issue = lateMergeForwardView(issue, stored, *pr)
 	asked, owed := record.OwedMergeForward(*pr, record.StandsAt(issue))
 	if !owed || launch <= asked.SentLaunch {
 		return nil, nil
@@ -937,8 +938,9 @@ func lostSlot(token claim.Token, deployment plan.Deployment) bool {
 // judged by: the issue, whether its tree lingers (record.TreeLingers) and the pull request the
 // message is about (mergeForwardPullRequest). It returns the issue and that pull request, with why
 // a message of step to role about the merge forward asked of head is no longer to be delivered
-// (leftMergeForwardAt), "" while it is; deployment is the roles of a step the reading daemon's
-// settings define, which its engine reads too. An issue the record does not hold is a nil issue,
+// (leftMergeForwardAt), "" while it is. A task at retro or merging is judged at its own phase.
+// deployment is the roles of a step the reading daemon's settings define, which its engine
+// reads too. An issue the record does not hold is a nil issue,
 // no pull request and no reason. The daemon's executor is its one caller: it reads the rule in one
 // transaction at each attempt of a row, just before it delivers (the daemon's mergeForwardMessage),
 // so the executor judges each queued row by this rule, and no row outlives the state it was written
@@ -962,7 +964,31 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, deployme
 	if err != nil {
 		return nil, nil, "", err
 	}
-	return issue, pr, leftMergeForwardAt(*issue, lingers, pr, deployment, role, token, step, head), nil
+	view := *issue
+	if pr != nil && record.InWorkflow(view) {
+		stored, err := store.Plan(ctx, tx, key, issue.Generation)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		view = lateMergeForwardView(view, stored, *pr)
+	}
+	return issue, pr, leftMergeForwardAt(view, lingers, pr, deployment, role, token, step, head), nil
+}
+
+// lateMergeForwardView reads an ongoing retro or merge on the pull request's own task. In
+// these phases another task can decide the aggregate standing without moving this work.
+func lateMergeForwardView(issue record.Issue, stored *record.StoredPlan, pr record.PullRequest) record.Issue {
+	if stored == nil || len(stored.Tasks) <= 1 {
+		return issue
+	}
+	s, ok := pullRequestScopeOn(issue, stored, pr)
+	if !ok || s.walk.State != record.TaskRunning && s.walk.State != record.TaskHeld {
+		return issue
+	}
+	if at := record.StandsAt(s.issue); at == phase.Retro || at == phase.Merging {
+		return s.issue
+	}
+	return issue
 }
 
 // mergeForwardPullRequest is the pull request of issue key a merge-forward message about pull

@@ -9,15 +9,17 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // planGiven is the plan an owner gave with register_plan, stored at the generation the route gave
 // it at: the issue's own, or 0 for an issue the daemon had not recorded, whose plan waits there for
-// the issue's first step. It has three parts, each its own function: the judgement of the version
-// (versionRefusal), its write (writeVersion), and what the write starts on a recorded issue
-// (afterVersion). Each refusal writes nothing. intake.ApplyFact runs this for every give, whatever
+// the issue's first step. It judges the version (versionRefusal), writes it (writeVersion),
+// starts any ready work (afterVersion), ends waits on its approval if the version makes a retro
+// or merge the acceptance (acceptWherePastSteps), and closes if no unfinished task is left
+// (leaveWhereDone). A refusal writes nothing. intake.ApplyFact runs this for every give, whatever
 // its id's mark, so a give is judged against the store as this transaction reads it: a version
 // refused while its task ran is taken when given again after stop_task, the owner's plan given
 // again at the generation the record holds meets the rules of a later version there, and a version
@@ -49,7 +51,80 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 	if err != nil || !given.recorded {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.afterVersion(ctx, tx, fact, given, written)
+	if err := e.afterVersion(ctx, tx, fact, given, written); err != nil {
+		return intake.Result{}, err
+	}
+	issue, err := e.store.Issue(ctx, tx, fact.Issue)
+	if err != nil || issue == nil || issue.Phase == phase.Done {
+		return intake.Result{}, err
+	}
+	stored, err := e.store.Plan(ctx, tx, fact.Issue, issue.Generation)
+	if err != nil || stored == nil || len(stored.Tasks) == 0 {
+		return intake.Result{}, err
+	}
+	if err := e.acceptWherePastSteps(ctx, tx, *issue, stored); err != nil {
+		return intake.Result{}, err
+	}
+	return intake.Result{}, e.leaveWhereDone(ctx, tx, *issue, stored)
+}
+
+// acceptWherePastSteps records the standing a version can change without moving a running task
+// or releasing a hold. If a retro or merge is now the acceptance, no later entry is needed to
+// end the waits on the issue's approval.
+func (e *Engine) acceptWherePastSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan) error {
+	for _, row := range stored.Tasks {
+		if row.State != record.TaskRunning && row.State != record.TaskHeld {
+			continue
+		}
+		if row.Place.Kind != record.PlaceRetro && row.Place.Kind != record.PlaceMerge {
+			continue
+		}
+		s := scopeOfRow(issue, stored, row, stored.Merging())
+		if !acceptsIssue(s) {
+			return nil
+		}
+		walks := walksOf(issue.Key, stored)
+		at, hold := derivedStanding(issue, walks, heldBeforeOver(walks))
+		if issue.Phase != at || !sameHold(issue.Hold, hold) {
+			// Use the aggregate as the old standing, so putStanding writes the new status too.
+			s.issue = issue
+			if _, err := e.putStanding(ctx, tx, &s, at, hold, stored); err != nil {
+				return err
+			}
+		}
+		acceptedAt := phase.Retro
+		if row.Place.Kind == record.PlaceMerge {
+			acceptedAt = phase.Merging
+		}
+		return e.endPendingOn(ctx, tx, issue.Key, movedAccepted(issue.Key, acceptedAt))
+	}
+	return nil
+}
+
+func sameHold(a, b *record.Hold) bool {
+	return a == b || a != nil && b != nil && *a == *b
+}
+
+// leaveWhereDone takes the done path when a version leaves only done or left tasks. It also
+// ends waits on the issue's approval request, since no later retro can end them.
+func (e *Engine) leaveWhereDone(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan) error {
+	if !otherTasksFinished(stored, "") {
+		return nil
+	}
+	s := scopeOfRow(issue, stored, stored.Tasks[0], stored.Merging())
+	status := PhaseStatus(phase.Done)
+	if err := e.status(ctx, tx, issue, status, ""); err != nil {
+		return err
+	}
+	s.issue.Status = status
+	closed, err := e.putScope(ctx, tx, &s)
+	if err != nil {
+		return err
+	}
+	if err := e.endPendingOn(ctx, tx, issue.Key, movedAccepted(issue.Key, phase.Done)); err != nil {
+		return err
+	}
+	return e.leave(ctx, tx, closed, "done")
 }
 
 // addGiver adds fact's giver to the givers of held, the version in force that fact gives again

@@ -3700,9 +3700,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// A parent whose last step is not the owner's acceptance moves into its retro by that step's
 	// pass or by a move back out of merging, and while any of the three holds on its acceptance
 	// holds it — an issue beneath it still in the workflow, a root that rests on its approval still
-	// in the workflow, an open Dispatch child of it — Legion holds it before its retro instead
-	// (retroHeld, holdBeforeRetro).
-	held, err := e.retroHeld(ctx, tx, issue, w, row.To)
+	// in the workflow, an open Dispatch child of it — Legion holds it before its accepting retro
+	// instead (retroHeld, holdBeforeRetro).
+	held, err := e.retroHeld(ctx, tx, s, row.To)
 	if err != nil {
 		return err
 	}
@@ -3714,10 +3714,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		return err
 	}
 	issue, w = s.issue, s.walk
-	// An issue the daemon moves into retro or merging is accepted (record.Accepted), so it leaves
-	// R1's first condition, and every step of another root that waits on it as an ancestor ends
-	// its wait (dispatch://INFRA-3320). A step that stands open on it stays open (R3).
-	if record.Accepted(issue) {
+	// A move into retro or merging that accepts the issue ends every wait of another root on
+	// its approval request (dispatch://INFRA-3320). A step that stands open on it stays open (R3).
+	if (row.To == phase.Retro || row.To == phase.Merging) && acceptsIssue(s) {
 		if err := e.endPendingOn(ctx, tx, issue.Key, movedAccepted(issue.Key, row.To)); err != nil {
 			return err
 		}
@@ -3758,12 +3757,13 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// starts the next role the same way: that role keeps its turn, its jobs, its process and its
 	// session, and the start waits for none of them.
 	// A pull request GitHub has already merged leaves the merger nothing to merge, so no merger is
-	// started for it and the merge closes the issue the moment it reaches merging. The close is
-	// closeMergedTelling's rather than a second transition's because a merged issue's close waits
-	// for the issues beneath it still in the workflow (for a root, the rest of its tree), and an
-	// issue that arrives there and waits must be told why: the notice its architect got at the
-	// merge could not say it, since the issue was elsewhere then. The move reads that fact by the
-	// one statement of merging's rule (record.MergedInMerging), at the phase it enters.
+	// started for it and the merge makes its task done the moment it reaches merging, and closes
+	// the issue at the last merge. The close is closeMergedTelling's rather than a second
+	// transition's because a merged issue's close waits for the issues beneath it still in the
+	// workflow (for a root, the rest of its tree), and an issue that arrives there and waits must
+	// be told why: the notice its architect got at the merge could not say it, since the task was
+	// elsewhere then. The move reads that fact by the one statement of merging's rule
+	// (record.MergedInMerging), at the phase it enters.
 	mergedAlready := record.MergedInMerging(pr, row.To)
 	// A merge GitHub has already made is one of two moves that start a step no phase worker's
 	// start begins: no merger runs it, so it starts here under the agent its step names

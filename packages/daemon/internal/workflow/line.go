@@ -240,14 +240,16 @@ func taskStanding(w Walk) (phase.Phase, *record.Hold) {
 // issue's hold. In this order:
 //
 //  1. Each task is done or left: done, with no hold.
-//  2. A task runs: the phase of the running task whose phase comes first in today's order
-//     (phase.Order), a step of a role the deployment defines at the place of implementing, with
-//     no hold. The slot (record.KeepsSlot), the Dispatch status (PhaseStatus) and the issue's work
-//     (record.AtWork) each read the issue's phase as one value, and each reads the least finished
-//     work: one task implementing and one in review keeps the slot and shows in_progress.
-//  3. No task runs, and a task is held or stopped: held, from the phase of the first such task in
-//     that order, for its hold's reason, task-stopped for a stopped task (taskStanding).
-//  4. Else each task that is not done waits: admitted.
+//  2. A task runs at a working step: the first such phase in phase.Order, a step of a role the
+//     deployment defines at the place of implementing, with no hold.
+//  3. A task is held or stopped before it is past its steps: held, from the first such phase
+//     in that order, for that task's hold reason, or task-stopped for a stopped task.
+//  4. A task still waits for its work to start: admitted.
+//  5. Every task is done, left, or at its retro or merge: the first running phase in that order
+//     (retro before merging), or if none runs, the first held or stopped phase with its hold.
+//
+// The slot (record.KeepsSlot), the Dispatch status (PhaseStatus) and the issue's acceptance
+// (record.Accepted) read this standing. An early retro or merge does not accept the issue.
 //
 // Of two tasks at one phase the first in task id order is taken. For one task it is where that
 // task stands (taskStanding). issues.phase so names the phase of no step but one: a reader that
@@ -257,10 +259,9 @@ func issuePhaseOfTasks(tasks []Walk) (phase.Phase, *record.Hold) {
 	return at, hold
 }
 
-// standingOfTasks is issuePhaseOfTasks with the index in tasks of the task whose standing decides
-// it: the running task taken, else the held or stopped task taken, else the first task that waits,
-// and the first task where each is done or left; -1 for no task. A refusal of a write that
-// disagrees with the tasks names that task (WriteIssue).
+// standingOfTasks is issuePhaseOfTasks with the index of the task whose standing decides it:
+// the first task if all are done or left, and -1 for no task. A refusal of a write that disagrees
+// with the tasks names that task (WriteIssue).
 func standingOfTasks(tasks []Walk) (phase.Phase, *record.Hold, int) {
 	running, holding := -1, -1
 	runner, holder, waiter, done := -1, -1, -1, -1
@@ -288,12 +289,16 @@ func standingOfTasks(tasks []Walk) (phase.Phase, *record.Hold, int) {
 		}
 	}
 	switch {
+	case runner >= 0 && !pastWorkingSteps(tasks[runner].State, tasks[runner].Place):
+		return runs, nil, runner
+	case holder >= 0 && !pastWorkingSteps(tasks[holder].State, tasks[holder].Place):
+		return phase.Held, hold, holder
+	case waiter >= 0:
+		return phase.Admitted, nil, waiter
 	case runner >= 0:
 		return runs, nil, runner
 	case holder >= 0:
 		return phase.Held, hold, holder
-	case waiter >= 0:
-		return phase.Admitted, nil, waiter
 	}
 	return phase.Done, nil, done
 }

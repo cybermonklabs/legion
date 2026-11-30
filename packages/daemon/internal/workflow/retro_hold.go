@@ -13,9 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// retroHeld is the first of the three holds on issue's acceptance that holds it (acceptanceHeld,
-// in R8's order) where issue moves into the retro (to) and its task's last step is not the owner's
-// sign-off, and no hold for every other move. A parent is accepted only once checks across the
+// retroHeld reads the first of the three holds on the issue's acceptance (acceptanceHeld).
+// It only checks a move into the task retro that accepts the issue (acceptsIssue), and only
+// if the task's last step is not the owner's sign-off. A parent is accepted only once checks across the
 // issues under it prove each of its requirements (dispatch://INFRA-3320 R8): after the issues
 // beneath it in its tree, the roots of any tree that rest on its approval, and its open Dispatch
 // children. The owner's sign-off is refused while any of them holds it (acceptanceHolds), so a
@@ -28,12 +28,15 @@ import (
 // place of the retro, which keeps no slot (record.KeepsSlot reads record.StandsAt), so the parent
 // holds none of the slots its children may need. An issue with no plan rows walks today's line
 // (todaysWalk), whose last step is the owner's sign-off, so it is never held so.
-func (e *Engine) retroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, to phase.Phase) (acceptanceHold, error) {
-	steps := w.steps()
+func (e *Engine) retroHeld(ctx context.Context, tx pgx.Tx, s TaskScope, to phase.Phase) (acceptanceHold, error) {
+	steps := s.walk.steps()
 	if to != phase.Retro || len(steps) == 0 || steps[len(steps)-1] == phase.Accepting {
 		return acceptanceHold{}, nil
 	}
-	return e.acceptanceHeld(ctx, tx, issue)
+	if !acceptsIssue(s) {
+		return acceptanceHold{}, nil
+	}
+	return e.acceptanceHeld(ctx, tx, s.issue)
 }
 
 // retroHeldNotice tells the owner of parent that Legion holds it before its retro while held, the
@@ -284,8 +287,8 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	if err := e.status(ctx, tx, parent, status, ""); err != nil {
 		return false, err
 	}
-	// The task held with its parent at its retro runs again there (releaseTask, the scope's release
-	// of its own task), as the parent does: the release moves no task.
+	// The task held at its retro runs again there (releaseTask, the scope's release of its own
+	// task): the release moves no task.
 	if err := e.releaseTask(ctx, tx, &s); err != nil {
 		return false, err
 	}

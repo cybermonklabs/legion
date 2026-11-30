@@ -900,9 +900,8 @@ func (i Issue) WorkingPhase() phase.Phase {
 // owner, whose claim is the tree's architect's and names no agent of the issue; at a retro the
 // agent of the task's last step of the type implementation; and the role's own name where no
 // step's agent works the place (a merge, a retro with no such step, an issue with no plan rows),
-// as the role's own claim token names it (claim.Agent). Held says the step is held: its issue is
-// held, which holds each step the issue runs, or its own task is held (TaskHeld, the row's
-// pods.RunningRow.Held).
+// as the role's own claim token names it (claim.Agent). Held says the step is held by its own
+// task (TaskHeld, the row's pods.RunningRow.Held) or by a hold of the issue that reaches it.
 //
 // register_plan's answer names where each running task of a plan stands from it too
 // (StoredPlan.Running), which fills Task, Place and Role, what that answer names, and leaves the
@@ -917,21 +916,18 @@ type RunningStep struct {
 }
 
 // RunningOf is the running steps of issue (Issue.Running) from the read of its run's plan rows
-// (pods.RunningColumn, pods.DecodeRunning): none where the issue stands at no step
-// (standsAtStep: at admitted, awaiting_person, awaiting_children and done, whatever place its task
-// keeps); where planned, one for each of rows, in their order, which is the tasks' id order, and
-// which hold no step that waits for its agent (PlanTask.StepWait); and where the run has no plan
-// rows, the one step of the task default it walks on today's line (plan.DefaultTask, phase.Order),
-// at the phase it works (WorkingPhase, the phase its hold is from while it is held) and that
-// phase's place on the line, with the role of that phase. Each is held while the issue is held, and
-// a step of plan rows also while its own task is held (TaskHeld): a held task stands at its place
-// as the running task of a held issue does, so its step reads as that step read. It is the one
-// reading of a running step: the issue's own read (scanIssue), the read of the running steps alone
-// (Postgres.RunningSteps), each read of an issue's pod (IssueStanding) and the read of the step a
-// stop of a run with no plan rows ended (Postgres.StoppedStep) read through it.
+// (pods.RunningColumn, pods.DecodeRunning). A planned issue at admitted has only the retros and
+// merges already running; a hold from a working phase does not hold another task's retro or
+// merge. At awaiting_person, awaiting_children and done there are no steps. Other planned issues
+// read one step for each row, in task id order, excluding steps waiting for their agents
+// (PlanTask.StepWait). A run with no plan rows reads its step on today's line (plan.DefaultTask,
+// phase.Order), from the phase it works (WorkingPhase), with the role of that phase, held
+// while the issue is held. The issue's own read (scanIssue), reads of its pod (IssueStanding)
+// and of its running steps alone (Postgres.RunningSteps), and the read of the step a stop of a
+// run with no plan rows ended (Postgres.StoppedStep) all use this reading.
 func RunningOf(issue Issue, planned bool, rows []pods.RunningRow) []RunningStep {
 	at := issue.WorkingPhase()
-	if !standsAtStep(at) {
+	if !standsAtStep(at) && !(planned && issue.Phase == phase.Admitted) {
 		return nil
 	}
 	held := issue.Hold != nil
@@ -945,17 +941,20 @@ func RunningOf(issue Issue, planned bool, rows []pods.RunningRow) []RunningStep 
 	var steps []RunningStep
 	for _, row := range rows {
 		step := stepOfRow(row)
-		step.Held = held || row.Held
+		late := step.Phase == phase.Retro || step.Phase == phase.Merging
+		if issue.Phase == phase.Admitted && !late {
+			continue
+		}
+		step.Held = row.Held || held && (!late || step.Phase == at)
 		steps = append(steps, step)
 	}
 	return steps
 }
 
 // standsAtStep says whether an issue that works p (WorkingPhase) stands at a step of its task, and
-// so has running steps: a step phase of today's line, its retro or its merge (phase.Order), and a
-// step of a role the deployment defines (phase.Step). An issue at admitted has not started its
-// task, one at awaiting_person or awaiting_children waits with no step of its own under way, and
-// one at done has left its task.
+// so has running steps: a step phase of today's line, its retro or its merge (phase.Order), and
+// a step of a role the deployment defines (phase.Step). An issue at admitted can still run
+// a planned task's retro or merge; RunningOf reads that case separately.
 func standsAtStep(p phase.Phase) bool {
 	return p == phase.Step || slices.Contains(phase.Order, p)
 }
@@ -4482,8 +4481,10 @@ func (i Issue) CarriesRun() bool { return i.Phase != phase.Admitted && i.Phase !
 
 // HoldsQueued says whether work of role queued for phase queuedFor — a start, an owed start, or the
 // task a start delivers — is the work of the place the issue stands at now: the issue stands in
-// queuedFor and, at the phase step, at a step of role (StepIsOf). Every role a deployment defines
-// runs as step, so a start or a task queued for the step of one role names a phase that still
+// queuedFor and, at the phase step, at a step of role (StepIsOf). A running retro or merge
+// can also stand beside another task that decides the issue's phase: in that case its own
+// running step holds the work. Every role a deployment defines runs as step, so a start or
+// a task queued for the step of one role names a phase that still
 // reads the same while the task stands at the step of another; the role is what tells the two
 // apart. At step the role names the step: a role runs at most one step of a task, since a plan, an
 // owner's or a project's default steps, that names a role at two steps is refused (plan.Supported),
@@ -4498,7 +4499,15 @@ func (i Issue) CarriesRun() bool { return i.Phase != phase.Admitted && i.Phase !
 // chooses for all of them but one: a start that brings a role back and hands it nothing, which is
 // held to its phase alone (HoldsStart, BroughtBackHolds).
 func (i Issue) HoldsQueued(role claim.Role, queuedFor phase.Phase) bool {
-	return i.Phase == queuedFor && i.StepIsOf(role)
+	if i.Phase == queuedFor {
+		return i.StepIsOf(role)
+	}
+	if queuedFor != phase.Retro && queuedFor != phase.Merging {
+		return false
+	}
+	return slices.ContainsFunc(i.Running, func(step RunningStep) bool {
+		return !step.Held && step.Phase == queuedFor && step.Role == role
+	})
 }
 
 // HoldsStart says whether the outbox's start row start is the work of the place the issue stands

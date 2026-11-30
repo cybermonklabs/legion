@@ -62,10 +62,14 @@ var runningStepsReaders = map[readerSite]roleForReader{
 	{file: "internal/record/observed.go", fn: "ObservationOf"}: {calls: 1, tests: []string{"TestTheServedStateNamesTheRunningDeploymentRole"}},
 	{file: "internal/record/outbox.go", fn: "MergeForwardWorker"}: {calls: 1, tests: []string{
 		"TestClaimOwedAtAStepIsNothingWhileAMergeForwardHoldsTheStepsRole"}},
+	{file: "internal/record/project.go", fn: "acceptedAncestorHolding"}: {calls: 1, tests: []string{
+		"TestALastMergeWaitsForAnAdmittedChildThatStillRunsItsMerge"}},
 	{file: "internal/record/record.go", fn: "IssueStanding"}:     {calls: 1, tests: []string{"TestTheIdleViewReadsEachRunningStep"}},
 	{file: "internal/record/record.go", fn: "Issue.RunningAt"}:   {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
 	{file: "internal/record/record.go", fn: "Issue.StepOfAgent"}: {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
 	{file: "internal/record/record.go", fn: "Issue.StepIsOf"}:    {calls: 1, tests: []string{"TestADeploymentRoleReportsWithAVerdictAndACommit"}},
+	{file: "internal/record/record.go", fn: "Issue.HoldsQueued"}: {calls: 1, tests: []string{
+		"TestAnEarlyRetroAndMergeKeepRunningWhileTheIssueIsHeldOrAdmitted"}},
 	{file: "internal/record/store.go", fn: "scanIssue"}: {calls: 1, tests: []string{
 		"TestAnIssueReadsEachOfItsRunningSteps", "TestTheRunningStepOfAnIssueOfOneTaskIsTheBasesOpenRoleInEveryPhase"}},
 	{file: "internal/workflow/architect_start.go", fn: "writeCarriedPhase"}: {calls: 1, tests: []string{

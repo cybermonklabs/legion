@@ -22,6 +22,39 @@ func needsDone(stored *record.StoredPlan, task record.PlanTask) bool {
 	return true
 }
 
+// lastToFinish says whether the end of s's task ends the issue. Every other task in the
+// current plan must be done or left. A run with no plan rows has only the issue's own walk.
+func (e *Engine) lastToFinish(ctx context.Context, tx pgx.Tx, s TaskScope) (bool, error) {
+	if s.plan == nil {
+		return true, nil
+	}
+	stored, err := e.store.Plan(ctx, tx, s.issue.Key, s.issue.Generation)
+	if err != nil {
+		return false, err
+	}
+	return otherTasksFinished(stored, s.walk.Task), nil
+}
+
+func otherTasksFinished(stored *record.StoredPlan, task string) bool {
+	return stored == nil || !slices.ContainsFunc(stored.Tasks, func(row record.PlanTask) bool {
+		return row.Task != task && row.State != record.TaskDone && row.State != record.TaskLeft
+	})
+}
+
+// acceptsIssue says whether s's retro follows every task's working steps. Each other task
+// must be done, left, or at its retro or merge. A held or stopped task at a step still has
+// work to do. With no plan rows there is only the issue's own retro.
+func acceptsIssue(s TaskScope) bool {
+	return s.plan == nil || !slices.ContainsFunc(s.plan.Tasks, func(row record.PlanTask) bool {
+		return row.Task != s.walk.Task && !pastWorkingSteps(row.State, row.Place)
+	})
+}
+
+func pastWorkingSteps(state record.TaskState, place record.TaskPlace) bool {
+	return state == record.TaskDone || state == record.TaskLeft ||
+		place.Kind == record.PlaceRetro || place.Kind == record.PlaceMerge
+}
+
 // tasksWaitingOn is each task of stored, the plan of a run, that needs task, directly or through
 // other tasks, and is neither done nor left, in task id order: the tasks a stop of task holds,
 // while each other task goes on (taskStopped). None for no plan.

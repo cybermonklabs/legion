@@ -435,9 +435,9 @@ func AcceptedAncestor(issue Issue, byKey map[string]Issue) string {
 }
 
 // HeldUnderAccepted says whether the daemon is itself holding issue where it stands because an
-// ancestor of it has already been accepted (AcceptedAncestor): it stands at phase.Admitted, so
-// nothing of it has started, and the line will offer it no slot while that ancestor stands in
-// retro or merging (Waiting). It is one rule with two readers that must agree exactly: OpenBeneath leaves such an
+// ancestor of it has already been accepted (AcceptedAncestor): it stands at phase.Admitted with
+// no running step, and the line will offer it no slot while that ancestor stands in retro or
+// merging (Waiting). It is one rule with two readers that must agree exactly: OpenBeneath leaves such an
 // issue out too, so the ancestor's own acceptance and close are not deadlocked by the issue its
 // hold stopped. The hold never outlives the ancestor that caused it: once that ancestor closes,
 // the line reads this rule again and finds no hold, so the issue starts in its running tree; and
@@ -455,7 +455,7 @@ func HeldUnderAccepted(issue Issue, byKey map[string]Issue) bool {
 // the rule and then walking the chain a second time for the ancestor's name. byKey is the
 // records the chain is walked over (Ancestors).
 func acceptedAncestorHolding(issue Issue, byKey map[string]Issue) string {
-	if issue.Phase != phase.Admitted {
+	if issue.Phase != phase.Admitted || len(issue.Running) != 0 {
 		return ""
 	}
 	return AcceptedAncestor(issue, byKey)

@@ -1,0 +1,520 @@
+package workflow
+
+import (
+	"context"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+var (
+	atRetro = record.TaskPlace{Kind: record.PlaceRetro}
+	atMerge = record.TaskPlace{Kind: record.PlaceMerge}
+)
+
+// seedMergingPair puts two independent tasks on their own branches. Task a takes the issue's
+// branch and existing pull request, and b gets pull request #45.
+func seedMergingPair(t *testing.T, pool *pgxpool.Pool, issue record.Issue, a, b record.TaskPlace, others ...planTask) {
+	t.Helper()
+	seedTasks(t, pool, issue.Key, issue.Generation, append([]planTask{
+		{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting},
+		{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting},
+	}, others...)...)
+	var branch string
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		store := record.NewStore()
+		if _, err := store.AssignTaskBranch(t.Context(), tx, issue.Key, issue.Generation, "a"); err != nil {
+			return err
+		}
+		var err error
+		branch, err = store.AssignTaskBranch(t.Context(), tx, issue.Key, issue.Generation, "b")
+		if err != nil {
+			return err
+		}
+		if err := store.MoveTask(t.Context(), tx, issue.Key, issue.Generation, "a", a, record.TaskRunning); err != nil {
+			return err
+		}
+		return store.MoveTask(t.Context(), tx, issue.Key, issue.Generation, "b", b, record.TaskRunning)
+	})
+	seedPR(t, pool, record.PullRequest{Issue: issue.Key, State: record.PullRequestOpen, Repo: issue.GitHubRepo,
+		Number: 45, Branch: branch, HeadSHA: "head-b", Failing: []string{}})
+}
+
+// completeTaskAct passes the task's current step or retro with the pull request of its own branch.
+func completeTaskAct(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, trigger TriggerKind) {
+	t.Helper()
+	onTask(t, pool, engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		pr, err := engine.pullRequestByBranch(ctx, tx, s.issue.GitHubRepo, s.walk.Branch)
+		if err != nil {
+			return err
+		}
+		row, err := engine.phaseRow(ctx, tx, key, s.walk.RoleAt(s.walk.Place))
+		if err != nil {
+			return err
+		}
+		return engine.transition(ctx, tx, s, trigger, record.TaskPlace{}, row, pr, "")
+	})
+}
+
+// assertPassedAct checks that the step record ends the named task's retro or merge as passed.
+func assertPassedAct(t *testing.T, pool *pgxpool.Pool, key, task, kind string) {
+	t.Helper()
+	for _, write := range stepWrites(t, pool, key) {
+		if write.Task == task && write.Kind == kind && isEnd(write) && *write.Result == "passed" {
+			return
+		}
+	}
+	t.Errorf("the step records of %s do not end task %s's %s as passed", key, task, kind)
+}
+
+func assertNoClose(t *testing.T, pool *pgxpool.Pool, key string) {
+	t.Helper()
+	for _, write := range statusWrites(t, pool, key) {
+		t.Errorf("status write for %s: %+v, want none for a non-final merge", key, write)
+	}
+	for _, op := range []string{"issue_close", "suspend"} {
+		if rows := superviseRowsOf(t, pool, key, op); len(rows) != 0 {
+			t.Errorf("the %s rows of %s = %+v, want none", op, key, rows)
+		}
+	}
+	if rows := issueSuspensions(t, pool, key); len(rows) != 0 {
+		t.Errorf("the issue_suspend rows of %s = %v, want none", key, rows)
+	}
+	if rows := issueOutboxOf(t, pool, key, string(record.OutboxKindLingerClose)); len(rows) != 0 {
+		t.Errorf("the linger_close rows of %s = %d, want none", key, len(rows))
+	}
+	if check := productionCheck(t, pool, key); check != nil {
+		t.Errorf("the production check of %s = %+v, want none", key, check)
+	}
+}
+
+// An early merge makes only its task done, even in a lingering tree. The control omits the
+// last-task check: the running tree waits for its child, and the lingering tree writes a close.
+func TestTheMergeOfOneTaskMakesItDoneAndTheIssueGoesOn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		lingers bool
+	}{
+		{"runs", false},
+		{"lingers", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := definingAgents(returnEngine())
+			var issue record.Issue
+			number := 42
+			if tc.lingers {
+				until := stepClock.Add(time.Hour)
+				seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+					Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1})
+				issue = stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+				seedChildPR(t, pool, record.PullRequestOpen)
+				number = 43
+			} else {
+				issue = stepRoot(t, pool, phase.Implementing)
+				stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+			}
+			seedMergingPair(t, pool, issue, atMerge, stepPlace(1))
+			before := tasksOf(t, pool, engine, issue.Key)["b"]
+			mustTake(t, "merge a's pull request", applyFacts(t, pool, engine)("merged-a",
+				intake.PullRequestMerged{Repo: issue.GitHubRepo, Number: number, MergeSHA: "merge-a"}))
+
+			tasks := tasksOf(t, pool, engine, issue.Key)
+			assertTask(t, tasks, "a", record.TaskDone, atMerge)
+			if !reflect.DeepEqual(tasks["b"], before) {
+				t.Errorf("task b after a's merge = %+v, want %+v", tasks["b"], before)
+			}
+			if got := issueOf(t, pool, engine, issue.Key); got.Phase != phase.Implementing || got.Hold != nil || got.Status != issue.Status {
+				t.Errorf("%s after a's merge stands in %s (hold %+v) with status %q, want implementing with status %q", issue.Key, got.Phase, got.Hold, got.Status, issue.Status)
+			}
+			assertPassedAct(t, pool, issue.Key, "a", record.PlaceMerge)
+			assertNoClose(t, pool, issue.Key)
+			if notices := noticesOfKind(t, pool, issue.Tree, "child-closed"); len(notices) != 0 {
+				t.Errorf("child-closed notices for %s = %+v, want none", issue.Tree, notices)
+			}
+			if containsNotice(noticeKinds(t, pool, issue.Key), "child-closed") {
+				t.Errorf("the notices of %s include child-closed, want none", issue.Key)
+			}
+		})
+	}
+}
+
+// Only the merge that finishes an issue waits for the issues beneath it. The controls are a
+// wait on every merge, which leaves a at its merge, and no wait, which finishes b too soon.
+func TestOnlyTheLastMergeWaitsForTheIssuesBeneath(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := definingAgents(returnEngine())
+	root := stepRoot(t, pool, phase.Retro)
+	stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+	seedMergingPair(t, pool, root, atMerge, atRetro)
+	apply := applyFacts(t, pool, engine)
+
+	mustTake(t, "merge a's pull request", apply("merged-a", intake.PullRequestMerged{Repo: root.GitHubRepo, Number: 42, MergeSHA: "merge-a"}))
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "a", record.TaskDone, atMerge)
+	assertTask(t, tasks, "b", record.TaskRunning, atRetro)
+	if notices := noticesOfKind(t, pool, root.Key, "pr-merged"); len(notices) != 0 {
+		t.Fatalf("pr-merged notices after a's merge = %+v, want none", notices)
+	}
+
+	completeTaskAct(t, pool, engine, root.Key, "b", TriggerRetroCompleted)
+	assertPassedAct(t, pool, root.Key, "b", record.PlaceRetro)
+	assertTask(t, tasksOf(t, pool, engine, root.Key), "b", record.TaskRunning, atMerge)
+	mustTake(t, "merge b's pull request", apply("merged-b", intake.PullRequestMerged{Repo: root.GitHubRepo, Number: 45, MergeSHA: "merge-b"}))
+
+	assertTask(t, tasksOf(t, pool, engine, root.Key), "b", record.TaskRunning, atMerge)
+	if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Merging {
+		t.Fatalf("%s after b's merge stands in %s, want merging while its child runs", root.Key, got.Phase)
+	}
+	if notices := noticesOfKind(t, pool, root.Key, "pr-merged"); len(notices) != 1 {
+		t.Fatalf("pr-merged notices after b's merge = %+v, want one for the wait", notices)
+	}
+
+	childLeavesDone(t, pool, engine)
+	// closeAwaitingMerge still reads the issue's single merging pull request. This plan has two.
+	assertTask(t, tasksOf(t, pool, engine, root.Key), "b", record.TaskRunning, atMerge)
+}
+
+// When the last merge would close the tree, an admitted child with its own merge under way
+// still keeps the tree open. The control treats all admitted children as unstarted and closes
+// the tree, stopping the work of the child's merger.
+func TestALastMergeWaitsForAnAdmittedChildThatStillRunsItsMerge(t *testing.T) {
+	t.Parallel()
+	for _, state := range []record.TaskState{record.TaskRunning, record.TaskHeld} {
+		t.Run(string(state), func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := definingAgents(returnEngine())
+			root := stepRoot(t, pool, phase.Merging)
+			child := stepChild(t, pool, heldParentChild, phase.Admitted, nil)
+			seedTasks(t, pool, child.Key, child.Generation,
+				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: state, place: atMerge},
+				planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, needs: []string{"b"}, state: record.TaskWaiting})
+			if _, err := pool.Exec(t.Context(), `update plan_tasks set merges = true where issue = $1 and generation = $2 and task = 'b'`, child.Key, child.Generation); err != nil {
+				t.Fatal(err)
+			}
+
+			mustTake(t, "merge the root while its child is admitted", applyFacts(t, pool, engine)("merged-root",
+				intake.PullRequestMerged{Repo: root.GitHubRepo, Number: 42, MergeSHA: "merge-root"}))
+			after := issueOf(t, pool, engine, root.Key)
+			if after.Phase != phase.Merging || after.Lingers() {
+				t.Fatalf("the root stands at %s (lingers %t), want merging until the admitted child's work finishes", after.Phase, after.Lingers())
+			}
+			assertTask(t, tasksOf(t, pool, engine, child.Key), "b", state, atMerge)
+		})
+	}
+}
+
+// An early retro and merge keep their running step and their claim's work even when another task
+// makes the issue held or admitted. The old standing yields retro/merging too early; fencing
+// starts and deliveries by that aggregate phase instead of the running step drops b's work.
+func TestAnEarlyRetroAndMergeKeepRunningWhileTheIssueIsHeldOrAdmitted(t *testing.T) {
+	t.Parallel()
+	t.Run("held at a step", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := definingAgents(returnEngine())
+		root := stepRoot(t, pool, phase.Implementing)
+		seedMergingPair(t, pool, root, stepPlace(1), stepPlace(1))
+		apply := applyFacts(t, pool, engine)
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return engine.store.HoldTask(t.Context(), tx, root.Key, root.Generation, "a", "")
+		})
+
+		completeTaskAct(t, pool, engine, root.Key, "b", TriggerImplementationReady)
+		assertIssueAt(t, pool, engine, root.Key, phase.Held, &record.Hold{From: phase.Implementing})
+		assertActContinues(t, pool, engine, root.Key, atRetro, phase.Retro, claim.RoleImplementer, "impl-b")
+		completeTaskAct(t, pool, engine, root.Key, "b", TriggerRetroCompleted)
+		assertPassedAct(t, pool, root.Key, "b", record.PlaceRetro)
+		assertIssueAt(t, pool, engine, root.Key, phase.Held, &record.Hold{From: phase.Implementing})
+		merge := assertActContinues(t, pool, engine, root.Key, atMerge, phase.Merging, claim.RoleMerger, "merger")
+
+		mustTake(t, "retry a's held step", apply("retry-a", intake.RetryOrEscalate{Issue: root.Key, Task: "a", Decision: intake.RetryDecision}))
+		completeTaskAct(t, pool, engine, root.Key, "a", TriggerImplementationReady)
+		assertIssueAt(t, pool, engine, root.Key, phase.Retro, nil)
+		assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, atRetro)
+		if after := assertActContinues(t, pool, engine, root.Key, atMerge, phase.Merging, claim.RoleMerger, "merger"); !reflect.DeepEqual(after, merge) {
+			t.Fatal("retrying a replaced b's merger start")
+		}
+	})
+
+	t.Run("waiting for b to merge", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := definingAgents(returnEngine())
+		root := stepRoot(t, pool, phase.Implementing)
+		seedMergingPair(t, pool, root, atMerge, stepPlace(1),
+			planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, needs: []string{"b"}, state: record.TaskWaiting})
+		// A task another one needs merges only if its plan says so explicitly.
+		if _, err := pool.Exec(t.Context(), `update plan_tasks set merges = true where issue = $1 and generation = $2 and task = 'b'`, root.Key, root.Generation); err != nil {
+			t.Fatal(err)
+		}
+		apply := applyFacts(t, pool, engine)
+		mustTake(t, "merge a before b's retro", apply("merged-a", intake.PullRequestMerged{Repo: root.GitHubRepo, Number: 42, MergeSHA: "merge-a"}))
+		completeTaskAct(t, pool, engine, root.Key, "b", TriggerImplementationReady)
+		// On entry to merging, a confirmed conflict asks b's merger, not anyone on c.
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			pr, err := engine.store.PullRequestOfTask(t.Context(), tx, root.Key, "b")
+			if err != nil {
+				return err
+			}
+			pr.Base, pr.ConflictingHead = "main", pr.HeadSHA
+			return engine.store.PutPullRequest(t.Context(), tx, *pr)
+		})
+		completeTaskAct(t, pool, engine, root.Key, "b", TriggerRetroCompleted)
+		assertTask(t, tasksOf(t, pool, engine, root.Key), "c", record.TaskWaiting, record.TaskPlace{})
+		assertIssueAt(t, pool, engine, root.Key, phase.Admitted, nil)
+		assertActContinues(t, pool, engine, root.Key, atMerge, phase.Merging, claim.RoleMerger, "merger")
+		messages := mergeForwardMessages(t, pool)
+		if len(messages) != 1 || messages[0].PullRequest != 45 || messages[0].Role != claim.RoleMerger || messages[0].Step != record.MergeForwardAsk {
+			t.Fatalf("merge-forward messages = %+v, want an ask of b's merger on #45", messages)
+		}
+		ask := messages[0]
+		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+			_, _, why, err := MergeForwardAt(ctx, engine.store, tx, engine.cfg.Deployment, root.Key, ask.PullRequest, ask.Role, ask.Claim, ask.Step, ask.Head)
+			if err == nil && why != "" {
+				t.Errorf("b's merge-forward ask is fenced out while c waits: %s", why)
+			}
+			return err
+		})
+		// A delivery to launch 1 must not leave the next launch without b's ask.
+		askRowEnds(t, pool, engine, true, 1, 2)
+		messages = mergeForwardMessages(t, pool)
+		if len(messages) != 1 || messages[0].PullRequest != 45 || messages[0].SentLaunch != 2 || messages[0].Phase != phase.Merging {
+			t.Errorf("b's merge-forward ask after launch 1 was told = %+v, want #45 in merging for launch 2", messages)
+		}
+
+		mustTake(t, "merge b while c waits", apply("merged-b", intake.PullRequestMerged{Repo: root.GitHubRepo, Number: 45, MergeSHA: "merge-b"}))
+		tasks := tasksOf(t, pool, engine, root.Key)
+		assertTask(t, tasks, "b", record.TaskDone, atMerge)
+		assertTask(t, tasks, "c", record.TaskRunning, stepPlace(1))
+		assertPassedAct(t, pool, root.Key, "b", record.PlaceMerge)
+	})
+}
+
+func assertIssueAt(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, at phase.Phase, hold *record.Hold) {
+	t.Helper()
+	got := issueOf(t, pool, engine, key)
+	if got.Phase != at || !reflect.DeepEqual(got.Hold, hold) {
+		t.Errorf("%s stands at %s with hold %+v, want %s with hold %+v", key, got.Phase, got.Hold, at, hold)
+	}
+}
+
+func assertActContinues(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, place record.TaskPlace, at phase.Phase, role claim.Role, agent claim.Agent) record.SuperviseRequest {
+	t.Helper()
+	assertTask(t, tasksOf(t, pool, engine, key), "b", record.TaskRunning, place)
+	issue := issueOf(t, pool, engine, key)
+	starts := startsIn(t, pool, key, role, at)
+	if len(starts) != 1 {
+		t.Fatalf("task b's %s starts = %+v, want exactly one", at, starts)
+	}
+	start := starts[0]
+	assertStartOf(t, start, key, "b", agent)
+	if step, ok := issue.StepOfAgent(agent); !ok || step.Held || step.Task != "b" || step.Phase != at {
+		t.Errorf("task b's %s running step for %s = %+v (found %t), want it unheld", at, agent, step, ok)
+	}
+	if !issue.HoldsStart(start) || !record.DeliveryHolds(&issue, role, supervise.Delivery{Phase: at, Generation: issue.Generation}) {
+		t.Errorf("task b's %s work is fenced out while the issue is %s", at, issue.Phase)
+	}
+	if len(issueSuspensions(t, pool, key)) != 0 {
+		t.Errorf("%s was suspended while b ran at %s", key, at)
+	}
+	for _, op := range []string{"step_stop", "suspend"} {
+		for _, stop := range superviseRowsOf(t, pool, key, op) {
+			if stop.Claim == start.Claim || stop.Claim == "" && (stop.Role == "" || stop.Role == role) {
+				t.Errorf("task b's %s claim was stopped: %+v", at, stop)
+			}
+		}
+	}
+	return start
+}
+
+// seedRetroWait gives a separate root a pending request on basis. A root outside the workflow
+// does not hold the retro, but its retained pending step still needs to end at acceptance.
+func seedRetroWait(t *testing.T, pool *pgxpool.Pool, basis string, live bool) string {
+	t.Helper()
+	const key = "LEGION-300"
+	at, status := phase.Done, "backlog"
+	if live {
+		at, status = phase.Admitted, "in_progress"
+	}
+	seedIssue(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: key, Project: "LEGION", Title: "resting root", Phase: at, Generation: 1, Status: status, Rank: "V",
+		HandedOver: true, LastDispatchSeq: 1, ViewOf: basis})
+	seedTreeLifecycle(t, pool, key)
+	seedArchitectClaim(t, pool, key)
+	waiting := pendingBasis()
+	waiting.Issue, waiting.RegisteredAt = basis, stepClock
+	waiting.Serves = []string{"dispatch://" + basis + "/spec#b-r1@v4"}
+	seedGate(t, pool, record.PendOnBasis(record.DesignGate{Issue: key, ArtifactID: gateDoc, LatestVersion: 4}, *waiting, waiting.Pending.Ask))
+	return key
+}
+
+func assertRetroWait(t *testing.T, pool *pgxpool.Pool, root string, waiting bool) {
+	t.Helper()
+	gate := gatesOf(t, pool, root)[record.DesignStepSpec]
+	if gate.PendingOnBasis() != waiting || (waiting && gate.Basis.Pending.Ask != "ask-100") {
+		t.Fatalf("the spec step of %s waits on the acceptance: %t, want %t", root, gate.PendingOnBasis(), waiting)
+	}
+	if record.GateOpen(gate) {
+		t.Fatalf("the spec step of %s opened when only its wait should change", root)
+	}
+}
+
+func assertTaskRetroHeld(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string) {
+	t.Helper()
+	tasks := tasksOf(t, pool, engine, key)
+	assertTask(t, tasks, task, record.TaskHeld, atRetro)
+	if got := tasks[task].HoldReason; got != record.HoldForChildren {
+		t.Fatalf("task %s's retro is held for %q, want %q", task, got, record.HoldForChildren)
+	}
+	assertNothingStarted(t, pool, key, task, atRetro)
+}
+
+// The last task to enter retro is the acceptance when every other task is done, left, or at its
+// retro or merge. Earlier retros start without holds and leave pending waits intact. Removing
+// the last unfinished task after another task's early retro and merge ends the wait at close.
+// The controls check an ungated retro hold, using the close test for acceptance, and a version
+// close that leaves the resting root waiting.
+// When removal makes an already running retro the acceptance, the control omits ending the wait
+// after the version; the resting root then keeps waiting even though all working steps are past.
+func TestOnlyTheLastTasksRetroIsTheIssuesAcceptance(t *testing.T) {
+	t.Parallel()
+	fixture := func(t *testing.T, pair bool, aAt record.TaskPlace, live, pending bool) (*pgxpool.Pool, *Engine, record.Issue, string) {
+		t.Helper()
+		pool := migratedPool(t)
+		engine := definingAgents(gatedStepEngine(config.DesignGateRootIssues, nil))
+		root := stepRoot(t, pool, phase.Implementing)
+		if pair {
+			seedMergingPair(t, pool, root, aAt, stepPlace(1))
+		} else {
+			seedTasks(t, pool, root.Key, root.Generation,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)})
+		}
+		seedMirrorChild(t, pool, heldParentNeverReleased, "backlog", root.Key)
+		var resting string
+		if pending {
+			resting = seedRetroWait(t, pool, root.Key, live)
+			assertRetroWait(t, pool, resting, true)
+		}
+		return pool, engine, root, resting
+	}
+
+	t.Run("only the last retro holds and ends the wait", func(t *testing.T) {
+		pool, engine, root, resting := fixture(t, true, stepPlace(1), false, true)
+		taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+		assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, atRetro)
+		if got := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Retro); len(got) != 1 {
+			t.Fatalf("starts after a enters retro = %+v, want one", got)
+		}
+		if got := noticesOfKind(t, pool, root.Key, "retro-held"); len(got) != 0 {
+			t.Fatalf("holds after a enters retro = %+v, want none", got)
+		}
+		assertRetroWait(t, pool, resting, true)
+		taskMoves(t, pool, engine, root.Key, "a", TriggerRetroCompleted, "")
+		assertRetroWait(t, pool, resting, true)
+		mustTake(t, "merge a's pull request", applyFacts(t, pool, engine)("merged-a",
+			intake.PullRequestMerged{Repo: root.GitHubRepo, Number: 42, MergeSHA: "merge-a"}))
+		assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskDone, atMerge)
+
+		taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
+		assertTaskRetroHeld(t, pool, engine, root.Key, "b")
+		assertRetroWait(t, pool, resting, true)
+		if got := noticesOfKind(t, pool, root.Key, "retro-held"); len(got) != 1 {
+			t.Fatalf("holds after b enters retro = %+v, want one", got)
+		}
+
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return engine.store.PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: heldParentNeverReleased,
+				Project: root.Project, Seq: 2, Status: record.Carry("done"), Parent: record.Carry(root.Key)})
+		})
+		onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, current record.Issue) error {
+			started, err := engine.StartHeldRetro(ctx, tx, current)
+			if err == nil && !started {
+				t.Error("closing the Dispatch child did not start the held retro")
+			}
+			return err
+		})
+		tasks := tasksOf(t, pool, engine, root.Key)
+		assertTask(t, tasks, "a", record.TaskDone, atMerge)
+		assertTask(t, tasks, "b", record.TaskRunning, atRetro)
+		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), root.Key, "b", "impl-b")
+		assertRetroWait(t, pool, resting, false)
+	})
+
+	t.Run("another task is still at its merge", func(t *testing.T) {
+		pool, engine, root, _ := fixture(t, true, atMerge, false, false)
+		taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
+		assertTaskRetroHeld(t, pool, engine, root.Key, "b")
+		assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, atMerge)
+	})
+
+	t.Run("one task", func(t *testing.T) {
+		pool, engine, root, _ := fixture(t, false, record.TaskPlace{}, false, false)
+		taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+		heldBeforeItsRetro(t, pool, engine, root.Key, "with an open Dispatch child")
+	})
+
+	for _, closeByVersion := range []bool{false, true} {
+		name := "another task is held at a step"
+		if closeByVersion {
+			name = "a version closes the issue"
+		}
+		t.Run(name, func(t *testing.T) {
+			pool, engine, root, resting := fixture(t, true, stepPlace(1), true, true)
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return engine.store.HoldTask(t.Context(), tx, root.Key, root.Generation, "a", record.HoldEscalated)
+			})
+			taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
+			assertTask(t, tasksOf(t, pool, engine, root.Key), "b", record.TaskRunning, atRetro)
+			assertRetroWait(t, pool, resting, true)
+			if !closeByVersion {
+				return
+			}
+
+			// A version can delete a stopped task, not a held one. Task b must finish its merge
+			// before deleting a can leave only done tasks.
+			apply := applyFacts(t, pool, engine)
+			mustTake(t, "stop a before removing it", apply("stop-a", ownersStop(t, root, "a")))
+			completeTaskAct(t, pool, engine, root.Key, "b", TriggerRetroCompleted)
+			mustTake(t, "merge b's pull request", apply("merged-b", intake.PullRequestMerged{Repo: root.GitHubRepo, Number: 45, MergeSHA: "merge-b"}))
+			tasks := tasksOf(t, pool, engine, root.Key)
+			assertTask(t, tasks, "a", record.TaskStopped, stepPlace(1))
+			assertTask(t, tasks, "b", record.TaskDone, atMerge)
+			assertRetroWait(t, pool, resting, true)
+			b := keyed(t, "b", "", []string{"implementer"})
+			mustTake(t, "give version 2 without stopped task a", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, b)))
+			if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Done || got.Status != "done" || !got.Lingers() {
+				t.Fatalf("%s after version 2 = %s (status %q, lingers %t), want the done close", root.Key, got.Phase, got.Status, got.Lingers())
+			}
+			assertRetroWait(t, pool, resting, false)
+		})
+	}
+
+	t.Run("a version makes the running retro the acceptance", func(t *testing.T) {
+		pool, engine, root, resting := fixture(t, true, stepPlace(1), false, true)
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return engine.store.HoldTask(t.Context(), tx, root.Key, root.Generation, "a", record.HoldEscalated)
+		})
+		completeTaskAct(t, pool, engine, root.Key, "b", TriggerImplementationReady)
+		apply := applyFacts(t, pool, engine)
+		mustTake(t, "stop a before removing it", apply("stop-a", ownersStop(t, root, "a")))
+		assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskStopped, stepPlace(1))
+		assertRetroWait(t, pool, resting, true)
+
+		b := keyed(t, "b", "", []string{"implementer"})
+		mustTake(t, "give version 2 without stopped task a", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, b)))
+		assertRetroWait(t, pool, resting, false)
+		assertIssueAt(t, pool, engine, root.Key, phase.Retro, nil)
+		assertActContinues(t, pool, engine, root.Key, atRetro, phase.Retro, claim.RoleImplementer, "impl-b")
+	})
+}
