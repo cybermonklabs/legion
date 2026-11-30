@@ -2130,6 +2130,167 @@ test("a collaborator's caret label near a line's end hangs back inside the row's
   });
 });
 
+/**
+ * Holds, on `page` as it stands, both sides of a race that a key pressed just after the page
+ * places a caret can lose. Every timer that the focus of an editable sets waits for
+ * `runFocusTimers`, the editor's own check of the caret among them, which its focus handler sets
+ * last (`handlers.focus`, prosemirror-view). While the page's root carries
+ * `data-hold-caret-reports`, the browser's reports that the caret moved (`selectionchange`) reach
+ * none of the page's listeners, so the editor reads no move a key made.
+ */
+async function holdTheCaretRace(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const root = document.documentElement;
+    document.addEventListener(
+      "selectionchange",
+      (event) => {
+        if (root.hasAttribute("data-hold-caret-reports")) event.stopImmediatePropagation();
+      },
+      { capture: true }
+    );
+    const held: (() => void)[] = [];
+    let focusing: (() => void)[] | null = null;
+    const schedule = window.setTimeout.bind(window);
+    Object.assign(window, {
+      setTimeout: (handler: TimerHandler, timeout?: number, ...rest: unknown[]) => {
+        if (focusing === null || typeof handler !== "function") {
+          return schedule(handler, timeout, ...rest);
+        }
+        focusing.push(() => handler(...rest));
+        return 0;
+      },
+    });
+    // A focus event reaches the window first, in its capture phase, and its `focusin` comes once
+    // every listener of the focus has run.
+    window.addEventListener(
+      "focus",
+      (event) => {
+        if (event.target instanceof HTMLElement && event.target.isContentEditable) focusing = [];
+      },
+      true
+    );
+    window.addEventListener(
+      "focusin",
+      () => {
+        if (focusing === null) return;
+        held.push(...focusing);
+        focusing = null;
+        root.dataset.heldFocusTimers = String(held.length);
+      },
+      true
+    );
+    document.addEventListener("run-focus-timers", (event) => {
+      const count = event instanceof CustomEvent ? Number(event.detail) : 0;
+      for (const run of held.splice(0, count)) run();
+      root.dataset.heldFocusTimers = String(held.length);
+    });
+  });
+}
+
+/** How many timers `holdTheCaretRace` holds. */
+async function heldFocusTimers(page: Page): Promise<number> {
+  return Number(await page.evaluate(() => document.documentElement.dataset.heldFocusTimers ?? 0));
+}
+
+/** Runs the oldest `count` timers that `holdTheCaretRace` holds, and answers how many it still
+ *  holds. */
+async function runFocusTimers(page: Page, count: number): Promise<number> {
+  await page.evaluate((runs) => {
+    document.dispatchEvent(new CustomEvent("run-focus-timers", { detail: runs }));
+  }, count);
+  return heldFocusTimers(page);
+}
+
+/** Where the page's caret stands in the focused editor's text node that starts with `words`, or
+ *  null where it stands anywhere else, and how many characters of that text its first line draws:
+ *  End from that line takes the caret to that count. */
+function caretAgainstFirstLine(
+  page: Page,
+  words: string
+): Promise<{ caret: number | null; firstLineEnd: number; length: number }> {
+  return page.evaluate((start) => {
+    const editable = document.activeElement?.closest('[contenteditable="true"]');
+    if (editable === null || editable === undefined) throw new Error("no editor holds the focus");
+    const walker = document.createTreeWalker(editable, NodeFilter.SHOW_TEXT);
+    let text: Node | null = walker.nextNode();
+    while (text !== null && !(text.textContent ?? "").startsWith(start)) text = walker.nextNode();
+    if (text === null) throw new Error(`the editor draws no text that starts with ${start}`);
+    const found = text;
+    const length = found.textContent?.length ?? 0;
+    const top = (index: number) => {
+      const range = document.createRange();
+      range.setStart(found, index);
+      range.setEnd(found, index + 1);
+      return range.getBoundingClientRect().top;
+    };
+    const first = top(0);
+    let firstLineEnd = 1;
+    while (firstLineEnd < length && top(firstLineEnd) === first) firstLineEnd += 1;
+    const selection = getSelection();
+    const caret = selection?.anchorNode === found ? selection.anchorOffset : null;
+    return { caret, firstLineEnd, length };
+  }, words);
+}
+
+// A key pressed just after the page places the caret reaches the editor. The page puts the caret
+// in the row's block as the editable takes the focus (`caretInBlock`), and ProseMirror's focus
+// handler checks the page's caret 20 ms after that focus: where the editor had not read the caret
+// yet, it wrote its own selection over it. On a busy page that check runs late, after a key the
+// reader pressed straight after the placement: End had moved the caret to the line's end, the
+// browser had not yet reported that move, and the check put the caret back at the block's start,
+// so the key was lost. The check now reads the caret where a key came in between
+// (patches/prosemirror-view@1.42.3.patch). The row holds both sides of that race itself, and no
+// time decides it: the editor's check waits until the row runs it, and the browser's reports of a
+// caret's move are held, so the editor has read no move of End's when the check runs. The
+// statement is one run with no space in it, which the box breaks at its width.
+// SLOW(>=2s): a seeded issue and a spec, loaded and waited on until the outline lands and until
+// the caret is in the statement.
+test("End pressed before the editor's check of a caret just placed, its move not yet reported, takes the caret to the line's end", async ({
+  browser,
+}) => {
+  await phase(browser, seedNoChildren, async (page) => {
+    await page.setViewportSize({ height: 900, width: 1280 });
+    const words = "Tworeaderseditthisstatementwhoselinerunstotheendofthebox";
+    const spec = await createIssue({
+      force: true,
+      project: PROJECT,
+      spec: [
+        "# A statement the reader edits",
+        "",
+        "## Requirements",
+        "",
+        ":::requirement{#r-plain}",
+        words.repeat(6),
+        ":::",
+        "",
+      ].join("\n"),
+      title: "An issue whose statement the reader edits",
+    });
+    const statement = blockNodeId(await primarySlug(spec.key), "r-plain");
+    await enterNode(page, spec.key, statement, "the statement", { enter: false });
+    await holdTheCaretRace(page);
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => caretInNode(page), { message: "Enter did not put the caret in the statement" })
+      .toBe(true);
+    // The editor's check is the last timer the editable's focus set; the others run now.
+    const held = await heldFocusTimers(page);
+    expect(held, "the editable's focus set no timer for the editor's check").toBeGreaterThan(0);
+    expect(await runFocusTimers(page, held - 1), "the timers before the check did not run").toBe(1);
+    await page.evaluate(() => document.documentElement.setAttribute("data-hold-caret-reports", ""));
+    await page.keyboard.press("End");
+    expect(await runFocusTimers(page, 1), "the editor's check did not run").toBe(0);
+    const read = await caretAgainstFirstLine(page, words);
+    await page.evaluate(() => document.documentElement.removeAttribute("data-hold-caret-reports"));
+    expect(read.firstLineEnd, "the statement's first line draws all of it").toBeLessThan(
+      read.length
+    );
+    expect(read.caret, "the editor's check took End's caret back from the line's end").toBe(
+      read.firstLineEnd
+    );
+  });
+});
+
 // The tester's finding at #4205's 861adff1, on "after each move the focused row is on screen":
 // `.` zooms into a row of the outline's top level, which draws that row alone at the top of the
 // page, and `,` draws the whole outline again with the focus still on that row, and nothing

@@ -1,0 +1,74 @@
+diff --git a/dist/index.cjs b/dist/index.cjs
+index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..4fa924dc417c96c457b210b5e265b6ee960e38d4 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -2958,6 +2958,7 @@ var InputState = _createClass(function InputState() {
+   this.badSafariComposition = false;
+   this.compositionPendingChanges = 0;
+   this.domChangeCount = 0;
++  this.keyDowns = 0;
+   this.eventHandlers = Object.create(null);
+   this.hideSelectionGuard = null;
+ });
+@@ -3017,6 +3018,7 @@ editHandlers.keydown = function (view, _event) {
+   if (inOrNearComposition(view)) return;
+   view.input.lastKeyCode = event.keyCode;
+   view.input.lastKeyCodeTime = Date.now();
++  view.input.keyDowns++;
+   if (android && chrome && event.keyCode == 13) return;
+   if (event.keyCode != 229) view.domObserver.forceFlush();
+   if (ios && event.keyCode == 13 && !event.ctrlKey && !event.altKey && !event.metaKey) {
+@@ -3667,8 +3669,11 @@ handlers.focus = function (view) {
+     view.dom.classList.add("ProseMirror-focused");
+     view.domObserver.start();
+     view.focused = true;
++    var keyDowns = view.input.keyDowns;
+     setTimeout(function () {
+-      if (view.docView && view.hasFocus() && !view.domObserver.currentSelection.eq(view.domSelectionRange())) selectionToDOM(view);
++      if (view.docView && view.hasFocus() && !view.domObserver.currentSelection.eq(view.domSelectionRange())) {
++        if (view.input.keyDowns != keyDowns) view.domObserver.flush();else selectionToDOM(view);
++      }
+     }, 20);
+   }
+ };
+diff --git a/dist/index.js b/dist/index.js
+index 012237dd813a21d86d6d527263b49c5af0a0e2f0..bd74b3e5b610cdb5657681fb505c5deb3cd9ad6f 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -3124,6 +3124,9 @@ class InputState {
+         // Set to a composition ID when there are pending changes at compositionend
+         this.compositionPendingChanges = 0;
+         this.domChangeCount = 0;
++        // Counts the keydowns the view handled, so a check made after a focus can tell whether a
++        // key came in between.
++        this.keyDowns = 0;
+         this.eventHandlers = Object.create(null);
+         this.hideSelectionGuard = null;
+     }
+@@ -3193,6 +3196,7 @@ editHandlers.keydown = (view, _event) => {
+         return;
+     view.input.lastKeyCode = event.keyCode;
+     view.input.lastKeyCodeTime = Date.now();
++    view.input.keyDowns++;
+     // Suppress enter key events on Chrome Android, because those tend
+     // to be part of a confused sequence of composition events fired,
+     // and handling them eagerly tends to corrupt the input.
+@@ -3908,9 +3912,16 @@ handlers.focus = view => {
+         view.dom.classList.add("ProseMirror-focused");
+         view.domObserver.start();
+         view.focused = true;
++        let keyDowns = view.input.keyDowns;
+         setTimeout(() => {
+-            if (view.docView && view.hasFocus() && !view.domObserver.currentSelection.eq(view.domSelectionRange()))
+-                selectionToDOM(view);
++            if (view.docView && view.hasFocus() && !view.domObserver.currentSelection.eq(view.domSelectionRange())) {
++                // A key pressed since the focus can have moved the DOM selection before the
++                // browser reported the move, so the selection is read, not written over.
++                if (view.input.keyDowns != keyDowns)
++                    view.domObserver.flush();
++                else
++                    selectionToDOM(view);
++            }
+         }, 20);
+     }
+ };
