@@ -493,8 +493,8 @@ jq -e '.settings.review_round_cap == 5
 }
 # The configured P0 bound (INFRA-5636, C3): `legion state`'s `P0:` line names 3 as the bound in
 # force and in legion.yaml with none set while the daemon runs, and `legion project set-p0-bound
-# --bound 0` is refused by the daemon: it exits 1, not a CLI usage exit 2, with the daemon's 400 on
-# stderr, and the same set on the operator route is answered 400 INVALID_P0_BOUND below. Stage 1's
+# --bound 0` is refused by the daemon: it exits 1, not a CLI usage exit 2, with the daemon's
+# `400 Bad Request (INVALID_P0_BOUND)` on stderr. Stage 1's
 # daemon has no dispatch_url, so it runs no workflow and refuses every valid live change
 # P0_BOUND_UNAVAILABLE, and a bound of no whole number from 1 to 2147483647 INVALID_P0_BOUND first;
 # this step proves the configured bound and the floor of 1 on the real binary, so it reads the part
@@ -511,8 +511,6 @@ p0_rc=0
   --bound 0 --reason "stage 1 floor check" >"$work/p0-bound-out.log" 2>"$work/p0-bound-err.log" || p0_rc=$?
 [ "$p0_rc" = 1 ] ||
   fail "legion project set-p0-bound --bound 0 exited $p0_rc, want 1 (stderr: $(cat "$work/p0-bound-err.log"))"
-# The CLI prints a coded refusal's code beside its status: `the daemon answered 400 Bad Request
-# (INVALID_P0_BOUND): …`.
 grep -qF 'the daemon answered 400 Bad Request (INVALID_P0_BOUND): ' "$work/p0-bound-err.log" ||
   fail "legion project set-p0-bound --bound 0 stderr did not name the daemon's 400 INVALID_P0_BOUND: $(cat "$work/p0-bound-err.log")"
 "$work/legion" legions --json |

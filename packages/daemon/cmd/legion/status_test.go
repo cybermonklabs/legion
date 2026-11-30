@@ -147,7 +147,7 @@ func TestIssueStatusAtAnOvertakenSequencePrintsTheRefusalsCode(t *testing.T) {
 
 // refusal names a code only where the body carries one: a coded body prints its code beside the
 // status, and a sentence-only body, a body that is not JSON, one whose members are not the coded
-// shape's and an empty one print as they did before codes were read.
+// shape's and an empty one print the status and the sentence or the body alone.
 func TestRefusalNamesTheCodeOfACodedBodyAlone(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

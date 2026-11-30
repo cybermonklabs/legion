@@ -483,10 +483,7 @@ parked() {
   daemon_state | jq -e --arg k "$1" '.issues[$k].phase == "done" and .issues[$k].slot == null and .issues[$k].architect.state == "suspended"' >/dev/null
 }
 active() { daemon_state | jq -e --arg k "$1" '.admission.active | index($k) != null' >/dev/null; }
-# park ISSUE parks the tree ISSUE roots from the operator shell: `legion issue status ISSUE backlog`
-# at the issue's last_seq, read from Dispatch right before each attempt, retried up to 5 times on
-# the ISSUE_CHANGED code alone (operator_status, lib/workflow.sh). Any other answer, or a fifth
-# ISSUE_CHANGED, fails the check naming the last answer. A park that lands prints nothing.
+# park ISSUE parks the tree ISSUE roots from the operator shell (operator_status, lib/workflow.sh).
 park() { operator_status "$1" backlog; }
 # parked_by ISSUE prints `<kind>:<id>` of the newest status write to backlog on ISSUE.
 parked_by() {

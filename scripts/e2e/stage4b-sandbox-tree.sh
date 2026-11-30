@@ -868,10 +868,8 @@ claims_on_handed_addresses() {
   done
   note "all $(jq length <<<"$claims") claims that run a process are on the addresses the daemon hands now"
 }
-# operator_backlog ISSUE moves ISSUE to backlog from the operator shell, over the operator bearer:
-# `legion issue status ISSUE backlog` at the issue's last_seq, read from Dispatch right before each
-# attempt, retried up to 5 times on the ISSUE_CHANGED code alone (operator_status, lib/workflow.sh).
-# Any other answer, or a fifth ISSUE_CHANGED, fails the check naming the last answer.
+# operator_backlog ISSUE moves ISSUE to backlog from the operator shell, over the operator bearer
+# (operator_status, lib/workflow.sh).
 operator_backlog() { operator_status "$1" backlog; }
 # take_out ISSUE moves the tree ISSUE roots to backlog from the operator shell (operator_backlog),
 # and waits for Dispatch to show it and for the tree's pods to be gone.
