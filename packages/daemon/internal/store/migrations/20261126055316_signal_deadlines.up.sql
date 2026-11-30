@@ -5,8 +5,10 @@
 --     signals is off, no series has a limit, or none would cross its limit with no event; while
 --     the project is paused no pass writes the row, so it can still hold a deadline set before the
 --     rule was turned off), and fence, which rises by one at each change of due. Admission writes
---     it in the transaction of each fact whose pass computed a deadline other than the one it
---     holds (admit's commitDeadline), and the daemon's one timer of the project fires at due once
+--     it in the transaction of each fact that computed a deadline other than the one it holds
+--     (admit's commitDeadline): a pass, or a report of model requests or a turn edge that runs
+--     none; a due that has come is written over only by a pass that may start an issue below P0,
+--     so its firing still runs its pass. The daemon's one timer of the project fires at due once
 --     the fact commits, applying intake.SignalDeadline under an event id that names the fence;
 --     inside the fact lock a firing whose fence or due is not the row's is stale and runs no pass.
 --     The daemon arms the timer from this row at each boot.

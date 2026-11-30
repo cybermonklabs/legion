@@ -3033,7 +3033,8 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	}
 	if a.cap <= 0 {
 		// A cap that admits nothing starts nothing, and the pass still records what it read of
-		// each series and sets the deadline again, as every pass of a project not paused does (S6).
+		// each series and computes the deadline again, which commitDeadline writes by its one rule,
+		// as every pass of a project not paused does (S6).
 		if err := a.afterSignalPass(ctx, tx, gate, &moves); err != nil {
 			return 0, released, err
 		}
@@ -3409,8 +3410,9 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// every pass rather than waiting for a fact about it. The other half that once needed a pass
 	// of its own — a merger's READY the dropped step refused — went with READY: the merger merges
 	// the head it read and no gate refuses a completion (dispatch://INFRA-714 R2).
-	// What the pass held for a signal is logged, and what it recorded of each series and the
-	// deadline the inputs give once it is done are kept, in its transaction (afterSignalPass).
+	// What the pass held for a signal is logged, what it recorded of each series is kept, and the
+	// deadline the inputs give once it is done is written by commitDeadline's one rule, in its
+	// transaction (afterSignalPass).
 	if err := a.afterSignalPass(ctx, tx, gate, &moves); err != nil {
 		return admitted, released, err
 	}
