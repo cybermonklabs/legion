@@ -1,4 +1,4 @@
-import type { QueryClient } from "@tanstack/react-query";
+import type { QueryCacheNotifyEvent, QueryClient } from "@tanstack/react-query";
 
 import { everyRowDrawn, onRowsDrawnChange } from "./drawn-in-slices";
 
@@ -18,9 +18,13 @@ import { everyRowDrawn, onRowsDrawnChange } from "./drawn-in-slices";
  *
  * The queries' cache tells the wait of every change, an observer a row adds or drops included, so
  * a view's rows going off the page tell it of thousands in one task (1,942 in the leave of a press
- * on Spec at 390 px). Whether a query fetches is read once for each task the cache tells of
- * changes in, at the end of that task's script (`queueMicrotask`), so the quiet second starts in
- * the task that brings the last answer, at the same moment as when each change was read as it came.
+ * on Spec at 390 px). No observer added, dropped or given new options or results changes whether a
+ * query fetches: a query's fetch status changes only as the query's own state does, which the cache
+ * tells as `updated`, and the count of fetching queries as a query is `added` or `removed`. So the
+ * wait passes over the observer events (`OBSERVER_EVENTS`), and reads whether a query fetches once
+ * for each task the cache tells of other changes in, at the end of that task's script
+ * (`queueMicrotask`): the quiet second starts in the task that brings the last answer, at the same
+ * moment as when each change was read as it came.
  */
 
 /** The second with no long task and no resource ending, after which the load has ended. */
@@ -34,6 +38,14 @@ export const BLOCK_EDITOR_START_MARK = "block-editor-start";
 
 /** The entry types whose end restarts the quiet second. */
 export type QuietEntry = "longtask" | "resource";
+
+/** The cache's events about a query's observers, none of which changes whether it fetches. */
+const OBSERVER_EVENTS: Readonly<Partial<Record<QueryCacheNotifyEvent["type"], true>>> = {
+  observerAdded: true,
+  observerOptionsUpdated: true,
+  observerRemoved: true,
+  observerResultsUpdated: true,
+};
 
 export interface LoadEndOptions {
   /** The page's client: the quiet second runs only while none of its queries is fetching. */
@@ -122,10 +134,11 @@ export function watchLoadEnd({
     start();
   };
 
-  // One `check` for the cache's changes of one task, at the end of its script (above).
+  // One `check` for the cache's changes of one task that can change whether a query fetches, at
+  // the end of its script (above).
   let checkAsked = false;
-  const checkOnce = () => {
-    if (checkAsked || done) return;
+  const checkOnce = (event: QueryCacheNotifyEvent) => {
+    if (OBSERVER_EVENTS[event.type] === true || checkAsked || done) return;
     checkAsked = true;
     queueMicrotask(() => {
       checkAsked = false;
