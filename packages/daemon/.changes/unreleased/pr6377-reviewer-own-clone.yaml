@@ -8,4 +8,4 @@ body: |-
     A read of the issue's workspace through the reviewer, as the idle release makes in `reviewing`, is made by the pod's launcher, which reads the issue's workspace, not the reviewer's clone. The git that makes or refreshes the reviewer's clone reads the four pack-memory settings, and the merge forward's hold tells the reviewer that its `$LEGION_WORKSPACE` is its own clone.
 time: 2026-11-30T02:20:37Z
 custom:
-    Issue: reviewer-own-clone
+    Issue: pr6377
