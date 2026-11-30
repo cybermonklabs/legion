@@ -58,7 +58,7 @@ func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 			"repository": githubRepository(),
 			"sender":     map[string]any{"login": "octocat", "type": "User"},
 		}},
-		{name: "merge_group asking for checks", event: "merge_group", body: mergeGroupBody(), silent: !slices.Contains(contracts.GithubTopicKinds, "merge_group")},
+		{name: "merge_group asking for checks", event: "merge_group", body: mergeGroupBody()},
 		{name: "pull_request opened", event: "pull_request", body: githubFixture(t, "pull-request-opened")},
 		{name: "pull_request_review submitted", event: "pull_request_review", body: githubFixture(t, "pull-request-review-submitted")},
 		{name: "pull_request_review_comment created", event: "pull_request_review_comment", body: githubFixture(t, "pull-request-review-comment-created")},
