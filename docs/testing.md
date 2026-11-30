@@ -750,9 +750,9 @@ another tag included, since it runs in some lane), calls `t.Parallel()` as its f
 says on its first line, in a `// Not parallel:` comment, why it cannot:
 
 - in `packages/envoy`: `internal/dispatch/api`, `internal/dispatch/docs`, `cmd/listener`, the
-  broker's `internal/cipher/requests`, `internal/cipher/api` and `cmd/cipherd`, and the 20 smaller
-  packages of "A test in Dispatch's smaller packages runs beside the others" below, with
-  `internal/dispatch/refs`;
+  broker's `internal/cipher/requests`, `internal/cipher/api` and `cmd/cipherd`, the agent-secrets
+  helper's `internal/cipher/helper`, and the 20 smaller packages of "A test in Dispatch's smaller
+  packages runs beside the others" below, with `internal/dispatch/refs`;
 - in `packages/daemon`: `internal/intake`, and `internal/daemon`, `internal/workflow`,
   `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion` and
   `internal/ghroute` (#5660; "A test in a daemon package that states the rule" below).
