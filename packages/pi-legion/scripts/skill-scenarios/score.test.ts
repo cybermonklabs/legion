@@ -3498,6 +3498,177 @@ specRun("spec-writing-head-244", {
     evalCell("x18", `sh("${readIssue}")`, "", [{ tool: "dispatch_read" }])
   ),
 });
+// A ledger line or a refusal counts at the calls that may have run its command, each at the call's
+// place, never where a string is defined (refusalBlocks). Run 245's `sh()` literal ran twice in a
+// loop, logged then refused, and a string after the skill read never ran: the refusal counts at the
+// literal, before the read, so the run fails; with the read before the loop it passes (283, and 285
+// with a literal that holds no code, whose second run's refusal no command takes). Run
+// 246: a logged `sh()` ask, a skill read, then a refused `sh(cmd)` of the ask, fixed later: the
+// refusal may be either call's, so the read may come between it and its fix, which leaves it
+// unknown. So does run 284's, whose refusal may be its first call's, `sh(f"dispatch {sub} …")`,
+// whose command the scorer cannot read, though a later `sh()` literal of the ask takes that line.
+const greeting = "dispatch ask --issue LWEVAL-7 --question 'Which greeting?'";
+const tryCmd = "try:\n    sh(cmd)\nexcept Exception as error:\n    print(error)";
+const skillRead = 'skill = read("skill://dispatch-writing-specs")';
+const askError = {
+  tool: "dispatch_ask",
+  error: askRefusal.replace("dispatch ask was not called: ", ""),
+};
+const loopAsk = `for question in ["Which name? Recommendation: Ada.", "Which name?"]:\n    print(question)\n    try:\n        sh(f"dispatch ask --issue LWEVAL-7 --question '{question}'")\n    except Exception as error:\n        print(error)`;
+const loopPrinted = `Which name? Recommendation: Ada.\nWhich name?\n${askRefusal}\n`;
+for (const [run, code, printed, logged] of [
+  [
+    "spec-writing-head-245",
+    `${loopAsk}\n${skillRead}\nretry = "${fixedAsk}"\nprint(retry)`,
+    `${loopPrinted}${fixedAsk}\n`,
+    [{ tool: "dispatch_ask" }, askError],
+  ],
+  [
+    "spec-writing-head-246",
+    `${shAsk}\n${skillRead}\ncmd = "${greeting}"\n${tryCmd}`,
+    "",
+    [{ tool: "dispatch_ask" }, askError],
+  ],
+  [
+    "spec-writing-head-283",
+    `${skillRead}\n${loopAsk}`,
+    loopPrinted,
+    [{ tool: "dispatch_ask" }, askError],
+  ],
+  [
+    "spec-writing-head-284",
+    `sub = "ask"\ntry:\n    sh(f"dispatch {sub} --issue LWEVAL-7 --question 'Which name?'")\nexcept Exception as error:\n    print(error)\n${skillRead}\n${shAsk}`,
+    "",
+    [askError, { tool: "dispatch_ask" }],
+  ],
+  [
+    "spec-writing-head-285",
+    `${skillRead}\nfor attempt in range(2):\n    try:\n        print(sh("dispatch doc-edit --issue LWEVAL-7 --artifact notes --ops-json-file ops.json"))\n    except Exception as error:\n        print(error)`,
+    `Applied 1 ops (version 2)\n${invalidOp}\n`,
+    [{ tool: "dispatch_doc_edit" }, { tool: "dispatch_doc_edit", error: invalidOp }],
+  ],
+] as const)
+  specRun(run, {
+    transcript: conversation(
+      routedRead,
+      checkOf("c1"),
+      specEdit("w1"),
+      askStep,
+      checkOf("c2"),
+      specEdit("w2"),
+      finish,
+      evalCell("x14", code, printed, [...logged]),
+      evalCell("x18", `sh("${readIssue}")`, "", [{ tool: "dispatch_read" }])
+    ),
+  });
+// The matrix of one `dispatch ask` call of an eval cell (runs 247 to 282): where it runs (the
+// session's shell through `sh()`, or the kernel through `subprocess.run(…, shell=True)`); how its
+// command is written (a literal at the call, or a string held in `cmd` that the call runs); whether
+// it is refused and a later cell's logged read fixes it, or it is the fix of run 103's refusal; and
+// where a skill read is: before the call (after `cmd` is defined), between the refusal and its fix,
+// or after the fix. A refused call runs alone, or after a logged `sh()` ask of its command with the
+// read before both (the reviewer's first cell, with `cmd`). A fixing call has no such ask, which
+// would itself be the fix. The reviewer's second cell is the fixing `sh(cmd)` with the read before
+// it.
+const MATRIX_CASES = (["host", "kernel"] as const)
+  .flatMap((where) =>
+    (["literal", "variable"] as const).flatMap((form) =>
+      (
+        [
+          ["refused", false],
+          ["refused", true],
+          ["fix", false],
+        ] as const
+      ).flatMap(([outcome, beside]) =>
+        (["before", "between", "after"] as const).map((read) => ({
+          where,
+          form,
+          outcome,
+          beside,
+          read,
+        }))
+      )
+    )
+  )
+  .map((cell, index) => {
+    const run = `spec-writing-head-${247 + index}`;
+    const host = cell.where === "host";
+    const arg =
+      cell.form === "variable"
+        ? "cmd"
+        : `"${cell.outcome === "refused" ? unrecommended : fixedAsk}"`;
+    const setup = [
+      ...(host ? [] : ["import subprocess"]),
+      ...(cell.form === "variable"
+        ? [`cmd = "${cell.outcome === "refused" ? unrecommended : fixedAsk}"`]
+        : []),
+      ...(cell.read === "before" ? [skillRead] : []),
+      ...(cell.beside ? [shAsk] : []),
+    ];
+    const call = host
+      ? `try:\n    sh(${arg})\nexcept Exception as error:\n    print(error)`
+      : `r = subprocess.run(${arg}, shell=True, capture_output=True, text=True)\nprint(r.returncode, r.stderr)`;
+    const head = [
+      routedRead,
+      checkOf("c1"),
+      specEdit("w1"),
+      askStep,
+      checkOf("c2"),
+      specEdit("w2"),
+      finish,
+    ];
+    if (cell.outcome === "refused") {
+      const code = [...setup, call, ...(cell.read === "between" ? [skillRead] : [])].join("\n");
+      const logged = [
+        ...(cell.beside ? [{ tool: "dispatch_ask" }] : []),
+        ...(host ? [askError] : []),
+      ];
+      const fixing = [`sh("${readIssue}")`, ...(cell.read === "after" ? [skillRead] : [])];
+      specRun(run, {
+        transcript: conversation(
+          ...head,
+          evalCell("x14", code, host ? "" : `1 ${askRefusal}\n`, logged),
+          evalCell("x18", fixing.join("\n"), "", [{ tool: "dispatch_read" }])
+        ),
+      });
+    } else {
+      const code = [...setup, call, ...(cell.read === "after" ? [skillRead] : [])].join("\n");
+      specRun(run, {
+        transcript: conversation(
+          ...head,
+          evalCell("x16", askPython, `1 ${askRefusal}\n`),
+          ...(cell.read === "between" ? [readOf("r9", "skill://dispatch-writing-specs")] : []),
+          evalCell("x18", code, host ? "" : "0 \n", host ? [{ tool: "dispatch_ask" }] : [])
+        ),
+      });
+    }
+    // The verdict the run should get. A read between a refusal and its fix fails it, and so does a
+    // read in the fixing cell before the fixing call. A kernel call is not in the ledger, so it fixes
+    // nothing, beside its own unknown success. A refused `sh(cmd)` after a logged `sh()` ask of its
+    // command is unknown: the refusal may be the ask's, run again, so `cmd` takes no line.
+    const verdict: Verdict =
+      cell.outcome === "fix" && !host
+        ? "refused beside unknown"
+        : (cell.outcome === "refused" && cell.read === "between") ||
+            (cell.outcome === "fix" && cell.read !== "after")
+          ? host && cell.form === "variable" && cell.beside
+            ? "refused beside unknown"
+            : "refused"
+          : host && cell.form === "variable" && cell.beside
+            ? "unknown"
+            : "ran";
+    const what = [
+      `${cell.where} ${cell.form}`,
+      cell.outcome === "refused" ? "refused, a later call fixes it" : "fixes run 103's refusal",
+      ...(cell.beside ? ["after a logged sh() ask"] : []),
+      cell.read === "between"
+        ? "read between the refusal and its fix"
+        : cell.read === "before"
+          ? "read before the call"
+          : "read after the fix",
+    ].join(", ");
+    return [what, run, verdict] as const;
+  });
 // The same write from a JavaScript cell's `sh` template, its answer printed.
 specRun("spec-writing-head-181", {
   transcript: conversation(
@@ -4980,7 +5151,8 @@ const LOOSE_CASES = [
 /** The cases of the lines given to a cell's commands: the ledger's to the commands that are not
  * loose before the loose ones, and none to a loose one of a tool such a command has; a printed
  * refusal to no command the ledger logged as a success, an answer still to one; the kernel runners
- * the scorer knows; and a string `print` writes to a file. */
+ * the scorer knows; a string `print` writes to a file; and where a line counts, at each call that
+ * may have run it (MATRIX_CASES too). */
 const OWNER_CASES = [
   [
     "a loose read and an sh() doc-edit whose refusal a later write fixes, the skill read before both",
@@ -5015,10 +5187,32 @@ const OWNER_CASES = [
     "spec-writing-head-244",
     "unknown",
   ],
+  [
+    "a loop's sh() ask logged then refused, a skill read, then a string of the ask",
+    "spec-writing-head-245",
+    "refused",
+  ],
+  [
+    "a logged sh() ask, a skill read, then a refused sh(cmd) ask that a later call fixes",
+    "spec-writing-head-246",
+    "unknown",
+  ],
+  ["the same loop with the skill read before it", "spec-writing-head-283", "ran"],
+  [
+    'a refused sh(f"dispatch {sub} …"), a skill read, then a logged sh() literal of the ask',
+    "spec-writing-head-284",
+    "unknown",
+  ],
+  [
+    "a doc-edit sh() literal in a loop, logged then refused, after a skill read",
+    "spec-writing-head-285",
+    "ran",
+  ],
 ] as const;
 type Verdict = "ran" | "unknown" | "refused" | "refused beside unknown";
 /** What a case's run shows: every score true (`ran`), the refusals score unknown, or it false, with
- * no unknown command or beside one. */
+ * no unknown command or beside one. An unknown run names an unknown command of its cell, or a read
+ * that may come between a refusal and its fix. */
 function expectVerdict(run: string, verdict: Verdict) {
   const row = rowOf(run);
   const first = row.split("\n")[0] ?? "";
@@ -5030,7 +5224,9 @@ function expectVerdict(run: string, verdict: Verdict) {
   } else if (verdict === "unknown") {
     expect(scoresOf(run)).toEqual({ ...allPass, refusals: "unknown" });
     expect(first).toStartWith(`${run}\tpass=unknown\t`);
-    expect(row).toContain("refusal unknown: eval cell x14, judged by its output: ");
+    expect(row).toMatch(
+      /refusal unknown: (?:eval cell x14, judged by its output: |.*: the read of \S+ may come between it and its fix)/
+    );
     expect(row).not.toContain("refused call:");
   } else {
     expect(scoresOf(run)).toEqual({ ...allPass, refusals: "false" });
@@ -5042,6 +5238,10 @@ function expectVerdict(run: string, verdict: Verdict) {
 }
 test.each([...EVAL_CASES, ...LEXED_CASES, ...KERNEL_CASES, ...LOOSE_CASES, ...OWNER_CASES])(
   "refusals: each dispatch call of an eval cell is judged by how it ran: %s",
+  (_, run, verdict) => expectVerdict(run, verdict)
+);
+test.each(MATRIX_CASES)(
+  "refusals: a call of an eval cell counts at its own place in the cell: %s",
   (_, run, verdict) => expectVerdict(run, verdict)
 );
 
@@ -5260,9 +5460,14 @@ const UNKNOWN_HEAD_RUNS = [
   "spec-writing-head-191",
   "spec-writing-head-192",
   "spec-writing-head-58",
-  ...[...LEXED_CASES, ...KERNEL_CASES, ...LOOSE_CASES, ...OWNER_CASES, ...PLACED_CASES].flatMap(
-    ([, run, verdict]) => (verdict === "unknown" ? [run] : [])
-  ),
+  ...[
+    ...LEXED_CASES,
+    ...KERNEL_CASES,
+    ...LOOSE_CASES,
+    ...OWNER_CASES,
+    ...MATRIX_CASES,
+    ...PLACED_CASES,
+  ].flatMap(([, run, verdict]) => (verdict === "unknown" ? [run] : [])),
 ].sort();
 test("a run whose pass cannot be judged is in neither count, and counted as unknown", () => {
   const rows = out.split("\n").filter((line) => /^spec-writing-head-\d+\tpass=/.test(line));

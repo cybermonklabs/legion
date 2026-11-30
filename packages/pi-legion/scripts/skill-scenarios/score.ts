@@ -1637,13 +1637,15 @@ function refusalAt(
   return { text: lines.slice(at, end).join("\n"), end };
 }
 
-/** One thing a tool call did, in the order it did them: a read of a skill file, or one `dispatch`
- * command, with what the call's result shows of it. `answer` is the line of Dispatch's answer to a
- * write (ANSWER), or "". `refusal` is the refusal the result shows for the command, or undefined.
+/** One thing a tool call did, in the order it did them: a read of a skill file, one `dispatch`
+ * command, with what the call's result shows of it, or one call of an eval cell that runs a command
+ * line the scorer cannot read (unreadRuns). `answer` is the line of Dispatch's answer to a write
+ * (ANSWER), or "". `refusal` is the refusal the result shows for the command, or undefined.
  * `kernel`: an eval cell's kernel ran the command, outside the session's shell (HOST_SHELL), so the
  * CLI logs none of it. `loose`: the command is text of an eval cell's string that no call takes as
- * its own (operationsOf), which the cell may run or not, so no line of the output is surely its.
- * Whether Dispatch took the command is the CLI's ledger's to say (refusalBlocks). */
+ * its own (operationsOf), which the cell may run or not, so no line of the output is surely its;
+ * `name` is the name the code gives that string, when it gives one. Whether Dispatch took the
+ * command is the CLI's ledger's to say (refusalBlocks). */
 type Operation =
   | { kind: "read"; step: Step; target: string }
   | {
@@ -1654,7 +1656,9 @@ type Operation =
       refusal: string | undefined;
       kernel: boolean;
       loose: boolean;
-    };
+      name?: string;
+    }
+  | { kind: "run"; step: Step; host: boolean; name: string | undefined };
 /** A shell command of a call, in order, as operationsOf reads it. */
 type ShellCommand =
   | {
@@ -1665,11 +1669,49 @@ type ShellCommand =
       quiet: boolean;
       kernel: boolean;
       loose: boolean;
+      name: string | undefined;
     }
   | { kind: "label"; at: number; sep: string; line: string }
   | { kind: "silent"; at: number; sep: string }
   | { kind: "closer"; at: number; sep: string }
   | { kind: "other"; at: number; sep: string };
+
+/** The calls of an eval cell that may run a command line the scorer cannot read, each at its place
+ * in the code (lexed): an `sh` or `tool.bash` call whose argument is no string the code closes, or
+ * one that holds code (`sh(f"dispatch {sub} …")`), so the session's shell may run any command from
+ * it (`sh(cmd)`), and a call of a kernel runner the scorer knows whose argument is a name
+ * (`subprocess.run(cmd, shell=True)`). `name` is the name the call runs, when its argument is one.
+ * A loose string runs from such a call, at the call's place, not where the code defines the string
+ * (refusalBlocks). */
+const KERNEL_CALL =
+  /(?<![\w$.])(?:subprocess\.(?:run|call|check_call|check_output|Popen|getoutput|getstatusoutput)|os\.(?:system|popen|posix_spawn)|(?:asyncio\.)?create_subprocess_(?:shell|exec)|Bun\.spawn(?:Sync)?|pty\.spawn|(?:child_process\.)?(?:exec|execSync|execFile|execFileSync|spawn|spawnSync))\s*\(\s*/g;
+function unreadRuns(
+  code: string,
+  cell: Lexed
+): { at: number; host: boolean; name: string | undefined }[] {
+  const nameAt = (at: number) => /^([A-Za-z_$][\w$]*)\s*[,)}]/.exec(code.slice(at))?.[1];
+  const host = [...code.matchAll(HOST_SHELL)].flatMap((hit) => {
+    const at = hit.index ?? 0;
+    if (cell.kinds[at] !== "code") return [];
+    const quote = hit[1] ?? hit[3];
+    const open = at + hit[0].length - (quote?.length ?? 0);
+    const string = cell.strings.find((one) => one.open === open);
+    if (quote !== undefined && string?.closed === true && string.holes.length === 0) return [];
+    return [{ at, host: true, name: quote === undefined ? nameAt(at + hit[0].length) : undefined }];
+  });
+  const kernel = [...code.matchAll(KERNEL_CALL)].flatMap((hit) => {
+    const at = hit.index ?? 0;
+    const name = nameAt(at + hit[0].length);
+    return cell.kinds[at] === "code" && name !== undefined ? [{ at, host: false, name }] : [];
+  });
+  return [...host, ...kernel];
+}
+/** The name an eval cell's code gives the string whose prefix starts at `from`, when the string is
+ * the whole right side of an assignment (`cmd = "…"`, `const cmd = "…"`). */
+const assignedName = (code: string, from: number) =>
+  /(?:^|[\n;{]|\b(?:const|let|var)\b)[ \t]*([A-Za-z_$][\w$]*)[ \t]*=[ \t]*$/.exec(
+    code.slice(Math.max(0, from - 80), from)
+  )?.[1];
 
 /** Each list-literal `dispatch` invocation of an eval cell's code (lexed), such as Python's
  * `subprocess.run(["dispatch", "doc-edit", "--issue", "K-1", ...])`, written out as the shell
@@ -1720,7 +1762,9 @@ function listCommands(code: string, cell: Lexed): { from: number; at: number; li
  *   program's path, a word of a list call, and a label a call prints (printedStrings). A loose
  *   command is the session's shell's where the cell's code runs that shell (HOST_SHELL) and names
  *   nothing that runs a command in its kernel (KERNEL_RUNNER); elsewhere it is the kernel's. The
- *   skill files the cell names are in its code, its literals and its other strings.
+ *   skill files the cell names are in its code, its literals and its other strings. Each call of
+ *   the cell that may run a command line the scorer cannot read (unreadRuns) is a `run`, at its
+ *   place.
  * - Another tool reads the first skill file its arguments name.
  *
  * One result holds the output of every command of the call, with nothing to tell one command's
@@ -1832,10 +1876,11 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
     if (taken.has(string.open)) return [];
     const text = decoded(raw, js, string, !string.prefix.toLowerCase().includes("r"));
     const { code } = withoutBodies({ text: text.text, place: text.place.map(shift) });
-    return [{ code, kernel: !hostLoose, loose: true }];
+    const name = assignedName(raw, string.open - string.prefix.length);
+    return [{ code, kernel: !hostLoose, loose: true, name }];
   });
-  const spans = [...parts, ...loose]
-    .flatMap(({ code, kernel, loose }) =>
+  const spans = [...parts.map((part) => ({ ...part, name: undefined })), ...loose]
+    .flatMap(({ code, kernel, loose, name }) =>
       [...code.text.matchAll(DISPATCH_COMMAND)].map((hit) => {
         const index = hit.index ?? 0;
         return {
@@ -1845,12 +1890,13 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
           call: shellCall((hit[1] ?? "").trim(), hit[2] ?? ""),
           kernel,
           loose,
+          name,
         };
       })
     )
     .sort((a, b) => a.at - b.at);
   const inside = (at: number) => spans.some((span) => at >= span.at && at < span.end);
-  const commands: ShellCommand[] = spans.map(({ at, sep, call, kernel, loose }) => ({
+  const commands: ShellCommand[] = spans.map(({ at, sep, call, kernel, loose, name }) => ({
     kind: "dispatch",
     at,
     sep,
@@ -1858,8 +1904,11 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
     quiet: sep === "$(" || sep === "`" || TO_FILE.test(call.text),
     kernel,
     loose,
+    name,
   }));
-  const operations: { at: number; operation: Operation }[] = [];
+  const operations: { at: number; operation: Operation }[] = (
+    cell === undefined ? [] : unreadRuns(raw, cell)
+  ).map(({ at, host, name }) => ({ at: shift(at), operation: { kind: "run", step, host, name } }));
   for (const { code, names } of parts) {
     for (const hit of code.text.matchAll(SHELL_COMMAND)) {
       const at = code.place[hit.index ?? 0] ?? 0;
@@ -1895,7 +1944,7 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
       // No line of the output is surely a loose command's, and where the next output starts after
       // it is not known.
       if (!command.quiet) cursor = undefined;
-      const { call, kernel } = command;
+      const { call, kernel, name } = command;
       operations.push({
         at: command.at,
         operation: {
@@ -1906,6 +1955,7 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
           refusal: undefined,
           kernel,
           loose: true,
+          name,
         },
       });
       continue;
@@ -2065,6 +2115,9 @@ function ledgerOf(runDir: string, session: string): LedgerLine[] {
 }
 /** The ledger's name of a `dispatch` command's tool. */
 const toolOf = (call: DispatchCall) => `dispatch_${call.command.replace(/-/g, "_")}`;
+/** The places in a run's operations, from the first to the last, where a ledger line or a refusal
+ * may count (refusalBlocks). */
+type Span = { readonly from: number; readonly to: number };
 /** refusals: one block per refused call that no later call fixed from its refusal alone.
  * - The refusals: each ledger line with an `error`, and each refusal a call's output shows
  *   (operationsOf) that no ledger line belongs to, which is a refusal the CLI printed and did not
@@ -2076,21 +2129,35 @@ const toolOf = (call: DispatchCall) => `dispatch_${call.command.replace(/-/g, "_
  *   that call it belongs to a `dispatch` command of its tool that the CLI logs, which is never one
  *   the kernel ran: first the next such command that is not loose, in the call's order, then, of
  *   the lines left, the next loose one (operationsOf), whose string may never run, of a tool no
- *   command that is not loose has. A line that no command takes (a command in a loop, one Python
- *   ran, one `sh()` ran from a variable in a cell that may also run commands in its kernel or
- *   beside an `sh()` literal of its tool) belongs to the call alone, and one outside every call's
- *   time to no call.
+ *   command that is not loose has. A loose string takes no line of a tool that a literal has, and
+ *   so stays unknown: whether the string or the literal, run again in a loop, logged such a line is
+ *   not known. A line no command takes belongs to the call alone, and one outside every call's
+ *   time to no call. The command a line belongs to is what the line is evidence of; where the line
+ *   counts is below.
+ * - Where a line counts: at the calls that may have run its command, each at the call's place in
+ *   the code, never where a string the call runs is defined. In a bash call, or a native tool's,
+ *   that is the command that took it, or the call's start for a line no command took. In an eval
+ *   cell it is the `sh()` or `tool.bash()` literal that took the line, else each such literal of
+ *   its tool (one that ran again in a loop), and with either each such call whose argument is no
+ *   literal or holds code (operationsOf `run`), which may run any command; with none, the call's
+ *   start. A refusal the cell's output shows counts at the command it goes to (below); one that
+ *   goes to a loose string, at each call that runs the name the code gives the string, or with
+ *   none anywhere from the string's place to the cell's end; and one that goes to no command, at
+ *   each of the cell's commands of its name and each call whose argument it cannot read, or with
+ *   none at the cell's start. The places span from the first to the last.
  * - A refusal is fixed by the first ledger line with no `error` whose tool call the agent made after
  *   the refused call's result came back (after the line's time, for a line of no call): a call
  *   made before then cannot show that the agent fixed the refusal from its text.
- * - Each skill file read between the two breaks the fix: a read of the refused call that
- *   operationsOf does not order before the refused command, a read of the fixing call that it does
- *   not order after the fixing command, and every read of a call between them, or of another call
- *   in the message of either.
+ * - Each skill file read between the two breaks the fix: a read of the refused call after the
+ *   refusal's last place, a read of the fixing call before the fix's first place, and every read of
+ *   a call between them, or of another call in the message of either. A read of either call
+ *   within its span may come before or after: with no read that breaks the fix, it leaves the
+ *   refusal unknown, which is no pass.
  * Each block names the call, the ledger's tool and time when the ledger holds it, its refusal text,
  * and the read or the missing fix. `unknown` holds one line per `dispatch` command of an `eval`
- * cell that is judged by the cell's output and that the output holds no evidence of (below); no
- * later call settles it, and specRow makes the refusals score `unknown` when no refusal stands. */
+ * cell that is judged by the cell's output and that the output holds no evidence of (below), and
+ * one per refusal a read within a span leaves unknown; no later call settles it, and specRow makes
+ * the refusals score `unknown` when no refusal stands. */
 function refusalBlocks(
   runDir: string,
   entries: SessionEntry[],
@@ -2117,11 +2184,13 @@ function refusalBlocks(
       .filter((call) => call.logs && call.start <= at && at <= call.end)
       .sort((a, b) => a.end - b.end)[0];
   };
-  // Each ledger line's call and, when a command of that call takes it, the command's place in ops.
+  // Each ledger line's call; when a command of that call takes it, the command's place in ops; and
+  // the span of places in ops it counts at, or none for the call's start.
   const lines = ledger.map((line) => ({
     line,
     call: owner(line),
     op: undefined as number | undefined,
+    span: undefined as Span | undefined,
   }));
   const logged = new Set<number>();
   // The commands a ledger line with no `error` belongs to: the CLI logged each as a success.
@@ -2155,9 +2224,9 @@ function refusalBlocks(
     // The commands that are not loose take the call's lines first, in the call's order from their
     // own place, so a loose command that takes a line passes over none of them. The loose ones
     // (whose string may never run) then take the lines left, but none of a tool that a command
-    // that is not loose has: where a loose string runs is not known, so it may have run first and
-    // logged the line that command took, and a refusal placed at that command would leave out a
-    // skill read between the two.
+    // that is not loose has: the string may have run first and logged the line that command took,
+    // or that command may have run again and logged the line left. That string staying unknown is
+    // the guard on which command a line is evidence of; where the line counts, below, spans both.
     const own = lines.filter((one) => one.call === call);
     const firmTools = new Set(candidates.flatMap(({ loose, tool }) => (loose ? [] : [tool])));
     for (const loose of [false, true]) {
@@ -2183,6 +2252,29 @@ function refusalBlocks(
         next = found + 1;
       }
     }
+    // Where each line counts (above): the calls of the cell that may have logged it.
+    const unread = ops.flatMap((op, place) =>
+      op.kind === "run" && op.host && op.step.id === call.step.id ? [place] : []
+    );
+    for (const entry of own) {
+      const taker = candidates.find(({ place }) => place === entry.op);
+      const places =
+        call.step.tool !== "eval"
+          ? taker === undefined
+            ? []
+            : [taker.place]
+          : [
+              ...(taker !== undefined && !taker.loose
+                ? [taker.place]
+                : candidates.flatMap(({ place, tool, loose }) =>
+                    !loose && (tool === entry.line.tool || entry.line.tool === "dispatch")
+                      ? [place]
+                      : []
+                  )),
+              ...unread,
+            ];
+      if (places.length > 0) entry.span = { from: Math.min(...places), to: Math.max(...places) };
+    }
   }
   const callOf = (step: Step) => calls.find((call) => call.step.id === step.id);
   type Refusal = {
@@ -2190,6 +2282,7 @@ function refusalBlocks(
     readonly text: string;
     readonly call: Call | undefined;
     readonly op: number | undefined;
+    readonly span: Span | undefined;
     readonly at: number;
   };
   // An `eval` cell runs `dispatch` in one of two ways. Its kernel runs a command with an environment
@@ -2225,6 +2318,40 @@ function refusalBlocks(
         : []
     );
     const output = (results.get(call.step.id)?.text ?? "").replace(EVAL_EXIT, "");
+    // Where a refusal the output shows counts (above): at its command, or for a loose string at each
+    // call that runs the name the code gives it, else anywhere from its place to the cell's end.
+    const spanOf = ({ op, place }: (typeof cell)[number]): Span => {
+      if (!op.loose) return { from: place, to: place };
+      const runs = ops.flatMap((run, at) =>
+        run.kind === "run" &&
+        run.step.id === call.step.id &&
+        run.name !== undefined &&
+        run.name === op.name &&
+        at > place
+          ? [at]
+          : []
+      );
+      return runs.length > 0
+        ? { from: Math.min(...runs), to: Math.max(...runs) }
+        : { from: place, to: Number.POSITIVE_INFINITY };
+    };
+    // A refusal of a command no call takes counts at each call of the cell that may have run it:
+    // the cell's commands of that name (a loose string at the calls that run it, above), and each
+    // call whose command line the scorer cannot read. A usage refusal, which names no command, and
+    // one with no such call count at the cell's start.
+    const strayAt = (named: string | null): Span | undefined => {
+      const places = [
+        ...cell.flatMap((one) => {
+          if (one.op.call.command !== named) return [];
+          const { from, to } = spanOf(one);
+          return [from, to];
+        }),
+        ...ops.flatMap((op, at) => (op.kind === "run" && op.step.id === call.step.id ? [at] : [])),
+      ];
+      return named === null || places.length === 0
+        ? undefined
+        : { from: Math.min(...places), to: Math.max(...places) };
+    };
     const stray: Refusal[] = [];
     for (const line of output.split("\n")) {
       const [refusal] = cliRefusals(line);
@@ -2247,7 +2374,14 @@ function refusalBlocks(
       const owner = firm.length === 1 ? firm[0] : owners.length === 1 ? owners[0] : undefined;
       if (owner === undefined) {
         if (refusal !== undefined)
-          stray.push({ where, text: refusal.line, call, op: undefined, at: call.start });
+          stray.push({
+            where,
+            text: refusal.line,
+            call,
+            op: undefined,
+            span: strayAt(named),
+            at: call.start,
+          });
         continue;
       }
       if (help !== undefined && !/(?:^|\s)--help(?:\s|$)/.test(owner.op.call.text)) {
@@ -2260,7 +2394,9 @@ function refusalBlocks(
     const judged = cell.flatMap((one): Refusal[] => {
       if (logged.has(one.place)) return [];
       if (one.refusal !== undefined)
-        return [{ where, text: one.refusal, call, op: one.place, at: call.start }];
+        return [
+          { where, text: one.refusal, call, op: one.place, span: spanOf(one), at: call.start },
+        ];
       if (one.shown) return [];
       const same = cell.filter((other) => other.op.call.command === one.op.call.command);
       const firm = same.filter((other) => !other.op.loose).length;
@@ -2280,6 +2416,7 @@ function refusalBlocks(
         text: `${one.op.call.text}: no line of the cell's output is this command's (${why})`,
         call,
         op: one.place,
+        span: undefined,
         at: call.start,
       });
       return [];
@@ -2300,6 +2437,7 @@ function refusalBlocks(
           text: entry.line.error.trim(),
           call: entry.call,
           op: entry.op,
+          span: entry.span,
           at: Date.parse(entry.line.at),
         },
       ];
@@ -2313,33 +2451,61 @@ function refusalBlocks(
       )
         return [];
       const call = callOf(op.step);
-      return [{ where: op.call.text, text: op.refusal, call, op: place, at: call?.start ?? 0 }];
+      return [
+        {
+          where: op.call.text,
+          text: op.refusal,
+          call,
+          op: place,
+          span: { from: place, to: place },
+          at: call?.start ?? 0,
+        },
+      ];
     }),
     ...evalRefusals,
   ].sort((a, b) => a.at - b.at || (a.op ?? 0) - (b.op ?? 0));
 
   const blocks: string[] = [];
+  const spanned: string[] = [];
   for (const refusal of refusals) {
     const after = (call: Call) =>
       refusal.call === undefined ? call.start > refusal.at : call.step.index > refusal.call.seen;
     const fix = lines.find(
       (entry) => entry.line.error === undefined && entry.call !== undefined && after(entry.call)
     );
-    type Read = Extract<Operation, { kind: "read" }>;
-    const between = (op: Operation, place: number): op is Read => {
-      if (op.kind !== "read" || fix?.call === undefined) return false;
+    // Whether a skill read comes between the refusal and its fix: surely, or perhaps (within the
+    // span of either, above), or not.
+    const between = (op: Operation, place: number): "surely" | "perhaps" | undefined => {
+      if (op.kind !== "read" || fix?.call === undefined) return undefined;
       const call = callOf(op.step);
-      if (call === undefined) return false;
-      if (call === refusal.call) return refusal.op === undefined || place > refusal.op;
-      if (call === fix.call) return fix.op === undefined || place < fix.op;
+      if (call === undefined) return undefined;
+      if (call === refusal.call) {
+        if (refusal.span === undefined || place > refusal.span.to) return "surely";
+        return place > refusal.span.from ? "perhaps" : undefined;
+      }
+      if (call === fix.call) {
+        if (fix.span === undefined || place < fix.span.from) return "surely";
+        return place < fix.span.to ? "perhaps" : undefined;
+      }
       const from =
         refusal.call === undefined
           ? call.start >= refusal.at
           : call.step.index >= refusal.call.step.index;
-      return from && call.step.index <= fix.call.step.index;
+      return from && call.step.index <= fix.call.step.index ? "surely" : undefined;
     };
-    const read = ops.find(between);
-    if (fix !== undefined && read === undefined) continue;
+    const reads = ops.flatMap((op, place) => {
+      const how = between(op, place);
+      return op.kind === "read" && how !== undefined ? [{ op, how }] : [];
+    });
+    const read = reads.find(({ how }) => how === "surely")?.op;
+    if (fix !== undefined && read === undefined) {
+      const perhaps = reads[0]?.op;
+      if (perhaps !== undefined)
+        spanned.push(
+          `refusal unknown: ${refusal.where}: ${refusal.text.split("\n")[0]}: the read of ${perhaps.target} may come between it and its fix, since more than one call may have run either`
+        );
+      continue;
+    }
     blocks.push(
       [
         `refused call: ${refusal.where}`,
@@ -2351,7 +2517,10 @@ function refusalBlocks(
     );
   }
   // A later call that succeeded settles no unknown command: whether it was refused stays unknown.
-  const unknown = uncertain.map((refusal) => `refusal unknown: ${refusal.where}: ${refusal.text}`);
+  const unknown = [
+    ...uncertain.map((refusal) => `refusal unknown: ${refusal.where}: ${refusal.text}`),
+    ...spanned,
+  ];
   return { blocks, unknown };
 }
 /** Whether a skill file read is skill `name` itself. */
