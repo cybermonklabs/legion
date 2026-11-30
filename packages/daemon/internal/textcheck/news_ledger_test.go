@@ -58,6 +58,8 @@ var newsLedgerReaders = map[roleForSite]roleForReader{
 		"TestEachOpenStepSettlesTheOpeningOfItsOwnAgent", "TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone"}},
 	{file: "internal/workflow/gate.go", fn: "Engine.putGateTold"}: {calls: 1, tests: []string{
 		"TestTheFirstOpeningAndEachFirstEntryTakeTheApprovedVersionsAsTheirBaseline"}},
+	{file: "internal/workflow/gate.go", fn: "Engine.newsDue"}: {calls: 1, tests: []string{
+		"TestHashGateFollowsDispatchApprovalVerdict", "TestOwedNewsOwesEachAgentWhatItHasNotTaken"}},
 	{file: "internal/workflow/steps.go", fn: "Engine.baselineTold"}: {calls: 1, tests: []string{
 		"TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask", "TestAnAgentThatComesBackToItsTaskIsToldWhatItNeverTook"}},
 }

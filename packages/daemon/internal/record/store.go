@@ -1931,6 +1931,16 @@ func (s *Postgres) ReleaseHeldDecisions(ctx context.Context, tx pgx.Tx, token cl
 	return trees, nil
 }
 
+func (s *Postgres) ReleaseHeldApproval(ctx context.Context, tx pgx.Tx, token claim.Token, delivery, tree string,
+	approval KeptApproval) error {
+	if _, err := tx.Exec(ctx, `update readmitted_approvals set held_by_claim = null, held_by_delivery = null
+		where issue = $1 and approved_version = $2 and latest_version = $3 and held_by_claim = $4 and held_by_delivery = $5`,
+		tree, approval.Approved, approval.Latest, string(token), delivery); err != nil {
+		return fmt.Errorf("release the approval of %s the task %s held for %s names: %w", tree, delivery, token, err)
+	}
+	return nil
+}
+
 func (s *Postgres) HeldKeptRefs(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) ([]string, error) {
 	rows, err := tx.Query(ctx, `select ref from parked_decisions where held_by_claim = $1 and held_by_delivery = $2`,
 		string(token), delivery)
@@ -2125,9 +2135,13 @@ const (
 // decision is asked of the gates of the issue it was made on, and a queued changes request of its
 // row's issue's, which for the root's copy of a basis-changes-requested notice is the root and not
 // the ancestor whose document the person reviewed, so that copy stands (workflow.RefSuperseded).
-// Every other issue keeps its gates. The set carries no kept approval: the forget deletes none
-// (workflow.ForgetSuperseded). A nil forget is refused before anything is read or written, so a
-// clear handed no forget clears nothing.
+// Every other issue keeps its gates. The set carries decisions alone: it is read from the
+// decisions kept (ParkedDecisions), and the approval a re-admission keeps for its root
+// (KeepReadmittedApproval) is a row of another table, which this read leaves out, so this forget
+// deletes no kept approval. That approval is owed to the root's next architect start, which asks
+// it of the gates as they stand then, and with no gate row it stands (workflow.KeptDecisionsTask).
+// A nil forget is refused before anything is read or written, so a clear handed no forget clears
+// nothing.
 func (s *Postgres) forgetKept(ctx context.Context, tx pgx.Tx, tree, issue string, forget KeptForget, describe string) error {
 	if forget == nil {
 		return fmt.Errorf("%s: no forget to run over the decisions kept on it, which the clear must run before it deletes the gates the forget's rule reads", describe)
@@ -2545,36 +2559,52 @@ func scannedMark(seq *int64, at *time.Time) EventMark {
 }
 
 // gateColumns reads the basis's text columns as "" where no basis stands, its served references
-// as nil where it names none, and rests_on as nil for a step that rests on nothing.
+// as nil where it names none, and rests_on as nil for a step that rests on nothing; the verdict's
+// digests as "" where no fact named one, and a basis's root version as 0 where a basis written
+// before the hash gate recorded none. digest_owed is not read: DigestOwed derives it from the two
+// versions as the database does.
 const gateColumns = `issue, step, artifact_id, latest_version, approved_version, approved_seq, approved_at, told_changes_version, told_changes_reason, told_changes_seq, told_changes_at, ever_opened,
 	coalesce(basis_issue, ''), coalesce(basis_artifact_id, ''), coalesce(basis_version, 0), basis_approved_seq, basis_approved_at, coalesce(basis_approver, ''),
 	nullif(basis_serves, '{}'), coalesce(basis_reason, ''), coalesce(basis_session, ''), basis_registered_at, coalesce(basis_pending_ask, ''),
-	kept_person_version, kept_person_seq, kept_person_at, nullif(rests_on, '{}'), basis_moves`
+	kept_person_version, kept_person_seq, kept_person_at, nullif(rests_on, '{}'), basis_moves,
+	latest_digest_version, approval_current, coalesce(latest_digest, ''), latest_digest_seq, latest_digest_at, coalesce(approved_digest, ''),
+	told_open, coalesce(basis_root_version, 0), carried`
 
-// scanGate reads a gate row in the shape PutGate writes: an approval's mark only with the approval,
-// a told changes request's reason and mark only with its version, a basis only with its document,
-// its approval only while it is not pending, and a kept person's approval only while a basis
-// stands. An older daemon, which knows none of these columns, may clear a version and leave the
-// rest, so the shape is the reader's and the writer's to keep rather than a constraint that would
-// refuse that daemon's write: a basis such a daemon's write moved is read as ended
-// (basisAsWritten).
+// scanGate reads a gate row in the shape PutGate writes: an approval's mark and digest only with
+// the approval, a told changes request's reason and mark only with its version, a basis only with
+// its document, its approval only while it is not pending, a kept person's approval only while a
+// basis stands, and a verdict, and the told standing, only in hash mode. A release before the
+// basis, which knows none of the basis columns, may clear a version and leave the rest, so the
+// shape is the reader's and the writer's to keep rather than a constraint that would refuse that
+// release's write: a basis such a release's write moved is read as ended (basisAsWritten).
+//
+// A release before the hash gate names none of the columns the hash gate added, so its writes
+// leave them as this release last wrote them. No rule here reads past that: a rollback runs the
+// migration's way back for the project first, which puts its rows in version mode, and the boot
+// after such a release's boot puts every row of the project in version mode again before any fact
+// applies (ResetGatesAfterEarlierRelease) (dispatch://INFRA-6065, R2).
 func scanGate(row scanner) (DesignGate, error) {
 	var gate DesignGate
-	var approvedSeq, toldSeq, basisSeq, keptSeq *int64
-	var approvedAt, toldAt, basisAt, registeredAt, keptAt *time.Time
-	var keptVersion *int
-	var step, pendingAsk string
+	var approvedSeq, toldSeq, basisSeq, keptSeq, digestSeq *int64
+	var approvedAt, toldAt, basisAt, registeredAt, keptAt, digestAt *time.Time
+	var keptVersion, digestVersion *int
+	var current, toldOpen *bool
+	var step, pendingAsk, digest string
 	var basis GateBasis
 	if err := row.Scan(&gate.Issue, &step, &gate.ArtifactID, &gate.LatestVersion, &gate.ApprovedVersion, &approvedSeq, &approvedAt,
 		&gate.ToldChangesVersion, &gate.ToldChangesReason, &toldSeq, &toldAt, &gate.EverOpened,
 		&basis.Issue, &basis.ArtifactID, &basis.Version, &basisSeq, &basisAt, &basis.Approver,
 		&basis.Serves, &basis.Reason, &basis.Session, &registeredAt, &pendingAsk,
-		&keptVersion, &keptSeq, &keptAt, &gate.RestsOn, &gate.BasisMoves); err != nil {
+		&keptVersion, &keptSeq, &keptAt, &gate.RestsOn, &gate.BasisMoves,
+		&digestVersion, &current, &digest, &digestSeq, &digestAt, &gate.ApprovedDigest,
+		&toldOpen, &basis.RootVersion, &gate.Carried); err != nil {
 		return DesignGate{}, err
 	}
 	gate.Step = DesignStep(step)
 	if gate.ApprovedVersion != nil {
 		gate.ApprovedMark = scannedMark(approvedSeq, approvedAt)
+	} else {
+		gate.ApprovedDigest = ""
 	}
 	if gate.ToldChangesVersion != nil {
 		gate.ToldChangesMark = scannedMark(toldSeq, toldAt)
@@ -2594,6 +2624,10 @@ func scanGate(row scanner) (DesignGate, error) {
 	}
 	if gate.OnBasis() && keptVersion != nil {
 		gate.KeptPerson = &PersonApproval{Version: *keptVersion, Mark: scannedMark(keptSeq, keptAt)}
+	}
+	if digestVersion != nil && current != nil {
+		gate.Verdict = &GateVerdict{Version: *digestVersion, Current: *current, Digest: digest, Mark: scannedMark(digestSeq, digestAt)}
+		gate.ToldOpen = toldOpen
 	}
 	return basisAsWritten(gate), nil
 }
@@ -2735,11 +2769,13 @@ func gatesWhere(ctx context.Context, tx pgx.Tx, condition string, arg any, what 
 }
 
 // PutGate writes the gate of one step of one issue, which is the record's key, keeping the row's
-// shape itself: an approval's mark is written only with the approval, a told changes request's
-// reason and mark only with its version, a basis's approval only while it is not pending, and a
-// kept person's approval only while a basis stands (scanGate). A gate with no basis writes every
-// basis column null, which is how a basis that ended leaves the row. It is the single writer of
-// every gate change, so it is also the only place ever_opened can rise.
+// shape itself: an approval's mark and digest are written only with the approval, a told changes
+// request's reason and mark only with its version, a basis's approval only while it is not
+// pending, a kept person's approval only while a basis stands, and a verdict and the told standing
+// only in hash mode (scanGate). A gate with no basis writes every basis column null, its root
+// version among them, which is how a basis that ended leaves the row, and a gate in version mode
+// writes every verdict column null. digest_owed is the database's to derive, and no write names it.
+// It is the single writer of every gate change, so it is also the only place ever_opened can rise.
 //
 // A gate built with no step is written as DesignStepSpec (DesignStep.OrSpec, the one place that
 // rule is written). Go names no missing field at build time, so a caller that forgets the step
@@ -2747,7 +2783,8 @@ func gatesWhere(ctx context.Context, tx pgx.Tx, condition string, arg any, what 
 // reached that path first. A basis that names no ancestor, document, version or registration time,
 // or a pending one that names no request, is refused for the same reason: the readers that find a
 // step by its basis (GatesForBasisArtifact, GatesByPendingAsk, GatesRestingOn) and the waiting
-// line's moment (TreeGate.OpenedAt) read each.
+// line's moment (TreeGate.OpenedAt) read each. A verdict that names no version is refused too:
+// the version is the one GateOpen holds against the latest.
 func (s *Postgres) PutGate(ctx context.Context, tx pgx.Tx, gate DesignGate) error {
 	step := gate.Step.OrSpec()
 	approvedSeq, approvedAt := markValues(gate.ApprovedMark)
@@ -2759,7 +2796,7 @@ func (s *Postgres) PutGate(ctx context.Context, tx pgx.Tx, gate DesignGate) erro
 	if gate.ToldChangesVersion == nil {
 		toldSeq, toldAt, toldReason = nil, nil, ""
 	}
-	var basisIssue, basisArtifact, basisVersion, basisSeq, basisAt, basisApprover, basisReason, basisSession, registeredAt, pendingAsk any
+	var basisIssue, basisArtifact, basisVersion, basisSeq, basisAt, basisApprover, basisReason, basisSession, registeredAt, pendingAsk, rootVersion any
 	var basisServes []string
 	if basis := gate.Basis; basis != nil {
 		switch {
@@ -2772,6 +2809,9 @@ func (s *Postgres) PutGate(ctx context.Context, tx pgx.Tx, gate DesignGate) erro
 		}
 		basisIssue, basisArtifact, basisVersion = basis.Issue, basis.ArtifactID, basis.Version
 		basisServes, basisReason, basisSession, registeredAt = basis.Serves, basis.Reason, basis.Session, basis.RegisteredAt
+		if basis.RootVersion > 0 {
+			rootVersion = basis.RootVersion
+		}
 		if basis.Pending != nil {
 			pendingAsk = basis.Pending.Ask
 		} else {
@@ -2783,6 +2823,21 @@ func (s *Postgres) PutGate(ctx context.Context, tx pgx.Tx, gate DesignGate) erro
 	if kept := gate.KeptPerson; kept != nil && gate.OnBasis() {
 		keptVersion = kept.Version
 		keptSeq, keptAt = markValues(kept.Mark)
+	}
+	var approvedDigest any
+	if gate.ApprovedVersion != nil {
+		approvedDigest = nullableText(gate.ApprovedDigest)
+	}
+	var digestVersion, current, digest, digestSeq, digestAt, toldOpen any
+	if verdict := gate.Verdict; verdict != nil {
+		if verdict.Version <= 0 {
+			return fmt.Errorf("put design gate for %s: a verdict names the version of the document it is for", gate.Issue)
+		}
+		digestVersion, current, digest = verdict.Version, verdict.Current, nullableText(verdict.Digest)
+		digestSeq, digestAt = markValues(verdict.Mark)
+		if gate.ToldOpen != nil {
+			toldOpen = *gate.ToldOpen
+		}
 	}
 	// ever_opened only ever rises: the write ORs what the row holds with what this gate opens with,
 	// because a changes request's write carries a gate whose approval it has just cleared and would
@@ -2803,10 +2858,11 @@ func (s *Postgres) PutGate(ctx context.Context, tx pgx.Tx, gate DesignGate) erro
 		told_changes_version, told_changes_reason, told_changes_seq, told_changes_at, ever_opened,
 		basis_issue, basis_artifact_id, basis_version, basis_approved_seq, basis_approved_at, basis_approver, basis_serves,
 		basis_reason, basis_session, basis_registered_at, basis_pending_ask, kept_person_version, kept_person_seq, kept_person_at, rests_on,
-		basis_moves)
+		basis_moves, latest_digest_version, approval_current, latest_digest, latest_digest_seq, latest_digest_at, approved_digest, told_open,
+		basis_root_version, carried)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
 		$13, $14, $15, $16, $17, $18, $19::text[], $20, $21, $22, $23, $24, $25, $26, nullif($27::text[], '{}'),
-		case when $13::text is null then 0 else 1 end)
+		case when $13::text is null then 0 else 1 end, $28, $29, $30, $31, $32, $33, $34, $35, $36)
 		on conflict (issue, step) do update set artifact_id = excluded.artifact_id,
 		latest_version = excluded.latest_version, approved_version = excluded.approved_version,
 		approved_seq = excluded.approved_seq, approved_at = excluded.approved_at,
@@ -2819,6 +2875,10 @@ func (s *Postgres) PutGate(ctx context.Context, tx pgx.Tx, gate DesignGate) erro
 		basis_session = excluded.basis_session, basis_registered_at = excluded.basis_registered_at,
 		basis_pending_ask = excluded.basis_pending_ask, kept_person_version = excluded.kept_person_version,
 		kept_person_seq = excluded.kept_person_seq, kept_person_at = excluded.kept_person_at,
+		latest_digest_version = excluded.latest_digest_version, approval_current = excluded.approval_current,
+		latest_digest = excluded.latest_digest, latest_digest_seq = excluded.latest_digest_seq, latest_digest_at = excluded.latest_digest_at,
+		approved_digest = excluded.approved_digest, told_open = excluded.told_open, basis_root_version = excluded.basis_root_version,
+		carried = excluded.carried,
 		rests_on = (select array_agg(ancestor order by first) from (
 			select ancestor, min(place) as first
 			from unnest(coalesce(design_gates.rests_on, '{}') || coalesce(excluded.rests_on, '{}')) with ordinality as named (ancestor, place)
@@ -2831,7 +2891,8 @@ func (s *Postgres) PutGate(ctx context.Context, tx pgx.Tx, gate DesignGate) erro
 		gate.ToldChangesVersion, toldReason, toldSeq, toldAt,
 		gate.EverOpened || GateOpen(gate),
 		basisIssue, basisArtifact, basisVersion, basisSeq, basisAt, basisApprover, basisServes,
-		basisReason, basisSession, registeredAt, pendingAsk, keptVersion, keptSeq, keptAt, gate.RestsOn)
+		basisReason, basisSession, registeredAt, pendingAsk, keptVersion, keptSeq, keptAt, gate.RestsOn,
+		digestVersion, current, digest, digestSeq, digestAt, approvedDigest, toldOpen, rootVersion, gate.Carried)
 	if err != nil {
 		return fmt.Errorf("put design gate for %s: %w", gate.Issue, err)
 	}
@@ -3917,7 +3978,13 @@ const pendingPhaseStart = `issue = $1 and kind = 'supervise'
 //
 // Everything else of the replaced row rides over unchanged — its attempts, when it is next due
 // and the error it last recorded — so a row backing off keeps its backoff and carries the later
-// task into it.
+// task into it. The one exception is a replaced row of another role, or one that names another
+// claim (SuperviseRequest.Claim), whose last error says its start waits for its issue's pod
+// (pods.StartWaitsForPodPrefix, which the outbox's roleWaitsForItsPod writes): that wait and its
+// mark that the controller was told (internal/daemon's startWaitToldPrefix) are the other start's
+// (StartsWaitingForPod reads a wait by its role and its claim), so row is written with its own
+// last error, and its own first try decides whether it waits and tells it. The wait's date is
+// never read from the row (StartsWaitingForPod), so the created_at it keeps dates no wait.
 //
 // A partial unique index on the pending start would be the other way to keep one row, and is not
 // available: Enqueue allows one `on conflict` target per statement and already spends it on
@@ -3937,12 +4004,15 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 					and (lease_until is null or lease_until <= $3)
 				order by created_at, id limit 1)
 				and (lease_until is null or lease_until <= $3)
-			returning attempts, next_at, last_error, created_at)
+			returning attempts, next_at, last_error, created_at, payload->>'role' as role, coalesce(payload->>'claim', '') as claim)
 		insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
-		select 'supervise', $1, $2, coalesce(owed.attempts, $4), coalesce(owed.next_at, $3), coalesce(owed.last_error, $5),
+		select 'supervise', $1, $2, coalesce(owed.attempts, $4), coalesce(owed.next_at, $3),
+			case when starts_with(coalesce(owed.last_error, ''), $6)
+					and (owed.role, owed.claim) is distinct from (($2::jsonb)->>'role', coalesce(($2::jsonb)->>'claim', ''))
+				then $5 else coalesce(owed.last_error, $5) end,
 			coalesce(owed.created_at, now()), '', null
 		from (values (1)) as caller(one) left join owed on true`,
-		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError); err != nil {
+		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError, pods.StartWaitsForPodPrefix); err != nil {
 		return fmt.Errorf("enqueue the start of %s: %w", row.Issue, err)
 	}
 	return nil
@@ -4403,19 +4473,21 @@ func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue strin
 // roleWaitsForItsPod), where the start gives its claim another role in a slot whose launcher was
 // built before the credential wait (its reroleWaitsForCredential), and where the pod refused the
 // launch of the start's claim. Each is the row's role and the claim it reaches
-// (WaitingStart.Claim), each pair once, in the order of its rows, with the moment its oldest such
-// row was queued (created_at). A row that names no claim reaches the claim of the worker on its
-// role's step over its issue's phases rows as tx reads them (WorkerClaimOf, with the project token
-// of project), as the outbox's start reaches it: a keyed agent's step names its claim there, whose
-// slot can be another than the role's. The phases rows of every issue with such a row are read in
-// one statement after the rows (PhaseEntries), and none where no row needs them. A role that
-// yields no token leaves its start naming none.
+// (WaitingStart.Claim), each pair once, in the order of its rows. It says nothing of when a wait
+// began: a row's created_at is Postgres's clock, and a row EnqueueStart writes keeps the created_at
+// of the row it replaced, so the daemon dates each wait by its own clock as it first reads it
+// (internal/daemon's dateStartWaits). A row that names no claim reaches the claim of the worker on
+// its role's step over its issue's phases rows as tx reads them (WorkerClaimOf, with the project
+// token of project), as the outbox's start reaches it: a keyed agent's step names its claim there,
+// whose slot can be another than the role's. The phases rows of every issue with such a row are
+// read in one statement after the rows (PhaseEntries), and none where no row needs them. A role
+// that yields no token leaves its start naming none.
 func (s *Postgres) StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project, issue string) (map[string][]WaitingStart, error) {
 	token, err := claim.ProjectToken(project)
 	if err != nil {
 		return nil, fmt.Errorf("list the starts of %s that wait for their pod: %w", project, err)
 	}
-	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', ''), created_at from outbox
+	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', '') from outbox
 		where split_part(issue, '-', 1) = $1 and ($3::text = '' or issue = $3::text) and kind = 'supervise' and payload->>'op' = 'start'
 		and starts_with(coalesce(last_error, ''), $2) order by id`, project, pods.StartWaitsForPodPrefix, issue)
 	if err != nil {
@@ -4427,15 +4499,16 @@ func (s *Postgres) StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project, 
 	}
 	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (waitingRow, error) {
 		var waiting waitingRow
-		err := row.Scan(&waiting.issue, &waiting.start.Role, &waiting.start.Claim, &waiting.start.QueuedAt)
+		err := row.Scan(&waiting.issue, &waiting.start.Role, &waiting.start.Claim)
 		return waiting, err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list the starts of %s that wait for their pod: %w", project, err)
 	}
+	// unnamed is each issue once: PhaseEntries counts and sizes its answer by the issues it is given.
 	var unnamed []string
 	for _, row := range read {
-		if row.start.Claim == "" {
+		if row.start.Claim == "" && !slices.Contains(unnamed, row.issue) {
 			unnamed = append(unnamed, row.issue)
 		}
 	}
@@ -4451,12 +4524,8 @@ func (s *Postgres) StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project, 
 				start.Claim = reached
 			}
 		}
-		i := slices.IndexFunc(waiting[row.issue], func(w WaitingStart) bool { return w.Role == start.Role && w.Claim == start.Claim })
-		switch {
-		case i < 0:
+		if !slices.Contains(waiting[row.issue], start) {
 			waiting[row.issue] = append(waiting[row.issue], start)
-		case start.QueuedAt.Before(waiting[row.issue][i].QueuedAt):
-			waiting[row.issue][i].QueuedAt = start.QueuedAt
 		}
 	}
 	return waiting, nil

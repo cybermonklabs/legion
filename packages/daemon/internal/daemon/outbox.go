@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -121,8 +123,8 @@ type outbox struct {
 	// idleReleases is whether the deployment's idle release runs (attachIdleRelease sets it), so
 	// the idle rule for a pod with no live claim ends a start's wait for a pod that lacks the slot
 	// of the start's claim or the role of its step. False is off (idle_minutes: 0, or a runtime
-	// with no issue pods), and then such a wait where no claim records a process in the pod is told
-	// to the controller (roleWaitsForItsPod).
+	// with no issue pods), and then such a wait where no claim records a pod, a process in it or a
+	// launch that waits on it, is told to the controller (podWaitPrefix).
 	idleReleases bool
 	// readPullRequest reads one pull request from GitHub (one GET /pulls/{number}) and answers the
 	// implement App's client of its repository with it; applyMergeability applies what that read
@@ -2166,12 +2168,14 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // row's own issue as the snapshot holds it and its architect's claim as it runs now): the re-hold
 // reads the claim from memory and writes its copy outside ApplyFact's lock, so it can lose the
 // race to a ready and commit an older copy after the fresh catch-up. A catch-up that publishes
-// records the telling and forgets the decisions it named (toldKept, settleTold); one a newer
-// catch-up superseded hands them to a fresh catch-up instead (supersededKept), since the newer
-// one was composed without them; one that finishes any other way leaves them claimed until its
-// row's deletion releases them, for the architect's next ready to name. However the row ends, a
-// catch-up that told its decisions in any run forgets them here rather than let its ending release
-// what the architect has already heard.
+// records the telling and forgets the decisions it named (toldKept, settleTold), but for a kept
+// approval that the told standing alone withheld from a text published under its key before that
+// telling, which the delivery marks before each such publish (withheldKept), and whose row it
+// leaves kept; one a newer catch-up superseded hands them to a fresh catch-up instead
+// (supersededKept), since the newer one was composed without them; one that finishes any other
+// way leaves them claimed until its row's deletion releases them, for the architect's next ready
+// to name. However the row ends, a catch-up that told its decisions in any run forgets them here
+// rather than let its ending release what the architect has already heard.
 //
 // A row the wake pacing held to its turn (record.Notice.PacedAt) writes the line a wake writes,
 // once, on the attempt that publishes it (noticeAnswered's wakeRan, notice_exceptions.go):
@@ -2261,7 +2265,11 @@ func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 // issue with itself and never be superseded. So Generation and Launch stay the row's. So does
 // Kept: the row's own queueing claimed those decisions for this row (workflow.EnqueueNaming), and
 // the settling that follows the publish (settleTold, supersededKept) is keyed to what the row
-// claimed, not to what a read at delivery would name.
+// claimed, not to what a read at delivery would name. The one thing the settling takes from the
+// read is whether Decided leaves out the kept approval because the told standing alone withholds
+// it (recomposedCatchUp.withheld). That is marked under the key before the publish, on every
+// attempt whose text withholds it until the key is told (withheldKept, which says why the mark
+// does not wait for the answer).
 func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
 	if r.notices == nil {
 		return errors.New("notice executor has no Envoy publisher")
@@ -2294,6 +2302,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err != nil {
 		return fmt.Errorf("the architect of %s: %w", row.Issue, err)
 	}
+	var withheld bool
 	if payload.CatchUp != nil {
 		held := r.supervisedClaim(architect).Claim
 		if catchUpSuperseded(*payload.CatchUp, held, &issue) {
@@ -2325,6 +2334,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		delivered := *payload.CatchUp
 		delivered.CatchUpTree, delivered.Decided = recomposed.tree, recomposed.decided
 		payload.CatchUp, payload.Reason = &delivered, recomposed.reason
+		withheld = recomposed.withheld
 	}
 	// The architect whose stop_task stopped the task is answered by its own call, so a
 	// task-stopped notice that names it finishes here, and the one the issue's notices reach is
@@ -2388,6 +2398,11 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 				architect, row.ID, earlier, due.Format(time.RFC3339)))
 		}
 		return fmt.Errorf("%w: %s's notice row %d waits behind its row %d", errNoticeWaits, architect, row.ID, earlier)
+	}
+	if withheld {
+		if err := r.withheldKept(ctx, tree.root.Key, key); err != nil {
+			return err
+		}
 	}
 	published := r.publish(ctx, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue), notice, key)
 	return r.noticeAnswered(ctx, row, payload, tree, architect, published)
@@ -3463,6 +3478,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	// run's open retro and its agent (retroHolds), and the wake of a tree root's architect for a
 	// finding that retro publishes (RetroWake) on the tree's open retros (retroWakeHolds).
 	var check *record.ProductionCheck
+	// roleRow is the role's phases row of a step's start (stepStart), taken from the one read of the
+	// phases rows the entry fence below makes (phaseRows); the design gate's fence of a first phase
+	// reads its move from the same row (firstPhaseStart). A start the fence does not read the rows
+	// for keeps the zero row.
+	var roleRow record.PhaseRow
 	retroStart := payload.RetroRun > 0 || payload.RetroWake
 	switch {
 	case payload.CheckLook > 0:
@@ -3511,6 +3531,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			r.log.Info("outbox start serves an entry its role has left; finished without acting", "row", row.ID, "issue", issue.Key,
 				"phase", payload.Phase, "entry", payload.Entry, "current", record.PhaseRowOf(read, payload.Role).Entry, "role", payload.Role)
 			return nil
+		}
+		if stepStart(payload) {
+			read, err := phaseRows()
+			if err != nil {
+				return err
+			}
+			roleRow = record.PhaseRowOf(read, payload.Role)
 		}
 	}
 	if payload.Tree != issue.Tree {
@@ -3619,7 +3646,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return nil
 			}
 		}
-		news, finished, err := r.startNewsOf(ctx, row, issue, payload, machine, found, token)
+		news, finished, err := r.startNewsOf(ctx, row, issue, payload, roleRow, machine, found, token)
 		if err != nil || finished {
 			return err
 		}
@@ -3634,7 +3661,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if !ok {
 			return fmt.Errorf("start %s of %s: its claim token %s names no slot of a pod", payload.Role, issue.Key, token)
 		}
-		if err := r.roleWaitsForItsPod(ctx, row, issue, slot, payload.Role); err != nil {
+		if err := r.roleWaitsForItsPod(ctx, row, issue, slot, startRole(payload)); err != nil {
 			return err
 		}
 		// A child carried into a tree of its own — a finished root's hand-over, or a person's label
@@ -5125,14 +5152,15 @@ func (r *outbox) pausedCancel() store.ReleaseCancelPause {
 // the architect to the turn it reads the finding in (workflow's retroWakeOwed) rather than suspend
 // it.
 //
-// The resume that carries the retro's run names the retro's role (workflow.RetroAgentRole), the
-// role the close's start of the retro names, and not role, the role the claim held when the cancel
-// read it: every start that carries the run gives its claim the role it names (the outbox's
-// readyClaimForStart). A key's agent can hold the role of another step at the cancel, and the
+// The resume names role, the role the claim held when the cancel read it, as a wake of a released
+// claim names the role the claim held (workflow's wakeReleased). The resume that carries the
+// retro's run names it too: every start of the retro's agent gives its claim the retro's role
+// (workflow.RetroAgentRole), whatever role it names (the outbox's readyClaimForStart), so a key's
+// agent that held the role of another step at the cancel works the retro in the retro's role. The
 // close's start of the retro, queued before the cancel, can run before this resume and give the
-// claim the retro's role; a resume in the earlier role would take it back while the claim works
-// the retro. RoundNamed is read of role all the same, since it says what the task carries, and the
-// task of a dropped wake was written for the role the claim held then.
+// claim that role; the resume then finds the claim in it and asks nothing of it. RoundNamed is read
+// of role, since it says what the task carries, and the task of a dropped wake was written for the
+// role the claim held then.
 func (r *outbox) releaseResume(issue, tree string) store.ReleaseWokenRow {
 	return func(token claim.Token, role claim.Role, generation uint64, wake store.DroppedWake) (store.IdleReleaseRow, error) {
 		task := workflow.CancelledWakeTask(wake.Kind, wake.Detail, wake.Task)
@@ -5141,9 +5169,6 @@ func (r *outbox) releaseResume(issue, tree string) store.ReleaseWokenRow {
 		}
 		start := record.SuperviseRequest{Op: "start", Tree: tree, Role: role, Claim: token, Generation: generation, Task: task,
 			RoundNamed: task != "" && role == claim.RoleReviewer, RetroRun: wake.RetroRun}
-		if wake.RetroRun != 0 {
-			start.Role = workflow.RetroAgentRole()
-		}
 		if wake.RetroWake {
 			start.RetroWake, start.WakeKind, start.WakeDetail = true, wake.Kind, wake.Detail
 		}
@@ -5305,9 +5330,20 @@ func (r *outbox) seedGate(ctx context.Context, row record.OutboxRow, payload rec
 	return r.seedGateBasis(ctx, row, payload)
 }
 
-// seedGateDocument reads the approval of the document the gate seed names and applies what it
-// finds as the event that would have carried it.
+// seedGateDocument reads the issue the row names, then the approval of the document the gate seed
+// names, and applies what it finds as the event that would have carried it.
 func (r *outbox) seedGateDocument(ctx context.Context, row record.OutboxRow, payload record.GateSeed) error {
+	// The issue is read before the approval, as register_gate reads it, so every event the
+	// approval's read does not show has a later sequence than the issue's last_seq (since): Dispatch
+	// gives an issue's events their sequence in commit order. A failed read is the row's error, as
+	// a failed read of the approval is, and the seed is retried on its backoff. The read's own time
+	// is taken before the approval too, so the verdict it carries is marked no earlier than the
+	// moment Dispatch gave it.
+	issue, err := r.dispatch.GetIssue(ctx, row.Issue)
+	if err != nil {
+		return fmt.Errorf("read Dispatch issue %s before the approval of %s: %w", row.Issue, payload.ArtifactID, err)
+	}
+	since, readAt := issue.LastSeq, r.now().UTC()
 	approval, err := r.dispatch.Approval(ctx, payload.ArtifactID)
 	if err != nil {
 		return fmt.Errorf("read Dispatch approval %s: %w", payload.ArtifactID, err)
@@ -5326,26 +5362,55 @@ func (r *outbox) seedGateDocument(ctx context.Context, row record.OutboxRow, pay
 	// could record one), so the seed resets the gate to Dispatch's version with what it read there
 	// (intake.GateAboveDispatch). A review also names its reviewer, since the seed is not fenced on
 	// the tree's linger and its review may meet a parked tree.
-	fact := intake.DispatchArtifact{Key: row.Issue, ArtifactID: payload.ArtifactID, Kind: intake.DispatchArtifactVersion, Version: approval.LatestVersion,
-		RequestWaitsOnAgent: approval.AskID != "" && approval.WaitingOn == "agent"}
-	review := record.EventMark{Seq: approval.Seq, At: approval.At}
-	changes, reason := approval.ChangesRequestedLatest()
-	switch {
-	case approval.ApprovedLatest() != 0:
-		fact.Kind, fact.Mark, fact.Actor = intake.DispatchArtifactApproved, review, approval.LatestReviewer()
-	case changes != 0:
-		fact.Kind, fact.Reason, fact.Mark, fact.Actor = intake.DispatchArtifactChangesRequested, reason, review, approval.LatestReviewer()
-	case approval.LatestVersion == payload.Version:
+	//
+	// The fact is a read (intake.DispatchArtifact.Latest), so a row in hash mode that a Dispatch
+	// sending no digest field reads returns to version mode (R3 of dispatch://INFRA-6065). What it
+	// records is the one rule register_gate applies too (intake.ReadApproval), so the two record
+	// the same of one Dispatch body. Where Dispatch sends digest_owed, the read is of its verdict
+	// (R3, "A read"): the approval it shows, at the version approved (approval.version), never the
+	// latest, with the review's mark and its reviewer, or a changes request of the latest version
+	// as above, or else the latest version; and, where no digest is owed, the verdict at the latest
+	// version (dispatch.Approval.Stands), marked by the read as register_gate marks its own: the
+	// issue's last_seq read before the approval (since) and the read's own time, each raised to the
+	// review's where Dispatch's runs ahead, so no review the read shows is marked after the
+	// verdict, and every event the read does not show, a review whose transaction began before the
+	// read and committed after it among them, has a later sequence and is ordered after the
+	// verdict, in either order the two reach the row. A Dispatch that gives no sequence leaves the
+	// read's time alone, which record.EventMark.After orders as it did before Dispatch kept the
+	// sequence. Such a read is applied whatever it shows, so a read of the version registered still
+	// gives the verdict, a false one among them.
+	//
+	// The fact is keyed by the issue Dispatch names the document on, so the read of a carried
+	// copy's document reaches the copy as its old root's event does (workflow's copyTakes), and the
+	// old root's own gate as its own. Such a copy is never reset: the old root's versions move on
+	// their own, past any the copy holds. Its verdict's sequence floor is the newest review the read
+	// shows (approval.Seq), a place in the old root's event log, where an event the read did not
+	// show, an approval among them, commits with a higher sequence; the issue read is of the copy,
+	// whose last_seq is no place in that log, so it stays out of the floor.
+	carried := approval.IssueKey != "" && approval.IssueKey != row.Issue
+	read := intake.ReadApproval(approval, since, readAt, carried)
+	verdict := approval.DigestOwed != nil
+	if read.Kind == intake.DispatchArtifactVersion && !verdict && approval.LatestVersion == payload.Version {
 		return nil
 	}
-	if approval.LatestVersion < payload.Version {
-		id := fmt.Sprintf("gate-above:%s:%d:%s:%s:%d:%s:%d:%d", row.Issue, payload.Generation, payload.Step, payload.ArtifactID, payload.Version, fact.Kind, fact.Version, fact.Mark.ID())
+	fact := intake.DispatchArtifact{Key: cmp.Or(approval.IssueKey, row.Issue), ArtifactID: payload.ArtifactID, Kind: read.Kind, Version: read.Version,
+		Reason: read.Reason, Mark: read.Mark, Actor: read.Actor, Latest: approval.LatestVersion, RequestWaitsOnAgent: approval.AskID != "" && approval.WaitingOn == "agent",
+		DigestOwed: read.DigestOwed, Verdict: read.Verdict, VerdictMark: read.VerdictMark, CurrentSHA256: read.CurrentSHA256}
+	found := ""
+	if verdict {
+		// The id names the latest version too: a read of an approval below it carries its version
+		// apart from the latest. It names no part of the verdict's mark, so a later read that finds
+		// the same review, digest and verdict is the same fact, whatever its time and since.
+		found = fmt.Sprintf(":latest:%d", approval.LatestVersion) + approval.DigestFound()
+	}
+	if approval.LatestVersion < payload.Version && !carried {
+		id := fmt.Sprintf("gate-above:%s:%d:%s:%s:%d:%s:%d:%d", row.Issue, payload.Generation, payload.Step, payload.ArtifactID, payload.Version, fact.Kind, fact.Version, fact.Mark.ID()) + found
 		if _, err := intake.ApplyFact(ctx, r.pool, "outbox", id, intake.GateAboveDispatch{Generation: payload.Generation, Above: payload.Version, Read: fact}, r.handlers...); err != nil {
 			return fmt.Errorf("reset the gate of %s to the version Dispatch holds: %w", row.Issue, err)
 		}
 		return nil
 	}
-	id := fmt.Sprintf("gate-seed:%s:%d:%s:%s:%s:%d:%d", row.Issue, payload.Generation, payload.Step, payload.ArtifactID, fact.Kind, fact.Version, fact.Mark.ID())
+	id := fmt.Sprintf("gate-seed:%s:%d:%s:%s:%s:%d:%d", row.Issue, payload.Generation, payload.Step, payload.ArtifactID, fact.Kind, fact.Version, fact.Mark.ID()) + found
 	// A version fact carries no mark, so its id also says whether the read showed the request with
 	// the agent: a later seed of the same version that finds it moved there is another fact, not a
 	// duplicate of one that answered nothing.
@@ -5500,8 +5565,9 @@ func readBasis(ctx context.Context, client dispatch.Client, seed record.PendingB
 
 // basisReadFound names what read found, for the id of the fact that carries it: the document's
 // approval state, its latest version, the version and the place of its latest review and who gave
-// it, the request open on it, the ancestor's status and label, and, for a read of the request's
-// close, who closed it and its state. Two reads that name the same found the same, which the
+// it, the request open on it, the ancestor's status and label, for a read of the request's close,
+// who closed it and its state, and what the read found of Dispatch's hash gate where Dispatch
+// sends it (dispatch.Approval.DigestFound). Two reads that name the same found the same, which the
 // workflow judges alike.
 func basisReadFound(read intake.BasisRead) string {
 	approval := read.Approval
@@ -5514,7 +5580,7 @@ func basisReadFound(read intake.BasisRead) string {
 		closer, closed = read.Closed.Actor.Name(), read.Closed.State
 	}
 	return fmt.Sprintf("%s:%d:%d:%d:%s:%s:%s:%t:%s:%s", approval.State, approval.LatestVersion, version, record.EventMark{Seq: approval.Seq, At: approval.At}.ID(),
-		approval.By.Name(), approval.AskID, read.Ancestor.Status, read.Ancestor.HandedOver, closer, closed)
+		approval.By.Name(), approval.AskID, read.Ancestor.Status, read.Ancestor.HandedOver, closer, closed) + approval.DigestFound()
 }
 
 // seedReparent reads, for the row's issue, a root that ran as a tree of its own and that a person
@@ -5542,9 +5608,11 @@ func (r *outbox) seedReparent(ctx context.Context, row record.OutboxRow, payload
 
 // reparentBasisVersion is the version of parent's primary document that R1's path can rest a
 // child root on, 0 where the path is closed: parent carries the legion label, Dispatch shows it
-// not accepted (record.AcceptedStatus), a person approved the latest version of its primary
-// document, and that version marks a requirement block that names an id, as register_gate reads
-// one (dispatchblocks.RequirementIDs).
+// not accepted (record.AcceptedStatus), a person's approval of its primary document stands for its
+// latest version (dispatch.Approval.Stands, R5 of dispatch://INFRA-6065), whatever version that
+// person approved, and that latest version marks a requirement block that names an id, as
+// register_gate reads one (dispatchblocks.RequirementIDs). The version is that latest one, the
+// version a basis names (api's registrationBasis).
 func (r *outbox) reparentBasisVersion(ctx context.Context, parent string) (int, error) {
 	issue, err := r.dispatch.GetIssue(ctx, parent)
 	if err != nil {
@@ -5557,10 +5625,10 @@ func (r *outbox) reparentBasisVersion(ctx context.Context, parent string) (int, 
 	if err != nil {
 		return 0, fmt.Errorf("read Dispatch approval %s, the primary document of %s: %w", issue.PrimaryArtifactID, parent, err)
 	}
-	version := approval.ApprovedLatest()
-	if version == 0 || !approval.By.Person() {
+	if !approval.Stands() || !approval.By.Person() {
 		return 0, nil
 	}
+	version := approval.LatestVersion
 	markdown, err := r.dispatch.DocumentVersion(ctx, issue.PrimaryArtifactID, version)
 	if err != nil {
 		return 0, fmt.Errorf("read version %d of %s, the primary document of %s: %w", version, issue.PrimaryArtifactID, parent, err)
@@ -5593,27 +5661,53 @@ func (r *outbox) linger(ctx context.Context, row record.OutboxRow, payload recor
 	return nil
 }
 
-// designGateClosed says whether the design gate of the issue's tree is closed, which holds the
-// merger's start (supervise): the gate is the tree root's, so every member of the tree reads the
-// same rows, and it is closed when a step the tree is gated on holds a row no approval has opened
-// (classify.StandingGate, the first such step in the configured order). The steps are the
-// deployment's and a criteria row the root's architect registered beside a deployment of spec
-// alone (record.TreeSteps), so a new version of that Verification document holds the merger as a
-// new spec version does. A tree with no row for a step — nothing registered one, or the
-// project's design gate is off, which registers it approved — holds nothing on that step: nobody
-// can be waiting on a document the record does not know. It is read just before the row acts, as
-// every other fence of a row is.
-func (r *outbox) designGateClosed(ctx context.Context, issue record.Issue) (bool, error) {
-	var gates map[record.DesignStep]record.DesignGate
+// gateSnapshot is the design gate of an issue's tree as one read of the record holds it
+// (readGateSnapshot): the tree root's rows by step (gates), whether they hold the gate closed
+// (closed), and, where the read was asked for it and the rows hold the gate open, the tree's root
+// (root), nil where the record holds no issue of the tree. The read of Dispatch that follows an
+// open gate reads its steps and the root's generation from it (designGateStandsInDispatch).
+type gateSnapshot struct {
+	gates  map[record.DesignStep]record.DesignGate
+	closed bool
+	root   *record.Issue
+}
+
+// readGateSnapshot reads the design gate of the issue's tree in one read-only transaction. The
+// gate holds the merger's start (supervise): the gate is the tree root's, so every member of the
+// tree reads the same rows, and it is closed when a step the tree is gated on holds a row no
+// approval has opened (classify.StandingGate, the first such step in the configured order). The
+// steps are the deployment's and a criteria row the root's architect registered beside a
+// deployment of spec alone (record.TreeSteps), so a new version of that Verification document
+// holds the merger as a new spec version does. A tree with no row for a step — nothing registered
+// one, or the project's design gate is off, which registers it approved — holds nothing on that
+// step: nobody can be waiting on a document the record does not know. It is read just before the
+// row acts, as every other fence of a row is. withRoot reads the tree's root in the same
+// transaction where the rows hold the gate open, for a caller that reads Dispatch next.
+func (r *outbox) readGateSnapshot(ctx context.Context, issue record.Issue, withRoot bool) (gateSnapshot, error) {
+	var snapshot gateSnapshot
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		gates, err = r.records.GatesOf(ctx, tx, issue.Tree)
+		if snapshot.gates, err = r.records.GatesOf(ctx, tx, issue.Tree); err != nil {
+			return err
+		}
+		_, snapshot.closed = classify.StandingGate(r.gatedSteps, snapshot.gates)
+		if snapshot.closed || !withRoot {
+			return nil
+		}
+		snapshot.root, err = r.records.Issue(ctx, tx, issue.Tree)
 		return err
 	}); err != nil {
-		return false, fmt.Errorf("read the design gate of %s: %w", issue.Tree, err)
+		return gateSnapshot{}, fmt.Errorf("read the design gate of %s: %w", issue.Tree, err)
 	}
-	_, closed := classify.StandingGate(r.gatedSteps, gates)
-	return closed, nil
+	return snapshot, nil
+}
+
+// designGateClosed says whether the record shows the design gate of the issue's tree closed
+// (readGateSnapshot), for a caller that reads no Dispatch after it: a held message's wake of a
+// released role that is no merger (deliverHeld).
+func (r *outbox) designGateClosed(ctx context.Context, issue record.Issue) (bool, error) {
+	snapshot, err := r.readGateSnapshot(ctx, issue, false)
+	return snapshot.closed, err
 }
 
 // startNewsOf is what a start carries of news of the approved design, or that the start finishes
@@ -5629,16 +5723,17 @@ func (r *outbox) designGateClosed(ctx context.Context, issue record.Issue) (bool
 //     suspension holds, and one it may not reach finishes it, since the start that brings that
 //     agent back carries the news. The generation, the phase, the workflow and the linger have
 //     fenced it before this, as they fence any start.
-//  2. A merger's start waits while its tree's design gate is closed or its news is not recorded
-//     (mergerWaitsForTheDesignGate), after the refusal, so a news-only start that reaches no claim
-//     finishes rather than waits.
+//  2. A start the design gate holds waits while the gate reads closed, on the record or in a read
+//     of Dispatch (designGateHoldsStart), after the refusal, so a news-only start that reaches no
+//     claim finishes rather than waits: a merger's start waits too while its news is not recorded
+//     (mergerWaitsForTheDesignGate).
 //  3. Every phase start (an entry's work, the held phase's retry among them) and every news-only
 //     start carries the news its role is owed, read from the record as it stands now
 //     (newsForStart), with no Dispatch read: an item whose change set is not recorded is left
 //     owed. A news-only start the record owes nothing now finishes. Any other start carries its
 //     own text alone.
 func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
-	machine *supervise.Machine, found bool, token claim.Token) (news startNews, finished bool, err error) {
+	roleRow record.PhaseRow, machine *supervise.Machine, found bool, token claim.Token) (news startNews, finished bool, err error) {
 	if payload.News {
 		rows, err := r.phaseRows(ctx, row.Issue)
 		if err != nil {
@@ -5651,7 +5746,7 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 			return startNews{}, true, nil
 		}
 	}
-	if err := r.mergerWaitsForTheDesignGate(ctx, issue, payload.Role); err != nil {
+	if err := r.designGateHoldsStart(ctx, issue, payload, roleRow); err != nil {
 		return startNews{}, false, err
 	}
 	if !payload.News && payload.Entry == 0 {
@@ -5668,21 +5763,64 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 	return news, false, nil
 }
 
+// designGateHoldsStart is the fence of a start the design gate holds (R4 of dispatch://INFRA-6065):
+// nil for every other start, and for one the gate lets act. Those starts are a merger's start,
+// which waits while its tree's gate is closed or its news unrecorded and then on Dispatch's
+// approval (mergerWaitsForTheDesignGate), and each member's first phase (firstPhaseStart, over
+// roleRow, the role's phases row the executor read), which the waiting line gives only while the
+// gate is open (record.Waiting), and which waits here while the record reads it closed
+// (readGateSnapshot) and then on Dispatch's approval (designGateStandsInDispatch). A merger's
+// start queued for news alone (record.SuperviseRequest.News) is a merger already at work, which
+// reads no Dispatch again (R3): it waits on the record alone (mergerHeldOnTheRecord). Of the work
+// in progress only the merge waits on a closed gate, so no other start reads the gate here.
+func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, roleRow record.PhaseRow) error {
+	switch {
+	case payload.Role == claim.RoleMerger && payload.News:
+		_, err := r.mergerHeldOnTheRecord(ctx, issue, false)
+		return err
+	case payload.Role == claim.RoleMerger:
+		return r.mergerWaitsForTheDesignGate(ctx, issue, payload.Role)
+	}
+	if !firstPhaseStart(payload, roleRow) {
+		return nil
+	}
+	snapshot, err := r.readGateSnapshot(ctx, issue, true)
+	if err != nil {
+		return err
+	}
+	if snapshot.closed {
+		return wait.Errorf("the first phase of %s waits for the design gate of %s to open", issue.Key, issue.Tree)
+	}
+	return r.designGateStandsInDispatch(ctx, issue, snapshot, "the first phase of "+issue.Key)
+}
+
+// firstPhaseStart says whether payload, a start of a role, is the start of its issue's first
+// phase, by a rule over row, the role's phases row, rather than a field of the start (R4 of
+// dispatch://INFRA-6065): a start that names a phase and the entry its task is of, that hands the
+// role no entry its row already named (record.SuperviseRequest.ResendEntry, the held phase's
+// retry), and whose role's row stands on that entry, raised by the move out of admitted
+// (record.PhaseRow.EntryFrom), which StartFirstPhase's transition (workflow's TriggerGateOpened)
+// alone makes. A later phase's start was raised from the phase before it, the return out of
+// awaiting_children from that wait, a re-admitted mid-phase member's start from no phase, and a
+// start of no entry raises none, so none of them is a first phase. The executor reads row for
+// every start that names a phase and an entry (its entry fence), so this reads nothing.
+func firstPhaseStart(payload record.SuperviseRequest, row record.PhaseRow) bool {
+	if payload.Phase == "" || payload.Entry == 0 || payload.ResendEntry {
+		return false
+	}
+	return row.Entry == payload.Entry && row.EntryFrom == phase.Admitted
+}
+
 // mergerWaitsForTheDesignGate is the one role fence a start carries: the merger merges nothing
 // while its tree's design gate is closed, because a new version of the spec is with its reviewer
 // and what may merge is what that review decides (dispatch://INFRA-714/spec R5). It answers a
 // wait error for a merger start the gate holds, which leaves the start on the row's backoff as a
 // check start waits on its look (checkLookHolds), and nil for every other role and an open gate.
 // The gate opening releases the row's next try, and tells every phase worker of the tree and the
-// root's architect as well (workflow's tellGateMoved).
-//
-// It also waits while the merger's member is owed news of the approved design that no start can
-// carry yet, its change set not recorded, read or unavailable, or its earlier version neither read
-// nor recorded unread with no reconcile of the tree pending (mergerNewsUnrecorded): a merger
-// released without the change list could merge before it reads what changed. That wait ends within
-// the design_changes row's bounded attempts, since a pair Dispatch cannot read is recorded
-// unavailable, and a review history it cannot read is recorded unread (designChangesAttempts), and
-// the start then carries the news (newsForStart).
+// root's architect as well (workflow's tellGateMoved). The record is read first
+// (mergerHeldOnTheRecord), and only a gate the record shows open is read in Dispatch too
+// (designGateStandsInDispatch): the merge is the merger's own act, so its start is the last moment
+// the daemon can hold it while Dispatch does not show the approval standing.
 //
 // Every held message to a released merger (deliverHeld: a merge-queue removal, a merge forward's
 // hold and landed, and a merge-holds change) reads this same rule before it wakes it, so no such
@@ -5691,18 +5829,117 @@ func (r *outbox) mergerWaitsForTheDesignGate(ctx context.Context, issue record.I
 	if role != claim.RoleMerger {
 		return nil
 	}
-	closed, err := r.designGateClosed(ctx, issue)
+	snapshot, err := r.mergerHeldOnTheRecord(ctx, issue, true)
 	if err != nil {
 		return err
 	}
-	if closed {
-		return wait.Errorf("the merger of %s waits for the design gate of %s to open", issue.Key, issue.Tree)
+	return r.designGateStandsInDispatch(ctx, issue, snapshot, "the merger of "+issue.Key)
+}
+
+// mergerHeldOnTheRecord is the merger's fence as the record reads it: a wait while its tree's
+// design gate is closed (readGateSnapshot), and while the merger's member is owed news of the
+// approved design that no start can carry yet, its change set not recorded, read or unavailable,
+// or its earlier version neither read nor recorded unread with no reconcile of the tree pending
+// (mergerNewsUnrecorded): a merger released without the change list could merge before it reads
+// what changed. That wait ends within the design_changes row's bounded attempts, since a pair
+// Dispatch cannot read is recorded unavailable, and a review history it cannot read is recorded
+// unread (designChangesAttempts), and the start then carries the news (newsForStart). It returns
+// the gate it read, with the tree's root where withRoot asks for it, for the read of Dispatch
+// that follows.
+func (r *outbox) mergerHeldOnTheRecord(ctx context.Context, issue record.Issue, withRoot bool) (gateSnapshot, error) {
+	snapshot, err := r.readGateSnapshot(ctx, issue, withRoot)
+	if err != nil {
+		return gateSnapshot{}, err
+	}
+	if snapshot.closed {
+		return gateSnapshot{}, wait.Errorf("the merger of %s waits for the design gate of %s to open", issue.Key, issue.Tree)
 	}
 	unrecorded, err := r.mergerNewsUnrecorded(ctx, issue)
-	if err != nil || !unrecorded {
-		return err
+	if err != nil {
+		return gateSnapshot{}, err
 	}
-	return wait.Errorf("the merger of %s waits for what changed in the approved design of %s to be recorded", issue.Key, issue.Tree)
+	if unrecorded {
+		return gateSnapshot{}, wait.Errorf("the merger of %s waits for what changed in the approved design of %s to be recorded", issue.Key, issue.Tree)
+	}
+	return snapshot, nil
+}
+
+// designGateStandsInDispatch is the read of Dispatch a start the design gate holds makes once the
+// record shows the gate open, just before the row acts, as each other fence of a start row is
+// read (R4 of dispatch://INFRA-6065); what names the start in its wait and its errors. For each
+// step the tree is gated on (record.TreeSteps) that the tree's root registered, it reads the
+// document's approval (dispatch.Client.Approval, under the client's own bound), and the start
+// acts only where each read shows the approval standing (dispatch.Approval.Stands). A read that
+// shows it not standing holds the start (a wait, on the row's backoff) and queues the gate seed of
+// that step, whose read closes the record and tells the tree, unless that seed is still pending
+// (record.EnqueueGateSeed), so a start held try after try queues one. A read that fails, does not
+// answer in time, or answers anything but the document — a 5xx, a 404, a body that does not
+// decode — is the row's error, so the start is held on its backoff and the row's failure is
+// logged with the reason, and it never starts.
+//
+// A step that stands open on an ancestor's approval (record.DesignGate.OnBasis) is not read: R5
+// decides it, on the ancestor's own document. Neither is a carried copy (record.DesignGate.Carried):
+// its document belongs to the old tree, and nothing on it closes the copy (workflow's copyTakes).
+// A copy a daemon from before that column carried is known by Dispatch naming its document on
+// another issue than the row's, the test the workflow makes of a copy (Departure D3): the step is
+// logged and passed over, neither held nor seeded. A tree with no registered row of a gated step,
+// and a deployment that gates no step, read nothing. The read only holds a start: it never opens
+// a gate the record holds closed, which its callers read first, in the snapshot they pass, whose
+// rows name the steps read and whose root names the generation of each seed.
+func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Issue, snapshot gateSnapshot, what string) error {
+	var read []record.DesignGate
+	for _, step := range record.TreeSteps(r.gatedSteps, snapshot.gates) {
+		if gate, registered := snapshot.gates[step]; registered && !gate.OnBasis() && !gate.Carried {
+			read = append(read, gate)
+		}
+	}
+	if len(read) == 0 {
+		return nil
+	}
+	if r.dispatch == nil {
+		return fmt.Errorf("%s waits on a read of Dispatch's approval of the design gate of %s, and the outbox has no Dispatch client", what, issue.Tree)
+	}
+	root := snapshot.root
+	if root == nil {
+		return fmt.Errorf("%s waits on the design gate of %s, which the record holds no issue of", what, issue.Tree)
+	}
+	var held []string
+	for _, gate := range read {
+		step := gate.Step.OrSpec()
+		approval, err := r.dispatch.Approval(ctx, gate.ArtifactID)
+		if err != nil {
+			return fmt.Errorf("%s waits on Dispatch's approval of %s, the %s document of %s, which it could not read: %w", what, gate.ArtifactID, step, gate.Issue, err)
+		}
+		if approval.IssueKey != "" && approval.IssueKey != gate.Issue {
+			r.log.Info("outbox start passes over a gated step whose document Dispatch names on another issue, as a carried copy's", "issue", issue.Key,
+				"tree", issue.Tree, "step", step, "artifact", gate.ArtifactID, "document_issue", approval.IssueKey)
+			continue
+		}
+		if approval.Stands() {
+			continue
+		}
+		var queued bool
+		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			queued, err = record.EnqueueGateSeed(ctx, tx, r.records, gate.Issue,
+				record.GateSeed{ArtifactID: gate.ArtifactID, Step: step, Version: gate.LatestVersion, Generation: root.Generation}, r.now().UTC())
+			return err
+		}); err != nil {
+			return fmt.Errorf("queue the gate seed of the %s step of %s: %w", step, gate.Issue, err)
+		}
+		owed := approval.OwesDigest()
+		r.log.Info("outbox start waits: Dispatch does not show the approval of a gated step standing", "issue", issue.Key, "tree", issue.Tree,
+			"step", step, "artifact", gate.ArtifactID, "state", approval.State, "latest_version", approval.LatestVersion, "digest_owed", owed, "seed_queued", queued)
+		why := fmt.Sprintf("Dispatch shows the approval of %s, the %s document of %s, %s at its latest version %d", gate.ArtifactID, step, gate.Issue, approval.State, approval.LatestVersion)
+		if owed {
+			why += ", and owes that version's digest"
+		}
+		held = append(held, why)
+	}
+	if len(held) == 0 {
+		return nil
+	}
+	return wait.Errorf("%s waits for Dispatch to show the approval of each gated document standing: %s", what, strings.Join(held, "; "))
 }
 
 // roleWaitsForItsPod is the fence a start carries where the issue's live pod was built without
@@ -5722,36 +5959,37 @@ func (r *outbox) mergerWaitsForTheDesignGate(ctx context.Context, issue record.I
 // until a start that needs it waits here, and the sweep then opens the round over the pod at once
 // (waitingStartDrift, which reads the slot of the claim the start reaches, runtime.DriftRoles).
 //
-// Under a deployment with no idle release (idleReleases false) main's rule never ends the wait,
-// and where no claim of the issue records a process in the pod (podRecorded) no update round
-// opens over it either: nothing ends it until an operator acts. Such a wait is told to the
-// controller once, as one pod-wait-held notice in a transaction of its own, and the wait's text
-// then begins with startWaitToldPrefix, so the row's last error is the one record that the
-// notice was written and its next try writes none. Where a claim records a process there, the
-// round asks each role to push: the round replaces the pod once its read of the workspace finds
-// nothing that origin does not hold, and keeps it while that read finds such work or fails, until
-// a role of the issue starts or runs a turn and the next round's read is clean (keepPodForRound,
-// podKeepStands). A later try that finds that process ended before its round opened tells it
-// then. A try that fails for another cause between two waits replaces the last error, and the
-// next wait that finds no process tells it again. Where the release is on, main's rule ends the
-// wait, and its pass tells an operator's suspension that holds the pod (releaseUnownedPod).
+// A claim of the issue that records a pod — a process in it, or a launch that waits on it
+// (podLocator, groupPod, read through the walk's own grouping, podUpdateGroups) — puts the pod in
+// the walk's hands: the walk decides whether the round opens, by its own clock and rules, and it
+// alone tells the controller what holds that round back (reconcileIssuePodUpdate: a decline, a
+// pause's hold, the project's round limits). The fence then tells nothing, so no notice of it can
+// say what the walk does not do. A later try that finds no claim recording a pod tells what holds
+// the wait then.
 //
-// Whatever idleReleases is, a decline of the pod on record can hold the wait (startHeldByDecline):
-// the walk opens no round while it stands and its read came after the oldest wait on the pod
-// began (podKeepStands), and with no claim recording a process in the pod or waiting on it, no
-// round can open and the idle release holds the pod for that decline. That wait is told once too,
-// by the same mark, with what the decline found and what ends the wait (podWaitDeclinedWords).
-// podWaitPrefix makes both tellings, for this wait as for every other wait of a start on its pod.
+// Where no claim of the issue records a pod, the walk decides nothing of it and no update round
+// can open (podlessWaitNotice). Under a deployment with no idle release (idleReleases false)
+// main's rule never ends the wait either: nothing ends it until an operator acts. With the release
+// on, a decline of the pod on record that stands holds the pod against that release too. Each
+// such wait is told to the controller once, as one pod-wait-held notice in a transaction of its
+// own, and the wait's text then begins with startWaitToldPrefix, so the row's last error is the
+// one record that the notice was written and its next try writes none. A try that fails for
+// another cause between two waits replaces the last error, and the next wait tells it again, as a
+// start of another role or claim written over the row does (record's EnqueueStart writes no wait
+// of another role or claim over its row). Where the release is on and no decline stands, main's
+// rule ends the wait, and its pass tells an operator's suspension that holds the pod
+// (releaseUnownedPod). podWaitPrefix makes this telling, for this wait as for every other wait of
+// a start on its pod.
 func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, issue record.Issue, slot claim.Agent, role claim.Role) error {
 	podRoles, ok := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)
 	if !ok {
 		return nil
 	}
-	pod, lacking := livePodLacking(podRoles, issue.Key, slot, role)
-	if lacking == "" {
+	pod, lack := livePodLacking(podRoles, issue.Key, slot, role)
+	if !lack.Lacks() {
 		return nil
 	}
-	made := podMade(slot, role, lacking)
+	made := podMade(lack)
 	prefix, err := r.podWaitPrefix(ctx, row, issue.Key, pod, role, made)
 	if err != nil {
 		return err
@@ -5762,116 +6000,76 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 
 // podWaitPrefix is what the text of a start of role that waits for pod, the issue's live pod, begins
 // with: startWaitToldPrefix where the controller is told of the wait, as the row's last error says
-// it was or as this try tells it now, and pods.StartWaitsForPodPrefix otherwise. A try tells it
-// where nothing ends the wait: the deployment's idle release is off (idleReleases false), so main's
-// rule never releases the pod, and no claim of the issue records a process in it (podRecorded), so
-// the sweep reads no drift of that pod and no update round opens over it. Where a claim records a
-// process there, the waiting start opens the round itself (waitingStartDrift): the pod lacks the
-// slot or the role the start needs (roleWaitsForItsPod, runtime.DriftRoles), or the start's claim
-// runs in a slot whose launcher was built before the credential wait (reroleWaitsForCredential, and
-// a launch in the new role that pod refused; runtime.DriftCredentialWait). Otherwise, whatever
-// idleReleases is, a try tells it where a decline of the pod on record holds it
-// (startHeldByDecline), for each of those waits alike. The notice is one pod-wait-held notice in a
-// transaction of its own, which says how the pod was made (made: podMade's words, before its
-// launchers waited for a new role's credential, or before this start could run in it), and the
-// row's last error is then the one record that it was written, so the row's next try writes none.
+// it was or as this try tells it now, and pods.StartWaitsForPodPrefix otherwise. It is the one
+// telling of every wait of a start on its pod by the start's own fence: the pod lacks the slot or
+// the role the start needs (roleWaitsForItsPod, runtime.DriftRoles), the start's claim runs in a
+// slot whose launcher was built before the credential wait (reroleWaitsForCredential,
+// runtime.DriftCredentialWait), or the pod refused the launch of the start's claim
+// (runtime.ErrAwaitsPodUpdate). A try tells it only where no claim of the issue records a pod, so
+// the walk decides nothing of it (podlessWaitNotice). Where a claim records one, the waiting start
+// opens the round itself (waitingStartDrift), and the walk alone tells what holds that round back
+// (tellWaitHeld, tellPauseHeldWait, tellLimitHeldWait), for each of those waits alike. The notice
+// is one pod-wait-held notice in a transaction of its own, which says how the pod was made (made:
+// podMade's words, before its launchers waited for a new role's credential, or before this start
+// could run in it), and the row's last error is then the one record that it was written, so the
+// row's next try writes none.
 func (r *outbox) podWaitPrefix(ctx context.Context, row record.OutboxRow, issue, pod string, role claim.Role, made string) (string, error) {
 	if strings.HasPrefix(row.LastError, startWaitToldPrefix) {
 		return startWaitToldPrefix, nil
 	}
-	claims, err := r.supervisor.Claims(ctx)
+	notice, err := r.podlessWaitNotice(ctx, issue, role, pod, made)
 	if err != nil {
-		return "", fmt.Errorf("read the claims of %s for the wait of its %s: %w", issue, role, err)
+		return "", err
 	}
-	var words string
-	if !r.idleReleases && !podRecorded(claims, issue, pod) {
-		words = podWaitWithNoReleaseWords(issue, pod, role, made)
-	} else {
-		held, holds, err := r.startHeldByDecline(ctx, row, issue, role, pod, made, claims)
-		if err != nil {
-			return "", err
-		}
-		if !holds {
-			return pods.StartWaitsForPodPrefix, nil
-		}
-		words = held
+	if notice == nil {
+		return pods.StartWaitsForPodPrefix, nil
 	}
-	notice := record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: words}
-	if err := r.enqueueNotice(ctx, issue, notice); err != nil {
+	if err := r.enqueueNotice(ctx, issue, *notice); err != nil {
 		return "", err
 	}
 	return startWaitToldPrefix, nil
 }
 
-// startHeldByDecline is whether the issue's decline row holds the wait of row, a start of role
-// that waits on pod, the issue's pod made as made says, and what the controller is told of it
-// then (podWaitDeclinedWords). The decline must stand (pods.IdleDecline.Stands, read over the
-// issue's claims as the walk reads them, declineView). Where a claim of the issue records a process
-// in pod or waits on it (podLocator), the walk would open the update round, so the decline holds
-// the wait only where its read came after the oldest wait on the pod began (podKeepStands,
-// waitBegan): this row's own, queued at row.CreatedAt, among the issue's other waiting starts, each
-// read by the claim it reaches (record.WaitingStart.Claim), and claims. The rule is the walk's for
-// both kinds a start waits on, a slot or role the pod lacks and a launcher before the credential
-// wait. Where no claim records a process in the pod or waits on it, no round can open, and a
-// decline that stands holds the pod against the idle release too (workflow's noRoleDiskHold,
-// LeftPodClose).
-func (r *outbox) startHeldByDecline(ctx context.Context, row record.OutboxRow, issue string, role claim.Role, pod, made string, claims []supervise.Claim) (string, bool, error) {
+// podlessWaitNotice is what the controller is told of the wait of a start of role on pod, issue's
+// pod made as made says, by the start's own fence (podWaitPrefix), and nil where the fence tells
+// nothing. The issue's claims are read as the walk groups them (podUpdateGroups), and where one
+// records a pod (groupPod, which reads a claim's pod through podLocator: its process, or the pod its
+// launch waits on), or two, the walk decides the round and tells what holds it back, so the fence
+// tells nothing. Where none does, no round can open: under no idle release the wait is told as one
+// nothing ends until an operator acts (podWaitWithNoReleaseWords); with the release on, a decline
+// of the pod that stands (pods.IdleDecline.Stands, read over the same claims, declineView) holds
+// the pod against that release too (workflow's noRoleDiskHold, LeftPodClose), and the wait is told
+// with what the decline found and what ends it (podWaitDeclinedWords); otherwise main's rule ends
+// the wait, and nothing is told. The rule is one for each wait a start makes on its pod
+// (podWaitPrefix): a slot or role the pod lacks, a launcher before the credential wait, and a
+// launch the pod refused.
+func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim.Role, pod, made string) (*record.ControllerNotice, error) {
+	claims, err := r.supervisor.Claims(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read the claims of %s for the wait of its %s: %w", issue, role, err)
+	}
+	_, byIssue := r.supervisor.podUpdateGroups(claims)
+	group := byIssue[issue]
+	if recorded, split := groupPod(group); recorded != "" || split {
+		return nil, nil
+	}
+	if !r.idleReleases {
+		return &record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: podWaitWithNoReleaseWords(issue, pod, role, made)}, nil
+	}
 	declined, err := r.supervisor.store.IdleDeclineOf(ctx, r.project, issue)
 	if err != nil {
-		return "", false, fmt.Errorf("read the decline of the pod of %s for the wait of its %s: %w", issue, role, err)
+		return nil, fmt.Errorf("read the decline of the pod of %s for the wait of its %s: %w", issue, role, err)
 	}
-	group := r.supervisor.waitGroup(claims, issue)
 	if !declined.Stands(declineView(issue, pod, group), time.Now().UTC()) {
-		return "", false, nil
+		return nil, nil
 	}
-	round := slices.ContainsFunc(group, func(c supervise.Claim) bool { return podOf(podLocator(c)) == pod })
-	if round {
-		var waiting map[string][]record.WaitingStart
-		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			waiting, err = r.records.StartsWaitingForPod(ctx, tx, r.dispatchProject, issue)
-			return err
-		}); err != nil {
-			return "", false, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
-		}
-		began := olderWait(waitBegan(r.supervisor.deps.Runtime, r.supervisor, issue, pod, group, waiting[issue]), row.CreatedAt)
-		if !declined.CheckedSince(began) {
-			return "", false, nil
-		}
-	}
-	return podWaitDeclinedWords(issue, pod, []claim.Role{role}, made, declined, round), true, nil
-}
-
-// waitGroup is each claim of issue in claims that is not retired, as the update round's walk
-// groups them (podUpdateGroups): a claim that records no process carries the pod its launch waits
-// on and since when, read off its machine.
-func (s *supervisor) waitGroup(claims []supervise.Claim, issue string) []supervise.Claim {
-	var group []supervise.Claim
-	for _, c := range claims {
-		if c.Issue != issue || c.State == supervise.StateRetired {
-			continue
-		}
-		if m, ok := s.Machine(c.Token); ok && c.Locator == nil {
-			c.AwaitsPod, c.AwaitsPodSince = m.AwaitsPod(), m.AwaitsPodSince()
-		}
-		group = append(group, c)
-	}
-	return group
+	return &record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: podWaitDeclinedWords(issue, pod, []claim.Role{role}, made, declined, false)}, nil
 }
 
 // startWaitToldPrefix begins the last error of a start that waits for its pod once the controller
 // has been told of that wait (podWaitPrefix). It begins with pods.StartWaitsForPodPrefix, so
 // the idle view, the release's boundary and the served state read the row as every other such wait.
 const startWaitToldPrefix = pods.StartWaitsForPodPrefix + "the controller is told: "
-
-// podRecorded is whether some claim of issue that is not retired records a process in pod: its
-// locator names that pod (podOf, the update round's own reading), which is what the round opens
-// over (groupPod).
-func podRecorded(claims []supervise.Claim, issue, pod string) bool {
-	return slices.ContainsFunc(claims, func(c supervise.Claim) bool {
-		return c.Issue == issue && c.State != supervise.StateRetired && podOf(c.Locator) == pod
-	})
-}
 
 // refusingPod is the uid of the pod that a refusal of a launch by its issue's pod names
 // (runtime.ErrAwaitsPodUpdate): a wait for the pod's round names it by the locator the launch's
@@ -6253,7 +6451,8 @@ func (r *outbox) productionCheck(ctx context.Context, issue string) (*record.Pro
 // its role's row names (record.PhaseRow.Entry, 0 for a role whose row holds no entry and for one
 // the record has no row of at all): the transition writes that number in its own transaction
 // before the start it queues can run (workflow.Engine.enter), so a start reading a number above its
-// own is reading a later entry of the same phase. A news-only start reads the same entry from them
+// own is reading a later entry of the same phase. The design gate's fence of a first phase reads
+// the move of that same row (firstPhaseStart), and a news-only start reads the same entry from them
 // (startNewsOf). A row that names no claim reads from the same rows the claim of the worker on its
 // role's step (record.WorkerClaim).
 func (r *outbox) phaseRows(ctx context.Context, issue string) ([]record.PhaseRow, error) {

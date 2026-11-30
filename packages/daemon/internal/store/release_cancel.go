@@ -53,8 +53,9 @@ type DroppedWake struct {
 // ReleaseWokenRow builds the outbox row that brings one claim a cancelled release suspended back,
 // by its token and with its stored role, at the generation the cancel read of the issue, told
 // what the cancel dropped of the claim's wake and the marks of a retro after a close the resume
-// carries (DroppedWake). A resume that carries a retro's run names the retro's role in place of
-// the stored role, which is the workflow's to choose (the daemon's releaseResume). It is the
+// carries (DroppedWake). A resume that carries a retro's run names the stored role too, and its
+// start gives the claim the retro's role, which is the workflow's to choose (the daemon's
+// readyClaimForStart, workflow.RetroAgentRole). It is the
 // caller's because the payload is record's to encode, as every row of a release is
 // (IdleReleaseRow), and because what of the dropped wake the resume's own task carries is the
 // workflow's rule (workflow.CancelledWakeTask).
