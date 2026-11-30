@@ -53,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -364,6 +365,10 @@ type bootConfig struct {
 	// or DISPATCH_CHAT_* settings of the place it names), checked whole; an empty Place is no
 	// model configured, which the server says at boot rather than refusing to start.
 	Answerer answererConfig
+	// Writing is Rewrite and Define (DISPATCH_REVIEWER_RULES, the DISPATCH_REWRITE_DEFINE_MODEL_*
+	// settings and DISPATCH_MODEL_DEPLOYMENT_QUOTAS) and a test process's stand-in model and test
+	// models (DISPATCH_TEST_MODEL_URL and DISPATCH_TEST_MODELS*), checked whole.
+	Writing writingSettings
 }
 
 func main() {
@@ -694,12 +699,28 @@ func main() {
 		embedder = client
 	}
 
+	// pacer is the process's one pacer of model deployments (modelpace): every part of the server
+	// that calls a model joins it, so the callers of one deployment share its quota.
+	pacer := modelpace.New(modelpace.Config{Quotas: boot.Writing.DeploymentQuotas})
 	// answerer is nil where the deployment configured no model, which newAnswerer logs: the
 	// server boots and says it cannot answer. A shape it could not build from is a refusal to
 	// boot, as the embedder's is, since the deployment asked for a model and got none.
-	answerer, err := newAnswerer(boot.Answerer)
+	answerer, err := newAnswerer(boot.Answerer, pacer)
 	if err != nil {
 		slog.Error("dispatch: build the answerer", "error", err)
+		os.Exit(1)
+	}
+	// Rewrite and Define (INFRA-3231's R7) are nil where their model group is unset, which
+	// newRewriteDefine logs, and on whenever it is set.
+	rewriteDefine, err := newRewriteDefine(boot.Writing, pacer)
+	if err != nil {
+		slog.Error("dispatch: build Rewrite and Define", "error", err)
+		os.Exit(1)
+	}
+	// The models a test request may name (DISPATCH_TEST_MODELS, under the test hooks alone).
+	testModels, err := newTestModels(boot.Writing, pacer)
+	if err != nil {
+		slog.Error("dispatch: build the test models", "error", err)
 		os.Exit(1)
 	}
 	// The process's one count of its own calls to GitHub, by installation, counter and caller
@@ -737,6 +758,8 @@ func main() {
 		AgentPublisher: agentPublisher,
 		Files:          fileStore,
 		Lifetime:       ctx,
+		RewriteDefine:  rewriteDefine,
+		TestModels:     testModels,
 		AnswersLatency: answersLatency,
 	}
 	// Set only when configured: a nil *oidc.LazyVerifier in the interface field would read as a
@@ -2073,6 +2096,10 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if err != nil {
 		return bootConfig{}, err
 	}
+	boot.Writing, err = resolveWritingSettings(env, boot.TestHooksEnabled, boot.Answerer)
+	if err != nil {
+		return bootConfig{}, err
+	}
 	// The dev embedder's vectors mean nothing beyond the words a text and a query share, so a
 	// deployment that set it would answer meaning search with them and never know.
 	if !devSignIn && boot.Embedder.Place == embed.PlaceDev {
@@ -3118,6 +3145,26 @@ func testHookDuration(env settingValues, name string, testHooksEnabled bool, tar
 		return fmt.Errorf("%s=%q (expected a positive Go duration)", name, raw)
 	}
 	*target = value
+	return nil
+}
+
+// testHookURL reads the test-only URL setting name into target, leaving target as it is when the
+// setting is unset. Such a setting is refused without DISPATCH_TEST_HOOKS=1, and so is any value
+// that is not an absolute http or https URL with a host and no query or fragment: a test process
+// reaches its stand-ins over plain HTTP, which only the hooks allow.
+func testHookURL(env settingValues, name string, testHooksEnabled bool, target *string) error {
+	raw := strings.TrimSpace(env.get(name))
+	if raw == "" {
+		return nil
+	}
+	if !testHooksEnabled {
+		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || strings.ContainsAny(raw, "?#") {
+		return fmt.Errorf("%s=%q (expected an absolute http or https URL with a host and no query or fragment)", name, raw)
+	}
+	*target = raw
 	return nil
 }
 
