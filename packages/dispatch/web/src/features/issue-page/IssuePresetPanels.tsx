@@ -1,10 +1,13 @@
+import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
-import type { Artifact, IssueDetails } from "../../api/types";
+import { api } from "../../api/client";
+import type { Artifact } from "../../api/types";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { buildIssuePath } from "../refs/routes";
 import { StagedDocument } from "./StagedDocument";
+import type { PageIssue } from "./slot-props";
 import { useToolbarSink } from "./useDocumentToolbars";
 import type { OnEditing, OnEditor } from "./useNodeEditing";
 
@@ -19,7 +22,7 @@ import type { OnEditing, OnEditor } from "./useNodeEditing";
  * The outline's body imports it (`slots/body.tsx`), and it is exported for the Plan view's chart
  * too, which is to edit a step as a row of the outline is edited.
  */
-export function useOutlineEditing(issue: IssueDetails): {
+export function useOutlineEditing(issue: PageIssue): {
   readonly onEditing: OnEditing;
   readonly panels: ReactNode;
 } {
@@ -34,10 +37,16 @@ export function useOutlineEditing(issue: IssueDetails): {
       setEditing(artifactId === undefined ? undefined : { artifactId, onEditor }),
     []
   );
-  const edited =
-    editing === undefined
-      ? undefined
-      : issue.artifacts?.find((artifact) => artifact.id === editing.artifactId);
+  // The document the editor is drawn for, whole: the page's issue read lists each artifact with
+  // its newest version alone (dispatch://INFRA-6679 K2), and the editor draws every version of
+  // the document it edits. It is read under the key the editor itself reads it by
+  // (`ProofDocument`'s `["artifact", <id>]`), so the panel costs no request of its own, and the
+  // panel draws nothing until it answers, as it draws nothing before the issue is read.
+  const edited = useQuery({
+    queryKey: ["artifact", editing?.artifactId],
+    queryFn: () => api.getArtifact(editing?.artifactId ?? ""),
+    enabled: editing !== undefined,
+  }).data;
   return {
     onEditing,
     panels: (

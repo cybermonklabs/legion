@@ -4,10 +4,15 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { Artifact, ArtifactWithTrees, DocumentRole, Issue, IssueDetails } from "./types";
 
 /** The issue's primary document (its spec), or undefined until the details have loaded. It is
- *  the details' own row, so its approval carries the tree of its review reason. */
-export function primarySpec(
-  issue: Pick<IssueDetails, "artifacts" | "primary_artifact_id"> | undefined
-): ArtifactWithTrees | undefined {
+ *  the details' own row, so its approval carries the tree of its review reason. `A` is the shape
+ *  the issue read lists its artifacts in, as `artifactAtAddress` takes it: the whole read's
+ *  (`ArtifactWithTrees`, the default, so a caller that passes no issue reads that one) or the
+ *  brief read's, which the new issue page holds (dispatch://INFRA-6679 K2). */
+export function primarySpec<A extends Pick<ArtifactWithTrees, "id"> = ArtifactWithTrees>(
+  issue:
+    | { readonly artifacts: readonly A[] | null; readonly primary_artifact_id: string }
+    | undefined
+): A | undefined {
   return issue?.artifacts?.find((artifact) => artifact.id === issue.primary_artifact_id);
 }
 
@@ -15,16 +20,19 @@ export function primarySpec(
  *  issue names in `verification_artifact_id`, `plan_artifact_id` and `decisions_artifact_id` -
  *  or undefined while the details are unread, when the issue holds none (`""`), and on a
  *  Dispatch older than that role (absent). The id the issue names is the one answer, so a
- *  document whose name was changed by hand cannot put a second document on the tab. */
-export function roleDocument(
+ *  document whose name was changed by hand cannot put a second document on the tab. `A` is the
+ *  artifact shape the issue read lists, as `primarySpec` takes it. */
+export function roleDocument<A extends Pick<ArtifactWithTrees, "id"> = ArtifactWithTrees>(
   issue:
-    | Pick<
-        IssueDetails,
-        "artifacts" | "plan_artifact_id" | "verification_artifact_id" | "decisions_artifact_id"
-      >
+    | {
+        readonly artifacts: readonly A[] | null;
+        readonly plan_artifact_id: string;
+        readonly verification_artifact_id: string;
+        readonly decisions_artifact_id: string;
+      }
     | undefined,
   role: DocumentRole
-): ArtifactWithTrees | undefined {
+): A | undefined {
   const ids: Record<DocumentRole, string | undefined> = {
     plan: issue?.plan_artifact_id,
     verification: issue?.verification_artifact_id,

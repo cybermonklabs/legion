@@ -94,12 +94,22 @@ export function markdownBodyBlocks(text: string): string[] {
     .filter((block) => block !== "" && !block.startsWith("#"));
 }
 
+/** The issue's spec as a card links into it: the fields `documentItemPath` writes its address
+ *  from, so a host holding an issue read that lists its artifacts without their authors - the
+ *  new issue page's brief read (dispatch://INFRA-6679 K2) - links a statement as a host of the
+ *  whole read does. */
+type CardSpec = Pick<
+  Artifact,
+  "issue_key" | "kind" | "primary" | "project" | "session_id" | "slug"
+>;
+
 /** The path that opens the issue's spec at `blockId`: through the spec's own document route when
  *  the issue's documents are loaded (`spec`), as every in-app block link is built, and else by
- *  the block's fragment on the issue's spec. */
+ *  the block's fragment on the issue's spec. `spec` is the document in whatever shape the host's
+ *  issue read lists it (`CardSpec`). */
 export function specBlockPath(
   issueKey: string,
-  spec: Artifact | undefined,
+  spec: CardSpec | undefined,
   blockId: string
 ): string {
   return spec === undefined
@@ -109,7 +119,7 @@ export function specBlockPath(
 
 /** Where a card's links go on issue `issueKey`'s surfaces: an ask to its address on the issue,
  *  and a statement it shaped to its block of the spec (`specBlockPath`). */
-export function cardPaths(issueKey: string, spec: Artifact | undefined): CardPaths {
+export function cardPaths(issueKey: string, spec: CardSpec | undefined): CardPaths {
   return {
     ask: (id) => buildIssuePath({ id, key: issueKey, kind: "ask" }),
     statement: (blockId) => specBlockPath(issueKey, spec, blockId),

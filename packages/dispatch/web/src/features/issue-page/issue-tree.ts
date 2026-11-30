@@ -16,7 +16,6 @@ import type {
   IssueChild,
   IssueCoverage,
   IssueDecisions,
-  IssueDetails,
   MessageRead,
   ReferenceTarget,
 } from "../../api/types";
@@ -26,6 +25,7 @@ import type { TextSource } from "../refs/text-references";
 import { firstWordedBlock, wordsOf } from "../refs/tree-fragment";
 import { isThreadsOnly } from "./agents-only";
 import type { GapKind, NodeState, NodeType } from "./page-words";
+import type { PageIssue } from "./slot-props";
 import { titleReading } from "./statement-rules";
 import { treeContext } from "./target-naming";
 import { type Draft, treeDrafts } from "./tree-drafts";
@@ -441,7 +441,7 @@ export interface IssueTreeReads {
   readonly comments?: readonly (Comment & Pick<CommentWithTrees, "body_tree">)[];
   /** One entry per document of the issue whose blocks the page has read. */
   readonly documents?: readonly DocumentBlocks[];
-  readonly issue: IssueDetails;
+  readonly issue: PageIssue;
   /** The issue's messages with their replies, each a node of the tree (`addTurns`) but those of a
    *  thread only Threads draws (`buildIssueTree`). */
   readonly messages?: readonly MessageRead[];
@@ -612,7 +612,7 @@ function drawOrder(one: Draft, other: Draft): number {
  * and `bringHome` answers it the same way.
  */
 function assemble(
-  issue: IssueDetails,
+  issue: PageIssue,
   drafts: readonly Draft[],
   chipOf: (reference: string) => NodeChip
 ): TreeNode {

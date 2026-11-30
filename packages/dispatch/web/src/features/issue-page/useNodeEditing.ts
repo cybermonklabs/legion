@@ -1,7 +1,7 @@
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 
-import type { Artifact, DisplayTree } from "../../api/types";
+import type { DisplayTree } from "../../api/types";
 import { inputMethodKey } from "../../lib/input-method-key";
 import { focusOnDocument } from "../shell/roving";
 import type { DocumentAdmissions } from "./document-admission";
@@ -24,6 +24,7 @@ import {
 import { KEY_REPORTS } from "./page-structure";
 import { trackPress } from "./press-focus";
 import { abortOnReaderAct } from "./reader-acts";
+import type { PageArtifact } from "./slot-props";
 import { rowSelectorOf } from "./tree-focus";
 
 /** The editor the page draws for an edited row, as the row takes it: its ProseMirror view, which
@@ -169,7 +170,7 @@ export function useNodeEditing({
   onReport,
 }: {
   /** Each artifact of the issue by its slug (`issue-artifacts.ts`). */
-  artifacts: ReadonlyMap<string, Artifact>;
+  artifacts: ReadonlyMap<string, PageArtifact>;
   /** The tree's own box, which the rows are found inside. */
   container: RefObject<HTMLElement | null>;
   /** Tells the page which document a row is editing, so it draws that document's one editor and

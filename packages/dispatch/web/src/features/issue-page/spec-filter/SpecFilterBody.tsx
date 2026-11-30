@@ -15,7 +15,7 @@ import { Link, useNavigate } from "react-router-dom";
 
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery } from "../../../api/queries";
-import type { Actor, DisplayTree, IssueDetails } from "../../../api/types";
+import type { Actor, DisplayTree } from "../../../api/types";
 import {
   pageDecisionText,
   pageFocusedRow,
@@ -76,6 +76,7 @@ import {
 import { usePressFocus } from "../press-focus";
 import { RowText, useOutOfTabOrder } from "../RowText";
 import { abortOnReaderAct } from "../reader-acts";
+import type { PageIssue } from "../slot-props";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { specSummary } from "../spec-summary";
 import { treeContext } from "../target-naming";
@@ -192,7 +193,7 @@ export function SpecFilterBody({
    *  clear or the filter to turn off comes first in the key table's order
    *  (`slots/view-spec.tsx`). */
   holdsEscape: boolean;
-  issue: IssueDetails;
+  issue: PageIssue;
   /** The names reads' line while they stand failed (`outline-reads.ts`'s `names`), which the
    *  slot passes from the page's tree: those reads are the tree's own, and the view draws from
    *  them too - the three sentences, and the name of every reference a plain line cites. Empty

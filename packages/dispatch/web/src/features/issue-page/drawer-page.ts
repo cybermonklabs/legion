@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
-import type { IssueDetails } from "../../api/types";
 import { parseIssuePath } from "../refs/routes";
 import { issueAddress } from "./issue-address";
 import { type MarginDrawerPage, useMarginDrawer } from "./margin-slot";
 import { pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
+import type { PageIssue } from "./slot-props";
 
 /**
  * Hands the shell's Details drawer what it draws in the new page's words and the address rule it
@@ -19,7 +19,7 @@ import { CONTROL_LABELS } from "./page-words";
  * opens one at it - `?mark=`, or the item at a pinned version (`documentItem`). `issue` is the
  * issue as the root read it, whose spec a `/spec` address names; undefined while it is read.
  */
-export function useDrawerPage(issue: IssueDetails | undefined): void {
+export function useDrawerPage(issue: PageIssue | undefined): void {
   const setPage = useMarginDrawer()?.setPage;
   const specSlug = primarySpec(issue)?.slug;
   // One-open request set by the Details control (`IssueIdentityRow.tsx`) right before it opens

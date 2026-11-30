@@ -2,7 +2,7 @@ import { isIdPrefix } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 
 import { ApiError, ambiguousItems } from "../../api/client";
-import type { IDCandidate, IssueDetails } from "../../api/types";
+import type { Artifact, IDCandidate } from "../../api/types";
 import { askQuery, commentQuery, messageQuery, useWholeRouteRead } from "../refs/reference-target";
 import {
   buildIssuePath,
@@ -10,6 +10,15 @@ import {
   documentItemPath,
   type IssueRoute,
 } from "../refs/routes";
+
+/** A document an item's link lands on, as `documentItemPath` writes its address and the landing
+ *  reads its kind: the fields of an artifact as either issue read lists it, so an issue read
+ *  without its artifacts' authors - the new issue page's brief read (dispatch://INFRA-6679 K2) -
+ *  lands an item as the whole read does. */
+type LandingDocument = Pick<
+  Artifact,
+  "id" | "issue_key" | "kind" | "primary" | "project" | "session_id" | "slug"
+>;
 
 /** The item routes: `/issues/KEY/asks|comments|messages/<id>`. */
 export type ItemRoute = Extract<IssueRoute, { id: string }>;
@@ -61,7 +70,7 @@ export function isItemRoute(route: IssueRoute): route is ItemRoute {
  */
 export function useItemLanding(
   route: IssueRoute,
-  issue: IssueDetails | undefined
+  issue: { readonly artifacts: readonly LandingDocument[] | null } | undefined
 ): ItemLanding | undefined {
   const address = isItemRoute(route) ? route : undefined;
   const short = address !== undefined && isIdPrefix(address.id) ? address : undefined;

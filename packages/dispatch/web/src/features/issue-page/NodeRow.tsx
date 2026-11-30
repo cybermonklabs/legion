@@ -10,8 +10,6 @@ import {
   useState,
 } from "react";
 import { Link } from "react-router-dom";
-
-import type { Artifact } from "../../api/types";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
   pageFailedText,
@@ -75,6 +73,7 @@ import {
   nodeStateWord,
 } from "./page-words";
 import { RowText, useOutOfTabOrder } from "./RowText";
+import type { PageArtifact } from "./slot-props";
 import { titleReading } from "./statement-rules";
 
 /**
@@ -171,7 +170,7 @@ export function NodeRow({
   /** The document this row's node is a block of, which its body writes against: a decision's
    *  Keep and Change are writes on the decisions document (R7). Undefined for a node that is
    *  no block of a document of this issue. */
-  document?: Artifact;
+  document?: PageArtifact;
   /** Whether the row carries `data-editable`, for a view that lets the reader edit its words in
    *  place and draws such a row its own way: part I's outline passes it, and its styles draw the
    *  cue that the row takes typing (decision 323); nothing in part G reads it. False unless the
@@ -1414,7 +1413,7 @@ function NodeBody({
   tabStops,
 }: {
   author: { readonly kind: AuthorKind; readonly name: string };
-  document?: Artifact;
+  document?: PageArtifact;
   isClosed: boolean;
   node: TreeNode;
   onPin: () => void;

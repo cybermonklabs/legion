@@ -8263,3 +8263,37 @@ test("a stale approval moves no approval control", async () => {
     restore();
   }
 });
+
+// dispatch://INFRA-6679 K2: the page reads the issue brief - each artifact with its newest
+// version alone and `version_count` - and Details' Files row, the one reader of the version
+// list, draws that count. Nothing in the opening reads the issue again.
+test("Details' Files row draws the version count the brief issue read gives, with no read of its own", async () => {
+  const stub = stubIssueApi();
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  const queryClient = detailsQueryClient();
+  const brief = {
+    ...issue,
+    artifacts: [
+      {
+        ...specArtifact,
+        name: "notes.md",
+        slug: "notes-md",
+        version_count: 13,
+        versions: [{ created_at: "2026-09-09T00:00:00Z", named: false, number: 13, summary: null }],
+      },
+    ],
+  };
+  // The brief read's own shape, which the page hands every slot (`PageIssue`): the harness
+  // stands in for the page, so it writes it under the key the panel's cache reads.
+  queryClient.setQueryData(issueQuery("CORE-1").queryKey, brief as unknown as IssueDetails);
+  const { unmount } = renderDetails(undefined, OPEN_DRAWER, queryClient);
+  try {
+    const list = await screen.findByTestId("issue-files");
+    expect(within(list).getByRole("listitem").textContent).toContain("v13");
+    expect(stub.getIssue, "Details read the issue again").not.toHaveBeenCalled();
+  } finally {
+    unmount();
+    getReferences.mockRestore();
+    stub.restore();
+  }
+});

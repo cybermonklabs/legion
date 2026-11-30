@@ -9,7 +9,7 @@ import {
   referenceTargetsQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import type { IssueDetails, MessageRead, ReferenceTarget } from "../../api/types";
+import type { MessageRead, ReferenceTarget } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
 import { askQuery, commentQuery, EVENT_FRESH } from "../refs/reference-target";
@@ -27,6 +27,7 @@ import {
 import type { Preset } from "./page-words";
 import { isFilter, presetView } from "./presets";
 import { addAskedReference, citedReferences } from "./row-references";
+import type { PageIssue } from "./slot-props";
 import { specSummary } from "./spec-summary";
 import { NO_TARGET_NAMING, targetNaming } from "./target-naming";
 import { messageThreadQuery } from "./threads/thread-lookup";
@@ -139,7 +140,7 @@ export interface NamesFailure {
  * load's 47 requests, so no other document's blocks are read: four reads at most, and fewer
  * where one document plays two parts or the issue holds none in a part.
  */
-export function treeDocumentIds(issue: IssueDetails): string[] {
+export function treeDocumentIds(issue: PageIssue): string[] {
   const ids = new Set<string>();
   for (const document of [
     primarySpec(issue),
@@ -456,7 +457,7 @@ type ViewCheck = NonNullable<NonNullable<IssueTreeReads["results"]>["checks"]>[n
  * first the names already in hand stand while the new set loads, and after its read fails
  * (`IssueTreeView.namesFailure`). A view that draws no row of the tree asks for no name.
  */
-export function useIssueTree(issue: IssueDetails, view: ViewReads): IssueTreeView {
+export function useIssueTree(issue: PageIssue, view: ViewReads): IssueTreeView {
   const key = issue.key;
   // Every read here takes `EVENT_FRESH`: events refresh it, and a slot mounted again reads
   // nothing.

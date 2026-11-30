@@ -7,8 +7,6 @@ import {
   useRef,
   useState,
 } from "react";
-
-import type { IssueDetails } from "../../api/types";
 import { pageHeaderControl, pageMenu, pageMenuItem } from "../../theme/classes";
 import { assigneeControlName } from "../issue/AssigneeControl";
 import { componentsControlName } from "../issue/IssueComponentsLine";
@@ -21,6 +19,7 @@ import type { IssueField } from "./IssueFieldForms";
 import { useMarginDrawer } from "./margin-slot";
 import { PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
+import type { PageIssue } from "./slot-props";
 import { USABLE_CONTROL_ATTRIBUTES, usableControl } from "./usable-control";
 
 /**
@@ -69,7 +68,7 @@ export function IssueAddMenu({
    *  the panel is in none. */
   drawerBox: HTMLElement | null;
   isClosed: boolean;
-  issue: IssueDetails;
+  issue: PageIssue;
   onOpenField: (field: IssueField) => void;
   /** The panel's element (`IssueMarginPanel`), under which every control of Details an entry
    *  reaches is drawn. */
@@ -262,7 +261,7 @@ export function IssueAddMenu({
   );
 
   /** Every property of `issue` with no value, each with the control that sets it. */
-  function emptyFields(details: IssueDetails): readonly AddableField[] {
+  function emptyFields(details: PageIssue): readonly AddableField[] {
     // The name of a control the panel draws is that control's own, built by the function it
     // exports: neither side spells it, so renaming one renames both and the entry cannot go
     // missing on a word nobody meant to change. A control of the header - the assignee - is

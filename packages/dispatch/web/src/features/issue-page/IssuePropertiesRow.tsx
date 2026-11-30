@@ -3,7 +3,7 @@ import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import { projectsQuery } from "../../api/queries";
-import type { Artifact, IssueChild, IssueDetails } from "../../api/types";
+import type { IssueChild } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import {
   bgTransparent,
@@ -35,6 +35,7 @@ import { PullRequestLink } from "./PullRequestLink";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import { StatusGlyph } from "./StatusGlyph";
+import type { PageArtifact, PageIssue } from "./slot-props";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 import { useWaitingPress } from "./waiting";
 
@@ -57,9 +58,9 @@ export function IssuePropertiesRow({
   priorityWrite,
   writes,
 }: {
-  documentArtifact: Artifact | undefined;
+  documentArtifact: PageArtifact | undefined;
   isClosed: boolean;
-  issue: IssueDetails;
+  issue: PageIssue;
   /** Opens Details at its Labels row, which lists every label with its control. */
   onOpenLabels: () => void;
   priorityWrite: IssuePriorityWrite;

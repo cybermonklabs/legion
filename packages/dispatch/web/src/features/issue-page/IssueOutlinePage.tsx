@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 
 import { ApiError } from "../../api/client";
-import { issueQuery } from "../../api/queries";
+import { issueBriefQuery } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
 import {
@@ -55,7 +55,11 @@ export function IssueOutlinePage(): ReactNode {
  * but by adding. The copy goes with INFRA-1196's last step, which removes today's page.
  */
 function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
-  const issue = useQuery(issueQuery(route.key));
+  // The issue as the page reads it: brief (`artifacts=brief`, dispatch://INFRA-6679 K2), each
+  // artifact with its newest version alone and `version_count`, since nothing the page draws reads
+  // an earlier version or its authors. Every slot reads this one answer, and no part of the page
+  // reads the whole issue (`issueQuery`), which today's page alone reads.
+  const issue = useQuery(issueBriefQuery(route.key));
   // While the page is mounted, the shell's Details drawer draws its head in the page's words and
   // lands an address on its cards by the page's rule.
   useDrawerPage(issue.data);

@@ -12,7 +12,7 @@ import {
 import { useNavigate } from "react-router-dom";
 
 import { issueCheckResultsQuery, whoAmIQuery } from "../../api/queries";
-import type { Artifact, DisplayTree } from "../../api/types";
+import type { DisplayTree } from "../../api/types";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
@@ -51,6 +51,7 @@ import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, nodeStateWord } from "./page-words";
 import { type Press, trackPress, usePressFocus } from "./press-focus";
 import { abortOnReaderAct } from "./reader-acts";
+import type { PageArtifact } from "./slot-props";
 import { FAILED_READ_RETRY, FailedReadLine } from "./slots/failed-read-line";
 import { useFollowing } from "./slots/following";
 import { CYCLE_STATES, EVERYTHING, TreeRows } from "./TreeRows";
@@ -158,7 +159,7 @@ export function IssueTree({
   addressKey?: string;
   /** Each artifact of the issue by its slug, which is how a node names the document it is or
    *  belongs to (`issue-artifacts.ts`). */
-  artifacts: ReadonlyMap<string, Artifact>;
+  artifacts: ReadonlyMap<string, PageArtifact>;
   /** The ids of the rows the view draws as context, faint and marked. */
   context: ReadonlySet<string>;
   /** What the page says where the preset's query matched nothing under the issue, drawn only

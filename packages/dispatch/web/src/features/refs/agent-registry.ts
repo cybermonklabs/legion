@@ -1,9 +1,12 @@
+import { KNOWN_SESSIONS_MAX } from "@legion/contracts";
 import {
   hashKey,
   type Query,
   type QueryClient,
   type QueryStatus,
   queryOptions,
+  type UseQueryResult,
+  useQueries,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -11,6 +14,7 @@ import { useEffect, useMemo, useSyncExternalStore } from "react";
 
 import { api, isAgentListRefilling } from "../../api/client";
 import type { Agent } from "../../api/types";
+import { useMarginDrawer } from "../issue-page/margin-slot";
 
 /**
  * The agent registry (`GET /api/v1/agents`: the sessions the Envoy listener lists, as of
@@ -76,6 +80,197 @@ export const namedAgentsQuery = (ids: readonly string[], roles: readonly string[
     staleTime: 10_000,
   });
 };
+
+/** One read of named sessions and roles (`namedAgentsQuery`): at most `KNOWN_SESSIONS_MAX` names
+ *  in all, which is what the route answers in one request. */
+interface NamedAgentRead {
+  readonly ids: readonly string[];
+  readonly roles: readonly string[];
+}
+
+/** The sessions and roles the open page has named, in the reads they were batched into. The
+ *  names of the readers of one draw go out as one read, and the names a later draw adds as a
+ *  read of their own, so no read already answered is asked again under a new key. Module state,
+ *  as the poller's cadence is: the shell's one poller refreshes these reads and stands outside
+ *  the page that names them. Held while a reader that names sessions is mounted and dropped
+ *  when the last of them goes, so the next page names its own (`useNamedAgents`). */
+let namedReads: readonly NamedAgentRead[] = [];
+let namedIds = new Set<string>();
+let namedRoles = new Set<string>();
+let namedReaders = 0;
+/** The names said since the last flush, which go out as one read: every reader of one draw
+ *  says its own in one effect flush, so a page naming many sessions costs one request and not
+ *  one for each name, as the known-sessions read batches a page's ids (`known-sessions.ts`). */
+let pendingIds: string[] = [];
+let pendingRoles: string[] = [];
+let flushing = false;
+const namedListeners = new Set<() => void>();
+
+function namedSnapshot(): readonly NamedAgentRead[] {
+  return namedReads;
+}
+
+function subscribeNamed(listener: () => void): () => void {
+  namedListeners.add(listener);
+  return () => {
+    namedListeners.delete(listener);
+  };
+}
+
+/** Puts the sessions `ids` names and the roles `roles` names among the page's reads: the ones no
+ *  read holds yet, in reads of at most `KNOWN_SESSIONS_MAX` names each, after the task that
+ *  said them, so the names of one draw are one read. */
+function nameAgents(ids: readonly string[], roles: readonly string[]): void {
+  for (const id of ids) {
+    if (id !== "" && !namedIds.has(id) && !pendingIds.includes(id)) pendingIds.push(id);
+  }
+  for (const role of roles) {
+    if (role !== "" && !namedRoles.has(role) && !pendingRoles.includes(role)) {
+      pendingRoles.push(role);
+    }
+  }
+  if (flushing || (pendingIds.length === 0 && pendingRoles.length === 0)) return;
+  flushing = true;
+  setTimeout(flushNames, 0);
+}
+
+/** Makes the reads of the names said since the last flush (`nameAgents`). */
+function flushNames(): void {
+  flushing = false;
+  const addedIds = pendingIds;
+  const addedRoles = pendingRoles;
+  pendingIds = [];
+  pendingRoles = [];
+  if (addedIds.length === 0 && addedRoles.length === 0) return;
+  for (const id of addedIds) namedIds.add(id);
+  for (const role of addedRoles) namedRoles.add(role);
+  const reads: NamedAgentRead[] = [];
+  const named = addedIds.length + addedRoles.length;
+  for (let from = 0; from < named; from += KNOWN_SESSIONS_MAX) {
+    const to = Math.min(from + KNOWN_SESSIONS_MAX, named);
+    reads.push({
+      ids: addedIds.slice(Math.min(from, addedIds.length), Math.min(to, addedIds.length)),
+      roles: addedRoles.slice(
+        Math.max(0, from - addedIds.length),
+        Math.max(0, to - addedIds.length)
+      ),
+    });
+  }
+  namedReads = [...namedReads, ...reads];
+  for (const listener of namedListeners) listener();
+}
+
+/** Keeps the page's named reads while the calling reader is mounted; the last one to go drops
+ *  them, so a page that follows names its own sessions from nothing. */
+function holdNamedAgents(): () => void {
+  namedReaders += 1;
+  return () => {
+    namedReaders -= 1;
+    if (namedReaders > 0) return;
+    namedReads = [];
+    namedIds = new Set();
+    namedRoles = new Set();
+    pendingIds = [];
+    pendingRoles = [];
+    for (const listener of namedListeners) listener();
+  };
+}
+
+/** The sessions and the roles a reader of the registry names, which the page reads in place of
+ *  the whole list (dispatch://INFRA-6679 K4). A reader that names none reads the whole list, as
+ *  every reader does on `main`. */
+export interface AgentNames {
+  /** The ids of the sessions whose rows the reader draws. */
+  readonly ids?: readonly string[];
+  /** The roles whose holders the reader draws. */
+  readonly roles?: readonly string[];
+}
+
+const NO_NAMES: readonly string[] = [];
+
+/** What the page's named reads have answered, combined over them all. */
+interface NamedAnswers {
+  /** Whether each read, in `namedReads`' order, holds a current answer. */
+  readonly answered: readonly boolean[];
+  readonly failure: Error | undefined;
+  readonly rows: readonly Agent[];
+}
+
+/** One value for as long as the reads answer the same, so the rows keep one identity and the
+ *  lookup built over them is built once (`registryLookup`). */
+function combineNamed(results: readonly UseQueryResult<Agent[], Error>[]): NamedAnswers {
+  const answered: boolean[] = [];
+  const rows: Agent[] = [];
+  let failure: Error | undefined;
+  for (const result of results) {
+    answered.push(result.isSuccess);
+    for (const agent of result.data ?? []) rows.push(agent);
+    failure ??= result.error ?? undefined;
+  }
+  return { answered, failure, rows };
+}
+
+/** The rows of the sessions and roles this page has named, read in one request per
+ *  `KNOWN_SESSIONS_MAX` of them. Every reader under the page observes the same reads, so a page
+ *  naming many sessions costs one request and not one for each name, and a reader that names
+ *  some of them (`names`) puts them among the page's reads while it is mounted. */
+function useNamedAgents(names: AgentNames | undefined): {
+  readonly answers: NamedAnswers;
+  /** The sessions and roles the reads that answered named: a session among them that the rows
+   *  do not list is one the registry does not list. */
+  readonly asked: { readonly ids: ReadonlySet<string>; readonly roles: ReadonlySet<string> };
+} {
+  const reads = useSyncExternalStore(subscribeNamed, namedSnapshot, namedSnapshot);
+  const ids = names?.ids ?? NO_NAMES;
+  const roles = names?.roles ?? NO_NAMES;
+  const named = names !== undefined;
+  const asking = `${[...ids].sort().join(" ")}\n${[...roles].sort().join(" ")}`;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `asking` is the names themselves; the arrays holding them are new on every render
+  useEffect(() => {
+    if (!named) return;
+    const release = holdNamedAgents();
+    nameAgents(ids, roles);
+    return release;
+  }, [asking, named]);
+  const answers = useQueries({
+    queries: reads.map((read) => ({
+      ...namedAgentsQuery(read.ids, read.roles),
+      refetchOnMount: false,
+      retryOnMount: false,
+    })),
+    combine: combineNamed,
+  });
+  const asked = useMemo(() => {
+    const askedIds = new Set<string>();
+    const askedRoles = new Set<string>();
+    reads.forEach((read, at) => {
+      if (answers.answered[at] !== true) return;
+      for (const id of read.ids) askedIds.add(id);
+      for (const role of read.roles) askedRoles.add(role);
+    });
+    return { ids: askedIds, roles: askedRoles };
+  }, [answers.answered, reads]);
+  return { answers, asked };
+}
+
+/** The registry rows a surface reads, with what the reads behind them settled: what
+ *  `useAgentRegistry` judges a session's state from, and what a reference to a session or a role
+ *  reads (`reference-target.ts`). */
+export interface RegistryRows {
+  readonly agents: readonly Agent[];
+  /** The latest of the reads behind `agents` succeeded. */
+  readonly current: boolean;
+  /** Whether the reads behind `agents` decide `sessionId`: under the whole list every id, once
+   *  a read has answered; under the named reads, an id a read that answered named. */
+  readonly decides: (sessionId: string) => boolean;
+  /** A read behind `agents` has answered, so a session it named and `agents` does not list is
+   *  one the registry does not list. */
+  readonly held: boolean;
+  /** The latest read failed and none has succeeded since. */
+  readonly isError: boolean;
+  /** That failure was Envoy answering that its agent list is refilling. */
+  readonly refilling: boolean;
+}
 
 interface RegistryLookup {
   readonly byId: ReadonlyMap<string, Agent>;
@@ -230,6 +425,7 @@ export function useAgentListSettled({
 /** The one owner of the registry's refresh cadence, mounted once in the app shell. */
 export function AgentRegistryPoller(): null {
   const wanted = useSyncExternalStore(subscribePolling, pollingWanted, pollingWanted);
+  const named = useSyncExternalStore(subscribeNamed, namedSnapshot, namedSnapshot);
   const client = useQueryClient();
   useEffect(() => recordFailures(client), [client]);
   const pollMs = agentRegistryPollMs();
@@ -240,6 +436,17 @@ export function AgentRegistryPoller(): null {
     // Coming back on after a pause refetches only data at least one poll old, so a reader that
     // remounts moments after the last one unmounted does not add a request inside the cadence.
     staleTime: pollMs,
+  });
+  // The named reads of the page that made them (dispatch://INFRA-6679 K4) are refreshed on the
+  // same cadence, so a session renamed or a role taken up while the new issue page is open reads
+  // as it is now. They stand for the whole list there, and only a page that names sessions has
+  // any, so this poller polls one of the two and never both.
+  useQueries({
+    queries: named.map((read) => ({
+      ...namedAgentsQuery(read.ids, read.roles),
+      refetchInterval: pollMs,
+      staleTime: pollMs,
+    })),
   });
   return null;
 }
@@ -265,6 +472,60 @@ export interface AgentRegistry {
 }
 
 /**
+ * Reads the registry: the whole list, as every surface reads it on `main`, or - on the new issue
+ * page, for a reader that names the sessions and roles it draws - the rows of those alone
+ * (dispatch://INFRA-6679 K4). The page is the one the shell hands its Details drawer to
+ * (`useMarginDrawer`), as the page's other narrowed reads find it, so every other surface reads
+ * the whole list whatever it names. A reader reads the page's named rows whether or not it names
+ * any, so a reader that only spells a name out of the registry's titles (`useAgentText`) draws
+ * the page's answers.
+ */
+export function useRegistryRows(
+  enabled: boolean,
+  names?: AgentNames,
+  /** Whether a reader that mounts after a failed read asks it again: `false`, the registry's own
+   *  rule - a page draws an agent's name in many places, and the poller asks the failed read
+   *  again every 15 s - and `true` for a drawn reference, which asks again on each mount a
+   *  failure that can pass (`REFERENCE_READ`, whose rule for a list that is never answered
+   *  missing is to ask again). */
+  retryOnMount = false
+): RegistryRows {
+  const narrowed = useMarginDrawer() !== undefined && names !== undefined;
+  const { answers, asked } = useNamedAgents(narrowed ? names : undefined);
+  useRegistryPolling(enabled && !narrowed);
+  const { data, error, errorUpdateCount, status } = useQuery({
+    ...agentsQuery(),
+    enabled: enabled && !narrowed,
+    refetchOnMount: false,
+    retryOnMount,
+  });
+  const whole = data ?? EMPTY_AGENTS;
+  const settled = useAgentListSettled({ error, errorUpdateCount, status });
+  const named = answers.rows;
+  const agents = useMemo(() => {
+    if (named.length === 0) return whole;
+    if (whole.length === 0) return named;
+    const listed = new Set(named.map((agent) => agent.session_id));
+    return [...whole.filter((agent) => !listed.has(agent.session_id)), ...named];
+  }, [named, whole]);
+  const answeredAll = answers.answered.length > 0 && answers.answered.every(Boolean);
+  const failure = narrowed ? answers.failure : settled.failure;
+  const isError = narrowed ? answers.failure !== undefined : settled.isError;
+  return useMemo(
+    () => ({
+      agents,
+      current: narrowed ? answeredAll : settled.current,
+      decides: (sessionId: string) =>
+        narrowed ? asked.ids.has(sessionId) : settled.current || data !== undefined,
+      held: narrowed ? answeredAll : data !== undefined,
+      isError,
+      refilling: isError && isAgentListRefilling(failure),
+    }),
+    [agents, answeredAll, asked, data, failure, isError, narrowed, settled.current]
+  );
+}
+
+/**
  * Reads the registry. `enabled` fetches it (a first load only: it never refetches on mount, the
  * shell's poller refreshes it) and registers with the poller; disabled, it still reads whatever
  * the cache holds, so its titles name agents but its states stay `unknown` until a read lands.
@@ -273,15 +534,9 @@ export interface AgentRegistry {
  * try the dashboard's retry rule allows, where the poller's own interval already asks it again
  * every 15 s.
  */
-export function useAgentRegistry(enabled: boolean): AgentRegistry {
-  useRegistryPolling(enabled);
-  const { data, error, errorUpdateCount, status } = useQuery({
-    ...agentsQuery(),
-    enabled,
-    refetchOnMount: false,
-    retryOnMount: false,
-  });
-  const agents = data ?? EMPTY_AGENTS;
+export function useAgentRegistry(enabled: boolean, names?: AgentNames): AgentRegistry {
+  const rows = useRegistryRows(enabled, names);
+  const agents = rows.agents;
   const lookup = registryLookup(agents);
   // What the registry last answered, rather than what a read of it is doing now
   // (`useAgentListSettled`): a view that read a list gone back to pending as "no answer yet" would
@@ -289,11 +544,7 @@ export function useAgentRegistry(enabled: boolean): AgentRegistry {
   // word that it could not check which claims have lapsed - and draw them again when the poll
   // lands on the same error. A failed refetch keeps the last response's data, so the state goes
   // back to unknown while the cached titles go on naming agents.
-  const {
-    current: known,
-    isError,
-    refilling,
-  } = useAgentListSettled({ error, errorUpdateCount, status });
+  const { current: known, decides, isError, refilling } = rows;
   return useMemo(
     () => ({
       isError,
@@ -302,9 +553,10 @@ export function useAgentRegistry(enabled: boolean): AgentRegistry {
       refilling,
       // A listed row's own `state` decides: the listener judged it from the session's last
       // registration, which is the one thing a list's membership cannot say, since the list
-      // carries the unresponsive sessions beside the live ones.
+      // carries the unresponsive sessions beside the live ones. A session no read of this page
+      // named is `unknown`: nothing has been asked about it.
       state: (sessionId: string): AgentState => {
-        if (!known) return "unknown";
+        if (!known || !decides(sessionId)) return "unknown";
         const agent = lookup.byId.get(sessionId);
         if (agent === undefined) return "not-running";
         return agent.state === "unresponsive" ? "unresponsive" : "running";
@@ -312,6 +564,6 @@ export function useAgentRegistry(enabled: boolean): AgentRegistry {
       title: (sessionId: string) => registeredTitle(agents, sessionId),
       titles: lookup.titles,
     }),
-    [agents, isError, known, lookup, refilling]
+    [agents, decides, isError, known, lookup, refilling]
   );
 }

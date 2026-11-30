@@ -1,6 +1,5 @@
 import type {
   Actor,
-  Artifact,
   Ask,
   AskWithTrees,
   CheckBlock,
@@ -29,6 +28,7 @@ import { historyIds } from "./agents-only";
 import { comparePlaces, type HistoryPlace } from "./history-place";
 import { addressedEntry, runsOf } from "./history-runs";
 import { CONTROL_LABELS, issueStatusWord, NODE_TYPE_NAMES } from "./page-words";
+import type { PageArtifact } from "./slot-props";
 
 /**
  * The issue's history, as the panel draws it: every event that is no row of the outline, newest
@@ -171,7 +171,7 @@ export interface NamedBlock {
 }
 
 export interface HistoryInput {
-  readonly artifacts: readonly Artifact[];
+  readonly artifacts: readonly PageArtifact[];
   /** The issue's asks, which tell a reply under a question, the outline's, from one under an
    *  approval request (`agents-only.ts`): the outline's own input, the issue's open asks and the
    *  asks read (`tree-drafts.ts`). */
@@ -864,7 +864,7 @@ function ofOutlineRow(
 /** Whether `event` writes a version of a document: a version, never an upload. */
 function isDocumentVersion(
   event: DispatchEvent,
-  artifacts: ReadonlyMap<string, Artifact>
+  artifacts: ReadonlyMap<string, PageArtifact>
 ): boolean {
   if (event.type === "artifact.human_edited") return true;
   return (
@@ -875,7 +875,7 @@ function isDocumentVersion(
 /** The file `event` uploaded, where it uploaded one that is no document. */
 function uploadOf(
   event: DispatchEvent,
-  artifacts: ReadonlyMap<string, Artifact>
+  artifacts: ReadonlyMap<string, PageArtifact>
 ): UploadedFile | undefined {
   if (event.type === "artifact.created") {
     const artifact = event.payload.artifact;

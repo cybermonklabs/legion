@@ -16,7 +16,7 @@ import {
 } from "react";
 
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
-import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
+import type { MyRepliesResponse, MyReplyRow } from "../../../api/types";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/useWaitingItems";
@@ -26,6 +26,7 @@ import { buildIssuePath } from "../../refs/routes";
 import { agentRoleWord } from "../agent-role";
 import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
+import type { PageIssue } from "../slot-props";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { ShowNext } from "./ShowNext";
 import { FIRST_CHOICE, type ThreadChoice, ThreadChoices } from "./ThreadChoices";
@@ -370,7 +371,7 @@ export interface ThreadLists {
  * the reader's unread threads, the reader's state and the issue's events - so each row is drawn
  * with its mark, and none gains one later as a read lands.
  */
-export function useThreadLists(issue: IssueDetails): ThreadLists {
+export function useThreadLists(issue: PageIssue): ThreadLists {
   const { key, project } = issue;
   const [choice, setChoice] = useState<ThreadChoice>(FIRST_CHOICE);
   const [opened, setOpened] = useState<ReadonlySet<ThreadChoice>>(() => new Set([FIRST_CHOICE]));
@@ -522,7 +523,7 @@ export function ThreadList({
   lists,
   onNewThread,
 }: {
-  readonly issue: IssueDetails;
+  readonly issue: PageIssue;
   readonly lists: ThreadLists;
   /** Opens New thread in the main column (R10). */
   readonly onNewThread: () => void;

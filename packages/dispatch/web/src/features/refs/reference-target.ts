@@ -38,13 +38,7 @@ import type {
 } from "../../api/types";
 import { useMarginDrawer } from "../issue-page/margin-slot";
 import { useAgentText } from "./AgentName";
-import {
-  agentsQuery,
-  EMPTY_AGENTS,
-  registeredAgent,
-  registeredTitle,
-  useRegistryPolling,
-} from "./agent-registry";
+import { registeredAgent, registeredTitle, useRegistryRows } from "./agent-registry";
 import { itemOfBlock } from "./block-reference";
 import { knownSessionQuery } from "./known-sessions";
 import { type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
@@ -865,21 +859,30 @@ export function useReferenceData(
   const sessionRoute = route?.kind === "agent-session" ? route : undefined;
   const roleRoute = route?.kind === "role" ? route : undefined;
   const readsRegistry = sessionRoute !== undefined || roleRoute !== undefined;
-  useRegistryPolling(readsRegistry);
-  const registry = useReferenceQuery(
-    readsRegistry ? { ...agentsQuery(), refetchOnMount: false } : undefined
+  // The rows of the session or the role this reference names: on the new issue page the page's
+  // read of the sessions it names (dispatch://INFRA-6679 K4), which this one is among, and
+  // everywhere else the whole list, as on `main`, asked again by a reference that mounts after
+  // a failed read (`REFERENCE_READ`).
+  const registry = useRegistryRows(
+    readsRegistry,
+    readsRegistry
+      ? {
+          ids: sessionRoute === undefined ? [] : [sessionRoute.session],
+          roles: roleRoute === undefined ? [] : [roleRoute.role],
+        }
+      : undefined,
+    true
   );
   const listed =
-    sessionRoute === undefined ? undefined : registeredAgent(registry?.data, sessionRoute.session);
+    sessionRoute === undefined ? undefined : registeredAgent(registry.agents, sessionRoute.session);
   // The registry answered and does not list the session: only then is Dispatch's record of it
   // read, and only then can that record's answer make the reference missing.
-  const unlisted =
-    sessionRoute !== undefined && registry?.data !== undefined && listed === undefined;
+  const unlisted = sessionRoute !== undefined && registry.held && listed === undefined;
   const recorded = useReferenceQuery(
     unlisted ? knownSessionQuery(sessionRoute.session) : undefined
   );
   const listedTitle =
-    sessionRoute === undefined ? undefined : registeredTitle(registry?.data, sessionRoute.session);
+    sessionRoute === undefined ? undefined : registeredTitle(registry.agents, sessionRoute.session);
   // A role is known while a session the registry lists holds it, or while the collaborators of
   // the issue the record is on record it: the issue's stopped roles, which the picker offers
   // under "Not running". Those collaborators are read only for a role the registry answered no
@@ -888,9 +891,8 @@ export function useReferenceData(
   // with no link. A collaborators answer made while the Legion registry did not answer holds no
   // role of anyone, so it is no answer about this one.
   const recordIssue = useContext(RecordIssue);
-  const roleHeld =
-    roleRoute !== undefined && roleHolders(registry?.data ?? EMPTY_AGENTS).has(roleRoute.role);
-  const roleUnheld = roleRoute !== undefined && registry?.isSuccess === true && !roleHeld;
+  const roleHeld = roleRoute !== undefined && roleHolders(registry.agents).has(roleRoute.role);
+  const roleUnheld = roleRoute !== undefined && registry.current && !roleHeld;
   const collaborators = useReferenceQuery(
     roleUnheld && recordIssue !== undefined ? issueCollaboratorsQuery(recordIssue) : undefined
   );

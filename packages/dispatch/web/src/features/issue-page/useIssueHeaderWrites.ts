@@ -4,7 +4,7 @@ import { api, apiErrorCodeIn, apiErrorMessage, issuePatchRequest } from "../../a
 import { landIssueWrite, mergeIssue } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type { Issue, IssueDetails, UserIssueState, UserState } from "../../api/types";
+import type { Issue, UserIssueState, UserState } from "../../api/types";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   type IssueStatusMove,
@@ -21,6 +21,7 @@ import {
 } from "../writes/useKeyedWrite";
 import { PROPERTY_LABELS } from "./page-structure";
 import { CONTROL_LABELS, issueStatusWord } from "./page-words";
+import type { PageIssue } from "./slot-props";
 
 /** A title Dispatch refuses the same way every time, so its refusal is shown with no Retry. */
 const titleRefusals = new Set(["CAP_EXCEEDED", "ISSUE_CLOSED"]);
@@ -156,10 +157,7 @@ interface PinRollback {
   readonly previous: UserState | undefined;
 }
 
-export function useIssueHeaderWrites(
-  issue: IssueDetails,
-  state: UserIssueState
-): IssueHeaderWrites {
+export function useIssueHeaderWrites(issue: PageIssue, state: UserIssueState): IssueHeaderWrites {
   const queryClient = useQueryClient();
   // Every write here states its method - `write` with its own, a `request` with the request's -
   // and takes the issue it is of from its press, never from the issue this hook is drawn for

@@ -4572,3 +4572,27 @@ test("a new composer's draft that comes to name a #id does not ask a failed spec
     view.unmount();
   }
 });
+
+// dispatch://INFRA-6679 K4: the issue page reads the rows of the sessions it draws, not the
+// whole registry, so the box at the foot of its outline reads the whole list at the act that
+// offers every agent - the picker's opening - and not as it mounts. A session the page never
+// named is offered from that answer. Every other host reads the list as it mounts, as on `main`.
+test("the issue page's box reads the whole agent list when its picker opens, not as it mounts", async () => {
+  const user = userEvent.setup();
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner, worker]);
+  const { view } = renderComposer({ box: "issue-page-composer", outline: hostLook });
+  try {
+    const field = await screen.findByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    expect(listAgents, "the box read the agent list as it mounted").not.toHaveBeenCalled();
+    await user.paste("@");
+    await screen.findByTestId("ref-picker");
+    await waitFor(() => expect(listAgents).toHaveBeenCalled());
+    // The whole list: the read carries no `id` or `role` of its own.
+    expect(listAgents.mock.calls.every((call) => call[0] === undefined)).toBe(true);
+    await within(screen.getByTestId("ref-picker")).findByText("Worker");
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
+  }
+});

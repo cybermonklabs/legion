@@ -1,7 +1,6 @@
 import type { ReactNode, Ref } from "react";
 
 import { AGENT_LIST_REFILLING } from "../../api/client";
-import type { IssueDetails } from "../../api/types";
 import { focusVisibleRing, pageInkText, pageQuietText } from "../../theme/classes";
 import {
   RouteReachUnknownMarker,
@@ -14,6 +13,7 @@ import { detailsOpener } from "./details-rows";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import { ROW_LINK } from "./row-references";
+import type { PageIssue } from "./slot-props";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 
 /**
@@ -44,7 +44,7 @@ export function IssueRouteControl({
    *  than the draft, since Dispatch saves no route of a closed issue (`ISSUE_CLOSED`) and a
    *  draft it refused would otherwise be named until a reload. */
   isClosed: boolean;
-  issue: IssueDetails;
+  issue: PageIssue;
   onEdit: () => void;
   writes: IssueHeaderWrites;
 }): ReactNode {

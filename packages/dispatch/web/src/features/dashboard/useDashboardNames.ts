@@ -2,8 +2,8 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useMemo, useRef } from "react";
 
 import { referenceTargetsQuery } from "../../api/queries";
-import type { IssueDetails } from "../../api/types";
 import { addAskedReference, citedReferences } from "../issue-page/row-references";
+import type { PageIssue } from "../issue-page/slot-props";
 import { chipNaming, NO_TARGET_NAMING, treeContext } from "../issue-page/target-naming";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -49,7 +49,7 @@ const NO_REFERENCES: readonly string[] = [];
  * read.
  */
 export function useDashboardNames(
-  issue: IssueDetails | undefined,
+  issue: PageIssue | undefined,
   { references, settled, texts }: DashboardNameSources
 ): DashboardNames {
   const cited = useMemo(() => {

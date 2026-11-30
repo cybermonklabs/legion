@@ -1,7 +1,7 @@
 import { type FocusEvent, type ReactNode, useMemo } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
-import type { Decision, IssueAskRow, IssueDetails } from "../../api/types";
+import type { Decision, IssueAskRow } from "../../api/types";
 import {
   pageHairBorder,
   pageInkText,
@@ -28,6 +28,7 @@ import {
   PRESET_NAMES,
 } from "../issue-page/page-words";
 import { RowText } from "../issue-page/RowText";
+import type { PageIssue } from "../issue-page/slot-props";
 import { buildDispatchReference } from "../refs/routes";
 import { textSourceOf } from "../refs/text-references";
 import { DashboardAskBody } from "./DashboardAskBody";
@@ -103,7 +104,7 @@ function StaleItem({
   issue,
 }: {
   document: Extract<WaitingItem, { kind: "stale" }>["document"];
-  issue: IssueDetails;
+  issue: PageIssue;
 }): ReactNode {
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -134,7 +135,7 @@ function DecisionItem({
   decision: Decision;
   /** The issue's decisions document, which Keep and Change write to; none until it is known. */
   documentId: string | undefined;
-  issue: IssueDetails;
+  issue: PageIssue;
   names: DashboardNames;
   palette: CardPalette;
 }): ReactNode {
@@ -187,7 +188,7 @@ function ItemBody({
   viewer,
 }: {
   decisionsDocument: string | undefined;
-  issue: IssueDetails;
+  issue: PageIssue;
   item: WaitingItem;
   names: DashboardNames;
   page: DashboardPage;
@@ -244,7 +245,7 @@ export function WaitingList({
   /** How many items the list draws, a step of `WAITING_STEP` at a time. */
   drawn: number;
   /** The issue, once its read has answered. */
-  issue: IssueDetails | undefined;
+  issue: PageIssue | undefined;
   /** R4's items, newest first, once the reads they come from have answered. */
   items: readonly WaitingItem[] | undefined;
   names: DashboardNames;

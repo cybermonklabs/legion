@@ -9,7 +9,7 @@ import {
   isSpecFormRefusal,
 } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
-import type { Artifact, ArtifactApproval } from "../../api/types";
+import type { ArtifactApproval, ArtifactWithTrees } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
@@ -140,7 +140,7 @@ function approvalScope(approval: ArtifactApproval): string {
 /** The versions an Approve of `artifact` judges: each document of its open request at the version
  *  the request names, or the document's latest version when the request names it alone
  *  (`requestVersions`), as each card of the request writes them. */
-function approvalVersionsOf(artifact: Artifact): string | undefined {
+function approvalVersionsOf(artifact: ReviewedDocument): string | undefined {
   return requestVersions(artifact.approval?.documents, {
     artifact_id: artifact.id,
     version: artifact.approval?.latest_version,
@@ -387,6 +387,15 @@ function ActionsGroup({
   );
 }
 
+/** The document the chip draws an approval of and writes a review on: the fields it reads of an
+ *  artifact as either issue read lists it, so a host holding an issue read without its
+ *  artifacts' authors - the new issue page's brief read (dispatch://INFRA-6679 K2) - draws the
+ *  chip the whole read draws. */
+export type ReviewedDocument = Pick<
+  ArtifactWithTrees,
+  "approval" | "id" | "issue_key" | "name" | "project" | "slug"
+>;
+
 export interface ApprovalChipProps {
   /** The words naming the document Approve and Request changes review ("the spec"), for a host
    *  whose line carries more than one document's actions: `ApprovalSteps` passes it where
@@ -397,7 +406,7 @@ export interface ApprovalChipProps {
    *  everywhere outside `NoTooltips`, where no caller passes it today and the words to join them
    *  are not loaded, each action is named by its words alone, as on `main`. */
   actionsDocument?: string;
-  artifact: Artifact;
+  artifact: ReviewedDocument;
   /** `header`: shown on the document header, with an approval-state chip.
    * `list` (default): shown in a compact list row. */
   variant?: "header" | "list";
@@ -424,7 +433,7 @@ export interface ApprovalChipProps {
  *  Approve, where and for which version it was pressed (`pressOn`), which a refusal of the form
  *  gives its focus back to. */
 interface DocumentReview {
-  readonly artifact: Artifact;
+  readonly artifact: ReviewedDocument;
   readonly input: CreateArtifactReviewInput;
   readonly at?: FormRefusalPress;
 }

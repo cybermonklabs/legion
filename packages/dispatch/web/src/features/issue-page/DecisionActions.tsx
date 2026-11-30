@@ -11,7 +11,7 @@ import {
 } from "react";
 
 import { api } from "../../api/client";
-import type { Artifact, Decision, DisplayTree, IssueDecisions } from "../../api/types";
+import type { Decision, DisplayTree, IssueDecisions } from "../../api/types";
 import { useTooltips } from "../../components/tooltips";
 import {
   borderDefault,
@@ -46,6 +46,7 @@ import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { useNoteOwnAct } from "./own-act";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
+import type { PageArtifact } from "./slot-props";
 
 /** One control a row of the tree draws of its own: Keep and Change on a decision. */
 export type RowAction = "change" | "keep";
@@ -151,7 +152,7 @@ export function DecisionActions({
 }: {
   /** The decisions document this node is a block of, which the Keep writes against;
    *  `undefined` for a decision whose document the issue read does not carry. */
-  document: Artifact | undefined;
+  document: PageArtifact | undefined;
   isClosed: boolean;
   /** The node's own `dispatch://` address, which is the decision's own (`Decision.ref`). */
   nodeReference: string | undefined;

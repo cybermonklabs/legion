@@ -3,13 +3,13 @@ import { useMemo } from "react";
 
 import { primarySpec, roleDocument } from "../../api/issue-cache";
 import { artifactBlocksQuery, issueCheckResultsQuery } from "../../api/queries";
-import type { IssueDetails } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import type { PublishedReferences } from "../refs/reference-names";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
 import { useActReads } from "./act-reads";
 import type { IssueTreeReads, TreeNode } from "./issue-tree";
 import { STATE_LINES } from "./page-words";
+import type { PageIssue } from "./slot-props";
 import { type NamesFailure, sends, treeDocumentIds, useIssueTree } from "./useIssueTree";
 import { type ReadsAddress, useViewReads, type ViewReads } from "./view-reads";
 
@@ -211,7 +211,7 @@ function failedLines(
 /** What the outline says where the blocks of the document `id` could not be read: the document
  *  named by the part the tree reads it for (`treeDocumentIds`), the first of them where one
  *  document plays two. */
-function blocksUnreadable(issue: IssueDetails, id: string): string {
+function blocksUnreadable(issue: PageIssue, id: string): string {
   if (primarySpec(issue)?.id === id) return STATE_LINES.spec_unreadable;
   if (roleDocument(issue, "plan")?.id === id) return STATE_LINES.plan_unreadable;
   if (roleDocument(issue, "verification")?.id === id) return STATE_LINES.verification_unreadable;
@@ -269,7 +269,7 @@ function useNamesLine(namesFailure: NamesFailure | undefined): readonly FailedRe
  * own answer (`IssueTreeView.namesHeld`). The conversation's reads are kept too, which tell a
  * turn the outline leaves out (`useAddressFallback`).
  */
-export function useOutlineReads(issue: IssueDetails, address: ReadsAddress): OutlineReads {
+export function useOutlineReads(issue: PageIssue, address: ReadsAddress): OutlineReads {
   const view = useViewReads(issue, address);
   const { blocksHeld, conversation, itemsSettled, namesFailure, namesHeld, published, root } =
     useIssueTree(issue, view);

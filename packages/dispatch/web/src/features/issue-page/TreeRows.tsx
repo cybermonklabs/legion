@@ -2,7 +2,6 @@ import { useQuery } from "@tanstack/react-query";
 import type { CSSProperties, ReactNode } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
-import type { Artifact } from "../../api/types";
 import { pageGuideLineBg, pageQuietText } from "../../theme/classes";
 import { useAgentText } from "../refs/AgentName";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -14,6 +13,7 @@ import { NodeRow } from "./NodeRow";
 import type { ThreadMark } from "./outline-thread-read";
 import { authorText, pageChrome } from "./page-structure";
 import { authorKind, CONTROL_LABELS, isReader } from "./page-words";
+import type { PageArtifact } from "./slot-props";
 import type { DrawnRow } from "./tree-fold";
 import { rowKeyOf } from "./tree-keys";
 import { nodeEditable } from "./useNodeEditing";
@@ -48,7 +48,7 @@ export function TreeRows({
   zoomRoot,
 }: {
   /** Each artifact of the issue by its slug (`issue-artifacts.ts`). */
-  artifacts: ReadonlyMap<string, Artifact>;
+  artifacts: ReadonlyMap<string, PageArtifact>;
   /** The keys of the rows whose words a read the reader's act sent is out for, which draw the
    *  busy mark (`NodeRow`'s `busy`): a check's results while its own read is out
    *  (`IssueTree.tsx`). None unless the tree gives them. */

@@ -339,8 +339,12 @@ function SessionAgentName({
 }): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
-  const registry = useAgentRegistry(true);
-  const { attribution, sessionId } = resolveAgent(subject, registry);
+  // The session this name draws, read from the host's own subject before the registry: the new
+  // issue page reads the rows of the sessions it names (dispatch://INFRA-6679 K4) in place of
+  // the whole list, and this is one of them.
+  const sessionId = "actor" in subject ? subject.actor.id : subject.sessionId;
+  const registry = useAgentRegistry(true, { ids: [sessionId] });
+  const { attribution } = resolveAgent(subject, registry);
   // Every form names a session by the one rule for a drawn session name, whether the host gave
   // the session's actor or its bare id: inside `NoTooltips` by a title, else the page's word, and
   // never by its short id, an address that names nobody. `data-agent-name` keeps the full id.

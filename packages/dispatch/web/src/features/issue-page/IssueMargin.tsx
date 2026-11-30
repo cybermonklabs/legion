@@ -8,7 +8,7 @@ import {
   type ReferenceTargetsAnswer,
   referenceTargetsQuery,
 } from "../../api/queries";
-import type { Artifact, IssueDetails, UserState } from "../../api/types";
+import type { UserState } from "../../api/types";
 import {
   pageAvatar,
   pageFailedText,
@@ -82,6 +82,7 @@ import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, FILE_WORDS, issueStatusWord, PROGRESS_NOUNS } from "./page-words";
 import { ROW_LINK } from "./row-references";
 import { StatusGlyph } from "./StatusGlyph";
+import type { PageArtifact, PageIssue } from "./slot-props";
 import { firstUsable } from "./usable-control";
 import { useIssueBlockedBy } from "./useIssueBlockedBy";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
@@ -226,7 +227,7 @@ export function IssueMarginPanel({
   writes,
 }: {
   /** The issue's primary document, whose approval the Approval row draws. */
-  documentArtifact: Artifact | undefined;
+  documentArtifact: PageArtifact | undefined;
   /** The Details drawer's `aside` the panel is placed in (`slots/details.tsx`), which a control
    *  elsewhere on the page sends its request for a row to, and which Add watches in the panel's
    *  place (`IssueAddMenu`); `null` while the panel is in none. */
@@ -234,7 +235,7 @@ export function IssueMarginPanel({
   /** The editor open in its row - the parent's or the route's - or `null`. */
   editingField: IssueField | null;
   isClosed: boolean;
-  issue: IssueDetails;
+  issue: PageIssue;
   onEditingField: (field: IssueField | null) => void;
   /** The reader's own state of every issue, whose pins the panel lists. */
   state: UserState | undefined;
@@ -942,31 +943,39 @@ export function IssueMarginPanel({
               data-testid="issue-files"
               ref={filePages.list}
             >
-              {artifacts.slice(0, filePages.drawn).map((artifact) => (
-                <li key={artifact.id}>
-                  <Link
-                    className={`grid w-full grid-cols-[16px_minmax(0,1fr)_auto] items-baseline gap-2 rounded-md p-1 text-sm ${pageInkText} ${pageRowHoverBg}`}
-                    to={buildIssuePath({ key: issue.key, kind: "artifact", slug: artifact.slug })}
-                  >
-                    <span aria-hidden="true" className={pageQuietText}>
-                      {artifact.kind === "image" ? SQUARE_IN_SQUARE : LINED_SQUARE}
-                    </span>
-                    <span className="min-w-0 [overflow-wrap:anywhere]" {...authorText}>
-                      {artifact.name}
-                    </span>
-                    <span className={`text-xs whitespace-nowrap ${pageQuietText}`} {...pageChrome}>
-                      {artifact.kind === "doc"
-                        ? FILE_WORDS.doc
-                        : artifact.kind === "image"
-                          ? FILE_WORDS.image
-                          : FILE_WORDS.file}
-                      {artifact.versions === null || artifact.versions.length === 0 ? null : (
-                        <span {...authorText}> v{artifact.versions.length}</span>
-                      )}
-                    </span>
-                  </Link>
-                </li>
-              ))}
+              {artifacts.slice(0, filePages.drawn).map((artifact) => {
+                // How many versions the artifact holds, as the issue read the page made says it:
+                // the brief read's `version_count` (dispatch://INFRA-6679 K2), which counts them
+                // all where its `versions` holds the newest alone, and the length of the list a
+                // whole read holds, which carries no count.
+                const versions = artifact.version_count ?? artifact.versions?.length ?? 0;
+                return (
+                  <li key={artifact.id}>
+                    <Link
+                      className={`grid w-full grid-cols-[16px_minmax(0,1fr)_auto] items-baseline gap-2 rounded-md p-1 text-sm ${pageInkText} ${pageRowHoverBg}`}
+                      to={buildIssuePath({ key: issue.key, kind: "artifact", slug: artifact.slug })}
+                    >
+                      <span aria-hidden="true" className={pageQuietText}>
+                        {artifact.kind === "image" ? SQUARE_IN_SQUARE : LINED_SQUARE}
+                      </span>
+                      <span className="min-w-0 [overflow-wrap:anywhere]" {...authorText}>
+                        {artifact.name}
+                      </span>
+                      <span
+                        className={`text-xs whitespace-nowrap ${pageQuietText}`}
+                        {...pageChrome}
+                      >
+                        {artifact.kind === "doc"
+                          ? FILE_WORDS.doc
+                          : artifact.kind === "image"
+                            ? FILE_WORDS.image
+                            : FILE_WORDS.file}
+                        {versions === 0 ? null : <span {...authorText}> v{versions}</span>}
+                      </span>
+                    </Link>
+                  </li>
+                );
+              })}
             </ul>
           )}
           {filePages.more(artifacts.length)}

@@ -1,7 +1,5 @@
 import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
-
-import type { IssueDetails } from "../../api/types";
 import { inputMethodKey } from "../../lib/input-method-key";
 import {
   pageFailedText,
@@ -17,6 +15,7 @@ import { FormActions } from "./IssueFieldForms";
 import { authorText, HELP_LINES, pageChrome } from "./page-structure";
 import { ANSWER_LINES, BLOCKED_BY_REFUSALS, CONTROL_LABELS } from "./page-words";
 import { ROW_LINK } from "./row-references";
+import type { PageIssue } from "./slot-props";
 import { firstUsable } from "./usable-control";
 import type { BlockedByWrite } from "./useIssueBlockedBy";
 
@@ -69,7 +68,7 @@ export function BlockedByControl({
   /** Where the focus goes as the editor closes when the row holds nothing that takes it: on a
    *  closed issue that waits on none, the row draws no control and no issue. */
   focusFallback?: RefObject<HTMLElement | null>;
-  issue: IssueDetails;
+  issue: PageIssue;
   onDraft: (draft: string) => void;
   onEditing: (editing: boolean) => void;
   /** The title of the issue `key`, once Details has read it. */

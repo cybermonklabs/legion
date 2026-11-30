@@ -10,7 +10,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import { handoffsQuery, issueCheckResultsQuery, issueStepsQuery } from "../../api/queries";
-import type { IssueDetails, UserState } from "../../api/types";
+import type { UserState } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/classes";
 import { dateKey } from "../activity/activity-model";
@@ -51,6 +51,7 @@ import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { abortOnReaderAct } from "./reader-acts";
 import { nearestScroll, scrollingAncestor } from "./scroll-box";
+import type { PageIssue } from "./slot-props";
 import { issueAsksQuery, issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 /** How many events a page of the log holds, as the server answers it. */
@@ -132,7 +133,7 @@ export function IssueHistory({
   /** The handoffs the reader folded on the issue's page, which `DetailsHistory` holds
    *  (`useHandoffFold`), so a fold outlives this list. */
   fold: HandoffFold;
-  issue: IssueDetails;
+  issue: PageIssue;
   /** The turn the address names, which the list marks, draws and brings into view once for each
    *  following of that address. */
   item: AddressedTurn | undefined;

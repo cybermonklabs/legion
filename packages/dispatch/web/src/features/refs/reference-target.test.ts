@@ -1044,3 +1044,41 @@ test("a document of an issue the new page holds the read of is named from that r
   expect(reads.getIssueSummary).toHaveBeenCalledTimes(1);
   view.unmount();
 });
+
+// dispatch://INFRA-6679 K4: on the new issue page a reference to a role reads the holders of the
+// roles the page names (`GET /api/v1/agents?role=…`), not the whole registry, and the role is
+// known because a session that answer holds takes it.
+test("on the new issue page a role reference reads its holder from the page's read by role", async () => {
+  const reviewer: Agent = {
+    capabilities: ["aside"],
+    dir: "/workspaces/legion",
+    host: "build-host",
+    last_activity: null,
+    last_seen: Date.now(),
+    machine_id: "build-host",
+    open_asks: 0,
+    roles: ["reviewer"],
+    session_id: "33333333-3333-4333-8333-333333333333",
+    state: "running",
+    title: "Reviewer",
+  };
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([reviewer]);
+  restore = () => listAgents.mockRestore();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const drawer = { open: false, page: undefined, setOpen: () => {}, setPage: () => {} };
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(MarginSlotProvider, { children, drawer, drawsSlot: true })
+    );
+  const view = renderHook(
+    () => useReferenceTarget({ kind: "role", role: "reviewer" }, { text: false }),
+    { wrapper }
+  );
+  await waitFor(() => expect(view.result.current.title).toBe("reviewer"));
+  expect(view.result.current.missing).toBe(false);
+  expect(listAgents).toHaveBeenCalledTimes(1);
+  expect(listAgents.mock.calls[0]?.[0]).toEqual({ id: [], role: ["reviewer"] });
+  view.unmount();
+});

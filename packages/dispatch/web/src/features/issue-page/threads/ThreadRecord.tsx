@@ -3,7 +3,7 @@ import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { whoAmIQuery } from "../../../api/queries";
-import type { CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
+import type { CommentWithTrees, MessageWithTrees } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/classes";
 import { newestAttempt } from "../../agents/exchange-delivery";
@@ -17,6 +17,7 @@ import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { ROW_LINK } from "../row-references";
+import type { PageIssue } from "../slot-props";
 import { CommentBox, CommentEditBox } from "./CommentBox";
 import { type MessageAddress, MessageBox } from "./MessageBox";
 import { depthStyle, ENTRY_CONTROL, ENTRY_INDENT, ReadMarkFoot, RecordEntry } from "./RecordEntry";
@@ -126,7 +127,7 @@ export function OpenedRecord({
   thread,
 }: {
   readonly focus?: string;
-  readonly issue: IssueDetails;
+  readonly issue: PageIssue;
   readonly record: ThreadRecord;
   readonly thread: readonly ThreadRecord[];
 }): ReactNode {

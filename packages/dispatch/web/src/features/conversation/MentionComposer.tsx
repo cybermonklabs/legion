@@ -952,7 +952,16 @@ export function MentionComposer({
   // and a refusal about the old mark says nothing about the new one. A quote anchor (a closed
   // issue's document) has no mark.
   const [kindRefusal, setKindRefusal] = useState<{ markId: string | undefined; text: string }>();
-  const live = useAgents(suppliedAgents === undefined && owner.kind !== "session", pickerOpen);
+  // The registry list, for the delivery mode each addressed session advertises. The issue page's
+  // box at the foot of its outline reads it when the picker opens and not before
+  // (dispatch://INFRA-6679 K4): the page itself reads the rows of the sessions it draws, and the
+  // whole list is what a pick offers from. Every other host reads it as it mounts, as on `main`.
+  const live = useAgents(
+    suppliedAgents === undefined &&
+      owner.kind !== "session" &&
+      (outline === undefined || pickerOpen),
+    pickerOpen
+  );
   const agents = suppliedAgents ?? live.agents;
   const text = useAgentText();
   // Only for the delivery mode each addressed session advertises (`targetOptions`): the rows a

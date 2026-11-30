@@ -1,6 +1,4 @@
 import { type FormEvent, type ReactNode, useEffect, useRef } from "react";
-
-import type { IssueDetails } from "../../api/types";
 import { inputMethodKey } from "../../lib/input-method-key";
 import {
   focusBorder,
@@ -16,6 +14,7 @@ import {
 import type { IssueDrafts } from "../issue/useIssueDrafts";
 import { HELP_LINES, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
+import type { PageIssue } from "./slot-props";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 
 /**
@@ -53,7 +52,7 @@ export function IssueFieldForms({
   /** Which editor is open, and `null` while none is. */
   field: IssueField | null;
   isClosed: boolean;
-  issue: IssueDetails;
+  issue: PageIssue;
   onClose: () => void;
   writes: IssueHeaderWrites;
 }): ReactNode {
@@ -253,7 +252,7 @@ function ParentForm({
 }: {
   drafts: IssueDrafts;
   isClosed: boolean;
-  issue: IssueDetails;
+  issue: PageIssue;
   onClose: () => void;
   saving: boolean;
 }): ReactNode {

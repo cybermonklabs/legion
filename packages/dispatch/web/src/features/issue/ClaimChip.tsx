@@ -167,7 +167,13 @@ export function ClaimChip({
   liveness?: ClaimHolderLiveness;
   wraps?: boolean;
 }): ReactNode {
-  const registry = useAgentRegistry(claim?.actor.kind === "session");
+  // The session the claim is held by, which the new issue page reads the row of among the
+  // sessions it names (dispatch://INFRA-6679 K4).
+  const held = claim?.actor.kind === "session" ? claim.actor.id : undefined;
+  const registry = useAgentRegistry(
+    held !== undefined,
+    held === undefined ? undefined : { ids: [held] }
+  );
   const tooltips = useTooltips();
   const page = usePageWords();
   const text = useAgentText();

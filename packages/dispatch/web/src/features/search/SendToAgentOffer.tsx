@@ -87,7 +87,13 @@ export function useSendToAgentOffer({
   const writes = useWrites();
   const detail = useQuery({ ...issueQuery(issue), enabled: issue !== undefined && words !== "" });
   const claim = detail.data?.claim;
-  const registry = useAgentRegistry(claim?.actor.kind === "session");
+  // The session the issue is claimed by, which the new issue page reads the row of among the
+  // sessions it names (dispatch://INFRA-6679 K4).
+  const held = claim?.actor.kind === "session" ? claim.actor.id : undefined;
+  const registry = useAgentRegistry(
+    held !== undefined,
+    held === undefined ? undefined : { ids: [held] }
+  );
   const text = useAgentText();
   const [here, setState] = useWordsState<OfferState>(words);
   const holder = liveHolderOf(detail.data, registry);

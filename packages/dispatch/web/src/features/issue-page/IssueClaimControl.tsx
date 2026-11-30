@@ -1,7 +1,6 @@
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import { apiErrorMessage } from "../../api/client";
-import type { IssueDetails } from "../../api/types";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { pageHeaderControl, pageQuietText } from "../../theme/classes";
@@ -10,6 +9,7 @@ import { stoppedNote, useRefusalOfSubject } from "../writes/useKeyedWrite";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-error";
 import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
+import type { PageIssue } from "./slot-props";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 
 /** What the row says of a release that failed, before the reason Dispatch gave. */
@@ -49,7 +49,7 @@ export function IssueClaimControl({
   issue,
   writes,
 }: {
-  issue: IssueDetails;
+  issue: PageIssue;
   writes: Pick<IssueHeaderWrites, "releaseClaim">;
 }): ReactNode {
   const { releaseClaim } = writes;

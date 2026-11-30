@@ -1,8 +1,9 @@
 import { primarySpec } from "../../api/issue-cache";
-import type { CheckBlock, CheckResult, DisplayTree, IssueDetails } from "../../api/types";
+import type { CheckBlock, CheckResult, DisplayTree } from "../../api/types";
 import { newestTimeFirst } from "../../lib/timestamps";
 import { parseNodeReference } from "../refs/routes";
 import type { CheckState, StatementState } from "./page-words";
+import type { PageIssue } from "./slot-props";
 
 /**
  * The pure rules the tree and Dashboard both read: how the issue addresses a node (`nodeIdOf`,
@@ -34,7 +35,7 @@ export function blockNodeId(slug: string, blockId: string): string {
  * addresses nodes by it too, so the two never differ.
  */
 export function nodeIdOf(
-  issue: Pick<IssueDetails, "artifacts" | "key" | "primary_artifact_id">
+  issue: Pick<PageIssue, "artifacts" | "key" | "primary_artifact_id">
 ): (reference: string) => string | undefined {
   const key = issue.key;
   const specSlug = primarySpec(issue)?.slug ?? "";
@@ -68,7 +69,7 @@ export function nodeIdOf(
  * `features/dashboard/useWaitingItems.ts`, so the count counts the very decisions the tree marks.
  */
 export function coverageStatements(
-  issue: Pick<IssueDetails, "artifacts" | "key" | "primary_artifact_id">,
+  issue: Pick<PageIssue, "artifacts" | "key" | "primary_artifact_id">,
   coverage: { readonly requirements: readonly { readonly block_id: string }[] | null } | undefined
 ): (reference: string) => boolean {
   const specSlug = primarySpec(issue)?.slug ?? "";

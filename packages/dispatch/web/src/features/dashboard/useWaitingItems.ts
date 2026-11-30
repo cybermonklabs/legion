@@ -2,14 +2,19 @@ import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
-import { issueCoverageQuery, issueQuery, myRepliesKey, whoAmIQuery } from "../../api/queries";
+import {
+  issueBriefQuery,
+  issueCoverageQuery,
+  issueQuery,
+  myRepliesKey,
+  whoAmIQuery,
+} from "../../api/queries";
 import type {
   AskApproval,
   Decision,
   IssueAskRow,
   IssueCoverage,
   IssueDecisions,
-  IssueDetails,
   MyRepliesResponse,
   MyReplyRow,
 } from "../../api/types";
@@ -18,6 +23,7 @@ import { decisionsDocumentId } from "../decision-card/change-anchor";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { type ChangeComment, decisionChanges, inReviewList } from "../issue-page/decision-review";
+import type { PageIssue } from "../issue-page/slot-props";
 import { coverageStatements } from "../issue-page/statement-rules";
 import { EVENT_FRESH } from "../refs/reference-target";
 
@@ -46,9 +52,11 @@ import { EVENT_FRESH } from "../refs/reference-target";
  * item. No read of this `main` gives one, so the hook hands none.
  */
 
-/** The fields of the issue read the rule reads. */
+/** The fields of the issue read the rule reads, in either read's shape (`PageIssue`): the brief
+ *  read the new page holds lists each artifact with its newest version alone and its
+ *  `version_count` (dispatch://INFRA-6679 K2), which is the version a stale approval names. */
 export type WaitingIssue = Pick<
-  IssueDetails,
+  PageIssue,
   "artifacts" | "key" | "primary_artifact_id" | "project" | "verification_artifact_id"
 >;
 
@@ -83,8 +91,8 @@ export interface WaitingReads {
 /** One document an approval request covers, with the version it asks the reader to approve. */
 type ApprovalDocument = NonNullable<AskApproval["documents"]>[number];
 
-/** A document of the issue read. */
-type IssueDocument = NonNullable<IssueDetails["artifacts"]>[number];
+/** A document of the issue read, in either read's shape (`WaitingIssue`). */
+type IssueDocument = NonNullable<WaitingIssue["artifacts"]>[number];
 
 /** What every item carries: the id the item is drawn under (an ask's id for a question and an
  *  approval request, the document's id for a stale approval, the decision's block id, the
@@ -151,7 +159,7 @@ function approvalDocuments(ask: IssueAskRow): readonly ApprovalDocument[] {
  */
 export function requestedDocument(
   ask: Pick<IssueAskRow, "approval_artifact" | "artifact_id">,
-  issue: Pick<IssueDetails, "artifacts" | "primary_artifact_id">
+  issue: Pick<WaitingIssue, "artifacts" | "primary_artifact_id">
 ): string {
   return (
     ask.artifact_id ??
@@ -316,11 +324,28 @@ export interface WaitingView {
  * count of what waits is the length of its items. Each read is kept fresh by the events that name
  * its key, never by its age (`EVENT_FRESH`), so a part that mounts again sends none of them a
  * second time.
+ *
+ * `reads` says which issue read the items come from: `whole` (the default, `main`'s) the issue
+ * with every version of every artifact, and `brief` the new page's read of it
+ * (dispatch://INFRA-6679 K2), which holds every field this rule reads. A host passes `brief`
+ * only where the page it is drawn on reads the issue so, and the two then share one read.
  */
-export function useWaitingItems(issueKey: string): WaitingView {
+export function useWaitingItems(issueKey: string, reads: "brief" | "whole" = "whole"): WaitingView {
   const whoAmI = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data;
   const viewer = whoAmI?.login;
-  const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH }).data;
+  // The issue as `reads` says the page holds it. Each read is observed under its own key and
+  // only the page's is sent, so neither host asks for an issue read its page does not make.
+  const whole = useQuery({
+    ...issueQuery(issueKey),
+    ...EVENT_FRESH,
+    enabled: reads === "whole",
+  }).data;
+  const brief = useQuery({
+    ...issueBriefQuery(issueKey),
+    ...EVENT_FRESH,
+    enabled: reads === "brief",
+  }).data;
+  const issue: WaitingIssue | undefined = reads === "brief" ? brief : whole;
   const asks = useQuery({ ...openAsksQuery(issueKey), ...EVENT_FRESH }).data;
   const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH }).data;
   const decisionsDocument = decisionsDocumentId(issue?.artifacts, decisions);

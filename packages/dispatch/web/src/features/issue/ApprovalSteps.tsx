@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import type { Artifact, Ask } from "../../api/types";
+import type { Ask } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { type PageWords, usePageWords } from "../../components/tooltips";
 import {
@@ -15,7 +15,7 @@ import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/routes";
 import { textSourceOf } from "../refs/text-references";
-import type { StepEntry } from "./gated-steps";
+import type { StepDocument, StepEntry } from "./gated-steps";
 
 /** A value drawn inside `NoTooltips` - a document's name, a version, a reviewer's reason - keeps
  *  `max-w-full` and breaks anywhere, so it never runs past its line. */
@@ -35,7 +35,7 @@ export interface ApprovalVersions {
  * for a request on it alone - and otherwise the version a review approved or sent back
  * (`approvalVersion`). Undefined for a document nobody has asked to review.
  */
-function approvalLinkVersion(document: Artifact, asks: readonly Ask[]): number | undefined {
+function approvalLinkVersion(document: StepDocument, asks: readonly Ask[]): number | undefined {
   const approval = document.approval;
   if (approval === undefined || approval.state === "draft") return undefined;
   if (approval.state !== "awaiting") return approvalVersion(approval);
@@ -75,7 +75,7 @@ function ApprovalVersionLink({
   version,
   words,
 }: {
-  document: Artifact;
+  document: StepDocument;
   issueKey: string;
   version: number;
   words: PageWords;

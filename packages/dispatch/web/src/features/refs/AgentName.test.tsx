@@ -10,6 +10,7 @@ import { queryRetry } from "../../api/query-client";
 import type { Actor, Agent } from "../../api/types";
 import { liveDotBg, offlineDotBorder, unknownDotBorder } from "../../theme/classes";
 import { useAgents } from "../conversation/useAgents";
+import { type MarginDrawer, MarginSlotProvider } from "../issue-page/margin-slot";
 import { AgentName, AskResolutionLine, askResolutionParts, useAgentText } from "./AgentName";
 import {
   AGENT_REGISTRY_POLL_MS,
@@ -18,6 +19,7 @@ import {
   agentRegistryPollMs,
   useAgentRegistry,
 } from "./agent-registry";
+import { relativeTimeLabel } from "./Timestamp";
 
 /** One live session, as `GET /api/v1/agents` lists it. */
 function listed(sessionId: string, title: string, lastSeen = Date.now() - 3 * 60_000): Agent {
@@ -871,6 +873,44 @@ test("a registry view that mounts while a read is out names the latest failure, 
   } finally {
     view.unmount();
     client.clear();
+    listAgents.mockRestore();
+  }
+});
+
+// dispatch://INFRA-6679 K4: on the new issue page - the page the shell hands its Details drawer
+// to - a drawn session name reads the rows of the sessions the page names
+// (`GET /api/v1/agents?id=…`) in one request, never the whole list. Every name the page draws
+// is in that read, so a session the answer leaves out is one the registry does not list, and
+// reads `not-running`.
+test("on the new issue page a session name reads the named sessions' rows, and a session the answer leaves out is not running", async () => {
+  const GONE_ID = "7777777777777777";
+  const seen = Date.now() - 3 * 60_000;
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([
+    listed(LISTED_ID, "Planner", seen),
+  ]);
+  const drawer: MarginDrawer = { open: false, setOpen: () => {}, setPage: () => {} };
+  const { view } = renderWith(
+    <MarginSlotProvider drawer={drawer}>
+      <AgentName sessionId={LISTED_ID} storedTitle={undefined} />
+      <AgentName sessionId={GONE_ID} storedTitle={undefined} />
+    </MarginSlotProvider>
+  );
+  try {
+    await waitFor(() =>
+      expect(agentNode(view.container, LISTED_ID).getAttribute("data-agent-state")).toBe("running")
+    );
+    expect(listAgents).toHaveBeenCalledTimes(1);
+    expect(listAgents.mock.calls[0]?.[0]).toEqual({
+      id: [GONE_ID, LISTED_ID].sort(),
+      role: [],
+    });
+    expect(agentNode(view.container, LISTED_ID).textContent).toBe("Planner");
+    expect(
+      within(agentNode(view.container, LISTED_ID)).getByRole("img").getAttribute("title")
+    ).toContain(` · seen ${relativeTimeLabel(new Date(seen), Date.now())}`);
+    expect(agentNode(view.container, GONE_ID).getAttribute("data-agent-state")).toBe("not-running");
+  } finally {
+    view.unmount();
     listAgents.mockRestore();
   }
 });

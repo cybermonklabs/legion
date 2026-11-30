@@ -1,8 +1,10 @@
+import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
+import { primarySpec } from "../../../api/issue-cache";
+import { userStateQuery } from "../../../api/queries";
 import { issuePriority } from "../../issue/issue-priority";
 import { stateForIssue } from "../../issue/pins";
-import { useIssueDetail } from "../../issue/useIssueDetail";
 import { useIssuePriority } from "../../issue/useIssuePriority";
 import { useOpenDetailsAt } from "../details-rows";
 import { IssueHeader } from "../IssueHeader";
@@ -15,16 +17,19 @@ import { useIssueHeaderWrites } from "../useIssueHeaderWrites";
  * The header (`IssueHeader.tsx`): the key, the title and the one properties line, inside
  * `NoTooltips`, so each shared control in it draws the page's words and no tooltip.
  *
- * The primary document and the reader's state of the issue are the reads today's page makes
- * (`useIssueDetail`, whose `drawn.spec` is the document the Spec tab draws, and `stateForIssue`).
+ * The document it draws the approval of is the issue's primary document, as the page's own issue
+ * read holds it (`primarySpec`, the `drawn.spec` of today's page's `useIssueDetail`), and the
+ * reader's state of the issue is the shell's one read of their state, as Details reads it
+ * (`slots/details.tsx`): the slot makes no read of the whole issue, which the page does not hold
+ * (dispatch://INFRA-6679 K2).
  * The header makes its own set of the issue's writes; Details makes another, and each write goes
  * in the issue's one line of the keyed store (`issue:<key>`), so the two keep their order. The
  * picker, the digits and the palette's Set priority rows share one priority write, so a refusal
  * is said once, here.
  */
-export function HeaderSlot({ issue, route }: SlotProps): ReactNode {
-  const { drawn, state } = useIssueDetail(route);
-  const issueState = stateForIssue(state.data, issue.key);
+export function HeaderSlot({ issue }: SlotProps): ReactNode {
+  const state = useQuery(userStateQuery()).data;
+  const issueState = stateForIssue(state, issue.key);
   const writes = useIssueHeaderWrites(issue, issueState);
   const priorityWrite = useIssuePriority(issue.key, issuePriority(issue));
   useHeaderKeys(priorityWrite);
@@ -32,7 +37,7 @@ export function HeaderSlot({ issue, route }: SlotProps): ReactNode {
   return (
     <NoTooltips>
       <IssueHeader
-        documentArtifact={drawn.spec}
+        documentArtifact={primarySpec(issue)}
         isClosed={issue.closed_at !== null}
         issue={issue}
         onOpenField={(field) => openDetailsAt(field, true)}

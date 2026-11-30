@@ -16,7 +16,7 @@ import {
   issueResultsQuery,
   issueResultsViewQuery,
 } from "../../api/queries";
-import type { IssueDetails, MessageRead } from "../../api/types";
+import type { MessageRead } from "../../api/types";
 import { decisionChangesQuery } from "../dashboard/useWaitingItems";
 import { decisionsDocumentId } from "../decision-card/change-anchor";
 import { issueDecisionsQuery } from "../doc/spec-marks";
@@ -26,6 +26,7 @@ import { outlineItemRoute } from "./address-target";
 import type { AddressTarget, IssueAddress } from "./issue-address";
 import type { IssueTreeReads, ViewAsk } from "./issue-tree";
 import type { Preset } from "./page-words";
+import type { PageIssue } from "./slot-props";
 import {
   issueAsksQuery,
   issueAsksWithoutWordsQuery,
@@ -300,7 +301,7 @@ export function viewReads(issue: ViewIssue, address: ReadsAddress): ViewReads {
  *  the key and with the freshness the tree reads it by, so it costs no request of its own; until
  *  that read answers the view sends no comments read, as the header's list sends none. */
 export function useViewReads(
-  issue: Pick<IssueDetails, "artifacts" | "key">,
+  issue: Pick<PageIssue, "artifacts" | "key">,
   address: ReadsAddress
 ): ViewReads {
   const key = issue.key;
@@ -356,7 +357,7 @@ export function useViewReads(
  * read the view does not send is not sent here either. The decisions document whose comments the
  * view reads is the one the decisions read names, as `useViewReads` reads it.
  */
-export function useViewPress(issue: Pick<IssueDetails, "artifacts" | "key">): (to: Preset) => void {
+export function useViewPress(issue: Pick<PageIssue, "artifacts" | "key">): (to: Preset) => void {
   const queryClient = useQueryClient();
   const key = issue.key;
   const decisions = useQuery({ ...issueDecisionsQuery(key, true), ...EVENT_FRESH }).data;

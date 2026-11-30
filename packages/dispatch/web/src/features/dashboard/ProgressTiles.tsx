@@ -1,7 +1,7 @@
 import { type ReactNode, useId, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
-import type { IssueAskRow, IssueCheckResults, IssueCoverage, IssueDetails } from "../../api/types";
+import type { IssueAskRow, IssueCheckResults, IssueCoverage } from "../../api/types";
 import {
   pageHairBorder,
   pageInkText,
@@ -15,6 +15,7 @@ import {
 import { MOVING_STATUSES } from "../issue-page/issue-status";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, NODE_TYPE_NAMES } from "../issue-page/page-words";
+import type { PageIssue } from "../issue-page/slot-props";
 import { useKnownReferences } from "../refs/reference-names";
 import { buildDispatchReference, parseNodeReference, referenceHref } from "../refs/routes";
 import { childrenTile, metTile, passedTile, questionsTile, tileList } from "./tiles";
@@ -54,7 +55,7 @@ export function tileViews({
 }: {
   asks: readonly IssueAskRow[] | undefined;
   coverage: IssueCoverage | undefined;
-  issue: IssueDetails;
+  issue: PageIssue;
   results: IssueCheckResults | undefined;
   viewer: string | undefined;
 }): readonly TileView[] {

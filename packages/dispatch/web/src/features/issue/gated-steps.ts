@@ -4,6 +4,27 @@ import { primarySpec, roleDocument } from "../../api/issue-cache";
 import type { ArtifactWithTrees, GatedStep, IssueDetails, Project } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 
+/** The document a design-gate step reviews, as the entry draws and links it: the fields the
+ *  steps read of it, so an issue read that lists its artifacts without their authors - the new
+ *  issue page's brief read (dispatch://INFRA-6679 K2) - names the step's document as the whole
+ *  read does. */
+export type StepDocument = Pick<
+  ArtifactWithTrees,
+  "approval" | "id" | "issue_key" | "name" | "project" | "slug"
+>;
+
+/** The issue a step's document is read from: what `primarySpec` and `roleDocument` name it by,
+ *  and what `isProjectRoot` judges, listing its artifacts in either read's shape. */
+type GatedIssue = Pick<
+  IssueDetails,
+  | "decisions_artifact_id"
+  | "parent"
+  | "plan_artifact_id"
+  | "primary_artifact_id"
+  | "project"
+  | "verification_artifact_id"
+> & { readonly artifacts: readonly StepDocument[] | null };
+
 /** What the page calls the document each design-gate step reviews: Dispatch's own name for that
  *  document, so a reader is told which document waits rather than the enumeration's word for the
  *  step (`criteria` names the Verification document). */
@@ -20,12 +41,12 @@ export const STEP_LABELS: Record<GatedStep, string> = {
 export interface StepEntry {
   step: GatedStep;
   label: string;
-  document: ArtifactWithTrees | undefined;
+  document: StepDocument | undefined;
 }
 
 /** The document the issue holds for `step`, by the id the issue names for it, never by the
  *  document's role or name among `issue.artifacts`. */
-function stepDocument(issue: IssueDetails, step: GatedStep): ArtifactWithTrees | undefined {
+function stepDocument(issue: GatedIssue, step: GatedStep): StepDocument | undefined {
   switch (step) {
     case "spec":
       return primarySpec(issue);
@@ -55,7 +76,7 @@ export function isProjectRoot(issue: { parent: string | null; project: string })
  */
 export function gatedStepEntries(
   project: Project | undefined,
-  issue: IssueDetails | undefined
+  issue: GatedIssue | undefined
 ): StepEntry[] {
   const steps = project?.gated_steps;
   if (steps === undefined || steps === null || steps.length === 0) {

@@ -1,6 +1,6 @@
 import { type ReactNode, useRef, useState } from "react";
 
-import type { Artifact, IssueDetails, UserIssueState } from "../../api/types";
+import type { UserIssueState } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import {
   calloutWarningBg,
@@ -25,6 +25,7 @@ import { EDIT_TITLE_BUTTON, IssueTitleRow } from "./IssueTitleRow";
 import { useIdentityBlock } from "./identity-block";
 import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
+import type { PageArtifact, PageIssue } from "./slot-props";
 import { type IssueHeaderWrites, statusPickOnly } from "./useIssueHeaderWrites";
 import { useIssuePalette } from "./useIssuePalette";
 
@@ -88,9 +89,9 @@ export function IssueHeader({
   state,
   writes,
 }: {
-  documentArtifact: Artifact | undefined;
+  documentArtifact: PageArtifact | undefined;
   isClosed: boolean;
-  issue: IssueDetails;
+  issue: PageIssue;
   /** Opens Details at the row whose editor `field` is, with that editor open. */
   onOpenField: (field: IssueField) => void;
   /** Opens Details at its Labels row. */

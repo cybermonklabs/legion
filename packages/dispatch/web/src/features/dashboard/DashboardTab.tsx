@@ -4,6 +4,7 @@ import { type ReactNode, useMemo, useState } from "react";
 import { legionIssueQuery } from "../../api/legion-issue";
 import {
   handoffsQuery,
+  issueBriefQuery,
   issueCoverageQuery,
   issueQuery,
   issueResultsQuery,
@@ -13,6 +14,7 @@ import { pageHairBorder, pageInkText, pagePaperBg } from "../../theme/classes";
 import { decisionsDocumentId } from "../decision-card/change-anchor";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { NoTooltips } from "../issue-page/NoTooltips";
+import type { PageIssue } from "../issue-page/slot-props";
 import { useWaitingWalk } from "../issue-page/waiting";
 import { PublishedReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -59,7 +61,16 @@ function threadReads(
  * opens it.
  */
 export default function DashboardTab({ issueKey, page }: DashboardTabProps): ReactNode {
-  const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH });
+  // The issue as the page it is drawn on reads it: the new page holds the brief read
+  // (dispatch://INFRA-6679 K2), today's page the whole one, so each shares the read its page
+  // already made and neither sends a second.
+  const whole = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH, enabled: page !== "new" });
+  const brief = useQuery({
+    ...issueBriefQuery(issueKey),
+    ...EVENT_FRESH,
+    enabled: page === "new",
+  });
+  const issue: { data: PageIssue | undefined } = page === "new" ? brief : whole;
   const legion = useQuery(legionIssueQuery(issueKey)).data;
   const handoffs = useQuery({ ...handoffsQuery(issueKey), ...EVENT_FRESH }).data;
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
@@ -69,7 +80,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
   const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH });
   // The list counts and draws once each read its items come from has answered (`loaded`), so no
   // item is drawn that leaves, and no count stands, as a read lands.
-  const { items, loaded } = useWaitingItems(issueKey);
+  const { items, loaded } = useWaitingItems(issueKey, page === "new" ? "brief" : "whole");
   const [drawn, setDrawn] = useState(WAITING_STEP);
   // The header's count walks this list, one press after the other (dispatch://INFRA-3940 R5): it
   // is told how many items are drawn, to draw the next five when a press goes past the fifth, and

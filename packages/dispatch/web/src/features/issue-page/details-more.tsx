@@ -11,7 +11,7 @@ import {
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { primarySpec } from "../../api/issue-cache";
-import type { IssueDetails, UserState } from "../../api/types";
+import type { UserState } from "../../api/types";
 import { pageInkText, pageRowBorder } from "../../theme/classes";
 import { stateForIssue } from "../issue/pins";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
@@ -39,6 +39,7 @@ import { useOutlineReads } from "./outline-reads";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, issueStatusWord, STATE_LINES } from "./page-words";
 import { nearestScroll, scrollingAncestor } from "./scroll-box";
+import type { PageIssue } from "./slot-props";
 import { useFollowing } from "./slots/following";
 import { useIssueSubscribers } from "./useIssueSubscribers";
 import { readsAddress } from "./view-reads";
@@ -46,7 +47,7 @@ import { readsAddress } from "./view-reads";
 /** What each of Details' three places below is handed: the issue as the details slot reads it,
  *  and the reader's own state of every issue. */
 export interface DetailsMoreProps {
-  readonly issue: IssueDetails;
+  readonly issue: PageIssue;
   readonly state: UserState | undefined;
 }
 
@@ -467,7 +468,7 @@ function AddressedHistoryTurn({
   search,
 }: {
   address: IssueAddress;
-  issue: IssueDetails;
+  issue: PageIssue;
   onTurn: (turn: AddressedTurn | undefined) => void;
   route: IssueRoute;
   search: string;

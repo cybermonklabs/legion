@@ -8,6 +8,7 @@ import type {
   IssueDetails,
   RequirementCoverage,
 } from "../../api/types";
+import type { PageIssue } from "../issue-page/slot-props";
 import {
   blockNodeId,
   checkStanding,
@@ -41,8 +42,9 @@ export interface ChildrenTile extends Tile<IssueChild> {
   readonly statuses: readonly { readonly status: string; readonly count: number }[];
 }
 
-/** The fields of the issue read the met tile addresses a statement by. */
-export type TileIssue = Pick<IssueDetails, "artifacts" | "key" | "primary_artifact_id">;
+/** The fields of the issue read the met tile addresses a statement by, in either read's shape
+ *  (`PageIssue`): the new page holds the brief read (dispatch://INFRA-6679 K2). */
+export type TileIssue = Pick<PageIssue, "artifacts" | "key" | "primary_artifact_id">;
 
 /** How many entries the list under a tile draws at a time (R6). */
 export const TILE_LIST_STEP = 20;
