@@ -332,8 +332,7 @@ func (r *statusRecorder) PutDesignGates(_ context.Context, key string, _ []dispa
 	return nil
 }
 
-// IssueResults and IssueResultsAt answer the issue's results with no check. No route of this
-// package reads an issue's results.
+// IssueResults and IssueResultsAt answer the issue's results with no check.
 func (r *statusRecorder) IssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
 	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
 }

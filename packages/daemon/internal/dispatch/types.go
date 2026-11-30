@@ -319,20 +319,19 @@ type Issue struct {
 	ClaimUnread bool
 	// Children is the issue's direct children as the issue read lists them (GET
 	// /api/v1/issues/{key}, its children), every status, icebox included, in Dispatch's order.
-	// It is empty for an issue with no child, and for an Issue made from a listing
-	// (IssueSummary.Issue), which carries none.
+	// It is empty for an issue with no child, for an Issue made from a listing
+	// (IssueSummary.Issue), and for the Issue a status write answers (SetStatus, SetStatusAt),
+	// whose PATCH answer carries none.
 	Children []IssueChild
 	// Links is the issue's external links as the issue read lists them (GET /api/v1/issues/{key},
 	// its external_links), in Dispatch's order. It is empty for an issue with none, and for an
-	// Issue made from a listing (IssueSummary.Issue), which carries none. No caller of the daemon
-	// reads an issue's links yet.
+	// Issue made from a listing (IssueSummary.Issue), which carries none.
 	Links []IssueLink
 }
 
 // IssueChild is one direct child of an issue as Dispatch's issue read lists it (its
 // model.IssueChild): its key and its status, the only fields of Dispatch's child it keeps. The
-// JSON names are Dispatch's own, which the issue read decodes a child by. No caller of the daemon
-// reads an issue's children yet.
+// JSON names are Dispatch's own, which the issue read decodes a child by.
 type IssueChild struct {
 	Key    string `json:"key"`
 	Status string `json:"status"`
@@ -372,8 +371,7 @@ func (c *Claim) Holder() string {
 // no Verification document answers no check. The JSON names are Dispatch's own (its
 // model.CheckBlock, model.CheckBasis, model.CheckPassStands and model.PassStandsSubject). No
 // mechanism shares a value between this module and Dispatch's, so the spellings change together.
-// A field of Dispatch's answer that these types do not name is not decoded. No caller of the
-// daemon reads an issue's results yet.
+// A field of Dispatch's answer that these types do not name is not decoded.
 type IssueResults struct {
 	Issue                  string       `json:"issue"`
 	VerificationArtifactID string       `json:"verification_artifact_id"`
@@ -399,10 +397,11 @@ type CheckBlock struct {
 	PassStands      PassStands   `json:"pass_stands"`
 }
 
-// CheckBasis is one commit or branch a check's results are compared with. Kind is BasisNamed (the
-// commit a read's ?at= names), BasisPullRequest (a pull request's head, Merged where that pull
-// request merged and the commit is its final head) or BasisBranch. Repo is the `owner/repo` of a
-// basis in a repository the issue links a pull request in, and "" for the issue's own repository.
+// CheckBasis is one commit or branch a check's results are compared with. Kind is CheckBasisNamed
+// (the commit a read's ?at= names), CheckBasisPullRequest (a pull request's head, Merged where that
+// pull request merged and the commit is its final head) or CheckBasisBranch. Repo is the
+// `owner/repo` of a basis in a repository the issue links a pull request in, and "" for the
+// issue's own repository.
 // MergeCommit is set on a branch basis where Dispatch holds the merge of the issue's work on that
 // branch: a result stands at the branch only at a commit whose history holds it. A branch basis
 // names none where no merge is asked of its commits, where no commit of it can count, and where
@@ -478,11 +477,12 @@ const (
 	PassStandsReasonNoResultFromDeploy = "no_result_from_deploy"
 )
 
-// The kinds of CheckBasis, as Dispatch spells them.
+// The kinds of CheckBasis, as Dispatch names and spells them (its model.CheckBasisNamed,
+// model.CheckBasisPullRequest and model.CheckBasisBranch).
 const (
-	BasisNamed       = "named"
-	BasisPullRequest = "pull_request"
-	BasisBranch      = "branch"
+	CheckBasisNamed       = "named"
+	CheckBasisPullRequest = "pull_request"
+	CheckBasisBranch      = "branch"
 )
 
 // The values of a check's `when`, and of its `subject`, as Dispatch's block schema spells them

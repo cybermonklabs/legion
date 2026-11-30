@@ -13,8 +13,9 @@ import (
 	"time"
 )
 
-// resultsFixture is one of Dispatch's answers of its results read, as Dispatch's own
-// TestTheResultsReadOfEachState wrote it (packages/contracts/fixtures/dispatch-results).
+// resultsFixture is one of Dispatch's captured answers in packages/contracts/fixtures/dispatch-results
+// (its results read, or the issue read of issue-with-a-backlog-child), as Dispatch's own
+// TestTheResultsReadOfEachCodeState and TestTheResultsReadOfEachLiveState wrote it.
 func resultsFixture(t *testing.T, name string) []byte {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "dispatch-results", name+".json"))
@@ -36,32 +37,32 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 		c2    = "2222222222222222222222222222222222222222"
 		c0    = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
 	)
-	onMain := []CheckBasis{{Kind: BasisBranch, Branch: "main", MergeCommit: merge}}
+	onMain := []CheckBasis{{Kind: CheckBasisBranch, Branch: "main", MergeCommit: merge}}
 	// The fixture's placeholder of the deploy's time: the second time of its answer, after the result.
 	deployed := time.Date(2026, 1, 1, 0, 0, 1, 0, time.UTC)
 	for _, tc := range []struct {
-		fixture, check string
-		want           CheckBlock
+		fixture string
+		want    CheckBlock
 	}{
-		{"code-pass", "k5", CheckBlock{BlockID: "k5", When: CheckAfterMerge, ComparedWith: onMain,
+		{"code-pass", CheckBlock{BlockID: "k5", When: CheckAfterMerge, ComparedWith: onMain,
 			PassStands: PassStands{Answer: PassStandsYes, Results: []string{"00000000-0000-4000-8000-000000000002"}, Commit: c1}}},
-		{"code-fail", "k5", CheckBlock{BlockID: "k5", When: CheckAfterMerge, ComparedWith: onMain,
+		{"code-fail", CheckBlock{BlockID: "k5", When: CheckAfterMerge, ComparedWith: onMain,
 			PassStands: PassStands{Answer: PassStandsNo, Reason: PassStandsReasonFail, Results: []string{"00000000-0000-4000-8000-000000000002"}, Commit: c1}}},
-		{"code-pass-then-newer-fail", "k5", CheckBlock{BlockID: "k5", When: CheckAfterMerge, ComparedWith: onMain,
-			PassStands: PassStands{Answer: PassStandsNo, Reason: PassStandsReasonFail, Commit: c2}}},
-		{"code-pass-and-fail", "k5", CheckBlock{BlockID: "k5", When: CheckAfterMerge, ComparedWith: onMain,
-			PassStands: PassStands{Answer: PassStandsUnknown, Reason: PassStandsReasonPassAndFail, Commit: c1}}},
-		{"code-no-result", "k5", CheckBlock{BlockID: "k5", When: CheckAfterMerge, ComparedWith: onMain,
+		{"code-pass-then-newer-fail", CheckBlock{BlockID: "k5", When: CheckAfterMerge, ComparedWith: onMain,
+			PassStands: PassStands{Answer: PassStandsNo, Reason: PassStandsReasonFail, Results: []string{"00000000-0000-4000-8000-000000000002"}, Commit: c2}}},
+		{"code-pass-and-fail", CheckBlock{BlockID: "k5", When: CheckAfterMerge, ComparedWith: onMain,
+			PassStands: PassStands{Answer: PassStandsUnknown, Reason: PassStandsReasonPassAndFail, Results: []string{"00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003"}, Commit: c1}}},
+		{"code-no-result", CheckBlock{BlockID: "k5", When: CheckAfterMerge, ComparedWith: onMain,
 			PassStands: PassStands{Answer: PassStandsNo, Reason: PassStandsReasonNoResult}}},
-		{"code-no-merge", "k5", CheckBlock{BlockID: "k5", When: CheckAfterMerge, ComparedWith: []CheckBasis{}, ComparedNothing: "not_merged",
+		{"code-no-merge", CheckBlock{BlockID: "k5", When: CheckAfterMerge, ComparedWith: []CheckBasis{}, ComparedNothing: "not_merged",
 			PassStands: PassStands{Answer: PassStandsNo, Reason: PassStandsReasonNoResult}}},
-		{"live-no-deploy", "live", CheckBlock{BlockID: "live", When: CheckAfterMerge, Subject: CheckSubjectProduction, Program: "renderer", ComparedWith: onMain,
+		{"live-no-deploy", CheckBlock{BlockID: "live", When: CheckAfterMerge, Subject: CheckSubjectProduction, Program: "renderer", ComparedWith: onMain,
 			PassStands: PassStands{Answer: PassStandsUnknown, Reason: PassStandsReasonNoDeploy}}},
-		{"live-no-result-from-deploy", "live", CheckBlock{BlockID: "live", When: CheckAfterMerge, Subject: CheckSubjectProduction, Program: "renderer", ComparedWith: onMain,
+		{"live-no-result-from-deploy", CheckBlock{BlockID: "live", When: CheckAfterMerge, Subject: CheckSubjectProduction, Program: "renderer", ComparedWith: onMain,
 			PassStands: PassStands{Answer: PassStandsUnknown, Reason: PassStandsReasonNoResultFromDeploy, Deploy: &CheckDeploy{Program: "renderer", Commit: c1, DeployedAt: deployed}}}},
-		{"live-program-not-named", "live", CheckBlock{BlockID: "live", When: CheckAfterMerge, Subject: CheckSubjectProduction, ComparedWith: onMain,
+		{"live-program-not-named", CheckBlock{BlockID: "live", When: CheckAfterMerge, Subject: CheckSubjectProduction, ComparedWith: onMain,
 			PassStands: PassStands{Answer: PassStandsUnknown, Reason: PassStandsReasonProgramNotNamed}}},
-		{"live-deploy-not-merged", "live", CheckBlock{BlockID: "live", When: CheckAfterMerge, Subject: CheckSubjectProduction, Program: "renderer", ComparedWith: onMain,
+		{"live-deploy-not-merged", CheckBlock{BlockID: "live", When: CheckAfterMerge, Subject: CheckSubjectProduction, Program: "renderer", ComparedWith: onMain,
 			PassStands: PassStands{Answer: PassStandsUnknown, Reason: PassStandsReasonDeployNotMerged, Deploy: &CheckDeploy{Program: "renderer", Commit: c0, DeployedAt: deployed}}}},
 	} {
 		t.Run(tc.fixture, func(t *testing.T) {
@@ -89,9 +90,6 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 			}
 			got := read.Checks[0]
 			got.ArtifactID = ""
-			if tc.want.PassStands.Results == nil {
-				got.PassStands.Results = nil
-			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("the check = %+v, want %+v", got, tc.want)
 			}
@@ -128,9 +126,7 @@ func TestGetIssueKeepsItsLinks(t *testing.T) {
 		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues/ACME-1" {
 			t.Fatalf("request = %s %s, want GET /api/v1/issues/ACME-1", r.Method, r.URL.Path)
 		}
-		_, _ = w.Write([]byte(`{"key":"ACME-1","project":"ACME","title":"ACME-1","status":"done","parent":null,"rank":"A","labels":[],"last_seq":9,` +
-			`"resolved_repo":"acme/widgets","blocked_by":[],"claim":null,"children":[],"external_links":[` +
-			`{"url":"https://github.com/acme/widgets/pull/70","kind":"github_pr"},{"url":"https://tracker.example/ACME-1"}]}`))
+		writeJSON(t, w, map[string]any{"key": "ACME-1", "external_links": []map[string]any{{"url": "https://github.com/acme/widgets/pull/70", "kind": "github_pr"}, {"url": "https://tracker.example/ACME-1"}}})
 	}))
 	defer server.Close()
 	issue, err := New(server.URL, BearerTransport(dispatchToken, nil)).GetIssue(context.Background(), "ACME-1")

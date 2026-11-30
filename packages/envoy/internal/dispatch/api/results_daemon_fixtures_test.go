@@ -1,6 +1,6 @@
 package api
 
-//ci:reads packages/contracts/fixtures/dispatch-results/* TestTheResultsReadOfEachState
+//ci:reads packages/contracts/fixtures/dispatch-results/* TestTheResultsReadOfEachCodeState and TestTheResultsReadOfEachLiveState
 
 import (
 	"bytes"
@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -20,29 +21,27 @@ import (
 )
 
 // updateResultsFixtures rewrites packages/contracts/fixtures/dispatch-results from this Dispatch's
-// answers, which the Legion daemon's client test reads as Dispatch's results route answers them.
+// answers, each of which the Legion daemon's client test reads as one of Dispatch's captured
+// answers in packages/contracts/fixtures/dispatch-results (its results read, or the issue read of
+// issue-with-a-backlog-child).
 var updateResultsFixtures = flag.Bool("update-results-fixtures", false,
-	"rewrite packages/contracts/fixtures/dispatch-results from the answers of TestTheResultsReadOfEachState")
+	"rewrite packages/contracts/fixtures/dispatch-results from the answers of TestTheResultsReadOfEachCodeState and TestTheResultsReadOfEachLiveState")
 
 // resultsFixtureDir is where the daemon's fixtures of the results route live, from this package.
 var resultsFixtureDir = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-results")
 
-// TestTheResultsReadOfEachState holds the fixtures the Legion daemon reads Dispatch's computed
-// check states from (packages/contracts/fixtures/dispatch-results) to this Dispatch's own answers:
-// each case builds the state on the after-merge rig, reads the route, checks that the answer is the
+// TestTheResultsReadOfEachCodeState holds the fixtures the Legion daemon reads Dispatch's computed
+// check states from (packages/contracts/fixtures/dispatch-results) to this Dispatch's own answers,
+// for each state of a check of code, and for the issue read of issue-with-a-backlog-child: each
+// case builds the state on its own after-merge rig, reads the route, checks that the answer is the
 // state the fixture is named for, and compares it with the fixture, which -update-results-fixtures
 // writes instead. An id and a time the server makes are written as a placeholder, by order of first
-// appearance and by order of time, so the answer reads the same on every run. It is serial: its live
-// cases raise the block schema's manifest, which parallel tests read.
-func TestTheResultsReadOfEachState(t *testing.T) {
+// appearance and by order of time, so the answer reads the same on every run. Each case builds its
+// own rig and holds its own fixture, so the cases run in parallel; a live check's states are
+// TestTheResultsReadOfEachLiveState's.
+func TestTheResultsReadOfEachCodeState(t *testing.T) {
+	t.Parallel()
 	const codeCheck = ":::check{#k5 when=\"after_merge\"}\nProduction answers at the merged commit.\n:::\n"
-	liveCheck := func(program string) string {
-		named := ""
-		if program != "" {
-			named = fmt.Sprintf(" program=%q", program)
-		}
-		return fmt.Sprintf(":::check{#live when=\"after_merge\" subject=\"production\"%s}\nThe running program answers.\n:::\n", named)
-	}
 	// merged is a code check's issue whose #70 merged into main as afterMergeM, main carrying C0
 	// before it and C1 and C2 after it, whose histories hold it.
 	merged := func(t *testing.T, rig *afterMergeRig) string {
@@ -51,18 +50,6 @@ func TestTheResultsReadOfEachState(t *testing.T) {
 		mergedSeventy(t, rig, issue, "main", afterMergeM)
 		rig.github.carry("main", afterMergeC0, afterMergeM, afterMergeC1, afterMergeC2)
 		rig.github.hold(afterMergeM, afterMergeC1, afterMergeC2)
-		return issue
-	}
-	// live is a live check's issue, merged as #101 into main as afterMergeM, with a result at C1.
-	live := func(t *testing.T, rig *afterMergeRig, program string) string {
-		t.Helper()
-		restore := useTheNextReleasesManifest(t)
-		issue := rig.issue(t, "A running program", liveCheck(program))
-		restore()
-		writeKnownMergeOnBase(t, rig.database, "acme/widgets", 101, headCommit, issue, "main", afterMergeM)
-		rig.github.carry("main", afterMergeC0, afterMergeM, afterMergeC1, afterMergeC2)
-		rig.github.hold(afterMergeM, afterMergeC1, afterMergeC2)
-		rig.record(t, issue, "live", "tester", "pass", afterMergeC1)
 		return issue
 	}
 	for _, tc := range []struct {
@@ -95,61 +82,16 @@ func TestTheResultsReadOfEachState(t *testing.T) {
 		{name: "code-no-merge", check: "k5", answer: "no", reason: "no_result", build: func(t *testing.T, rig *afterMergeRig) string {
 			return rig.issue(t, "A change with no merge", codeCheck)
 		}},
-		{name: "live-no-deploy", check: "live", answer: "unknown", reason: "no_deploy", build: func(t *testing.T, rig *afterMergeRig) string {
-			return live(t, rig, "renderer")
-		}},
-		{name: "live-no-result-from-deploy", check: "live", answer: "unknown", reason: "no_result_from_deploy", build: func(t *testing.T, rig *afterMergeRig) string {
-			issue := live(t, rig, "renderer")
-			postDeploy(t, rig.handler, deployBody("renderer", afterMergeC1), http.StatusCreated)
-			return issue
-		}},
-		{name: "live-program-not-named", check: "live", answer: "unknown", reason: "program_not_named", build: func(t *testing.T, rig *afterMergeRig) string {
-			issue := live(t, rig, "")
-			postDeploy(t, rig.handler, deployBody("renderer", afterMergeC1), http.StatusCreated)
-			postDeploy(t, rig.handler, deployBody("worker", afterMergeC1), http.StatusCreated)
-			return issue
-		}},
-		{name: "live-deploy-not-merged", check: "live", answer: "unknown", reason: "deploy_not_merged", build: func(t *testing.T, rig *afterMergeRig) string {
-			issue := live(t, rig, "renderer")
-			postDeploy(t, rig.handler, deployBody("renderer", afterMergeC0), http.StatusCreated)
-			return issue
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newAfterMergeRig(t)
 			issue := tc.build(t, rig)
-			response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
-			if response.Code != http.StatusOK {
-				t.Fatalf("read the results of %s: status=%d body=%s", issue, response.Code, response.Body.String())
-			}
-			var read struct {
-				Checks []struct {
-					BlockID    string `json:"block_id"`
-					PassStands struct {
-						Answer string `json:"answer"`
-						Reason string `json:"reason"`
-					} `json:"pass_stands"`
-				} `json:"checks"`
-			}
-			if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
-				t.Fatalf("decode the results of %s: %v", issue, err)
-			}
-			index := slices.IndexFunc(read.Checks, func(check struct {
-				BlockID    string `json:"block_id"`
-				PassStands struct {
-					Answer string `json:"answer"`
-					Reason string `json:"reason"`
-				} `json:"pass_stands"`
-			}) bool {
-				return check.BlockID == tc.check
-			})
-			if index < 0 || read.Checks[index].PassStands.Answer != tc.answer || read.Checks[index].PassStands.Reason != tc.reason {
-				t.Fatalf("the answer of %s is not the state %s names, %s (reason %q): %s", tc.check, tc.name, tc.answer, tc.reason, response.Body.String())
-			}
-			holdResultsFixture(t, tc.name, response.Body.Bytes())
+			holdResultsFixture(t, tc.name, wantResultsAnswer(t, rig.handler, issue, "", tc.check, tc.answer, tc.reason))
 		})
 	}
 	t.Run("issue-with-a-backlog-child", func(t *testing.T) {
+		t.Parallel()
 		rig := newAfterMergeRig(t)
 		issue := rig.issue(t, "A parent", codeCheck)
 		// A new issue starts in triage whatever its create names, so the child is moved to backlog
@@ -179,35 +121,8 @@ func TestTheResultsReadOfEachState(t *testing.T) {
 		}
 		holdResultsFixture(t, "issue-with-a-backlog-child", response.Body.Bytes())
 	})
-	// wantAnswer reads issue's results through handler (with query) and fails t unless check
-	// answers answer for reason, and answers the body.
-	wantAnswer := func(t *testing.T, handler http.Handler, issue, query, check, answer, reason string) []byte {
-		t.Helper()
-		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results"+query, nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("read the results of %s%s: status=%d body=%s", issue, query, response.Code, response.Body.String())
-		}
-		var read struct {
-			Checks []struct {
-				BlockID    string `json:"block_id"`
-				PassStands struct {
-					Answer string `json:"answer"`
-					Reason string `json:"reason"`
-				} `json:"pass_stands"`
-			} `json:"checks"`
-		}
-		if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
-			t.Fatalf("decode the results of %s: %v", issue, err)
-		}
-		for _, got := range read.Checks {
-			if got.BlockID == check && got.PassStands.Answer == answer && got.PassStands.Reason == reason {
-				return response.Body.Bytes()
-			}
-		}
-		t.Fatalf("%s of %s%s does not answer %s (reason %q): %s", check, issue, query, answer, reason, response.Body.String())
-		return nil
-	}
 	t.Run("code-linked-merge-only", func(t *testing.T) {
+		t.Parallel()
 		const (
 			toolsMerge = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
 			toolsHead  = "d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3"
@@ -225,7 +140,7 @@ func TestTheResultsReadOfEachState(t *testing.T) {
 		linkPullRequests(t, handler, issue, "https://github.com/acme/tools/pull/9")
 		writeHeadOnBase(t, database, "acme/tools", 9, toolsHead, "merged", "", "main")
 		recordAfterMerge(t, handler, issue, "k4", "tester", "pass", toolsMerge)
-		holdResultsFixture(t, "code-linked-merge-only", wantAnswer(t, handler, issue, "", "k4", "yes", ""))
+		holdResultsFixture(t, "code-linked-merge-only", wantResultsAnswer(t, handler, issue, "", "k4", "yes", ""))
 	})
 	// integration is #70 merged into the integration branch legion/ACME-0 as m1, which main
 	// reaches through #5 as m2 where landed says so, with a result at onMain.
@@ -259,12 +174,14 @@ func TestTheResultsReadOfEachState(t *testing.T) {
 		return rig, issue
 	}
 	t.Run("default-branch-merged-elsewhere-not-landed", func(t *testing.T) {
+		t.Parallel()
 		rig, issue := integration(t, false)
-		holdResultsFixture(t, "default-branch-merged-elsewhere-not-landed", wantAnswer(t, rig.handler, issue, "", "k6", "no", "no_result"))
+		holdResultsFixture(t, "default-branch-merged-elsewhere-not-landed", wantResultsAnswer(t, rig.handler, issue, "", "k6", "no", "no_result"))
 	})
 	t.Run("default-branch-merged-elsewhere-landed", func(t *testing.T) {
+		t.Parallel()
 		rig, issue := integration(t, true)
-		holdResultsFixture(t, "default-branch-merged-elsewhere-landed", wantAnswer(t, rig.handler, issue, "", "k6", "yes", ""))
+		holdResultsFixture(t, "default-branch-merged-elsewhere-landed", wantResultsAnswer(t, rig.handler, issue, "", "k6", "yes", ""))
 	})
 	// beforeMerge is a before_merge check's issue whose #101 merged at headCommit and whose #102 is
 	// open at newHeadCommit, with the tester's verdict recorded at headCommit where verdict is not
@@ -283,9 +200,10 @@ func TestTheResultsReadOfEachState(t *testing.T) {
 		return rig, issue, result
 	}
 	t.Run("before-merge-second-pull-request-open", func(t *testing.T) {
+		t.Parallel()
 		rig, issue, _ := beforeMerge(t, "pass")
-		holdResultsFixture(t, "before-merge-second-pull-request-open", wantAnswer(t, rig.handler, issue, "", "k1", "no", ""))
-		holdResultsFixture(t, "before-merge-at-first-head", wantAnswer(t, rig.handler, issue, "?at="+headCommit, "k1", "yes", ""))
+		holdResultsFixture(t, "before-merge-second-pull-request-open", wantResultsAnswer(t, rig.handler, issue, "", "k1", "no", ""))
+		holdResultsFixture(t, "before-merge-at-first-head", wantResultsAnswer(t, rig.handler, issue, "?at="+headCommit, "k1", "yes", ""))
 	})
 	// A fail at the merged head, and no result there: the read at that head answers no for the
 	// reason a subject there gives, and a fail names its result and the head, so a reader of that
@@ -295,17 +213,11 @@ func TestTheResultsReadOfEachState(t *testing.T) {
 		{name: "before-merge-no-result", reason: "no_result"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			rig, issue, result := beforeMerge(t, tc.verdict)
-			open := wantAnswer(t, rig.handler, issue, "", "k1", "no", "")
-			atHead := wantAnswer(t, rig.handler, issue, "?at="+headCommit, "k1", "no", tc.reason)
-			var read struct {
-				Checks []struct {
-					PassStands struct {
-						Results []string `json:"results"`
-						Commit  string   `json:"commit"`
-					} `json:"pass_stands"`
-				} `json:"checks"`
-			}
+			open := wantResultsAnswer(t, rig.handler, issue, "", "k1", "no", "")
+			atHead := wantResultsAnswer(t, rig.handler, issue, "?at="+headCommit, "k1", "no", tc.reason)
+			var read issueResults
 			if err := json.Unmarshal(atHead, &read); err != nil || len(read.Checks) != 1 {
 				t.Fatalf("decode the read at %s: %v (%d checks): %s", headCommit, err, len(read.Checks), atHead)
 			}
@@ -313,13 +225,82 @@ func TestTheResultsReadOfEachState(t *testing.T) {
 			if result != "" {
 				wantResults, wantCommit = []string{result}, headCommit
 			}
-			if stands := read.Checks[0].PassStands; !slices.Equal(stands.Results, wantResults) || stands.Commit != wantCommit {
+			if stands := checkOf(t, read, "k1").PassStands; !slices.Equal(stands.Results, wantResults) || stands.Commit != wantCommit {
 				t.Fatalf("the read at %s names the results %q at %q, want %q at %q: %s", headCommit, stands.Results, stands.Commit, wantResults, wantCommit, atHead)
 			}
 			holdResultsFixture(t, tc.name+"-second-pull-request-open", open)
 			holdResultsFixture(t, tc.name+"-at-first-head", atHead)
 		})
 	}
+}
+
+// TestTheResultsReadOfEachLiveState holds the fixtures of each state of a live check as
+// TestTheResultsReadOfEachCodeState holds those of a check of code. It is serial: each case raises
+// the block schema's manifest (useTheNextReleasesManifest), which parallel tests read.
+func TestTheResultsReadOfEachLiveState(t *testing.T) {
+	liveCheck := func(program string) string {
+		named := ""
+		if program != "" {
+			named = fmt.Sprintf(" program=%q", program)
+		}
+		return fmt.Sprintf(":::check{#live when=\"after_merge\" subject=\"production\"%s}\nThe running program answers.\n:::\n", named)
+	}
+	// live is a live check's issue, merged as #101 into main as afterMergeM, with a result at C1.
+	live := func(t *testing.T, rig *afterMergeRig, program string) string {
+		t.Helper()
+		restore := useTheNextReleasesManifest(t)
+		issue := rig.issue(t, "A running program", liveCheck(program))
+		restore()
+		writeKnownMergeOnBase(t, rig.database, "acme/widgets", 101, headCommit, issue, "main", afterMergeM)
+		rig.github.carry("main", afterMergeC0, afterMergeM, afterMergeC1, afterMergeC2)
+		rig.github.hold(afterMergeM, afterMergeC1, afterMergeC2)
+		rig.record(t, issue, "live", "tester", "pass", afterMergeC1)
+		return issue
+	}
+	for _, tc := range []struct {
+		name, check, answer, reason string
+		build                       func(t *testing.T, rig *afterMergeRig) string
+	}{
+		{name: "live-no-deploy", check: "live", answer: "unknown", reason: "no_deploy", build: func(t *testing.T, rig *afterMergeRig) string {
+			return live(t, rig, "renderer")
+		}},
+		{name: "live-no-result-from-deploy", check: "live", answer: "unknown", reason: "no_result_from_deploy", build: func(t *testing.T, rig *afterMergeRig) string {
+			issue := live(t, rig, "renderer")
+			postDeploy(t, rig.handler, deployBody("renderer", afterMergeC1), http.StatusCreated)
+			return issue
+		}},
+		{name: "live-program-not-named", check: "live", answer: "unknown", reason: "program_not_named", build: func(t *testing.T, rig *afterMergeRig) string {
+			issue := live(t, rig, "")
+			postDeploy(t, rig.handler, deployBody("renderer", afterMergeC1), http.StatusCreated)
+			postDeploy(t, rig.handler, deployBody("worker", afterMergeC1), http.StatusCreated)
+			return issue
+		}},
+		{name: "live-deploy-not-merged", check: "live", answer: "unknown", reason: "deploy_not_merged", build: func(t *testing.T, rig *afterMergeRig) string {
+			issue := live(t, rig, "renderer")
+			postDeploy(t, rig.handler, deployBody("renderer", afterMergeC0), http.StatusCreated)
+			return issue
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newAfterMergeRig(t)
+			issue := tc.build(t, rig)
+			holdResultsFixture(t, tc.name, wantResultsAnswer(t, rig.handler, issue, "", tc.check, tc.answer, tc.reason))
+		})
+	}
+}
+
+// wantResultsAnswer reads issue's results through handler (with query) and fails t unless check
+// answers answer for reason, and answers the body.
+func wantResultsAnswer(t *testing.T, handler http.Handler, issue, query, check, answer, reason string) []byte {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results"+query, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read the results of %s%s: status=%d body=%s", issue, query, response.Code, response.Body.String())
+	}
+	if stands := checkOf(t, decodeBody[issueResults](t, response), check).PassStands; stands.Answer != answer || stands.Reason != reason {
+		t.Fatalf("%s of %s%s does not answer %s (reason %q): %s", check, issue, query, answer, reason, response.Body.String())
+	}
+	return response.Body.Bytes()
 }
 
 // fixtureUUID and fixtureTimestamp are the ids and the times a server makes, which a fixture writes as a
@@ -339,8 +320,8 @@ func holdResultsFixture(t *testing.T, name string, answer []byte) {
 	}
 	ids, times := map[string]string{}, []time.Time{}
 	collectFixtureTimes(decoded, &times)
-	slices.SortFunc(times, func(a, b time.Time) int { return a.Compare(b) })
-	times = slices.CompactFunc(times, func(a, b time.Time) bool { return a.Equal(b) })
+	slices.SortFunc(times, time.Time.Compare)
+	times = slices.CompactFunc(times, time.Time.Equal)
 	stable := placeFixtureValues(decoded, ids, times)
 	var written bytes.Buffer
 	encoder := json.NewEncoder(&written)
@@ -367,6 +348,15 @@ func holdResultsFixture(t *testing.T, name string, answer []byte) {
 	}
 }
 
+// resultsFixtureTime is value as a time a server makes, and whether it is one.
+func resultsFixtureTime(value string) (time.Time, bool) {
+	if !fixtureTimestamp.MatchString(value) {
+		return time.Time{}, false
+	}
+	at, err := time.Parse(time.RFC3339Nano, value)
+	return at, err == nil
+}
+
 // collectFixtureTimes adds each time value holds to times.
 func collectFixtureTimes(value any, times *[]time.Time) {
 	switch value := value.(type) {
@@ -379,10 +369,8 @@ func collectFixtureTimes(value any, times *[]time.Time) {
 			collectFixtureTimes(element, times)
 		}
 	case string:
-		if fixtureTimestamp.MatchString(value) {
-			if at, err := time.Parse(time.RFC3339Nano, value); err == nil {
-				*times = append(*times, at)
-			}
+		if at, ok := resultsFixtureTime(value); ok {
+			*times = append(*times, at)
 		}
 	}
 }
@@ -392,13 +380,8 @@ func collectFixtureTimes(value any, times *[]time.Time) {
 func placeFixtureValues(value any, ids map[string]string, times []time.Time) any {
 	switch value := value.(type) {
 	case map[string]any:
-		keys := make([]string, 0, len(value))
-		for key := range value {
-			keys = append(keys, key)
-		}
-		slices.Sort(keys)
 		placed := make(map[string]any, len(value))
-		for _, key := range keys {
+		for _, key := range slices.Sorted(maps.Keys(value)) {
 			placed[key] = placeFixtureValues(value[key], ids, times)
 		}
 		return placed
@@ -415,11 +398,9 @@ func placeFixtureValues(value any, ids map[string]string, times []time.Time) any
 			}
 			return ids[value]
 		}
-		if fixtureTimestamp.MatchString(value) {
-			if at, err := time.Parse(time.RFC3339Nano, value); err == nil {
-				rank := slices.IndexFunc(times, func(other time.Time) bool { return other.Equal(at) })
-				return time.Date(2026, 1, 1, 0, 0, rank, 0, time.UTC).Format(time.RFC3339)
-			}
+		if at, ok := resultsFixtureTime(value); ok {
+			rank := slices.IndexFunc(times, at.Equal)
+			return time.Date(2026, 1, 1, 0, 0, rank, 0, time.UTC).Format(time.RFC3339)
 		}
 		return value
 	default:

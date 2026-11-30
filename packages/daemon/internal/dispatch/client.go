@@ -172,7 +172,6 @@ func (c *HTTPClient) IssueResults(ctx context.Context, key string) (IssueResults
 
 // IssueResultsAt reads GET /api/v1/issues/{key}/results?at=<commit>: the same states, each check
 // compared with the one commit alone. A read that names no commit is refused before it is sent.
-// No caller of the daemon reads either yet.
 func (c *HTTPClient) IssueResultsAt(ctx context.Context, key, commit string) (IssueResults, error) {
 	if commit == "" {
 		return IssueResults{}, fmt.Errorf("read the results of %s at a commit: no commit is named", key)
