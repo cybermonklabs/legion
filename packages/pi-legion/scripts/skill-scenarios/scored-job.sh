@@ -39,13 +39,31 @@
 # case's batch; then the rows, the reach lines and the cells.
 #
 # The model: SKILL_SCENARIOS_MODEL=standin runs every turn on the model stand-in (model-standin.ts).
-# Without it, the gateway, on the family's block of a provider file the Job writes: `gateway`
-# (anthropic-messages, at the gateway's root) for claude, `gateway-openai` (openai-responses, at the
-# root's /v1) for gpt, each reading its key with the key command. Its inputs, refused unset:
-# SKILL_SCENARIOS_GATEWAY_URL (the gateway's root) and SKILL_SCENARIOS_MODEL_ID (the model the
-# family's runs take), and SKILL_SCENARIOS_MODEL_KEY_COMMAND (default /work/bin/model-token, which
-# the runner's --model-gateway writes). Forms A, C and D take SKILL_SCENARIOS_GUIDANCE_MODELS too
-# (rig.sh's header).
+# Without it, the gateway, through Oh My Pi's built-in provider of the family, on a provider file
+# the Job writes: `anthropic` (anthropic-messages, at the gateway's root) for claude, `openai`
+# (openai-responses, at the root's /v1) for gpt, each reading its key with the key command. Its
+# inputs, refused unset: SKILL_SCENARIOS_GATEWAY_URL (the gateway's root) and SKILL_SCENARIOS_MODEL_ID
+# (the model the family's runs take, a bare gateway model id with no `<provider>/` before it, such
+# as claude-opus-5-5 or gpt-6.1-sol, which is what that provider sends), and
+# SKILL_SCENARIOS_MODEL_KEY_COMMAND (default /work/bin/model-token, which the runner's
+# --model-gateway writes). Forms A, C and D take SKILL_SCENARIOS_GUIDANCE_MODELS too (rig.sh's
+# header).
+#
+# The file's second model is the family's compaction model, the first of its pair that is not the
+# runs' model: claude-sonnet-5-5 then claude-opus-5-5, or gpt-6.2-sol then gpt-6.1-sol. The profile
+# puts it on the widget role (rig.sh, LEGION_E2E_MODEL_PROVIDER_COMPACTION_MODEL), so a compaction
+# refused on the runs' model retries on it before Oh My Pi's last pick, the largest-window model of
+# the provider's whole catalog, which the key can be refused. Each of the four is a model the
+# gateway serves the team a Job of this kind signs in as, which the deployment's own repository
+# records with that team's model list; the pair of each family is two of them, so whichever model
+# the runs take, the other is served too.
+#
+# A model Oh My Pi's catalog holds gets its metadata from there, which is every Claude id the
+# gateway serves. The three the catalog gets wrong or lacks are written out in the jq program
+# below, as the deployment's own provider block gives them: gpt-6.1-sol, whose window the gateway
+# caps below the catalog's, and gpt-6.2-sol and gpt-6.2-astra, which the catalog does not hold at
+# all. Any other id is written alone, so a model the catalog lacks and that table does not name
+# would run on Oh My Pi's defaults: add it to the table when the gateway serves a new one.
 #
 # The reach lines record a run's reach and stop none: the reach is a measurement and no guard. Only a
 # plain-text mention of one of the three hosts in a tool's arguments reaches it, and a host reached
@@ -155,15 +173,26 @@ else
   [ -z "${SKILL_SCENARIOS_MODEL:-}" ] || refuse "SKILL_SCENARIOS_MODEL is '$SKILL_SCENARIOS_MODEL': it is standin, or unset for the gateway"
   [ -n "${SKILL_SCENARIOS_GATEWAY_URL:-}" ] || refuse "SKILL_SCENARIOS_GATEWAY_URL is unset: name the model gateway's root, or set SKILL_SCENARIOS_MODEL=standin"
   [ -n "${SKILL_SCENARIOS_MODEL_ID:-}" ] || refuse "SKILL_SCENARIOS_MODEL_ID is unset: name the model of the $family family's runs"
-  provider=gateway api=anthropic-messages base=${SKILL_SCENARIOS_GATEWAY_URL%/}
-  [ "$family" = claude ] || provider=gateway-openai api=openai-responses base=$base/v1
+  provider=anthropic api=anthropic-messages base=${SKILL_SCENARIOS_GATEWAY_URL%/} pair=(claude-sonnet-5-5 claude-opus-5-5)
+  [ "$family" = claude ] || provider=openai api=openai-responses base=$base/v1 pair=(gpt-6.2-sol gpt-6.1-sol)
+  [[ $SKILL_SCENARIOS_MODEL_ID != */* ]] ||
+    refuse "SKILL_SCENARIOS_MODEL_ID is '$SKILL_SCENARIOS_MODEL_ID': name the bare gateway id, with no provider before it, as Oh My Pi's built-in $provider provider sends it (${pair[1]}, say)"
+  compaction=${pair[0]}
+  [ "$compaction" != "$SKILL_SCENARIOS_MODEL_ID" ] || compaction=${pair[1]}
+  # $gateway: the gateway's own limits of the three models Oh My Pi's catalog gets wrong or lacks
+  # (the header says where they come from). Every other id is written alone, and the catalog fills
+  # what it holds.
   jq -n --arg provider "$provider" --arg api "$api" --arg base "$base" --arg model "$SKILL_SCENARIOS_MODEL_ID" \
-    --arg key "!${SKILL_SCENARIOS_MODEL_KEY_COMMAND:-/work/bin/model-token}" \
-    '{providers: {($provider): {baseUrl: $base, api: $api, apiKey: $key, authHeader: true, models: [{id: $model}]}}}' \
-    >"$SKILL_SCENARIOS_WORK/providers.yml"
+    --arg compaction "$compaction" --arg key "!${SKILL_SCENARIOS_MODEL_KEY_COMMAND:-/work/bin/model-token}" '
+    {"gpt-6.1-sol": {contextWindow: 922000},
+     "gpt-6.2-sol": {reasoning: true, input: ["text", "image"], contextWindow: 922000, maxTokens: 128000},
+     "gpt-6.2-astra": {reasoning: true, input: ["text", "image"], contextWindow: 922000, maxTokens: 128000}} as $gateway
+    | def entry($id): {id: $id} + ($gateway[$id] // {});
+    {providers: {($provider): {baseUrl: $base, api: $api, apiKey: $key, authHeader: true,
+      models: [entry($model), entry($compaction)]}}}' >"$SKILL_SCENARIOS_WORK/providers.yml"
   export LEGION_E2E_MODEL_ROUTE=provider LEGION_E2E_MODEL_PROVIDER=$provider LEGION_E2E_MODEL_PROVIDER_MODEL=$SKILL_SCENARIOS_MODEL_ID
-  export LEGION_E2E_MODEL_PROVIDER_FILE=$SKILL_SCENARIOS_WORK/providers.yml
-  say "the model: $provider/$SKILL_SCENARIOS_MODEL_ID"
+  export LEGION_E2E_MODEL_PROVIDER_COMPACTION_MODEL=$compaction LEGION_E2E_MODEL_PROVIDER_FILE=$SKILL_SCENARIOS_WORK/providers.yml
+  say "the model: $provider/$SKILL_SCENARIOS_MODEL_ID, and a compaction refused on it retries on $provider/$compaction"
 fi
 
 checkout=$(cd "${SKILL_SCENARIOS_LABEL_CHECKOUT:-$root}" && pwd -P)
