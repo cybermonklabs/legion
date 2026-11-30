@@ -259,17 +259,23 @@ func TestPromptJobInheritedIgnoredStopStaysIgnored(t *testing.T) {
 	s.noShellValue("head", "tail")
 }
 
+// TestPromptControlByteInsideBracketedPasteDrainsThroughEnd checks that the prompt refuses a
+// pasted control byte but still reads to the closing mark without echoing or leaking the tail.
 func TestPromptControlByteInsideBracketedPasteDrainsThroughEnd(t *testing.T) {
 	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173).
 	for _, control := range []string{"\x00", "\t", "\x01", "\x7f"} {
-		controller, terminal, got := typeAtPromptInWrites(t, 300*time.Millisecond,
-			"\x1b[200~prefix"+control, "private-tail\n\x1b[201~")
-		if got.err == nil || !strings.Contains(got.err.Error(), "control byte") || got.line != nil {
-			t.Fatalf("control %q: got %q, %v", control, got.line, got.err)
-		}
-		if unread(t, terminal) != 0 || bytes.Contains(shown(t, controller), []byte("private-tail")) {
-			t.Fatal("paste tail leaked")
-		}
+		t.Run(fmt.Sprintf("%x", control), func(t *testing.T) {
+			controller, terminal, got, reads := typeAtPromptInWrites(t,
+				promptWrite{text: "\x1b[200~prefix" + control}, promptWrite{text: "private-tail\n\x1b[201~"})
+			if got.err == nil || !strings.Contains(got.err.Error(), "control byte") || got.line != nil {
+				t.Fatalf("control %q: got %q, %v", control, got.line, got.err)
+			}
+			if unread(t, terminal) != 0 || reads.returned != reads.written ||
+				bytes.Contains(shown(t, controller, terminal), []byte("private-tail")) {
+				t.Fatal("paste tail leaked")
+			}
+			reads.requireOpenPasteWait(t)
+		})
 	}
 }
 

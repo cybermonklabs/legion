@@ -90,51 +90,143 @@ type promptRead struct {
 
 // typeAtPrompt starts readHidden at a fresh terminal and, once it has turned echo off, writes typed
 // to the controller as a terminal emulator does for a person's keys or a paste. It answers the
-// pseudo-terminal and the reader's answer, failing t if the reader has not answered when the
-// waits of these tests give up (waitsGaveUp).
+// pseudo-terminal and the reader's answer after checking that its reads returned all the input.
 func typeAtPrompt(t *testing.T, typed string) (*os.File, int, promptRead) {
 	t.Helper()
-	return typeAtPromptInWrites(t, 0, typed)
-}
-
-// typeAtPromptInWrites is typeAtPrompt with what the person types or pastes reaching the terminal
-// in several writes, gap apart, as a paste over a slow link does.
-func typeAtPromptInWrites(t *testing.T, gap time.Duration, writes ...string) (*os.File, int, promptRead) {
-	t.Helper()
-	controller, terminal := openPTY(t)
-	_, ended := stopReaderFirst(t)
-	answer := make(chan promptRead, 1)
-	go func() {
-		defer close(ended)
-		line, err := readHidden(terminal, time.Time{}, nil, nil)
-		answer <- promptRead{line, err}
-	}()
-	awaitEchoOff(t, terminal)
-	for i, w := range writes {
-		if i > 0 {
-			time.Sleep(gap)
-		}
-		if _, err := controller.Write([]byte(w)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	got, ok := testwait.Received(t, answer)
-	if !ok {
-		t.Fatalf("the reader had not returned after %q was typed, %s before the test binary's deadline", writes, waitMargin)
-	}
+	controller, terminal, got, reads := typeAtPromptInWrites(t, promptWrite{text: typed})
+	reads.requireAllReturned(t)
 	return controller, terminal, got
 }
 
-// awaitEchoOff waits until the prompt has turned the terminal's echo off. Its one bound is the
-// moment the waits of these tests give up (waitsGaveUp): a prompt in a process of its own may take
-// a while to start on a loaded machine.
-func awaitEchoOff(t *testing.T, terminal int) {
+// promptWrite is one input write. terminalKeeps counts bytes that the line discipline is
+// expected to consume rather than return to the prompt, such as an enabled flow-control key.
+type promptWrite struct {
+	text          string
+	terminalKeeps int
+}
+
+// promptWriteReads reports how many bytes the prompt read and which waits took the input.
+type promptWriteReads struct {
+	waits             []int
+	returned, written int
+}
+
+// requireAllReturned checks that a marker sent to the controller will follow any echo of the input.
+func (r promptWriteReads) requireAllReturned(t *testing.T) {
 	t.Helper()
-	for ; lflag(t, terminal)&unix.ECHO != 0; time.Sleep(5 * time.Millisecond) {
-		if waitsGaveUp(t) {
-			t.Fatal("the reader never turned echo off")
+	if r.returned != r.written {
+		t.Fatalf("the prompt's reads returned %d of %d bytes written", r.returned, r.written)
+	}
+}
+
+// requireOpenPasteWait checks that the one later part arrived during an open-paste wait.
+func (r promptWriteReads) requireOpenPasteWait(t *testing.T) {
+	t.Helper()
+	want := int(maxPasteDrain.Milliseconds())
+	if len(r.waits) != 1 || r.waits[0] != want {
+		t.Fatalf("reads that took later parts of the open paste waited with timeouts %v ms; want [%d] ms", r.waits, want)
+	}
+}
+
+// typeAtPromptInWrites writes each part after the first when a read begins after the preceding
+// parts have been read. If the prompt answers first, it writes all remaining parts so the
+// caller can check that answer and what was left for the shell. reads.waits holds the timeout
+// argument in milliseconds of the read that first returned bytes from each part after the
+// first, in order; it omits parts from which no byte was returned.
+func typeAtPromptInWrites(t *testing.T, writes ...promptWrite) (controller *os.File, terminal int, got promptRead, reads promptWriteReads) {
+	t.Helper()
+	controller, terminal = openPTY(t)
+	read, ended := stopReaderFirst(t)
+	type readCall struct {
+		timeout  int
+		returned int
+	}
+	var mu sync.Mutex
+	var calls []readCall
+	var changed chan struct{}
+	var returned int
+	var reading, answered bool
+	// notify runs under mu and never waits for the writer.
+	notify := func() {
+		if changed != nil {
+			close(changed)
+			changed = nil
 		}
 	}
+	readTerminal = func(fd, wake int, buf []byte, timeout int) (int, error) {
+		mu.Lock()
+		reading = true
+		notify()
+		mu.Unlock()
+		n, err := read(fd, wake, buf, timeout)
+		mu.Lock()
+		calls = append(calls, readCall{timeout, max(n, 0)})
+		returned += max(n, 0)
+		reading = false
+		mu.Unlock()
+		return n, err
+	}
+	go func() {
+		defer close(ended)
+		got.line, got.err = readHidden(terminal, time.Time{}, nil, nil)
+		mu.Lock()
+		answered = true
+		notify()
+		mu.Unlock()
+	}()
+	awaitEchoOff(t, terminal)
+	expected := 0
+	early := false
+	for i, part := range writes {
+		if i > 0 && !early {
+			type progress struct {
+				Returned int
+				Answered bool
+			}
+			state := testwait.UntilChanged(t, fmt.Sprintf("the prompt's next read after %d input bytes, or its answer", expected),
+				func() (progress, bool, <-chan struct{}) {
+					mu.Lock()
+					defer mu.Unlock()
+					if changed == nil {
+						changed = make(chan struct{})
+					}
+					return progress{returned, answered}, answered || reading && returned >= expected, changed
+				})
+			early = state.Answered
+		}
+		n, err := controller.Write([]byte(part.text))
+		if err != nil {
+			t.Fatalf("write prompt input part %d: %v", i+1, err)
+		}
+		reads.written += n
+		expected += len(part.text) - part.terminalKeeps
+	}
+	testwait.Receive(t, "the prompt's answer after the last input write", ended)
+	reads.returned = returned
+	before, readThrough, call := 0, 0, 0
+	for i, part := range writes {
+		count := len(part.text) - part.terminalKeeps
+		if i > 0 && count > 0 {
+			for call < len(calls) && readThrough <= before {
+				readThrough += calls[call].returned
+				call++
+			}
+			if readThrough > before {
+				reads.waits = append(reads.waits, calls[call-1].timeout)
+			}
+		}
+		before += count
+	}
+	return controller, terminal, got, reads
+}
+
+// awaitEchoOff waits until the prompt has turned the terminal's echo off.
+func awaitEchoOff(t *testing.T, terminal int) {
+	t.Helper()
+	testwait.Until(t, "the prompt to turn terminal echo off", func() (uint32, bool) {
+		flags := lflag(t, terminal)
+		return flags, flags&unix.ECHO == 0
+	})
 }
 
 // stopReaderFirst makes the goroutine that reads t's terminal end before t does, even where t
@@ -375,7 +467,14 @@ func TestPromptEndsAtTheValueDeadline(t *testing.T) {
 func TestPromptAtTheValueDeadlineMidEntryReadsTheEntryToItsEnd(t *testing.T) {
 	// Not parallel: it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (endsByItsDeadline at secret_tty_linux_test.go:401).
 	controller, terminal := openPTY(t)
-	_, ended := stopReaderFirst(t)
+	read, ended := stopReaderFirst(t)
+	const head, tail = "fakehead-", "FAKETAIL\r"
+	var returned int
+	readTerminal = func(fd, wake int, buf []byte, timeout int) (int, error) {
+		n, err := read(fd, wake, buf, timeout)
+		returned += max(n, 0)
+		return n, err
+	}
 	meter := testwait.StartStallMeter(t)
 	start := time.Now()
 	deadline := start.Add(2 * time.Second)
@@ -394,7 +493,7 @@ func TestPromptAtTheValueDeadlineMidEntryReadsTheEntryToItsEnd(t *testing.T) {
 		first <- firstEnd{read: &read}
 	}()
 	awaitEchoOff(t, terminal)
-	if _, err := controller.Write([]byte("fakehead-")); err != nil {
+	if _, err := controller.Write([]byte(head)); err != nil {
 		t.Fatal(err)
 	}
 	var early *promptRead
@@ -406,7 +505,7 @@ func TestPromptAtTheValueDeadlineMidEntryReadsTheEntryToItsEnd(t *testing.T) {
 			t.Fatalf("the prompt refused the entry for %#v; want a valueDeadlineNotice naming no interrupt key and no open paste, on a terminal that is not the controlling one", end.reason)
 		}
 	}
-	if _, err := controller.Write([]byte("FAKETAIL\r")); err != nil {
+	if _, err := controller.Write([]byte(tail)); err != nil {
 		t.Fatal(err)
 	}
 	got := early
@@ -420,7 +519,15 @@ func TestPromptAtTheValueDeadlineMidEntryReadsTheEntryToItsEnd(t *testing.T) {
 	if got.line != nil || !errors.Is(got.err, errValueTimedOut) {
 		t.Fatalf("readHidden = %q, %v; want no line and errValueTimedOut", got.line, got.err)
 	}
-	if n := unread(t, terminal); n != 0 || bytes.Contains(shown(t, controller), []byte("FAKETAIL")) {
+	if early != nil {
+		t.Fatal("the prompt answered before the rest of the refused entry was typed")
+	}
+	// The notice can arrive before an early answer, so also prove the prompt read the tail
+	// rather than returning after the notice and before the write.
+	if want := len(head) + len(tail); returned != want {
+		t.Fatalf("the prompt read %d of %d bytes before it answered", returned, want)
+	}
+	if n := unread(t, terminal); n != 0 || bytes.Contains(shown(t, controller, terminal), []byte("FAKETAIL")) {
 		t.Fatalf("the rest of the entry reached the shell: %d bytes left unread, or it was echoed", n)
 	}
 }
@@ -525,19 +632,57 @@ func unread(t *testing.T, fd int) int {
 	return n
 }
 
-// shown is what the terminal wrote back to the controller, which the person would see: an echo.
-func shown(t *testing.T, controller *os.File) []byte {
+// shown returns the terminal's output before a marker written after the prompt answered. The
+// caller must know the prompt read all input, or have written it before the answer and checked
+// that unread is zero. The marker orders output already produced, not input still to be read.
+func shown(t *testing.T, controller *os.File, terminal int) []byte {
 	t.Helper()
-	if err := controller.SetReadDeadline(time.Now().Add(300 * time.Millisecond)); err != nil {
-		t.Fatal(err)
+	deadline, _ := testwait.GiveUpAt(t)
+	out, err := shownBy(controller, terminal, deadline)
+	if err != nil {
+		t.Fatalf("read terminal output through its marker: %v; read %q", err, out)
 	}
-	var out bytes.Buffer
-	buf := make([]byte, 4096)
+	return out
+}
+
+// shownBy writes a marker and reads up to it. A give-up diagnostic can call it while the
+// prompt is still running; then it reports only the output preceding the marker.
+func shownBy(controller *os.File, terminal int, deadline time.Time) ([]byte, error) {
+	// Open a separate file description so O_NONBLOCK cannot affect the prompt's descriptor,
+	// even when the child in a give-up diagnostic is still using it.
+	fd, err := unix.Open(fmt.Sprintf("/proc/self/fd/%d", terminal), unix.O_WRONLY|unix.O_NOCTTY|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open terminal for a nonblocking marker write: %w", err)
+	}
+	defer unix.Close(fd)
+	const marker = "[[end of test terminal output]]"
 	for {
-		n, err := controller.Read(buf)
-		out.Write(buf[:n])
+		n, err := unix.Write(fd, []byte(marker))
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
 		if err != nil {
-			return out.Bytes()
+			return nil, fmt.Errorf("write terminal marker (output may be stopped): %w", err)
+		}
+		if n != len(marker) {
+			return nil, fmt.Errorf("write terminal marker: %w (%d of %d bytes)", io.ErrShortWrite, n, len(marker))
+		}
+		break
+	}
+	if err := controller.SetReadDeadline(deadline); err != nil {
+		return nil, fmt.Errorf("set terminal marker read deadline: %w", err)
+	}
+	var out []byte
+	var buf [4096]byte
+	for {
+		start := max(0, len(out)-len(marker)+1)
+		n, err := controller.Read(buf[:])
+		out = append(out, buf[:n]...)
+		if end := bytes.Index(out[start:], []byte(marker)); end >= 0 {
+			return out[:start+end], nil
+		}
+		if err != nil {
+			return out, err
 		}
 	}
 }
@@ -551,7 +696,7 @@ func TestPromptReadsOneTypedLineWithEchoOff(t *testing.T) {
 	if got.err != nil || string(got.line) != "typed value" {
 		t.Fatalf("readHidden = %q, %v; want %q", got.line, got.err, "typed value")
 	}
-	echoed := shown(t, controller)
+	echoed := shown(t, controller, terminal)
 	if bytes.Contains(echoed, []byte("typed")) {
 		t.Fatalf("the terminal showed %q: the value was echoed", echoed)
 	}
@@ -633,25 +778,29 @@ func TestPromptRefusesAPasteOfMoreThanOneLineAndLeavesNothingForTheShell(t *test
 		if n := unread(t, terminal); n != 0 {
 			t.Fatalf("paste %q: the terminal holds %d bytes unread for the shell, want none", paste, n)
 		}
-		if echoed := shown(t, controller); bytes.Contains(echoed, []byte("line")) {
+		if echoed := shown(t, controller, terminal); bytes.Contains(echoed, []byte("line")) {
 			t.Fatalf("paste %q: the terminal showed %q", paste, echoed)
 		}
 	}
 }
 
 // TestPromptReadsABracketedPasteThroughItsEnd: a bracketed paste of more than one line is read
-// through its closing mark however long a gap splits it, as one lost packet over ssh can, so it is
-// refused whole and nothing of it is left for the shell or echoed.
+// through its closing mark. Inside the paste the next part gets the open-paste timeout, not the
+// shorter quiet window. The prompt refuses the whole paste without leaving it for the shell or
+// echoing it.
 func TestPromptReadsABracketedPasteThroughItsEnd(t *testing.T) {
 	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173).
-	controller, terminal, got := typeAtPromptInWrites(t, 300*time.Millisecond, "\x1b[200~line1\n", "line2\x1b[201~")
+	controller, terminal, got, reads := typeAtPromptInWrites(t,
+		promptWrite{text: "\x1b[200~line1\n"}, promptWrite{text: "line2\x1b[201~"})
 	if !errors.Is(got.err, errMoreThanOneLine) {
 		t.Fatalf("readHidden = %q, %v; want errMoreThanOneLine", got.line, got.err)
 	}
 	if n := unread(t, terminal); n != 0 {
 		t.Fatalf("the terminal holds %d bytes unread for the shell, want none", n)
 	}
-	if echoed := shown(t, controller); bytes.Contains(echoed, []byte("line")) {
+	reads.requireAllReturned(t)
+	reads.requireOpenPasteWait(t)
+	if echoed := shown(t, controller, terminal); bytes.Contains(echoed, []byte("line")) {
 		t.Fatalf("the terminal showed %q", echoed)
 	}
 }
@@ -661,18 +810,18 @@ func TestPromptReadsABracketedPasteThroughItsEnd(t *testing.T) {
 // split across reads.
 func TestPromptAcceptsABracketedPasteOfOneLine(t *testing.T) {
 	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173).
-	for _, writes := range [][]string{
-		{"\x1b[200~value\n\x1b[201~"},
-		{"\x1b[200~value\r\n\x1b[201~"},
-		{"\x1b[200~value\x1b[201~", "\r"},
-		{"\x1b[20", "0~value\n\x1b[2", "01~"},
+	for i, writes := range [][]promptWrite{
+		{{text: "\x1b[200~value\n\x1b[201~"}},
+		{{text: "\x1b[200~value\r\n\x1b[201~"}},
+		{{text: "\x1b[200~value\x1b[201~"}, {text: "\r"}},
+		{{text: "\x1b[20"}, {text: "0~value\n\x1b[2"}, {text: "01~"}},
 	} {
-		_, terminal, got := typeAtPromptInWrites(t, 50*time.Millisecond, writes...)
+		_, terminal, got, _ := typeAtPromptInWrites(t, writes...)
 		if got.err != nil || string(got.line) != "value" {
-			t.Fatalf("%q: readHidden = %q, %v; want %q", writes, got.line, got.err, "value")
+			t.Fatalf("paste row %d: readHidden = %q, %v; want %q", i+1, got.line, got.err, "value")
 		}
 		if n := unread(t, terminal); n != 0 {
-			t.Fatalf("%q: the terminal holds %d bytes unread, want none", writes, n)
+			t.Fatalf("paste row %d: the terminal holds %d bytes unread, want none", i+1, n)
 		}
 	}
 }
@@ -700,7 +849,8 @@ func TestPromptWordEraseAndControlBytes(t *testing.T) {
 // there; the terminal is left with nothing unread.
 func TestPromptNamesATabAPasteEndsWith(t *testing.T) {
 	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set at secret_tty_linux_test.go:173).
-	_, terminal, got := typeAtPromptInWrites(t, 50*time.Millisecond, "\x1b[200~sk-live-key\t\x1b[201~", "\r")
+	_, terminal, got, _ := typeAtPromptInWrites(t,
+		promptWrite{text: "\x1b[200~sk-live-key\t\x1b[201~"}, promptWrite{text: "\r"})
 	var refused promptControlByteError
 	if got.line != nil || !errors.As(got.err, &refused) || refused.c != '\t' || !refused.textBefore || refused.textAfter {
 		t.Fatalf("readHidden = %q, %v; want no line and a refusal of the Tab at the value's end", got.line, got.err)
@@ -858,10 +1008,14 @@ func TestPromptCtrlCEndsTheProcessBySIGINT(t *testing.T) {
 				// endChild, in the cleanup, ends the child's whole process group: a kill of the
 				// bash alone here would let the wait reap it first, and endChild would leave the
 				// prompt that bash started running.
-				t.Fatalf("the process had not ended after Ctrl-C, %s before the test binary's deadline; the terminal showed %q", waitMargin, shown(t, controller))
+				out, err := shownBy(controller, terminal, time.Now().Add(testwait.CleanupShare))
+				t.Fatalf("the process had not ended after Ctrl-C, %s before the test binary's deadline; the terminal showed %q (marker read: %v)", waitMargin, out, err)
 			}
 			status := cmd.ProcessState.Sys().(syscall.WaitStatus)
-			out := shown(t, controller)
+			if n := unread(t, terminal); n != 0 {
+				t.Fatalf("the terminal holds %d bytes unread after Ctrl-C, want none", n)
+			}
+			out := shown(t, controller, terminal)
 			if tc.name == "the prompt alone" && (!status.Signaled() || status.Signal() != syscall.SIGINT) {
 				t.Fatalf("wait status %v (%s); want ended by SIGINT. The terminal showed %q", status, cmd.ProcessState, out)
 			}
@@ -992,7 +1146,10 @@ func TestPromptQuitEndsTheProcessBySIGQUITWithNoCore(t *testing.T) {
 		t.Fatalf("the process had not quit after Ctrl-\\, %s before the test binary's deadline", waitMargin) // endChild ends it
 	}
 	status := cmd.ProcessState.Sys().(syscall.WaitStatus)
-	out := shown(t, controller)
+	if n := unread(t, terminal); n != 0 {
+		t.Fatalf("the terminal holds %d bytes unread after Ctrl-\\, want none", n)
+	}
+	out := shown(t, controller, terminal)
 	if !status.Signaled() || status.Signal() != syscall.SIGQUIT {
 		t.Fatalf("wait status %v (%s); want ended by SIGQUIT. The terminal showed %q", status, cmd.ProcessState, out)
 	}
