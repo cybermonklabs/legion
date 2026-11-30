@@ -76,7 +76,7 @@ type Client interface {
 
 // ErrDenied is what a client's error wraps when 1Password refused the sign-in the call: the
 // vault's permissions do not let it read or write there.
-var ErrDenied = errors.New("1Password refused this sign-in the call")
+var ErrDenied = errors.New("1Password refused the call to this sign-in")
 
 // ErrRateLimited is what a client's error wraps when 1Password refused the call at its own
 // request limit (the SDK's RateLimitExceeded), before it acted.

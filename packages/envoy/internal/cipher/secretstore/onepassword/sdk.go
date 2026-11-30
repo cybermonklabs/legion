@@ -82,8 +82,9 @@ func NewSDKClient(ctx context.Context, token, vault string) (Client, error) {
 
 // sdkDeniedWords are the words of the SDK's message, which its errors carry as plain text (its
 // errors.go names only DesktopSessionExpired and RateLimitExceeded), that mark a refusal of the
-// sign-in, matched case-insensitively. They are provisional until the live run on the test vault
-// records the SDK's own message for a read-only token's write.
+// sign-in, matched case-insensitively. A read-only token's create in the test vault answered "you
+// do not have the right permissions to perform this action: not sufficient permissions for the
+// item update operation" (sdkReadOnlyRefusal in client_test.go).
 var sdkDeniedWords = []string{"forbidden", "permission", "unauthorized", "not authorized"}
 
 // sdkNotActive is the SDK's whole answer to a read of an archived item, a plain-text error that

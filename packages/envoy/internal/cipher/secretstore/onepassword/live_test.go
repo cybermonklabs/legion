@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -142,6 +143,61 @@ func TestOnePasswordLiveRunsTheWriterContract(t *testing.T) {
 		t.Cleanup(func() { _ = w.Close() })
 		return faults.WriterRig(w, prefix, liveClient(t, vault, prefix))
 	})
+}
+
+// TestTheLiveReadOnlyTokensCreateIsADenial is c-op-live's read-only control, shown through the
+// writer itself: signed in with a token the vault lets only read (OP_SERVICE_ACCOUNT_TOKEN_READONLY),
+// a create's write is refused by 1Password, and the refusal is ErrDenied, a definite refusal after
+// which nothing was written: not secretstore.ErrNotFound and not the request limit. The vault then
+// holds no item of that title, as the read-write token lists it.
+func TestTheLiveReadOnlyTokensCreateIsADenial(t *testing.T) {
+	vault := liveVault(t)
+	readOnly := os.Getenv("OP_SERVICE_ACCOUNT_TOKEN_READONLY")
+	if readOnly == "" {
+		t.Skip("OP_SERVICE_ACCOUNT_TOKEN_READONLY is not set")
+	}
+	prefix := livePrefix(t)
+	ctx := testwait.Context(t)
+	asReadOnly := onepassword.Options{
+		SDKClient: func(ctx context.Context, _, vault string) (onepassword.Client, error) {
+			return onepassword.NewSDKClient(ctx, readOnly, vault)
+		},
+	}
+	w, err := onepassword.Backend{}.OpenWriter(ctx, secretstore.Settings{
+		Store: onepassword.Name, Prefix: prefix,
+		Fields: map[string]string{"onepassword_vault": vault},
+		Words:  func(s string) string { return s },
+	}, secretstore.WriterOptions{Stores: []secretstore.StoreOptions{asReadOnly}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+	id := prefix + "denied-key"
+	c := w.PrepareCreate(id, map[string]string{"owner": "ada@example.com", "tier": "agent"})
+	if _, err := c.Begin(ctx); err != nil {
+		t.Fatalf("Begin, a read the read-only token may make: %v", err)
+	}
+	err = c.Store(ctx, "denied-value")
+	switch {
+	case err == nil:
+		t.Fatal("a create signed in with the read-only token was written; the vault's permissions must refuse it")
+	case !errors.Is(err, onepassword.ErrDenied):
+		t.Fatalf("the read-only create = %v; want onepassword.ErrDenied", err)
+	case errors.Is(err, secretstore.ErrNotFound), errors.Is(err, onepassword.ErrRateLimited):
+		t.Fatalf("the read-only create = %v; a denial is neither not-found nor the request limit", err)
+	case !w.DefiniteRefusal(err):
+		t.Fatalf("the read-only create = %v, which the writer does not read as a definite refusal", err)
+	}
+	t.Logf("the read-only create was refused: %v", err)
+	overviews, err := liveClient(t, vault, prefix).List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range overviews {
+		if o.Title == id {
+			t.Errorf("the vault holds %s (%s) after a refused create", id, o.State)
+		}
+	}
 }
 
 // archiveUnder archives every active item of the vault whose title holds prefix, a prefix of this

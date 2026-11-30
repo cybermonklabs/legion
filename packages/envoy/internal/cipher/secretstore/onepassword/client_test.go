@@ -236,3 +236,27 @@ func TestTheIntegrationVersionIsOneTheSDKTakes(t *testing.T) {
 		}
 	}
 }
+
+// sdkReadOnlyRefusal is the SDK's whole answer to a create by a token that may only read the vault,
+// as it answered in the test vault: a plain-text error.
+const sdkReadOnlyRefusal = "you do not have the right permissions to perform this action: not sufficient permissions for the item update operation"
+
+// TestTheSDKsRefusalOfAReadOnlyWriteIsADenial: 1Password's refusal of a write by a token the
+// vault lets only read is ErrDenied, a definite refusal after which nothing was written, worded as
+// a denial; not secretstore.ErrNotFound, not the request limit, and not an outcome a create must
+// settle by reading again.
+func TestTheSDKsRefusalOfAReadOnlyWriteIsADenial(t *testing.T) {
+	err := sdkError(errors.New(sdkReadOnlyRefusal))
+	if !errors.Is(err, ErrDenied) {
+		t.Fatalf("sdkError(%q) = %v; want ErrDenied", sdkReadOnlyRefusal, err)
+	}
+	if errors.Is(err, secretstore.ErrNotFound) || errors.Is(err, ErrRateLimited) {
+		t.Errorf("sdkError(%q) = %v; a denial is neither not-found nor the request limit", sdkReadOnlyRefusal, err)
+	}
+	if !definiteRefusal(err) {
+		t.Errorf("the denial %v is not a definite refusal", err)
+	}
+	if words := failureWords(err, 0); !strings.Contains(words, "the vault's permissions decide") || strings.Contains(words, "sufficient permissions") {
+		t.Errorf("the denial is worded %q; want the denial's words, not 1Password's", words)
+	}
+}

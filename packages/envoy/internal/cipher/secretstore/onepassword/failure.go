@@ -45,7 +45,7 @@ func failureWithin(call string, err error, deadline secretstore.CallDeadline) er
 func failureWords(err error, deadline secretstore.CallDeadline) string {
 	switch {
 	case errors.Is(err, ErrDenied):
-		return "1Password refused this sign-in the call; the vault's permissions decide what it may do"
+		return "1Password refused the call to this sign-in; the vault's permissions decide what it may do"
 	case errors.Is(err, ErrRateLimited):
 		return "1Password refused the call at its request limit; try again once the limit has room"
 	case errors.Is(err, secretstore.ErrNotFound):
