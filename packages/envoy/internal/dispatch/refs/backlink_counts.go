@@ -377,7 +377,8 @@ type backlinkArm struct {
 	where     string
 	toID      string
 	// toKey is the typed column the view casts to write toID, keyed as itself (backlinkTarget's
-	// read); the zero armEnd where toID is a text column of its own.
+	// read); the zero armEnd where toID is a text column of its own. An arm with one is the arm
+	// typedEdgeArms holds (typedBacklinkArm), so the count and refs.Edges read it alike.
 	toKey armEnd
 	// projected and tupleKind are how the arm reads an edge the node and tuple store now
 	// writes: projected is the node_kind column of the arm's own row, which the arm answers
@@ -442,6 +443,22 @@ func (a backlinkArm) tupleSQL(target backlinkTarget) string {
 		` and ` + liveVisibleNode(a.fromKind, `tuple.from_id`)
 }
 
+// typedBacklinkArm is the count's arm for the arm of typedEdgeArms from fromKind by kind to
+// toKind, whose to end is a typed column: its table, its own predicates, its ends' expressions and
+// its to end's key, as the one table of the view's typed arms holds them, so the count and
+// refs.Edges read the arm alike and a migration that changes it changes both. It reads the arm's
+// table alone, since such an arm joins only to date its edge (createdAt), which a count does not
+// read. An arm typedEdgeArms does not hold with a typed to end panics as the package loads.
+func typedBacklinkArm(fromKind, kind, toKind string) backlinkArm {
+	for _, arm := range typedEdgeArms {
+		if arm.fromKind == fromKind && arm.kind == kind && arm.toKind == toKind && arm.toKey.keyed() {
+			return backlinkArm{kind: kind, from: arm.table, where: arm.where, toID: arm.toID, toKey: arm.toKey,
+				fromKind: fromKind, fromID: arm.fromID}
+		}
+	}
+	panic("refs: typedEdgeArms holds no arm from " + fromKind + " by " + kind + " to a typed " + toKind + " end")
+}
+
 // backlinkArms is, for each node kind nodeRegistry resolves, every arm of graph_edges whose edge
 // kind is a literal and whose target is a node of that kind. BacklinkCounts refuses a kind that
 // is no key of this table, so a node kind a newer build adds to the graph is counted only once
@@ -496,44 +513,34 @@ var backlinkArms = map[string][]backlinkArm{
 	},
 	"ask": {
 		// comments_ask_id, partial on ask_id is not null, keyed on the uuid column itself.
-		{kind: "replies_to", from: `comments c`, where: `c.ask_id is not null`, toID: `c.ask_id::text`, toKey: uuidEnd(`c.ask_id`),
-			fromKind: "comment", fromID: `c.id::text`},
+		typedBacklinkArm("comment", "replies_to", "ask"),
 		// The ask_blocks primary key (ask_id, block_id). The view's arm counts a current part
 		// only, so this one carries its position filter.
-		{kind: "part_of", from: `ask_blocks b`, where: `b.position is not null`, toID: `b.ask_id::text`, toKey: uuidEnd(`b.ask_id`),
-			fromKind: "ask_block", fromID: `b.node_id`},
+		typedBacklinkArm("ask_block", "part_of", "ask"),
 	},
 	"comment": {
 		// comments_reply_to, partial on reply_to is not null.
-		{kind: "replies_to", from: `comments c`, where: `c.reply_to is not null`, toID: `c.reply_to::text`, toKey: uuidEnd(`c.reply_to`),
-			fromKind: "comment", fromID: `c.id::text`},
+		typedBacklinkArm("comment", "replies_to", "comment"),
 		// comments_answers, partial on answers is not null.
-		{kind: "answers", from: `comments c`, where: `c.answers is not null`, toID: `c.answers::text`, toKey: uuidEnd(`c.answers`),
-			fromKind: "comment", fromID: `c.id::text`},
+		typedBacklinkArm("comment", "answers", "comment"),
 		// The comment_blocks primary key (comment_id, block_id). The view's arm counts a current
 		// block only, so this one carries its position filter.
-		{kind: "part_of", from: `comment_blocks b`, where: `b.position is not null`, toID: `b.comment_id::text`, toKey: uuidEnd(`b.comment_id`),
-			fromKind: "comment_block", fromID: `b.node_id`},
+		typedBacklinkArm("comment_block", "part_of", "comment"),
 	},
 	"message": {
 		// messages_in_reply_to.
-		{kind: "replies_to", from: `messages m`, where: `m.in_reply_to is not null`, toID: `m.in_reply_to::text`, toKey: uuidEnd(`m.in_reply_to`),
-			fromKind: "message", fromID: `m.id::text`},
+		typedBacklinkArm("message", "replies_to", "message"),
 		// The message_blocks primary key (message_id, block_id), with the view's position filter.
-		{kind: "part_of", from: `message_blocks b`, where: `b.position is not null`, toID: `b.message_id::text`, toKey: uuidEnd(`b.message_id`),
-			fromKind: "message_block", fromID: `b.node_id`},
+		typedBacklinkArm("message_block", "part_of", "message"),
 	},
 	// A component's address is its project and its id joined by '/', and each arm is keyed on the
 	// two columns one by one: the components primary key (project_key, id) by its project, the
 	// component_depends primary key (project_key, from_id, to_id) by its project and to_id, and the
 	// issue_component_members primary key (issue_key, component_id) by its component_id.
 	"component": {
-		{kind: "part_of", from: `components c`, where: `c.parent is not null`, toID: `c.project_key || '/' || c.parent`,
-			toKey: componentEnd(`c.project_key`, `c.parent`), fromKind: "component", fromID: `c.project_key || '/' || c.id`},
-		{kind: "depends_on", from: `component_depends d`, toID: `d.project_key || '/' || d.to_id`,
-			toKey: componentEnd(`d.project_key`, `d.to_id`), fromKind: "component", fromID: `d.project_key || '/' || d.from_id`},
-		{kind: "affects", from: `issue_component_members m`, toID: `m.project_key || '/' || m.component_id`,
-			toKey: componentEnd(`m.project_key`, `m.component_id`), fromKind: "issue", fromID: `m.issue_key`},
+		typedBacklinkArm("component", "part_of", "component"),
+		typedBacklinkArm("component", "depends_on", "component"),
+		typedBacklinkArm("issue", "affects", "component"),
 	},
 	"session": {
 		// ask_followers_session_id (migration 20261101182419), which exists for this arm.

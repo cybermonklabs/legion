@@ -409,6 +409,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	}
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Identity: socketIdentity,
+		Request: storetest.Request(t, database),
 		Origins: origins,
 	})
 	t.Cleanup(func() {
@@ -2331,6 +2332,7 @@ func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Durat
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
 		Store: database, Events: broker, Identity: cookieIdentity, Settle: time.Hour,
+		Request: storetest.Request(t, database),
 	})
 	t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
 	stores := testDeps(t, database)

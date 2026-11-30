@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // parentStatusFixLease names the lease that one process runs R25's fix under, so that two
@@ -54,10 +55,14 @@ func parentStatusRuleOn() ParentStatusRule { return ParentStatusRule{on: true} }
 // what stands, and since each step and its comment commit together, nothing is changed or
 // commented twice. A boot that stopped after its last step and before the record plans no step
 // the next time and writes only the record. A context that ends answers its error.
+//
+// It is the server's own work, so it marks ctx as such (store.WithSystemWork): the request store's
+// statements under it run on the system pool whatever context its caller hands it (plan D3).
 func RunParentStatusFixAtBoot(ctx context.Context, deps Deps, leases duty.Leases, on bool) (ParentStatusRule, error) {
 	if !on {
 		return ParentStatusRule{}, nil
 	}
+	ctx = store.WithSystemWork(ctx)
 	// The fix writes with the rule on, so a step that would break the rule is refused.
 	deps.ParentStatusRule = parentStatusRuleOn()
 	s := &server{deps: deps}

@@ -20,7 +20,8 @@ import (
 // (StillReads) as the backstop for a notification this process missed. A socket whose person no
 // longer reads its room closes with contracts.DocumentAdmissionRevokedCloseCode, on which the
 // provider reconnects and the reconnect's admission decides again; a recheck whose read fails
-// closes it too. A service with no request store (Deps.Request) rechecks nothing.
+// closes it too. A service with no request store (Deps.Request) admits no socket
+// (errNoRequestStore), so it has none to recheck.
 
 // documentSocket is one document socket this process serves: the room it joined, the person it
 // was admitted as, and the cancel of the request context ygo serves it on, which the schema switch
@@ -35,12 +36,8 @@ type documentSocket struct {
 
 // AccessChanged asks every document socket this process serves to read its room again under its
 // person's viewer (recheckOnAccessChange): an access change was announced. It never waits, since
-// it runs on the process's shared listener's goroutine (pglisten.Hub), and with no request store it
-// does nothing.
+// it runs on the process's shared listener's goroutine (pglisten.Hub).
 func (s *Service) AccessChanged() {
-	if s.request == nil {
-		return
-	}
 	s.documentSockets.Range(func(key, _ any) bool {
 		select {
 		case key.(*documentSocket).recheck <- struct{}{}:
@@ -76,10 +73,11 @@ func (s *Service) recheckOnAccessChange(ctx context.Context, socket *documentSoc
 // read's error when what it sees, or the room, cannot be read. What the person sees is resolved
 // again on the system store; a person who sees every project (open, in a deployment with no
 // private project) reads every room, so the room is not read again. Any other's room is read on
-// the request store under its viewer. With no request store it answers nil and reads nothing.
+// the request store under its viewer. With no request store it answers errNoRequestStore and
+// reads nothing, as the admission does.
 func (s *Service) StillReads(ctx context.Context, person, room string) error {
 	if s.request == nil {
-		return nil
+		return errNoRequestStore
 	}
 	viewer, err := access.Resolve(ctx, s.store.Pool, model.BrowserActor(person))
 	if err != nil {

@@ -48,10 +48,15 @@ const maintenanceLease = "suggestion-outcomes"
 // interval; the first tick a pass overran comes at once with the moment it was due, and only the
 // ones after it are dropped. The sweeps fail apart: one's failure is logged and the others still
 // run.
+//
+// It is the server's own work, so it marks ctx as such (store.WithSystemWork), and the request
+// store's statements under it run on the system pool whatever context its caller hands it (plan
+// D3).
 func RunMaintenanceSweep(
 	ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases,
 	resumeDeliveries func(context.Context) error,
 ) {
+	ctx = store.WithSystemWork(ctx)
 	duty.RunLeased(ctx, leases, maintenanceLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
 		if err := sweepRequestKeys(ctx, pool); err != nil {
 			slog.Warn("dispatch: idempotency key sweep failed", "error", err)

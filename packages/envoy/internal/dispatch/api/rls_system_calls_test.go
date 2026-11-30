@@ -51,16 +51,17 @@ const (
 	whyKeyedLayer     = "the keyed layer's bookkeeping of the request's own key (request_keys, class N), on a copy of the request's context that keeps its viewer"
 	whySystemStore    = "a statement on the system store itself, which the work before the viewer and the API's own work run on"
 	whyMarkedLoopOrRe = "runs on the context its caller gives: a request's copy, which keeps the request's viewer, or a background loop's, which carries the system-work mark"
+	whyMarkedEntry    = "an exported entry of the server's own work marks the context its caller hands it, so no caller's discipline decides whether its statements run on the system pool or are refused (store.ErrNoViewer)"
 )
 
 // apiOwnWork is the reviewed list of every site TestTheAPIsSystemCallsAreTheListedOnes finds in the
 // api package's non-test files, keyed "<file> <enclosing function> <kind>#<ordinal>": the kind is
 // System (a reference to the system store, s.deps.System or NewDeps' input.System), go, a call of
-// goReadWorker, ForConcurrentWorker, ForConcurrentRead or readContext, lifetime (a context taken
-// from a lifetime field), context.Background or context.WithoutCancel; the ordinal counts the
-// sites of that kind in that function in source order. The walker, not this list, is the
-// authority: a site it finds that the list does not hold fails, and so does an entry it does not
-// find.
+// goReadWorker, ForConcurrentWorker, ForConcurrentRead, readContext or store.WithSystemWork,
+// lifetime (a context taken from a lifetime field), context.Background or context.WithoutCancel;
+// the ordinal counts the sites of that kind in that function in source order. The walker, not
+// this list, is the authority: a site it finds that the list does not hold fails, and so does an
+// entry it does not find.
 var apiOwnWork = map[string]apiWorkSite{
 	// The system store's sites of plan D3: credential resolution and access.Resolve before any
 	// request-pool statement, the relay's reads of the whole log and its horizon, and the
@@ -190,6 +191,21 @@ var apiOwnWork = map[string]apiWorkSite{
 	"test_hooks_fanout.go testHookFanout.dial context.Background#1":                 {apiSystemWork, "the close of the test hooks' listening connection: " + whyTestHooks},
 	"test_hooks_fanout.go testHookFanout.heard lifetime#1":                          {apiSystemWork, whyTestHooks},
 	"text_trees.go displayTreeReader.storeOf ForConcurrentWorker#1":                 {apiRequestWork, "the store of a display tree (text_trees, class N), detached from the read: " + whyRequestCopy},
+
+	// The system-work marks: each context the server marks as its own work.
+	"server.go register WithSystemWork#1":                                       {apiSystemWork, "the server's lifetime, so every context taken from it is system work (plan D3)"},
+	"server.go Register WithSystemWork#1":                                       {apiSystemWork, "Background.ResumeDeliveries, the delivery sweep's pass: " + whyMarkedEntry},
+	"system_message.go server.postSystemMessage WithSystemWork#1":               {apiSystemWork, "Background.PostSystemMessage, which the outbox calls on the outbox's own context: " + whyMarkedEntry},
+	"issue_route_status.go server.refreshListenerRecord WithSystemWork#1":       {apiSystemWork, "Background.RefreshListenerRecord, which the outbox calls on the outbox's own context before it judges a session by an expired listener record: " + whyMarkedEntry},
+	"request_keys.go server.renewRequestKey WithSystemWork#1":                   {apiSystemWork, "the keyed write's lease renewer, which renews request_keys (class N) on a context of its own"},
+	"maintenance.go RunMaintenanceSweep WithSystemWork#1":                       {apiSystemWork, whyMarkedEntry},
+	"suggestion_outcomes.go RunSuggestionOutcomeSweep WithSystemWork#1":         {apiSystemWork, whyMarkedEntry},
+	"related_terms.go RefreshEverySearchTermStats WithSystemWork#1":             {apiSystemWork, "the term statistics pass, which RunSearchTermStatsRefresh and cmd/dispatch-seed run: " + whyMarkedEntry},
+	"related_terms.go RunSearchTermStatsRefresh WithSystemWork#1":               {apiSystemWork, whyMarkedEntry},
+	"embedding_project_key_fill.go RunEmbeddingProjectKeyFill WithSystemWork#1": {apiSystemWork, whyMarkedEntry},
+	"issue_ask_repair.go RepairIssueAsks WithSystemWork#1":                      {apiSystemWork, "the boot's pass of the ask repair (cmd/dispatch repairIssueAsks): " + whyMarkedEntry},
+	"issue_ask_repair.go RunIssueAskRepair WithSystemWork#1":                    {apiSystemWork, whyMarkedEntry},
+	"parent_status_fix.go RunParentStatusFixAtBoot WithSystemWork#1":            {apiSystemWork, whyMarkedEntry},
 }
 
 // apiSite is one site the walker found.
@@ -205,11 +221,12 @@ func (site apiSite) key() string {
 // TestTheAPIsSystemCallsAreTheListedOnes (plan D3, R3): a go/ast walk of the api package's
 // non-test files, as go/build's default context selects them, lists every reference to the
 // system store (s.deps.System, and NewDeps' input.System), every goroutine start (a go statement,
-// goReadWorker, store.ForConcurrentWorker, store.ForConcurrentRead), every readContext() and
-// every context taken from a lifetime field, context.Background() or context.WithoutCancel. Each
-// must be in apiOwnWork with its class; an unlisted site fails, and so does a listed one the walk
-// does not find. Each site classed as a read under a viewer on a lifetime context must sit in a
-// function that calls store.RequireViewer.
+// goReadWorker, store.ForConcurrentWorker, store.ForConcurrentRead), every readContext(), every
+// system-work mark (store.WithSystemWork) and every context taken from a lifetime field,
+// context.Background() or context.WithoutCancel. Each must be in apiOwnWork with its class; an
+// unlisted site fails, and so does a listed one the walk does not find. Each site classed as a
+// read under a viewer on a lifetime context must sit in a function that calls
+// store.RequireViewer.
 func TestTheAPIsSystemCallsAreTheListedOnes(t *testing.T) {
 	t.Parallel()
 	sites, requiring := apiWorkSites(t, ".")
@@ -286,8 +303,13 @@ func apiWorkSites(t *testing.T, dir string) ([]apiSite, map[string]bool) {
 						if pkg, ok := fun.X.(*ast.Ident); ok && pkg.Name == "context" {
 							add("context."+fun.Sel.Name, node)
 						}
-					case "RequireViewer":
-						if pkg, ok := fun.X.(*ast.Ident); ok && pkg.Name == "store" {
+					case "RequireViewer", "WithSystemWork":
+						if pkg, ok := fun.X.(*ast.Ident); !ok || pkg.Name != "store" {
+							break
+						}
+						if fun.Sel.Name == "WithSystemWork" {
+							add(fun.Sel.Name, node)
+						} else {
 							requiring[name+" "+function] = true
 						}
 					}

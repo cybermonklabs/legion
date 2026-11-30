@@ -804,9 +804,6 @@ type server struct {
 	// caller's results read takes no claim here and only reads the writers' (Refuses), so it asks
 	// GitHub where a writer's read at that moment would and leaves the claims as it found them.
 	commitPulls delivery.CommitPullReads
-	// viewerResolutions counts the viewers withViewer has resolved, one for each request it
-	// serves, which TestEveryRouteResolvesItsViewer reads around each request it sends.
-	viewerResolutions atomic.Int64
 	// sessionRecords is, for each session, the person of the last token this process recorded for
 	// it and the expiry of the latest-expiring broker-issued token whose project list it recorded
 	// (recordSessionToken), so a broker-issued token's requests after its first write nothing
@@ -895,8 +892,15 @@ type RouteMux interface {
 // started the relay, or at once under the test hooks.
 func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 	s := register(mux, lifetime, deps)
-	return Background{Wait: s.waitBackground, ResumeDeliveries: s.resumeOwedDeliveries, EventHead: s.eventFeedHead, EventHorizon: s.horizon,
-		PostSystemMessage: s.postSystemMessage, RefreshListenerRecord: s.refreshListenerRecord, AccessChanged: s.accessChanged}
+	return Background{
+		Wait:                  s.waitBackground,
+		ResumeDeliveries:      func(ctx context.Context) error { return s.resumeOwedDeliveries(store.WithSystemWork(ctx)) },
+		EventHead:             s.eventFeedHead,
+		EventHorizon:          s.horizon,
+		PostSystemMessage:     s.postSystemMessage,
+		RefreshListenerRecord: s.refreshListenerRecord,
+		AccessChanged:         s.accessChanged,
+	}
 }
 
 // Background is the work a registered server does beside answering its requests, for the process
@@ -906,10 +910,14 @@ type Background struct {
 	Wait func()
 	// ResumeDeliveries is one pass of the delivery sweep (resumeOwedDeliveries): every delivery a
 	// process that died left owed is sent, once, under its own attempt number. The maintenance loop
-	// runs it (RunMaintenanceSweep).
+	// runs it (RunMaintenanceSweep). It is the server's own work, so it marks the context it is
+	// given as such (store.WithSystemWork): the request store's statements under it run on the
+	// system pool whatever context its caller hands it (plan D3).
 	ResumeDeliveries func(context.Context) error
 	// EventHead is the event_head GET /auth/whoami answers (eventFeedHead): an id at or below which
-	// every event is already final, which a page resumes its first events subscription from.
+	// every event is already final, which a page resumes its first events subscription from. It
+	// marks nothing: its one caller is that route (internal/dispatch/routes), on the request's own
+	// context, and a request's work is never the server's own.
 	EventHead func(context.Context) (int64, error)
 	// EventHorizon answers the server's one events.Horizon (horizon(), event_stream_relay.go),
 	// built on the first call: the safe horizon every reader that pages the event log by a global
@@ -923,7 +931,7 @@ type Background struct {
 	// through (postSystemMessage, createStoredMessage), and answers the message's id; a post made
 	// again under the same id writes no second message. Dispatch's outbox posts the message that
 	// says a role-routed event was recorded undelivered with it (internal/dispatch/outbox,
-	// postUndeliveredNotes).
+	// postUndeliveredNotes). It marks its own context as the server's own work (postSystemMessage).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
 	// RefreshListenerRecord asks the listener again where the stored listener answer
 	// (route_roster) has passed its expires_at, and stores its answer for every process
@@ -1360,11 +1368,11 @@ func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 
 // withViewer resolves the request's own caller once (optionalActor, never actingPerson's actor,
 // which carries no credential) and the viewer it sees with (resolveViewer, on the system store),
-// counts the resolution (viewerResolutions), and serves handler on a context that carries the
-// viewer (store.WithViewer), so every statement the request store runs for the request runs as
-// dispatch_app under it. routeHandler mounts it inside decideBrokerToken and outside
-// resolveIDPrefixes, on every row; register mounts it around the live socket's upgrade; a test
-// that serves a handler directly wraps it here too (viewed) (plan D3).
+// and serves handler on a context that carries the viewer (store.WithViewer), so every statement
+// the request store runs for the request runs as dispatch_app under it. routeHandler mounts it
+// inside decideBrokerToken and outside resolveIDPrefixes, on every row; register mounts it around
+// the live socket's upgrade; a test that serves a handler directly wraps it here too (viewed)
+// (plan D3).
 //
 // The caller is carried on the context (withResolvedCaller), its refusal included, so every
 // layer behind and the handler read that one resolution and a personal token is looked up once.
@@ -1387,7 +1395,6 @@ func (s *server) withViewer(handler http.HandlerFunc) http.HandlerFunc {
 				}
 			}
 		}
-		s.viewerResolutions.Add(1)
 		handler(w, r.WithContext(store.WithViewer(r.Context(), viewer)))
 	}
 }

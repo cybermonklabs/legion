@@ -468,8 +468,11 @@ func suggestionOutcomePass(ctx context.Context, pool *store.Pool, horizon *event
 // a suggestion that commits after every pass its own write's event earned stays unswept until the
 // next event wakes the loop, which is no later than anything could resolve it, and is judged then
 // against all its events.
+//
+// It is the server's own work, so it marks ctx as such (store.WithSystemWork): the request store's
+// statements under it run on the system pool whatever context its caller hands it (plan D3).
 func RunSuggestionOutcomeSweep(ctx context.Context, pool *store.Pool, horizon *events.Horizon, wake <-chan struct{}) {
-	runSuggestionOutcomeSweep(ctx, pool, horizon, wake, suggestionOutcomeSchedule)
+	runSuggestionOutcomeSweep(store.WithSystemWork(ctx), pool, horizon, wake, suggestionOutcomeSchedule)
 }
 
 func runSuggestionOutcomeSweep(ctx context.Context, pool *store.Pool, horizon *events.Horizon, wake <-chan struct{}, schedule suggestionSchedule) {
