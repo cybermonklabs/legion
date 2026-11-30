@@ -63,10 +63,11 @@ naming the input. So the cloud-config is known at preview.
 The hub refuses these before it registers anything. Each refusal of an input is a
 `core.InputError` naming it: an entry of a list of strings by the list's own name, with its index
 in the message (`tags` for `tags[1] "…" must match …`); a user of `users` as `users`, or by the
-field's own path for its machine id (`users[0].machineId`) and for its `githubWebhook`
-(`users[0].githubWebhook`); and the authorization's refusals of
-the listener's user as `listener`, with an empty `listener.nkey` as `listener.nkey` and a user of
-`users` named after `hostname` as `users`, and of the session user as `sessionUser`. A seed in the
+field's own path for its machine id (`users[0].machineId`), for a seed in its `daemonProject`
+(`users[0].daemonProject`) and for its `githubWebhook` (`users[0].githubWebhook`); and the
+authorization's refusals of the listener's user as `listener`, with an empty `listener.nkey` as
+`listener.nkey` and a user of `users` named after `hostname` as `users`, and of the session user
+as `sessionUser`. A seed in the
 hub's own name and a missing provider refuse no input, so neither is one.
 
 It refuses:
@@ -75,7 +76,7 @@ It refuses:
   whole, inside a longer value, split by `.`, `-`, `_` or whitespace, or percent-encoded), in the
   hub's own name or an input it carries into the user data, a child or a refusal: `hostname`,
   `tailnetDnsName`, a tag, `zone`, `machineType`, `diskType`, an image, a user's `machineId`,
-  `listenerMachineId` or `dispatchMachineId`, or the listener's `image`, `seedSecret`,
+  `listenerMachineId`, `dispatchMachineId` or `daemonProject`, or the listener's `image`, `seedSecret`,
   `agentSecretsUrl`, `agentSecretsAudience`, `publicUrl` or one of its `allowedHosts`. The
   error names the input by its path and never its value, as
   `users[0].machineId: an nkey user seed, which is never an input of the hub (not echoed)`, and a
@@ -165,21 +166,19 @@ It refuses:
   `natsgrant.DispatchAnswer` adds private notifications, private role subscriptions and access to write `envoy_private_projects` to the rendered set.
   See [`gcp:Dispatch`'s inputs](../README.md#inputs-1).
 
-- `daemon: true`: the dedicated user of one Legion daemon, granted `DaemonPermissions()` (see
-  [Permission sets](../README.md#permission-sets)). Its seed belongs only to that daemon. The set
-  holds no consumer delete, so the server refuses the delete each daemon start sends for the
-  consumer its earlier releases made,
-  `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server`: the server
-  logs a `Publish Violation` naming it, which an `aws:NatsService`'s `auth-error` filter counts
-  into `AuthErrors`; the daemon logs `NATS refused the daemon a permission` at error and
-  `intake: an earlier release's durable consumer's delete was not answered in time` at warn, and
-  starts. A daemon user that should delete that consumer takes `permissions` instead: the set's
-  entries and that delete, for its project.
+- `daemon: true` with `daemonProject: <KEY>`: the dedicated user of the Legion daemon of project `<KEY>`, granted `DaemonPermissions(<KEY>)` (see [Permission sets](../README.md#permission-sets)).
+  It may inspect, create on its one filter, pull from and acknowledge the consumers of that project's table alone, create each of the table's probes, and delete `legion-go-<KEY>-dispatch-server`, the consumer that earlier releases made, which each daemon start deletes.
+  Its seed belongs only to that daemon.
+  `<KEY>` is that daemon's `project` in `legion.yaml`: each project's daemon takes a hub user, a seed and a `daemonProject` of its own, since the grant refuses every create of another project's consumers and a daemon of another project fails its start.
+  A user that several projects' daemons share has no `daemon` form; a deployment that keeps one writes `permissions`.
+  The grant serves a daemon of a release that carries cybermonklabs/legion#6234 and no earlier one: an earlier daemon creates its consumers on a subject that names no filter and reads the stream's info and stored messages, and the grant allows none of those.
+  So move a user to `daemonProject` only once its daemon runs a release that carries cybermonklabs/legion#6234.
+  The move changes the rendered users, so it replaces the hub's VM once ([Updating a hub](#updating-a-hub)); a clustered hub reloads its users instead.
 - `permissions`: `{publish, subscribe}`, each a `nats:Rules`, an `allow` list and an optional
   `deny` list of subject patterns, for any other client.
 
 Through the auth service, `daemon/-/-` permits `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<P>-dispatch-server` for each exchange project `<P>` and no other consumer delete.
-The `daemon/-/*` answer permits no consumer delete.
+The broker refuses a `daemon/-/*` entry at start, naming the form to write, `daemon/-/-=<account>` with an exchange entry that lists the account's projects.
 
 `daemon: false` and `githubWebhook: false` select no permission set. `nats:Rules` is the one
 rules type every NATS component takes, whatever its cloud, and `nkey` is named as
@@ -261,6 +260,14 @@ by its index alone, as `users[1]: nkey is required`, since these come before the
 checked the names. `githubWebhook: true` beside any kind but `listenerMachineId` is refused,
 naming it, as
 `users[0].githubWebhook is set beside machineId; it names the listener that receives GitHub's webhook, so only a listenerMachineId user takes it`.
+A `daemonProject` beside any kind but `daemon: true`, or with no `daemon: true`, is refused before the kinds are counted, as
+`users[0].daemonProject is set beside machineId; it names the project whose grant a daemon: true user takes, so it goes beside daemon: true alone`.
+`daemon: true` with no `daemonProject` is refused with the form to write, as
+`users[0].daemonProject is required beside daemon: true: a daemon user is granted the consumers of one project, so write daemonProject: <KEY> beside daemon: true, <KEY> the project in that daemon's legion.yaml`,
+and a `daemonProject` that is not a project key as
+`users[0].daemonProject is not a project key, which matches ^[A-Z][A-Z0-9]{1,9}$ (not echoed)`.
+Each of these three is a `core.InputError` naming `users`, and none quotes the value.
+Two users may name one project, as a key rotation lists two users of one daemon.
 A `machineId`, `listenerMachineId` or `dispatchMachineId` names the durable consumer
 `listener-<id>` and queue group `envoy-listener-<id>`, spelled as the listener spells them: an
 ordinary space, accepted only inside the id, becomes a hyphen, and each `.`, `*`, `>`, `/` or `\`
@@ -883,6 +890,14 @@ neither variable for a hub that sets neither input, so such a hub keeps its VM. 
 or removing either input changes the listener's `docker run` command in the cloud-config, so it
 replaces the VM once, with the outage below, and the new VM's listener starts with every sender's
 count full.
+The release that adds `daemonProject` refuses `daemon: true` without it, naming
+`users[<i>].daemonProject` and the form to write, `daemonProject: <KEY>` beside `daemon: true`, and
+renders `DaemonPermissions(<KEY>)` for a daemon user, the grant of that project's consumers alone,
+in place of the set that reached every consumer of the stream. So a hub with a `daemon: true` user
+moves to that release only in the change that gives the user its `daemonProject`, once its daemon
+runs a release that carries cybermonklabs/legion#6234; the change replaces the VM once, with the
+outage below, and a hub with no daemon user keeps its VM. A clustered hub reloads its users instead
+([A reload, not a replacement](#a-reload-not-a-replacement)).
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no

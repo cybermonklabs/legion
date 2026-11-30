@@ -357,7 +357,7 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 // clusteredSeedRow is one string input holding a seed: edit puts it there, path is where the
 // refusal's message says the seed is, and input is the input its core.InputError names: an entry of
 // a list of strings by the list's own name, as gcp:NatsHub, gcp:Dispatch and core.CheckAllowedHosts
-// name it, and a user's machine id by its path.
+// name it, and a user's machine id or daemonProject by its path.
 type clusteredSeedRow struct {
 	name, path, input string
 	edit              func(a *gcp.ClusteredNatsHubArgs, seed string)
@@ -387,6 +387,9 @@ func clusteredSeedRows() []clusteredSeedRow {
 		{"a user's machine id", "users[0].machineId", "users[0].machineId", func(a *A, s string) { a.Users[0].MachineID = str("host-" + s) }},
 		{"a user's Dispatch machine id", "users[2].dispatchMachineId", "users[2].dispatchMachineId", func(a *A, s string) {
 			a.Users[2].DispatchMachineID = str(splitSeed(s, " "))
+		}},
+		{"a daemon user's daemonProject", "users[1].daemonProject", "users[1].daemonProject", func(a *A, s string) {
+			a.Users[1] = gcp.NATSUserArgs{Name: "example-daemon", NKey: keyB, Daemon: true, DaemonProject: str(strings.ToLower(s))}
 		}},
 		{"tailnet.serviceName", "tailnet.serviceName", "tailnet.serviceName", func(a *A, s string) { a.Tailnet.ServiceName = strings.ToLower(s) }},
 		{"tailnet.tailnetDnsName", "tailnet.tailnetDnsName", "tailnet.tailnetDnsName", func(a *A, s string) {

@@ -75,10 +75,21 @@ func SessionPermissions() Permissions {
 	return rules(natsgrant.SessionPattern())
 }
 
-// DaemonPermissions is the NATS grant one Legion daemon needs (natsgrant.Daemon), which the
-// daemon's real-NATS proof also reads, so the proof and the hub's rendered user share it.
-func DaemonPermissions() Permissions {
-	return rules(natsgrant.Daemon())
+// DaemonPermissions is the grant of the NATS user of project's Legion daemon, which connects with
+// its seed (natsgrant.DaemonOfProject), or its refusal of a project that is no project key. It
+// allows the info, the create on its one filter, the pull and the acknowledgements of each
+// consumer of project's table (natsgrant.DaemonConsumers) alone, the create of each of that
+// table's probes, and the delete of each of project's earlier names
+// (natsgrant.DaemonEarlierConsumers). It subscribes the public role-lane exceptions and _INBOX.>,
+// and denies nothing. It holds no stream call and reaches no consumer of another project or of any
+// other client. A gcp:NatsHub or gcp:ClusteredNatsHub user with daemon and daemonProject holds it;
+// it serves a daemon of a release that carries cybermonklabs/legion#6234 and no earlier one.
+func DaemonPermissions(project string) (Permissions, error) {
+	grant, err := natsgrant.DaemonOfProject(project)
+	if err != nil {
+		return Permissions{}, err
+	}
+	return rules(grant), nil
 }
 
 // HostPermissions is the grant of a host's one NATS user, which its listener and every session on

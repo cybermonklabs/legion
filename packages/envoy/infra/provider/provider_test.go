@@ -154,6 +154,10 @@ func TestSchemaServesTheNatsHubComponentWithASecretAuthKey(t *testing.T) {
 	require.Contains(t, user.Properties, "dispatchMachineId")
 	require.Contains(t, user.Properties, "listenerMachineId")
 	require.Equal(t, "boolean", user.Properties["daemon"].Type)
+	// daemonProject goes beside daemon alone, which the hub refuses without it, so the schema takes
+	// it as an optional string.
+	require.Equal(t, "string", user.Properties["daemonProject"].Type)
+	require.NotContains(t, user.Required, "daemonProject")
 	// githubWebhook goes with listenerMachineId alone, so the schema takes it as an optional flag.
 	require.Equal(t, "boolean", user.Properties["githubWebhook"].Type)
 	require.NotContains(t, user.Required, "githubWebhook")

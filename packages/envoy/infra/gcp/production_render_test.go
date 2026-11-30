@@ -397,7 +397,7 @@ func prodRenderUsers(move []string) property.Value {
 		}),
 		prodRenderObject(map[string]property.Value{
 			"name": prodRenderString("example-daemon"), "nkey": prodRenderString(prodRenderKeyDaemon),
-			"daemon": property.New(true),
+			"daemon": property.New(true), "daemonProject": prodRenderString("EXAMPLE"),
 		}),
 		prodRenderObject(map[string]property.Value{
 			"name": prodRenderString("example-listener"), "nkey": prodRenderString(prodRenderKeyListener),

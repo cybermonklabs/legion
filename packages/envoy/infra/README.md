@@ -236,8 +236,8 @@ input:
 - an nkey seed (`bus.HoldsSeed`) in the hub's own name, first, then in any plain string input:
   `namespace`, `name`, `serviceName`, the images, `storageClassName`, `natsCpu`, `natsMemory`,
   `priorityClassName`, an entry of any of the three namespace lists, a user's `machineId`,
-  `listenerMachineId` or `dispatchMachineId`, `routeAuthorization`'s `secretName`, `secretKey` and
-  `stage`, and, of `tailnet`, `serviceName`, `tailnetDnsName`, `tailscaleImage`, a tag,
+  `listenerMachineId`, `dispatchMachineId` or `daemonProject`, `routeAuthorization`'s `secretName`,
+  `secretKey` and `stage`, and, of `tailnet`, `serviceName`, `tailnetDnsName`, `tailscaleImage`, a tag,
   and, of `listener` or `tailnet.listener`, `image`, `seedSecretName`, `seedSecretKey`, `natsAudience`, `machineId`,
   `cpu`, `memory`, `oidcIssuer`, `oidcAudience`, `consumerNames`, and `clientNamespaces`,
   `allowedHosts` and `oidcAccounts` entries, and `authCallout`'s `issuer`, `xkey` and
@@ -4575,7 +4575,7 @@ Below, `<m>` is the machine id as `bus.ListenerDurable` spells it, with spaces a
 | Dispatch | Private notifications and role subscriptions, plus management and key access for `envoy_private_projects`. |
 | Listener and webhook listener | Private notifications, private role subscriptions in both queue groups, and read and watch access to `envoy_private_projects`. |
 | `daemon/-/-` | Named consumers and probes for its exchange projects, the delete of each project's `legion-go-<P>-dispatch-server`, public and scoped private role exceptions, and replies under its account's prefix. |
-| `daemon/-/*` | The seed set with replies under its account's prefix and private role exceptions for every project, but no consumer delete. |
+| `daemon/-/*` | None: the broker refuses the entry at start, naming the form to write, `daemon/-/-=<account>` with an exchange entry that lists the account's projects (`BROKER_EXCHANGE_ACCOUNTS` for a Kubernetes account, `BROKER_VM_EXCHANGE_ACCOUNTS` for a Google one), and does not start. |
 | Measurement job, JetStream reader and operator | Their usual sets with JetStream API calls on `KV_envoy_private_projects` denied. |
 | Hold probe | Its probe subject alone. |
 | Edge listener | No connection, with no change to the broker's edge HTTP routes |
@@ -4590,7 +4590,7 @@ The held daemon makes no stream or key-value call.
 Its create subjects name the consumer or probe and its one filter.
 Its info, pull and acknowledgement calls name one of the five durables for a listed project.
 Its only delete is `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<P>-dispatch-server` for each listed project.
-Both daemon answers allow only `_INBOX.<account-token>.>` for replies.
+The daemon answer allows only `_INBOX.<account-token>.>` for replies.
 Upgrade the daemon before switching it to a service token.
 An earlier daemon uses the default inboxes and cannot receive replies through this auth service.
 
@@ -5047,23 +5047,34 @@ relayed a role message of a role another session holds, with no refusal, and its
 naming the prefix, under the set without it. Its relay frames are answered by an observer whose
 grant publishes the edge's inbox prefix, reach no rendered set holds.
 
-`DaemonPermissions()` is the rendered grant of a Legion daemon's dedicated NATS user.
-A `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with `daemon: true` receives this set.
+`DaemonPermissions(project)` is the rendered grant of the dedicated NATS user of one project's Legion daemon (`natsgrant.DaemonOfProject`).
+A `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with `daemon: true` and `daemonProject: <KEY>` receives it for project `<KEY>`.
 Its seed belongs to the daemon, not to a host or session.
-The grant retains stream info and stored-message get for compatibility with earlier daemons.
-The daemon uses consumer info, single-filter create, pull and acknowledgement for its five durables, without calling the stream API.
-The static grant still reaches every consumer of that stream, including listener consumers.
+It allows the info, the create on its one filter, the pull and the acknowledgements of each of the five durables of the project's table (`natsgrant.DaemonConsumers`), the create of each of the table's two probes, and the delete of `legion-go-<KEY>-dispatch-server` alone.
+Its consumer, probe and delete subjects are the ones the held `daemon/-/-` answer gives for the same project, built from the same table.
+It holds no stream call and reaches no other consumer of the stream: another project's daemon's, a listener's and Dispatch's are each refused.
+nats-server holds the filter in a create's body to the filter in its subject, so each consumer keeps its filter or a narrower one under it.
+nats-server does not compare the body's delivery mode, so the holder can create one of its own consumers as a push consumer.
 It subscribes to public role exceptions and `_INBOX.>`, which also receives other clients' replies.
 The [auth service answers](#auth-service-answers) do not use that reply wildcard.
 
+Each project's daemon takes a hub user, a seed and a `daemonProject` of its own, equal to that daemon's `project` in `legion.yaml`.
+The grant refuses every create of another project's consumers, so a daemon whose project is not its user's `daemonProject` fails its start.
+A user that several projects' daemons share has no `daemon` form; a deployment that keeps one writes `permissions`.
+The hub refuses `daemon: true` with no `daemonProject`, naming `users[<i>].daemonProject` and the form to write, `daemonProject: <KEY>` beside `daemon: true` (see [The hub's users](docs/nats-hub.md#the-hubs-users)).
+
+The grant serves a daemon of a release that carries cybermonklabs/legion#6234 and no earlier one.
+An earlier daemon creates its Dispatch and GitHub consumers on a subject that names no filter and reads the stream's info and stored messages, and the grant allows none of those.
+So move a hub user to `daemonProject` only once its daemon runs a release that carries cybermonklabs/legion#6234.
+The move changes the rendered users, so it replaces a `gcp:NatsHub`'s VM once ([Updating a hub](docs/nats-hub.md#updating-a-hub)), and a `gcp:ClusteredNatsHub` reloads its users instead ([A reload, not a replacement](docs/nats-hub.md#a-reload-not-a-replacement)).
+
 At each start the daemon publishes `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server` to delete the durable that earlier releases opened for its project.
-The held `daemon/-/-` grant allows the delete for each of its exchange projects.
-The rendered set and the `daemon/-/*` answer do not allow the delete.
-Under either of those grants, the server logs `Publish Violation - Subject "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server"` and does not reply.
+The rendered set allows that delete for its project, and the held `daemon/-/-` grant for each of its exchange projects.
+A grant without it does not: the set an earlier release rendered for `daemon: true` with no project (`natsgrant.Daemon()`), a form this release refuses, naming `daemonProject: <KEY>` to write beside `daemon: true`, and a hand-written copy of that set.
+Under such a grant, the server logs `Publish Violation - Subject "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server"` and does not reply.
 The `auth-error` log filter of `aws:NatsService` counts that refusal in `AuthErrors`.
 The daemon logs `NATS refused the daemon a permission` at error.
 After two seconds it logs `intake: an earlier release's durable consumer's delete was not answered in time` at warn and starts.
-To let a static user delete that consumer, set `permissions` instead of `daemon: true` and include the project's delete subject alongside the rendered set's entries.
 
 `DispatchPermissions(machineID)` is the grant of Dispatch's one NATS user, shared by
 `envoy-dispatch` and the listener beside it. It adds to the base entries of

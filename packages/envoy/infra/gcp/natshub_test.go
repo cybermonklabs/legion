@@ -468,20 +468,94 @@ func TestNatsHubRegistersEveryChildWithTheListedInputs(t *testing.T) {
 	require.Equal(t, "example-hub-group", instanceGroup, "instanceGroup is the group's name")
 }
 
-func TestNatsHubDaemonUserGetsDaemonPermissions(t *testing.T) {
-	args := exampleArgs()
-	args.Users = []gcp.NATSUserArgs{{Name: "example-daemon", NKey: keyA, Daemon: true}}
-	args.Listener = nil
-	args.SessionUser = nil
-
-	doc, _, err := gcp.CloudConfigOf(args)
+// TestADaemonUserNamesItsProject (R1, R2): a daemon: true user names its daemon's project in
+// daemonProject and is granted that one project's set, core.DaemonPermissions(daemonProject), by
+// gcp:NatsHub and gcp:ClusteredNatsHub alike, whose users one function maps (authorization). Two
+// users of one project are both granted it, since a key rotation lists two users of one daemon.
+// Each hub's resolver, which runs before the hub registers anything, refuses as a core.InputError
+// naming users, its message naming users[0].daemonProject and never the field's value: daemon:
+// true with no daemonProject, with the form to write; a daemonProject that is no project key; and
+// a daemonProject beside another kind or with no daemon. daemon: true beside machineId with no
+// daemonProject keeps selectedUserKind's two-kinds refusal.
+func TestADaemonUserNamesItsProject(t *testing.T) {
+	acme, host := pulumi.StringRef("ACME"), pulumi.StringRef("example-host-a")
+	daemon := func(project *string) gcp.NATSUserArgs {
+		return gcp.NATSUserArgs{Name: "example-daemon", NKey: keyA, Daemon: true, DaemonProject: project}
+	}
+	hubs := []struct {
+		name string
+		// authConf resolves a hub of users alone, with no listener and no session user, to the
+		// authorization it renders.
+		authConf func(users []gcp.NATSUserArgs) (string, error)
+	}{
+		{"gcp:NatsHub", func(users []gcp.NATSUserArgs) (string, error) {
+			args := exampleArgs()
+			args.Users, args.Listener, args.SessionUser = users, nil, nil
+			return gcp.NatsHubAuthConf(args)
+		}},
+		{"gcp:ClusteredNatsHub", func(users []gcp.NATSUserArgs) (string, error) {
+			args := withoutTailnet(clusteredArgs())
+			args.Users, args.SessionUser = users, nil
+			s, err := gcp.ResolveClusteredNatsHub(args)
+			return s.AuthConf, err
+		}},
+	}
+	grant, err := core.DaemonPermissions("ACME")
 	require.NoError(t, err)
-	grant := core.DaemonPermissions()
-	want, err := core.Authorization{Users: []core.User{{
-		Name: "example-daemon", NKey: keyA, Publish: &grant.Publish, Subscribe: &grant.Subscribe, HasSeed: true,
-	}}}.Render([]string{"Rendered by envoy-infra. Public keys only."})
-	require.NoError(t, err)
-	require.Equal(t, want, fileOf(t, doc, "/etc/nats/nats-server.conf"))
+	rendered := func(t *testing.T, users ...core.User) string {
+		t.Helper()
+		for i := range users {
+			users[i].Publish, users[i].Subscribe, users[i].HasSeed = &grant.Publish, &grant.Subscribe, true
+		}
+		conf, err := core.Authorization{Users: users}.Render([]string{"Rendered by envoy-infra. Public keys only."})
+		require.NoError(t, err)
+		return conf
+	}
+	const besideDaemonAlone = "; it names the project whose grant a daemon: true user takes, so it goes beside daemon: true alone"
+	refusals := []struct {
+		name string
+		user gcp.NATSUserArgs
+		want string
+	}{
+		{"daemon: true with no daemonProject", daemon(nil),
+			"users[0].daemonProject is required beside daemon: true: a daemon user is granted the consumers of one project, so write daemonProject: <KEY> beside daemon: true, <KEY> the project in that daemon's legion.yaml"},
+		{"a daemonProject that is no project key", daemon(pulumi.StringRef("acme")),
+			"users[0].daemonProject is not a project key, which matches ^[A-Z][A-Z0-9]{1,9}$ (not echoed)"},
+		{"a daemonProject beside machineId", gcp.NATSUserArgs{Name: "example-daemon", NKey: keyA, Daemon: true, DaemonProject: acme, MachineID: host},
+			"users[0].daemonProject is set beside machineId" + besideDaemonAlone},
+		{"a daemonProject beside machineId with no daemon", gcp.NATSUserArgs{Name: "example-daemon", NKey: keyA, DaemonProject: acme, MachineID: host},
+			"users[0].daemonProject is set beside machineId" + besideDaemonAlone},
+		{"a daemonProject with no daemon", gcp.NATSUserArgs{Name: "example-daemon", NKey: keyA, DaemonProject: acme},
+			"users[0].daemonProject is set without daemon: true" + besideDaemonAlone},
+		{"daemon: true beside machineId with no daemonProject", gcp.NATSUserArgs{Name: "example-daemon", NKey: keyA, Daemon: true, MachineID: host},
+			"users[0]: machineId and daemon are both set; name one"},
+	}
+	for _, hub := range hubs {
+		t.Run(hub.name, func(t *testing.T) {
+			t.Run("daemonProject ACME renders DaemonPermissions(ACME)", func(t *testing.T) {
+				conf, err := hub.authConf([]gcp.NATSUserArgs{daemon(acme)})
+				require.NoError(t, err)
+				require.Equal(t, rendered(t, core.User{Name: "example-daemon", NKey: keyA}), conf)
+			})
+			t.Run("two users of one project are each granted it", func(t *testing.T) {
+				rotated := daemon(acme)
+				rotated.Name, rotated.NKey = "example-daemon-next", keyB
+				conf, err := hub.authConf([]gcp.NATSUserArgs{daemon(acme), rotated})
+				require.NoError(t, err)
+				require.Equal(t, rendered(t, core.User{Name: "example-daemon", NKey: keyA}, core.User{Name: "example-daemon-next", NKey: keyB}), conf)
+			})
+			for _, row := range refusals {
+				t.Run(row.name, func(t *testing.T) {
+					_, err := hub.authConf([]gcp.NATSUserArgs{row.user})
+					require.EqualError(t, err, row.want)
+					requireInputError(t, err, "users")
+					if row.user.DaemonProject != nil {
+						require.NotContains(t, err.Error(), *row.user.DaemonProject, "the refusal quotes daemonProject")
+					}
+				})
+			}
+		})
+	}
 }
 
 func TestNatsHubOnTheConsumersNetworkCreatesNone(t *testing.T) {
