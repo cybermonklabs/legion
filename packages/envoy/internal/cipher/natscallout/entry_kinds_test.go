@@ -106,14 +106,14 @@ func admittedGrant(row answeredEntry) natsgrant.Permissions {
 // Every kind of entry config declares, in each scope its parse accepts, and a session's token, is
 // answered with its kind's answer: an entry written with * with its kind's natsgrant answer whole,
 // held to no project (Dispatch's, a listener's and the webhook listener's with every project's
-// private form, a daemon's natsgrant.DaemonAnswer of its account, the measurement job's, the
-// JetStream reader's and the operator's with the private projects bucket's stream denied, the
-// operator's of each phase of the writer hold, the probe's natsgrant.HoldProbe); a daemon entry
-// written with - with the daemon's grant held to its exchange projects (natsgrant.WithinProjects);
-// an edge listener's entry refused edge_listener; and a dispatch, listener or webhook-listener
-// entry written with - refused held_to_projects. The kinds are read from config's source
-// (declaredValues), so a kind added there with no row here fails this test, and so does a row
-// config no longer accepts.
+// private form, the measurement job's, the JetStream reader's and the operator's with the private
+// projects bucket's stream denied, the operator's of each phase of the writer hold, the probe's
+// natsgrant.HoldProbe); a daemon entry written with - with the daemon's grant held to its exchange
+// projects (natsgrant.WithinProjects); an edge listener's entry refused edge_listener; and a
+// dispatch, listener or webhook-listener entry written with - refused held_to_projects. A daemon
+// entry written with * is refused at parse (config.ParseNATSServices), so the inventory holds
+// none. The kinds are read from config's source (declaredValues), so a kind added there with no
+// row here fails this test, and so does a row config no longer accepts.
 func TestEveryEntryKindGetsItsAnswer(t *testing.T) {
 	session := must(natsgrant.Session("ses_a"))
 	admitted := func(grant func(config.NATSService) natsgrant.Permissions) func(config.NATSService) (natsgrant.Permissions, string, string) {
@@ -136,7 +136,6 @@ func TestEveryEntryKindGetsItsAnswer(t *testing.T) {
 		"edge-listener/example-machine/PRIV": func(e config.NATSService) (natsgrant.Permissions, string, string) {
 			return natsgrant.Permissions{}, labelEdgeListener, "edge listener refused: no grant serves an edge listener: service " + e.Name()
 		},
-		"daemon/-/*": admitted(func(e config.NATSService) natsgrant.Permissions { return natsgrant.DaemonAnswer(e.Account) }),
 		"daemon/-/-": admitted(func(e config.NATSService) natsgrant.Permissions {
 			return must(natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PRIV"}, e.Account))
 		}),
@@ -283,8 +282,8 @@ func reachOf(grant natsgrant.Permissions) bucketReach {
 
 // Only Dispatch and the listeners reach the private projects bucket (c-private-projects-bucket),
 // over the inventory of entry kinds TestEveryEntryKindGetsItsAnswer reads (the session, the held
-// daemon, the * daemon, Dispatch, the listener, the webhook listener, the measurement job, the
-// JetStream reader, the operator in each of the three phases, the probe, and the refused entries):
+// daemon, Dispatch, the listener, the webhook listener, the measurement job, the JetStream reader,
+// the operator in each of the three phases, the probe, and the refused entries):
 // each entry of each answer is asked whether it reaches a key of the bucket, a JetStream call on
 // its stream, or the replies of a listener's watch of it, with each deny counted (bucketReach).
 // Dispatch writes and deletes keys and watches them; the listener and the webhook listener read
@@ -318,7 +317,6 @@ func TestOnlyDispatchAndTheListenersReachThePrivateProjectsBucket(t *testing.T) 
 	}
 	t.Run("control: the check finds each fault it is for", func(t *testing.T) {
 		session := must(natsgrant.Session("ses_a"))
-		daemon := natsgrant.DaemonAnswer(daemonAccount)
 		held := must(natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PRIV"}, daemonAccount))
 		with := func(grant natsgrant.Permissions, publish, subscribe string) natsgrant.Permissions {
 			grant.Publish, grant.Subscribe = slices.Clone(grant.Publish), slices.Clone(grant.Subscribe)
@@ -331,18 +329,16 @@ func TestOnlyDispatchAndTheListenersReachThePrivateProjectsBucket(t *testing.T) 
 			return grant
 		}
 		for name, faulty := range map[string]natsgrant.Permissions{
-			"a session that writes a key":          with(session, "$KV."+bus.PrivateProjectsBucket+".>", ""),
-			"a * daemon that reads the stream":     with(daemon, "$JS.API.STREAM.INFO."+privateProjectsStream, ""),
-			"a * daemon that takes every inbox":    with(daemon, "", nats.InboxPrefix+">"),
-			"a held daemon that takes every inbox": with(held, "", nats.InboxPrefix+">"),
-			"a session that subscribes a key":      with(session, "", "$KV."+bus.PrivateProjectsBucket+".>"),
-			"a held daemon that reads the stream":  with(held, "$JS.API.DIRECT.GET."+privateProjectsStream+".>", ""),
-			"a session that takes another's inbox": with(session, "", "_INBOX.*.x"),
+			"a session that writes a key":                with(session, "$KV."+bus.PrivateProjectsBucket+".>", ""),
+			"a held daemon that reads the stream's info": with(held, "$JS.API.STREAM.INFO."+privateProjectsStream, ""),
+			"a held daemon that takes every inbox":       with(held, "", nats.InboxPrefix+">"),
+			"a session that subscribes a key":            with(session, "", "$KV."+bus.PrivateProjectsBucket+".>"),
+			"a held daemon that reads the stream":        with(held, "$JS.API.DIRECT.GET."+privateProjectsStream+".>", ""),
+			"a session that takes another's inbox":       with(session, "", "_INBOX.*.x"),
 		} {
 			require.NotEqual(t, bucketReach{}, reachOf(faulty), "the check misses %s", name)
 		}
 		require.Equal(t, bucketReach{}, reachOf(session), "the check finds a fault in the session's own answer")
-		require.Equal(t, bucketReach{}, reachOf(daemon), "the check finds a fault in the * daemon's own answer")
 		require.Equal(t, bucketReach{}, reachOf(held), "the check finds a fault in the held daemon's own answer")
 	})
 

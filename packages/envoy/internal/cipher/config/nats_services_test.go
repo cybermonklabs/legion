@@ -77,6 +77,59 @@ func TestParseNATSServicesRefusesProjectsForMeasure(t *testing.T) {
 	require.True(t, services[0].AllProjects)
 }
 
+// A daemon entry written with * is refused at the broker's start: a daemon is held to the projects
+// its account's exchange entry lists, and no entry gives one every project's consumers. The refusal
+// quotes the entry and names the form to write, daemon/-/-=<account>, and the setting whose entry
+// lists the account's projects: BROKER_EXCHANGE_ACCOUNTS for a Kubernetes account,
+// BROKER_VM_EXCHANGE_ACCOUNTS for a Google one. daemon/-/- reads as a daemon entry held to its
+// exchange projects. Load returns the refusal, beside settings it loads with daemon/-/- and its
+// exchange entry in its place, so the broker does not start.
+func TestADaemonEntryNamesItsProject(t *testing.T) {
+	const googleDaemonAccount = "example-daemon@example-project.iam.gserviceaccount.com"
+	held, whole := "daemon/-/-="+daemonAccount, "daemon/-/*="+daemonAccount
+	for _, row := range []struct{ entry, form, setting, other string }{
+		{whole, held, "BROKER_EXCHANGE_ACCOUNTS", "BROKER_VM_EXCHANGE_ACCOUNTS"},
+		{"daemon/-/*=google:" + googleDaemonAccount, "daemon/-/-=google:" + googleDaemonAccount, "BROKER_VM_EXCHANGE_ACCOUNTS", "BROKER_EXCHANGE_ACCOUNTS"},
+	} {
+		t.Run(row.entry, func(t *testing.T) {
+			services, err := ParseNATSServices(row.entry)
+			require.Error(t, err, "%s was read as %+v", row.entry, services)
+			require.ErrorContains(t, err, strconv.Quote(row.entry))
+			require.ErrorContains(t, err, row.form)
+			require.ErrorContains(t, err, row.setting)
+			require.NotContains(t, err.Error(), row.other, "the refusal names the setting of the other kind of account")
+		})
+	}
+
+	services, err := ParseNATSServices(held)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{{Kind: NATSDaemon, Account: daemonAccount, Text: held}}, services)
+
+	t.Run("Load takes daemon/-/- and refuses daemon/-/* in its place", func(t *testing.T) {
+		natsUser, natsIssuer, natsCurve, _ := natsSeeds(t)
+		e := withK8sIssuer()
+		e["BROKER_NATS_URLS"] = "nats://hub-a:4222"
+		e["BROKER_NATS_SEED_FILE"] = natsUser
+		e["BROKER_NATS_ISSUER_SEED_FILE"] = natsIssuer
+		e["BROKER_NATS_XKEY_SEED_FILE"] = natsCurve
+		e["BROKER_NATS_K8S_AUDIENCE"] = "envoy-nats"
+		e["BROKER_EXCHANGE_K8S_AUDIENCE"] = "dispatch"
+		e["BROKER_EXCHANGE_ACCOUNTS"] = daemonAccount + "=EXAMPLE=ada@example.com"
+		e[NATSServicesVariable] = held
+		cfg, err := Load(env(e))
+		require.NoError(t, err, "with %s, Load refused the other settings, so a refusal of * would not be the entry's", held)
+		require.True(t, cfg.NATS.Enabled(), "the NATS auth service does not run")
+		require.Equal(t, services, cfg.NATS.Services)
+
+		e[NATSServicesVariable] = whole
+		cfg, err = Load(env(e))
+		require.Error(t, err, "Load took %s: NATS = %+v", whole, cfg.NATS)
+		require.ErrorContains(t, err, strconv.Quote(whole))
+		require.ErrorContains(t, err, held)
+		require.ErrorContains(t, err, "BROKER_EXCHANGE_ACCOUNTS")
+	})
+}
+
 // Every entry the broker could not serve is refused at start, naming the entry.
 func TestParseNATSServicesRefusals(t *testing.T) {
 	for name, raw := range map[string]string{

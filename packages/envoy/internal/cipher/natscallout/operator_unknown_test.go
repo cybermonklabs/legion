@@ -93,8 +93,9 @@ func TestAFailedReadRefusesOrdinaryClientsAtOnce(t *testing.T) {
 }
 
 // tE3Rows are t-e-3's decisions, each with the answer its tests require: a session's own grant,
-// each listed service kind's answer (natsgrant's *Answer builders), and each refusal's label. The
-// held daemon is refused held_to_projects because tE3Deps wire no exchange list and no Dispatch.
+// each listed service kind's answer (natsgrant's *Answer builders, and the daemon's grant held to
+// PRIV, withExampleDaemon's), and each refusal's label. The other held daemon is refused
+// no_exchange_entry because its account has none in tE3Deps' exchange list.
 type tE3Row struct {
 	name  string
 	req   Request
@@ -108,19 +109,21 @@ func tE3Rows(t *testing.T, now time.Time, a *session) []tE3Row {
 		{"a session", a.request(t, "nonce"), Decision{Name: "session/ses_a", Grant: must(natsgrant.Session("ses_a")), Expires: time.Unix(a.answer.ExpiresAt, 0)}, ""},
 		{"dispatch", serviceRequest("dispatch-token"), Decision{Name: "dispatch/example-dispatch", Grant: natsgrant.DispatchAnswer("example-dispatch"), Expires: now.Add(time.Hour)}, ""},
 		{"a listener", serviceRequest("listener-token"), Decision{Name: listenerName, Grant: natsgrant.ListenerAnswer("example-hub"), Expires: now.Add(time.Hour)}, ""},
-		{"a daemon", serviceRequest("daemon-token"), Decision{Name: "daemon/" + daemonAccount, Grant: natsgrant.DaemonAnswer(daemonAccount), Expires: now.Add(30 * time.Minute)}, ""},
+		{"a daemon", serviceRequest("daemon-token"), Decision{Name: "daemon/" + daemonAccount, Grant: exampleDaemonGrant(), Expires: now.Add(30 * time.Minute)}, ""},
 		{"measure", serviceRequest("measure-token"), Decision{Name: "measure/" + measureAccount, Grant: natsgrant.MeasureAnswer(), Expires: now.Add(time.Hour)}, ""},
 		{"jsread", serviceRequest("jsread-token"), Decision{Name: "jsread/" + jsreadAccount, Grant: natsgrant.JSReadAnswer(), Expires: now.Add(time.Hour)}, ""},
 		{"no credential", Request{UserNkey: "UUSER", ServerID: "NSERVER"}, Decision{}, labelNoCredential},
 		{"an unlisted service", serviceRequest("unlisted-token"), Decision{}, labelServiceNotListed},
 		{"a two-hour token", serviceRequest("two-hours-token"), Decision{}, labelTokenTooLong},
-		{"a service held to projects", serviceRequest("held-token"), Decision{}, labelHeldToProjects},
+		{"a held daemon whose account has no exchange entry", serviceRequest("held-token"), Decision{}, labelNoExchangeEntry},
 	}
 }
 
-// tE3Deps are the decision tests' broker answers, for the services tE3Rows names.
-func tE3Deps(now time.Time, a *session) Deps {
-	return Deps{Introspect: introspector(a), ServiceToken: serviceTokens(map[string]platformToken{
+// tE3Deps are the decision tests' broker answers, for the services tE3Rows names, with
+// withExampleDaemon's exchange list and Dispatch read once, as Start's first refresh reads them.
+func tE3Deps(t *testing.T, now time.Time, a *session) Deps {
+	t.Helper()
+	return refreshedDeps(t, withExampleDaemon(Deps{Introspect: introspector(a), ServiceToken: serviceTokens(map[string]platformToken{
 		"dispatch-token":  {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},
 		"listener-token":  {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
 		"daemon-token":    {account: daemonAccount, issued: now, expiry: now.Add(30 * time.Minute)},
@@ -129,7 +132,7 @@ func tE3Deps(now time.Time, a *session) Deps {
 		"unlisted-token":  {account: "system:serviceaccount:example-ns:stranger", issued: now, expiry: now.Add(time.Hour)},
 		"two-hours-token": {account: daemonAccount, issued: now, expiry: now.Add(2 * time.Hour)},
 		"held-token":      {account: "system:serviceaccount:example-ns:held-daemon", issued: now, expiry: now.Add(time.Hour)},
-	})}
+	})}), exampleServices)
 }
 
 // requireAsBefore requires each of rows to be answered, under deps and services, as t-e-3's tests
@@ -160,7 +163,7 @@ func requireAsBefore(t *testing.T, deps Deps, services []config.NATSService, row
 func TestTheHoldRuleIsInertWithoutItsSetting(t *testing.T) {
 	now := time.Now()
 	a := newSession(t, "ses_a", 15*time.Minute)
-	deps := tE3Deps(now, a)
+	deps := tE3Deps(t, now, a)
 	deps.Hold = NewHoldView(nil, newHoldSigner(t).HoldKeys, nil, nil)
 	deps.Now = func() time.Time { return now }
 	requireAsBefore(t, deps, holdServices, tE3Rows(t, now, a))
@@ -181,11 +184,11 @@ func TestWithNoOperatorEntryNothingChanges(t *testing.T) {
 	now := time.Now()
 	a := newSession(t, "ses_a", 15*time.Minute)
 	rows := tE3Rows(t, now, a)
-	requireAsBefore(t, tE3Deps(now, a), exampleServices, rows)
+	requireAsBefore(t, tE3Deps(t, now, a), exampleServices, rows)
 	signer := newHoldSigner(t)
 	stub := &holdStub{}
 	stub.set(rowOf(signer.reading(t, 3, natsgrant.OperatorPhaseHeld, "hold-1")))
-	held := tE3Deps(now, a)
+	held := tE3Deps(t, now, a)
 	held.Hold = NewHoldView(stub.read, signer.HoldKeys, nil, nil)
 	requireAsBefore(t, held, exampleServices, rows)
 }

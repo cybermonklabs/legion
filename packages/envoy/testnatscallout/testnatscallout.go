@@ -121,6 +121,24 @@ func WithDispatch(dispatch Dispatch) Option {
 	return func(o *options) { o.dispatch = &copied }
 }
 
+// heldDaemonPerson is the person HeldDaemon's exchange entry acts for.
+const heldDaemonPerson = "legion-daemon@example.com"
+
+// HeldDaemon is the options that have the service admit the daemon entry written with "-" for
+// account, daemon/-/-=<account>, held to project alone: WithExchange with account's entry, which
+// lists project for one person, and WithDispatch with that person seeing project as a full member.
+// The service answers that daemon natsgrant.WithinProjects of the daemon's grant
+// (natsgrant.Daemon) for project and account, as the broker answers a daemon/-/- entry whose
+// exchange entry lists project. A test lists the entry in Start's services and passes these beside
+// its other options. Each replaces the exchange list or the Dispatch an earlier option gave, so a
+// test that holds more than one daemon writes WithExchange and WithDispatch itself.
+func HeldDaemon(account, project string) []Option {
+	return []Option{
+		WithExchange(map[string]ExchangeEntry{account: {Person: heldDaemonPerson, Projects: []string{project}}}),
+		WithDispatch(Dispatch{Seen: map[string][]string{project: {heldDaemonPerson}}, MemberKinds: map[string]string{heldDaemonPerson: projectaccess.MemberFull}}),
+	}
+}
+
 // WithStaticUser lists the nkey user publicKey in the server's own configuration, as a hub renders
 // a seed's static user, held to grant's allow lists: the server admits that user without asking the
 // auth service (StaticKeys lists its key). A test connects as it with the seed it made the key from.
@@ -188,10 +206,12 @@ func NotificationStreamSubjects() []string { return bus.StreamCarriedSubjects() 
 // (Admin) and each of WithStaticUser's, and sends every other client to the service; and the
 // service itself (natscallout.Start) on the three seeds, each written 0600 under t.TempDir(),
 // listing services, which takes BROKER_NATS_SERVICES' form (config.ParseNATSServices: for example
-// "daemon/-/*=system:serviceaccount:example-ns:example-daemon"), and verifying each platform token
+// "daemon/-/-=system:serviceaccount:example-ns:example-daemon"), and verifying each platform token
 // with verify, after it records the token (Tokens). A daemon entry written with "-" is held to its
-// exchange projects by WithExchange's list and WithDispatch's answers, and refused held_to_projects
-// without both. The service's log and decision counter are the hub's own (ServiceLog, Refused).
+// exchange projects by WithExchange's list and WithDispatch's answers (HeldDaemon gives both for
+// one project), and refused held_to_projects without both; config.ParseNATSServices refuses a
+// daemon entry written with "*". The service's log and decision counter are the hub's own
+// (ServiceLog, Refused).
 // Start returns once the service's subscription has reached the server (natscallout.Service.Ready)
 // and the service holds Dispatch's first answers about each held daemon
 // (natscallout.Service.HeldAnswersRead), waiting as long as the test may run (testnats.Context),

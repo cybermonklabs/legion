@@ -1151,7 +1151,8 @@ type Config struct {
 	// a Kubernetes edge account requires BROKER_K8S_OIDC_ISSUER. A Google edge account requires
 	// BROKER_GOOGLE_OIDC_AUDIENCE and counts as that audience's Google caller. An edge entry
 	// without its issuer stops boot. A daemon entry with scope - uses the account's exchange
-	// projects and Dispatch's access answers. The * scope does not limit the daemon's projects.
+	// projects and Dispatch's access answers. A daemon entry with * stops boot, naming the form to
+	// write, daemon/-/-=<account>, and the exchange setting that must list the account's projects.
 	// Kubernetes service tokens carry BROKER_NATS_K8S_AUDIENCE and are verified against
 	// BROKER_K8S_OIDC_ISSUER. Google service tokens carry BROKER_NATS_GOOGLE_AUDIENCE and
 	// are verified against BROKER_GOOGLE_OIDC_ISSUER. While the auth service runs, a service

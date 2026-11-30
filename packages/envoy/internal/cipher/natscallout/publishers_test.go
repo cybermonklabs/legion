@@ -134,12 +134,22 @@ func declaredValues[T ~string](t *testing.T, conversion string) []T {
 // listener, one project it lists), less those scopeGrant and guard refuse, every edge listener's
 // among them: the kind's one grant (serviceGrant), or, for the operator, natsgrant.OperatorAnswer
 // of each of phases (decideOperator), since one operator entry is answered under whichever phase
-// the hold row holds when it connects. Neither entry is held to its exchange projects, so
-// scopeGrant reads no Deps.
+// the hold row holds when it connects. A daemon entry is held to its exchange projects, and
+// scopeGrant refuses one of every project, so a daemon's grant is its answer for one project,
+// PRIV: the daemon's grant held there for an account of its own (natsgrant.WithinProjects of
+// natsgrant.Daemon), as scopeGrant answers a daemon entry written with -. No entry this passes to
+// scopeGrant is held to its exchange projects, so scopeGrant reads no Deps.
 func admittedServiceGrants(kind config.NATSServiceKind, phases []natsgrant.OperatorPhase) []natsgrant.Permissions {
 	entry := config.NATSService{Kind: kind, MachineID: "example-machine", AllProjects: true}
-	if kind == config.NATSEdgeListener {
+	switch kind {
+	case config.NATSEdgeListener:
 		entry.AllProjects, entry.Projects = false, []string{"PRIV"}
+	case config.NATSDaemon:
+		held := must(natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PRIV"}, "system:serviceaccount:example-publishers:example-daemon"))
+		if guard(held) != nil {
+			return nil
+		}
+		return []natsgrant.Permissions{held}
 	}
 	grants := []natsgrant.Permissions{serviceGrant(entry)}
 	if kind == config.NATSOperator {

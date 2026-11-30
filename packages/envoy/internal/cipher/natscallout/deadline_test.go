@@ -35,12 +35,13 @@ const raisedBudget = 2500 * time.Millisecond
 func TestTheServiceAnswersInsideTheGoClientsConnectDeadline(t *testing.T) {
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
-	account := "system:serviceaccount:example-ns:example-daemon"
+	account := daemonAccount
 
-	// blockingFor is a ServiceToken that takes wait, as a verifier waiting on a key set would,
-	// and answers a live token of the listed account after it.
+	// blockingFor is Deps whose ServiceToken takes wait, as a verifier waiting on a key set would,
+	// and answers a live token of the listed account after it, with the exchange list and the
+	// Dispatch that hold exampleServices' daemon to PRIV (withExampleDaemon).
 	blockingFor := func(wait time.Duration) Deps {
-		return Deps{ServiceToken: func(ctx context.Context, _ string) (string, bool, time.Time, time.Time, error) {
+		return withExampleDaemon(Deps{ServiceToken: func(ctx context.Context, _ string) (string, bool, time.Time, time.Time, error) {
 			select {
 			case <-ctx.Done():
 				return "", false, time.Time{}, time.Time{}, ctx.Err()
@@ -48,7 +49,7 @@ func TestTheServiceAnswersInsideTheGoClientsConnectDeadline(t *testing.T) {
 			}
 			now := time.Now()
 			return account, false, now, now.Add(time.Hour), nil
-		}}
+		}})
 	}
 	// connectService connects as that daemon, as a service with a platform token does, and
 	// answers how long the connect took.

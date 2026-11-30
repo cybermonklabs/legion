@@ -146,10 +146,28 @@ var exampleServices = []config.NATSService{
 	{Kind: config.NATSDispatch, MachineID: "example-dispatch", Account: "system:serviceaccount:dispatch:dispatch", AllProjects: true},
 	{Kind: config.NATSListener, MachineID: "example-hub", Account: listenerAccount, AllProjects: true},
 	{Kind: config.NATSWebhookListener, MachineID: "example-webhook", Account: webhookListenerAccount, AllProjects: true},
-	{Kind: config.NATSDaemon, Account: daemonAccount, AllProjects: true},
+	{Kind: config.NATSDaemon, Account: daemonAccount},
 	{Kind: config.NATSMeasure, Account: measureAccount, Google: true, AllProjects: true},
 	{Kind: config.NATSJSRead, Account: jsreadAccount, AllProjects: true},
 	{Kind: config.NATSDaemon, Account: "system:serviceaccount:example-ns:held-daemon"},
+}
+
+// withExampleDaemon is deps with the exchange list and the Dispatch answers that admit
+// exampleServices' daemon, daemonAccount, written with "-": an exchange entry that lists PRIV for
+// entryPerson, and a Dispatch that answers that person a full member who sees PRIV. A service Start
+// runs reads Dispatch itself; for a Decide the test calls, refreshedDeps makes that first read.
+// exampleServices' other daemon, held-daemon, has no exchange entry.
+func withExampleDaemon(deps Deps) Deps {
+	dispatch := &dispatchAnswers{projects: map[string]bool{"PRIV": true}, private: map[string]bool{"PRIV": true}}
+	deps.Exchange = exchangeOf(map[string][]string{daemonAccount: {"PRIV"}})
+	deps.Access, deps.MemberKind = dispatch.access, dispatch.memberKind
+	return deps
+}
+
+// exampleDaemonGrant is the answer to exampleServices' daemon under withExampleDaemon: the daemon's
+// grant held to PRIV for daemonAccount (natsgrant.WithinProjects).
+func exampleDaemonGrant() natsgrant.Permissions {
+	return must(natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PRIV"}, daemonAccount))
 }
 
 // A session's live token and a proof over this connection's nonce are answered with a user of
@@ -194,9 +212,9 @@ func TestAJobsSessionTokenGetsItsOwnChannel(t *testing.T) {
 }
 
 // A service's platform token, from an account the deployment lists, is answered with its kind's
-// answer from natsgrant (DispatchAnswer, ListenerAnswer, WebhookListenerAnswer, a daemon's
-// DaemonAnswer of its account, MeasureAnswer), named <kind>/<machine id or account>, expiring with
-// the token.
+// answer from natsgrant (DispatchAnswer, ListenerAnswer, WebhookListenerAnswer, a daemon's grant
+// held to its exchange projects for its account, WithinProjects, and MeasureAnswer), named
+// <kind>/<machine id or account>, expiring with the token.
 func TestAServiceTokenGetsItsKindsGrant(t *testing.T) {
 	now := time.Now()
 	tokens := map[string]platformToken{
@@ -206,12 +224,12 @@ func TestAServiceTokenGetsItsKindsGrant(t *testing.T) {
 		"daemon-token":           {account: daemonAccount, issued: now, expiry: now.Add(30 * time.Minute)},
 		"measure-token":          {account: measureAccount, google: true, issued: now, expiry: now.Add(time.Hour)},
 	}
-	deps := Deps{ServiceToken: serviceTokens(tokens)}
+	deps := refreshedDeps(t, withExampleDaemon(Deps{ServiceToken: serviceTokens(tokens)}), exampleServices)
 	for raw, want := range map[string]Decision{
 		"dispatch-token":         {Name: "dispatch/example-dispatch", Grant: natsgrant.DispatchAnswer("example-dispatch"), Expires: now.Add(time.Hour)},
 		"listener-token":         {Name: "listener/example-hub", Grant: natsgrant.ListenerAnswer("example-hub"), Expires: now.Add(time.Hour)},
 		"webhook-listener-token": {Name: "webhook-listener/example-webhook", Grant: natsgrant.WebhookListenerAnswer("example-webhook"), Expires: now.Add(time.Hour)},
-		"daemon-token":           {Name: "daemon/" + daemonAccount, Grant: natsgrant.DaemonAnswer(daemonAccount), Expires: now.Add(30 * time.Minute)},
+		"daemon-token":           {Name: "daemon/" + daemonAccount, Grant: exampleDaemonGrant(), Expires: now.Add(30 * time.Minute)},
 		"measure-token":          {Name: "measure/" + measureAccount, Grant: natsgrant.MeasureAnswer(), Expires: now.Add(time.Hour)},
 	} {
 		t.Run(raw, func(t *testing.T) {
@@ -553,7 +571,7 @@ func TestTheUserExpiresWithItsCredential(t *testing.T) {
 	now := time.Now()
 	a := newSession(t, "ses_a", 7*time.Minute)
 	tokens := map[string]platformToken{"daemon-token": {account: daemonAccount, issued: now, expiry: now.Add(40 * time.Minute)}}
-	deps := Deps{Introspect: introspector(a), ServiceToken: serviceTokens(tokens)}
+	deps := refreshedDeps(t, withExampleDaemon(Deps{Introspect: introspector(a), ServiceToken: serviceTokens(tokens)}), exampleServices)
 	for name, row := range map[string]struct {
 		req    Request
 		expiry int64

@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -35,8 +36,16 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// daemonAccount is the service account the rig's service tokens name, listed as a daemon.
+// daemonAccount is the service account the rig's service tokens name, listed as a daemon held to
+// its exchange projects, daemon/-/-.
 const daemonAccount = "system:serviceaccount:example-ns:example-daemon"
+
+// daemonProject and daemonPerson are the daemon's exchange entry: the one project it lists for the
+// person its tokens act for, whom heldDaemon's Dispatch answers a full member who sees it.
+const (
+	daemonProject = "EXAMPLE"
+	daemonPerson  = "ada@example.com"
+)
 
 // operatorAccount is the service account the operator rig's service tokens name, listed as the
 // operator.
@@ -60,11 +69,34 @@ type rig struct {
 
 // newRig starts a callout hub and the auth service in front of it, deciding sessions with
 // introspect and services with serviceToken, the one service listed being a daemon on
-// daemonAccount.
+// daemonAccount, held to daemonProject (heldDaemon).
 func newRig(t *testing.T, introspect func(context.Context, string) (oauthwire.Introspection, error),
 	serviceToken func(context.Context, string) (string, bool, time.Time, time.Time, error)) *rig {
 	t.Helper()
-	return startRig(t, "daemon/-/*="+daemonAccount, natscallout.Deps{Introspect: introspect, ServiceToken: serviceToken})
+	return startRig(t, "daemon/-/-="+daemonAccount, heldDaemon(natscallout.Deps{Introspect: introspect, ServiceToken: serviceToken}))
+}
+
+// heldDaemon is deps with the exchange list and the Dispatch that admit the daemon entry
+// daemon/-/-=<daemonAccount> held to daemonProject (natscallout.Deps.Exchange, Access and
+// MemberKind), as the broker wires them from BROKER_EXCHANGE_ACCOUNTS and Dispatch's
+// project-access routes.
+func heldDaemon(deps natscallout.Deps) natscallout.Deps {
+	deps.Exchange = func(account string) (string, []string, bool) {
+		if account != daemonAccount {
+			return "", nil, false
+		}
+		return daemonPerson, []string{daemonProject}, true
+	}
+	deps.Access = func(_ context.Context, project, person string) (projectaccess.Answer, error) {
+		if project != daemonProject {
+			return projectaccess.Answer{}, &projectaccess.ProjectNotFoundError{Project: project, AskedAt: time.Now()}
+		}
+		return projectaccess.Answer{Project: project, Visibility: projectaccess.VisibilityPrivate, Person: person, Visible: person == daemonPerson, AskedAt: time.Now()}, nil
+	}
+	deps.MemberKind = func(context.Context, string) (string, time.Time, error) {
+		return projectaccess.MemberFull, time.Now(), nil
+	}
+	return deps
 }
 
 // newOperatorRig starts a callout hub and the auth service in front of it, deciding services with
@@ -123,7 +155,9 @@ func startRig(t *testing.T, services string, deps natscallout.Deps) *rig {
 }
 
 // startService starts the auth service in front of the rig's hub, on the hub's keys and the
-// rig's answers, closed when the test ends, and returns once the hub sends it each connection.
+// rig's answers, closed when the test ends, and returns once the hub sends it each connection and
+// the service holds Dispatch's first answers about the daemon (natscallout.Service.HeldAnswersRead),
+// before which the daemon is refused.
 func (r *rig) startService(t *testing.T) {
 	t.Helper()
 	service, err := natscallout.Start(t.Context(), r.settings, r.deps)
@@ -132,6 +166,7 @@ func (r *rig) startService(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	require.NoError(t, service.Ready(ctx))
+	require.NoError(t, service.HeldAnswersRead(ctx), "the auth service never read Dispatch's first answers about the daemon")
 	r.service = service
 }
 
