@@ -54,11 +54,10 @@ import (
 // of the repository it publishes as its default, its own rows stored under
 // legionfacts.DefaultRepo (repoCut), which belong to that cut alone and to none where the project
 // publishes no default (cutOf). No cut of legionfacts.DefaultRepo itself is stored: no read names
-// it. At INFRA's size the fold of the day rows of one repository read 35,297 rows at 84 days with a
-// compare range, 75 to 175 ms on the farm, past R8's 150 ms (the eval list's 84-day read bound),
-// where its stored cut answered in at most 17 ms at 04de13fa. Of the evals that read the deploy
-// repository (KeyedByDeployRepo) each is kept for each project's union of all its currently
-// recorded deploy repositories under deploy_repo `*` (unionDeployRepo) alone: a fold of the rows
+// it. At INFRA's size, a fold of one repository's day rows at read time takes longer than R8's
+// bound on the eval list's 84-day read, where its stored cut answers within it. Of the evals that
+// read the deploy repository (KeyedByDeployRepo) each is kept for each project's union of all its
+// currently recorded deploy repositories under deploy_repo `*` (unionDeployRepo) alone: a fold of the rows
 // of DeployRepos.Of(project), which ReadStoredFiguresIn and StoredJobsIn look up for every
 // deploy-keyed eval, whether the project reads one deploy repository or several (a project with
 // two GitHub sources, or a GitHub source and an events source). No figure of one deploy repository

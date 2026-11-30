@@ -246,12 +246,9 @@ type deliveryHub struct {
 
 // evalsRecomputes is the most recomputes of evals and items views (besideSerial) a generation runs
 // at once (runDue). One rewrite of a delivery settings change marks every evals view of each
-// project whose rows it moves, and each recompute is one snapshot read of the shared pool: on the
-// build farm, 168 evals views marked at once were answered one after another for 1.0-1.6 s, 6-10
-// ms each, which with the rewrite's own commit passed the 2 s R14 gives a settings write. Four at
-// once brought a project's 52 open views to 13 rounds, and at ten times the stated run rate the
-// last of the 8 views a change of the production job names moved was sent 290 ms after the
-// rewrite's commit (dispatch://INFRA-2916); eight at once bring them to 7 rounds. Each
+// project whose rows it moves, and each recompute is one snapshot read of the shared pool, so a
+// lane that answers them one after another sends the last of them past the 2 s R14 gives a
+// settings write; eight at once answer them in a few rounds (dispatch://INFRA-2916). Each
 // recompute's read holds one connection (readContext), so that lane's recomputes hold at most
 // eight of the shared pool's 64 connections (store's sharedPoolSize), beside the serial lane's
 // one, as many as a Delivery timeline request holds for its reads side by side

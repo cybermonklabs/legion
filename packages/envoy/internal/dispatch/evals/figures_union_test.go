@@ -190,9 +190,9 @@ func (s *rangeRowsSent) take() map[string]int {
 // today): 240 ranges of each eval and cut, and the page moves 8 evals (deploy-frequency,
 // deploy-run-success, the three lead times to production, production-deploy, staging-deploy and
 // staging-e2e, whose rows move with the deploys' projects) in 2 cuts, so at most 3,840 range rows.
-// It upserted 7,680, half of them those of the deploy repository apart, which were half the
-// statements a pass's day write sent and about half of their 190 ms on a pod's two CPUs. Red where
-// a write folds a figure of one deploy repository apart.
+// A write that also folds a figure of each deploy repository apart upserts twice that, half of
+// them those of the deploy repository apart. Red where a write folds a figure of one deploy
+// repository apart.
 func TestAPageOfProductionJobsUpsertsTheUnionCutsRangesAlone(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
