@@ -162,6 +162,10 @@ function returnTo(op: "handoff_complete" | "request_backward_move") {
   return z.number({ error }).int({ error }).min(1, { error });
 }
 
+/** The refusal of a `task` on `request_backward_move` that is no task id: not a string, or blank. */
+const BACKWARD_TASK_REFUSAL =
+  "request_backward_move's task is the id of a task of the issue's plan, as a is";
+
 /** The refusal of the fields `refused` that `op` does not take: each named, then once the fields
  * `op` takes (`takes`), so the agent's next call can be right. The one wording every `legion`
  * tool refuses an unknown field in, a phase op's and pi-legion's own operations' alike. */
@@ -259,6 +263,14 @@ export const PhaseOpArguments = z.discriminatedUnion(
       // The step the move returns to, by its place in the task: the daemon takes the place and
       // refuses a `to` that is not the phase that step runs as.
       return_to: returnTo("request_backward_move").optional(),
+      // The task of the issue's plan the move is of (entry 20261130093045, owner-acts-task): an
+      // architect names the task it returns from accepting where two or more stand there, and a
+      // phase worker may name the task of its own step. The daemon judges it (TASK_REQUIRED,
+      // TASK_NOT_AT_PHASE, TASK_NOT_GRANTS); a blank one is refused here.
+      task: z
+        .string({ error: BACKWARD_TASK_REFUSAL })
+        .refine((value) => value.trim() !== "", { error: BACKWARD_TASK_REFUSAL })
+        .optional(),
     }),
     // The signal carries one field of the agent's: the round its update message named, which the
     // daemon takes the answer for and no other. The claim says who answers, and the plugin
@@ -341,8 +353,8 @@ export const PHASE_OP_SENTENCES = {
     "counted as `heldByPause` and left out of those seconds, since its wait measures the pause. A release that suspended no role is woken by " +
     "nothing, so the pod-hours released and the woken share count the releases that suspended a role alone. ",
   requestBackwardMove:
-    "request_backward_move returns an issue to an earlier phase (`to`, `reason`, `return_to`). A phase worker moves its own issue. " +
-    "The architect that owns an issue in accepting moves it, named by `issue`, back to the phase of an earlier step of its task. " +
+    "request_backward_move returns an issue to an earlier phase (`to`, `reason`, `return_to`, `task`). A phase worker moves its own issue. " +
+    "The architect that owns an issue in accepting moves it, named by `issue`, back to the phase of an earlier step of its task; `task` names the task when two or more stand at accepting. " +
     "A move back counts no review round: only a review's request for changes or the fail of a step of the type review counts one. " +
     "A move to `step` goes to the one earlier step that runs as `step`. Where two do, `return_to` names the one, by its place in the task. ",
   readBuild:
@@ -720,6 +732,7 @@ export async function executePhaseOp(
         reason: args.reason,
         ...(issue === undefined ? {} : { issue }),
         ...(args.return_to === undefined ? {} : { returnTo: args.return_to }),
+        ...(args.task === undefined ? {} : { task: args.task.trim() }),
       });
       return {};
     }

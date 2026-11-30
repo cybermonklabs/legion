@@ -496,21 +496,52 @@ func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Is
 }
 
 // actScope is the scope an owner's call on the act at answers is read on (sign_off and the
-// architect's move back, at accepting): the task that stands at at, the first in task id order. With
+// architect's move back, at accepting): the task the call names, or, where it names none, the one
+// task that stands at at. A named task that does not stand at at is refused (intake.TaskNotAtPhase),
+// and so is a call that names none while two or more tasks stand there (intake.TaskRequired). With
 // none there ok is false: the issue stands at another act, and each call refuses it with the
 // issue's own phase. A run with no plan rows is its issue, which stands at at only where its own
-// phase is at, as before plans.
-func (e *Engine) actScope(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase) (TaskScope, bool, error) {
+// phase is at, whatever the call names.
+func (e *Engine) actScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, at phase.Phase) (TaskScope, bool, *intake.Refusal, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
-		return noPlanScope(issue), err == nil && issue.Phase == at, err
+		return noPlanScope(issue), err == nil && issue.Phase == at, nil, err
 	}
-	s, ok := actScopeOn(issue, stored, at)
-	return s, ok, nil
+	s, ok, refusal := actScopeWith(issue, stored, task, at)
+	return s, ok, refusal, nil
 }
 
-// actScopeOn is actScope on stored, the plan of issue's run, which the caller read and which is
+// actScopeWith is actScope on stored, the plan of issue's run, which the caller read and which is
 // not nil.
+func actScopeWith(issue record.Issue, stored *record.StoredPlan, task string, at phase.Phase) (TaskScope, bool, *intake.Refusal) {
+	if task != "" {
+		s, ok := scopeOn(issue, stored, task)
+		switch {
+		case !ok:
+			return TaskScope{}, false, intake.TaskNotAtPhase(issue.Key, task, "", at)
+		case s.issue.Phase != at:
+			return TaskScope{}, false, intake.TaskNotAtPhase(issue.Key, task, s.issue.Phase, at)
+		}
+		return s, true, nil
+	}
+	var standing []TaskScope
+	var ids []string
+	for _, s := range scopesOn(issue, stored) {
+		if s.issue.Phase == at {
+			standing, ids = append(standing, s), append(ids, s.walk.Task)
+		}
+	}
+	switch len(standing) {
+	case 0:
+		return TaskScope{}, false, nil
+	case 1:
+		return standing[0], true, nil
+	}
+	return TaskScope{}, false, intake.TaskRequired(issue.Key, ids, at)
+}
+
+// actScopeOn is the first task of stored that stands at at, in task id order, for readers that pick
+// one task standing at issue's phase (standingScopeOn).
 func actScopeOn(issue record.Issue, stored *record.StoredPlan, at phase.Phase) (TaskScope, bool) {
 	for _, s := range scopesOn(issue, stored) {
 		if s.issue.Phase == at {
@@ -521,66 +552,108 @@ func actScopeOn(issue record.Issue, stored *record.StoredPlan, at phase.Phase) (
 }
 
 // backwardScope is the scope a move back (fact) is read on: the owner's, at accepting, on the task
-// that stands there (actScopeOn, on the plan read here); a phase worker's on the task of the step
-// its claim's agent runs, else the plan's task that merges (mergingScopeOn). The owner's move
-// while no task stands at accepting is read on the issue's own phase, which the table's guard
-// refuses. A run with no plan rows is its issue.
-func (e *Engine) backwardScope(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.BackwardMove) (TaskScope, error) {
+// it names or the one task there (actScopeWith); a phase worker's on the task its route names
+// (intake.BackwardMove.Task), else the task of the step its claim's agent runs, else the plan's
+// task that merges (mergingScopeOn, which a merge row's nameless agent takes too). The owner's
+// move that names no task while none stands at accepting is read on the task that merges, whose
+// phase the table's guard (or waitingRefusal) refuses as before. A run with no plan rows is its
+// issue.
+func (e *Engine) backwardScope(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.BackwardMove) (TaskScope, *intake.Refusal, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
-		return noPlanScope(issue), err
+		return noPlanScope(issue), nil, err
 	}
 	if fact.Requester == claim.RoleArchitect {
-		if s, ok := actScopeOn(issue, stored, phase.Accepting); ok {
-			return s, nil
+		s, ok, refusal := actScopeWith(issue, stored, fact.Task, phase.Accepting)
+		if refusal != nil || ok {
+			return s, refusal, nil
 		}
-	} else if step, ok := issue.StepOfAgent(tokenAgent(fact.By)); ok {
-		if s, ok := scopeOn(issue, stored, step.Task); ok {
-			return s, nil
+		s, err = mergingScopeOn(issue, stored)
+		return s, nil, err
+	}
+	task := fact.Task
+	if task == "" {
+		if step, ok := issue.StepOfAgent(tokenAgent(fact.By)); ok {
+			task = step.Task
 		}
 	}
-	return mergingScopeOn(issue, stored)
+	if task != "" {
+		if s, ok := scopeOn(issue, stored, task); ok {
+			return s, nil, nil
+		}
+	}
+	s, err := mergingScopeOn(issue, stored)
+	return s, nil, err
 }
 
-// heldScopes is the scope of each held task an owner's decision on a hold is of
-// (retryOrEscalate): where the decision names a claim, the operator's retry of one claim, the task
-// whose step that claim's agent runs (record.Issue.StepOfAgent), where that task stands held; else
-// each held task of the plan, in task id order; and with none held, the first stopped task, whose
-// hold its stop is (planHoldRefusal refuses its release). A task stands held where its copy does
-// (scopeStanding, standsHeld): a held task, and a running task whose issue the release before held
-// from its phase. With no task held or stopped there is none, and the decision changes nothing. A
-// run with no plan rows is its issue where that issue stands held. A plan of one task holds its one
-// task or none, so the decision on its issue is of that one hold, as before tasks were held.
-func (e *Engine) heldScopes(ctx context.Context, tx pgx.Tx, issue record.Issue, by claim.Token) ([]TaskScope, error) {
+// heldScope is the scope of the held task an owner's decision on a hold is of (retryOrEscalate):
+// the task it names; else the task whose step the claim it names runs (record.Issue.StepOfAgent),
+// the operator's retry of one claim, where that task stands held; else the one held task of the
+// plan; and with none held, the first stopped task in task id order, whose hold its stop is
+// (planHoldRefusal refuses its release). A task stands held where its copy does (scopeStanding,
+// standsHeld): a held task, and a running task whose issue the release before held from its phase.
+// A named task that does not stand held is refused (intake.TaskNotAtPhase), and so is a decision
+// that names no task while two or more tasks are held (intake.TaskRequired), unless by names the
+// agent of exactly one of them. With no task held or stopped the scope is the zero one, which
+// stands in no hold, and the decision changes nothing. A run with no plan rows is its issue where
+// that issue stands held.
+func (e *Engine) heldScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, by claim.Token) (TaskScope, *intake.Refusal, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
-		return nil, err
+		return TaskScope{}, nil, err
 	}
 	if stored == nil {
 		if !standsHeld(issue) {
-			return nil, nil
+			return TaskScope{}, nil, nil
 		}
-		return []TaskScope{noPlanScope(issue)}, nil
+		return noPlanScope(issue), nil, nil
 	}
-	if step, ok := issue.StepOfAgent(tokenAgent(by)); ok {
-		if s, ok := scopeOn(issue, stored, step.Task); ok && standsHeld(s.issue) {
-			return []TaskScope{s}, nil
+	if task != "" {
+		s, ok := scopeOn(issue, stored, task)
+		switch {
+		case !ok:
+			return TaskScope{}, intake.TaskNotAtPhase(issue.Key, task, "", phase.Held), nil
+		case !standsHeld(s.issue):
+			return TaskScope{}, intake.TaskNotAtPhase(issue.Key, task, s.issue.Phase, phase.Held), nil
+		}
+		return s, nil, nil
+	}
+	if by != "" {
+		if step, ok := issue.StepOfAgent(tokenAgent(by)); ok {
+			if s, ok := scopeOn(issue, stored, step.Task); ok && standsHeld(s.issue) {
+				return s, nil, nil
+			}
 		}
 	}
 	var held, stopped []TaskScope
+	var heldIDs, agents []string
+	var agentsScope TaskScope
 	for _, s := range scopesOn(issue, stored) {
-		switch {
-		case !standsHeld(s.issue):
-		case s.walk.State == record.TaskStopped:
+		if !standsHeld(s.issue) {
+			continue
+		}
+		if s.walk.State == record.TaskStopped {
 			stopped = append(stopped, s)
-		default:
-			held = append(held, s)
+			continue
+		}
+		held, heldIDs = append(held, s), append(heldIDs, s.walk.Task)
+		if by != "" && agentOf(s.walk, s.walk.Place) == tokenAgent(by) {
+			agents, agentsScope = append(agents, s.walk.Task), s
 		}
 	}
-	if len(held) == 0 && len(stopped) > 0 {
-		return stopped[:1], nil
+	switch {
+	case len(held) == 0 && len(stopped) > 0:
+		return stopped[0], nil, nil
+	case len(held) == 0:
+		return TaskScope{}, nil, nil
+	case len(held) == 1:
+		return held[0], nil, nil
+	case by != "" && len(agents) == 1:
+		return agentsScope, nil, nil
+	case by != "" && len(agents) > 1:
+		return TaskScope{}, intake.TaskRequired(issue.Key, agents, phase.Held), nil
 	}
-	return held, nil
+	return TaskScope{}, intake.TaskRequired(issue.Key, heldIDs, phase.Held), nil
 }
 
 // standsHeld says whether issue, or a copy of it read for one task, stands held: in the phase held,

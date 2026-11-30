@@ -65,8 +65,8 @@ func retriedBy(t *testing.T, starts []record.SuperviseRequest, key string, agent
 // failure of reviewer-2 holds b again, the owner's escalation, which names no claim, holds b for
 // that reason, and a retry that names no claim while b alone is held releases it. With a's
 // reviewer and b's both failed, a and b are both held and the issue stands held from the review;
-// a retry that names no claim then releases each held task and starts each one's agent, told its
-// own pull request.
+// a retry that names neither task nor claim is refused TASK_REQUIRED, naming a and b, and retries
+// naming a and then b release each held task and start each one's agent, told its own pull request.
 //
 // The fault it catches is a failed claim judged by the claim the reviewer's phases row names, which
 // the entry of a's review overwrote (its control: claimFailed's fence on workerClaim, the base's
@@ -138,10 +138,21 @@ func TestAFailedClaimHoldsItsTaskAndTheOtherGoesOn(t *testing.T) {
 		t.Fatalf("%s with a and b held stands in %s (hold %+v), want held from reviewing: no task runs", root.Key, issue.Phase, issue.Hold)
 	}
 
-	// The last retry's reason is carried by its own starts alone, so the start an earlier retry
-	// left, which a retry that starts no agent again would leave in place, answers none of it.
+	// With both a and b held, a retry naming neither task nor claim is refused TASK_REQUIRED,
+	// changing nothing; then naming a and b releases each one and starts its own agent.
 	const lastRetry = "try both again"
-	mustTake(t, "a retry that names no claim", apply("retry-each", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: lastRetry}))
+	mustRefuse(t, "a retry naming neither task nor claim",
+		apply("retry-none", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: lastRetry}),
+		"TASK_REQUIRED", "tasks a, b of LEGION-208 each stand at held: name the task with task.")
+	tasks = tasksOf(t, pool, engine, root.Key)
+	assertHeld(t, tasks, "a", stepPlace(2), "")
+	assertHeld(t, tasks, "b", stepPlace(2), "")
+
+	mustTake(t, "the retry of a", apply("retry-a", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: lastRetry, Task: "a"}))
+	tasks = tasksOf(t, pool, engine, root.Key)
+	assertRuns(t, tasks, "a", stepPlace(2))
+	assertHeld(t, tasks, "b", stepPlace(2), "")
+	mustTake(t, "the retry of b", apply("retry-b", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: lastRetry, Task: "b"}))
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertRuns(t, tasks, "a", stepPlace(2))
 	assertRuns(t, tasks, "b", stepPlace(2))
