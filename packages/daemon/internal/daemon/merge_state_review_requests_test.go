@@ -14,7 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -217,6 +220,38 @@ func TestAReadOfABlockedHeadAsksForItsRollup(t *testing.T) {
 				t.Fatalf("the read is incomplete = %t, want %t", incomplete, wantIncomplete)
 			}
 		})
+	}
+}
+
+func TestAReadOfATechnicallyReviewedConflictAsksForItsRollup(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	captureInTesting(t, pool)
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, `update issues set phase = 'reviewing', status = 'needs_review' where key = 'CAPTURE-1';
+		update pull_requests set conflicting_head = head_sha where issue = 'CAPTURE-1'`); err != nil {
+		t.Fatal(err)
+	}
+	records := record.NewStore()
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer,
+			HandoffCommit: "code", HandoffRecord: "review-record", HandoffVersion: 1})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rest := `{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":false,"mergeable_state":"dirty"}`
+	api := pullStandInWith(t, rest, func(asked []int) string {
+		node := batchNode(86, "code", "CONFLICTING", "DIRTY")
+		node["commits"] = rollupOf("code", "PENDING")
+		return batchAnswer(t, asked, node)
+	})
+	w := readRuntime(pool, api.URL, quietLogger())
+	state, _, _, err := w.readMergeState(ctx, "CAPTURE-1")
+	if err != nil || state != record.MergeStateDirty {
+		t.Fatalf("merge-state read returned %s, %v; want dirty", state, err)
+	}
+	if got := recordedPull(t, pool, "CAPTURE-1"); got.HeadChecks != record.HeadChecksRunning || got.MergeForward != nil {
+		t.Fatalf("checks = %s, merge request = %+v; want running checks and no request", got.HeadChecks, got.MergeForward)
 	}
 }
 
