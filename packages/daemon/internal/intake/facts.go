@@ -2937,13 +2937,11 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		// A refused report of a production check leaves its event unmarked, so a report sent
 		// again — the same look and verdict, which is the same fact id its route mints (api's
 		// checkReport) — applies instead of being answered as one already received. Beside it, a
-		// handler leaves a fact unmarked only where the refusal's cause can clear without changing
-		// the fact's id, or where the refusal is the entry fence's under the fact's lock, which the
-		// completion route makes on the same rule before the fact and records nothing for
-		// (Result.Unspent). An unmarked refusal of any other kind would make a refused handoff apply
-		// on its next delivery, which those refusals exist to stop. Only an id this transaction
-		// marked is unmarked again: a PlanGiven applies whatever its mark (factApplies), and its mark
-		// from a give taken stays, for a release before, which reads the give as one applied.
+		// fact is left unmarked only where its handler leaves it unspent (Result.Unspent). An
+		// unmarked refusal of any other kind would make a refused handoff apply on its next
+		// delivery, which those refusals exist to stop. Only an id this transaction marked is
+		// unmarked again: a PlanGiven applies whatever its mark (factApplies), and its mark from a
+		// give taken stays, for a release before, which reads the give as one applied.
 		_, report := fact.(CheckReport)
 		if firstSeen && ((report && result.Refusal != nil) || result.Unspent) {
 			if err := record.NewStore().ForgetProcessed(ctx, tx, source, eventID); err != nil {

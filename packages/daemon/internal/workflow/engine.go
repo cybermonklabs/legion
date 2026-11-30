@@ -2677,9 +2677,9 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	// again after the work went back, while that turn still ran — is work that turn never saw, and
 	// the move would send it back on a reason written about the work before it. So the move is
 	// judged here, on the row this transaction reads, before anything is written, and refused
-	// where the row stands on a later entry. The refusal is spent, as every refusal of this route
-	// is: each request of `phase/backward` is a fact of its own id (api's requestFactID), so no
-	// later call is answered under the refused one's.
+	// where the row stands on a later entry. The refusal is spent: each request of `phase/backward`
+	// is a fact of its own id (api's requestFactID), so no later call is answered under the refused
+	// one's.
 	if fact.PhaseEntry != 0 && fact.PhaseEntry < row.Entry {
 		return intake.Result{Refusal: staleBackwardMove(issue.Key, fact.Requester, issue.Phase, row.Entry, fact.PhaseEntry)}, nil
 	}
