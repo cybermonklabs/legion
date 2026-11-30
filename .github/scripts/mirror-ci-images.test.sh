@@ -235,7 +235,7 @@ YAML
 }
 
 # browser_row <root>: appends the row this repository builds rather than copies, the image
-# .github/workflows/browser-image.yaml pushes. The stand-in registry is given no tag and no
+# .github/workflows/browser-image-publish.yaml pushes. The stand-in registry is given no tag and no
 # upstream for it: a run that read either would be a run that reached a registry for a row
 # nothing copies.
 browser_row() {
@@ -285,7 +285,8 @@ check "and says so" \
 
 echo "case: a row this repository builds, beside the rows it copies"
 # A built row names the Dockerfile .github/workflows/browser-image.yaml builds the image from,
-# and that workflow pushes it: this script copies nothing for it and asks no registry about it.
+# and .github/workflows/browser-image-publish.yaml pushes it: this script copies nothing for it
+# and asks no registry about it.
 # The rows beside it are copied as they always were, and the summary accounts for all three.
 root=$(fixture builds-one-row)
 browser_row "$root"
