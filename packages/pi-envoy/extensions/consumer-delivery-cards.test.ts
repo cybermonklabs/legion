@@ -680,14 +680,14 @@ describe("consumer delivery", () => {
      *  by, and answers the comment read with `read`. Returns the card its agent was prompted
      *  with. The read runs under a bound of its own (`WHOLE_BODY_TIMEOUT_MS` in `envoy.ts`,
      *  10 s), the signal its client hands each request (`AbortSignal.timeout`), at whose end a
-     *  fetch that honours it ends the read and the card keeps the part the event carried. So the
-     *  frame is relayed on the test's clock (`onPassClock`), where that bound ends only once the
-     *  clock moves, which it never does here: the card is what the route answered, however long
-     *  the host takes over the read. The read first reads the session's envoy.json files from
-     *  disk (`readEnvoyConfig`), work no count of turns measures, so the wait for the frame's
-     *  done is `wait`, with no bound of turns. What can hang is a card that is never delivered
-     *  for the relayed comment event: that wait ends at the row's deadline, read in real time,
-     *  naming it. */
+     *  fetch that honours it ends the read and the card keeps what the event carried and the note
+     *  that says so. So the frame is relayed on the test's clock (`onPassClock`), where that bound
+     *  ends only once the clock moves, which it never does here: the card is what the route
+     *  answered, however long the host takes over the read. The read first reads the session's
+     *  envoy.json files from disk (`readEnvoyConfig`), work no count of turns measures, so the
+     *  wait for the frame's done is `wait`, with no bound of turns. What can hang is a card that
+     *  is never delivered for the relayed comment event: that wait ends at the row's deadline,
+     *  read in real time, naming it. */
     async function cardForCutComment(
       name: string,
       read: (path: string) => Response | undefined,
