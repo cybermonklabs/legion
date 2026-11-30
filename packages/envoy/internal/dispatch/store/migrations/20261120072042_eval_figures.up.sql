@@ -112,12 +112,12 @@
 -- process's statement it was: the flip's pass folds those end days again before the flip. They
 -- write nothing while no rebuild is building.
 --
--- Four new tables, all empty, and the triggers with their two functions: nothing existing is read
--- or rewritten, and the release before this one neither reads nor writes any, so the two builds
--- roll together (cmd/dispatch/README.md, "Database migrations"). The foreign keys to projects take
--- SHARE ROW EXCLUSIVE on projects for the length of this transaction, which holds a project write
--- and no project read, as 20261117100006's do. The census answers 0, and rolling back past it is
--- an image rollback alone.
+-- Four new tables, all empty, the triggers with their functions, and the figures lock's two
+-- functions: nothing existing is read or rewritten, and the release before this one neither reads
+-- nor writes any, so the two builds roll together (cmd/dispatch/README.md, "Database migrations").
+-- The foreign keys to projects take SHARE ROW EXCLUSIVE on projects for the length of this
+-- transaction, which holds a project write and no project read, as 20261117100006's do. The census
+-- answers 0, and rolling back past it is an image rollback alone.
 create table eval_range_figures (
     project_key text not null references projects (key) on delete cascade,
     repo text not null,
@@ -228,19 +228,41 @@ create trigger eval_day_figures_rebuild_updated after update on eval_day_figures
 create trigger eval_day_figures_rebuild_deleted after delete on eval_day_figures
   referencing old table as touched for each statement execute function eval_rebuild_queue_day_figures();
 
+-- eval_figures_lock_key is the two keys of project's figures lock (eval_figures_lock), the one
+-- place they are spelled: the first the namespace of every figures lock, "FIGS" (0x46494753), and
+-- the second the project's hashtext. It is the two-key form, which Postgres keeps apart from the
+-- single-key locks (evals' lockEvals among them), and no other family of the module's two-key
+-- locks takes its first key: each of those takes a namespace of its own, four ASCII bytes (the
+-- list at store.OwnerLockNamespace), the delivery changes' 6900 or the Legion observations' 6901,
+-- or the hashtext of a name, none of them this value. A test that reads the lock out of pg_locks
+-- reads its keys here.
+create function eval_figures_lock_key(project text, out namespace integer, out project_hash integer)
+language sql immutable parallel safe as $$
+  select x'46494753'::integer, hashtext(project)
+$$;
+
+-- eval_figures_lock takes, in the calling transaction, project's figures lock, which it holds to
+-- its end: the lock every writer of the project's stored figures takes before its first stored row
+-- of them (evals' lockProjectFigures), a rebuild's flip takes for every project it writes figures
+-- of (evals' flipStatements), and eval_rebuild_queue_figures_lock takes below.
+create function eval_figures_lock(project text) returns void language sql as $$
+  select pg_advisory_xact_lock(lock_keys.namespace, lock_keys.project_hash)
+  from eval_figures_lock_key(project) lock_keys
+$$;
+
 -- eval_rebuild_queue_figures_lock takes, before each end day of the stored figures a statement
 -- queues for the rebuild (eval_rebuild_reverify, family `figures`), the figures lock of the end
--- day's project, which its transaction holds to its end: the lock every writer of the project's
--- stored figures takes before its first stored row of them (evals' lockProjectFigures). The two
--- functions above and the rebuild's own queue of the days it builds again (evals'
--- queueFigureEnds), which writes no stored figure, queue the same end days of a project, which
--- name no eval, each in an order of its own and over several statements, and an insert of an end
--- day another open transaction queued waits for that transaction. Under the lock one open
--- transaction at a time holds queued end days of a project, and any other waits for it before it
--- queues its first, holding none, so no two wait for each other's end days.
+-- day's project (eval_figures_lock), which its transaction holds to its end. The queue's two
+-- functions above (eval_rebuild_queue_range_figures, eval_rebuild_queue_day_figures) and the
+-- rebuild's own queue of the days it builds again (evals' queueFigureEnds), which writes no stored
+-- figure, queue the same end days of a project, which name no eval, each in an order of its own
+-- and over several statements, and an insert of an end day another open transaction queued waits
+-- for that transaction. Under the lock one open transaction at a time holds queued end days of a
+-- project, and any other waits for it before it queues its first, holding none, so no two wait for
+-- each other's end days.
 create function eval_rebuild_queue_figures_lock() returns trigger language plpgsql as $$
 begin
-  perform pg_advisory_xact_lock(hashtext('eval_figures'), hashtext(new.project_key));
+  perform eval_figures_lock(new.project_key);
   return new;
 end $$;
 

@@ -1586,10 +1586,12 @@ func writeFigures(ctx context.Context, tx pgx.Tx, scope figureScope, w figureWri
 // statement in the byte order of their keys but its upserts and deletes in statements of their
 // own, and the flip its stored rows before its new ones; and the queued end days name no eval, so
 // any two writers of the project queue the same ones, in no order and over several statements.
-// Its key is two integers, which no single-key lock (lockEvals) shares, the first the name of the
-// lock's kind.
+// It takes it through eval_figures_lock, as the flip and the queue's trigger do, whose two keys
+// eval_figures_lock_key spells in one place (migration 20261120072042): the two-key form, which no
+// single-key lock (lockEvals) shares, its first key the figures locks' own namespace ("FIGS"), which
+// no other family of the module's two-key locks takes, and its second the project's hashtext.
 func lockProjectFigures(ctx context.Context, tx pgx.Tx, project string) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('eval_figures'), hashtext($1))`, project); err != nil {
+	if _, err := tx.Exec(ctx, `select eval_figures_lock($1)`, project); err != nil {
 		return fmt.Errorf("take the figures lock of %s: %w", project, err)
 	}
 	return nil

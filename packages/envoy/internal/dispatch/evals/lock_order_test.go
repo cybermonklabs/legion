@@ -890,10 +890,10 @@ func (r *refresherRig) beginFiguresRebuild(t *testing.T, project string, through
 }
 
 // requireQueuedOnTheFiguresLock fails the test unless a backend waits, not granted, on project's
-// figures lock (lockProjectFigures: the two-key advisory lock of hashtext('eval_figures') and the
-// hashtext of the project, which pg_locks shows as classid, objid and objsubid 2) behind a backend
-// that holds it and itself waits behind holder: a race's second writer, what names, queued on the
-// lock behind the paused first. It reads pg_locks through holder's own connection, as
+// figures lock (lockProjectFigures: the two-key advisory lock whose keys eval_figures_lock_key
+// answers, which pg_locks shows as classid, objid and objsubid 2) behind a backend that holds it
+// and itself waits behind holder: a race's second writer, what names, queued on the lock behind
+// the paused first. It reads pg_locks through holder's own connection, as
 // requireQueuedOnTheEvalLock does.
 func requireQueuedOnTheFiguresLock(t *testing.T, holder pgx.Tx, project, what string) {
 	t.Helper()
@@ -901,13 +901,14 @@ func requireQueuedOnTheFiguresLock(t *testing.T, holder pgx.Tx, project, what st
 	if err := holder.QueryRow(context.Background(), `
 		select exists (
 			select 1
-			from pg_locks waiter
+			from eval_figures_lock_key($1) lock_keys
+			cross join pg_locks waiter
 			join pg_locks held on held.locktype = waiter.locktype and held.database = waiter.database
 			  and held.classid = waiter.classid and held.objid = waiter.objid and held.objsubid = waiter.objsubid
 			where waiter.locktype = 'advisory' and not waiter.granted and held.granted
 			  and waiter.database = (select oid from pg_database where datname = current_database())
-			  and waiter.classid = (hashtext('eval_figures')::bigint & 4294967295)::oid
-			  and waiter.objid = (hashtext($1)::bigint & 4294967295)::oid
+			  and waiter.classid = (lock_keys.namespace::bigint & 4294967295)::oid
+			  and waiter.objid = (lock_keys.project_hash::bigint & 4294967295)::oid
 			  and waiter.objsubid = 2
 			  and held.pid = any(pg_blocking_pids(waiter.pid))
 			  and pg_backend_pid() = any(pg_blocking_pids(held.pid)))

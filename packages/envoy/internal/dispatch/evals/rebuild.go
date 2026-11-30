@@ -1799,7 +1799,7 @@ var flipStatements = []struct{ what, sql string }{
 		where s.rebuild_id = $1 and s.op = 'd' and m.project_key = s.project_key and m.family = s.family
 			and m.deploy_repo = s.deploy_repo and m.row_key = s.row_key and m.day = s.from_day`},
 	{"figures locks taken", `
-		select pg_advisory_xact_lock(hashtext('eval_figures'), hashtext(staged.project_key))
+		select eval_figures_lock(staged.project_key)
 		from (
 			select project_key from (
 				select project_key from eval_rebuild_range_figures where rebuild_id = $1

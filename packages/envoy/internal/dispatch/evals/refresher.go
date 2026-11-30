@@ -425,17 +425,19 @@ func (s *stopwatch) total() time.Duration {
 // its rows brought to the delivery settings (settings, syncSettings, which runs a settings rewrite
 // where one is owed), its repositories that hold a delivery run compared with the record (kept,
 // syncKept), its default repositories compared with those published (defaults, syncDefaults), its
-// days written (work, apply), its commit (commit, commitPage) and the days its writes left owed
-// (owed, writeOwed), each page's added to the page's before; then the walks' and the serving
-// records read (walk_reads), the delivery walk's batch (delivery_walk), each project's Legion
-// walk's (legion_walks), the rebuild's walks (rebuild_walks, rebuildDays), each project's logged
-// zero fill and unowned-p0 row of the day (daily, walkDaily), and the stored figures of the days
-// the walks wrote folded (fold_walked, foldWalked); the stored figures' read of the change log and
-// its folds (figure_changes, figureChanges), each project's figures walk's batch (figures_walk,
-// walkFigures), the stale cuts folded again (refold, refoldStaleCuts), the rebuild's rest
-// (finish_rebuild, finishRebuild), the change log pruned (prune), and the next due pass read
-// (next, nextPass) with the safe horizon's held-back check. A pass with no batch of the walks runs
-// none of the walks' parts, the figures walk, the rebuild's rest or the prune.
+// days written (work, apply), its commit (commit, commitPage), once that has published a move of
+// the default repositories the first paints of the cuts the move marked folded (first_paints,
+// foldMarkedFirstPaints), and the days its writes left owed (owed, writeOwed), each page's added
+// to the page's before; then the walks' and the serving records read (walk_reads), the delivery
+// walk's batch (delivery_walk), each project's Legion walk's (legion_walks), the rebuild's walks
+// (rebuild_walks, rebuildDays), each project's logged zero fill and unowned-p0 row of the day
+// (daily, walkDaily), and the stored figures of the days the walks wrote folded (fold_walked,
+// foldWalked); the stored figures' read of the change log and its folds (figure_changes,
+// figureChanges), each project's figures walk's batch (figures_walk, walkFigures), the stale cuts
+// folded again (refold, refoldStaleCuts), the rebuild's rest (finish_rebuild, finishRebuild), the
+// change log pruned (prune), and the next due pass read (next, nextPass) with the safe horizon's
+// held-back check. A pass with no batch of the walks runs none of the walks' parts, the figures
+// walk, the rebuild's rest or the prune.
 type passPart int
 
 const (
@@ -449,6 +451,7 @@ const (
 	partDefaults
 	partWork
 	partCommit
+	partFirstPaints
 	partOwed
 	partWalkReads
 	partDeliveryWalk
@@ -468,8 +471,9 @@ const (
 // passPartNames is each part's field in the line a slow pass logs, in the order of passPart.
 var passPartNames = [passPartCount]string{
 	"drain_ms", "seed_ms", "horizon_ms", "changes_ms", "events_ms", "settings_ms", "kept_ms", "defaults_ms", "work_ms",
-	"commit_ms", "owed_ms", "walk_reads_ms", "delivery_walk_ms", "legion_walks_ms", "rebuild_walks_ms", "daily_ms",
-	"fold_walked_ms", "figure_changes_ms", "figures_walk_ms", "refold_ms", "finish_rebuild_ms", "prune_ms", "next_ms",
+	"commit_ms", "first_paints_ms", "owed_ms", "walk_reads_ms", "delivery_walk_ms", "legion_walks_ms", "rebuild_walks_ms",
+	"daily_ms", "fold_walked_ms", "figure_changes_ms", "figures_walk_ms", "refold_ms", "finish_rebuild_ms", "prune_ms",
+	"next_ms",
 }
 
 // passParts is how long each part of one pass took, read off a stopwatch the pass starts as it
@@ -730,17 +734,18 @@ func (s *Store) readRefresherCursors(ctx context.Context) (feedCursors, bool, er
 // ReadAt, when a page last read the change log to its end (page), which the lost-cursor rule reads
 // and which a full page leaves where it stood. Once the transaction commits, the pass records what
 // the spans wrote (committed), moves a batch of the change log's outbox into the log where the
-// commit logged a change, and logs the move it published; only then does it fold the first paints
-// of the cuts the move marked, each cut in a transaction of its own (foldMarkedFirstPaints), so the
-// move and its change are published before any of those folds. A fold that fails fails the pass:
-// the move stands published, its marks owe their first paints, and the next pass's refold folds
-// them first, while a read of a marked cut folds the day rows of the evals its mark names.
-func (r *refresh) commitPage(ctx context.Context, cursors feedCursors, restarts []walkKey, work *pageWork, spans []*spanWrite) error {
+// commit logged a change, and logs the move it published, and it answers the marks the move wrote,
+// nil where it published none: only then does the page fold the first paints of their cuts, each
+// cut in a transaction of its own (foldMarkedFirstPaints), so the move and its change are published
+// before any of those folds. A fold that fails fails the pass: the move stands published, its marks
+// owe their first paints, and the next pass's refold folds them first, while a read of a marked cut
+// folds the day rows of the evals its mark names.
+func (r *refresh) commitPage(ctx context.Context, cursors feedCursors, restarts []walkKey, work *pageWork, spans []*spanWrite) (map[staleCut]cutMark, error) {
 	var rebuildWalks []walkKey
 	if work.rebuild != "" {
 		var err error
 		if rebuildWalks, err = r.servedWalks(ctx); err != nil {
-			return err
+			return nil, err
 		}
 		served := map[walkKey]bool{}
 		for _, key := range rebuildWalks {
@@ -751,15 +756,15 @@ func (r *refresh) commitPage(ctx context.Context, cursors feedCursors, restarts 
 	began := time.Now()
 	tx, err := r.store.database.Pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("begin the eval day-row refresher's cursors: %w", err)
+		return nil, fmt.Errorf("begin the eval day-row refresher's cursors: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	if err := writeSpans(ctx, tx, spans); err != nil {
-		return err
+		return nil, err
 	}
 	if work.settingsApplied {
 		if err := markSettingsApplied(ctx, tx); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if _, err := tx.Exec(ctx, `
@@ -771,7 +776,7 @@ func (r *refresh) commitPage(ctx context.Context, cursors feedCursors, restarts 
 		[]int64{cursors.changes.Seq, cursors.events},
 		[]*time.Time{cursors.changes.At, nil},
 		[]time.Time{cursors.changes.ReadAt, r.now}); err != nil {
-		return fmt.Errorf("move the eval day-row refresher's cursors: %w", err)
+		return nil, fmt.Errorf("move the eval day-row refresher's cursors: %w", err)
 	}
 	if len(restarts) > 0 {
 		families, projects := walkColumns(restarts)
@@ -782,34 +787,34 @@ func (r *refresh) commitPage(ctx context.Context, cursors feedCursors, restarts 
 			from unnest($1::text[], $2::text[]) as given(family, project)
 			where walk.family = given.family and walk.project_key = given.project
 		`, families, projects, r.build, r.now); err != nil {
-			return fmt.Errorf("begin %d walks of the day rows again: %w", len(restarts), err)
+			return nil, fmt.Errorf("begin %d walks of the day rows again: %w", len(restarts), err)
 		}
 	}
 	if work.rebuild != "" {
 		if err := replaceRebuild(ctx, tx, work.rebuild, r.build, rebuildWalks); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if work.built != nil {
 		if err := recordBuiltUnder(ctx, tx, *work.built); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if work.kept != nil {
 		if err := recordKept(ctx, tx, work.kept); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	var published *movePublished
 	if work.defaults != nil {
 		move, err := publishDefaults(ctx, tx, work.defaults)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		published = &move
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit the eval day-row refresher's cursors: %w", err)
+		return nil, fmt.Errorf("commit the eval day-row refresher's cursors: %w", err)
 	}
 	committed := time.Now()
 	r.committed(spans)
@@ -821,11 +826,10 @@ func (r *refresh) commitPage(ctx context.Context, cursors feedCursors, restarts 
 		r.store.drainChanges(ctx)
 	}
 	if published == nil {
-		return nil
+		return nil, nil
 	}
 	published.log(began, committed)
-	_, err = r.foldMarkedFirstPaints(ctx, published.marked, firstPaintOf)
-	return err
+	return published.marked, nil
 }
 
 // walkColumns is keys as the two arrays a statement takes them in: their families and their

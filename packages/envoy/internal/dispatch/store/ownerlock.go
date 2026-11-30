@@ -18,9 +18,10 @@ import (
 // (docs.copiedAsksLockNamespace, "COPY"), the duty leases' (duty.leaseNamespace, "LOOP"), a
 // conditional edit's admission's (docs.conditionalEditQueueLockNamespace, "QUEU"), the API's test
 // hooks' (api.testHookLockNamespace, "HOOK"), the API's person marks locks'
-// (api.personMarksLockNamespace, "MARK"), the boot's repository rename pass's
-// (repoRenameLockNamespace, "RNAM") and the hashtext of a name (the dependency locks), none of
-// which is this value, so an owner lock never waits on one of those whatever its owner hashes to.
+// (api.personMarksLockNamespace, "MARK"), the stored eval figures' (evals.lockProjectFigures,
+// "FIGS"), the boot's repository rename pass's (repoRenameLockNamespace, "RNAM") and the hashtext
+// of a name (the dependency locks), none of which is this value, so an owner lock never waits on
+// one of those whatever its owner hashes to.
 // It is exported, with LockKey, so a test reads an owner's lock out of pg_locks by the keys this
 // file takes it with rather than by spelling them again (api/files_test.go).
 const OwnerLockNamespace int32 = 0x4F574E52
