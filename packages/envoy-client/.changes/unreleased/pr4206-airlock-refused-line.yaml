@@ -7,5 +7,4 @@ body: |-
   where the answer names none, `code` is null at the CONNECT and `HTTP_<status>` inside the tunnel.
   `said` is the line it printed before, such as `AIRLOCK_TUNNEL_REFUSED: the airlock proxy refused
   the connection (407 Proxy Authentication Required); nothing was sent to Dispatch`. A program
-  reads the status and the code, and never the words: `ci-report` names the end of a result grant
-  from the code `GRANT_NOT_LIVE`, where it read a 407 out of those words.
+  reads the status and the code, and never the words.

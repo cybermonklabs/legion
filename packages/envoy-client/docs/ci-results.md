@@ -52,7 +52,7 @@ The airlock proxy can refuse the write itself, and then nothing reached Dispatch
 of the write left the proxy, an outage (`outage`: a 408, a 429 or a 5xx) is asked again within
 the write's bound, and every other status ends the write at once. The command prints such a
 refusal as one JSON line, `{"airlock_refused":{"status":<status>,"code":<code>,"said":"<words>"}}`,
-so a program such as ci-report reads its status and the airlock's own code and never its words;
+so a program reads its status and the airlock's own code and never its words;
 `said` is the line a person reads. A tunnel it refuses at the CONNECT reaches the command as Bun's
 `ERR_PROXY_TUNNEL`, whose message carries the status line and which keeps the answer's headers,
 the `Cipher-Proxy-Code` among them (`code`, null at the CONNECT where the answer names none): a

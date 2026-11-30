@@ -628,8 +628,8 @@ const SpecCheckObservedEnd = ${SPEC_CHECK_OBSERVED_END}
 
 // SpecCheckResultBound is the one bound of a CI job's \`dispatch result --project\`: the command
 // ends every call it makes within it, answered or not. Generated from SPEC_CHECK_RESULT_BOUND_MS in
-// packages/contracts, so the bound ci-report puts on each call of the command (callBound) is over
-// the command's own bound whatever that becomes.
+// packages/contracts, so a Go program that runs the command reads the command's own bound from the
+// one source, whatever that bound becomes.
 const SpecCheckResultBound = ${SPEC_CHECK_RESULT_BOUND_MS} * time.Millisecond
 
 // MaxThreadPageLimit is the most threads one page of an issue's threads holds, and
