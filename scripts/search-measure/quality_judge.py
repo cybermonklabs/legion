@@ -290,19 +290,25 @@ def _grade(judge, artifacts, items, queries, candidates, stored, gateway_url, ke
     failure = None
     if missing:
         threads = ThreadPoolExecutor(max_workers=workers)
+        futures = [threads.submit(grade, pair) for pair in missing]
         try:
-            for future in as_completed([threads.submit(grade, pair) for pair in missing]):
-                try:
-                    pair, row, count = future.result()
-                except Exception as error:  # noqa: BLE001 - kept, the grades so far are written first
-                    failure = failure or error
-                    threads.shutdown(wait=False, cancel_futures=True)
-                    continue
-                judgments[pair] = row
-                calls += count
-                graded += 1
+            for future in as_completed(futures):
+                if future.exception() is not None:
+                    failure = future.exception()
+                    # Leave the loop: a future that shutdown cancels before it starts never wakes
+                    # as_completed (only the worker that would have run it notifies the waiter),
+                    # so a loop that went on waiting would wait for ever.
+                    break
         finally:
             threads.shutdown(wait=True, cancel_futures=True)
+        # Every call that finished, before the failure or while the running ones ended, is kept.
+        for future in futures:
+            if future.cancelled() or future.exception() is not None:
+                continue
+            pair, row, count = future.result()
+            judgments[pair] = row
+            calls += count
+            graded += 1
     if graded:
         # Written before a failure is raised, so the next run grades only what this one did not.
         with tempfile.TemporaryDirectory() as directory:

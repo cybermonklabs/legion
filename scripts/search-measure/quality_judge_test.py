@@ -559,7 +559,7 @@ class GatewayDownTest(unittest.TestCase):
         self.stored = Path(path).read_bytes()
         self.written.append([json.loads(line) for line in self.stored.splitlines()])
 
-    def grade(self):
+    def grade(self, items=(EXTRA_A, EXTRA_B), workers=1):
         test = self
 
         class Artifacts:
@@ -573,10 +573,29 @@ class GatewayDownTest(unittest.TestCase):
                 return f"Parcel record {key}"
 
         query_set = read_set(data(agent()), ISSUE)
-        candidates = {("A001", EXTRA_A): None, ("A001", EXTRA_B): None}
+        candidates = {("A001", item): None for item in items}
         return quality_judge._grade(Judge(SET_MODEL, JudgePrompt.parse(PROMPT)), Artifacts(), Items(),
                                     {query.id: query for query in query_set.queries}, candidates, {},
-                                    self.url, KEY_ENV, 1)
+                                    self.url, KEY_ENV, workers)
+
+    def test_a_call_that_fails_ends_the_run_with_its_error_while_other_calls_wait(self):
+        # Ten calls on two workers, and every call fails at once: no key. The calls that were still
+        # queued are cancelled, and the run must end with the error rather than wait on them.
+        os.environ.pop(KEY_ENV)
+        outcome = []
+
+        def run():
+            try:
+                self.grade(items=[f"issue:ACME-{number}" for number in range(10, 20)], workers=2)
+            except ScoreRefused as error:
+                outcome.append(str(error))
+
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        worker.join(timeout=10)
+        self.assertFalse(worker.is_alive(), "the judging run did not end after its first call failed")
+        self.assertEqual(outcome, [f"set the gateway key environment variable {KEY_ENV}"])
+        self.assertEqual(self.written, [])
 
     def test_a_gateway_that_stays_down_stops_the_run_after_writing_the_grades_made(self):
         with self.assertRaises(ScoreRefused) as stopped:
