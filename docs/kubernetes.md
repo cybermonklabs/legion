@@ -3094,6 +3094,257 @@ The rollback loses two things:
 This release lets the owner of an issue's task, the issue's own architect, do a step of its plan of any role, and its retro.
 Name it by its contract entry rather than by its number: it is the release whose `packages/daemon/internal/api` holds the entry `contract_20261129114541_complete-step.go`, of the route `POST /legion/v1/steps/complete`.
 The release before it is the one that holds the owner's acceptance of the section above, whose `owner-step` notices it reads and delivers.
+
+**Park each issue whose plan the release before refuses, before its image is pinned.**
+This release takes five shapes of a task that the release before refuses, as an owner gives its plan (`Supported` and `stepReasons` in that release's `plan/validate.go`) and as its loader reads a project's `default_steps` (`readDefaultSteps` in that release's `config/stage3.go`).
+They are a step of the key `owner` on a role but `acceptance`, such as `implementer:owner`; `acceptance` with no key, which this release runs as a fresh agent of the role `acceptance`, or with a key but `owner`; a task with no step `implementer`, which opens no pull request and is done when its retro ends; a step of `tester`, `reviewer` or `acceptance` with no step `implementer` before it; and a step whose role is of the type `implementation` after the step `implementer`.
+The release before checks a plan only as an owner gives it, and it walks a plan its rows already hold as the rows say, so it runs such a task wrongly.
+Its retro of a task with no step `implementer` moves the issue on to `merging` alone, which only the merge of a pull request ends, so the task waits there for a pull request nobody opens.
+It holds no route for the owner's report of its step or its retro (`POST /legion/v1/steps/complete`), and it builds the claim of a retro from the retro's role alone, so the start of the retro of an agent a key names finishes without acting.
+
+First, where `legion.yaml` gives a project `default_steps` of these shapes, change them to steps the release before takes, before you pin its image.
+Its loader refuses the file whole, with `projects.<KEY>.default_steps:` and each reason, so a daemon of that release on the file does not start.
+
+Then park the project's issues that hold such a task, by the four statements below, in this order: the list, the acts, the unpublished count, and the check.
+Run the list, the acts and the check in a `psql` session on this release's database ([Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand)), and the unpublished count on Dispatch's database, each with `<PROJECT>` the key of the project whose daemon rolls back.
+The list reads the plan rows and the issues, and changes nothing.
+It lists, for that project alone, every task of every version in force (the highest version of its generation, an owner's or the project's default steps), of every generation, whose plan the release before refuses and that is not `done`, and each `done` task of a version an owner gave, which a new run of its issue takes again: a `rerun_child` of a child, or a person's `todo` on a root.
+It judges no version newest.
+The release before picks the version a new run takes by its generation, by when it was given, by its givers against the issue's tree now and by the issue's experiment group (`OwnersNewestPlan`, `PlansInForce` and `GivenByOwner` in `record/plan.go`, `planFirstStep` in `workflow/plan.go`), and a copy of that choice in SQL leaves out a task for each rule it misses.
+So the list names every such task, with the facts each of those rules reads, and leaves none out for a group or a giver.
+Each line is one reason the release before refuses the task for:
+
+- `issue`, `task` and `state`, and `place`, where the task stands: its step, `retro`, `merge`, or `none` before its first step.
+
+- `phase` and `status`, the issue's phase and Dispatch status in the daemon's record: `not recorded` and empty for an issue the daemon has not recorded, whose plans wait at generation 0.
+
+- `step`, the place of the step the reason names, empty for a reason of the whole task, and `reason`.
+
+- `generation`, the generation of the task's version, and `own_generation`, the issue's own, empty for an issue the daemon has not recorded.
+
+- `given_at`, `given_by`, the giver the store added last, and `earlier_givers`, each giver of the same version before it, empty for the default steps.
+
+- `experiment_plan`, the word of the issue's experiment group that sets how it is done (`experiment_assignments.plan`), empty for an issue of no such group.
+
+Then read in Dispatch each issue that holds a listed line and each issue beneath one, of any project, with `dispatch read --issue <KEY>`, and fill `<DISPATCH_READS>` of the acts and of the check with what each read gives: a JSON array of one object for each issue, `{"key": "<KEY>", "status": "<status>", "label": <whether the label legion is on>, "parent": "<parent key, or empty for a root>"}`.
+A listed issue whose key the array lacks is one the check selects.
+
+The acts give, from the list and those reads, each act to carry out, in their order (`seq`), children before their parents: a move to `backlog`, or the label `legion` taken off.
+Carry out each row yourself in Dispatch, as a person: the move by your status write, which the daemon takes, and the label by your label edit.
+Leave the label of an issue whose move Dispatch refused as it stands.
+The acts move to `backlog` every issue of the project that holds a listed line and whose status is not `triage`, `backlog`, `icebox` or `done`, whatever its phase, recorded or not, and each issue of the project beneath such an issue whose status is not one of those four, listed or not.
+Under the release before, an issue out of the workflow starts nothing, copies no plan and walks nothing (`record.InWorkflow`).
+A child goes first, since a Dispatch whose parent-status rule is on (`DISPATCH_PARENT_STATUS_RULE`) refuses a parent's `backlog` while a child of it is open.
+An issue already at `triage`, `backlog` or `icebox` is not moved, so the roll-forward sets no `todo` on it, and the status of its parent is that parent's own.
+The acts give no act to an issue of another project: where a moved issue has an open child of another project, Dispatch refuses its `backlog` (`409`), and the rollback waits, its line selected by the check, until that child is no longer open by its own project's act.
+The acts take the label `legion` off each issue they move and each issue that holds a listed line at `triage`, `backlog` or `icebox`, beside its move, in either order, since admission records the status of a recorded issue whatever its label (`applyObservation` in `admit/admit.go`).
+Without the label, an issue is none of Legion's to admit or hand back: a person's approval of its spec no longer hands it back to Legion under the release before, which hands over a parked root on that approval while it carries the label (`personHandover` in `workflow/gate.go`), and the project's controller takes no issue at `triage` whose label was taken off.
+A `done` issue keeps its label, since Dispatch refuses a label edit on a closed issue (`409 ISSUE_CLOSED`), and the release before hands over no root closed as `done` on an approval.
+Until the roll-forward, nobody writes `todo` or `done` on an issue that holds a listed line, a `done` one among them, or runs it again with `rerun_child`: a later `done` under the release before opens the retro after a close of a run whose plan it refuses (`retroAtClose` in `workflow/retro.go`).
+
+Every retro still open ends before the earlier image is pinned, whatever its agent and whatever its issue's phase or status, the retro after the close of a `done` issue among them: by its agent's report, the owner's rated `complete_step` or a worker's `handoff_complete`, or at its bound, 24 hours after its start (`RetroAfterCloseBound`).
+Each status write the daemon still holds queued for an issue that holds a listed line, such as the `todo` that a person's approval of a parked root's spec queued while its label was on (`record.PersonHandoverStatusRow`), is delivered by this release's daemon, which writes nothing where the label is gone; where it moved the issue, move that issue back to `backlog`.
+
+After the acts and before the daemon stops, read whether the project's intake has drained, and fill `<INTAKE_PENDING>` of the check with the five values: `{"unpublished": <count>, "num_pending": <count>, "num_ack_pending": <count>, "give_ups": <count>, "store": "<none, message or failed>"}`.
+An event the daemon has not taken can still put an issue back in the workflow under the release before, a person's `todo` between two parks, or the queued `todo` of a child the daemon never recorded, which it admits under a live parent without reading the child's label.
+
+- `unpublished`: the unpublished count, run on Dispatch's database, counts the project's events that Dispatch's outbox still publishes, those of its issues and those of the project's merge-holds document, which the daemon consumes, those awaiting a retry among them, but no pending subscription command, which is never published (the outbox's own read, `outbox/batch_read.go` in `packages/envoy/internal/dispatch`).
+  An event committed and not yet published reaches no count of the consumer.
+
+- `num_pending` and `num_ack_pending`: the counts of the project's Dispatch consumer, `legion-go-<PROJECT>-dispatch` on the stream `ENVOY_NOTIFICATIONS`, as `nats consumer info ENVOY_NOTIFICATIONS legion-go-<PROJECT>-dispatch --json` gives them, with its delivered stream sequence, `delivered.stream_seq`.
+
+- `store`: where both counts are 0, the stream's first stored message after that sequence on each of the consumer's two subjects, `notifications.dispatch.issue.>` and `notifications.dispatch.document.<PROJECT>.merge-holds-md.>`, as the daemon reads it itself (`ReconcilePosition` in `intake/consume.go`): `nats request '$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS' '{"seq": <delivered + 1>, "next_by_subj": "<subject>"}'`.
+  A stored message is counted by neither count until the stream's own goroutine raises the consumer's pending count.
+  Fill `message` where either answer holds a message, `none` where both answer `no message found` (code 404), `failed` where a request answers anything else or nothing, and `none` where either count is above 0.
+
+- `give_ups`: the project's open give-ups, the intake line of `read_state`, which is the sum of `open` over `intakeGiveUps.consumers` of `GET /legion/v1/state`.
+
+The check selects each line that still holds the rollback back, and prints with it `selected_by`, each clause that selects it:
+
+- `in_workflow`: a listed line of a recorded issue still in the workflow (`record.InWorkflow` over its `issues` row), whatever its phase.
+
+- `record_status`: a listed line of a recorded issue whose status in the daemon's record is not `triage`, `backlog`, `icebox` or `done`, whatever its phase, such as a child the daemon put back at `todo` with its phase `done` when its tree returned.
+
+- `status`, `label` and `missing_key`: a listed line whose read in `<DISPATCH_READS>` gives a status other than `triage`, `backlog`, `icebox` or `done`, or the label `legion` on an issue that is not `done`, or whose key the array lacks.
+
+- `open_retro`: an open retro after a close of the project (`run_retros`), whatever its agent and whatever its issue's phase or status, on each listed line of its issue, and on a line of its own for an issue that holds no listed line.
+
+- `queued_write`: a status write queued for the issue of a listed line (an outbox row of the kind `dispatch_status`).
+
+- `intake_pending`: an intake not drained, a value of `<INTAKE_PENDING>` above 0 or a store read other than `none`, on every line, and on a line of its own where the list gives no line.
+
+Act on each line by its clauses, read again, and run the check again, until it selects nothing.
+Then stop the project's daemon and every other daemon on the database, and run the check once more with the same values: it must select nothing.
+A line it selects is a plan given, a status taken or a retro opened since the last run: start this release's daemon again, act on it, and repeat.
+Nobody writes `todo` on an issue that holds a listed line until the roll-forward.
+
+```sql
+-- 1. The list, on this release's database: each task the release before refuses, one line for each reason.
+with listed as (
+  select t.issue, t.generation, t.task, t.state, t.running_kind, t.position, v.given_at, v.given_by, v.earlier_givers,
+    (select min(s.position) from plan_steps s where (s.issue, s.generation, s.task) = (t.issue, t.generation, t.task) and s.role = 'implementer') as implementer_at
+  from plan_tasks t
+  join issue_plans v on (v.issue, v.generation) = (t.issue, t.generation)
+    and v.version = (select max(n.version) from issue_plans n where (n.issue, n.generation) = (t.issue, t.generation))
+  where split_part(t.issue, '-', 1) = '<PROJECT>'
+    and (t.state <> 'done' or v.source = 'owner')
+), reasons as (
+  select issue, generation, task, null::integer as step, 'no step implementer' as reason from listed where implementer_at is null
+  union all
+  select l.issue, l.generation, l.task, s.position, r.reason
+  from listed l
+  join plan_steps s on (s.issue, s.generation, s.task) = (l.issue, l.generation, l.task)
+  cross join lateral (values
+    (s.agent_key = 'owner' and s.role <> 'acceptance', s.role || ':owner, the key owner on a role but acceptance'),
+    (s.role = 'acceptance' and s.agent_key = '', 'acceptance with no key'),
+    (s.role = 'acceptance' and s.agent_key not in ('', 'owner'), 'acceptance:' || s.agent_key || ', a key on acceptance but owner'),
+    (s.role in ('tester', 'reviewer', 'acceptance') and s.position < coalesce(l.implementer_at, s.position + 1), s.role || ' with no step implementer before it'),
+    (s.role <> 'implementer' and s.type = 'implementation' and s.position > l.implementer_at, s.role || ' of the type implementation after the step implementer')
+  ) as r (hit, reason)
+  where r.hit
+)
+select l.issue, l.task, l.state,
+  case l.running_kind when '' then 'none' when 'step' then 'step ' || l.position else l.running_kind end as place,
+  coalesce(i.phase, 'not recorded') as phase, coalesce(i.status, '') as status, r.step, r.reason,
+  l.generation, i.generation as own_generation, l.given_at, l.given_by, l.earlier_givers,
+  coalesce((select string_agg(e.plan, ' ' order by e.experiment) from experiment_assignments e where e.issue_key = l.issue and e.plan <> ''), '') as experiment_plan
+from reasons r
+join listed l on (l.issue, l.generation, l.task) = (r.issue, r.generation, r.task)
+left join issues i on i.key = l.issue
+order by l.issue, l.generation, l.task, r.step nulls first, r.reason;
+
+-- 2. The acts, on this release's database: each move to backlog and each label taken off, children first.
+with recursive listed as (
+  select t.issue, t.generation, t.task, t.state, t.running_kind, t.position, v.given_at, v.given_by, v.earlier_givers,
+    (select min(s.position) from plan_steps s where (s.issue, s.generation, s.task) = (t.issue, t.generation, t.task) and s.role = 'implementer') as implementer_at
+  from plan_tasks t
+  join issue_plans v on (v.issue, v.generation) = (t.issue, t.generation)
+    and v.version = (select max(n.version) from issue_plans n where (n.issue, n.generation) = (t.issue, t.generation))
+  where split_part(t.issue, '-', 1) = '<PROJECT>'
+    and (t.state <> 'done' or v.source = 'owner')
+), reasons as (
+  select issue, generation, task, null::integer as step, 'no step implementer' as reason from listed where implementer_at is null
+  union all
+  select l.issue, l.generation, l.task, s.position, r.reason
+  from listed l
+  join plan_steps s on (s.issue, s.generation, s.task) = (l.issue, l.generation, l.task)
+  cross join lateral (values
+    (s.agent_key = 'owner' and s.role <> 'acceptance', s.role || ':owner, the key owner on a role but acceptance'),
+    (s.role = 'acceptance' and s.agent_key = '', 'acceptance with no key'),
+    (s.role = 'acceptance' and s.agent_key not in ('', 'owner'), 'acceptance:' || s.agent_key || ', a key on acceptance but owner'),
+    (s.role in ('tester', 'reviewer', 'acceptance') and s.position < coalesce(l.implementer_at, s.position + 1), s.role || ' with no step implementer before it'),
+    (s.role <> 'implementer' and s.type = 'implementation' and s.position > l.implementer_at, s.role || ' of the type implementation after the step implementer')
+  ) as r (hit, reason)
+  where r.hit
+), reads as (
+  select d.key, d.status, d.label, d.parent from jsonb_to_recordset('<DISPATCH_READS>'::jsonb) as d (key text, status text, label boolean, parent text)
+), beneath (key, depth) as (
+  select distinct issue, 0 from reasons
+  union
+  select d.key, b.depth + 1 from beneath b join reads d on d.parent = b.key
+)
+select row_number() over (order by max(b.depth) desc, b.key, x.position) as seq, b.key as issue, x.act
+from beneath b
+join reads d on d.key = b.key
+cross join lateral (values
+  (1, 'move to backlog', d.status not in ('triage', 'backlog', 'icebox', 'done')),
+  (2, 'take the label legion off', d.label and d.status <> 'done' and (d.status not in ('triage', 'backlog', 'icebox', 'done') or b.key in (select issue from reasons)))
+) as x (position, act, due)
+where split_part(b.key, '-', 1) = '<PROJECT>' and x.due
+group by b.key, x.position, x.act
+order by seq;
+
+-- 3. The unpublished count, on Dispatch's database: the project's events that wait to be published.
+select count(*) as unpublished
+from events e
+where e.published_at is null
+  and (e.payload ->> 'pending') is distinct from 'true'
+  and (split_part(e.issue_key, '-', 1) = '<PROJECT>'
+    or e.artifact_id in (select a.id from artifacts a where a.project_key = '<PROJECT>' and a.issue_key is null and a.slug = 'merge-holds-md'));
+
+-- 4. The check, on this release's database: each line that still holds the rollback, with the clauses that select it.
+with listed as (
+  select t.issue, t.generation, t.task, t.state, t.running_kind, t.position, v.given_at, v.given_by, v.earlier_givers,
+    (select min(s.position) from plan_steps s where (s.issue, s.generation, s.task) = (t.issue, t.generation, t.task) and s.role = 'implementer') as implementer_at
+  from plan_tasks t
+  join issue_plans v on (v.issue, v.generation) = (t.issue, t.generation)
+    and v.version = (select max(n.version) from issue_plans n where (n.issue, n.generation) = (t.issue, t.generation))
+  where split_part(t.issue, '-', 1) = '<PROJECT>'
+    and (t.state <> 'done' or v.source = 'owner')
+), reasons as (
+  select issue, generation, task, null::integer as step, 'no step implementer' as reason from listed where implementer_at is null
+  union all
+  select l.issue, l.generation, l.task, s.position, r.reason
+  from listed l
+  join plan_steps s on (s.issue, s.generation, s.task) = (l.issue, l.generation, l.task)
+  cross join lateral (values
+    (s.agent_key = 'owner' and s.role <> 'acceptance', s.role || ':owner, the key owner on a role but acceptance'),
+    (s.role = 'acceptance' and s.agent_key = '', 'acceptance with no key'),
+    (s.role = 'acceptance' and s.agent_key not in ('', 'owner'), 'acceptance:' || s.agent_key || ', a key on acceptance but owner'),
+    (s.role in ('tester', 'reviewer', 'acceptance') and s.position < coalesce(l.implementer_at, s.position + 1), s.role || ' with no step implementer before it'),
+    (s.role <> 'implementer' and s.type = 'implementation' and s.position > l.implementer_at, s.role || ' of the type implementation after the step implementer')
+  ) as r (hit, reason)
+  where r.hit
+), reads as (
+  select d.key, d.status, d.label, d.parent from jsonb_to_recordset('<DISPATCH_READS>'::jsonb) as d (key text, status text, label boolean, parent text)
+), intake as (
+  select (p.unpublished > 0 or p.num_pending > 0 or p.num_ack_pending > 0 or p.give_ups > 0 or p.store <> 'none') as pending
+  from jsonb_to_record('<INTAKE_PENDING>'::jsonb) as p (unpublished integer, num_pending integer, num_ack_pending integer, give_ups integer, store text)
+), retros as (
+  select o.issue, o.generation from run_retros o
+  where split_part(o.issue, '-', 1) = '<PROJECT>' and o.opened_at is not null and o.ended_at is null
+), lines as (
+  select r.issue, r.generation, r.task, r.step, r.reason, true as listed from reasons r
+  union all
+  select o.issue, o.generation, null, null, null, false from retros o where o.issue not in (select issue from reasons)
+  union all
+  select null, null, null, null, null, false where not exists (select 1 from reasons)
+), judged as (
+  select l.issue, l.generation, l.task, l.step, l.reason, array_remove(array[
+    case when l.listed and i.status not in ('triage', 'backlog', 'icebox', 'done') and i.phase <> 'done' then 'in_workflow' end,
+    case when l.listed and i.status not in ('triage', 'backlog', 'icebox', 'done') then 'record_status' end,
+    case when l.listed and d.status not in ('triage', 'backlog', 'icebox', 'done') then 'status' end,
+    case when l.listed and d.label and d.status <> 'done' then 'label' end,
+    case when l.listed and d.key is null then 'missing_key' end,
+    case when l.issue in (select issue from retros) then 'open_retro' end,
+    case when l.listed and exists (select 1 from outbox w where w.kind = 'dispatch_status' and w.issue = l.issue) then 'queued_write' end,
+    case when (select pending from intake) then 'intake_pending' end
+  ], null) as selected_by
+  from lines l
+  left join issues i on i.key = l.issue
+  left join reads d on d.key = l.issue
+)
+select issue, generation, task, step, reason, selected_by from judged
+where cardinality(selected_by) > 0
+order by issue nulls last, generation, task, step nulls first, reason;
+```
+
+After the roll-forward, the one act on each moved issue is a person's `todo` in Dispatch, whatever its place in its tree, with the label `legion` set again first, so that no `todo` stands without it: a `todo` without the label does not admit a root again.
+Write them in tree order, a parent before its children, since a Dispatch whose parent-status rule is on refuses a child's `todo` under a parent at `backlog`.
+A moved child whose parent was not moved takes its `todo` at once, since that parent stood open before the rollback.
+Where that parent was moved to `backlog` since, by its own owner or project, Dispatch refuses the child's `todo` (`409`): the child stays on your list, and its `todo` is written again once that parent is open again, which this procedure leaves to that parent's owner and changes no other project for.
+Set the label again, with no `todo`, on each issue whose label came off without a move.
+That takes a root the daemon never recorded that stands at `triage` into Legion at that write, since admission queues its `todo` on a person's label, as the same label put on that root before the rollback would have; to leave such a root out, leave its label off and tell its owner.
+The `todo` starts the issue again from the first step of its plan, which is the one cost of this procedure.
+The daemon takes a person's `todo` in every place, and its own admission decides when the issue runs:
+
+- A root, or a child under a parent at work, runs again in its tree.
+
+- A child under an accepted ancestor, one in `retro` or `merging`, or held from either, and not held for its children (`record.Accepted`), is held at `admitted` until that ancestor closes.
+
+- A child under a parent held before its retro for its children runs at once, since that parent may wait for it.
+
+- A child of a tree whose root closed, which lingers, is admitted as a root of its own.
+  Where its plan's only giver was an architect of that tree, its first step passes that plan over and runs the project's default steps, its own architect told once in a `plan-not-taken` notice, so its new owner gives the plan again before that step if it wants it.
+
+- A child the daemon never recorded is recorded by that `todo` under its tree, where its parent is recorded, and runs as the others in its place do.
+  Under a parent the daemon never recorded either, the `todo` with the label records it as a root of its own, which takes no slot while a live ancestor holds it and starts once that tree closes, without waiting for its parent.
+
+- An issue left at `icebox` or at `triage`, its label set again with no `todo`, stays as it stood, to resume when a person moves it, and its parent, as before.
+
+In a rollback past several releases, run these steps first, before the ways back of the older releases below: the statements read the plan rows, which the way back of the release whose owner's plan picks the steps drops.
+Once the check's last run selects nothing, clear the queued rows that the release before cannot decode, below.
+
 This release adds what that release cannot read:
 
 - The supervise op `slot_credential`: the write of the owner's slot back to the App of its own role, queued at the end of each step or retro of the owner's that its slot did as another role's App (`endStep` in `workflow/steps.go`, and `endOffWalk` in `workflow/run_end.go`, which queues one at the end of every run of the owner's that ends off its walk), and at the end of each merge forward asked of the owner, which its slot did as the implement App (`mergeForwardWriteBack` in `workflow/owner_merge_forward.go`).
