@@ -18,7 +18,7 @@ import (
 
 // The hold a daemon takes on its project in its store: a PostgreSQL session advisory lock on the
 // project's key, on a connection of the hold's own that it keeps until its daemon's run ends, so a
-// second live daemon of the project on the same database is refused (dispatch://INFRA-4831).
+// second live daemon of the project on the same database is refused.
 //
 // The key is hashtextextended('legion.daemon:' || project, 0), in the one-key space of the daemon's
 // advisory locks (pause_pod_holds.go lists them). The prefix and the seed are fixed and every later
@@ -565,7 +565,7 @@ func parseHoldName(name string) (project string, boot int64, pid int, host strin
 }
 
 // serverVersionOf is the server's version as it reported it at the session's start, its
-// server_version parameter: "18.7 (Debian 18.7-1.pgdg13+5)" on the pod's server.
+// server_version parameter, such as "18.7 (Debian 18.7-1.pgdg13+5)".
 func serverVersionOf(conn *pgx.Conn) string {
 	return conn.PgConn().ParameterStatus("server_version")
 }

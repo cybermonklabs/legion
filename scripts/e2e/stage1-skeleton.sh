@@ -559,14 +559,14 @@ jq -e '.daemon.boots == 2' "$work/state2.json" || {
 }
 
 # 4. a second `legion start` of the project, while the restarted daemon (A) serves, waits on the
-#    project's hold and does not serve, and boots once A has stopped, which frees the hold
-#    (dispatch://INFRA-4831). The second daemon (B) names A's project and A's postgres_dsn, with a
-#    state directory, a port and a keeper of its own, and an XDG_STATE_HOME of its own: under A's,
-#    the per-host legions registry would refuse B as already running before its store opened
-#    (cmd/legion's registry.Claim), and B would never reach the hold. B's boot tries the hold, then
-#    again 1, 2 and 4 s later and every 5 s from then on, and logs each refusal, which names the
-#    holder's pid, as a wait of the boot probe `project lock`; A lets the hold go before it exits,
-#    so B takes it at its next try.
+#    project's hold and does not serve, and boots once A has stopped, which frees the hold. The
+#    second daemon (B) names A's project and A's postgres_dsn, with a state directory, a port and
+#    a keeper of its own, and an XDG_STATE_HOME of its own: under A's, the per-host legions
+#    registry would refuse B as already running before its store opened (cmd/legion's
+#    registry.Claim), and B would never reach the hold. B's boot tries the hold, then again 1, 2
+#    and 4 s later and every 5 s from then on, and logs each refusal, which names the holder's pid,
+#    as a wait of the boot probe `project lock`; A lets the hold go before it exits, so B takes it
+#    at its next try.
 keep_port second_keeper second_port
 mkdir -p "$work/second-state" "$work/second-xdg"
 # sed takes its script on stdin, as step 2's does.

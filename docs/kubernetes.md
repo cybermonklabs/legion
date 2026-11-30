@@ -1932,7 +1932,7 @@ a catch-up from a null cursor replays nothing and sets the cursor to the issue's
 
 ### One daemon of a project on a database
 
-A daemon holds its project on its database while it runs, so a second live daemon of the same project on the same database waits for it and then stops (dispatch://INFRA-4831).
+A daemon holds its project on its database while it runs, so a second live daemon of the same project on the same database waits for it and then stops.
 The hold is a PostgreSQL session advisory lock: `internal/store/project_lock.go` takes, checks and releases it, and the daemon's `run` waits for it, checks it while the daemon runs and lets it go last (`internal/daemon/project_lock.go`).
 
 **When the boot takes it.**
@@ -1945,7 +1945,7 @@ Once the boot holds it, it logs `legion daemon took its project's hold` at info,
 **The holder's name.**
 The hold's session names its daemon in its `application_name`: `legion <project> boot <id> pid <pid> host <host>`, with the daemon's `daemon_boot` row, its process id and its host name, which in a pod is the pod's name.
 It reads `boot -` until the daemon records its boot, and the daemon then names the row on the session.
-PostgreSQL keeps 63 bytes of the name, so the host comes last, where a long name is cut.
+PostgreSQL keeps 63 bytes of the name, so the host comes last, where a long name is cut, and a cut host is a prefix of the daemon's host name.
 
 **The wait.**
 While another session holds the key, the boot tries again for 90 seconds: it waits 1, 2 and 4 seconds between its first tries and then 5 seconds between each two, 21 tries whose waits add up to 92 seconds.
@@ -1970,16 +1970,18 @@ The refusal is one of two texts:
 **The check.**
 While the daemon runs, it checks its hold every 10 seconds, and each check has a bound of 5 seconds: the hold's session must answer within it, and `pg_locks` must show the key granted to that session.
 A session that does not answer, or no longer holds the key, is lost: the daemon logs `legion daemon lost its project's hold's session; it takes the hold again on a new one` at warn, with the reason in `loss`, closes that connection, and dials a new one to take the key again.
-What that take finds decides the rest:
+Right after each dial, the boot's included, and before it takes the key on the new session, the daemon reads that session's server pid and `backend_start` from `pg_stat_activity` and records the pair.
+What the take on the new session finds decides the rest:
 
 - The key is free: the daemon takes it, logs `legion daemon took its project's hold again after its session ended` at warn with the new `serverPid`, and serves on.
 
-- The session the daemon took the key on before still holds it, since the server has not ended that session yet: the daemon logs `legion daemon's project hold is still held by its own earlier session, which the server has yet to end; the next check takes it again` at warn, and the next check tries again.
+- A session the daemon dialled before, one whose server pid and `backend_start` it recorded, holds the key, since the server has not ended that session yet: it is the daemon's own earlier session, and the daemon logs `legion daemon's project hold is still held by its own earlier session, which the server has yet to end; the next check takes it again` at warn, and the next check tries again.
   The server ends that session at its idle bound at the latest, where it has one.
+  A pid alone does not tell that session from another daemon's: the server gives a pid again to a later session, and a take whose answer is lost leaves a session that holds the key and whose pid the daemon never read.
 
 - The dial or the take fails, or the store does not answer within the bound: the daemon logs `legion daemon could not take its project's hold again; the next check tries again` at warn, and the next check tries again.
 
-- Any other session holds the key, so another daemon now drives the store: the daemon logs `legion daemon lost its project's hold to another daemon` at error, with the holder's `application_name` in `holder`, and its process exits with status 1 at once.
+- Any other session holds the key, one with the pid of a recorded session and another `backend_start` included, so another daemon now drives the store: the daemon logs `legion daemon lost its project's hold to another daemon` at error, with the holder's `application_name` in `holder`, and its process exits with status 1 at once.
   It exits as a crash does, with no drain, no stamp on its `daemon_boot` row and no other write to the store: a drain lets the decisions that API routes asked for run on for up to 8 seconds, and they would write to a store the other daemon drives.
   Its issue pods and panes go on, and the daemon that holds the project takes them over as it takes over a crashed daemon's.
 
@@ -1998,9 +2000,11 @@ The stop's bounds are its budget, 10 seconds, then the NATS close's 2, the stamp
 A process that ends any other way, by a crash or SIGKILL, ends its session, and the server frees the key as that session ends.
 
 **The route to the database.**
-`postgres_dsn` must keep one server session for each connection, for the connection's whole life: a direct route to the server, or a pool in session mode.
+`postgres_dsn` must reach the server directly, with no pool between.
 A proxy that copies each client connection's bytes to a server connection of its own, as Google's `cloud-sql-proxy` does, is a direct route.
-Never route `postgres_dsn` through a pool in transaction mode (PgBouncer's `pool_mode = transaction`, or any pool that hands each transaction whichever server connection is free): a session advisory lock does not hold there, so the hold refuses no second daemon, and the daemon does not detect such a pool.
+A pool gives the server session that one client left to the next client, with its pid and `backend_start`, so the daemon could not tell its own earlier session from another daemon's.
+In transaction mode (PgBouncer's `pool_mode = transaction`, or any pool that hands each transaction whichever server connection is free), a session advisory lock does not hold at all, so the hold refuses no second daemon.
+The daemon does not detect a pool.
 
 **The limits.**
 
@@ -2037,9 +2041,14 @@ To end such a session, run `psql` as [Reaching the daemon's database by hand](#r
    The mask `& 4294967295` is needed: about half of all keys are negative, and the shifted high half of a negative key is negative too, so without the mask the query finds no row.
    `pid` is the holder's server session, and `application_name` names its daemon, `legion <project> boot <id> pid <pid> host <host>`.
 
-2. Confirm that the named pod or host runs no daemon of the project.
-   Under Kubernetes, `kubectl -n <namespace> get pod <host>` finds no such pod, or one that has ended; under tmux, the host runs no process `<pid>`, and `legion status <PROJECT>` there prints `legion <PROJECT>: not running`.
-   Where a daemon of the project still runs there, stop here: it still holds its project.
+2. Confirm that no running daemon is the holder.
+   The host in the holder's name can be cut, since the server keeps 63 bytes of the name: for a project key of four letters such as `ACME`, `legion <PROJECT> boot <id> pid <pid> host ` takes about 33 of them, and a Deployment's pod is named `<deployment>-<replicaset hash>-<5 characters>`, about 35 bytes for a Deployment named `legion-acme-daemon`, so the server cuts such a host.
+   Under Kubernetes, list the pods with `kubectl -n <namespace> get pods -o name` and match the host as a prefix of their names: `kubectl -n <namespace> get pod <host>` answers `NotFound` for a cut host, and that proves nothing.
+   A pod and its replacement share that prefix and can have the same pid, so the holder's `daemon_boot` row and its server session, the `pid` and `backend_start` that step 1 read, tell the holder apart.
+   Confirm that no running pod whose name starts with the host is that daemon.
+   A daemon's log names its boot in `boot` of its `legion daemon started` line, and its server session in `serverPid` of its `legion daemon took its project's hold` line or of a later `legion daemon took its project's hold again after its session ended` line: the holder's line gives step 1's `pid`, at a time after step 1's `backend_start`.
+   Under tmux, the host runs no process `<pid>`, and `legion status <PROJECT>` there prints `legion <PROJECT>: not running`.
+   Where a running pod or process is that daemon, stop here: it still holds its project.
 
 3. End the holder's session, where `<server pid>` is the `pid` that step 1 read:
 

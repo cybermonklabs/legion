@@ -12,10 +12,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The daemon's hold on its project (store.ProjectLock, dispatch://INFRA-4831): run takes it right
-// after its store opens, before it reads or writes anything of the store, checks it while it runs,
-// and lets it go last, so a second live daemon of the project on the same database waits for this
-// one, and then stops.
+// The daemon's hold on its project (store.ProjectLock): run takes it right after its store opens,
+// before it reads or writes anything of the store, checks it while it runs, and lets it go last,
+// so a second live daemon of the project on the same database waits for this one, and then stops.
 
 const (
 	// projectLockCheck is how often the daemon checks its project's hold (projectHold.watch).

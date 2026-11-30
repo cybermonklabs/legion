@@ -380,7 +380,7 @@ func TestTheIdleBoundIsAskedOnlyOfAServerThatHasIt(t *testing.T) {
 	}{
 		{"13.16", false},
 		{"14.0", true},
-		// The pod's server, captured with psql "$LEGION_TEST_PG_DSN" -Atc 'show server_version'.
+		// A server's server_version text with a distribution suffix.
 		{"18.7 (Debian 18.7-1.pgdg13+5)", true},
 		{"devel", false},
 	} {
@@ -653,7 +653,7 @@ func TestTheProjectKeyIsTheOneEveryReleaseTakes(t *testing.T) {
 		where locktype = 'advisory' and granted and objsubid = 1 and pid = $1`, hold.ServerPID()).Scan(&classid, &objid); err != nil {
 		t.Fatalf("read the hold's advisory lock: %v", err)
 	}
-	// hashtextextended('legion.daemon:LEGION', 0), read in the pod by plan review round 1.
+	// hashtextextended('legion.daemon:LEGION', 0).
 	const want int64 = -2446634756137243157
 	if got := int64(uint64(classid)<<32 | uint64(objid)); got != want {
 		t.Errorf("the hold took key %d, want %d", got, want)

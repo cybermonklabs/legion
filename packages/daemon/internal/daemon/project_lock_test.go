@@ -1,9 +1,9 @@
 package daemon
 
-// The daemon's hold on its project (projectHold, dispatch://INFRA-4831), through run in the test's
-// process against the PostgreSQL LEGION_TEST_PG_DSN names. Each row reads the hold from its
-// database's pg_locks on a bare session of its own (databaseSession), and a session that is no
-// daemon's names itself foreignHolder.
+// The daemon's hold on its project (projectHold), through run in the test's process against the
+// PostgreSQL LEGION_TEST_PG_DSN names. Each row reads the hold from its database's pg_locks on a
+// bare session of its own (databaseSession), and a session that is no daemon's names itself
+// foreignHolder.
 
 import (
 	"context"
