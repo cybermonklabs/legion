@@ -382,6 +382,9 @@ func (f *lookIDFixture) seedImplementing() {
 	t.Helper()
 	ctx := context.Background()
 	f.board.show(f.root, "in_progress")
+	// Dispatch shows the root's spec approved at its latest version, as its gate row records it,
+	// for the read before each start of a gated step (the outbox's designGateStandsInDispatch).
+	f.board.approve("spec-"+f.root, 1, 1)
 	f.board.place(f.key, "in_progress", f.root, false)
 	parent := f.root
 	f.write("the tree, the child's pull request and the root's slot", func(tx pgx.Tx) error {
