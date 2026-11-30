@@ -510,11 +510,8 @@ func heldPhaseWindow(t *testing.T) Window {
 func pauseWindow(t *testing.T) Window {
 	b := newWindowBuilder(t, clock(9, 0), clock(15, 0))
 	b.boot(clock(9, 0))
-	b.info(clock(9, 20), "pause: the project is paused", "pause", 1, "by", "operator", "by_session", "",
-		"reason", "the operator moves the database to a larger disk", "stops", 0, "claims", []string{}, "told_controller", true)
+	b.paused(clock(9, 20), clock(10, 40))
 	b.file(clock(9, 40), "ACME-1", filing{Title: "Export the widget list", Status: "todo", Rank: "a0", Labels: handedToLegion})
-	b.info(clock(10, 40), "pause: the project is resumed", "pause", 1, "by", "operator", "by_session", "",
-		"paused_by", "operator", "paused_by_session", "", "held", 0, "told_controller", true)
 	b.rootPromoted(clock(10, 40), "ACME-1")
 	return b.build()
 }

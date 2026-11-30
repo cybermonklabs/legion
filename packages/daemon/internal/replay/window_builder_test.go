@@ -327,6 +327,25 @@ func (b *windowBuilder) stopped(at time.Time) {
 	b.info(at, "legion daemon stopped", "project", builtProject, "boot", b.boots)
 }
 
+// paused is the operator's pause of the project from from to to, its one pause (internal/pause's
+// Pause and Resume), which stops each live claim of claims.
+func (b *windowBuilder) paused(from, to time.Time, claims ...string) {
+	b.t.Helper()
+	stops := append([]string{}, claims...)
+	b.info(from, pauseBeganLine, "pause", 1, "by", "operator", "by_session", "",
+		"reason", "the operator moves the database to a larger disk", "stops", len(stops), "claims", stops, "told_controller", true)
+	b.info(to, pauseEndedLine, "pause", 1, "by", "operator", "by_session", "",
+		"paused_by", "operator", "paused_by_session", "", "held", 0, "told_controller", true)
+}
+
+// killed is the memory guard's kill of a worker of pod at each moment of kills, as the launcher's
+// lines give it.
+func (b *windowBuilder) killed(pod string, kills ...time.Time) {
+	for _, at := range kills {
+		b.window.Launcher = append(b.window.Launcher, LauncherLine{Time: at, Pod: pod, Text: guardKillText(100+len(b.window.Launcher), "architect")})
+	}
+}
+
 // issue is key's issue, which a test must have filed.
 func (b *windowBuilder) issue(key string) *builtIssue {
 	b.t.Helper()

@@ -126,10 +126,7 @@ func ValueMoved(name string, value Value, last *Value) bool {
 // and lastHolds false where none took a hold). The series moved where its hold differs from
 // lastHolds, or, for each series but the provider's headroom, where its value moved against last
 // (ValueMoved). It compares with a pass and never with the state before the fact at the same
-// moment, so a crossing that came with no event since that pass moves it. admit's signalsMoved
-// compares with the record's newest entries of each series, which a pass writes where it moved
-// the series so, and the replay of a recorded window, which keeps no record of changes, with the
-// hold and the value its own passes took where they moved the series so.
+// moment, so a crossing that came with no event since that pass moves it.
 func SeriesMoved(name string, holds bool, value Value, lastHolds bool, last *Value) bool {
 	return holds != lastHolds || name != Provider && ValueMoved(name, value, last)
 }

@@ -71,7 +71,7 @@ type Settled struct {
 }
 
 // HolderTurnEdge is the replay's own fact at the start or end of a turn of a slot holder's worker
-// that moves a signal against what the replay's passes took of it (driver.holderTurnEdge): the
+// that moves a series against what the replay keeps of it (driver.holderTurnEdge): the
 // daemon applies intake.TurnEdge at each such edge, and runs its pass where the series-moved pass
 // rule (signals.SeriesMoved) says a series moved (admit's signalFactMoved). A replay's admission
 // keeps no live signals for that rule to read, so the replay applies the rule itself and this

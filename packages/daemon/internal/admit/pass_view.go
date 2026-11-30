@@ -53,6 +53,11 @@ type PassView struct {
 	// (signals.PassKind), which a replay records beside each slot the pass gave out. It is empty
 	// for the view of a moment no pass ran at (View).
 	Kind signals.PassKind
+	// StartsBelowP0 is the pass's signals.StartsBelowP0, which promoteHolds computes and hands to
+	// commitDeadline, and Readings the reading of each series its gate read (gateFor), nil where the
+	// gate read none. Both are zero for the view of a moment no pass ran at (View).
+	StartsBelowP0 bool
+	Readings      map[string]signals.Reading
 }
 
 // UsePassObserver registers observe, which is handed the view of each admission pass once the
@@ -86,16 +91,18 @@ func (a *Admission) View(ctx context.Context, tx pgx.Tx) (PassView, error) {
 }
 
 // observePass hands the pass's view to the observer once the fact it ran in commits: the reads the
-// pass holds at its end, the line less the members its last round promoted (promoted), and its
-// moves. An admission with no observer gathers nothing.
+// pass holds at its end, the line less the members its last round promoted (promoted), its moves,
+// and of its gate the kind and the readings, with startsBelowP0. An admission with no observer
+// gathers nothing.
 func (a *Admission) observePass(ctx context.Context, issues []record.Issue, slots []record.Slot, facts record.LineFacts,
 	rows map[string]blockers.Row, line []record.LineEntry, dropped []record.HeldIssue, moves *passMoves, promoted []string,
-	kind signals.PassKind,
+	gate passGate, startsBelowP0 bool,
 ) {
 	if a.observer == nil {
 		return
 	}
-	view, observe := a.passView(issues, slots, facts, rows, line, dropped, moves, promoted, kind), a.observer
+	view, observe := a.passView(issues, slots, facts, rows, line, dropped, moves, promoted, gate.kind), a.observer
+	view.StartsBelowP0, view.Readings = startsBelowP0, gate.snapshot.Readings
 	store.OnCommit(ctx, func() { observe(view) })
 }
 

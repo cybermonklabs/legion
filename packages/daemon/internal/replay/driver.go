@@ -1054,7 +1054,8 @@ func (d *driver) run() error {
 
 // startView hands the snapshot timeline the view of the start state, read as a pass reads it
 // (admit.Admission.View), so the states from the window's start to its first pass are the start
-// state's.
+// state's, and keeps each series' reading there as what a slot holder's turn edge compares with
+// (seedTaken).
 func (d *driver) startView() error {
 	return store.TransactWith(d.ctx, d.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		view, err := d.admission.View(ctx, tx)
@@ -1062,6 +1063,7 @@ func (d *driver) startView() error {
 			return fmt.Errorf("replay: read the start state at %s as a pass reads it: %w", stamp(d.window.From), err)
 		}
 		d.snap.pass(view)
+		d.seedTaken()
 		return nil
 	})
 }

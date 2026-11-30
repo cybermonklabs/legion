@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/signals"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // everyLimit is a limit on each of R11's five signals, each legal (signals.CheckLimit). Under a rule
@@ -182,12 +184,13 @@ func TestTheReplayReadsEachSignalFromItsOwnCourse(t *testing.T) {
 	}
 }
 
-// A pass's snapshot holds each signal's reading with its limit, read from the replay at the pass's
-// instant, and the back-off's setbacks (readSignals). On killsWindow, replayed under signals-backoff
-// with a limit on the kills alone, each pass's snapshot names the back-off's mode and a reading of
-// the kills alone, limit 2, valued as the run's probe of the kills at that instant gives it; its
-// setbacks are the kills by the pass, 09:40's, 09:50's and 10:35's, each one, those the allowance
-// still reads. Under main no pass reads the signals.
+// A pass's snapshot holds the reading of each of the five series, each with its limit where it has
+// one, read from the replay at the pass's instant, and the back-off's setbacks (readSignals). On
+// killsWindow, replayed under signals-backoff with a limit on the kills alone, each pass's snapshot
+// names the back-off's mode and a reading of each of the five series, the kills alone limited, at
+// 2, valued as the run's probe of the kills at that instant gives it; its setbacks are the kills by
+// the pass, 09:40's, 09:50's and 10:35's, each one, those the allowance still reads. Under main no
+// pass reads the signals.
 func TestAPassSnapshotReadsTheReplaysSignals(t *testing.T) {
 	t.Parallel()
 	w := killsWindow(t)
@@ -201,9 +204,14 @@ func TestAPassSnapshotReadsTheReplaysSignals(t *testing.T) {
 	kills := []time.Time{clock(9, 40), clock(9, 50), clock(10, 35)}
 	for _, s := range snapshots {
 		reading, read := s.Readings[SignalKills]
-		if s.Mode != signals.Backoff || len(s.Readings) != 1 || !read || reading.Limit == nil || *reading.Limit != 2 {
-			t.Errorf("the snapshot at %s is %+v, want the back-off's mode and the kills alone, limit 2", stamp(s.At), s)
+		if s.Mode != signals.Backoff || len(s.Readings) != len(signals.Names()) || !read || reading.Limit == nil || *reading.Limit != 2 {
+			t.Errorf("the snapshot at %s is %+v, want the back-off's mode and a reading of each of the five series, the kills limited at 2", stamp(s.At), s)
 			continue
+		}
+		for name, other := range s.Readings {
+			if name != SignalKills && other.Limit != nil {
+				t.Errorf("the snapshot at %s limits %s at %v, which the run does not limit", stamp(s.At), name, *other.Limit)
+			}
 		}
 		count := 0
 		var setbacks []signals.Setback
@@ -275,21 +283,25 @@ func TestTheDeadlineIsSetMovedAndFiredAndAKillRunsNoPass(t *testing.T) {
 	}
 }
 
-// downtimeWindow is no-crossing-due's course with the daemon down from 10:30 to 10:45: a window from
-// 09:00 to 12:00 under a cap of 1, with no issue, the daemon booting at 09:00, stopping at 10:30 and
-// booting again at 10:45, and kills of a pod of no issue at 09:40, 09:50 and 10:35, recorded over the
+// killsBuilder builds a window from 09:00 to 12:00 under a cap of 1, with no issue, the daemon
+// booting at 09:00, and the kills of a pod of no issue at each moment of kills, recorded over the
 // whole span.
-func downtimeWindow(t *testing.T) Window {
+func killsBuilder(t *testing.T, kills ...time.Time) *windowBuilder {
 	b := newWindowBuilder(t, clock(9, 0), clock(12, 0))
 	b.capped(1)
 	b.boot(clock(9, 0))
+	b.killed("legion-acme-acme-1", kills...)
+	b.window.Signals = map[string][]Span{SignalKills: {{From: clock(9, 0), To: clock(12, 0)}}}
+	return b
+}
+
+// downtimeWindow is no-crossing-due's course with the daemon down from 10:30 to 10:45: killsBuilder's
+// window with the daemon stopping at 10:30 and booting again at 10:45, and kills at 09:40, 09:50 and
+// 10:35.
+func downtimeWindow(t *testing.T) Window {
+	b := killsBuilder(t, clock(9, 40), clock(9, 50), clock(10, 35))
 	b.stopped(clock(10, 30))
 	b.boot(clock(10, 45))
-	pod := "legion-acme-acme-1"
-	for i, at := range []time.Time{clock(9, 40), clock(9, 50), clock(10, 35)} {
-		b.window.Launcher = append(b.window.Launcher, LauncherLine{Time: at, Pod: pod, Text: guardKillText(100+i, "architect")})
-	}
-	b.window.Signals = map[string][]Span{SignalKills: {{From: clock(9, 0), To: clock(12, 0)}}}
 	return b.build()
 }
 
@@ -313,22 +325,11 @@ func TestADeadlineThatFallsWhileTheDaemonIsDownDoesNotFire(t *testing.T) {
 	}
 }
 
-// pausedKillsWindow is a window from 09:00 to 12:00 under a cap of 1, with no issue, the daemon
-// booting at 09:00, kills of a pod of no issue at 09:50, 10:00, 10:55 and 11:05, recorded over the
-// whole span, and the operator's pause of the project from 09:45 to 11:10.
+// pausedKillsWindow is killsBuilder's window with kills at 09:50, 10:00, 10:55 and 11:05, and the
+// operator's pause of the project from 09:45 to 11:10.
 func pausedKillsWindow(t *testing.T) Window {
-	b := newWindowBuilder(t, clock(9, 0), clock(12, 0))
-	b.capped(1)
-	b.boot(clock(9, 0))
-	pod := "legion-acme-acme-1"
-	for i, at := range []time.Time{clock(9, 50), clock(10, 0), clock(10, 55), clock(11, 5)} {
-		b.window.Launcher = append(b.window.Launcher, LauncherLine{Time: at, Pod: pod, Text: guardKillText(100+i, "architect")})
-	}
-	b.window.Signals = map[string][]Span{SignalKills: {{From: clock(9, 0), To: clock(12, 0)}}}
-	b.info(clock(9, 45), pauseBeganLine, "pause", 1, "by", "operator", "by_session", "",
-		"reason", "the operator moves the database to a larger disk", "stops", 0, "claims", []string{}, "told_controller", true)
-	b.info(clock(11, 10), pauseEndedLine, "pause", 1, "by", "operator", "by_session", "",
-		"paused_by", "operator", "paused_by_session", "", "held", 0, "told_controller", true)
+	b := killsBuilder(t, clock(9, 50), clock(10, 0), clock(10, 55), clock(11, 5))
+	b.paused(clock(9, 45), clock(11, 10))
 	return b.build()
 }
 
@@ -401,7 +402,8 @@ func TestTheReplaysTicksAreTickPasses(t *testing.T) {
 // promoteWritten), which the run must take for a writer that runs none, not for an event's pass,
 // or it drops the deadline and ACME-3 waits for the 10:50 event. Computed again at 10:40, the
 // crossing has passed, since signals.FirstChange answers only moments after the instant, so no
-// deadline would be due there and the run would drop it.
+// deadline would be due there and the run would drop it. A slot holder's turn's end there is
+// TestASlotHoldersTurnEndThatMovesNoSeriesAtADeadlinesInstantLeavesItsPass's.
 func TestATickOrATurnsEndAtADeadlinesInstantLeavesItsPass(t *testing.T) {
 	t.Parallel()
 	due := clock(10, 40)
@@ -451,6 +453,60 @@ func TestATickOrATurnsEndAtADeadlinesInstantLeavesItsPass(t *testing.T) {
 	}
 }
 
+// tickFreedBuilder builds a window from 10:00 to 14:00 under a cap of 2, the daemon booting at
+// 09:00 and ticking a minute after it and every hour: ACME-1, a root promoted at 09:05, implements
+// from 09:20 and is blocked from 09:50 by ACME-5, an open issue Legion does not run, which the
+// record's rule leaves its slot through; ACME-2, a root, holds a slot from 09:15, its architect at
+// work; ACME-3, below P0, is filed todo and handed to Legion at 09:40, with no slot free; and a pod
+// of no issue is killed at 09:30 and at each moment of kills. The idle share and the kills are
+// recorded over the whole span.
+func tickFreedBuilder(t *testing.T, kills ...time.Time) *windowBuilder {
+	b := newWindowBuilder(t, clock(10, 0), clock(14, 0))
+	b.capped(2)
+	b.boot(clock(9, 0))
+	rootThrough(b, "ACME-1", "a1", clock(9, 5), clock(9, 10), moveAt(9, 20, phase.Implementing, workflow.TriggerPlannerCompleted))
+	promotedRoot(b, clock(9, 15), "ACME-2", "a2")
+	b.file(clock(9, 40), "ACME-3", filing{Title: "Ship the ACME-3 change", Status: "todo", Rank: "a3", Labels: handedToLegion})
+	b.file(clock(9, 45), "ACME-5", filing{Title: "Agree the shelf names with the warehouse", Status: "backlog", Rank: "c5"})
+	b.edit(clock(9, 50), "ACME-1", func(issue *builtIssue) { issue.BlockedBy = []string{"ACME-5"} })
+	b.killed("legion-acme-acme-9", clock(9, 30))
+	b.killed("legion-acme-acme-9", kills...)
+	whole := []Span{{From: clock(9, 0), To: clock(14, 0)}}
+	b.window.Signals = map[string][]Span{SignalIdle: whole, SignalKills: whole}
+	return b
+}
+
+// A slot holder's turn's end that moves no series at a deadline's very instant leaves the deadline
+// as it stands (spec R11, S4), as the daemon's report that moves no series does: it runs no pass,
+// and a writer that runs no pass leaves a due deadline (signals.KeepsDue; admit's commitDeadline
+// states the rule). On tickFreedBuilder's window with a kill at 10:05 and ACME-2's turn ending at
+// 10:30, under signals with a limit of 2 kills: the 10:01 tick's pass reads 1 kill, 09:30's, under
+// the limit, takes back ACME-1's slot, which its link to ACME-5 holds, and holds the start of
+// ACME-3, below P0, as a tick holds every such start. The kill at 10:05 brings the kills to 2, which
+// holds, and sets the deadline for 10:30, when 09:30's leaves the hour. A turn's end comes before
+// the deadline's own item at one instant (itemQueue), and ACME-2's at 10:30 reads 1 kill again, as
+// the tick's pass took it, and the idle share at 0 as that pass did, ACME-2 idle for no time yet:
+// it moves no series, so it runs no pass, and the deadline fires at 10:30 and gives ACME-3 the slot
+// at the deadline's pass. Taken for a writer that may start an issue below P0 that takes a slot,
+// the edge drops the deadline, since computed again at 10:30 the crossing has passed, and ACME-3
+// waits for an event that never comes.
+func TestASlotHoldersTurnEndThatMovesNoSeriesAtADeadlinesInstantLeavesItsPass(t *testing.T) {
+	t.Parallel()
+	b := tickFreedBuilder(t, clock(10, 5))
+	b.turnEnds(clock(10, 30), "ACME-2", claim.RoleArchitect)
+	result := signalRun(t, b.build(), "signals", map[string]float64{SignalKills: 2}, 0)
+	if want := []SlotPass{{Issue: "ACME-1", At: clock(10, 1), Action: slotTake, PassKind: signals.PassTick},
+		{Issue: "ACME-3", At: clock(10, 30), Action: slotGive, PassKind: signals.PassDeadline}}; !reflect.DeepEqual(result.SlotPasses, want) {
+		t.Errorf("the slots moved %+v, want %+v", result.SlotPasses, want)
+	}
+	if want := []DeadlineEntry{
+		{Action: deadlineSet, At: clock(10, 5), Due: clock(10, 30), Signal: SignalKills},
+		{Action: deadlineFired, At: clock(10, 30), Due: clock(10, 30), Signal: SignalKills},
+	}; !reflect.DeepEqual(result.Deadlines, want) {
+		t.Errorf("the deadlines are %+v, want %+v", result.Deadlines, want)
+	}
+}
+
 // turnEdgeWindow is a window from 10:00 to 14:00 under a cap of 3, the daemon booting at 09:00:
 // ACME-1 and ACME-2 hold slots from 09:05 and 09:10, their architects idle since 09:30 and 09:55;
 // ACME-3, below P0, is filed todo and handed to Legion at 11:00, which the record does not start;
@@ -496,6 +552,165 @@ func TestAHoldersTurnStartThatMovesTheIdleHoldStartsTheRootAtThatEdge(t *testing
 	if len(gives) == 0 || gives[0] != want {
 		t.Errorf("ACME-3 was given a slot at %+v, want first %+v: the daemon runs an event's pass at the turn start that moves the idle share's hold, and the replay must too (every slot pass: %+v)",
 			gives, want, result.SlotPasses)
+	}
+}
+
+// givesOf is each slot result's passes gave issue, in their order.
+func givesOf(result RunResult, issue string) []SlotPass {
+	var gives []SlotPass
+	for _, pass := range result.SlotPasses {
+		if pass.Issue == issue && pass.Action == slotGive {
+			gives = append(gives, pass)
+		}
+	}
+	return gives
+}
+
+// S4: a replay of a recorded window gives the daemon's own decisions, and the daemon's slot
+// holder's turn edge runs a pass where any of the five series moved against what its passes took,
+// a series with no limit among them (admit's signalsMoved). On tickFreedBuilder's window with
+// ACME-2's architect idle from 09:20 to its turn from 10:10, under signals with a limit of 3 kills,
+// which its one kill never reaches, no limit on the idle share and d half an hour: the idle share
+// is 1/2 at the window's start and at the gate of the 10:01 tick's pass, ACME-1 at work and ACME-2
+// idle. The tick takes back ACME-1's slot, which its link to ACME-5 holds, and holds the start of
+// ACME-3, below P0, as a tick holds every such start, so the slot stays free. ACME-2's turn start
+// at 10:10 brings the idle share to 0, a move of more than its step against the tick's 1/2: the
+// daemon runs an event's pass there, which gives ACME-3 the free slot at 10:10. The replay must
+// too, though the idle share has no limit.
+func TestAHoldersTurnStartThatMovesASeriesWithNoLimitStartsTheRootAtThatEdge(t *testing.T) {
+	t.Parallel()
+	b := tickFreedBuilder(t)
+	b.turnEnds(clock(9, 20), "ACME-2", claim.RoleArchitect)
+	b.turnStarts(clock(10, 10), "ACME-2", claim.RoleArchitect)
+	tick, edge := clock(10, 1), clock(10, 10)
+	idle := map[time.Time]signals.Reading{}
+	result := signalRunWith(t, RunConfig{Window: b.build(), Rule: replayedRule(t, "signals"), Limits: map[string]float64{SignalKills: 3},
+		IdleAfter: 30 * time.Minute, onSnapshot: func(s signals.Snapshot) {
+			if _, read := idle[s.At]; !read {
+				idle[s.At] = s.Readings[SignalIdle]
+			}
+		}})
+	if len(result.Unlimited) != 0 {
+		t.Errorf("the run names %v with no limit, want the kills' limit in force", result.Unlimited)
+	}
+	for _, want := range []struct {
+		at    time.Time
+		share float64
+	}{{tick, 0.5}, {edge, 0}} {
+		got, read := idle[want.at]
+		switch {
+		case !read:
+			t.Errorf("no pass read the signals at %s, want one that reads the idle share %v with no limit", stamp(want.at), want.share)
+		case got.Limit != nil || !got.Value.Recorded || got.Value.Value != want.share:
+			t.Errorf("the first pass at %s read the idle share %+v, want %v with no limit", stamp(want.at), got, want.share)
+		}
+	}
+	if want := []SlotPass{{Issue: "ACME-1", At: tick, Action: slotTake, PassKind: signals.PassTick},
+		{Issue: "ACME-3", At: edge, Action: slotGive, PassKind: signals.PassEvent}}; len(result.SlotPasses) < len(want) ||
+		!reflect.DeepEqual(result.SlotPasses[:len(want)], want) {
+		t.Errorf("the slots moved %+v, want first %+v: the daemon runs an event's pass at the turn start that moves the idle share by its step, with no limit on it, and the replay must too",
+			result.SlotPasses, want)
+	}
+}
+
+// S4: the daemon compares a slot holder's turn edge with its record of changes, which its passes
+// before the window wrote, and the replay with each series' reading at the window's start, which
+// stands for them: an edge before the run's first pass that moves no series runs no pass. On
+// idleWindow under signals with a limit of 0.6 on the idle share, d an hour, ACME-2's architect's
+// turn, which stands at the window's start, ends there at 10:00. The idle share is 0 before and
+// after it, ACME-1 idle for 30 minutes and ACME-2 working until then, so no pass runs at 10:00, and
+// the run's first pass is the tick's at 10:01.
+func TestAHoldersEdgeThatMovesNoSeriesBeforeTheFirstPassRunsNone(t *testing.T) {
+	t.Parallel()
+	var passes []time.Time
+	signalRunWith(t, RunConfig{Window: idleWindow(t), Rule: replayedRule(t, "signals"), Limits: map[string]float64{SignalIdle: 0.6}, IdleAfter: time.Hour,
+		onSnapshot: func(s signals.Snapshot) { passes = append(passes, s.At) }})
+	if len(passes) == 0 || !passes[0].Equal(clock(10, 1)) {
+		t.Errorf("the run's passes read the signals at %v, want the first at 10:01, the tick's: ACME-2's turn end at 10:00 moves no series against the window's start",
+			passes)
+	}
+}
+
+// flipBackWindow is a window from 10:00 to 14:00 under a cap of 4, the daemon booting at 09:00:
+// ACME-1, ACME-2 and ACME-3 hold slots from 09:05, 09:10 and 09:15, their architects idle since
+// 09:10, 09:30 and 09:50; ACME-3's architect works from 10:20; ACME-4, below P0, is filed todo and
+// handed to Legion at 10:45; and ACME-2's architect works from 11:00. The idle share is recorded
+// over the whole span.
+func flipBackWindow(t *testing.T) Window {
+	b := newWindowBuilder(t, clock(10, 0), clock(14, 0))
+	b.capped(4)
+	b.boot(clock(9, 0))
+	promotedRoot(b, clock(9, 5), "ACME-1", "a1")
+	promotedRoot(b, clock(9, 10), "ACME-2", "a2")
+	promotedRoot(b, clock(9, 15), "ACME-3", "a3")
+	b.turnEnds(clock(9, 10), "ACME-1", claim.RoleArchitect)
+	b.turnEnds(clock(9, 30), "ACME-2", claim.RoleArchitect)
+	b.turnEnds(clock(9, 50), "ACME-3", claim.RoleArchitect)
+	b.turnStarts(clock(10, 20), "ACME-3", claim.RoleArchitect)
+	b.file(clock(10, 45), "ACME-4", filing{Title: "Ship the ACME-4 change", Status: "todo", Rank: "a4", Labels: handedToLegion})
+	b.turnStarts(clock(11, 0), "ACME-2", claim.RoleArchitect)
+	b.window.Signals = map[string][]Span{SignalIdle: {{From: clock(9, 0), To: clock(14, 0)}}}
+	return b.build()
+}
+
+// S5: what the replay compares a slot holder's turn edge with moves at each pass that moves a
+// series, as the daemon's record of changes does, so an edge that flips a hold back against the
+// last pass that moved it runs an event's pass, though the series reads as it did before that pass.
+// Under signals, d an hour:
+//   - The idle share, limited at 0.6, on flipBackWindow: it is 0 at the window's start and at the
+//     10:01 tick's pass. ACME-3's turn start at 10:20 finds ACME-1 idle an hour, a share of 1/3, a
+//     move of more than its step, and its event's pass takes 1/3, under the limit. ACME-2, idle an
+//     hour at 10:30, brings the share to 2/3, over the limit, and the deadline's pass there takes
+//     that flip. ACME-4's filing at 10:45 finds the share there, which holds its start. ACME-2's
+//     turn start at 11:00 flips the hold back, to 1/3: against the 10:30 pass the hold moved, so
+//     the daemon runs an event's pass there, which gives ACME-4 the free slot at 11:00. The replay
+//     must too, though the share is the 1/3 that the first pass to move it took.
+//   - The kills, limited at 2, on tickFreedBuilder's window with a kill at 10:05 and ACME-2's
+//     architect's turn ending at 10:15, starting again at 10:20 and ending at 10:30: the kills read
+//     1, 09:30's, at the window's start and at the 10:01 tick's pass, which takes back ACME-1's slot
+//     and holds ACME-3's start. 10:05's kill brings them to 2, which holds, and sets the deadline for
+//     10:30, when 09:30's leaves the hour. ACME-2's turn end at 10:15 finds the kills' hold moved,
+//     and its event's pass takes it and holds ACME-3. ACME-2's turn end at 10:30 comes before the
+//     deadline's own item at that instant (itemQueue) and reads the kills at 1 again: against the
+//     10:15 pass the hold flipped back, so the daemon runs an event's pass there, which gives ACME-3
+//     the free slot at 10:30. The replay must too, though the kills read as at the window's start;
+//     compared with that, the edge would run no pass, and the deadline's pass would give the slot.
+func TestAHoldersEdgeThatFlipsAHoldBackAfterAPassTookItsFlipRunsAPass(t *testing.T) {
+	t.Parallel()
+	killsCourse := func(t *testing.T) Window {
+		b := tickFreedBuilder(t, clock(10, 5))
+		b.turnEnds(clock(10, 15), "ACME-2", claim.RoleArchitect)
+		b.turnStarts(clock(10, 20), "ACME-2", claim.RoleArchitect)
+		b.turnEnds(clock(10, 30), "ACME-2", claim.RoleArchitect)
+		return b.build()
+	}
+	for _, row := range []struct {
+		signal string
+		limit  float64
+		window func(*testing.T) Window
+		probes []probed
+		root   string
+		at     time.Time
+	}{
+		{SignalIdle, 0.6, flipBackWindow, []probed{
+			valueAt(clock(10, 20), 1.0/3, "ACME-1 idle since 09:10, and ACME-3 works from 10:20"),
+			valueAt(clock(10, 45), 2.0/3, "ACME-2 idle since 09:30 too"),
+		}, "ACME-4", clock(11, 0)},
+		{SignalKills, 2, killsCourse, []probed{
+			valueAt(clock(10, 15), 2, "09:30's and 10:05's kills"),
+			valueAt(clock(10, 30), 1, "09:30's kill left the hour"),
+		}, "ACME-3", clock(10, 30)},
+	} {
+		t.Run(row.signal, func(t *testing.T) {
+			t.Parallel()
+			result := signalRun(t, row.window(t), "signals", map[string]float64{row.signal: row.limit}, time.Hour, probesOf(row.probes)...)
+			checkProbed(t, result, row.signal, row.probes)
+			gives := givesOf(result, row.root)
+			if first := (SlotPass{Issue: row.root, At: row.at, Action: slotGive, PassKind: signals.PassEvent}); len(gives) == 0 || gives[0] != first {
+				t.Errorf("%s was given a slot at %+v, want first %+v: a slot holder's edge there flips the hold of %s back against the last pass that moved it (every slot pass: %+v)",
+					row.root, gives, first, row.signal, result.SlotPasses)
+			}
+		})
 	}
 }
 

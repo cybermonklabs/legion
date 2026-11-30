@@ -19,9 +19,10 @@ import (
 // slot holders: the states its pass observer reads over the newest pass's view and the stub's
 // claims. The approvals come from the replay's copy of Dispatch. The provider's headroom, the kills
 // and the merge queue come from the load models, read at the replay's own work in flight, segment
-// starts and queue entries as the run goes (ModelReader). A slot holder's turn start or end runs a
-// pass where the series-moved pass rule says a signal moved against what the replay's passes took
-// of it (holderTurnEdge; signals.SeriesMoved states the rule), as the daemon's does. After every
+// starts and queue entries as the run goes (ModelReader). Under a rule that admits by signals the
+// run reads all five, with a limit or without one. A slot holder's turn start or end runs a pass
+// where the series-moved pass rule says one of the five moved against what the replay keeps of it
+// (holderTurnEdge; signals.SeriesMoved states the rule), as the daemon's does. After every
 // pass, at each moment a modelled signal's input changes with no pass, and at each slot holder's
 // turn start or end that runs none, the run computes the project's one deadline while the project
 // is not paused (recomputeDeadline), by the daemon's rule (signals.KeepsDue; admit's commitDeadline
@@ -115,19 +116,19 @@ func givesSuppliedLimit(model LoadModel) bool {
 //     leave out each signal whose model gives no limit (unlimited, by signal, with the model), d
 //     (idleAfter), and, by issue, the newest end of a turn the record shows before the window's
 //     start (endedBefore), which is the replay's own course up to its start;
-//   - the load models read as the run goes (models), nil where the run reads no modelled signal;
+//   - the load models read as the run goes (models), nil where the run neither admits by signals
+//     nor limits a modelled signal;
 //   - the project's default assignee from each settings event that moves it, applied up to the
 //     moment read (defaults, nextDefault), and the approvals counted when the replay's copy of
 //     Dispatch last moved them;
 //   - the moments the run writes each limited signal's value at (probes, probed so far, values);
 //   - the deadline that stands and the item of the next moment a modelled signal's input changes;
-//     armed says a pass of the daemon process now running has set the timer, and startsBelowP0
-//     whether the pass the fact being applied ran may start an issue below P0, false where it ran
-//     none (apply, observePass);
-//   - the reading of each signal with a limit in force that the newest pass's gate read (read,
-//     readSignals), and, of each, the reading of the last committed pass that moved it by the
-//     series-moved rule (taken, observePass), which a slot holder's turn edge compares with
-//     (holderTurnEdge);
+//     armed says a pass of the daemon process now running has set the timer, and startsBelowP0 is
+//     the signals.StartsBelowP0 of the pass the fact being applied ran, as its view gives it, false
+//     where it ran none (apply, observePass);
+//   - of each of the five series, what the series-moved rule compares a slot holder's turn edge
+//     with (taken; seriesMoved, holderTurnEdge): the reading at the window's start (seedTaken), and
+//     then that of each committed pass that moved it so (observePass);
 //   - each change of the deadline, and each slot each pass gave out or took back.
 type runSignals struct {
 	mode        signals.Mode
@@ -156,7 +157,6 @@ type runSignals struct {
 	input         *item
 	armed         bool
 	startsBelowP0 bool
-	read          map[string]signals.Reading
 	taken         map[string]signals.Reading
 	deadlines     []DeadlineEntry
 	passes        []SlotPass
@@ -170,13 +170,15 @@ type standingDeadline struct {
 }
 
 // setupSignals reads what the run reads of R11's signals (runSignals): its limits, d, its probes,
-// and, where it limits a modelled signal or backs off, the load models fitted on the window
+// and, where it admits by signals or limits a modelled signal, the load models fitted on the window
 // (windowInputs.models), read from the window's start. A model limits its signal where it gives a
 // limit, and, under a token limit (RunConfig.TokenLimit), where givesSuppliedLimit says it does. The
 // back-off folds the kills where the memory model limits its signal. The models read the token
 // limit only where the run limits the provider's headroom, so a run that does not limit it rests on
-// no minute modelled against it. Where the run limits the approvals, the replay's copy of Dispatch
-// reads every ask, assignee and default assignee.
+// no minute modelled against it. Where the run admits by signals or limits the approvals, the
+// replay's copy of Dispatch reads every ask, assignee and default assignee. A run that admits by
+// signals reads all five series, with a limit or without one, as its gate and its slot holders'
+// turn edges read them (readings).
 func (d *driver) setupSignals() error {
 	cfg, w := d.cfg, d.window
 	s := &runSignals{mode: d.rule.Signals, limits: maps.Clone(cfg.Limits), inForce: map[string]float64{}, unlimited: map[string]string{},
@@ -195,7 +197,7 @@ func (d *driver) setupSignals() error {
 	s.probes = slices.CompactFunc(s.probes, time.Time.Equal)
 	s.endedBefore = turnsEndedBefore(d.trace.Issues, w.From)
 	d.sig = s
-	modelled := s.mode == signals.Backoff
+	modelled := s.mode != signals.Off
 	for name := range s.limits {
 		modelled = modelled || signalModels[name] != ""
 	}
@@ -231,7 +233,7 @@ func (d *driver) setupSignals() error {
 	for name := range s.inForce {
 		s.tallies[name] = &signalTally{}
 	}
-	if _, reads := s.limits[SignalApprovals]; reads {
+	if _, reads := s.limits[SignalApprovals]; reads || s.mode != signals.Off {
 		d.shadow.readsApprovals = true
 		d.shadow.approvals.SetDefaultAssignee(w.DefaultAssignee)
 		for i, raw := range w.Settings {
@@ -249,11 +251,10 @@ func (d *driver) setupSignals() error {
 }
 
 // readSignals is the pass's snapshot of the signals (admit.Admission.UseSignals), on only under a
-// rule whose mode is not Off: the reading of each signal whose limit is in force, at the clock's
-// instant (readings), which it keeps as the newest gate's read (runSignals.read), and under the
-// back-off the setbacks it folds, under the cap the daemon process serves under as the ceiling. A
-// signal with no limit holds no start, so the pass reads no value of it. It reads the replay's own
-// state, never tx.
+// rule whose mode is not Off: the reading of each of the five series at the clock's instant
+// (readings), as the daemon's gate reads all five, and under the back-off the setbacks it folds,
+// under the cap the daemon process serves under as the ceiling. A series with no limit holds no
+// start. It reads the replay's own state, never tx.
 func (d *driver) readSignals(_ context.Context, _ pgx.Tx, _ time.Time) (signals.Snapshot, bool, error) {
 	s := d.sig
 	if s.mode == signals.Off {
@@ -261,7 +262,6 @@ func (d *driver) readSignals(_ context.Context, _ pgx.Tx, _ time.Time) (signals.
 	}
 	at := d.clock.Instant()
 	snapshot := signals.Snapshot{Mode: s.mode, At: at, Readings: d.readings(at)}
-	s.read = snapshot.Readings
 	if s.mode == signals.Backoff {
 		snapshot.Setbacks = s.models.Setbacks(at, d.cap)
 	}
@@ -271,14 +271,19 @@ func (d *driver) readSignals(_ context.Context, _ pgx.Tx, _ time.Time) (signals.
 	return snapshot, true, nil
 }
 
-// readings is the reading at at of each signal whose limit is in force, by its name, the value as
-// the replay reads it (signalValue).
+// readings is the reading at at of each of the five series, by its name: its value as the replay
+// reads it (signalValue), and its limit where one is in force, nil where none is, so that it holds
+// nothing. It is read only under a rule that admits by signals, whose run reads every series
+// (setupSignals).
 func (d *driver) readings(at time.Time) map[string]signals.Reading {
-	readings := make(map[string]signals.Reading, len(d.sig.inForce))
-	for _, name := range signals.Names() {
+	names := signals.Names()
+	readings := make(map[string]signals.Reading, len(names))
+	for _, name := range names {
+		reading := signals.Reading{Value: d.signalValue(name, at)}
 		if limit, set := d.sig.inForce[name]; set {
-			readings[name] = signals.Reading{Value: d.signalValue(name, at), Limit: &limit}
+			reading.Limit = &limit
 		}
+		readings[name] = reading
 	}
 	return readings
 }
@@ -475,11 +480,12 @@ func (d *driver) scheduleInput(at time.Time) {
 
 // holderTurnEdge is the start or end of a turn of key's worker, as the daemon's admission applies
 // intake.TurnEdge (admit's signalFactMoved), under a rule that admits by signals, where key holds a
-// slot as the newest pass left it and the project is not paused. Where a signal with a limit in
-// force moved against what the replay's passes took of it (seriesMoved), it applies the replay's
-// own HolderTurnEdge, whose pass is an event's. Otherwise it computes the deadline again as a
-// writer that runs no pass (recomputeDeadline; admit's commitDeadline states the rule). A turn of
-// an issue that holds no slot moves no series and does neither.
+// slot as the newest pass left it and the project is not paused. Where any of the five series, with
+// a limit or without one, moved against what taken keeps of it (seriesMoved), as the daemon
+// compares all five, it applies the replay's own HolderTurnEdge, whose pass is an event's.
+// Otherwise it computes the deadline again as a writer that runs no pass (recomputeDeadline;
+// admit's commitDeadline states the rule). A turn of an issue that holds no slot moves no series
+// and does neither.
 func (d *driver) holderTurnEdge(key string) error {
 	s := d.sig
 	if s.mode == signals.Off || d.paused || !d.snap.holdsSlot(key) {
@@ -494,11 +500,11 @@ func (d *driver) holderTurnEdge(key string) error {
 	return d.recomputeDeadline(false)
 }
 
-// seriesMoved is the series-moved pass rule (signals.SeriesMoved) of the signal name, reading now,
-// against the reading of the last committed pass that moved it (taken): the replay keeps no record
-// of changes, and keeps in its place, of each signal, what the daemon's pass writes there, the
-// hold and the value of the last pass that moved it so. Before any pass took a reading of it,
-// every signal moved but the provider's headroom where it holds nothing.
+// seriesMoved is the series-moved pass rule (signals.SeriesMoved) of the series name, reading now,
+// against what taken keeps of it. The replay keeps no record of changes, and keeps in its place,
+// of each series, what the rule compares with, which for the provider's headroom is its hold alone:
+// the reading at the window's start (seedTaken), and then that of the last committed pass that
+// moved the series so (observePass).
 func (s *runSignals) seriesMoved(name string, now signals.Reading) bool {
 	last, took := s.taken[name]
 	var value *signals.Value
@@ -523,15 +529,26 @@ func (d *driver) bootDropsTimer() {
 	}
 }
 
-// observePass is the pass observer of the run (admit.Admission.UsePassObserver): whether the pass
-// may start an issue below P0 (signals.StartsBelowP0 of its kind in the run's mode), which the
-// deadline the fact's apply computes reads (apply), the reading of each signal the pass's gate read
-// where the pass moved it (seriesMoved), as the daemon's pass writes its record of changes, the
-// snapshot timeline's view, and each slot the pass took back and then each it gave out, at the
-// clock's instant, with the pass's kind (run.json's slotPasses).
+// seedTaken keeps in taken the reading of each of the five series at the window's start, under a
+// rule that admits by signals, once the start state is installed (startView): the start state
+// stands for the daemon's course before the window, whose record of changes the window does not
+// hold, so a slot holder's turn edge before the run's first pass compares with it.
+func (d *driver) seedTaken() {
+	if d.sig.mode == signals.Off {
+		return
+	}
+	d.sig.taken = d.readings(d.clock.Instant())
+}
+
+// observePass is the pass observer of the run (admit.Admission.UsePassObserver): the pass's
+// signals.StartsBelowP0 as its view gives it, which the deadline the fact's apply computes reads
+// (apply); the reading of each series the pass's gate read, as the view gives it, where the pass
+// moved it (seriesMoved), as the daemon's pass writes its record of changes; the snapshot
+// timeline's view; and each slot the pass took back and then each it gave out, at the clock's
+// instant, with the pass's kind (run.json's slotPasses).
 func (d *driver) observePass(view admit.PassView) {
-	d.sig.startsBelowP0 = signals.StartsBelowP0(d.sig.mode, view.Kind)
-	for name, read := range d.sig.read {
+	d.sig.startsBelowP0 = view.StartsBelowP0
+	for name, read := range view.Readings {
 		if d.sig.seriesMoved(name, read) {
 			d.sig.taken[name] = read
 		}

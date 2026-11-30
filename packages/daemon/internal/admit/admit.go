@@ -3036,7 +3036,8 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// Whether the pass may start an issue below P0 that takes a slot (signals.StartsBelowP0), in
 	// the mode capHold decides such a start in: the rule's (record.SlotRule.SignalsMode) where the
 	// gate decides by signals, and the cap alone (signals.Off) where it does not. afterSignalPass
-	// hands it to commitDeadline, which states the rule it serves.
+	// hands it to commitDeadline, which states the rule it serves, and observePass to the pass's
+	// observer with the gate's readings (PassView).
 	mode := signals.Off
 	if gate.bySignals {
 		mode = facts.Rule.SignalsMode(gate.snapshot.Mode)
@@ -3049,7 +3050,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		if err := a.afterSignalPass(ctx, tx, gate, startsBelowP0, &moves); err != nil {
 			return 0, released, err
 		}
-		a.observePass(ctx, issues, slots, facts, rows, line, dropped, &moves, nil, kind)
+		a.observePass(ctx, issues, slots, facts, rows, line, dropped, &moves, nil, gate, startsBelowP0)
 		return 0, released, nil
 	}
 	admitted := 0
@@ -3426,7 +3427,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err := a.afterSignalPass(ctx, tx, gate, startsBelowP0, &moves); err != nil {
 		return admitted, released, err
 	}
-	a.observePass(ctx, issues, slots, facts, rows, line, dropped, &moves, promoted, kind)
+	a.observePass(ctx, issues, slots, facts, rows, line, dropped, &moves, promoted, gate, startsBelowP0)
 	return admitted, released, nil
 }
 

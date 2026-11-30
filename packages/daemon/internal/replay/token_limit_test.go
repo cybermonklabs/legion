@@ -58,9 +58,9 @@ func runFields(t *testing.T, out string) map[string]json.RawMessage {
 //
 //   - With no token limit, no minute holds a limit, so the tokens model gives no daily test only
 //     because the window records no limit of the project's own, and gives no limit for the
-//     provider: run.json's unlimited names the provider with the model, no pass reads the
-//     headroom, each probe reads it unrecorded, the run keeps no deadline and does not name
-//     assumption 49, and run.json names no token limit.
+//     provider: run.json's unlimited names the provider with the model, each pass reads the
+//     headroom with no limit, each probe reads it unrecorded, the run keeps no deadline and does
+//     not name assumption 49, and run.json names no token limit.
 //   - With a token limit of 6,000 a minute the tokens model limits the provider, whose headroom is
 //     the modelled tokens of the minute before over 6,000. At 10:31 it reads 10:30's 12,000 at the
 //     record's one issue in flight and the replay's one: 12,000 / 6,000 = 2. The tick at 10:31
@@ -96,8 +96,8 @@ func TestARunTakesTheTokenLimitWhereTheRecordHoldsNone(t *testing.T) {
 			t.Errorf("the run names the signals with no limit %v, want %v", result.Unlimited, want)
 		}
 		for _, s := range snapshots {
-			if reading, read := s.Readings[SignalProvider]; read {
-				t.Errorf("the pass at %s reads the provider's headroom %+v, which has no limit", stamp(s.At), reading)
+			if reading, read := s.Readings[SignalProvider]; !read || reading.Limit != nil {
+				t.Errorf("the pass at %s reads the provider's headroom %+v, want it read with no limit", stamp(s.At), reading)
 			}
 		}
 		why := "no minute holds a limit, and no token limit is given"

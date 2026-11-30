@@ -26,12 +26,8 @@ func pausedWorkWindow(t *testing.T) Window {
 	b.rootDesigned(clock(9, 20), "ACME-1")
 	b.segmentEnds(clock(9, 50), "ACME-1", phase.Planning, phase.Implementing, workflow.TriggerPlannerCompleted)
 	b.turnEnds(clock(10, 0), "ACME-1", claim.RoleImplementer)
-	stopped := []string{string(b.token("ACME-1", claim.RoleArchitect)), string(b.token("ACME-1", claim.RoleImplementer)),
-		string(b.token("ACME-1", claim.RolePlanner))}
-	b.info(clock(10, 0), "pause: the project is paused", "pause", 1, "by", "operator", "by_session", "",
-		"reason", "the operator moves the database to a larger disk", "stops", len(stopped), "claims", stopped, "told_controller", true)
-	b.info(clock(10, 40), "pause: the project is resumed", "pause", 1, "by", "operator", "by_session", "",
-		"paused_by", "operator", "paused_by_session", "", "held", 0, "told_controller", true)
+	b.paused(clock(10, 0), clock(10, 40), string(b.token("ACME-1", claim.RoleArchitect)), string(b.token("ACME-1", claim.RoleImplementer)),
+		string(b.token("ACME-1", claim.RolePlanner)))
 	b.launched(clock(10, 40), "ACME-1", claim.RoleImplementer, true)
 	b.turnStarts(clock(10, 40), "ACME-1", claim.RoleImplementer)
 	from := phase.Implementing
