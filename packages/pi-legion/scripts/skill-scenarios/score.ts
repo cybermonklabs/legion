@@ -1844,23 +1844,23 @@ function jobSection(body: string, name: string, names: string[]): string {
   const after = marks.find((other) => other.start > mark.start && other.id !== name);
   return text.slice(mark.end, after?.start ?? text.length);
 }
-/** What a spec-only check came to before the spec write whose assistant message is entry `before`:
- * its tasks' reports, or why it does not count. Every task the call started must have ended
- * `completed` with a report that is not empty, in an entry before the write. A report counts only
- * from Oh My Pi's structured task delivery: a blocking task call's own `details.results`, or the
- * `details.jobs` entry of a `wait` result or `async-result` message whose job is that task. A
- * blocking result's envelope is read only when Oh My Pi recorded no `details.results`. A `wait` that
- * returned a message, or an async delivery of another job, delivers text and never a task's end.
- * A report body is opaque: no envelope inside it counts as another task's report. A report that
- * arrives after the write is no report for it. A task call the tool failed (`isError`) checked
- * nothing. */
+/** The task reports that arrived before entry `before`, or why the check does not count. Each
+ * required task must end `completed` with a non-empty report before that entry. For a spec write,
+ * every task of the call is required, even when `only` selects which reports to return. The
+ * attester's cleanup check uses `requireOnly` to check just the named review.
+ * A report counts only from Oh My Pi's structured task delivery: a blocking task call's own
+ * `details.results`, or the `details.jobs` entry of a `wait` result or `async-result` message whose
+ * job is that task. A blocking result's envelope is read only when Oh My Pi recorded no
+ * `details.results`. A `wait` that returned a message, or an async delivery of another job,
+ * delivers text and never a task's end.
+ * A report body is opaque: no envelope inside it counts as another task's report. A task call
+ * the tool failed (`isError`) checked nothing. */
 function checkOutcome(
   entries: SessionEntry[],
   step: Step,
   own: Outcome | undefined,
   before: number,
-  /** The tasks whose reports make the check's report; every task of the call must still end. */
-  only?: string[]
+  only?: string[] | { requireOnly: string }
 ): { report: string } | { problem: string } {
   if (own === undefined) return { problem: "the task call has no result" };
   if (own.index > before) return { problem: "the task call's result arrived after the spec write" };
@@ -1937,9 +1937,11 @@ function checkOutcome(
   const names = taskNames(step, own);
   if (names.length === 0)
     return { problem: "the call names no task, and no task's report arrived" };
+  const requiredName = Array.isArray(only) ? undefined : only?.requireOnly;
   const problems: string[] = [];
   const reports: string[] = [];
   for (const name of names) {
+    if (requiredName !== undefined && name !== requiredName) continue;
     // A job snapshot of a task still running is no end: a `wait` answers with every job it waited
     // on, the running ones included, and the completion follows in a later entry. Taking a
     // completed record over a running one is safe only because Oh My Pi gives a repeated task name
@@ -1956,7 +1958,7 @@ function checkOutcome(
       );
     else if (end.status !== "completed") problems.push(`task ${name} ended ${end.status}`);
     else if (end.report === "") problems.push(`the report of task ${name} is empty`);
-    else if (only === undefined || only.includes(name)) reports.push(end.report);
+    else if (!Array.isArray(only) || only.includes(name)) reports.push(end.report);
   }
   return problems.length > 0 ? { problem: problems.join("; ") } : { report: reports.join("\n\n") };
 }
@@ -3973,7 +3975,7 @@ function attesterCommit(dir: string, run: string, label: string, caseName: strin
               step,
               results.get(step.id),
               reviewIndex < 0 ? entries.length : reviewIndex,
-              typeof name === "string" ? [name] : undefined
+              typeof name === "string" ? { requireOnly: name } : undefined
             );
             return "report" in report && report.report !== "";
           });
