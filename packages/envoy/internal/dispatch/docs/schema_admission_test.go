@@ -22,6 +22,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
+	"github.com/reearth/ygo/provider/websocket"
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -1289,6 +1290,84 @@ func TestARevokedPagesReconnectIsAdmittedBesideItsLateToken(t *testing.T) {
 		if config, err := service.authorizeSchemaVersion(answer.ctx, room, token); err != nil || !config.ReadOnly {
 			t.Errorf("%s = %#v, %v; want read-only", answer.what, config, err)
 		}
+	}
+}
+
+// credentialExpiredStandIn stands for api.errCredentialExpired (internal/dispatch/api/server.go),
+// the cause the API's whileCallerResolves cancels a document socket's request context with once
+// the credential the socket was admitted with expires. Package api imports this package, so a test
+// here cannot take the real cause without an import cycle; this type has the real one's shape
+// instead: an error whose CloseCode is the admission-revoked code and reason.
+type credentialExpiredStandIn struct{}
+
+func (credentialExpiredStandIn) Error() string {
+	return "the credential this socket was opened with has expired"
+}
+
+func (credentialExpiredStandIn) CloseCode() (int, string) {
+	return contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason
+}
+
+// An update that reaches the room once its socket's request context has ended is refused
+// (refuseClosedSocket), and the refusal is a *websocket.PeerClose with the code and reason of the
+// cause's CloseCode, which is found through a wrapper too. ygo closes a peer it refuses with that
+// PeerClose's code, and with 4205 for a refusal that is no PeerClose, so this pins that a page
+// refused on a revoke, a schema switch or an expired credential reads its cause's own code, the
+// one that cause's close frame carries and the page reconnects on, and never 4205. A cause with no
+// CloseCode, the plain cancel whileCallerResolves makes once a credential stops resolving, is the
+// refusal itself, and an update on a live socket is not refused.
+func TestSchemaAdmissionRefusesAClosedSocketsUpdateWithItsCausesCloseCode(t *testing.T) {
+	t.Parallel()
+	revoked := &websocket.PeerClose{Code: contracts.DocumentAdmissionRevokedCloseCode, Reason: contracts.DocumentAdmissionRevokedCloseReason}
+	for _, row := range []struct {
+		name string
+		// live leaves the socket's context live; otherwise the context is cancelled with cause,
+		// and a nil cause cancels it with none, so its cause reads context.Canceled.
+		live  bool
+		cause error
+		// want is the PeerClose the refusal must be, or nil where the refusal is the raw cause.
+		want *websocket.PeerClose
+	}{
+		{name: "errSchemaRevoked", cause: errSchemaRevoked, want: revoked},
+		{
+			name:  "schemaSwitchClose",
+			cause: schemaSwitchClose{reason: "the schema this process serves moved"},
+			want:  &websocket.PeerClose{Code: documentSchemaCloseCode, Reason: contracts.DocumentSchemaCloseReason},
+		},
+		{
+			name:  "api.errCredentialExpired wrapped once",
+			cause: fmt.Errorf("close the document socket: %w", credentialExpiredStandIn{}),
+			want:  revoked,
+		},
+		{name: "a cancel with no cause"},
+		{name: "a live context", live: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancelCause(context.Background())
+			defer cancel(nil)
+			if !row.live {
+				cancel(row.cause)
+			}
+			got := refuseClosedSocket(ctx)
+			switch {
+			case row.live:
+				if got != nil {
+					t.Fatalf("an update on a live socket was refused with %T %v, want no refusal", got, got)
+				}
+			case row.want != nil:
+				refusal, ok := got.(*websocket.PeerClose)
+				if !ok || refusal == nil || refusal.Code != row.want.Code || refusal.Reason != row.want.Reason {
+					t.Fatalf("an update on a socket cancelled with %q was refused with %T %v, want a *websocket.PeerClose with %d %q",
+						row.cause, got, got, row.want.Code, row.want.Reason)
+				}
+			default:
+				var refusal *websocket.PeerClose
+				if !errors.Is(got, context.Canceled) || errors.As(got, &refusal) {
+					t.Fatalf("an update on a socket cancelled with no cause was refused with %T %v, want the raw cause %v and no *websocket.PeerClose",
+						got, got, context.Canceled)
+				}
+			}
+		})
 	}
 }
 
