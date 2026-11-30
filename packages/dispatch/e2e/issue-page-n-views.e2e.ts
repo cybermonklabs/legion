@@ -19,6 +19,7 @@ import {
 } from "../web/src/features/issue-page/content-column";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
+  ANSWER_LINES,
   CONTROL_LABELS,
   NODE_TYPE_NAMES,
   PRESET_NAMES,
@@ -49,12 +50,17 @@ import { expect, type Locator, type Page, type Route, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 
 // c-view-waiting. Hold the view's real API requests before opening its address. The
-// assertion of the status is the first reading of the view, not a wait for any row.
-// SLOW(>=2s): eight opens of a seeded issue's views, four of them with a refused first read; at
-// part N's head CI measured this file's two rows at 19.4 s and 27.8 s (run 46166328701, chromium).
+// assertion of the status is the first reading of the view, not a wait for any row. Threads
+// waits for All's three pages and for the reads of its rows' marks; of those the reader's login
+// is the app's sign-in check, which the app answers before it draws any page (`AuthGate`), so the
+// row holds the other three: the reader's unread replies, the reader's state and the issue's
+// events.
+// SLOW(>=2s): ten opens of a seeded issue's views, five of them with a refused first read; at
+// part N's head, before Threads joined it, CI measured this file's two rows at 19.4 s and 27.8 s
+// (run 46166328701, chromium).
 test("a view that waits for its reads says what it waits for", async ({ browser }) => {
-  // Eight cold opens of a seeded issue, including four first-read failures with query retries.
-  test.setTimeout(120_000);
+  // Ten cold opens of a seeded issue, including five first-read failures with query retries.
+  test.setTimeout(150_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
     const issue = `/api/v1/issues/${seeded.key}`;
     const spec = `/api/v1/artifacts/${seeded.specArtifactId}/blocks`;
@@ -64,6 +70,11 @@ test("a view that waits for its reads says what it waits for", async ({ browser 
     const results = `${issue}/results`;
     const decisions = `${issue}/decisions`;
     const asks = `${issue}/asks`;
+    const comments = `${issue}/comments`;
+    const messages = `${issue}/messages`;
+    const events = `${issue}/events`;
+    const replies = "/api/v1/me/replies";
+    const state = "/api/v1/me/state";
     const views = [
       {
         body: "[data-spec-body]",
@@ -97,6 +108,14 @@ test("a view that waits for its reads says what it waits for", async ({ browser 
         reads: [decisions, asks],
         ready: '[data-decisions-part="open_questions"] [data-node-row]',
         view: "decisions",
+      },
+      {
+        body: "[data-thread-list]",
+        failed: ANSWER_LINES.threads_unreadable,
+        loading: "Loading the threads…",
+        reads: [comments, messages, asks, replies, state, events],
+        ready: "[data-thread-row]",
+        view: "threads",
       },
     ] as const;
     for (const { body, failed, loading, reads, ready, view } of views) {
