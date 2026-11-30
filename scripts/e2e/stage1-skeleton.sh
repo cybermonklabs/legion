@@ -280,7 +280,12 @@ jq '{name, version}' "$root/packages/pi-envoy/package.json" >"$plugins/pi-envoy/
 # python3 shim, in a mise-activated environment, put that environment's PATH in front of the
 # entries put first, so the daemon held-port.py starts would find that environment's tmux before
 # the real one put first above.
-pane_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$PATH")
+# Each daemon's PATH leads with the launcher directory under that daemon's own state directory,
+# which boot holds every tmux daemon's PATH to (legion_path, lib/rig.sh): the directory is the
+# daemon's to write at its first boot, and nothing here makes it. Step 2's daemon has a state
+# directory of its own, so it has a PATH of its own.
+pane_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/state")")
+retry_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/retry-state")")
 
 # Beyond what boot needs, the file plants what the state's `settings` must show and must not
 # (LEGION-791): a review_round_cap the default would not answer, a github_apps block whose
@@ -403,7 +408,7 @@ s#^port: .*#port: $retry_port#
 s#^postgres_dsn: .*#postgres_dsn: postgres://$pg_login@127.0.0.1:$proxy_port/$pg_database?sslmode=disable#
 s#^state_dir: .*#state_dir: $work/retry-state#
 EOF
-start_kept retry_daemon retry_keeper LEGION_LISTEN_FD -- "${pane_home[@]}" "$work/legion" start --config "$work/retry.yaml"
+start_kept retry_daemon retry_keeper LEGION_LISTEN_FD -- "${retry_home[@]}" "$work/legion" start --config "$work/retry.yaml"
 pid=$retry_daemon_pid
 # The two helpers read the daemon's port from $port; the assignment before each call names this
 # daemon's for that call alone.

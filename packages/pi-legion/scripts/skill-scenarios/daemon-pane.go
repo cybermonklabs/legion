@@ -28,7 +28,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -139,16 +138,18 @@ type paneRequest struct {
 	// GHToken is the GitHub token the rig stands in for the claim's App token: it is rendered
 	// into the claim's gh bundle (runtime.GHConfigDir), the one directory of rigOwner, which the
 	// pane's GH_CONFIG_DIR names, as the daemon's tmux runtime writes it at spawn; the pane's
-	// LEGION_GH_PATH is realGH's: GHPath when the rig names one, else the first gh on Path,
-	// refused when that is a script, as the daemon resolves it at boot. "" is a daemon
-	// with no GitHub credential: no files, and no gh variable on the pane.
+	// LEGION_GH_PATH is realGH's: GHPath when the rig names one, else the first gh on the
+	// daemon's PATH past its launcher directory, refused when that is a script, as the daemon
+	// resolves it at boot. "" is a daemon with no GitHub credential: no files, and no gh
+	// variable on the pane.
 	GHToken string `json:"ghToken"`
-	// Path is the PATH the daemon would start under; the pane's PATH is it behind the pane's
-	// launcher directory (workerbin.Path).
-	Path string `json:"path"`
+	// Environ is the environment the daemon itself was started under, each entry NAME=value, as
+	// the caller's own `os.Environ()` spells it. The pane inherits it less the names Legion owns
+	// (tmux.PaneEnvironment), its PATH included, which is where the pane's PATH comes from.
+	Environ []string `json:"environ"`
 	// GHPath is the real gh the rig names for the pane, as an operator names one with
 	// LEGION_GH_PATH: its recording stand-in. "" is the daemon's own resolution, the first gh on
-	// Path, refused when that is a script.
+	// the daemon's PATH past its launcher directory, refused when that is a script.
 	GHPath string `json:"ghPath"`
 	// SystemPrompt asks for the pane's system prompt, composed from the role prompts the daemon
 	// module embeds and written to the claim's prompt file under StateDir, as a pane's launch
@@ -157,7 +158,9 @@ type paneRequest struct {
 }
 
 type paneResponse struct {
-	// Env is every variable the daemon tells the pane, PATH included.
+	// Env is the pane's whole environment: what it inherits from the daemon (Environ less the
+	// names Legion owns, tmux.PaneEnvironment) and every variable the runtime tells it, PATH
+	// included.
 	Env map[string]string `json:"env"`
 	// SystemPromptArgument is the pane's one --append-system-prompt argument, as shell text: the
 	// flag and the path of the file the prompt was written to; "" without SystemPrompt.
@@ -176,19 +179,22 @@ func pane() error {
 	if err != nil {
 		return err
 	}
+	// What the pane inherits from the daemon: the daemon's own environment less the names Legion
+	// owns, which is the daemon's own answer (tmux.PaneEnvironment), run against each label's
+	// checkout of the daemon module. The daemon's PATH is in it, since a pane's PATH is the
+	// daemon's.
+	env := tmux.PaneEnvironment(req.Environ, req.StateDir)
 	ghRoot, gh := "", ""
 	if req.GHToken != "" {
-		// ghconfig's one writer of a role's gh bundle, so the rig's directory is the daemon's layout;
-		// the App label and expiry only feed the runtime's log lines, which the rig does not write. The
-		// rig's project serves one repository of one owner, so its bundle holds that owner's directory
-		// alone, where a daemon serving more holds a `<owner>/<repo>` directory beside it per sibling
-		// repository.
+		// The rig's project serves one repository of one owner, so its bundle holds that owner's
+		// directory alone, where a daemon serving more holds a `<owner>/<repo>` directory beside
+		// it per sibling repository. The root is the daemon's own layout (runtime.GHConfigDir),
+		// and the files are the daemon's own renderings (writeGHBundle).
 		ghRoot = runtime.GHConfigDir(req.StateDir, token)
-		bundle := ghconfig.Bundle{Default: rigOwner, Dirs: map[string]ghconfig.Rendered{rigOwner: ghconfig.Render(req.GHToken, "", time.Time{})}}
-		if _, err := ghconfig.WriteBundle(ghRoot, bundle); err != nil {
+		if err := writeGHBundle(ghRoot, req.GHToken); err != nil {
 			return fmt.Errorf("write the claim's gh files: %w", err)
 		}
-		if gh, err = realGH(req.GHPath, req.Path); err != nil {
+		if gh, err = realGH(req.GHPath, env["PATH"], req.StateDir); err != nil {
 			return err
 		}
 	}
@@ -200,7 +206,13 @@ func pane() error {
 	if err != nil {
 		return err
 	}
-	res := paneResponse{Env: map[string]string{"PATH": workerbin.Path(req.Path, req.StateDir)}}
+	// The launcher directory leads the pane's PATH, as it leads the daemon's own, which the
+	// daemon's boot refuses to start without (tmux.CheckLauncherFirst): on such a PATH this is
+	// the identity. It is this program's own copy of that rule, since the rig runs it against
+	// each label's checkout of the daemon module, an older one among them, whose runtime put the
+	// directory there itself.
+	env["PATH"] = workerbin.Path(env["PATH"], req.StateDir)
+	res := paneResponse{Env: env}
 	for _, variable := range variables {
 		name, value, _ := strings.Cut(variable, "=")
 		res.Env[name] = value
@@ -227,32 +239,68 @@ const (
 	rigDefaultBranch = "trunk"
 )
 
+// writeGHBundle writes the claim's gh bundle under root for the rig's one owner, as the daemon
+// writes one directory of a bundle (ghconfig.Write): the root and the owner's directory 0700,
+// and the owner's two gh files, the daemon's own renderings, 0600, which is the claim's alone to
+// read. It is this program's own copy, since the daemon's writers take a pane user's modes in
+// this checkout and took none in an older label's, and one program runs against both.
+func writeGHBundle(root, token string) error {
+	dir := ghconfig.Dir(root, rigOwner)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	for _, made := range []string{root, dir} {
+		if err := os.Chmod(made, 0o700); err != nil {
+			return err
+		}
+	}
+	for name, content := range map[string]string{ghconfig.ConfigFile: ghconfig.Config, ghconfig.HostsFile: ghconfig.Hosts(token)} {
+		file := filepath.Join(dir, name)
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			return err
+		}
+		// A file an earlier run of the rig left keeps its own mode through a write, so the mode
+		// is set after it.
+		if err := os.Chmod(file, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // realGH is the real gh the pane is told as LEGION_GH_PATH: named, the gh the rig names (its
 // stand-in, as an operator's LEGION_GH_PATH is taken as given), else the daemon's resolution at
-// boot, the first executable gh on path, refused when it is a script (daemon.RefuseScriptGH's
-// rule). It is this program's own copy, since the rig runs it against each label's checkout of the
-// daemon module, an older one among them.
-func realGH(named, path string) (string, error) {
+// boot, the first executable gh on path past the launcher directory under stateDir, refused when
+// it is a script (daemon.RefuseScriptGH's rule). The launcher directory is passed over because
+// what it holds is the daemon's own `legion gh` wrapper, which would run `legion gh` again
+// (daemon's resolveTool), and that directory leads the daemon's PATH. It is this program's own
+// copy, since the rig runs it against each label's checkout of the daemon module, an older one
+// among them.
+func realGH(named, path, stateDir string) (string, error) {
 	if named != "" {
 		if info, err := os.Stat(named); err != nil || !filepath.IsAbs(named) || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
 			return "", fmt.Errorf("the rig's gh %q is not an absolute executable path", named)
 		}
 		return named, nil
 	}
+	launcher := workerbin.LauncherDir(stateDir)
 	for _, dir := range filepath.SplitList(path) {
+		if filepath.Clean(dir) == launcher {
+			continue
+		}
 		gh := filepath.Join(dir, "gh")
 		if info, err := os.Stat(gh); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
 			head, err := firstBytes(gh, 2)
 			if err != nil {
-				return "", fmt.Errorf("read %s, the first gh on the daemon's PATH: %w", gh, err)
+				return "", fmt.Errorf("read %s, the first gh on the daemon's PATH past its launcher directory: %w", gh, err)
 			}
 			if string(head) == "#!" {
-				return "", fmt.Errorf("the first gh on the daemon's PATH, %s, is a script, not the real gh, which the daemon refuses to boot on", gh)
+				return "", fmt.Errorf("the first gh on the daemon's PATH past its launcher directory, %s, is a script, not the real gh, which the daemon refuses to boot on", gh)
 			}
 			return gh, nil
 		}
 	}
-	return "", fmt.Errorf("no gh on the daemon's PATH %q: the daemon resolves the real gh every pane's `legion gh` runs at boot", path)
+	return "", fmt.Errorf("no gh on the daemon's PATH %q past its launcher directory: the daemon resolves the real gh every pane's `legion gh` runs at boot", path)
 }
 
 // firstBytes is up to n bytes from the start of path.

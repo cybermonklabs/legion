@@ -542,24 +542,25 @@ procs_naming() {
 }
 
 # run_marks are the variables that mark a process as one of a stage proof's run, each naming the
-# run's scratch directory: LEGION_E2E_RUN, which the run exports once its transcript runs, so every
-# program it execs after carries it, and XDG_CONFIG_HOME, for the processes whose environment the
-# daemon builds from its allow-list (a pane's, paneEnvAllowList in
-# packages/daemon/internal/runtime/tmux/environment.go), which carries no variable of the run's own
-# but has its XDG directories moved under the daemon's state directory, which the run puts under its
-# scratch directory. A person's shell working in that directory, or a `tail -f` of a file there,
-# carries neither, whatever its working directory or command line, so no sweep ends it. Nor does a
-# fork of the driver that execs nothing, a background subshell, group or function (`( … ) &`,
-# `pane_watcher &`): its /proc/<pid>/environ is the driver's environment at the driver's own exec,
-# which an `export` does not rewrite, so no sweep sees it, and each is stopped by the pid it had
-# when it started, and ends of itself once the driver has gone where its loop reads `kill -0 "$$"`.
+# run's scratch directory. There is one: LEGION_E2E_RUN, which the run exports once its transcript
+# runs, so every program it execs after carries it, and which each proof that starts a tmux daemon
+# also names in `runtime.tmux.pane_env`, so every pane carries it too. A pane inherits the
+# daemon's own environment less the names Legion owns, LEGION_* among them (PaneEnvironment,
+# packages/daemon/internal/runtime/tmux/environment.go), so the daemon's own mark reaches no pane
+# by inheritance: the operator's pane variable is what puts it there. A person's shell working in
+# the run's directory, or a `tail -f` of a file there, carries none, whatever its working
+# directory or command line, so no sweep ends it. Nor does a fork of the driver that execs nothing,
+# a background subshell, group or function (`( … ) &`, `pane_watcher &`): its /proc/<pid>/environ
+# is the driver's environment at the driver's own exec, which an `export` does not rewrite, so no
+# sweep sees it, and each is stopped by the pid it had when it started, and ends of itself once the
+# driver has gone where its loop reads `kill -0 "$$"`.
 # They are: claude-backend-tmux.sh's, stage3-devbox-workflow.sh's and stage3-4b13b-acceptance.sh's
 # pane_watcher (watcher_pid), stage3-4b13b-acceptance.sh's instructor (instructor_pid),
 # stage4b-sandbox-tree.sh's watch_raw pod and event watches (watch_pid, events_pid), its node-memory
 # and interests samplers (sampler_pid, interests_pid) and its pod_shape_watcher (shape_pid),
 # lib/github-apps.sh's token refresher (app_token_refresher) and lib/bridge-tunnel.sh's watchdog
 # (bridge_watchdog_pid).
-run_marks=(LEGION_E2E_RUN XDG_CONFIG_HOME)
+run_marks=(LEGION_E2E_RUN)
 
 # marked_processes DIR prints `PID START` for every process still alive that carries the mark of the
 # run whose scratch directory is DIR (run_marks, procs_naming). It fails with 2, saying why, when

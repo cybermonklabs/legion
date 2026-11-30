@@ -21,25 +21,37 @@ const home = path.join(rig, "caller-home");
 
 // A pane's jj and its git are the launcher directory's jj and git wrappers where the daemon's boot
 // writes each, and the first jj and the first git on its PATH otherwise. Its gh is the launcher
-// directory's wrapper over the real gh the daemon resolves on its PATH at boot: the inherited PATH
-// holds a stand-in gh, the one tool the daemon needs on it for the pane to be built. It reads as a
-// compiled program (no `#!` line), since the daemon refuses a script as the first gh on PATH.
-// Both bins are staged in a hook, below the one the reservation above registered: a run that
-// selects no row of this file makes neither, and the run directory itself is never made.
+// directory's wrapper over the real gh the daemon resolves at boot: the first gh on its own PATH
+// past that directory, which the inherited PATH holds as a stand-in — the one tool the daemon
+// needs on it for the pane to be built. It reads as a compiled program (no `#!` line), since the
+// daemon refuses a script there. The launcher directory itself holds a gh too, the `legion gh`
+// wrapper a daemon's boot writes, which is a script: a resolution that did not pass over that
+// directory would refuse every boot.
+// The three bins are staged in a hook, below the one the reservation above registered: a run that
+// selects no row of this file makes none of them, and the run directory itself is never made.
+const launcherBin = path.join(rig, "state", "bin");
 const outerBin = path.join(rig, "outer-bin");
 const scriptBin = path.join(rig, "script-bin");
 beforeAll(() => {
+  mkdirSync(launcherBin, { recursive: true });
+  writeFileSync(path.join(launcherBin, "gh"), "#!/bin/sh\nexec legion gh \"$@\"\n", { mode: 0o700 });
   mkdirSync(outerBin);
   writeFileSync(path.join(outerBin, "gh"), "\x7fELF\x02\x01\x01\x00", { mode: 0o700 });
   mkdirSync(scriptBin);
   writeFileSync(path.join(scriptBin, "gh"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
 });
-/** The caller's model keys: random, as real ones are. Two reach the worker, one must not. */
+/** The caller's model keys: random, as real ones are. None reaches the pane: each is
+ * credential-shaped, and a key reaches a pane as a file (`provider_keys`), never by inheritance. */
 const ANTHROPIC_KEY = fixtureSecret("anthro");
 const GEMINI_KEY = fixtureSecret("gemini");
 const OPENAI_KEY = fixtureSecret("openai");
+// The environment the daemon itself was started under, which is the operator's own. Its PATH leads
+// with the daemon's launcher directory, as a tmux daemon's PATH must: boot refuses one that does
+// not (`tmux.CheckLauncherFirst`).
 const inherited = {
   HOME: home,
+  LANG: "C.UTF-8",
+  XDG_CONFIG_HOME: path.join(home, ".config"),
   ANTHROPIC_API_KEY: ANTHROPIC_KEY,
   GEMINI_API_KEY: GEMINI_KEY,
   OPENAI_API_KEY: OPENAI_KEY,
@@ -48,7 +60,7 @@ const inherited = {
   GH_TOKEN: fixtureSecret("gh"),
   GH_CONFIG_DIR: "/outer/gh",
   LEGION_GH_PATH: "/outer/gh-binary",
-  PATH: `${outerBin}:/usr/bin`,
+  PATH: `${launcherBin}:${outerBin}:/usr/bin`,
   OMP_SESSION_EXCLUSIVE: "1",
 };
 
@@ -62,7 +74,7 @@ const inherited = {
 const DAEMON_PANE_GUARD_MS = 1_215_000;
 
 test.skipIf(skip)(
-  "strips an inherited Anthropic key and GitHub token, and gives the pane the claim's gh files and no grant file",
+  "gives the pane the daemon's own environment less what Legion owns, the claim's gh files and no grant file",
   async () => {
     const workerEnv = (
       await workerPane(
@@ -73,7 +85,11 @@ test.skipIf(skip)(
       )
     ).env;
 
+    // Every model key of the caller's is credential-shaped, so none is inherited: a pane is given
+    // a key as a file it reads (`provider_keys`), never as a value.
     expect(workerEnv).not.toHaveProperty("ANTHROPIC_API_KEY");
+    expect(workerEnv).not.toHaveProperty("GEMINI_API_KEY");
+    expect(workerEnv).not.toHaveProperty("OPENAI_API_KEY");
     expect(workerEnv).not.toHaveProperty("LEGION_GRANT");
     expect(workerEnv).not.toHaveProperty("DISPATCH_TOKEN");
     // The daemon names no grant file on a pane: the `legion` tool mints its grants in-process, and
@@ -87,13 +103,17 @@ test.skipIf(skip)(
     // (daemon-pane.go's rigOwner), which the pane's addressing names.
     const ghConfigDir = `${ghRoot}/example`;
     expect(workerEnv).toMatchObject({
-      GEMINI_API_KEY: GEMINI_KEY,
-      OPENAI_API_KEY: OPENAI_KEY,
-      PATH: `${rig}/state/bin:${outerBin}:/usr/bin`,
+      // What the caller's own environment holds and Legion does not own reaches the pane
+      // unchanged, its locale and its XDG base directories among it: the runtime moves none of
+      // them and puts nothing in front of PATH, whose launcher directory is the caller's own.
+      LANG: "C.UTF-8",
+      XDG_CONFIG_HOME: path.join(home, ".config"),
+      HOME: home,
+      PATH: `${launcherBin}:${outerBin}:/usr/bin`,
       // The caller's own token and directory never reach the pane: the daemon's pane sets the
       // three token variables empty beside the claim's gh bundle, so gh reads the files and
-      // nothing else, and its wrapper runs the real gh the daemon found on its PATH, not the
-      // caller's.
+      // nothing else, and its wrapper runs the real gh the daemon found on its PATH past the
+      // launcher directory, not the caller's and not that directory's own `legion gh` wrapper.
       GH_CONFIG_DIR: ghConfigDir,
       LEGION_GH_OWNERS_DIR: ghRoot,
       LEGION_GH_PATH: path.join(outerBin, "gh"),
@@ -102,7 +122,6 @@ test.skipIf(skip)(
       GH_HOST: "",
       LEGION_ISSUE: "LWEVAL-1",
       LEGION_ROLE: "tester",
-      XDG_CONFIG_HOME: `${rig}/state/home/.config`,
     });
     // The claim's gh bundle holds the rig's token in gh's own migrated shape, readable by the pane
     // alone, as the daemon's tmux runtime writes it.
@@ -211,20 +230,20 @@ test.skipIf(skip)(
   DAEMON_PANE_GUARD_MS
 );
 
-// The daemon refuses a script as the first gh on its PATH (a gh wrapper would answer in place of
-// the claim's App token), and so does the rig's reading of it; a gh the rig names, as an operator
-// names one with LEGION_GH_PATH, is the pane's real gh whatever it is, which is how the rig hands
-// panes its recording stand-in.
+// The daemon refuses a script as the first gh on its PATH past its launcher directory (a gh
+// wrapper would answer in place of the claim's App token), and so does the rig's reading of it; a
+// gh the rig names, as an operator names one with LEGION_GH_PATH, is the pane's real gh whatever
+// it is, which is how the rig hands panes its recording stand-in.
 test.skipIf(skip)(
-  "refuses a script as the first gh on PATH and takes the gh the rig names",
+  "refuses a script as the first gh on PATH past the launcher directory and takes the gh the rig names",
   async () => {
     const claim = { project: "skillsrig", issue: "LWEVAL-1", role: "tester" } as const;
     const launch = { rig, port: 13399, profile: "rig-profile" };
-    const shimmed = { ...inherited, PATH: `${scriptBin}:${outerBin}:/usr/bin` };
+    const shimmed = { ...inherited, PATH: `${launcherBin}:${scriptBin}:${outerBin}:/usr/bin` };
     await expect(
       workerPane(launch, shimmed, claim, { daemonModule: DAEMON_MODULE })
     ).rejects.toThrow(
-      `the first gh on the daemon's PATH, ${path.join(scriptBin, "gh")}, is a script`
+      `the first gh on the daemon's PATH past its launcher directory, ${path.join(scriptBin, "gh")}, is a script`
     );
     const named = (
       await workerPane(launch, shimmed, claim, {

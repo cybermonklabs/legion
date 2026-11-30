@@ -285,6 +285,18 @@ review_round_cap: 3
 # the default of 8 wakes a minute every wake after the first would spend those waits queueing.
 worker_wakes_per_minute: 0
 instructions: $work/instructions.md
+# What every pane is told beyond what it inherits from the daemon: the run's mark, which the
+# sweep reads the run's processes by (run_marks, lib/process-tree.sh), since a pane inherits no
+# LEGION_* name of the daemon's, and the four XDG base directories under the state directory,
+# where an agent's configuration, cache, data and state are the run's rather than the operator's.
+runtime:
+  tmux:
+    pane_env:
+      LEGION_E2E_RUN: "$work"
+      XDG_CONFIG_HOME: "$state/home/.config"
+      XDG_CACHE_HOME: "$state/home/.cache"
+      XDG_DATA_HOME: "$state/home/.local/share"
+      XDG_STATE_HOME: "$state/home/.local/state"
 $(<"$work/github-apps.yaml")
 EOF
 }
@@ -299,11 +311,12 @@ start_daemon() {
     write_legion_config
   fi
   # HOME, OMP_PROFILE and PATH are the daemon's alone, set by its env, not the held-port helper's
-  # that runs it.
+  # that runs it. The PATH leads with the launcher directory under the state directory, which
+  # boot refuses to start without (legion_path, lib/rig.sh), and every pane inherits it.
   start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u NATS_DAEMON_NKEY_SEED -u NATS_DAEMON_NKEY_SEED_FILE \
     -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" HOME="$omp_home" OMP_PROFILE="$profile" \
-    PATH="$(dirname "$real_gh"):$work/realtmux:$PATH" "$work/legion" start --config "$work/legion.yaml"
+    PATH="$(legion_path "$state" "$(dirname "$real_gh"):$work/realtmux:$PATH")" "$work/legion" start --config "$work/legion.yaml"
   await_start daemon "$daemon_pid" 180 "the Go daemon to answer /healthz" \
     curl -fsS --max-time 5 "http://127.0.0.1:$port_daemon/healthz"
 }
@@ -650,9 +663,10 @@ require_process_tree
 # every pane, and no pane would be checked.
 declare -F environ_laid_out >/dev/null || fail "ACCEPT_ROOT's scripts/e2e/lib/process-tree.sh ($root) predates environ_laid_out: point ACCEPT_ROOT at a checkout that has it"
 real_gh=$(mise which gh) || fail "mise has no gh"
-# The real tmux comes after the real gh on the daemon's PATH: the tmux runtime runs tmux with the
-# pane allow-list alone, where a shimmed tmux, run from a directory under the operator's real
-# HOME, finds that HOME's mise config untrusted and exits 1 (lib/rig.sh, real_bin_path).
+# The real tmux comes after the real gh on the daemon's PATH, both behind its launcher directory:
+# the daemon runs the first tmux on that PATH past the launcher directory, under the pane
+# environment, where a shimmed tmux, run from a directory under the operator's real HOME, finds
+# that HOME's mise config untrusted and exits 1 (lib/rig.sh, real_bin_path).
 real_tmux=$(mise which tmux) || fail "mise has no tmux"
 mkdir -p "$work/realtmux"
 ln -sfn "$real_tmux" "$work/realtmux/tmux"

@@ -244,12 +244,15 @@ argv0() {
 incarnation_of() { incarnation_pid "$(jq -r '.locator.incarnation // empty' <<<"$1")"; }
 # start_daemon: the main daemon, in the background, its log appended to daemon.log, on a copy of the
 # socket its keeper holds (below). HOME and OMP_PROFILE select the run's isolated profile for the
-# plugin gate and — through the pane allow-list — every pane. Each poll has a timeout: until the
-# daemon serves, the kept port queues a request unanswered instead of refusing it.
+# plugin gate and every pane, which inherits the daemon's own environment. Its PATH leads with the
+# launcher directory under its state directory, which boot holds every tmux daemon's PATH to
+# (tmux.CheckLauncherFirst; legion_path, lib/rig.sh, which this script does not source): every
+# pane's gh, git and jj are the wrappers the daemon writes there. Each poll has a timeout: until
+# the daemon serves, the kept port queues a request unanswered instead of refusing it.
 start_daemon() {
   echo "=== boot at $(date -u +%FT%TZ)" >>"$daemon_log"
   python3 "$held_port" exec --from "$work/daemon.sock" --fd-env LEGION_LISTEN_FD -- \
-    env -u LEGION_OMP_PATH HOME="$omp_home" OMP_PROFILE="$profile" PATH="$work/realbin:$PATH" "$work/legion" start --config "$work/legion.yaml" >>"$daemon_log" 2>&1 &
+    env -u LEGION_OMP_PATH HOME="$omp_home" OMP_PROFILE="$profile" PATH="$state/bin:$work/realbin:$PATH" "$work/legion" start --config "$work/legion.yaml" >>"$daemon_log" 2>&1 &
   daemon_pid=$!
   record_start "$daemon_pid" || true
   until_true 180 "the daemon to answer /healthz" curl -fs --max-time 5 "http://127.0.0.1:$port/healthz"
@@ -272,7 +275,7 @@ stop_daemon() {
 # expect_refusal NAME PATTERN: `legion start` must refuse, printing PATTERN.
 expect_refusal() {
   local out=$work/refusal-$1.log st=0
-  env -u LEGION_OMP_PATH HOME="$omp_home" OMP_PROFILE="$profile" PATH="$work/realbin:$PATH" timeout 300 "$work/legion" start --config "$work/legion.yaml" >"$out" 2>&1 || st=$?
+  env -u LEGION_OMP_PATH HOME="$omp_home" OMP_PROFILE="$profile" PATH="$state/bin:$work/realbin:$PATH" timeout 300 "$work/legion" start --config "$work/legion.yaml" >"$out" 2>&1 || st=$?
   [ "$st" != 0 ] || fail "legion start was not refused (exit 0)"
   [ "$st" != 124 ] || fail "legion start neither refused nor served within 300s"
   grep -qF "$2" "$out" || fail "the refusal (exit $st) does not say \"$2\": $(grep -v '^{' "$out" | head -3)"
@@ -287,10 +290,11 @@ done
 [ "$model_route" != gateway ] || command -v hawk-token >/dev/null || fail "hawk-token is required under LEGION_E2E_MODEL_ROUTE=gateway"
 mkdir -p "$state" "$work/xdg" "$work/tmux" "$work/stub"
 make_omp_home "$omp_home"
-# Every daemon of the run starts with the real tmux first on its PATH: the tmux runtime looks tmux
-# up on the pane PATH and runs it with the pane allow-list alone, where a shimmed tmux, run
-# from a directory under the operator's real HOME, finds that HOME's mise config untrusted and exits 1
-# (lib/rig.sh, real_bin_path, which this script does not source).
+# Every daemon of the run starts with the real tmux first on its PATH behind the launcher
+# directory: the daemon runs the tmux LEGION_TMUX_PATH names, else the first tmux on its own PATH
+# past that directory, and it runs it under the pane environment, whose HOME is the run's own,
+# where a shimmed tmux, run from a directory under the operator's real HOME, finds that HOME's
+# mise config untrusted and exits 1 (lib/rig.sh, real_bin_path, which this script does not source).
 real_tmux=$(mise which tmux) || fail "mise has no tmux"
 mkdir -p "$work/realbin"
 ln -sfn "$real_tmux" "$work/realbin/tmux"
@@ -438,6 +442,21 @@ nats_urls:
   - $nats_url
 envoy_token_file: $work/envoy-token
 probe_interval_seconds: 5
+# What every pane of this run is told beyond what it inherits. LEGION_E2E_RUN marks the pane as
+# this run's, which is what the sweep and the leftover checks read it by (run_marks,
+# lib/process-tree.sh): a pane inherits none of the daemon's LEGION_* names. The four XDG base
+# directories keep an agent's configuration, cache, data and state under the state directory,
+# where they were before the daemon began handing a pane the operator's own environment: without
+# them a pane would read the operator's own XDG directories, which this run neither made nor
+# cleans up.
+runtime:
+  tmux:
+    pane_env:
+      LEGION_E2E_RUN: "$work"
+      XDG_CONFIG_HOME: "$state/home/.config"
+      XDG_CACHE_HOME: "$state/home/.cache"
+      XDG_DATA_HOME: "$state/home/.local/share"
+      XDG_STATE_HOME: "$state/home/.local/state"
 # The wake pacing off (INFRA-976): this proof starts many roles and waits on bounded times, and at
 # the default of 8 wakes a minute every wake after the first would spend those waits queueing.
 worker_wakes_per_minute: 0
@@ -732,12 +751,23 @@ state_dir: $work/deadline-state
 operator_token_file: $work/operator-token
 worker_boot_timeout_seconds: 5
 worker_boot_registration_deadline_intervals: 2
+# This daemon's panes are marked and placed as the run's first daemon's are, under its own state
+# directory.
+runtime:
+  tmux:
+    pane_env:
+      LEGION_E2E_RUN: "$work"
+      XDG_CONFIG_HOME: "$work/deadline-state/home/.config"
+      XDG_CACHE_HOME: "$work/deadline-state/home/.cache"
+      XDG_DATA_HOME: "$work/deadline-state/home/.local/share"
+      XDG_STATE_HOME: "$work/deadline-state/home/.local/state"
 # The wake pacing off, as the run's first daemon has it (INFRA-976): the deadlines this second
 # daemon is read against are seconds long, and a paced wake would spend them waiting its turn.
 worker_wakes_per_minute: 0
 EOF
+# This daemon's own state directory, so its own launcher directory leads its PATH.
 python3 "$held_port" exec --from "$work/deadline.sock" --fd-env LEGION_LISTEN_FD -- \
-  env LEGION_OMP_PATH="$work/stub/omp" HOME="$omp_home" OMP_PROFILE="$profile" PATH="$work/realbin:$PATH" \
+  env LEGION_OMP_PATH="$work/stub/omp" HOME="$omp_home" OMP_PROFILE="$profile" PATH="$work/deadline-state/bin:$work/realbin:$PATH" \
   "$work/legion" start --config "$work/deadline.yaml" >"$work/deadline.log" 2>&1 &
 deadline_pid=$!
 record_start "$deadline_pid" || true
@@ -829,16 +859,22 @@ for p in $chain_pids; do
   chain="${chain:+$chain → }$p ($(basename -- "${args[0]-}"))"
 done
 shim1=$(child_of "$pane1_pid") || fail "pane process $pane1_pid: $shim1"
-# LEGION-206 P1 holds with the gateway route: the pane's shell and its OMP keep the daemon's own XDG
-# directories and carry no session bus address (only the key command gets the operator's).
+# What a pane carries is the daemon's own environment less the names Legion owns (PaneEnvironment,
+# packages/daemon/internal/runtime/tmux/environment.go), and over it what this deployment's
+# `pane_env` names. So the pane's shell and its OMP keep all four XDG base directories under the
+# state directory, which `pane_env` names and no part of the runtime moves, and their session bus
+# address is the daemon's own, whatever the operator's shell set: a deployment whose panes must
+# have none starts its daemon with none. Only the key command gets the operator's HOME, bus and
+# XDG (lib/install-model-gateway.sh).
+daemon_bus=$(env_of "$daemon_pid" DBUS_SESSION_BUS_ADDRESS) || fail "the daemon's environment could not be read"
 for p in "$pane1_pid" "$omp1"; do
   for name in XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME; do
     dir=$(env_of "$p" "$name") || fail "the environment of process $p could not be read"
     case "$dir" in "$state"/home/*) ;; *) fail "process $p ($(basename "$(argv0 "$p")"))'s $name is '$dir', not under $state/home" ;; esac
   done
-  st=0
-  env_has "$p" DBUS_SESSION_BUS_ADDRESS || st=$?
-  [ "$st" = 1 ] || fail "process $p ($(basename "$(argv0 "$p")")) carries DBUS_SESSION_BUS_ADDRESS, or its environment could not be read (env_has status $st)"
+  bus=$(env_of "$p" DBUS_SESSION_BUS_ADDRESS) || fail "the environment of process $p could not be read"
+  [ "$bus" = "$daemon_bus" ] ||
+    fail "process $p ($(basename "$(argv0 "$p")"))'s DBUS_SESSION_BUS_ADDRESS is '$bus', not the daemon's own '$daemon_bus'"
 done
 xdg=$(env_of "$omp1" XDG_CONFIG_HOME) || fail "omp $omp1's environment could not be read"
 st=0
@@ -863,7 +899,7 @@ for name in GEMINI_API_KEY_TESTS SOPS_AGE_KEY_FILE SECRETSD_CONFIG; do
 done
 note "pane process $pane1_pid is /bin/sh -c; its line to omp: $chain"
 note "omp $omp1 executes the configured pinned binary $actual_omp, no process in its chain runs the dotfiles wrapper, and its PATH head ${omp_path%%:*} matches the pane's; XDG_CONFIG_HOME=$xdg; GEMINI_API_KEY of $key_length bytes (from the daemon-held file), absent from the shim; no ANTHROPIC_API_KEY, GEMINI_API_KEY_TESTS, SOPS_AGE_KEY_FILE or SECRETSD_CONFIG"
-note "the pane's shell $pane1_pid and omp $omp1: all four XDG base directories under $state/home, no DBUS_SESSION_BUS_ADDRESS"
+note "the pane's shell $pane1_pid and omp $omp1: all four XDG base directories under $state/home, as pane_env names them, and the daemon's own DBUS_SESSION_BUS_ADDRESS '$daemon_bus'"
 pass
 
 begin stray-pane-reaped-after-the-grace

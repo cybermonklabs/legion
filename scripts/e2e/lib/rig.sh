@@ -34,23 +34,25 @@
 # launches run with HOME relocated to the run's own isolated home (make_omp_home,
 # lib/omp-home.sh), which hides mise's global config from the dotfiles jj shim: it searches PATH
 # for mise's own shim first and, under a HOME mise has no pin for, gets handed the call straight
-# back — jj is unusable inside a pane until this is worked around. A caller prepends this
-# directory to the daemon's own PATH before launching it, so the daemon and every pane it spawns
-# use it: `PATH="$(real_bin_path "$work/realbin" gh jj tmux):$PATH"`. PATH reaches every pane
-# (paneEnvAllowList, packages/daemon/internal/runtime/tmux/environment.go). gh still needs this
+# back — jj is unusable inside a pane until this is worked around. A caller puts this directory on
+# the daemon's own PATH behind the daemon's launcher directory, which must lead it (legion_path),
+# so the daemon and every pane it spawns use it:
+# `PATH="$(legion_path "$state_dir" "$(real_bin_path "$work/realbin" gh jj tmux)")"`. PATH reaches
+# every pane, which inherits the daemon's own environment less the names Legion owns
+# (PaneEnvironment, packages/daemon/internal/runtime/tmux/environment.go). gh still needs this
 # directory too: resolveTools runs in the daemon's own process, under the same relocated HOME, and
 # the dotfiles gh shim hits mise's own shim-recursion guard there the same way jj's shim loops —
 # without this, the daemon itself has no real gh to resolve at all. A pane's own gh is the daemon's
-# wrapper (legion gh, LEGION_GH_PATH), which resolves "the real gh" by walking its own PATH the
-# same way (resolveTools, packages/daemon/internal/daemon/tools.go) — so this directory's gh is
-# what LEGION_GH_PATH ends up naming, one step removed from a pane's own PATH lookup, not instead
-# of it. jj has no such wrapper and keeps resolving through this directory directly. tmux needs it
-# for the daemon itself: the tmux runtime looks tmux up on the pane PATH at boot and runs it with
-# the pane environment's allow-list alone, which moves the XDG directories under the state
-# directory. Run from a directory under the operator's real HOME, a dotfiles or mise shim's tmux
-# then finds that HOME's mise config as a parent directory's config with no trust record and exits
-# with status 1. The daemon's boot reads that as a failed scrub of its private server's environment,
-# so boot refuses.
+# wrapper (legion gh, LEGION_GH_PATH), which resolves "the real gh" by walking its own PATH past
+# the launcher directory (resolveTools, packages/daemon/internal/daemon/tools.go) — so this
+# directory's gh is what LEGION_GH_PATH ends up naming, one step removed from a pane's own PATH
+# lookup, not instead of it. jj has no such wrapper and keeps resolving through this directory
+# directly. tmux needs it for the daemon itself: the daemon runs the tmux LEGION_TMUX_PATH names,
+# else the first tmux on its own PATH past the launcher directory, and it runs it with the pane
+# environment, which carries the run's own relocated HOME. Run from a directory under the
+# operator's real HOME, a dotfiles or mise shim's tmux then finds that HOME's mise config as a
+# parent directory's config with no trust record and exits with status 1. The daemon's boot reads
+# that as a failed scrub of its private server's environment, so boot refuses.
 real_bin_path() {
   local dest=$1 name target
   shift
@@ -60,6 +62,21 @@ real_bin_path() {
     ln -sfn "$target" "$dest/$name"
   done
   printf '%s\n' "$dest"
+}
+
+# legion_path STATE_DIR [PATH] prints the PATH a daemon whose `state_dir` is STATE_DIR starts
+# under: the launcher directory under it, `<state_dir>/bin`, and then PATH, the caller's own $PATH
+# where it names none. A tmux daemon's boot refuses a PATH that does not lead with that directory,
+# and so does `legion config check` (tmux.CheckLauncherFirst,
+# packages/daemon/internal/runtime/tmux/launcherpath.go): every pane's gh, git and jj are the
+# wrappers the daemon writes there, and an agent finds them on PATH. The directory need not exist
+# yet — the first boot of a deployment writes it — so this makes nothing.
+#
+# A `runtime.tmux.pane_env` PATH is held to the same rule, so a proof that writes one writes it
+# from here too. Every other entry is kept as it is, this run's real binaries among them
+# (real_bin_path), which stay ahead of the machine's own.
+legion_path() {
+  printf '%s\n' "$1/bin:${2-$PATH}"
 }
 
 # until_true SECONDS DESCRIPTION COMMAND... — all synchronization has a bounded named wait. It

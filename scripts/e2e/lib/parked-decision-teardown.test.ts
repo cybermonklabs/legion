@@ -259,16 +259,16 @@ wait
       deadline
     );
 
-    // The run's tmux server, and so every pane, carries what a daemon pane carries and no variable of
-    // the run's own: the daemon builds a pane's environment from its allow-list, with the XDG
-    // directories moved under its state directory, which the run keeps under $work
-    // (packages/daemon/internal/runtime/tmux/environment.go). That is the one mark the sweep and
-    // cleanup-is-complete's wait find a pane's broker by.
+    // The run's tmux server, and so every pane, carries the run's mark, which the proof's daemon
+    // gives its panes as `runtime.tmux.pane_env`'s LEGION_E2E_RUN: a pane inherits the daemon's
+    // own environment less every LEGION_* name
+    // (packages/daemon/internal/runtime/tmux/environment.go), so that pane variable is what marks
+    // it. That is the one mark the sweep and cleanup-is-complete's wait find a pane's broker by.
     const env = {
       PATH: process.env.PATH ?? "",
       HOME: home,
       TMUX_TMPDIR: tmuxDir,
-      XDG_CONFIG_HOME: join(work, "state", "home", ".config"),
+      LEGION_E2E_RUN: work,
     };
     const pidFile = join(runtime, "broker.pid");
     // The stand-in broker the pane starts leads a session of its own and names it in broker.pid.

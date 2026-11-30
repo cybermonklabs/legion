@@ -298,13 +298,27 @@ worker_wakes_per_minute: 0
 # answer-readmits, and the walk runs only at a controller's start (walk-on-start).
 controller_wake_interval_seconds: 86400
 instructions: $work/instructions.md
+# What every pane is told beyond what it inherits from the daemon: the run's mark, which the
+# sweep reads the run's processes by (run_marks, lib/process-tree.sh), since a pane inherits no
+# LEGION_* name of the daemon's, and the four XDG base directories under the state directory,
+# where an agent's configuration, cache, data and state are the run's rather than the operator's.
+runtime:
+  tmux:
+    pane_env:
+      LEGION_E2E_RUN: "$work"
+      XDG_CONFIG_HOME: "$state/home/.config"
+      XDG_CACHE_HOME: "$state/home/.cache"
+      XDG_DATA_HOME: "$state/home/.local/share"
+      XDG_STATE_HOME: "$state/home/.local/state"
 $(<"$work/github-apps.yaml")
 EOF
 }
 
 # start_daemon starts the Go daemon on the port the keeper boot opened (keep_port daemon_keeper),
-# which legion.yaml already names. Every pane's gh and jj are the daemon's PATH's, so the real
-# binaries' directory goes first (rig, real_bin_path). HOME, OMP_PROFILE and PATH are the daemon's
+# which legion.yaml already names. Every pane's gh and jj are the wrappers under the daemon's
+# launcher directory, which leads the daemon's PATH and which boot refuses to start without
+# (legion_path, lib/rig.sh); the real binaries' directory goes next, ahead of the box's shims
+# (rig, real_bin_path). HOME, OMP_PROFILE and PATH are the daemon's
 # alone, set by its env, not the held-port helper's that runs it, and LEGION_OMP_PATH would outrank
 # omp_invocation's build, so the daemon runs without it, and daemon_runs_the_pinned_omp checks the
 # binary it resolved, in the part of the daemon's log this start writes (from offset).
@@ -313,7 +327,7 @@ start_daemon() {
   [ ! -f "$evidence/logs/daemon.log" ] || offset=$(wc -c <"$evidence/logs/daemon.log")
   start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
     env -u LEGION_OMP_PATH -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u NATS_DAEMON_NKEY_SEED -u NATS_DAEMON_NKEY_SEED_FILE \
-    -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" HOME="$omp_home" OMP_PROFILE="$profile" PATH="$realbin:$PATH" \
+    -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" HOME="$omp_home" OMP_PROFILE="$profile" PATH="$(legion_path "$state" "$realbin:$PATH")" \
     "$work/legion" start --config "$work/legion.yaml"
   await_start daemon "$daemon_pid" 180 "the Go daemon to answer /healthz" \
     curl -fsS --max-time 5 "http://127.0.0.1:$port_daemon/healthz"
@@ -777,9 +791,11 @@ done_with rig
 begin boot
 keep_port daemon_keeper port_daemon
 write_legion_config
-# In the environment start_daemon gives the daemon: boot refuses a first gh on PATH that is a script,
-# such as the devbox's dotfiles shim, and realbin puts the real gh first (lib/rig.sh, real_bin_path).
-out=$(HOME="$omp_home" OMP_PROFILE="$profile" PATH="$realbin:$PATH" "$work/legion" config check --config "$work/legion.yaml") ||
+# In the environment start_daemon gives the daemon: the check holds its PATH to the launcher
+# directory first, as boot does (tmux.CheckLauncherFirst), and boot refuses a first gh past that
+# directory that is a script, such as the devbox's dotfiles shim, which realbin's real gh stands
+# in front of (lib/rig.sh, real_bin_path).
+out=$(HOME="$omp_home" OMP_PROFILE="$profile" PATH="$(legion_path "$state" "$realbin:$PATH")" "$work/legion" config check --config "$work/legion.yaml") ||
   fail "legion config check refused the run's legion.yaml: $out"
 # The OK line names the design-gate steps the file resolved to; this run's `gates.design` is
 # root-issues, which is the single step spec.

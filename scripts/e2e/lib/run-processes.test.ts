@@ -18,8 +18,9 @@ import {
 
 // run_processes (lib/rig.sh) names the processes of a run still alive, and stop_marked_processes
 // (lib/process-tree.sh) ends them: each that carries the run's mark, LEGION_E2E_RUN=$work, which the
-// run exports, or a daemon pane's XDG_CONFIG_HOME under $work (run_marks), and no process that only
-// works under $work or names it on its command line, as a person's shell or `tail -f` watching the
+// run exports and which each proof that starts a tmux daemon names in its `runtime.tmux.pane_env`
+// so its panes carry it too (run_marks), and no process that only works under $work or names it on
+// its command line, as a person's shell or `tail -f` watching the
 // run does. Both read every process of `${proc_root:-/proc}`, since a process that left every tree
 // the run recorded is one of them, with one grep per batch of entries and no command for each; each
 // row points proc_root at a proc root of its own processes (harness).
@@ -155,21 +156,29 @@ host.test(
     mkdirSync(join(work, "state", "home", ".config"), { recursive: true });
     writeFileSync(join(work, "transcript.log"), "");
     const marked = spawn(["sleep", "60"], { cwd: dir, env: { LEGION_E2E_RUN: work } });
-    // A daemon pane: its environment is the daemon's allow-list, with the XDG directories moved under
-    // the daemon's state directory, which the run puts under its own.
+    // A daemon pane: it inherits the daemon's own environment less every LEGION_* name, so the
+    // mark reaches it as the operator's own pane variable (`runtime.tmux.pane_env`), beside
+    // whatever XDG directories that deployment gives its panes.
     const pane = spawn(["sleep", "60"], {
       cwd: dir,
-      env: { XDG_CONFIG_HOME: join(work, "state", "home", ".config") },
+      env: { LEGION_E2E_RUN: work, XDG_CONFIG_HOME: join(work, "state", "home", ".config") },
     });
     // The walk starts once each process it must name has finished its exec of sleep
     // (untilExecDone): inside the exec its environment reads empty, and the walk names nothing.
     await untilExecDone(marked, "sleep", waits.end());
     await untilExecDone(pane, "sleep", waits.end());
     // A person's shell working in the run's directory, and a `tail -f` of its transcript: neither
-    // carries the mark, and neither is the run's.
+    // carries the mark, and neither is the run's. Nor is a process whose XDG_CONFIG_HOME alone
+    // lies under the run's directory: the mark is the one name the walk reads (run_marks), so a
+    // pane of a deployment that gives its panes those directories and no mark is not this run's.
     const shell = spawn(["sleep", "60"], { cwd: work });
     const tail = spawn(["tail", "-f", join(work, "transcript.log")], { cwd: dir });
     const other = spawn(["sleep", "60"], { cwd: dir });
+    const xdgStranger = spawn(["sleep", "60"], {
+      cwd: dir,
+      env: { XDG_CONFIG_HOME: join(work, "state", "home", ".config") },
+    });
+    await untilExecDone(xdgStranger, "sleep", waits.end());
     // A marked process outside the row's proc root: a walk that read the host's /proc and not the
     // root it was given names it, so the row fails rather than only slowing. It too is walked only
     // once its exec is done, or a wrong-root walk inside that exec would not name it either.
@@ -189,12 +198,16 @@ host.test(
       shell,
       tail,
       other,
+      xdgStranger,
       outside,
-      named: named.filter((p) => [shell, tail, other, outside].map(String).includes(p)),
+      named: named.filter((p) =>
+        [shell, tail, other, xdgStranger, outside].map(String).includes(p)
+      ),
     }).toEqual({
       shell,
       tail,
       other,
+      xdgStranger,
       outside,
       named: [],
     });
@@ -515,22 +528,22 @@ st=0; stop_marked_processes "$work" 2>"$work/stop.err" || st=$?; echo "stop_mark
 host.test(
   "an empty run directory names no process: marked_processes, procs_naming and names_dir refuse it with 2",
   () => {
-    // With DIR empty and the mark unset, `LEGION_E2E_RUN=` and `XDG_CONFIG_HOME=` followed by any
-    // absolute path matched, so the walk named every process of this user that carries an
-    // XDG_CONFIG_HOME, and a sweep given it would have ended them all. The stand-in is one such
-    // process. The row runs no sweep: against scripts that do not refuse, that would end them.
+    // With DIR empty and the mark unset, `LEGION_E2E_RUN=` followed by any absolute path matched,
+    // so the walk named every process of this user that carries a mark of another run, and a
+    // sweep given it would have ended them all. The stand-in is one such process. The row runs no
+    // sweep: against scripts that do not refuse, that would end them.
     const work = join(dir, "empty-dir");
     mkdirSync(join(work, "cfg"), { recursive: true });
     const bystander = spawn(["sleep", "60"], {
       cwd: dir,
-      env: { XDG_CONFIG_HOME: join(work, "cfg") },
+      env: { LEGION_E2E_RUN: join(work, "cfg") },
     });
     const r = harness(
       work,
       `unset LEGION_E2E_RUN
 st=0; marked_processes "" >"$work/mp.out" 2>"$work/mp.err" || st=$?; echo "marked_processes $st, named $(wc -l <"$work/mp.out")"
 st=0; procs_naming "" "\${run_marks[@]}" >"$work/pn.out" 2>"$work/pn.err" || st=$?; echo "procs_naming $st, named $(wc -l <"$work/pn.out")"
-st=0; names_dir "" XDG_CONFIG_HOME ${bystander} 2>"$work/nd.err" || st=$?; echo "names_dir $st"`
+st=0; names_dir "" LEGION_E2E_RUN ${bystander} 2>"$work/nd.err" || st=$?; echo "names_dir $st"`
     );
     expect(r.err).toBe("");
     expect(r.out).toBe("marked_processes 2, named 0\nprocs_naming 2, named 0\nnames_dir 2\n");

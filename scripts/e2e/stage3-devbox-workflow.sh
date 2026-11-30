@@ -326,6 +326,18 @@ worker_wakes_per_minute: 0
 # linger_hours keeps its default (72 h): the tree's close at its expiry is Stage 4b's proof.
 production_check_hours: 0.5
 instructions: $work/instructions.md
+# What every pane is told beyond what it inherits from the daemon: the run's mark, which the
+# sweep reads the run's processes by (run_marks, lib/process-tree.sh), since a pane inherits no
+# LEGION_* name of the daemon's, and the four XDG base directories under the state directory,
+# where an agent's configuration, cache, data and state are the run's rather than the operator's.
+runtime:
+  tmux:
+    pane_env:
+      LEGION_E2E_RUN: "$work"
+      XDG_CONFIG_HOME: "$state/home/.config"
+      XDG_CACHE_HOME: "$state/home/.cache"
+      XDG_DATA_HOME: "$state/home/.local/share"
+      XDG_STATE_HOME: "$state/home/.local/state"
 $(<"$work/github-apps.yaml")
 EOF
 }
@@ -337,9 +349,11 @@ start_daemon() {
     keep_port daemon_keeper port_daemon
     write_legion_config
   fi
-  # Every pane's gh and jj are the daemon's PATH's (the pane inherits it, environment.go's
-  # paneEnvAllowList), so the real binaries' directory goes first, ahead of this box's own
-  # shims for both (prerequisites, real_bin_path). HOME, OMP_PROFILE and PATH are the daemon's
+  # Every pane's gh and jj are the wrappers under the daemon's launcher directory, which leads the
+  # daemon's PATH and which boot refuses to start without (legion_path, lib/rig.sh); the real
+  # binaries' directory goes next, ahead of this box's own shims for both (prerequisites,
+  # real_bin_path), and the pane inherits that PATH with the rest of the daemon's own environment
+  # (environment.go's PaneEnvironment). HOME, OMP_PROFILE and PATH are the daemon's
   # alone, set by its env, not the held-port helper's that runs it. LEGION_OMP_PATH would outrank
   # omp_invocation's build (packages/daemon/internal/omplaunch), so the daemon runs without it, as
   # Stage 2's does, and daemon_runs_the_pinned_omp checks the binary it resolved, in the part of the
@@ -348,7 +362,7 @@ start_daemon() {
   [ ! -f "$evidence/logs/daemon.log" ] || offset=$(wc -c <"$evidence/logs/daemon.log")
   start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
     env -u LEGION_OMP_PATH -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u NATS_DAEMON_NKEY_SEED -u NATS_DAEMON_NKEY_SEED_FILE \
-    -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" HOME="$omp_home" OMP_PROFILE="$profile" PATH="$realbin:$PATH" \
+    -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" HOME="$omp_home" OMP_PROFILE="$profile" PATH="$(legion_path "$state" "$realbin:$PATH")" \
     "$work/legion" start --config "$work/legion.yaml"
   await_start daemon "$daemon_pid" 180 "the Go daemon to answer /healthz" \
     curl -fsS --max-time 5 "http://127.0.0.1:$port_daemon/healthz"
@@ -665,12 +679,14 @@ nats_url='^([A-Za-z][A-Za-z0-9+.-]*://)?([^@/?#,[:space:]]+@)?[A-Za-z0-9_-]+(\.[
 [[ "$upstream_nats" =~ $nats_url ]] ||
   fail "SMOKE_UPSTREAM_NATS is not one NATS URL naming a fully-qualified host: a bare alias resolves through whatever search domain the box has; name the production Envoy NATS as the operator's envoy.json does (envoy.natsUrls, nats://<host>.<tailnet>.ts.net:4222)"
 development=${from:+from $from}${until:+until $until}
-# Every pane's gh and jj are whatever the daemon's PATH gives, since every pane inherits it
-# (paneEnvAllowList, packages/daemon/internal/runtime/tmux/environment.go, includes PATH). This
+# A pane's gh, git and jj are the wrappers under the daemon's launcher directory, which leads the
+# daemon's PATH, and past that directory whatever that PATH gives, since every pane inherits it
+# with the rest of the daemon's own environment (PaneEnvironment,
+# packages/daemon/internal/runtime/tmux/environment.go, which keeps PATH as it is). This
 # box's own gh and jj resolve through the dotfiles+mise shim chain, which a pane's own relocated
 # HOME breaks (real_bin_path, lib/rig.sh); the proof starts the daemon with both tools' real
-# binaries first on its PATH (start_daemon) instead. real_gh is also in-agent-credentials' own
-# negative control and note below.
+# binaries behind the launcher directory on its PATH (start_daemon) instead. real_gh is also
+# in-agent-credentials' own negative control and note below.
 real_gh=$(mise which gh) || fail "mise has no gh"
 realbin=$(real_bin_path "$work/realbin" gh jj tmux)
 require_proof_human

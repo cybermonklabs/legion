@@ -96,9 +96,10 @@ state_json() { legion state --json --port "$daemon_port"; }
 envoy_role() { curl -fsS -H "@$work/envoy-auth-header" "http://127.0.0.1:$envoy_port/v1/roles/$1"; }
 log_count() { jq -R --arg m "$1" 'fromjson? | select(.msg == $m)' "$daemon_log" | jq -s length; }
 # The operator's shell, less the running session's own OMP and Envoy variables (omp_session_unsets,
-# lib/omp-home.sh), with the run's own HOME for Oh My Pi: operator_env runs a command in it, and the
-# daemon starts in it (start_kept).
-operator_shell=(env "${omp_session_unsets[@]}" HOME="$omp_home" OMP_PROFILE="$profile")
+# lib/omp-home.sh), with the run's own HOME for Oh My Pi and a PATH led by the daemon's launcher
+# directory, which boot and `legion config check` hold a tmux daemon's PATH to (legion_path,
+# lib/rig.sh): operator_env runs a command in it, and the daemon starts in it (start_kept).
+operator_shell=(env "${omp_session_unsets[@]}" HOME="$omp_home" OMP_PROFILE="$profile" PATH="$(legion_path "$state")")
 operator_env() { "${operator_shell[@]}" "$@"; }
 # controller_omp STATE_DIR CLI_PID: the pid of the Oh My Pi that the run's `legion controller start`,
 # the process CLI_PID its pane recorded as it started it (record_pid_sh, lib/process-tree.sh),
@@ -235,6 +236,12 @@ probe_interval_seconds: 5
 # the runtime first). config-check-passes below compares everything after the OK line with a fixed
 # string.
 worker_wakes_per_minute: 0
+# The run's mark on every pane this daemon opens, which the sweep reads the run's processes by
+# (run_marks, lib/process-tree.sh): a pane inherits no LEGION_* name of the daemon's.
+runtime:
+  tmux:
+    pane_env:
+      LEGION_E2E_RUN: "$work"
 EOF
 printf 'Always answer in one sentence.\n' >"$work/instructions.md"
 cat >"$work/controller.yaml" <<EOF
@@ -251,7 +258,9 @@ EOF
 
 # ---- legion config check ---------------------------------------------------------------------------
 begin config-check-passes
-out=$(legion config check --config "$work/legion.yaml")
+# In the operator's shell, as the daemon starts: the check holds the PATH it reads to the
+# launcher directory first, as boot does (tmux.CheckLauncherFirst).
+out=$(operator_env "$work/legion" config check --config "$work/legion.yaml")
 # The OK line names the design-gate steps the file resolved to; this file sets no gates key, which
 # is the single step spec.
 [ "$(head -1 <<<"$out")" = "Config OK: project=$project design-gate-steps=spec" ] || fail "got $out"

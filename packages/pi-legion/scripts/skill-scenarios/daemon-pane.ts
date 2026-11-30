@@ -3,9 +3,10 @@
  * inside a checkout's daemon module, which is how it reaches the daemon's internal packages. The
  * rig asks it rather than restating the daemon: a change to the daemon reaches the rig by
  * construction. The exceptions are `daemon-pane.go`'s own copies of the daemon's table of the
- * handoff words, its resolution of the real gh, and its join and write of a system prompt, which
- * the program carries because one program runs against each label's checkout of the daemon module,
- * and an older one names them otherwise or lacks them; each one's comment says so. `workerPane`
+ * handoff words, its resolution of the real gh, its rule that the launcher directory leads a
+ * pane's PATH, and its join and write of a system prompt, which the program carries because one
+ * program runs against each label's checkout of the daemon module, and an older one names them
+ * otherwise or lacks them; each one's comment says so. `workerPane`
  * builds a phase worker's whole pane environment over it, and `composeRolePrompt` the prompt a
  * launch of any role starts with.
  */
@@ -56,12 +57,14 @@ export function composeRolePrompt(module: string, role: LegionRole, root: boolea
 }
 
 /** The claim a pane is launched for and the rig's stand-ins for what the daemon knows at boot
- * (daemon-pane.go's paneRequest). `ghToken` stands in for the claim's GitHub App token: it is
- * rendered into the claim's gh bundle under `<stateDir>/secrets/<claim>-gh`, the pane's
- * `LEGION_GH_OWNERS_DIR`, whose one owner's directory is its `GH_CONFIG_DIR`, and its
- * `LEGION_GH_PATH` is `ghPath` when the rig names one (its recording stand-in), else the real gh as
- * the daemon resolves it at boot, the first `gh` on `path`, refused when that is a script; omitted,
- * the pane gets no gh variable, as from a daemon with no GitHub Apps. */
+ * (daemon-pane.go's paneRequest). `environ` is the environment the daemon itself was started
+ * under, which the pane inherits less the names Legion owns. `ghToken` stands in for the claim's
+ * GitHub App token: it is rendered into the claim's gh bundle under
+ * `<stateDir>/secrets/<claim>-gh`, the pane's `LEGION_GH_OWNERS_DIR`, whose one owner's directory
+ * is its `GH_CONFIG_DIR`, and its `LEGION_GH_PATH` is `ghPath` when the rig names one (its
+ * recording stand-in), else the real gh as the daemon resolves it at boot, the first `gh` on the
+ * daemon's PATH past its launcher directory, refused when that is a script; omitted, the pane gets
+ * no gh variable, as from a daemon with no GitHub Apps. */
 interface PaneRequest {
   readonly project: string;
   readonly issue: string;
@@ -73,7 +76,7 @@ interface PaneRequest {
   readonly natsUrls: readonly string[];
   readonly bootTokenFile: string;
   readonly ghToken?: string;
-  readonly path: string;
+  readonly environ: readonly string[];
   readonly ghPath?: string;
   readonly systemPrompt?: boolean;
 }
@@ -112,51 +115,49 @@ export interface PaneSource {
   readonly daemonModule: string;
   readonly systemPrompt?: boolean;
   /** The real gh the pane is told, as an operator names one with `LEGION_GH_PATH`: the rig's
-   * recording stand-in. Omitted, the daemon's own resolution on the inherited PATH. */
+   * recording stand-in. Omitted, the daemon's own resolution on the inherited PATH past the
+   * launcher directory. */
   readonly ghPath?: string;
 }
 
 /** The pane the Legion daemon's tmux runtime gives a phase worker for `claim`, pointed at the
  * scratch state directory and the stand-in daemon, over the caller's own environment. Everything
  * the daemon tells the pane comes from the daemon's own functions in `source`'s module
- * (`daemon-pane.go`): the claim's identity, the daemon URL, the state directory and workspace,
- * Envoy (the listener and NATS the pane's own extension reaches from the caller's environment and
- * the profile's envoy.json, `envoySettings`, which reads no Envoy from the workspace's
- * `.envoy/envoy.json`; the default listener and no NATS when that Envoy is off), the claim's gh
- * bundle, which holds `RIG_GH_TOKEN` (`LEGION_GH_OWNERS_DIR`, `GH_CONFIG_DIR` and `LEGION_GH_PATH`,
- * `source.ghPath`, or the first `gh` on the inherited PATH, which must be no script), with
- * `GH_TOKEN`, `GITHUB_TOKEN` and `GH_HOST` set empty,
- * `PI_SHELL_PREFIX`, the four XDG base directories, the boot token pointer
- * (`<state>/secrets/boot`, the file the stand-in checks), and PATH with the launcher directory
- * first; no grant file, since the `legion` tool mints its grants in-process and no agent runs
- * `legion` from bash; and, with `systemPrompt`, the system prompt argument. An inherited
- * `ANTHROPIC_API_KEY`, every `LEGION_*` and `DISPATCH_*` value, the caller's own GitHub variables
- * and its session variables (`OMP_SESSION_ID`, `TMUX`, `TMUX_PANE` and `OMP_SESSION_EXCLUSIVE`,
- * the hold the daemon gives a resumed launch alone, where a scenario pane is a fresh launch) are
- * dropped first. The profile's agent directory, and so its envoy.json, is under the inherited
- * `HOME`. Rejects `envoy: <why>` when that Envoy is off with an error, or on with inbound messages
- * off (`inbound.off`: no NATS server, or its seed refused), since the pane's Legion claim refuses
- * then. */
+ * (`daemon-pane.go`): what a pane inherits — `inherited` less the names Legion owns, which is the
+ * daemon's own rule (`tmux.PaneEnvironment`: every credential-shaped name, every `LEGION_*`, the
+ * `PG*` names, the names that place or identify a session, the git identity and configuration,
+ * `TMUX` and `TMUX_PANE`, and the names a runtime tells a pane itself) — and over it the claim's
+ * identity, the daemon URL, the state directory and workspace, Envoy (the listener and NATS the
+ * pane's own extension reaches from the caller's environment and the profile's envoy.json,
+ * `envoySettings`, which reads no Envoy from the workspace's `.envoy/envoy.json`; the default
+ * listener and no NATS when that Envoy is off), the claim's gh bundle, which holds `RIG_GH_TOKEN`
+ * (`LEGION_GH_OWNERS_DIR`, `GH_CONFIG_DIR` and `LEGION_GH_PATH`, `source.ghPath`, or the first
+ * `gh` on the inherited PATH past the launcher directory, which must be no script), with
+ * `GH_TOKEN`, `GITHUB_TOKEN` and `GH_HOST` set empty, `PI_SHELL_PREFIX`, the boot token pointer
+ * (`<state>/secrets/boot`, the file the stand-in checks), and PATH led by the launcher directory,
+ * which the caller's own PATH leads with as a tmux daemon's must; no grant file, since the
+ * `legion` tool mints its grants in-process and no agent runs `legion` from bash; and, with
+ * `systemPrompt`, the system prompt argument. The rig's own profile comes after that answer, as
+ * an operator's `pane_env` comes after what a pane inherits: the daemon tells a pane no profile,
+ * and it drops the caller's `PI_CODING_AGENT_DIR`, which places a session. The profile's agent
+ * directory, and so its envoy.json, is under the inherited `HOME`. Rejects `envoy: <why>` when
+ * that Envoy is off with an error, or on with inbound messages off (`inbound.off`: no NATS
+ * server, or its seed refused), since the pane's Legion claim refuses then. */
 export async function workerPane(
   launch: WorkerLaunch,
   inherited: NodeJS.ProcessEnv,
   claim: WorkerClaim,
   source: PaneSource
 ): Promise<DaemonPane> {
-  const env: Record<string, string> = {};
+  const daemonEnv: Record<string, string> = {};
   for (const [key, value] of Object.entries(inherited)) {
-    if (value === undefined) continue;
-    if (key === "ANTHROPIC_API_KEY" || key.startsWith("LEGION_") || key.startsWith("DISPATCH_"))
-      continue;
-    if (["GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST"].includes(key)) continue;
-    if (["OMP_SESSION_ID", "OMP_SESSION_EXCLUSIVE", "TMUX", "TMUX_PANE"].includes(key)) continue;
-    env[key] = value;
+    if (value !== undefined) daemonEnv[key] = value;
   }
-  const home = env.HOME ?? os.homedir();
+  const home = daemonEnv.HOME ?? os.homedir();
   const stateDir = path.join(launch.rig, "state");
   const workspace = path.join(launch.rig, "ws");
   const profileEnv = {
-    ...env,
+    ...daemonEnv,
     OMP_PROFILE: launch.profile,
     PI_CODING_AGENT_DIR: path.join(home, ".omp", "profiles", launch.profile, "agent"),
   };
@@ -174,7 +175,7 @@ export async function workerPane(
     natsUrls: envoy.enabled && "natsUrls" in envoy.inbound ? envoy.inbound.natsUrls : [],
     bootTokenFile: path.join(stateDir, "secrets", "boot"),
     ghToken: RIG_GH_TOKEN,
-    path: env.PATH ?? "",
+    environ: Object.entries(daemonEnv).map(([key, value]) => `${key}=${value}`),
     systemPrompt: source.systemPrompt,
     ghPath: source.ghPath,
   };
@@ -184,13 +185,12 @@ export async function workerPane(
   return {
     ...pane,
     env: {
-      ...env,
+      ...pane.env,
       OMP_PROFILE: profileEnv.OMP_PROFILE,
       PI_PROFILE: launch.profile,
       PI_CODING_AGENT_DIR: profileEnv.PI_CODING_AGENT_DIR,
       PI_NOTIFICATIONS: "off",
       PI_NO_TITLE: "1",
-      ...pane.env,
     },
   };
 }

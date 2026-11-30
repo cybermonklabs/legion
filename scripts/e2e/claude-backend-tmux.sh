@@ -240,9 +240,14 @@ start_dispatch() {
 }
 
 # The one setting under test is worker_backends; the design gate is off, so the architect's gate
-# registration starts planning with no human approval. A named LEGION_E2E_MODEL_BASE_URL is every
-# pane's ANTHROPIC_BASE_URL (runtime.tmux.pane_env, a plain value), which the Claude Code pane
-# calls; an Oh My Pi pane calls its profile's own anthropic baseUrl, which outranks the variable.
+# registration starts planning with no human approval. Every pane is told the run's mark
+# (LEGION_E2E_RUN, which the sweep reads the run's processes by, run_marks, lib/process-tree.sh,
+# and which a pane inherits from no LEGION_* name of the daemon's) and the four XDG base
+# directories under the state directory, where an agent's configuration, cache, data and state
+# belong to the run rather than to the operator whose environment a pane now inherits. A named
+# LEGION_E2E_MODEL_BASE_URL is every pane's ANTHROPIC_BASE_URL (a plain value), which the Claude
+# Code pane calls; an Oh My Pi pane calls its profile's own anthropic baseUrl, which outranks the
+# variable.
 write_legion_config() {
   cat >"$work/legion.yaml" <<EOF
 project: $project
@@ -272,8 +277,15 @@ worker_backends:
   implementer: claude
 $(<"$work/github-apps.yaml")
 EOF
-  [ -z "$model_base_url" ] ||
-    printf 'runtime:\n  tmux:\n    pane_env:\n      ANTHROPIC_BASE_URL: "%s"\n' "$model_base_url" >>"$work/legion.yaml"
+  {
+    printf 'runtime:\n  tmux:\n    pane_env:\n'
+    printf '      LEGION_E2E_RUN: "%s"\n' "$work"
+    printf '      XDG_CONFIG_HOME: "%s"\n' "$state/home/.config"
+    printf '      XDG_CACHE_HOME: "%s"\n' "$state/home/.cache"
+    printf '      XDG_DATA_HOME: "%s"\n' "$state/home/.local/share"
+    printf '      XDG_STATE_HOME: "%s"\n' "$state/home/.local/state"
+    [ -z "$model_base_url" ] || printf '      ANTHROPIC_BASE_URL: "%s"\n' "$model_base_url"
+  } >>"$work/legion.yaml"
 }
 
 # start_daemon runs the Go daemon with the run's Claude Code launch pinned: the claude and bun it
@@ -289,7 +301,7 @@ start_daemon() {
   start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u NATS_DAEMON_NKEY_SEED -u NATS_DAEMON_NKEY_SEED_FILE \
     -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" -u ANTHROPIC_API_KEY \
-    HOME="$omp_home" OMP_PROFILE="$profile" PATH="$realbin:$PATH" \
+    HOME="$omp_home" OMP_PROFILE="$profile" PATH="$(legion_path "$state" "$realbin:$PATH")" \
     LEGION_CLAUDE_PATH="$claude_bin" LEGION_BUN_PATH="$realbin/bun" LEGION_CLAUDE_PLUGIN_DIR="$work/claude-envoy" \
     "$work/legion" start --config "$work/legion.yaml"
   await_start daemon "$daemon_pid" 180 "the Go daemon to answer /healthz" \
@@ -658,9 +670,11 @@ claude_exe=$(native_program "$claude_bin") || claude_exe=$(first_native claude) 
 # The daemon and every pane run with HOME moved to the run's own (make_omp_home), which hides mise's
 # global config from the box's own gh, jj, tmux and bun shims: a pane's jj shim hands the call back
 # to itself (exit 127), and the pane's MCP server finds no bun. So the real binaries mise resolves
-# here come first on the daemon's PATH, which every pane inherits (lib/rig.sh, real_bin_path), and
-# LEGION_BUN_PATH names the real bun. The real tmux is among them because the tmux runtime runs tmux
-# with the pane allow-list alone, where a shimmed tmux finds the operator's mise config untrusted.
+# here come first on the daemon's PATH behind its launcher directory, which must lead it
+# (legion_path, lib/rig.sh), and which every pane inherits with the rest of the daemon's own
+# environment; LEGION_BUN_PATH names the real bun. The real tmux is among them because the daemon
+# runs the first tmux on its own PATH past the launcher directory under the pane environment,
+# where a shimmed tmux finds the operator's mise config untrusted.
 realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
 note "Claude Code: $claude_bin ($("$claude_bin" --version)); bun: $(readlink "$realbin/bun")"
 require_proof_human
