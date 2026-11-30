@@ -255,11 +255,7 @@ func (e *executor) reads(ctx context.Context, js *jobState, text string) bool {
 		e.incompleteJob(js.n, err.Error())
 		return false
 	}
-	c, ci, err := e.jobContexts(js.n)
-	if err != nil {
-		e.incompleteJob(js.n, err.Error())
-		return false
-	}
+	c, ci := e.jobContexts(js.n)
 	js.mu.Lock()
 	defer js.mu.Unlock()
 	js.local.Needs, js.ci.Needs = c.Needs, ci.Needs

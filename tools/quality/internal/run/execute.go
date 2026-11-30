@@ -373,11 +373,7 @@ func (e *executor) runNode(ctx context.Context, n *node) {
 		e.incompleteJob(n, err.Error())
 		return
 	}
-	c, ci, err := e.jobContexts(n)
-	if err != nil {
-		e.incompleteJob(n, err.Error())
-		return
-	}
+	c, ci := e.jobContexts(n)
 	run, err := Condition(n.job.If, c)
 	if err != nil {
 		e.incompleteJob(n, "its condition cannot be judged: "+err.Error())
@@ -488,7 +484,7 @@ func (e *executor) awaitReads(ctx context.Context, n *node, text string) error {
 
 // jobContexts is the contexts a job's condition and steps read: the run's own, with the job's
 // needs and inputs, in the local view and in CI's.
-func (e *executor) jobContexts(n *node) (Contexts, Contexts, error) {
+func (e *executor) jobContexts(n *node) (Contexts, Contexts) {
 	c := e.sel.Contexts.Clone()
 	c.Github = maps.Clone(c.Github)
 	c.Github["job"] = n.job.ID
@@ -529,7 +525,7 @@ func (e *executor) jobContexts(n *node) (Contexts, Contexts, error) {
 	} else {
 		c.NoInputs, ci.NoInputs = true, true
 	}
-	return c, ci, nil
+	return c, ci
 }
 
 // callInputs evaluates a reusable workflow call's `with:` and `secrets:` into its workflow's
@@ -607,15 +603,13 @@ func (e *executor) callInputs(n *node, c, ci Contexts) error {
 	go func() {
 		defer close(n.inputsReady)
 		<-n.needsDone
-		c, ci, err := e.jobContexts(n)
+		c, ci := e.jobContexts(n)
+		local, ciView, err := read(c, ci, func(name string) bool { return n.pending[name] })
 		if err == nil {
-			var local, ciView map[string]any
-			if local, ciView, err = read(c, ci, func(name string) bool { return n.pending[name] }); err == nil {
-				n.mu.Lock()
-				maps.Copy(n.inputs, local)
-				maps.Copy(n.ciInputs, ciView)
-				n.mu.Unlock()
-			}
+			n.mu.Lock()
+			maps.Copy(n.inputs, local)
+			maps.Copy(n.ciInputs, ciView)
+			n.mu.Unlock()
 		}
 		n.inputsErr = err
 	}()

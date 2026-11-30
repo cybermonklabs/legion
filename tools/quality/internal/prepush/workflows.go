@@ -5,8 +5,6 @@ package prepush
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"os"
 	"path"
@@ -96,8 +94,6 @@ func load(ctx context.Context, root string, unmarked func(*run.Step) run.Marker)
 	l := &loader{
 		root: root,
 		plan: run.CIPlan{
-			Root:      root,
-			Sources:   map[string]string{},
 			Workflows: map[string]*run.Workflow{},
 			Actions:   map[string]*run.Action{},
 		},
@@ -169,8 +165,6 @@ func (l *loader) parse(rel string) (*yaml.Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	sum := sha256.Sum256(data)
-	l.plan.Sources[rel] = hex.EncodeToString(sum[:])
 	var file yaml.Node
 	if err := yaml.Unmarshal(data, &file); err != nil {
 		return nil, err
@@ -224,17 +218,14 @@ func (l *loader) job(w *run.Workflow, id string, n *yaml.Node) *run.Job {
 		Workflow:        w,
 		ID:              id,
 		Name:            scalar(mapGet(n, "name")),
-		Line:            n.Line,
 		If:              scalar(mapGet(n, "if")),
 		Needs:           list(mapGet(n, "needs")),
-		RunsOn:          scalarOrYAML(mapGet(n, "runs-on")),
 		Env:             stringMap(mapGet(n, "env")),
 		Defaults:        defaults(mapGet(n, "defaults")),
 		Outputs:         stringMap(mapGet(n, "outputs")),
 		ContinueOnError: scalar(mapGet(n, "continue-on-error")),
 		TimeoutMinutes:  scalar(mapGet(n, "timeout-minutes")),
 		Strategy:        mapGet(n, "strategy"),
-		Services:        keys(mapGet(n, "services")),
 		Uses:            scalar(mapGet(n, "uses")),
 		With:            stringMap(mapGet(n, "with")),
 		Secrets:         stringMap(mapGet(n, "secrets")),

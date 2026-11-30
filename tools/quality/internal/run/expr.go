@@ -46,8 +46,6 @@ type Contexts struct {
 	// JobStatus is job.status, and what success(), failure() and cancelled() read.
 	JobStatus string
 	Runner    map[string]any
-	Matrix    map[string]any
-	Strategy  map[string]any
 	// Workspace is the directory hashFiles reads.
 	Workspace string
 }
@@ -222,8 +220,8 @@ func (c Contexts) environment() (*exprparser.EvaluationEnvironment, error) {
 		Runner:   orEmptyAny(c.Runner),
 		Secrets:  orEmpty(c.Secrets),
 		Vars:     orEmpty(c.Vars),
-		Strategy: orEmptyAny(c.Strategy),
-		Matrix:   orEmptyAny(c.Matrix),
+		Strategy: map[string]any{},
+		Matrix:   map[string]any{},
 		Needs:    needs,
 		Inputs:   orEmptyAny(c.Inputs),
 	}, nil
@@ -512,7 +510,5 @@ func (c Contexts) Clone() Contexts {
 	c.Steps = maps.Clone(c.Steps)
 	c.Unread = maps.Clone(c.Unread)
 	c.UnreadNeeds = maps.Clone(c.UnreadNeeds)
-	c.Matrix = maps.Clone(c.Matrix)
-	c.Strategy = maps.Clone(c.Strategy)
 	return c
 }

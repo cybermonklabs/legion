@@ -44,10 +44,6 @@ func (m Marker) String() string {
 // CIPlan is CI as its definitions read: every workflow a pull request reaches, each with its jobs
 // and their steps, the local actions those steps call, and the inventory of every step's class.
 type CIPlan struct {
-	// Root is the tree the definitions were read from.
-	Root string
-	// Sources is the SHA-256 of every file read, by repository-relative slash path.
-	Sources map[string]string
 	// Roots are the workflows a pull request or a merge group starts, in path order.
 	Roots []*Workflow
 	// Workflows holds every reachable workflow by path.
@@ -91,10 +87,8 @@ type Job struct {
 	Workflow *Workflow
 	ID       string
 	Name     string
-	Line     int
 	If       string
 	Needs    []string
-	RunsOn   string
 	Env      map[string]string
 	Defaults Defaults
 	// Outputs maps each output to its expression.
@@ -103,8 +97,6 @@ type Job struct {
 	TimeoutMinutes  string
 	// Strategy is the job's strategy block as written; a job with one is refused as incomplete.
 	Strategy *yaml.Node
-	// Services names the job's service containers.
-	Services []string
 	// Container is the job's container image, or "".
 	Container string
 	// Uses is the reusable workflow the job calls, With its inputs and Called that workflow.
