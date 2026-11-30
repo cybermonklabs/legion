@@ -57,6 +57,17 @@ func TestConformanceReportsWhatAProcessAShellLeftBehindWrote(t *testing.T) {
 	)
 }
 
+// A process the binary starts that holds its standard output after the binary exits, and ends
+// within the bound, ends the run when it ends, as the package documentation says of a run's group:
+// Conformance passes. The holder keeps the output from the fake's exit until the harness has begun
+// to wait for the run's group, which ends it (releaseTheHeldOutput). A harness that copied a run's
+// output from a pipe would wait out os/exec's WaitDelay for that copy here and fail the run; the
+// files a run writes its output to need no copy.
+func TestConformancePassesWhileAProcessItStartedHoldsTheOutputPastItsExit(t *testing.T) {
+	t.Parallel()
+	requirePasses(t, outputHeldPastExit)
+}
+
 // A process the binary starts that holds its standard output past the bound fails the run by that
 // name: the binary exited, and a process of its group was still running at the bound, which kills
 // it. The checks after it still run. The bound is production's minute, on a fake clock that the

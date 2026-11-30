@@ -103,9 +103,9 @@ const (
 	completionLeavesAnAsker = "completion-leaves-an-asker"
 	// leftoverAsker is the process completionLeavesAnAsker leaves behind.
 	leftoverAsker = "leftover-asker"
-	// outputHeldPastExit: `-h` starts a process that holds the fake's standard output two seconds
-	// after the fake exits, then exits. One second is what os/exec gives the copy of a pipe after
-	// the exit it copies from (Cmd.WaitDelay, set at the run).
+	// outputHeldPastExit: `-h` starts a process that holds the fake's standard output from the
+	// fake's exit until the harness has begun to wait for the run's process group, which ends it
+	// (releaseTheHeldOutput).
 	outputHeldPastExit = "output-held-past-exit"
 	// outputHeldPastTheRun: `-h` starts a process that holds the fake's standard output for an
 	// hour, past the run's bound.
@@ -453,16 +453,6 @@ func TestConformanceFailsOnAHangingCommand(t *testing.T) {
 	)
 }
 
-// A process the binary starts that holds its standard output after the binary exits, and ends
-// within the bound, ends the run when it ends, as the package documentation says of a run's group:
-// Conformance passes. The holder keeps the output two seconds after the fake's exit, past the one
-// second os/exec gives the copy of a pipe after the exit it copies from, which a loaded machine
-// can also outlast with no process left at all.
-func TestConformancePassesWhileAProcessItStartedHoldsTheOutputPastItsExit(t *testing.T) {
-	t.Parallel()
-	requirePasses(t, outputHeldPastExit)
-}
-
 // The files a run writes its output to are in a directory of the test's own, so the test's end
 // removes one that a run never dropped, as a run stopped part way leaves it, and nothing is left
 // in the test process's temporary directory.
@@ -623,6 +613,8 @@ func TestConformanceChild(t *testing.T) {
 		holdTheLateRequest(t, rec)
 	case outputHeldPastTheRun:
 		endTheHeldRunAtItsBound(t)
+	case outputHeldPastExit:
+		releaseTheHeldOutput(t)
 	}
 	Conformance(t, testBinary(t), c)
 }
@@ -661,6 +653,20 @@ func endTheHeldRunAtItsBound(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { runClock, groupWaitBegins = before, beforeWait })
+}
+
+// releaseTheHeldOutput ends the holder that outputHeldPastExit's `-h` starts once the harness has
+// begun to wait for that run's process group, the holder's: it ends the group as the harness ends
+// one at a run's bound (the Cancel inOwnGroup sets). So the holder keeps the fake's standard output
+// from the fake's exit until the harness waits for the group, and its end is what ends that wait.
+func releaseTheHeldOutput(t *testing.T) {
+	before := groupWaitBegins
+	groupWaitBegins = func(cmd *exec.Cmd) {
+		if slices.Equal(cmd.Args[1:], []string{"-h"}) {
+			_ = cmd.Cancel()
+		}
+	}
+	t.Cleanup(func() { groupWaitBegins = before })
 }
 
 // holdTheLateRequest has the recorder hold the leftover asker's request (latePath), before it
@@ -848,7 +854,7 @@ func runFake(defect string, args []string) int {
 		time.Sleep(hold)
 		return 0
 	case defect == outputHeldPastExit && slices.Equal(args, []string{"-h"}):
-		holdOutput("2s")
+		holdOutput("1h")
 	case defect == outputHeldPastTheRun && slices.Equal(args, []string{"-h"}):
 		holdOutput("1h")
 	case defect == leftoverAsker:
