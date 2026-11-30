@@ -403,4 +403,11 @@ export const WRITE_ROWS = {
     version: pictureUpload.version,
     advice,
   }),
+  /** `artifactRestoreCommand` prints the restored document by its name and slug, and names its
+   *  owner from the call's own arguments. */
+  restoreArtifact: z.looseObject({
+    id: artifactFields.id,
+    slug: artifactFields.slug,
+    name: artifactFields.name,
+  }),
 } satisfies Record<string, z.ZodType>;

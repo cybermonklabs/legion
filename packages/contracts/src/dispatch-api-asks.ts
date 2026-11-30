@@ -62,10 +62,14 @@ export const AskAnswerSchema = z.strictObject(askAnswerFields).readonly();
 
 export const askResolutionFields = {
   /** `withdrawn` is written by the server alone, when the ask's issue is closed; no caller can
-   *  resolve an ask with it, and reopening the issue opens the ask again. `declined` is a
-   *  person's own act, written by `POST /api/v1/asks/{id}/decline` alone: they chose not to
-   *  answer the question, so the ask closes with no answer. */
-  kind: z.enum(["retracted", "resolved", "withdrawn", "declined"]),
+   *  resolve an ask with it, and reopening the issue opens the ask again. `document_deleted` is
+   *  written by the server alone too, when the delete of the ask's document withdraws it: the
+   *  document's open block asks and open approval requests, and on a closed issue the asks of the
+   *  document the close withdrew. The document's restore opens each ask resolved so, or makes it
+   *  `withdrawn` on a closed issue, for the reopen; the issue's reopen leaves it closed.
+   *  `declined` is a person's own act, written by `POST /api/v1/asks/{id}/decline` alone: they
+   *  chose not to answer the question, so the ask closes with no answer. */
+  kind: z.enum(["retracted", "resolved", "withdrawn", "document_deleted", "declined"]),
   reason: z.string(),
   /** What Dispatch wrote beside a decline for the asking agent, kept apart from `reason`, which
    *  is the person's own note. Written on a `declined` resolution alone. */

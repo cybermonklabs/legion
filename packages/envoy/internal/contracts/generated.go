@@ -393,6 +393,7 @@ var DispatchEventTypes = []string{
 	"artifact.human_edited",
 	"artifact.removed",
 	"artifact.renamed",
+	"artifact.restored",
 	"artifact.version",
 	"ask.anchor_refreshed",
 	"ask.answered",

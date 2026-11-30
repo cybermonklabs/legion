@@ -128,6 +128,8 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
   // command-context.ts).
   { method: "POST", pattern: "/api/v1/issues/{key}/artifacts", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v1/projects/{key}/artifacts", commands: ["artifact"] },
+  { method: "DELETE", pattern: "/api/v1/artifacts/{id}", commands: ["artifact-delete"] },
+  { method: "POST", pattern: "/api/v1/artifacts/{id}/restores", commands: ["artifact-restore"] },
   { method: "POST", pattern: "/api/v1/markdown/round-trip", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v1/markdown/file-round-trip", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v1/projects", commands: ["project"] },

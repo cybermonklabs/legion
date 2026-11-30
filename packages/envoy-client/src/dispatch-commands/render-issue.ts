@@ -628,6 +628,10 @@ function eventHead(event: DispatchEvent): string | undefined {
     }
     case "artifact.human_edited":
       return textHead(humanEditHead(event.payload));
+    // A delete and a restore name the document, as the payload carries it.
+    case "artifact.removed":
+    case "artifact.restored":
+      return textHead(event.payload.artifact.name);
     case "issue.created": {
       // What a create went past with --force, which the controller's weekly audit counts off
       // this line: the event is the only record of an override, and `dispatch read` is the only

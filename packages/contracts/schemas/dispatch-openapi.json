@@ -747,7 +747,7 @@
     },
     "/api/v1/artifacts/{id}": {
       "get": {
-        "description": "Read a document's metadata and current version. At a cut the route reads the document as it stood at the cut: its name, its versions made by then and its approval at the cut. A document made after the cut, or removed after it, is 404 ARTIFACT_NOT_FOUND: a removal keeps no row of the document. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /approval/documents, /approval/content_sha256, /approval/content_sha256_source. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
+        "description": "Read a document's metadata and current version. At a cut the route reads the document as it stood at the cut: its name, its versions made by then and its approval at the cut. A document made after the cut is 404 ARTIFACT_NOT_FOUND, and so is one that an earlier build removed, which kept no row of it; a document deleted at the cut is 410 ARTIFACT_DELETED, naming who deleted it and when, and one deleted after the cut, or restored by then, reads as it stood. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /approval/documents, /approval/content_sha256, /approval/content_sha256_source. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV1ArtifactsById",
         "parameters": [
           {
@@ -799,7 +799,7 @@
         "x-auth": "any"
       },
       "delete": {
-        "description": "Remove a document of an issue that is still untouched: made by typing a title and never written in. It answers 204 and appends artifact.removed on the issue, and it leaves no row behind. A document that holds writing or a later version, an edit that has not settled, or a comment, ask, review, approval request, check result, read mark or link from anything in Dispatch is 409 ARTIFACT_NOT_UNTOUCHED, saying which of those it is; the issue's spec, a document that plays a role and an artifact that is no document read the same refusal; and a project's document is 400 ARTIFACT_PROJECT_DOCUMENT, since a project document's events are its own and its removal event would need the row the removal deletes.",
+        "description": "Delete a document of an issue or of a project {actor?}, on an open or a closed issue, written in or not. A session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token - is that person and names nothing. Dispatch keeps every row of it - its versions, comments, asks, reviews, check results and links - and marks it deleted with who deleted it and when; it answers 204 and no body, and appends artifact.removed to the issue's history, or to a project document's own events. The delete withdraws each open block ask of the document and each open approval request of it; an answered ask stays answered. A second delete of a deleted document answers 204 and appends nothing. Every read and write of a deleted document then answers 410 ARTIFACT_DELETED, naming who deleted it and when, but its events, comments, asks, reviews and references, which answer as for a live document; POST /api/v1/artifacts/{id}/restores brings it back, and a restore of a live document answers it and changes nothing. The issue's primary document and a document that plays a role are 409 ARTIFACT_NOT_DELETABLE, saying which; a file, an image and a file of an agent's conversation 400 ARTIFACT_KIND_MISMATCH; a read-only token 403 READ_ONLY_TOKEN; a token of another project 403 PROJECT_SCOPE; 404 ARTIFACT_NOT_FOUND.",
         "operationId": "deleteApiV1ArtifactsById",
         "parameters": [
           {
@@ -819,6 +819,15 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActorInput"
+              }
+            }
+          }
+        },
         "responses": {
           "default": {
             "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
@@ -835,9 +844,6 @@
           }
         },
         "x-auth": "any",
-        "x-oauth-scopes": [
-          "person"
-        ],
         "x-write-scope": "project"
       },
       "patch": {
@@ -2183,6 +2189,73 @@
           }
         },
         "x-auth": "any"
+      }
+    },
+    "/api/v1/artifacts/{id}/restores": {
+      "post": {
+        "description": "Restore a deleted document of an issue or of a project {actor?}, on an open or a closed issue. A session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token - is that person and names nothing. While a document is deleted, every read and write of it answers 410 ARTIFACT_DELETED, naming who deleted it and when, but its events, comments, asks, reviews and references; the restore clears the document's deleted mark, so it reads again with every version, comment, ask, review and link it kept; the asks its delete withdrew open again on an open issue, and on a closed issue stay withdrawn until the issue reopens. It answers 200 with the document and appends artifact.restored to the issue's history, or to a project document's own events. A restore of a live document answers 200 with the document, changes nothing and appends nothing. A file, an image and a file of an agent's conversation are 400 ARTIFACT_KIND_MISMATCH; a read-only token 403 READ_ONLY_TOKEN; a token of another project 403 PROJECT_SCOPE; 404 ARTIFACT_NOT_FOUND.",
+        "operationId": "postApiV1ArtifactsByIdRestores",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActorInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Artifact"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-write-scope": "project"
       }
     },
     "/api/v1/artifacts/{id}/reviews": {
@@ -6305,9 +6378,58 @@
         "x-write-scope": "project"
       }
     },
+    "/api/v1/issues/{key}/_test/ask-repair": {
+      "post": {
+        "description": "Test hook: run the ask repair for one issue and answer the ids of the asks it opened again.",
+        "operationId": "postApiV1IssuesByKeyTestAskRepair",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AskRepairHookAnswer"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      }
+    },
     "/api/v1/issues/{key}/artifacts": {
       "get": {
-        "description": "List an issue's documents and files. At a cut the route lists the documents and files that the issue held then, each with its name, its versions and its approval at the cut. A document removed after the cut is not listed: a removal keeps no row of the document. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /*/approval/documents, /*/approval/content_sha256, /*/approval/content_sha256_source. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
+        "description": "List an issue's documents and files. At a cut the route lists the documents and files that the issue held then, each with its name, its versions and its approval at the cut. A document deleted at the cut is not listed, and one deleted after the cut, or restored by then, is listed as it stood; a document that an earlier build removed kept no row and is not listed. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /*/approval/documents, /*/approval/content_sha256, /*/approval/content_sha256_source. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV1IssuesByKeyArtifacts",
         "parameters": [
           {
@@ -6316,6 +6438,13 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "include_deleted",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
             }
           },
           {
@@ -6463,7 +6592,7 @@
     },
     "/api/v1/issues/{key}/artifacts/{slug}": {
       "get": {
-        "description": "Read an issue document by slug or unambiguous filename. At a cut the route reads the document as it stood at the cut: its name, its versions made by then and its approval at the cut. A document made after the cut, or removed after it, is 404 ARTIFACT_NOT_FOUND: a removal keeps no row of the document. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /approval/documents, /approval/content_sha256, /approval/content_sha256_source. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
+        "description": "Read an issue document by slug or unambiguous filename. At a cut the route reads the document as it stood at the cut: its name, its versions made by then and its approval at the cut. A document made after the cut is 404 ARTIFACT_NOT_FOUND, and so is one that an earlier build removed, which kept no row of it; a document deleted at the cut is 410 ARTIFACT_DELETED, naming who deleted it and when, and one deleted after the cut, or restored by then, reads as it stood. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /approval/documents, /approval/content_sha256, /approval/content_sha256_source. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV1IssuesByKeyArtifactsBySlug",
         "parameters": [
           {
@@ -11875,7 +12004,7 @@
     },
     "/api/v1/projects/{key}/artifacts": {
       "get": {
-        "description": "List a project's documents. At a cut the route lists the documents that the project held then, each with its name, its versions and its approval at the cut. A document removed after the cut is not listed: a removal keeps no row of the document. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /*/approval/documents, /*/approval/content_sha256, /*/approval/content_sha256_source. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
+        "description": "List a project's documents. At a cut the route lists the documents that the project held then, each with its name, its versions and its approval at the cut. A document deleted at the cut is not listed, and one deleted after the cut, or restored by then, is listed as it stood; a document that an earlier build removed kept no row and is not listed. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /*/approval/documents, /*/approval/content_sha256, /*/approval/content_sha256_source. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV1ProjectsByKeyArtifacts",
         "parameters": [
           {
@@ -11888,6 +12017,13 @@
           },
           {
             "name": "unlinked",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "include_deleted",
             "in": "query",
             "schema": {
               "type": "boolean"
@@ -12038,7 +12174,7 @@
     },
     "/api/v1/projects/{key}/artifacts/{slug}": {
       "get": {
-        "description": "Read a project document by slug or unambiguous filename. At a cut the route reads the document as it stood at the cut: its name, its versions made by then and its approval at the cut. A document made after the cut, or removed after it, is 404 ARTIFACT_NOT_FOUND: a removal keeps no row of the document. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /approval/documents, /approval/content_sha256, /approval/content_sha256_source. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
+        "description": "Read a project document by slug or unambiguous filename. At a cut the route reads the document as it stood at the cut: its name, its versions made by then and its approval at the cut. A document made after the cut is 404 ARTIFACT_NOT_FOUND, and so is one that an earlier build removed, which kept no row of it; a document deleted at the cut is 410 ARTIFACT_DELETED, naming who deleted it and when, and one deleted after the cut, or restored by then, reads as it stood. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /approval/documents, /approval/content_sha256, /approval/content_sha256_source. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV1ProjectsByKeyArtifactsBySlug",
         "parameters": [
           {
@@ -15834,6 +15970,13 @@
           "created_by": {
             "$ref": "#/components/schemas/Actor"
           },
+          "deleted_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "deleted_by": {
+            "$ref": "#/components/schemas/Actor"
+          },
           "id": {
             "type": "string"
           },
@@ -16516,6 +16659,13 @@
           "created_by": {
             "$ref": "#/components/schemas/Actor"
           },
+          "deleted_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "deleted_by": {
+            "$ref": "#/components/schemas/Actor"
+          },
           "id": {
             "type": "string"
           },
@@ -17097,6 +17247,23 @@
           "route_status",
           "route_holder",
           "route_status_reason"
+        ],
+        "type": "object"
+      },
+      "AskRepairHookAnswer": {
+        "properties": {
+          "opened": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "opened"
         ],
         "type": "object"
       },
@@ -29824,6 +29991,35 @@
         },
         "required": [
           "state_url"
+        ],
+        "type": "object"
+      },
+      "QueryKeyUnknownBody": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "declared": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "error": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "error",
+          "key",
+          "declared"
         ],
         "type": "object"
       },

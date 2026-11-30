@@ -26,6 +26,7 @@ import type {
   ArtifactHumanEditedEventPayload,
   ArtifactRemovedEventPayload,
   ArtifactRenamedEventPayload,
+  ArtifactRestoredEventPayload,
   ArtifactReviewEventPayload,
   ArtifactVersionEventPayload,
   BlockInvalidEventPayload,
@@ -203,6 +204,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "artifact.removed";
       readonly payload: ArtifactRemovedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "artifact.restored";
+      readonly payload: ArtifactRestoredEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "artifact.version";
@@ -408,6 +413,7 @@ const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "artifact.human_edited": true,
   "artifact.removed": true,
   "artifact.renamed": true,
+  "artifact.restored": true,
   "artifact.version": true,
   "ask.anchor_refreshed": true,
   "ask.answered": true,

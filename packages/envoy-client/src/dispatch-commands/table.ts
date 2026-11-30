@@ -23,6 +23,7 @@ import {
   unfollowCommand,
 } from "./conversation";
 import { deployCommand, deploysCommand } from "./deploy";
+import { artifactDeleteCommand, artifactRestoreCommand } from "./document-delete";
 import {
   artifactCommand,
   artifactDryRun,
@@ -195,6 +196,8 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
     documentFields: ["content"],
     documentPathField: "path",
   },
+  dispatch_artifact_delete: acting(artifactDeleteCommand),
+  dispatch_artifact_restore: acting(artifactRestoreCommand),
   dispatch_handoff_write: acting(handoffWriteCommand),
   dispatch_handoff_read: acting(handoffReadCommand),
   dispatch_steps: acting(stepsCommand),

@@ -114,8 +114,15 @@ function writeRetry(): DispatchWriteRetry {
 }
 
 /** The fake Dispatch: one fixed answer per route every command here reaches. `body` is what the
- *  request carried, which the one route that answers with the caller's own text reads. */
-function answerFor(method: string, pathname: string, body?: unknown): Response {
+ *  request carried, which the one route that answers with the caller's own text reads, and
+ *  `query` the request's query, which tells a list asked `include_deleted=true` from a default
+ *  one. */
+function answerFor(
+  method: string,
+  pathname: string,
+  body?: unknown,
+  query = new URLSearchParams()
+): Response {
   const route = `${method} ${pathname}`;
   const segments = pathname.split("/").filter((segment) => segment !== "");
   const rest = segments.slice(4).join("/");
@@ -223,6 +230,14 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
     if (rest === "artifacts" && method === "POST") {
       return response({ artifact: artifactBody(), version: versionBody() }, 201);
     }
+    // A list asked for deleted documents too holds the deleted design.md that `dispatch
+    // artifact-delete` and `dispatch artifact-restore` name, which the default list leaves out.
+    if (rest === "artifacts" && query.get("include_deleted") === "true") {
+      return response([
+        artifactBody("spec.md"),
+        { ...artifactBody("design.md"), id: OTHER_UUID, deleted_at: AT, deleted_by: actor },
+      ]);
+    }
     if (rest === "artifacts") return response([artifactBody("spec.md")]);
     if (rest === "references") return response({ members: [], truncated: false });
     if (rest === "results" && method === "POST") return response(checkResultRecordedBody(), 201);
@@ -235,6 +250,8 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
   }
   if (segments[2] === "artifacts" && segments.length >= 4) {
     if (rest === "" && method === "GET") return response(artifactBody("spec.md"));
+    if (rest === "" && method === "DELETE") return new Response(null, { status: 204 });
+    if (rest === "restores") return response({ ...artifactBody("design.md"), id: OTHER_UUID });
     if (rest === "text") return response({ markdown: "# Spec\n", version: 1 });
     if (rest === "blocks") return response([]);
     if (rest === "edits") return response({ applied: 1, version: versionBody(), changed: true });
@@ -386,7 +403,7 @@ async function runCommand(tool: string, call: string, args: Record<string, unkno
     async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(recordRequest(String(url), init));
-      return answerFor(init?.method ?? "GET", target.pathname, init?.body);
+      return answerFor(init?.method ?? "GET", target.pathname, init?.body, target.searchParams);
     }
   );
   const run = await executeDispatchTool({

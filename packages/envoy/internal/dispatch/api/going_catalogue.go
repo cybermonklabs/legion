@@ -315,6 +315,17 @@ var goingToolRoutes = map[string][]goingToolRoute{
 			Path: map[string]string{"session_id": goingCallerSession},
 		},
 	},
+	// The delete of a document and its restore, each by the document's id. The delete marks the
+	// row and the restore clears the mark, and neither writes an edge: the document's references
+	// stay as they were.
+	"dispatch_artifact_delete": {{
+		Method: http.MethodDelete, Pattern: "/api/v1/artifacts/{id}",
+		Path: map[string]string{"id": "artifact"},
+	}},
+	"dispatch_artifact_restore": {{
+		Method: http.MethodPost, Pattern: "/api/v1/artifacts/{id}/restores",
+		Path: map[string]string{"id": "artifact"},
+	}},
 	"dispatch_project": {{
 		Method: http.MethodPost, Pattern: "/api/v1/projects", Path: map[string]string{},
 	}},
@@ -499,6 +510,14 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 			Path: map[string]string{"session_id": goingCallerSession},
 		},
 	},
+	"dispatch_artifact_delete": {{
+		Method: http.MethodDelete, Pattern: "/api/v2/artifacts/{id}",
+		Path: map[string]string{"id": "artifact"},
+	}},
+	"dispatch_artifact_restore": {{
+		Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/restores",
+		Path: map[string]string{"id": "artifact"},
+	}},
 	"dispatch_project": {{
 		Method: http.MethodPost, Pattern: "/api/v2/projects", Path: map[string]string{},
 	}},

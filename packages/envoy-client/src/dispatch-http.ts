@@ -633,6 +633,12 @@ export interface AsOfRead {
  *  never sends an `as_of` of its own (`readRoute`, whose URL is `path` alone). */
 export type CutlessRead = Omit<AsOfRead, "asOf"> & { readonly asOf?: never };
 
+/** What a list of an owner's documents asks beside its cut: `includeDeleted` lists each deleted
+ *  document too, with its mark (`include_deleted=true`), which a default list leaves out. */
+export interface ArtifactListOptions {
+  readonly includeDeleted?: boolean;
+}
+
 /**
  * A read of the present that learns the cut its answer was given at: undefined for an answer of
  * the present, else the cut the last answer named in `Dispatch-As-Of`, which an answer under a
@@ -2000,11 +2006,16 @@ export class DispatchClient {
 
   /** `GET /api/v1/issues/{key}/artifacts`: every document and file the issue holds, each with
    *  its versions, which is what `dispatch artifact` reads to refuse a name the issue already
-   *  holds. */
-  async listIssueArtifacts(issue: string, read: AsOfRead = {}): Promise<Artifact[]> {
+   *  holds. A deleted document is left out, unless `includeDeleted` asks for it
+   *  (`include_deleted=true`): it is then listed with its mark, `deleted_at` and `deleted_by`. */
+  async listIssueArtifacts(
+    issue: string,
+    read: AsOfRead = {},
+    { includeDeleted = false }: ArtifactListOptions = {}
+  ): Promise<Artifact[]> {
     return this.#read(
       ["api", "v1", "issues", await this.#resolveIssue(issue, read), "artifacts"],
-      undefined,
+      includeDeleted ? { include_deleted: "true" } : undefined,
       read
     );
   }
@@ -2060,14 +2071,21 @@ export class DispatchClient {
     return answer.markdown;
   }
 
+  /** `GET /api/v1/projects/{key}/artifacts`: the project's documents and files, its own alone
+   *  where `unlinked`. A deleted document is left out, unless `includeDeleted` asks for it, as
+   *  `listIssueArtifacts` lists one. */
   async listProjectArtifacts(
     project: string,
     unlinked = false,
-    read: AsOfRead = {}
+    read: AsOfRead = {},
+    { includeDeleted = false }: ArtifactListOptions = {}
   ): Promise<Artifact[]> {
     return this.#read(
       ["api", "v1", "projects", project, "artifacts"],
-      unlinked ? { unlinked: "true" } : undefined,
+      {
+        ...(unlinked ? { unlinked: "true" } : {}),
+        ...(includeDeleted ? { include_deleted: "true" } : {}),
+      },
       read
     );
   }
@@ -3017,6 +3035,25 @@ export class DispatchClient {
 
   async getArtifact(id: string, read: AsOfRead = {}): Promise<Artifact> {
     return this.#read(["api", "v1", "artifacts", id], undefined, read);
+  }
+
+  /** `DELETE /api/v1/artifacts/{id}`: marks a document of an issue or a project deleted, as
+   *  `actor`. Dispatch keeps its rows and answers 204 with no body, and a second delete answers
+   *  the same and changes nothing, so the mark is read from `listIssueArtifacts` or
+   *  `listProjectArtifacts` with `includeDeleted`. */
+  async deleteArtifact(id: string, actor: Actor): Promise<void> {
+    await this.#json("DELETE", ["api", "v1", "artifacts", id], { actor });
+  }
+
+  /** `POST /api/v1/artifacts/{id}/restores`: clears a deleted document's mark, as `actor`, and
+   *  answers the document as the restore left it; a live document is answered as it is. */
+  async restoreArtifact(id: string, actor: Actor): Promise<Artifact> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "artifacts", id, "restores"],
+      WRITE_ROWS.restoreArtifact,
+      { actor }
+    );
   }
 
   async docRead(id: string, version?: undefined, read?: AsOfRead): Promise<ArtifactText>;

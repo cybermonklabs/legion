@@ -18769,6 +18769,20 @@ describe("executeDispatchTool", () => {
               diff_truncated: false,
             },
           },
+          {
+            seq: 10,
+            type: "artifact.removed",
+            actor: { kind: "session", id: "s1" },
+            created_at: "2026-09-09T00:10:00Z",
+            payload: { artifact: { id: "artifact-2", slug: "design-md", name: "design.md" } },
+          },
+          {
+            seq: 11,
+            type: "artifact.restored",
+            actor: { kind: "user", id: "sami" },
+            created_at: "2026-09-09T00:11:00Z",
+            payload: { artifact: { id: "artifact-2", slug: "design-md", name: "design.md" } },
+          },
         ]);
       }
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -18797,6 +18811,8 @@ describe("executeDispatchTool", () => {
         "- #7 comment.anchor_refreshed · user sami · 2026-09-09T00:07:00Z · Anchor moved after the document edit.",
         `- #8 ask.anchor_refreshed · user sami · 2026-09-09T00:08:00Z · ${reopenQuestion}`,
         "- #9 artifact.human_edited · user person@example.com · 2026-09-09T00:09:00Z · spec.md v4 to v7, edited by person@example.com",
+        "- #10 artifact.removed · session s1 · 2026-09-09T00:10:00Z · design.md",
+        "- #11 artifact.restored · user sami · 2026-09-09T00:11:00Z · design.md",
       ].join("\n"),
       details: { issue: "DSP-42" },
     });

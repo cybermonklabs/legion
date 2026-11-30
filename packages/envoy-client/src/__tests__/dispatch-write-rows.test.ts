@@ -332,6 +332,11 @@ const CASES: readonly WriteRowCase[] = [
     route: "POST /api/v1/issues/{key}/artifacts",
     call: (client) => client.artifact("ACME-1", content),
   },
+  {
+    method: "restoreArtifact",
+    route: "POST /api/v1/artifacts/{id}/restores",
+    call: (client) => client.restoreArtifact("doc-1", actor),
+  },
 ];
 
 /** Which key a stand-in's 2xx names back: the request's own, as Dispatch's keyed layer does,

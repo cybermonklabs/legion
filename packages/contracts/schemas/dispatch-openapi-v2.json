@@ -597,6 +597,55 @@
         "x-test-hook": true
       }
     },
+    "/api/v2/_test/issues/{key}/ask-repair": {
+      "post": {
+        "description": "Test hook: run the ask repair for one issue and answer the ids of the asks it opened again.",
+        "operationId": "postApiV2TestIssuesByKeyAskRepair",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AskRepairHookAnswer"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      }
+    },
     "/api/v2/_test/live/disconnect": {
       "post": {
         "description": "Test hook: close every open live socket on every process with 1012, as a restart does.",
@@ -1695,6 +1744,7 @@
         "x-auth": "any",
         "x-refusal-codes": {
           "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_DELETED": 410,
           "ARTIFACT_NOT_FOUND": 404,
           "AS_OF_TOKEN_NOT_SERVED": 403,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
@@ -1724,7 +1774,7 @@
         }
       },
       "delete": {
-        "description": "Remove a document of an issue that is still untouched: made by typing a title and never written in (the person scope). It answers 204 and appends artifact.removed on the issue, and it leaves no row behind. A document that holds writing or a later version, an edit that has not settled, or a comment, ask, review, approval request, check result, read mark or link from anything in Dispatch is 409 ARTIFACT_NOT_UNTOUCHED, saying which of those it is; the issue's spec, a document that plays a role and an artifact that is no document read the same refusal; a project's document is 400 ARTIFACT_PROJECT_DOCUMENT; a closed issue's 409 ISSUE_CLOSED; 404 ARTIFACT_NOT_FOUND.",
+        "description": "Delete a document of an issue or of a project {actor?}, on an open or a closed issue, written in or not. A session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token - is that person and names nothing. Dispatch keeps every row of it - its versions, comments, asks, reviews, check results and links - and marks it deleted with who deleted it and when; it answers 204 and no body, and appends artifact.removed to the issue's history, or to a project document's own events. The delete withdraws each open block ask of the document and each open approval request of it; an answered ask stays answered. A second delete of a deleted document answers 204 and appends nothing. Every read and write of a deleted document then answers 410 ARTIFACT_DELETED, naming who deleted it and when, but its events, comments, asks, reviews and references, which answer as for a live document; POST /api/v2/artifacts/{id}/restores brings it back, and a restore of a live document answers it and changes nothing. The issue's primary document and a document that plays a role are 409 ARTIFACT_NOT_DELETABLE, saying which; a file, an image and a file of an agent's conversation 400 ARTIFACT_KIND_MISMATCH; a read-only token 403 READ_ONLY_TOKEN; a token of another project 403 PROJECT_SCOPE; 404 ARTIFACT_NOT_FOUND.",
         "operationId": "deleteApiV2ArtifactsById",
         "parameters": [
           {
@@ -1744,6 +1794,15 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActorInput"
+              }
+            }
+          }
+        },
         "responses": {
           "default": {
             "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
@@ -1777,16 +1836,14 @@
           }
         },
         "x-auth": "any",
-        "x-oauth-scopes": [
-          "person"
-        ],
         "x-refusal-codes": {
+          "ACTOR_KIND": 400,
           "ACTOR_SESSION_MISMATCH": 403,
           "ANSWER_NOT_KEPT": "*",
           "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_KIND_MISMATCH": 400,
+          "ARTIFACT_NOT_DELETABLE": 409,
           "ARTIFACT_NOT_FOUND": 404,
-          "ARTIFACT_NOT_UNTOUCHED": 409,
-          "ARTIFACT_PROJECT_DOCUMENT": 400,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -1796,9 +1853,10 @@
           "IDENTITY_ERROR": 500,
           "ID_AMBIGUOUS": 409,
           "INTERNAL": 500,
+          "INVALID_JSON": 400,
           "INVALID_QUERY": 400,
           "INVALID_UTF8": 400,
-          "ISSUE_CLOSED": 409,
+          "JSON_CONTENT_TYPE": 415,
           "KEY_COMMITTED": 409,
           "KEY_INVALID": 400,
           "KEY_IN_FLIGHT": 409,
@@ -1806,7 +1864,6 @@
           "LOGIN_CHANGED": 409,
           "NO_IDENTITY": 401,
           "NUL_CHARACTER": 400,
-          "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "PROJECT_SCOPE": 403,
@@ -1900,6 +1957,7 @@
           "ACTOR_SESSION_MISMATCH": 403,
           "ANSWER_NOT_KEPT": "*",
           "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_DELETED": 410,
           "ARTIFACT_KIND_MISMATCH": 400,
           "ARTIFACT_NAME_TAKEN": 409,
           "ARTIFACT_NOT_FOUND": 404,
@@ -2048,6 +2106,7 @@
           "ANSWER_NOT_KEPT": "*",
           "APPROVAL_WAITS_ON_HUMAN": 409,
           "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_DELETED": 410,
           "ARTIFACT_NOT_FOUND": 404,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
@@ -2347,6 +2406,7 @@
           "ANSWER_NOT_KEPT": "*",
           "APPROVE_ONLY_TOKEN": 403,
           "ARTIFACT_AGENT_OWNED": 400,
+          "ARTIFACT_DELETED": 410,
           "ARTIFACT_LINKED": 400,
           "ARTIFACT_NOT_FOUND": 404,
           "ASK_KIND_INPUT": 400,
@@ -2468,6 +2528,7 @@
         "x-auth": "any",
         "x-refusal-codes": {
           "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_DELETED": 410,
           "ARTIFACT_NOT_FOUND": 404,
           "AS_OF_TOKEN_NOT_SERVED": 403,
           "BLOCK_NOT_FOUND": 404,
@@ -2581,6 +2642,7 @@
         "x-auth": "any",
         "x-refusal-codes": {
           "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_DELETED": 410,
           "ARTIFACT_NOT_FOUND": 404,
           "AS_OF_TOKEN_NOT_SERVED": 403,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
@@ -2822,6 +2884,7 @@
           "ANSWER_NOT_KEPT": "*",
           "APPROVE_ONLY_TOKEN": 403,
           "ARTIFACT_AGENT_OWNED": 400,
+          "ARTIFACT_DELETED": 410,
           "ARTIFACT_LINKED": 400,
           "ARTIFACT_NOT_FOUND": 404,
           "ASK_ID_INPUT": 400,
@@ -2976,6 +3039,7 @@
           "ACTOR_SESSION_MISMATCH": 403,
           "ANSWER_NOT_KEPT": "*",
           "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_DELETED": 410,
           "ARTIFACT_NOT_FOUND": 404,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
@@ -3269,6 +3333,7 @@
           "ACTOR_SESSION_MISMATCH": 403,
           "ANSWER_NOT_KEPT": "*",
           "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_DELETED": 410,
           "ARTIFACT_NOT_FOUND": 404,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
@@ -3389,6 +3454,7 @@
           "ACTOR_SESSION_MISMATCH": 403,
           "ANSWER_NOT_KEPT": "*",
           "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_DELETED": 410,
           "ARTIFACT_NOT_FOUND": 404,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
@@ -3561,6 +3627,120 @@
           "TOKEN_REVOKED": 401,
           "UNAUTHORIZED": 401
         }
+      }
+    },
+    "/api/v2/artifacts/{id}/restores": {
+      "post": {
+        "description": "Restore a deleted document of an issue or of a project {actor?}, on an open or a closed issue. A session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token - is that person and names nothing. While a document is deleted, every read and write of it answers 410 ARTIFACT_DELETED, naming who deleted it and when, but its events, comments, asks, reviews and references; the restore clears the document's deleted mark, so it reads again with every version, comment, ask, review and link it kept; the asks its delete withdrew open again on an open issue, and on a closed issue stay withdrawn until the issue reopens. It answers 200 with the document and appends artifact.restored to the issue's history, or to a project document's own events. A restore of a live document answers 200 with the document, changes nothing and appends nothing. A file, an image and a file of an agent's conversation are 400 ARTIFACT_KIND_MISMATCH; a read-only token 403 READ_ONLY_TOKEN; a token of another project 403 PROJECT_SCOPE; 404 ARTIFACT_NOT_FOUND.",
+        "operationId": "postApiV2ArtifactsByIdRestores",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActorInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Artifact"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "ACTOR_KIND": 400,
+          "ACTOR_SESSION_MISMATCH": 403,
+          "ANSWER_NOT_KEPT": "*",
+          "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_KIND_MISMATCH": 400,
+          "ARTIFACT_NOT_FOUND": 404,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "ID_AMBIGUOUS": 409,
+          "INTERNAL": 500,
+          "INVALID_JSON": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "JSON_CONTENT_TYPE": 415,
+          "KEY_COMMITTED": 409,
+          "KEY_INVALID": 400,
+          "KEY_IN_FLIGHT": 409,
+          "KEY_REUSED": 422,
+          "LOGIN_CHANGED": 409,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "PROJECT_SCOPE": 403,
+          "QUERY_KEY_UNKNOWN": 400,
+          "READ_ONLY_TOKEN": 403,
+          "REQUEST_BODY_UNREADABLE": 400,
+          "REQUEST_TOO_LARGE": 413,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "SIGN_IN_REQUIRED": 403,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        },
+        "x-write-scope": "project"
       }
     },
     "/api/v2/artifacts/{id}/reviews": {
@@ -3772,6 +3952,7 @@
         "x-refusal-codes": {
           "ACTOR_SESSION_MISMATCH": 403,
           "ANSWER_NOT_KEPT": "*",
+          "ARTIFACT_DELETED": 410,
           "ARTIFACT_NOT_FOUND": 404,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
@@ -3911,6 +4092,7 @@
           "ACTOR_SESSION_MISMATCH": 403,
           "APPROVE_ONLY_TOKEN": 403,
           "ARTIFACT_AGENT_OWNED": 400,
+          "ARTIFACT_DELETED": 410,
           "ARTIFACT_LINKED": 400,
           "ARTIFACT_NOT_FOUND": 404,
           "AS_OF_TOKEN_NOT_SERVED": 403,
@@ -4013,6 +4195,7 @@
           "ANSWER_NOT_KEPT": "*",
           "APPROVE_ONLY_TOKEN": 403,
           "ARTIFACT_AGENT_OWNED": 400,
+          "ARTIFACT_DELETED": 410,
           "ARTIFACT_LINKED": 400,
           "ARTIFACT_NOT_FOUND": 404,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
@@ -4155,6 +4338,7 @@
         },
         "x-refusal-codes": {
           "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_DELETED": 410,
           "ARTIFACT_NOT_FOUND": 404,
           "AS_OF_TOKEN_NOT_SERVED": 403,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
@@ -4257,6 +4441,7 @@
           "ACTOR_SESSION_MISMATCH": 403,
           "ANSWER_NOT_KEPT": "*",
           "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_DELETED": 410,
           "ARTIFACT_NOT_FOUND": 404,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
@@ -4397,6 +4582,7 @@
         "x-auth": "any",
         "x-refusal-codes": {
           "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_DELETED": 410,
           "ARTIFACT_NOT_FOUND": 404,
           "AS_OF_TOKEN_NOT_SERVED": 403,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
@@ -4624,6 +4810,7 @@
         "x-refusal-codes": {
           "ACTOR_SESSION_MISMATCH": 403,
           "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_DELETED": 410,
           "ASSIGNEE_NOT_ALLOWED": 400,
           "AS_OF_TOKEN_NOT_SERVED": 403,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
@@ -4856,6 +5043,7 @@
           "ACTOR_SESSION_MISMATCH": 403,
           "ANSWER_NOT_KEPT": "*",
           "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_DELETED": 410,
           "ASK_BLOCK_TEXT": 400,
           "ASK_KIND_FIXED": 409,
           "ASK_NOT_FOUND": 404,
@@ -5329,6 +5517,7 @@
           "ACTOR_SESSION_MISMATCH": 403,
           "ANSWER_NOT_KEPT": "*",
           "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_DELETED": 410,
           "ASK_ANSWERED": 409,
           "ASK_ANSWER_CHANGED": 409,
           "ASK_APPROVAL_REVIEW": 409,
@@ -6922,6 +7111,7 @@
           "ANCHOR_ORPHANED": 409,
           "ANSWER_NOT_KEPT": "*",
           "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_DELETED": 410,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
           "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -9990,6 +10180,13 @@
             }
           },
           {
+            "name": "include_deleted",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "include",
             "in": "query",
             "schema": {
@@ -10213,6 +10410,7 @@
           "ACTOR_SESSION_MISMATCH": 403,
           "ANSWER_NOT_KEPT": "*",
           "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_DELETED": 410,
           "ARTIFACT_INPUT": 400,
           "ARTIFACT_KIND_MISMATCH": 400,
           "ARTIFACT_ROLE_NAME": 400,
@@ -10515,6 +10713,7 @@
           "ANCHOR_MISSING": 409,
           "ANSWER_NOT_KEPT": "*",
           "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_DELETED": 410,
           "ASK_KIND_INPUT": 400,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
@@ -11285,6 +11484,7 @@
           "ANCHOR_MISSING": 409,
           "ANSWER_NOT_KEPT": "*",
           "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_DELETED": 410,
           "ASK_ID_INPUT": 400,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
@@ -11678,6 +11878,7 @@
           "ACTOR_SESSION_MISMATCH": 403,
           "ANSWER_NOT_KEPT": "*",
           "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_DELETED": 410,
           "BLOCK_NOT_FOUND": 404,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
           "BROKER_TOKEN_NOT_ACTIVE": 401,
@@ -15719,6 +15920,7 @@
           "ACTOR_SESSION_MISMATCH": 403,
           "ANSWER_NOT_KEPT": "*",
           "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_DELETED": 410,
           "ARTIFACT_NOT_FOUND": 404,
           "ASK_NOT_FOUND": 404,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
@@ -15840,6 +16042,7 @@
         "x-refusal-codes": {
           "ACTOR_SESSION_MISMATCH": 403,
           "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_DELETED": 410,
           "ARTIFACT_NOT_FOUND": 404,
           "ASK_NOT_FOUND": 404,
           "AS_OF_TOKEN_NOT_SERVED": 403,
@@ -16003,6 +16206,7 @@
           "ACTOR_SESSION_MISMATCH": 403,
           "ANSWER_NOT_KEPT": "*",
           "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_DELETED": 410,
           "ARTIFACT_NOT_FOUND": 404,
           "ASK_NOT_FOUND": 404,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
@@ -19251,6 +19455,13 @@
             }
           },
           {
+            "name": "include_deleted",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "include",
             "in": "query",
             "schema": {
@@ -19474,6 +19685,7 @@
           "ACTOR_SESSION_MISMATCH": 403,
           "ANSWER_NOT_KEPT": "*",
           "APPROVE_ONLY_TOKEN": 403,
+          "ARTIFACT_DELETED": 410,
           "ARTIFACT_INPUT": 400,
           "ARTIFACT_KIND_MISMATCH": 400,
           "BROKER_TOKEN_KEY_MISMATCH": 401,
@@ -23741,6 +23953,143 @@
         ],
         "type": "object"
       },
+      "Artifact": {
+        "additionalProperties": false,
+        "properties": {
+          "approval": {
+            "$ref": "#/components/schemas/ArtifactApproval"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "deleted_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "deleted_by": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "id": {
+            "type": "string"
+          },
+          "issue_key": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "primary": {
+            "type": "boolean"
+          },
+          "project": {
+            "type": "string"
+          },
+          "ref_key": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "slug": {
+            "type": "string"
+          },
+          "versions": {
+            "items": {
+              "$ref": "#/components/schemas/Version"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "issue_key",
+          "project",
+          "session_id",
+          "ref_key",
+          "slug",
+          "name",
+          "kind",
+          "primary",
+          "created_by",
+          "created_at",
+          "versions"
+        ],
+        "type": "object"
+      },
+      "ArtifactApproval": {
+        "additionalProperties": false,
+        "properties": {
+          "ask_id": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string"
+          },
+          "by": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "content_sha256": {
+            "type": "string"
+          },
+          "content_sha256_source": {
+            "type": "string"
+          },
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/AskApprovalDocument"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "latest_version": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "requested_by": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "state": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "waiting_on": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "latest_version"
+        ],
+        "type": "object"
+      },
       "ArtifactApprovalWithTrees": {
         "additionalProperties": false,
         "properties": {
@@ -24278,6 +24627,13 @@
             "type": "string"
           },
           "created_by": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "deleted_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "deleted_by": {
             "$ref": "#/components/schemas/Actor"
           },
           "id": {
@@ -24956,6 +25312,24 @@
         },
         "required": [
           "label"
+        ],
+        "type": "object"
+      },
+      "AskRepairHookAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "opened": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "opened"
         ],
         "type": "object"
       },
@@ -42674,14 +43048,14 @@
       "APPROVER_REQUIRED": 400,
       "APPROVE_ONLY_TOKEN": 403,
       "ARTIFACT_AGENT_OWNED": 400,
+      "ARTIFACT_DELETED": 410,
       "ARTIFACT_INPUT": 400,
       "ARTIFACT_KIND_MISMATCH": 400,
       "ARTIFACT_LINKED": 400,
       "ARTIFACT_NAME_TAKEN": 409,
+      "ARTIFACT_NOT_DELETABLE": 409,
       "ARTIFACT_NOT_FOUND": 404,
-      "ARTIFACT_NOT_UNTOUCHED": 409,
       "ARTIFACT_PRIMARY": 400,
-      "ARTIFACT_PROJECT_DOCUMENT": 400,
       "ARTIFACT_REFERENCE_AMBIGUOUS": 400,
       "ARTIFACT_ROLE_NAME": 400,
       "ASK_ANSWERED": 409,
