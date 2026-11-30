@@ -1266,6 +1266,68 @@ func TestTheCacheTokenRefreshLeavesWhatItCannotJudge(t *testing.T) {
 	})
 }
 
+// A launch can make a pod's cache again and write the cache's new token into the pod's boot
+// Secret after the walk has read that cache's Secret and before it reads the boot Secret. The
+// walk's read of the boot Secret then carries the launch's write, so its update is no conflict,
+// and a token the walk decided from its earlier read of the cache would put the old cache's token
+// back: the token the new cache answers 401 to. Each row makes that launch at one read of a boot
+// Secret and requires the launched pod to keep the cache's current token; the second row makes it
+// at the second pod of a repository, after the walk has read the cache's Secret for the first.
+func TestTheWalkNeverWritesAnOlderCacheTokenOverALaunchsNewerOne(t *testing.T) {
+	t.Parallel()
+	const lease = "ghs_first_acme"
+	cache := CacheSandboxName(testProject, cacheRepo)
+	for _, row := range []struct {
+		name string
+		keys []string
+	}{
+		{name: "a launch between the reads of the cache's Secret and the pod's boot Secret", keys: []string{"ACME-1"}},
+		{name: "a launch at the second pod of a repository", keys: []string{"ACME-1", "ACME-2"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			g, _, _ := newCacheRefreshRig(t)
+			var pods, boots []string
+			for _, key := range row.keys {
+				pod := spawnIssueOn(t, g, key, cacheRepo)
+				pods, boots = append(pods, pod), append(boots, secretName(pod))
+			}
+			newer := strings.Repeat("2", 64)
+			if cacheSecretToken(g, cache) == newer {
+				t.Fatal("the cache's token at launch is the launch's newer token; the row proves nothing")
+			}
+			var bootReads atomic.Int32
+			var launched atomic.Pointer[string]
+			g.kube.PrependReactor("get", "secrets", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+				name := a.(k8stesting.GetAction).GetName()
+				if !slices.Contains(boots, name) || bootReads.Add(1) != int32(len(boots)) {
+					return false, nil, nil
+				}
+				// The launch: the cache made again with a new token, and the pod provisioned with it
+				// (issuePod.provision), before the get it answers reads the boot Secret.
+				setCacheToken(g, cache, newer)
+				editSecret(g, name, func(s *corev1.Secret) { s.Data[cacheTokenKey] = []byte(newer) })
+				launched.Store(&name)
+				return false, nil, nil
+			})
+
+			g.r.refreshGitHubCredentials(g.ctx)
+
+			boot := launched.Load()
+			if boot == nil {
+				t.Fatalf("the walk read the boot Secrets %d times, want each of %v read once", bootReads.Load(), boots)
+			}
+			pod := pods[slices.Index(boots, *boot)]
+			wantBootTokens(g, pod, newer, lease, "the newer token the launch wrote")
+
+			g.r.refreshGitHubCredentials(g.ctx)
+			for _, pod := range pods {
+				wantBootTokens(g, pod, newer, lease, "the cache's current token at the next walk")
+			}
+		})
+	}
+}
+
 // recordedSmoke is the repository every test spec records (testSpec), and servingSmoke the one
 // GitHub holds it under after the transfer: the pair a deployment configures over that move,
 // and the only repository the project serves.
