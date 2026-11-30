@@ -28,7 +28,7 @@
 #            reference grammar both read a row with), .github/docker/browser.Dockerfile (rule
 #            10 hashes it), .github/actions/install-crane and ci.yaml itself. The package can
 #            also change under a run that touches none of them, and a re-run reads it again.
-#            The job hands this mode ci.yaml's browser_image output as RECIPE_CHANGED (rule 10).
+#            The job hands this mode, as RECIPE_BASE, the commit the change lands onto (rule 10).
 #
 # Both modes read .github/ci-images.yaml, because the package mode asks ghcr.io about each row's
 # digest, and both read the Dockerfile a `built` row names: the tree mode to see that this tree
@@ -115,22 +115,28 @@
 #      The tree mode cannot make this comparison, because the label is on the pinned image and
 #      only a read of the registry can see it.
 #      THE ONE CHANGE IT ADMITS BEHIND THE RECIPE is the change that edits the recipe: only main
-#      publishes the image, so that change cannot pin the image built from it. ci.yaml hands its
-#      browser_image output, the one that starts the browser build, to this mode as
-#      RECIPE_CHANGED, and `true` admits a label that differs (a read that gave no label is
-#      refused all the same). So from the merge that edits the recipe until the pull request that
-#      pins main's image merges, main holds a recipe ahead of its pin, and every other change the
-#      ci_images filter selects is refused here, naming the remedy:
+#      publishes the image, so that change cannot pin the image built from it. ci.yaml's
+#      ci-images job hands this mode, as RECIPE_BASE, the commit the change lands onto, which
+#      .github/scripts/edited-migrations-base.sh picks and fetches into the checkout. This rule
+#      hashes the row's recipe as that commit holds it, with the same recipe_sha256, and admits a
+#      label that differs only where that hash differs from this tree's (a read that gave no
+#      label is refused all the same, and so is a base git cannot read). A base that holds no
+#      such Dockerfile or build workflow held no such recipe, so the change that adds them edits
+#      it. With no RECIPE_BASE, as on a person's run, no change edits the recipe. So from the
+#      merge that edits the recipe until the pull request that pins main's image merges, main
+#      holds a recipe ahead of its pin, and every other change the ci_images filter selects,
+#      a change to ci.yaml among them, is refused here, naming the remedy:
 #      `.github/scripts/mirror-ci-images.sh pin-built <Dockerfile>`, once
-#      .github/workflows/browser-image-publish.yaml has published the recipe. A dispatched run
-#      that selects every job sets browser_image too and passes with the pin behind; such a run
-#      merges nothing.
+#      .github/workflows/browser-image-publish.yaml has published the recipe. A dispatch of
+#      main is measured against the migration-base it names, and refused where it names none.
 #      What this rule does NOT prove is where the pinned bytes came from: it reads only the
 #      image's label, which the build that made the image writes, so it passes any image at the
-#      row's digest whose label carries this tree's recipe hash, whatever built its bytes.
-#      `pin-built` refuses an image without an attestation of
-#      .github/workflows/browser-image-publish.yaml on main, but no rule of this check holds the
-#      row itself to that attestation.
+#      row's digest whose label carries this tree's recipe hash, whatever built its bytes, and a
+#      pull request's run can push such an image, since ci.yaml's ci-images job holds
+#      `packages: write` on the package. `pin-built` refuses an image without an attestation of
+#      .github/workflows/browser-image-publish.yaml on main, but only where a person runs it: no
+#      rule of this check holds the row itself to that attestation, so a reviewer of a change
+#      that moves the row runs `pin-built` again (.github/ci-notes/browser-image-publish.md).
 #
 # CI'S REACH is every .github/workflows/*.yaml, every .github/actions/*/action.yml, and each
 # other file a CI job runs that names an image. The first two kinds come from those two globs;
@@ -298,10 +304,12 @@ MIRROR_JOB = "ci.yaml's ci-images job"
 BUILD_WORKFLOW = ".github/workflows/browser-image.yaml"
 PUBLISH_WORKFLOW = ".github/workflows/browser-image-publish.yaml"
 PIN_COMMAND = f"{MIRROR_SCRIPT} pin-built"
-# Whether this run's change edits a built image's recipe: ci.yaml's browser_image output, which
-# the ci-images job hands this mode as RECIPE_CHANGED. Rule 10 admits a pinned image behind the
-# tree's recipe for such a change alone.
-RECIPE_CHANGED = os.environ.get("RECIPE_CHANGED", "") == "true"
+# The commit this run's change is measured against, which the ci-images job picks with
+# .github/scripts/edited-migrations-base.sh and fetches into the checkout. Rule 10 hashes the
+# built row's recipe as that commit holds it and admits a pinned image behind the tree's recipe
+# only where the two hashes differ, that is, only on the change that edits the recipe. Empty
+# where no base is given, as on a person's run: then no change edits the recipe.
+RECIPE_BASE = os.environ.get("RECIPE_BASE", "")
 # The one Dockerfile BUILD_WORKFLOW builds, and the label that build writes the hash of its
 # whole build recipe into — that Dockerfile's own path, the context directory it sits in, and
 # BUILD_WORKFLOW itself (ci_images.py's recipe_sha256, whose docstring argues for each of the
@@ -764,6 +772,46 @@ def package_reads(rows: list[Row]) -> dict[str, PackageRead]:
     return out
 
 
+def base_recipe(dockerfile: str) -> tuple[str, str]:
+    """The sha256 of the recipe of `dockerfile` as RECIPE_BASE holds it, and, where git could not
+    read that commit, the refusal that says so. The recipe's files at that commit (the
+    Dockerfile's directory and BUILD_WORKFLOW) are written into a scratch directory and hashed
+    with recipe_sha256 itself, so the two hashes rule 10 compares come from one function. A base
+    that holds no such Dockerfile or no BUILD_WORKFLOW held no such recipe: its hash is empty,
+    which no recipe hashes to, so the change that adds the recipe edits it."""
+    import io
+    import tarfile
+    import tempfile
+
+    paths = [Path(dockerfile).parent.as_posix(), BUILD_WORKFLOW]
+    listed = subprocess.run(
+        ["git", "ls-tree", "-r", "--name-only", RECIPE_BASE, "--", *paths],
+        capture_output=True, text=True,
+    )
+    if listed.returncode != 0:
+        return "", (
+            f"git could not read the recipe at {RECIPE_BASE}, the commit this run's change is "
+            f"measured against (RECIPE_BASE), so this check cannot tell whether the change edits "
+            f"the recipe: {one_line(listed.stderr)}. Fetch that commit into the checkout, or name "
+            f"the one the change lands onto."
+        )
+    names = set(listed.stdout.splitlines())
+    if Path(dockerfile).as_posix() not in names or BUILD_WORKFLOW not in names:
+        return "", ""
+    with tempfile.TemporaryDirectory(prefix="check-ci-images-base.") as scratch:
+        archive = subprocess.run(
+            ["git", "archive", "--format=tar", RECIPE_BASE, "--", *paths], capture_output=True
+        )
+        if archive.returncode != 0:
+            return "", (
+                f"git could not read the recipe at {RECIPE_BASE} (RECIPE_BASE): "
+                f"{one_line(archive.stderr.decode(errors='replace'))}"
+            )
+        with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
+            tar.extractall(scratch, filter="data")
+        return recipe_sha256(dockerfile, BUILD_WORKFLOW, root=scratch), ""
+
+
 if MODE == PACKAGE:
     # Rule 1, a row's own shape, is the tree mode's, and that mode reads every change. A row
     # this mode cannot read is one it asks ghcr.io nothing about, so this mode names the rows
@@ -822,13 +870,20 @@ if MODE == PACKAGE:
                 continue
             # The change that edits the recipe cannot pin the image built from it: only main
             # publishes that image, after this change merges. So a label that differs is admitted
-            # where this run's change edits the recipe (ci.yaml hands its browser_image output to
-            # this mode as RECIPE_CHANGED), and refused for every other change, which names the
-            # pin tool. A read that gave no label is no label that differs: it is refused either
-            # way below.
-            if RECIPE_CHANGED and read.label and not read.trouble:
-                behind += 1
-                continue
+            # where this run's change edits the recipe, which is where RECIPE_BASE holds another
+            # recipe than this tree, and refused for every other change, which names the pin tool.
+            # A read that gave no label is no label that differs: it is refused either way below.
+            # A base that could not be read is refused by name, never taken for an edit.
+            base_note = ""
+            if read.label and not read.trouble and RECIPE_BASE:
+                base_sha256, base_trouble = base_recipe(source)
+                if base_trouble:
+                    problems.append(f"{CI_IMAGES}:{line}: {base_trouble}")
+                    continue
+                if base_sha256 != tree_sha256:
+                    behind += 1
+                    continue
+                base_note = f" This change leaves the recipe as {RECIPE_BASE} holds it."
             carried = read.trouble or (
                 f"the image at that digest carries sha256 {read.label} in its {SOURCE_LABEL} "
                 f"label"
@@ -841,9 +896,9 @@ if MODE == PACKAGE:
                 f"{BUILD_WORKFLOW} writes that recipe's own sha256 into the image it builds, "
                 f"as that label, so the two differ when a file of the recipe changed and no "
                 f"pin followed the change: every job pinning this row would keep running the "
-                f"image built before it. Once {PUBLISH_WORKFLOW} has published this recipe "
-                f"from main, run {PIN_COMMAND} {one_line(source)} and merge what it writes; "
-                f"until then only a change that edits the recipe passes this rule."
+                f"image built before it.{base_note} Once {PUBLISH_WORKFLOW} has published this "
+                f"recipe from main, run {PIN_COMMAND} {one_line(source)} and merge what it "
+                f"writes; until then only a change that edits the recipe passes this rule."
             )
     verdict(
         f"between {CI_IMAGES} and the package",

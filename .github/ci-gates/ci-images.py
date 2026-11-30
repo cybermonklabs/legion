@@ -7,6 +7,10 @@ GATE = gate("ci_images", "ci-images", reads=reads(
                                f"{at('ci-images', PACKAGE_STEP)} reads each row's digest"),
     (".github/scripts/mirror-ci-images.sh", f"{at('ci-images', COPY_STEP)} runs it"),
     (".github/scripts/check-ci-images.sh", f"{at('ci-images', PACKAGE_STEP)} runs it"),
+    (EDITED_MIGRATIONS_BASE, f"{at('ci-images', PACKAGE_STEP)} runs it for the commit rule 10 "
+                             f"hashes the recipe at"),
+    (".github/scripts/fetch-depth-if-shallow.sh",
+     f"{at('ci-images', PACKAGE_STEP)}: edited-migrations-base.sh fetches the base through it"),
     (".github/scripts/ci_images.py", "every reader of a row goes through it, the recipe hash "
                                      "rule 10 compares among them"),
     (".github/docker/**", f"{at('ci-images', PACKAGE_STEP)} hashes every file of the build "

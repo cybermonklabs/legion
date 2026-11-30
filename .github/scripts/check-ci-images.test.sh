@@ -266,14 +266,24 @@ YAML
 # run_check <mode> <root>: runs the script under test against that tree, in that mode, setting
 # `out` to its combined output and `status` to its exit code. Not a subshell, so both survive the
 # call. MISSING, which the caller may set, names the digests the stand-in package does not hold,
-# and LABELS the sha256 the image at a digest carries in its source label.
+# LABELS the sha256 the image at a digest carries in its source label, and RECIPE_BASE the commit
+# of the fixture's own git history that the change is measured against.
 run_check() {
   local mode=$1 root=$2
   set +e
   out=$(CI_IMAGES_MANIFEST_HEAD="$head_script" MISSING="${MISSING:-}" LABELS="${LABELS:-}" \
-    RECIPE_CHANGED="${RECIPE_CHANGED:-}" "$root/.github/scripts/check-ci-images.sh" "$mode" 2>&1)
+    RECIPE_BASE="${RECIPE_BASE:-}" "$root/.github/scripts/check-ci-images.sh" "$mode" 2>&1)
   status=$?
   set -e
+}
+
+# commit_base <root>: makes the fixture a git repository and commits the whole tree as it is, the
+# base a change is measured against; echoes that commit.
+commit_base() {
+  git -C "$1" init -q
+  git -C "$1" add -A
+  git -C "$1" -c user.name=test -c user.email=test@example.invalid commit -q -m base
+  git -C "$1" rev-parse HEAD
 }
 
 # golang_next_row <root>: appends the row a Go bump's first commit lands, the next release
@@ -287,7 +297,7 @@ YAML
 }
 
 # browser_row <root>: appends the row for the image this repository builds rather than copies,
-# the one .github/workflows/browser-image.yaml pushes. Its tag is the rule a built row's tag
+# the one .github/workflows/browser-image-publish.yaml pushes. Its tag is the rule a built row's tag
 # follows: the Dockerfile's name without the .Dockerfile suffix, then the first eight hex
 # characters of the digest.
 browser_row() {
@@ -442,7 +452,7 @@ check "and is named the digest alone" "$(contains "$out" 'Name this row ubuntu-9
 
 echo "case: a row this repository builds, and the job that runs in it"
 # A built row carries the Dockerfile it is built from where a copied row carries its upstream.
-# Nothing copies it — .github/workflows/browser-image.yaml pushes it — but the package holds it
+# Nothing copies it — .github/workflows/browser-image-publish.yaml pushes it — but the package holds it
 # like any other row, so the package mode reads it like any other row.
 root=$(fixture built-row)
 browser_row "$root"
@@ -540,35 +550,84 @@ check "and the remedy, the pin tool" \
 run_check tree "$root"
 check "and the tree mode passes the same tree" "$(is "$status" 0)"
 
-echo "case: rule 10 — recipe ahead of the pin, RECIPE_CHANGED=true"
+echo "case: rule 10 — recipe ahead of the pin, and this change edits it"
 # Only main publishes the image, so the change that edits the recipe cannot pin the image built
-# from it: its run's browser_image output is true, and ci.yaml hands that to this mode as
-# RECIPE_CHANGED. The pin stays behind until a later change runs pin-built.
-root=$(fixture built-label-recipe-changed)
+# from it. The ci-images job hands this mode the commit the change is measured against as
+# RECIPE_BASE, and the recipe this tree holds differs from the one that commit holds, so the
+# pin behind it is admitted. A later change runs pin-built.
+root=$(fixture built-label-recipe-edited)
 browser_row "$root"
 browser_job "$root" "$BROWSER"
 published=$(recipe "$root")
+base=$(commit_base "$root")
 echo 'RUN echo the edit this change makes' >> "$root/.github/docker/browser.Dockerfile"
-RECIPE_CHANGED=true LABELS="$BROWSER=$published" run_check package "$root"
+RECIPE_BASE=$base LABELS="$BROWSER=$published" run_check package "$root"
 check "the package mode exits 0" "$(is "$status" 0)"
 check "and counts the built row behind the recipe this change edits" \
   "$(contains "$out" '1 built row(s) behind the recipe this change edits')"
+# A label that differs is admitted, never a read that gave none: an image with no label at the
+# pinned digest was built from no recipe at all.
+RECIPE_BASE=$base run_check package "$root"
+check "and a read that gave no label is refused all the same" "$(is "$status" 1)"
 
-echo "case: rule 10 — recipe ahead of the pin, RECIPE_CHANGED unset"
-# Any other change ci-images selects while main's recipe is ahead of its pin: the refusal names
-# the tool that moves the pin, so the pressure to move it stays.
+echo "case: rule 10 — recipe ahead of the pin, and this change leaves it as its base holds it"
+# The review's case: main already holds a recipe ahead of its pin, and this change touches
+# another file the ci_images filter selects (ci.yaml here, which the browser_image filter names
+# too). The recipe is the base's, so this change is not the one that edits it, and the refusal
+# names the tool that moves the pin, so the pressure to move it stays.
 root=$(fixture built-label-recipe-unchanged)
 browser_row "$root"
 browser_job "$root" "$BROWSER"
 published=$(recipe "$root")
 echo 'RUN echo an edit main merged and nothing pinned' >> "$root/.github/docker/browser.Dockerfile"
+base=$(commit_base "$root")
+echo '# a router change' >> "$root/.github/workflows/ci.yaml"
+RECIPE_BASE=$base LABELS="$BROWSER=$published" run_check package "$root"
+check "fails" "$(is "$status" 1)"
+check "names pin-built" "$(contains "$out" 'run .github/scripts/mirror-ci-images.sh pin-built .github/docker/browser.Dockerfile')"
+check "and says the base holds this same recipe" \
+  "$(contains "$out" "This change leaves the recipe as $base holds it")"
+
+echo "case: rule 10 — recipe ahead of the pin, and no base is given"
+# A run that names no base (a person's run of the package mode) has no change to measure, so a
+# pin behind the tree's recipe is refused.
+root=$(fixture built-label-recipe-no-base)
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+published=$(recipe "$root")
+echo 'RUN echo an edit nothing pinned' >> "$root/.github/docker/browser.Dockerfile"
 LABELS="$BROWSER=$published" run_check package "$root"
 check "fails" "$(is "$status" 1)"
 check "names pin-built" "$(contains "$out" 'run .github/scripts/mirror-ci-images.sh pin-built .github/docker/browser.Dockerfile')"
-# RECIPE_CHANGED excuses a label that differs, never a read that gave none: an image with no
-# label at the pinned digest was built from no recipe at all.
-RECIPE_CHANGED=true run_check package "$root"
-check "and a read that gave no label is refused with RECIPE_CHANGED=true too" "$(is "$status" 1)"
+
+echo "case: rule 10 — recipe ahead of the pin, and the base names a commit this checkout lacks"
+# A base that cannot be read is refused by name, never taken for a change that edits the recipe.
+root=$(fixture built-label-recipe-unread-base)
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+published=$(recipe "$root")
+commit_base "$root" > /dev/null
+echo 'RUN echo an edit' >> "$root/.github/docker/browser.Dockerfile"
+missing_commit=0123456789abcdef0123456789abcdef01234567
+RECIPE_BASE=$missing_commit LABELS="$BROWSER=$published" run_check package "$root"
+check "fails" "$(is "$status" 1)"
+check "names the base it could not read" \
+  "$(contains "$out" "git could not read the recipe at $missing_commit")"
+
+echo "case: rule 10 — recipe ahead of the pin, and the base holds no such recipe"
+# The change that adds the Dockerfile, or the build workflow, adds the recipe: it edits it.
+root=$(fixture built-label-recipe-new)
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+published=$(recipe "$root")
+mv "$root/.github/workflows/browser-image.yaml" "$work/browser-image-new.yaml"
+base=$(commit_base "$root")
+mv "$work/browser-image-new.yaml" "$root/.github/workflows/browser-image.yaml"
+echo 'RUN echo the recipe this change adds' >> "$root/.github/docker/browser.Dockerfile"
+RECIPE_BASE=$base LABELS="$BROWSER=$published" run_check package "$root"
+check "the package mode exits 0" "$(is "$status" 0)"
+check "and counts the built row behind the recipe this change adds" \
+  "$(contains "$out" '1 built row(s) behind the recipe this change edits')"
 
 echo "case: rule 10 — a built row whose image was built by another build workflow"
 # The half a hash of the Dockerfile alone left uncovered, and the reason this rule hashes the

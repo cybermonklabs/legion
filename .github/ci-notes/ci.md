@@ -2554,9 +2554,12 @@ The copy of every tool asset is filled here too, in the step after the image hal
 (.github/scripts/mirror-ci-tools.sh): it is the same package, under the same login, and the
 tool-fallback and tool-fallback-arm jobs read what this step filled, so that copy must
 land before them.
-The job hands the package read this run's browser_image output as `recipe-changed`: rule 10 of
-.github/scripts/check-ci-images.sh admits the browser image's row behind the tree's recipe only on
-a change that edits that recipe, since such a change cannot pin an image only main publishes.
+The package read is handed the commit this change lands onto, which
+.github/scripts/edited-migrations-base.sh picks and fetches (on a dispatch, the
+`.github/workflows/ci.yaml#migration-base` input): rule 10 of .github/scripts/check-ci-images.sh
+hashes the browser image's recipe there and in this tree, and admits the row behind the tree's
+recipe only where the two differ, that is, only on the change that edits the recipe, since such a
+change cannot pin an image only main publishes.
 
 ## Why the ci-images job holds packages write
 

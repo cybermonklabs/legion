@@ -134,11 +134,13 @@ def recipe_tag(dockerfile: str, recipe: str) -> str:
 
 
 # ---------------------------------------------------------------- a built row's build recipe
-def recipe_sha256(dockerfile: str, workflow: str) -> str:
+def recipe_sha256(dockerfile: str, workflow: str, root: str = ".") -> str:
     """The sha256 of the whole recipe a `built:` row's image is built from: the Dockerfile's own
     path, every file of the build context directory, which is the directory that Dockerfile sits
     in, and the workflow file that runs the build. Both paths are relative to the repository
-    root, which is where every reader of this runs.
+    root, which is `root`: the working directory by default, where every reader of this runs, or
+    a directory holding another commit's copy of those files, which rule 10 of
+    .github/scripts/check-ci-images.sh hashes to tell whether a change edits the recipe.
 
     Each file is folded in as its path and the sha256 of its bytes, in the order those paths
     sort, so a byte changed in any of them moves the hash, and so do a file added to the
@@ -173,13 +175,15 @@ def recipe_sha256(dockerfile: str, workflow: str) -> str:
     A tree holding no such Dockerfile raises rather than hashing what is there: the walk of a
     directory that is not there yields nothing, and the hash of nothing is a perfectly good
     hash of the wrong recipe."""
+    tree = Path(root)
     source = Path(dockerfile)
-    if not source.is_file():
+    if not (tree / source).is_file():
         raise FileNotFoundError(
             f"{dockerfile} is not a file of this tree, so there is no build recipe to hash"
         )
+    # Each path relative to the tree's root, so a copy of the tree elsewhere hashes alike.
     context = sorted(
-        (path for path in source.parent.rglob("*") if path.is_file()),
+        (path.relative_to(tree) for path in (tree / source).parent.rglob("*") if path.is_file()),
         key=lambda path: path.as_posix(),
     )
     folded = hashlib.sha256()
@@ -193,6 +197,6 @@ def recipe_sha256(dockerfile: str, workflow: str) -> str:
         # keeps one file's bytes from running into the next one's.
         folded.update(path.as_posix().encode())
         folded.update(b"\0")
-        folded.update(hashlib.sha256(path.read_bytes()).hexdigest().encode())
+        folded.update(hashlib.sha256((tree / path).read_bytes()).hexdigest().encode())
         folded.update(b"\0")
     return folded.hexdigest()
