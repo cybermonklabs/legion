@@ -597,9 +597,9 @@ function keepFocusOnPress(event: MouseEvent<HTMLElement>): void {
 
 /** Enter on the line of the issue page's box sends, as the prototype's does, and Shift+Enter
  *  breaks the line (`OutlineLook`). Enter while an input method composes is the method's
- *  (`inputMethodKey`). With the reference picker open, an Enter that reaches here is one the
- *  picker left - it takes the keys it acts on on the field's own listener (`MentionField`) - so
- *  it is the field's own newline, as in every box. */
+ *  (`inputMethodKey`). With the reference picker open, Ctrl/Cmd+Enter sends too, and a plain
+ *  Enter that reaches here is one the picker left - it takes the keys it acts on on the field's
+ *  own listener (`MentionField`) - so it is the field's own newline, as in every box. */
 function sendOnEnter(
   event: KeyboardEvent<HTMLTextAreaElement>,
   pickerOpen: boolean,
@@ -607,7 +607,7 @@ function sendOnEnter(
 ): void {
   if (inputMethodKey(event)) return;
   if (event.key !== "Enter" || event.shiftKey) return;
-  if (pickerOpen) return;
+  if (pickerOpen && !event.ctrlKey && !event.metaKey) return;
   event.preventDefault();
   send();
 }

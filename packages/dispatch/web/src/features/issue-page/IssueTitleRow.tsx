@@ -282,8 +282,6 @@ export function IssueTitleRow({
             drafts.writeTitle(next);
           }}
           onKeyDown={(event) => {
-            // The Escape that cancels an IME composition and the Enter that confirms one are the
-            // input method's keys, not the reader ending the edit (`inputMethodKey`).
             if (inputMethodKey(event)) return;
             if (event.key === "Escape") {
               // Puts back the issue's title, or while a write is out the title it carries, which

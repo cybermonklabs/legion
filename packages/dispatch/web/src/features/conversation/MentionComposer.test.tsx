@@ -4278,6 +4278,45 @@ test("the Enter that confirms an input method's word in the issue page's box sen
   }
 });
 
+// The issue page's box sends on Enter (`sendOnEnter`). With the reference picker open the field
+// hands Ctrl/Cmd+Enter to the box (`MentionField`), which sends, and a plain Enter the picker
+// leaves - no row under it - is the field's own newline, which sends nothing.
+test("in the issue page's box, Ctrl+Enter with the reference picker open sends the draft, and a plain Enter with it open sends nothing", async () => {
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const user = userEvent.setup();
+  const { view } = renderComposer({
+    agents: [planner],
+    box: "issue-page-composer",
+    outline: hostLook,
+  });
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste("hello @zzz");
+    await screen.findByTestId("ref-picker");
+    await user.keyboard("{Enter}");
+    expect(field.value).toBe("hello @zzz\n");
+
+    await user.paste("@pla");
+    await screen.findByRole("option", { name: /^Planner\b/ });
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() =>
+      expect(createComment).toHaveBeenCalledWith(
+        "CORE-1",
+        { body: "hello @zzz\n@pla" },
+        keyedAttempt
+      )
+    );
+    expect(createComment).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
+    createComment.mockRestore();
+  }
+});
+
 /** The server's answer to an upload of `name` as `slug`, at `version`. */
 function uploaded(slug: string, name: string, version: number) {
   return {
