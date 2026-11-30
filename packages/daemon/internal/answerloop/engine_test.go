@@ -238,12 +238,12 @@ func TestAQuestionIsAnsweredOnThePinnedOhMyPiAndPosted(t *testing.T) {
 	}
 }
 
-// R7 (check 51756c65): a stopped agent's conversation recorded under another harness than Oh My
-// Pi, here a Claude Code phase worker's transcript (runtime.BackendClaude), is a format the daemon
-// does not know. Its question goes to the controller with ReasonUnknownFormat and the daemon's
-// reply naming it, posted in the agent's name; the engine is never asked, starts no Oh My Pi
-// process (its start hook counts none), and the stand-in model endpoint gets no call. The control
-// is TestAQuestionIsAnsweredOnThePinnedOhMyPiAndPosted, an Oh My Pi session on the same rig.
+// A stopped agent's conversation recorded under another harness than Oh My Pi, here a Claude
+// Code phase worker's transcript (runtime.BackendClaude), is a format the daemon does not know.
+// Its question goes to the controller with ReasonUnknownFormat and the daemon's reply naming it,
+// posted in the agent's name; the engine is never asked, starts no Oh My Pi process (its start
+// hook counts none), and the stand-in model endpoint gets no call. The control is
+// TestAQuestionIsAnsweredOnThePinnedOhMyPiAndPosted, an Oh My Pi session on the same rig.
 func TestAClaudeCodeConversationIsAnUnknownFormatAndStartsNoOhMyPi(t *testing.T) {
 	e := newEngineRig(t, replyCall("toolu_1", "answered", "Plum."))
 	const session = "6f1c2d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f"
@@ -277,7 +277,7 @@ func TestAClaudeCodeConversationIsAnUnknownFormatAndStartsNoOhMyPi(t *testing.T)
 	}
 }
 
-// R10: an answer OpenAI refused under its cyber policy (answer.CyberPolicy) is recorded for the
+// An answer OpenAI refused under its cyber policy (answer.CyberPolicy) is recorded for the
 // session hold (Gate.CyberPolicyRefused), with the claim's token and the refused session, before
 // its question goes to the controller as held_for_cyber_policy. The next question to that session
 // reads the hold: the daemon's reply naming it is posted, the question goes to the controller, the

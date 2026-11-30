@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghtool"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -199,9 +200,14 @@ func (f *fakeTool) lookedUp() []int {
 	return slices.Clone(f.looked)
 }
 
+// toolsFunc opens the gh tool f gives agent, and refuses, as ghtool.Open does, an agent whose
+// issue's repository is unknown.
 type toolsFunc func(ghtool.Agent) Tool
 
 func (f toolsFunc) Open(_ context.Context, agent ghtool.Agent, _ string) (Tool, error) {
+	if agent.Repository.IsZero() {
+		return nil, fmt.Errorf("the gh tool for %s's %s: the issue's repository is unknown", agent.Issue, agent.Role)
+	}
 	return f(agent), nil
 }
 
@@ -421,7 +427,8 @@ func newRig(t *testing.T) *rig {
 		Store: st, Dispatch: dispatch.New(r.dispatch.URL, dispatch.BearerTransport("dispatch-token", nil)), Envoy: notify.New(r.listener.URL, "envoy-token"),
 		Gate: r.gate, Tools: toolsFunc(func(ghtool.Agent) Tool { return r.tool }),
 		Issues: issuesFunc(func(issue string) IssueFacts {
-			return IssueFacts{Recorded: true, DispatchStatus: "done", Phase: "done", PullRequest: &PullRequestFacts{Number: 7, State: "merged", Head: "abc123"}}
+			return IssueFacts{Recorded: true, DispatchStatus: "done", Phase: "done", Repository: ghrepo.MustParse("acme/widgets"),
+				PullRequest: &PullRequestFacts{Number: 7, State: "merged", Head: "abc123"}}
 		}),
 		PassOn: r.rec, Decisions: r.rec, Wakes: r.rec,
 		// The stand-in engine: every answer runs under the gate (Gate.Write).
@@ -597,7 +604,7 @@ func threadReplyHandoff(session, id, body string) intake.Handoff {
 		map[string]any{"id": id, "issue_key": "LEGION-9", "body": body, "ask_id": nil, "reply_to": threadRoot}))
 }
 
-// fileLines is the session file's content.
+// fileContent is the content of the file at path.
 func fileContent(t *testing.T, path string) string {
 	t.Helper()
 	content, err := os.ReadFile(path)

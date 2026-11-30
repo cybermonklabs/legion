@@ -500,7 +500,12 @@ func readOrigin(h intake.Handoff, followed bool) (Origin, error) {
 		if p.AskID != nil {
 			o.AskID = *p.AskID
 		}
-		o.Where, o.Ref = "a Dispatch comment mentioning the agent on "+issue, "dispatch://"+issue+"/comment/"+p.ID
+		o.Ref = itemRef(issue, "comment", p.ID)
+		if issue == "" {
+			o.Where = "a Dispatch comment mentioning the agent on a document"
+		} else {
+			o.Where = "a Dispatch comment mentioning the agent on " + issue
+		}
 	case event.Type == "comment.created" && p.AskID != nil:
 		if issue == "" {
 			return Origin{}, fmt.Errorf("the reply %s is on a document's ask, which has no issue thread to answer on", p.ID)

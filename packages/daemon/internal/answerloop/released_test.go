@@ -118,6 +118,9 @@ func TestIdleReleasedAgentsRepliesTheLoopDoesNotPostWakeIt(t *testing.T) {
 			reply.Kind, reply.Fault = answer.NotAnswered, answer.ModelCalls
 			return reply
 		}},
+		{"the tool list refused", func(answer.Request) answer.Reply {
+			return answer.Reply{Kind: answer.NotAnswered, Fault: answer.ToolList}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, path := releasedRig(t)

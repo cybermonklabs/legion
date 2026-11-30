@@ -348,3 +348,38 @@ func TestAReplyInACommentThreadIsAnsweredInThatThread(t *testing.T) {
 		t.Fatalf("origin = %+v; want a reply in a document's thread refused", origin)
 	}
 }
+
+// A comment that mentions the agent is a question named, for the model, a wake and the
+// controller, by the comment's Dispatch reference and the place it was made: its issue, or a
+// document for a comment whose event names no issue, whose reference names no issue either.
+func TestAMentionIsNamedOnItsIssueOrOnADocument(t *testing.T) {
+	mention := map[string]any{"attempt": 1, "mode": "btw", "comment_id": "c-1", "target": "role:legion-legion-legion-9-tester"}
+	for _, tc := range []struct {
+		name       string
+		issue      *string
+		where, ref string
+	}{
+		{"on an issue", new("LEGION-9"), "a Dispatch comment mentioning the agent on LEGION-9", "dispatch://LEGION-9/comment/c-1"},
+		{"on a document", nil, "a Dispatch comment mentioning the agent on a document", "dispatch comment c-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := map[string]any{"id": "c-1", "issue_key": tc.issue, "body": "@tester why?", "ask_id": nil}
+			if tc.issue == nil {
+				payload["artifact_id"] = "doc-1"
+			}
+			verdict, err := Classify(context.Background(), dispatchHandoff("ses_tester", frame("comment.created", person, tc.issue, payload, mention)),
+				store.AgentConversation{Session: "ses_tester"}, reads{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := verdict.Question
+			if q == nil || q.Kind != KindMention {
+				t.Fatalf("verdict = %+v; want a mention to answer", verdict)
+			}
+			told := wakeMessage(*q)
+			if q.Where != tc.where || q.Ref != tc.ref || strings.Contains(told, "dispatch:///") || strings.HasSuffix(q.Where, " on ") {
+				t.Fatalf("the mention is named %q at %q, and a wake tells it %q; want %q at %q", q.Where, q.Ref, told, tc.where, tc.ref)
+			}
+		})
+	}
+}

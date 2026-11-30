@@ -48,14 +48,18 @@ func (l *Loop) process(ctx context.Context, q store.AnswerQuestion) error {
 }
 
 // generate has the engine answer q as its agent, on the agent's own session (Config.Answer),
-// unless an earlier pass recorded q's reply already (it is posted, never answered again: settle),
-// its claim runs the conversation (forwarded), the conversation is none the engine resumes
-// (sessionStore: recorded under another harness than Oh My Pi, or gone), the conversation holds
-// content OpenAI refused for cyber policy or its claim is held for such a refusal, or the day's
-// spend is over the limit (the daemon's reply, for each). The engine's Oh My Pi writes the
-// exchange into the session itself, as it answers; the loop records the reply, then posts it. An
-// answer the model gave none to is the daemon's reply naming the fault and every gh and dispatch
-// write the question's calls ran (faultText), recorded and posted the same way.
+// unless an earlier pass recorded q's reply already (it is posted or passed on, never answered
+// again: settle), its claim runs the conversation (forwarded), the conversation is none the engine
+// resumes (sessionStore: recorded under another harness than Oh My Pi, or gone), the conversation
+// holds content OpenAI refused for cyber policy or its claim is held for such a refusal, the
+// day's spend is over the limit, or the daemon's record names no repository of the agent's issue,
+// for the answer's gh tool to call on (the daemon's reply, for each). The engine's Oh My Pi writes
+// the exchange into the session itself, as it answers; the loop records the reply, then posts it.
+// An answer the model gave none to is the daemon's reply naming the fault and every gh and
+// dispatch write the question's calls ran (faultText), recorded and posted the same way; but one
+// the tool list refused (answer.ToolList), whose Oh My Pi would have offered the model another
+// tool, so that the engine asked it nothing, is recorded by its reason alone, and the daemon posts
+// nothing and passes q to the controller (passOnUnposted).
 //
 // The answer runs under the gate (Gate.Write), so no start of the claim resumes the session while
 // the engine's Oh My Pi writes it: a claim that runs the conversation or is starting by then gets
@@ -129,14 +133,20 @@ func (l *Loop) generate(ctx context.Context, q store.AnswerQuestion, origin Orig
 	if spent >= l.cfg.Answers.Bounds.DailyUSD {
 		return l.decideFault(ctx, q, origin, ReasonOverLimit)
 	}
+	facts, err := l.cfg.Issues.Facts(ctx, conv.Issue)
+	if err != nil {
+		return fmt.Errorf("read what changed on %s: %w", conv.Issue, err)
+	}
+	// The answer's gh tool opens on no repository (ghtool.Open), so a question whose issue the
+	// record names none of ends here, before it is generating: an answer that started would meet
+	// the same refusal at every pass, and the conversation's later questions would wait behind it.
+	if facts.Repository.IsZero() {
+		return l.decideFault(ctx, q, origin, ReasonNoRepository)
+	}
 	if q.State != store.QuestionGenerating {
 		if err := l.move(ctx, &q, store.QuestionGenerating, store.QuestionReceived); err != nil {
 			return err
 		}
-	}
-	facts, err := l.cfg.Issues.Facts(ctx, conv.Issue)
-	if err != nil {
-		return fmt.Errorf("read what changed on %s: %w", conv.Issue, err)
 	}
 	// The answer's gh tool, and the model's description of it from agent.Usage, name the issue's
 	// repository and, where the record holds one, its pull request, so a call names its
@@ -229,13 +239,18 @@ func (l *Loop) generate(ctx context.Context, q store.AnswerQuestion, origin Orig
 	case reply.Fault == answer.ProviderError && l.paused():
 		return l.keepForResume(ctx, q, reply)
 	}
-	if reply.Fault != "" {
+	switch {
+	case reply.Fault == answer.ToolList:
+		// The engine sent no prompt, and the daemon says nothing in the agent's name: the reason
+		// alone is recorded.
+		q.ReplyKind, q.ReplyText, q.PassReason = "", "", string(reply.Fault)
+	case reply.Fault != "":
 		text, err := l.faultText(ctx, q.ID, Reason(reply.Fault))
 		if err != nil {
 			return err
 		}
 		q.ReplyKind, q.ReplyText, q.PassReason = "", text, string(reply.Fault)
-	} else {
+	default:
 		q.ReplyKind, q.ReplyText, q.PassReason = string(reply.Kind), reply.Text, ""
 		switch reply.Kind {
 		case answer.NotAnswered:
@@ -251,9 +266,9 @@ func (l *Loop) generate(ctx context.Context, q store.AnswerQuestion, origin Orig
 		}
 		return l.post(ctx, q, origin)
 	}
-	// The reply is recorded before the question is marked appended: a pass that stops between the
-	// two, killed or refused by the store, finds it recorded (decided) and posts it rather than
-	// answering again.
+	// The reply is recorded before the question is marked appended, or passed on with nothing
+	// posted: a pass that stops between the two, killed or refused by the store, finds it recorded
+	// (decided) and takes it on from there rather than answering again.
 	if err := l.move(ctx, &q, store.QuestionGenerating, store.QuestionGenerating); err != nil {
 		return err
 	}
@@ -333,12 +348,16 @@ func (l *Loop) keepForResume(ctx context.Context, q store.AnswerQuestion, reply 
 }
 
 // settle takes a question whose reply is recorded on: a message that asked the agent nothing ends
-// with nothing posted, and any other is marked appended and posted. A pass that finds the reply
-// recorded already (generate's decided) ends here too, so one question is answered, billed and
-// posted once however often the loop stops between the two writes.
+// with nothing posted, one the tool list refused (answer.ToolList) is passed on with nothing
+// posted (passOnUnposted), and any other is marked appended and posted. A pass that finds the
+// reply recorded already (generate's decided) ends here too, so one question is answered, billed
+// and posted once however often the loop stops between the two writes.
 func (l *Loop) settle(ctx context.Context, q store.AnswerQuestion, origin Origin) error {
-	if q.ReplyKind == string(answer.None) {
+	switch {
+	case q.ReplyKind == string(answer.None):
 		return l.drop(ctx, &q, "the message asks the agent nothing; its exchange is in the conversation")
+	case q.PassReason == string(answer.ToolList):
+		return l.passOnUnposted(ctx, q, origin)
 	}
 	if q.State != store.QuestionAppended {
 		if err := l.move(ctx, &q, store.QuestionAppended, q.State); err != nil {
@@ -348,9 +367,26 @@ func (l *Loop) settle(ctx context.Context, q store.AnswerQuestion, origin Origin
 	return l.post(ctx, q, origin)
 }
 
-// decided is whether q's reply is recorded already: generate records it, in the agent's kind or
-// as the daemon's text for a fault, before it marks q appended.
-func decided(q store.AnswerQuestion) bool { return q.ReplyKind != "" || q.ReplyText != "" }
+// passOnUnposted passes q, a question the tool list refused (answer.ToolList), to the controller
+// with nothing posted: when Oh My Pi would offer the model another tool, the daemon asks nothing
+// and posts nothing, and the controller receives the question. generate records the reason in
+// q's row before PassOn reads it, as post has every reason written first, and PassOn passes a
+// question once by its id: a pass that stops before q is marked passed on leaves the reason
+// recorded (decided), and the next pass passes q on again here, with no model call and nothing
+// posted.
+func (l *Loop) passOnUnposted(ctx context.Context, q store.AnswerQuestion, origin Origin) error {
+	if err := l.cfg.PassOn.PassOn(ctx, q, Reason(q.PassReason), origin); err != nil {
+		return fmt.Errorf("pass the question on: %w", err)
+	}
+	return l.move(ctx, &q, store.QuestionPassedOn, q.State)
+}
+
+// decided is whether q's reply is recorded already: generate records it, in the agent's kind, as
+// the daemon's text for a fault, or as the reason alone for the tool list refused
+// (answer.ToolList), before it marks q appended or passes it on.
+func decided(q store.AnswerQuestion) bool {
+	return q.ReplyKind != "" || q.ReplyText != "" || q.PassReason != ""
+}
 
 // earlierCalls are the tool calls an earlier run of q made, each with its result. A gh comment or
 // review call the daemon stopped during is looked up on GitHub by its footer first, and what was
@@ -524,8 +560,6 @@ func (l *Loop) faultSentence(reason Reason) string {
 		return "My reply was not in the form the daemon checks, so it is not posted."
 	case Reason(answer.NoReply):
 		return "My model ended its answer with no reply, so nothing of it is posted."
-	case Reason(answer.ToolList):
-		return "My answer would have offered my model tools beyond the loop's own, so the daemon asked it nothing."
 	case Reason(answer.OmpFailed):
 		return "The Oh My Pi that resumes my conversation failed, so I could not answer."
 	case Reason(answer.ProviderError):
@@ -540,6 +574,8 @@ func (l *Loop) faultSentence(reason Reason) string {
 		return "My conversation holds a format the daemon cannot read or write, so I cannot answer from it."
 	case ReasonNoConversation:
 		return "My conversation is no longer kept, so I cannot answer from it."
+	case ReasonNoRepository:
+		return "The daemon records no repository for my issue, so my gh tool has none to call on and I cannot answer."
 	case ReasonOverLimit:
 		return fmt.Sprintf("I am over the project's daily limit of $%s for answers.", strconv.FormatFloat(b.DailyUSD, 'f', -1, 64))
 	case ReasonHeldForCyberPolicy:

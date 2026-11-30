@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/answer"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghtool"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -20,12 +21,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The A25 surface of dispatch://INFRA-204 (spec v26) in the loop: while the project is paused the
-// loop answers as it does while the project runs, posts the reply and counts its cost in the day's
-// spend; the answer's tools run their reads and refuse every write; and a model call the provider
-// fails keeps its question for the resume. Each test runs the loop with the project paused, so
-// each fails with answerloop's pause gate of 043f9c67 restored, which started no answer, stopped
-// one in flight and posted nothing until the resume.
+// While the project is paused the loop answers as it does while the project runs, posts the reply
+// and counts its cost in the day's spend; the answer's tools run their reads and refuse every
+// write; and a model call the provider fails keeps its question for the resume. Each test runs the
+// loop with the project paused, so each fails with a pause gate in the loop that starts no answer,
+// stops one in flight and posts nothing until the resume.
 
 // countingTool is the rig's gh tool, recording the arguments of each call an answer runs through
 // it, each answered with PR 7's state as a read gives it; its lookups of an earlier call are the
@@ -109,8 +109,8 @@ func (e pausingEnvoy) Send(ctx context.Context, m notify.Message) error {
 // controller: a question received during the pause; one whose answer the pause comes during, its
 // gh call run; one whose answer the pause comes as it is prepared, the lookup of a gh comment an
 // earlier run left of unknown outcome made; and two questions of one session, the pause coming as
-// the first reply is sent. The control is answerloop's pause gate of 043f9c67, which answered none
-// of them, or posted none of their replies, until the resume.
+// the first reply is sent. A pause gate in the loop that answered none of them, or posted none of
+// their replies, until the resume fails every case.
 func TestDuringAPauseEachQuestionIsAnsweredPostedAndCounted(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -131,7 +131,7 @@ func TestDuringAPauseEachQuestionIsAnsweredPostedAndCounted(t *testing.T) {
 		{name: "the pause comes as the answer is prepared", earlier: true, pause: func(p *pauseRig) {
 			p.cfg.Issues = issuesFunc(func(string) IssueFacts {
 				p.paused.Store(true)
-				return IssueFacts{Recorded: true, DispatchStatus: "done", Phase: "done"}
+				return IssueFacts{Recorded: true, DispatchStatus: "done", Phase: "done", Repository: ghrepo.MustParse("acme/widgets")}
 			})
 		}},
 		{name: "two questions of one session, the pause coming as the first reply is sent", envoy: true, pause: func(p *pauseRig) {

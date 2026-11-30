@@ -131,10 +131,10 @@ type Envoy interface {
 // retry of the claim, which starts its agent in a new session, ends the hold of none of its
 // refused sessions. CyberPolicyRefused records that OpenAI refused session's content, of token's
 // claim, under its cyber policy, as an answer's Oh My Pi met it (answer.CyberPolicy): the daemon
-// adds the session to the claim's cyber_policy_sessions (supervise.Claim.CyberPolicySessions,
-// INFRA-6164's column), so HeldForCyberPolicy reads the refusal from then on and no later question
-// sends that content to OpenAI again. An error records nothing, and the loop passes the question on
-// only once the refusal is recorded (generate).
+// adds the session to the claim's cyber_policy_sessions (supervise.Claim.CyberPolicySessions, the
+// column claims.cyber_policy_sessions), so HeldForCyberPolicy reads the refusal from then on and
+// no later question sends that content to OpenAI again. An error records nothing, and the loop
+// passes the question on only once the refusal is recorded (generate).
 type Gate interface {
 	Running(token claim.Token, session string) bool
 	Released(token claim.Token, session string) bool
@@ -208,10 +208,11 @@ type WebSearchTools interface {
 // PassOn tells the controller of a question the agent's reply does not settle: one not answered, a
 // request for work, one past a bound or a fault, or over the daily limit. reason is the Reason,
 // origin the question as its hand-off carries it: its text, who asked (Asker) and where (Ref, a
-// dispatch:// reference or the Envoy envelope). It is called once the reply is posted, and again
-// only when a restart finds the question not yet marked passed on, so an implementation passes a
-// question once by its id. A question of an agent whose claim is released is never passed on: the
-// loop posts nothing for it and gives it to the agent itself through Wakes.
+// dispatch:// reference or the Envoy envelope). It is called once the reply is posted, or with
+// nothing posted for a question the tool list refused (answer.ToolList), and again only when a
+// pass finds the question not yet marked passed on, so an implementation passes a question once
+// by its id. A question of an agent whose claim is released is never passed on: the loop posts
+// nothing for it and gives it to the agent itself through Wakes.
 type PassOn interface {
 	PassOn(ctx context.Context, question store.AnswerQuestion, reason Reason, origin Origin) error
 }
@@ -237,7 +238,7 @@ type PassOn interface {
 // elsewhere — a phase worker's finding on the controller's report issue
 // (skill://legion-worker/references/findings.md) — and it is the issue the parked-decision relay
 // reads, so it, and not the agent's conversation issue, says whether that relay carries this
-// decision (workflow.RelaysDecision, the daemon's routedDecisions). A decision made where no
+// decision (workflow.RelaysDecision). A decision made where no
 // issue is named carries "".
 //
 // Relayed is the relay's answer for a decision Receive gave to a released agent's wake, read
@@ -248,9 +249,9 @@ type Decision struct {
 	Conversation store.AgentConversation
 }
 
-// Decisions passes on the decisions the hand-offs carry (plan 2.9): to the architect that owns the
-// agent's issue while it holds its role, else to the controller, unless sjawhar/legion#2163's
-// parked-decision relay carries the decision itself. Receive calls Decide for every hand-off
+// Decisions passes on the decisions the hand-offs carry: to the architect that owns the agent's
+// issue while it holds its role, else to the controller, unless the parked-decision relay
+// (record.RelayParkedDecision) carries the decision itself. Receive calls Decide for every hand-off
 // carrying one, a redelivery and a restart's included, so an implementation passes a decision once
 // by its ID, and Decide reads then whether the relay carries it. A decision for an agent whose
 // claim is released goes to the agent itself through Wakes instead, and the architect and the
@@ -314,9 +315,13 @@ const (
 	// ReasonUnknownFormat is a conversation the engine cannot resume: one recorded under any
 	// harness but Oh My Pi (sessionStore), for which no Oh My Pi starts and no model is called.
 	ReasonUnknownFormat Reason = "unknown_format"
-	ReasonNoProvider    Reason = Reason(answer.NoProvider)
-	ReasonNoPrice       Reason = Reason(answer.NoPrice)
-	ReasonUnmetered     Reason = Reason(answer.Unmetered)
+	// ReasonNoRepository is a question whose agent's issue the daemon's record names no
+	// repository of (IssueFacts.Repository), for which the answer's gh tool opens on none
+	// (ghtool.Open): no model is called.
+	ReasonNoRepository Reason = "no_repository"
+	ReasonNoProvider   Reason = Reason(answer.NoProvider)
+	ReasonNoPrice      Reason = Reason(answer.NoPrice)
+	ReasonUnmetered    Reason = Reason(answer.Unmetered)
 	// ReasonPostRefused is a reply Dispatch or the listener refused for good.
 	ReasonPostRefused Reason = "post_refused"
 	// ReasonHeldForCyberPolicy is a question to a conversation whose content OpenAI refused under
@@ -531,8 +536,8 @@ func (l *Loop) work(ctx context.Context, session string) {
 // the agent follows and did not open is told as made on an ask it follows (wakesFollower), never
 // on its own. A decision that also asks is held on its question (store.AnswerQuestion.Wake and
 // HoldsDecision) and given once the answer is posted, so the woken agent finds the answer in its
-// conversation. Either way Receive reads here, once, whether #2163's parked-decision
-// relay carries the decision (Decisions.Relayed), since that relay acts when the person decides,
+// conversation. Either way Receive reads here, once, whether the parked-decision relay carries
+// the decision (Decisions.Relayed), since that relay acts when the person decides,
 // and the wake and the held question keep that answer for the pass that may come later
 // (Decision.Relayed, store.AnswerQuestion.DecisionRelayed, Decisions.Pass). The daemon's own
 // notices and posts, the broker's messages, anything carrying the loop's own mark, and a person's

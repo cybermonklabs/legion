@@ -110,7 +110,7 @@ func TestASessionAnswersFromItsOwnConversationAndARoleFromItsNewest(t *testing.T
 
 // Two questions to one conversation are answered one after the other, in the order they were
 // received, each on the agent's own session in its files store's session directory, and each is
-// posted once (A9).
+// posted once.
 func TestTwoQuestionsToOneConversationAreAnsweredInOrder(t *testing.T) {
 	r := newRig(t)
 	path := r.conversation("ses_tester", testerToken, 0)
@@ -395,9 +395,9 @@ func TestAnAnswerThatAlsoAsksIsADecisionAndItsQuestionIsAnswered(t *testing.T) {
 // A claim started while the answer runs takes the conversation: the daemon ends the answer before
 // it starts the agent (answer.Engine.End), so the engine returns it ended, nothing is posted or
 // passed on, and the question goes to the running agent on its role topic, with the gh calls the
-// loop already made and their results (A7, A18). A claim that started after the loop read it
-// stopped and before the answer could start is refused by the gate (Gate.Write): no answer runs,
-// and the question is forwarded the same way.
+// loop already made and their results. A claim that started after the loop read it stopped and
+// before the answer could start is refused by the gate (Gate.Write): no answer runs, and the
+// question is forwarded the same way.
 func TestAStartDuringTheAnswerForwardsTheQuestionAndPostsNothing(t *testing.T) {
 	assertForwarded := func(t *testing.T, r *rig, calls int) {
 		t.Helper()
@@ -451,7 +451,7 @@ func TestAStartDuringTheAnswerForwardsTheQuestionAndPostsNothing(t *testing.T) {
 		// The claim starts as the loop prepares the answer, after it read the claim stopped.
 		r.cfg.Issues = issuesFunc(func(string) IssueFacts {
 			r.gate.set(r.gate.started, "ses_tester", true)
-			return IssueFacts{Recorded: true, DispatchStatus: "done", Phase: "done"}
+			return IssueFacts{Recorded: true, DispatchStatus: "done", Phase: "done", Repository: ghrepo.MustParse("acme/widgets")}
 		})
 		r.restart()
 		r.receive(messageHandoff("ses_tester", "m-1", 1, "Please comment."))
@@ -553,7 +553,7 @@ func TestTheGhToolRunsAsTheAgentWithItsRolesRecordedHead(t *testing.T) {
 	r := newRig(t)
 	opened := r.openedTools()
 	r.cfg.Issues = issuesFunc(func(string) IssueFacts {
-		return IssueFacts{Recorded: true, DispatchStatus: "in_progress", Phase: "reviewing",
+		return IssueFacts{Recorded: true, DispatchStatus: "in_progress", Phase: "reviewing", Repository: ghrepo.MustParse("acme/widgets"),
 			HandoffCommits: map[claim.Role]string{claim.RoleTester: tested, claim.RoleReviewer: reviewed}}
 	})
 	r.restart()
@@ -601,7 +601,7 @@ func TestTheAnswerAndItsGhToolNameTheRecordsRepositoryAndPullRequest(t *testing.
 }
 
 // A question whose reply was decided before the daemon stopped is posted on restart, as decided,
-// and never answered again (spec departure 3).
+// and never answered again.
 func TestARestartPostsAnAppendedAnswerWithoutAnsweringAgain(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -875,10 +875,11 @@ func TestAnAnswerNothingMeteredIsPassedOnAndTheSpendStands(t *testing.T) {
 
 // What the engine gives decides what is posted and whether the question is passed on: a fault is
 // the daemon's reply naming it, and the question goes to the controller under it (a bound passed,
-// the provider's error while the project runs, a reply not in form, no reply, the tool list
-// refused, Oh My Pi failed, no provider or no price for the session's model); an answer the agent
-// could not give, or a request for work, is its own text, and passed on; a message that asks
-// nothing gets no reply.
+// the provider's error while the project runs, a reply not in form, no reply, Oh My Pi failed, no
+// provider or no price for the session's model); the tool list refused posts nothing, neither on
+// Dispatch nor through the listener, and the question goes to the controller under it all the
+// same; an answer the agent could not give, or a request for work, is its own text, and passed
+// on; a message that asks nothing gets no reply.
 func TestTheReplyKindDecidesWhatIsPostedAndPassedOn(t *testing.T) {
 	fault := func(f answer.Fault) func(answer.Request) answer.Reply {
 		return func(answer.Request) answer.Reply {
@@ -904,9 +905,7 @@ func TestTheReplyKindDecidesWhatIsPostedAndPassedOn(t *testing.T) {
 			post: "My model ended its answer with no reply, so nothing of it is posted. I passed your question to the Legion controller.", reason: "no_reply", state: store.QuestionPassedOn},
 		{name: "the provider's error", reply: fault(answer.ProviderError),
 			post: "My model provider failed to answer. I passed your question to the Legion controller.", reason: "provider_error", state: store.QuestionPassedOn},
-		{name: "the tool list refused", reply: fault(answer.ToolList),
-			post:   "My answer would have offered my model tools beyond the loop's own, so the daemon asked it nothing. I passed your question to the Legion controller.",
-			reason: "tool_list", state: store.QuestionPassedOn},
+		{name: "the tool list refused", reply: fault(answer.ToolList), reason: "tool_list", state: store.QuestionPassedOn},
 		{name: "Oh My Pi failed", reply: fault(answer.OmpFailed),
 			post: "The Oh My Pi that resumes my conversation failed, so I could not answer. I passed your question to the Legion controller.", reason: "omp_failed", state: store.QuestionPassedOn},
 		{name: "no provider", reply: fault(answer.NoProvider),
@@ -940,6 +939,8 @@ func TestTheReplyKindDecidesWhatIsPostedAndPassedOn(t *testing.T) {
 			switch {
 			case q.State != tc.state:
 				t.Fatalf("question = %s; want %s", q.State, tc.state)
+			case len(r.dispatch.posts()) != 0:
+				t.Fatalf("Dispatch posts = %s; want none", describe(r.dispatch.posts()))
 			case tc.post == "" && len(sends) != 0:
 				t.Fatalf("sends = %s; want none", describe(sends))
 			case tc.post != "" && (len(sends) != 1 || !strings.HasPrefix(sends[0].Body["message"].(string), tc.post+"\n\n"+intake.AnswerMarker)):
@@ -952,6 +953,96 @@ func TestTheReplyKindDecidesWhatIsPostedAndPassedOn(t *testing.T) {
 	}
 }
 
+// A question the tool list refused whose pass stops after PassOn and before the question is
+// marked passed on, the store refusing that write, is passed on by the next pass, after a
+// restart, with no model call and nothing posted: the reason the pass recorded before PassOn is
+// the question's reply (decided), and PassOn passes a question once by its id.
+func TestAToolListPassThatStopsBeforeItsMarkIsPassedOnWithNothingPosted(t *testing.T) {
+	r := newRig(t)
+	r.conversation("ses_tester", testerToken, 0)
+	r.cfg.Store = &failMark{Store: r.cfg.Store, state: store.QuestionPassedOn}
+	r.restart()
+	r.answer = func(answer.Request) (answer.Reply, error) {
+		return answer.Reply{Kind: answer.NotAnswered, Fault: answer.ToolList, Detail: "Oh My Pi offers the model a tool the engine did not"}, nil
+	}
+	r.receive(messageHandoff("ses_tester", "m-1", 1, "Why plum?"))
+	r.loop.schedule(r.ctx)
+	r.loop.workers.Wait()
+	if q := r.only(); q.State != store.QuestionGenerating || q.PassReason != "tool_list" || q.ReplyText != "" || len(r.rec.passed) != 1 {
+		t.Fatalf("after the stopped pass: question = %s, pass_reason %q, reply %q, passed on %+v; want it generating with the tool_list reason alone recorded, passed on once",
+			q.State, q.PassReason, q.ReplyText, r.rec.passed)
+	}
+	r.restart()
+	r.drain()
+	q := r.only()
+	switch {
+	case q.State != store.QuestionPassedOn:
+		t.Fatalf("question = %s; want passed on", q.State)
+	case r.answerCount() != 1:
+		t.Fatalf("the engine was asked %d times; want once", r.answerCount())
+	case len(r.dispatch.posts()) != 0 || len(r.listener.posts()) != 0:
+		t.Fatalf("Dispatch posts %s, listener posts %s; want none", describe(r.dispatch.posts()), describe(r.listener.posts()))
+	}
+	for _, p := range r.rec.passed {
+		if p != (passed{q.ID, "tool_list", "user:person@example.com", "dispatch://LEGION-9/message/m-1"}) {
+			t.Fatalf("passed on = %+v; want the question passed on as tool_list at each pass", r.rec.passed)
+		}
+	}
+}
+
+// A question whose agent's issue the daemon's record names no repository of, here an issue it
+// holds no record of (IssueFacts.Recorded false), gets the daemon's reply in the agent's name and
+// is passed on as no_repository, with no model call: the answer's gh tool opens on no repository
+// (ghtool.Open, which the rig's gh tool refuses as), so an answer would meet that refusal at every
+// pass. The question ends there rather than staying generating, so the conversation's next
+// question is not left waiting behind it: it gets the same reply while the record names no
+// repository, and once the record names one, the question after it is answered.
+func TestAQuestionWhoseIssueNamesNoRepositoryIsPassedOnAndTheNextIsAnswered(t *testing.T) {
+	r := newRig(t)
+	var recorded atomic.Bool
+	r.cfg.Issues = issuesFunc(func(string) IssueFacts {
+		if !recorded.Load() {
+			return IssueFacts{}
+		}
+		return IssueFacts{Recorded: true, DispatchStatus: "in_progress", Phase: "testing", Repository: ghrepo.MustParse("acme/widgets")}
+	})
+	r.restart()
+	r.conversation("ses_tester", testerToken, 0)
+	r.receive(messageHandoff("ses_tester", "m-1", 1, "First?"))
+	r.receive(messageHandoff("ses_tester", "m-2", 1, "Second?"))
+	r.drain()
+	const reply = "The daemon records no repository for my issue, so my gh tool has none to call on and I cannot answer. " +
+		"I passed your question to the Legion controller."
+	question := func(message string) store.AnswerQuestion {
+		return r.questions()[QuestionID(project, "dispatch:"+message, string(testerToken))]
+	}
+	posts := r.dispatch.posts()
+	if r.answerCount() != 0 || len(posts) != 2 || len(r.rec.passed) != 2 {
+		t.Fatalf("after %d answers: questions %s and %s, posts %s, passed on %+v; want both passed on with the daemon's reply, nothing answered",
+			r.answerCount(), question("m-1").State, question("m-2").State, describe(posts), r.rec.passed)
+	}
+	for i, message := range []string{"m-1", "m-2"} {
+		q := question(message)
+		want := passed{q.ID, string(ReasonNoRepository), "user:person@example.com", "dispatch://LEGION-9/message/" + message}
+		switch {
+		case q.State != store.QuestionPassedOn:
+			t.Fatalf("question %s = %s; want passed on", message, q.State)
+		case !strings.HasPrefix(posts[i].Body["body"].(string), reply+"\n\n"+intake.AnswerMarker):
+			t.Fatalf("post %d = %s; want the daemon's reply naming no repository", i, describe(posts[i:i+1]))
+		case r.rec.passed[i] != want:
+			t.Fatalf("pass %d = %+v; want %+v", i, r.rec.passed[i], want)
+		}
+	}
+	recorded.Store(true)
+	r.receive(messageHandoff("ses_tester", "m-3", 1, "Third?"))
+	r.drain()
+	if posts := r.dispatch.posts(); question("m-3").State != store.QuestionPosted || r.answerCount() != 1 || len(posts) != 3 ||
+		!strings.HasPrefix(posts[2].Body["body"].(string), "Plum, from Third?") {
+		t.Fatalf("the question after the record names the repository = %s after %d answers, posts %s; want it answered and posted",
+			question("m-3").State, r.answerCount(), describe(posts))
+	}
+}
+
 // An answer that ran gh and then passed model_calls is the daemon's reply naming each write the
 // question's recorded calls ran, by its command, repository and exit, and no read and no refused
 // call; and the question is passed on under the fault. The reply is recorded before the question
@@ -960,7 +1051,7 @@ func TestTheReplyKindDecidesWhatIsPostedAndPassedOn(t *testing.T) {
 func TestAFaultedAnswerNamesItsWritesAndIsRecordedBeforeItIsPosted(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
-	r.cfg.Store = &failAppendedMark{Store: r.cfg.Store}
+	r.cfg.Store = &failMark{Store: r.cfg.Store, state: store.QuestionAppended}
 	r.restart()
 	r.answer = func(req answer.Request) (answer.Reply, error) {
 		zero := 0
