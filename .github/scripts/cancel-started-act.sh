@@ -49,10 +49,10 @@ remote_url() { echo "${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY
 # line names the notes section that says what this act is for and the rules the job follows. The
 # list and each cancel are one ladder each (the header): a list still refused after the ladder
 # fails the step, and a cancel that fails leaves a warning and not a red job, since the run it
-# names may have completed between the list and the call. The list's ladder is the retry main's
-# #5448 gave it, so one refusal GitHub lifts by itself is read again rather than failing the merge
-# group: merge-group run 45467602844 (pull request #5331's second group) went red whole when the
-# list answered HTTP 500 once, in job 138706588845.
+# names may have completed between the list and the call. The list retries, retry_fetch's five
+# attempts under gh_wait_reset, so one refusal GitHub lifts by itself is read again rather than
+# failing the merge group: merge-group run 45467602844 went red whole when the list answered HTTP
+# 500 once, in job 138706588845.
 started_act() {
   local acts act id
   # The `--limit` is 100, well above the number of groups main's merge queue builds at once, and

@@ -115,9 +115,9 @@ the job carried before dispatch://INFRA-1545, and each line below names its slow
   the setup-bun step's two `ci_tools_fetch` calls, 2 x 1708 = 3416 s, above the leak-guard fetch
   of the release-push.sh steps, 6 call sites of one 450 s fetch = 2700 s, and every other retried
   step there. 600 + 3416 = 4016 s -> 67 min.
-- `docker`: 4800 s, the 80 minutes this job carried, which main's #6433 kept when it moved the
-  push to `docker_push`, and which holds its builds (over both legs of this workflow's 15 runs
-  from run 43834530574 to run 43983059481 the smoke build took 134 to 234 s and the publish build
+- `docker`: 4800 s, the 80 minutes this job carried, which holds its builds (over both legs of
+  this workflow's 15 runs from run 43834530574 to run 43983059481 the smoke build took 134 to
+  234 s and the publish build
   7 to 11 s; over both legs of its 5 runs from run 46217687433 to run 46231182753 the smoke build
   took 144 to 213 s and the publish build 7 to 25 s, the 25 s in job 141248134998), plus its
   slowest retried step alone: setup-bun's two `ci_tools_fetch` calls, 2 x 1708 = 3416 s. Each
@@ -129,10 +129,10 @@ the job carried before dispatch://INFRA-1545, and each line below names its slow
   build after it reuses that build's layers from the same builder, so its RUN lines fetch nothing
   again while the builder holds them; .github/ci-budgets.md#the-budgets-note prices each build
   step at its own work plus that ladder all the same, so its limit is 25 + 3150 = 3175 s -> 53 min.
-  Since main's #6433 that build writes an OCI archive on the runner and pushes nothing, and the
-  leg uploads the archive: over both legs of the 3 runs of that form before main ran it, the
-  dispatches from run 46391468733 to run 46458569817, the build took 2 s and the archive's upload
-  4 to 7 s. Its own work stays the 25 s measured with the push, the larger reading, and
+  That build writes an OCI archive on the runner and pushes nothing, and the leg uploads the
+  archive: over both legs of the 3 dispatched runs of this layout, from run 46391468733 to run
+  46458569817, the build took 2 s and the archive's upload 4 to 7 s. Its own work stays the
+  25 s measured with the push, the larger reading, and
   2 + 3150 = 3152 s would round to the same 53 min. setup-bun's 3416 s is above both builds'
   figures, and above `Check this job holds no credential (tripwire)` too, which runs
   `.github/scripts/release-push.sh` and so holds that script's leak-guard fetch at every one of
@@ -142,7 +142,7 @@ the job carried before dispatch://INFRA-1545, and each line below names its slow
   largest of three readings.
   Over the 5 runs above, the steps before setup-bun took at most 51 s (job 141213745688), plus its
   57 minutes, 51 + 3420 = 3471 s, and the steps before the smoke build, whose limit is the same
-  57 minutes, took at most 63 s in that job, 63 + 3420 = 3483 s. Over the 3 runs of #6433's form,
+  57 minutes, took at most 63 s in that job, 63 + 3420 = 3483 s. Over the 3 runs of this layout,
   the steps before the tripwire, the archive's upload among them, took at most 383 s (job
   141759901614, the amd64 leg of run 46391468733); with the 1050 s of the Go module download those
   runs did not have, plus the tripwire's 46 minutes, that is 383 + 1050 + 2760 = 4193 s. All three
@@ -150,11 +150,11 @@ the job carried before dispatch://INFRA-1545, and each line below names its slow
   4800 + 3416 = 8216 s -> 137 min. The eight job keys a reviewer of
   dispatch://INFRA-1545 raised by hand did not hold this one, and round 28 of that issue found it
   from the step arithmetic rather than from the figures a comment names.
-- `merge_window_docker`: 1200 s, the 20 minutes main's #6261 gave this job when it added it, which
-  main's #6433 kept when it moved the push to `merge_window_push`, above its measured maximum of
-  83 s over both legs of its 6 successful runs on main from run 46340044430 to run 46374536133
+- `merge_window_docker`: 1200 s, the 20 minutes main's #6261 gave this job when it added it, above
+  its measured maximum of 83 s over both legs of its 6 successful runs on main from run
+  46340044430 to run 46374536133
   (job 141702994500, amd64, and job 141698762063, arm64; the build step took at most 54 s), and of
-  101 s over both legs of the 3 runs of #6433's form, the dispatches from run 46391468733 to run
+  101 s over both legs of the 3 runs of this layout, the dispatches from run 46391468733 to run
   46458569817 (job 141843466100, arm64; the build, which writes an OCI archive there, took at most
   55 s and the archive's upload 2 to 4 s), plus its one retried step: `Check this job holds no
   credential (tripwire)`. That step is the docker job's own, the YAML anchor
@@ -165,9 +165,8 @@ the job carried before dispatch://INFRA-1545, and each line below names its slow
   go-licenses and the apt install run bare, since the script finds no ci-retry.sh beside it in the
   image, and dispatch://INFRA-6158 holds those fetches. The first sum is 1200 + 2700 = 3900 s, a
   whole 65 minutes, so the key is the whole minute strictly above it. The second sum, the at most
-  91 s before the tripwire in #6433's form (job 141843466100) plus its 46 minutes,
-  91 + 2760 = 2851 s, is below it, as the 83 s of the earlier runs, 83 + 2760 = 2843 s, was.
-  1200 + 2700 = 3900 s -> 66 min.
+  91 s before the tripwire in this layout (job 141843466100) plus its 46 minutes,
+  91 + 2760 = 2851 s, is below it. 1200 + 2700 = 3900 s -> 66 min.
 - `release_build`: 600 s, the measured 10 minutes this job carried, plus its slowest retried step
   alone: the leak-guard fetch of the release-push.sh steps, 6 call sites of one 450 s fetch =
   2700 s, above every other retried step there. 600 + 2700 = 3300 s -> 56 min, which carries the
@@ -179,11 +178,11 @@ the job carried before dispatch://INFRA-1545, and each line below names its slow
   the whole minute that note gives a step whose own arithmetic is a whole number of minutes
   (91 min there).
 
-`docker_push` and `merge_window_push`, which main's #6433 added, have no line above: each
-downloads its leg's two artifacts, logs in to ghcr.io and pushes the archive with skopeo, and no
-step of either holds a retried call, so each keeps the 10 minutes #6433 gave it. Their
-`skopeo copy` and `skopeo inspect` reach the registry with no retry, and dispatch://INFRA-6158
-holds them, as it holds the same calls of .github/workflows/image-candidate.yaml.
+`docker_push` and `merge_window_push` have no line above: each downloads its leg's two artifacts,
+logs in to ghcr.io and pushes the archive with skopeo, and no step of either holds a retried
+call, so each carries 10 minutes. Their `skopeo copy` and `skopeo inspect` reach the registry
+with no retry, and dispatch://INFRA-6158 holds them, as it holds the same calls of
+.github/workflows/image-candidate.yaml.
 
 A step that runs `.github/scripts/release-push.sh` carries 46 minutes, the whole minute above that
 script's 6 x 450 = 2700 s, and one that runs it twice carries 91, the whole minute above

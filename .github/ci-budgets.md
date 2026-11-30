@@ -113,7 +113,7 @@ So a job's ceiling stands above each of its steps' retry arithmetic, and above e
 A step that holds a build or other unretried work beside its calls counts that work in its own figure, the work plus its calls' ladders, as the step rule above gives it.
 Where such a step is a job's slowest, the first sum adds 1500 s to that step's figure once, for everything else the job runs, and never the work again: a measured term that held the work is not added on top of a figure that already holds it.
 That job's key is at least 1500 s plus its slowest step's figure, its sum before rounding, at the next whole minute strictly above the sum, whatever its measured term; the second sum, which holds that step's rounded limit, still applies, and it is what makes the job outlast the step's own limit.
-A proof step of `.github/e2e-scripts.json` holds its script's measured work beside its ladders, so it is such a step; it is its job's slowest in the three Kind rows alone, whose keys `.github/ci-notes/e2e.md` derives.
+A Kind row's proof step holds its script's measured work beside its ladders and is its job's slowest, so it is such a step; `.github/ci-notes/e2e.md` derives those three keys.
 A measured term that held the work may instead be added to that step's calls alone where that sum is the larger, since it too counts the work once, as .github/ci-notes/ci-caches.md#the-notices-jobs-budget does.
 Each job key is derived by hand from the arithmetic this note gives, and dispatch://INFRA-6158 adds the check that holds them to those two floors; the measured term is a figure a person derives and a reviewer reads.
 Twenty-two job keys stood below their own derivation while only the first of those two floors was checked (dispatch://INFRA-1545).

@@ -73,9 +73,7 @@ jobs:
       # rows: 6300 s. The `crane config` that reads a `built` row's recipe label is bounded at
       # 120 s an attempt, 5 x 120 + 150 = 750 s, and runs for each `built` row the package
       # holds, of which that file has one. 300 + 6300 + 750 = 7350 s -> 123 min, and the row
-      # count is what moves it: this limit read 88 minutes for 14 rows until the merge of main at
-      # c55680e2, whose #5863 added the twentieth row, and the rows main added between had not
-      # moved it.
+      # count is what moves it.
       # Why no check prices this step, so this budget and the job's ceiling are held by hand:
       # .github/ci-budgets.md, "The ci-images job's ceiling and the tool copy".
       - name: Check the package holds every row of .github/ci-images.yaml

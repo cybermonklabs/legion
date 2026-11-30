@@ -67,9 +67,7 @@ jobs:
     # it (job 141246796785), which hold neither of this job's two module download steps, so those
     # count at their 1050 s and 3150 s; the check counts at the whole minute strictly above its
     # 5400 s, 91 minutes, 5460 s, and this second sum is the larger.
-    # 286 + 1050 + 3150 + 5460 = 9946 s -> 166 min. The pull request's text is checked in the
-    # `pr-title` job, so that job carries check-pr-text.sh's and post-check-run.sh's arithmetic for
-    # that check.
+    # 286 + 1050 + 3150 + 5460 = 9946 s -> 166 min.
     timeout-minutes: 166
     env:
       JOB_TIMEOUT_MINUTES: 166 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
