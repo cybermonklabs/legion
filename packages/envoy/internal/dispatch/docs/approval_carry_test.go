@@ -373,6 +373,7 @@ func TestCarryVerdictOverTheApprovedAndTheNewVersion(t *testing.T) {
 // withdrew resolved, and the reopen's version shows it open again, which differs in the
 // server-owned attributes of its block alone, on a fleet of one build and while two builds serve.
 func TestCarryVerdictCarriesTheApproversAnswersGivenSinceTheApproval(t *testing.T) {
+	t.Parallel()
 	const prose = "# Rollout\n\nThe service ships behind a flag.\n\n"
 	const waveBody = "How many regions take the first wave?\n\n- One: One region.\n- Two: Two regions.\n:::\n"
 	own := ownWithheld + ownBody
@@ -449,6 +450,7 @@ func TestCarryVerdictCarriesTheApproversAnswersGivenSinceTheApproval(t *testing.
 // node does not hold yet, a copy of another document's ask and an approval no person gave carry
 // nothing by it.
 func TestApproverAnswersAreTheApproversOwnGivenSinceTheApproval(t *testing.T) {
+	t.Parallel()
 	approvedAt := time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC)
 	alice := model.ArtifactReview{State: "approved", Actor: model.Actor{Kind: "user", ID: "alice"}, CreatedAt: approvedAt}
 	narrow := &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "planner", Scopes: []string{model.ScopePerson}}
@@ -505,6 +507,7 @@ func TestApproverAnswersAreTheApproversOwnGivenSinceTheApproval(t *testing.T) {
 // decision's own words changed beside a reading, and a reading retyped into a decision carry
 // nothing.
 func TestCarryVerdictCarriesTheReadingsOfDecisionsAndAnsweredAsks(t *testing.T) {
+	t.Parallel()
 	const prose = "# Rollout\n\nThe service ships behind a flag.\n\n"
 	decision := func(words string, closing ...string) string {
 		if len(closing) == 0 {
@@ -1028,6 +1031,7 @@ func TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesT
 // Each carry's reason opens with alice's own version, the one she approved (approvalOrigin), as
 // the Legion daemon's intake reads a carry by that opening (intake.CarriedApprovalReasonPrefix).
 func TestACarryOfACarriedApprovalNamesTheVersionThePersonApproved(t *testing.T) {
+	t.Parallel()
 	const spec = "Context\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	service, artifactID := newTestService(t)
@@ -1198,6 +1202,7 @@ func TestAnAnswerLeftOutOfItsBlockForWantOfRoomCarriesTheApproval(t *testing.T) 
 // after every case that took something out of either version, the reason said the readings had
 // changed too.
 func TestACarryOverReadingsThatStandUnchangedNamesTheAttributeRemovalAlone(t *testing.T) {
+	t.Parallel()
 	const reading = ":::reading{#r1}\nThe agent reads it as Friday.\n:::\n"
 	const spec = "Context\n\n::::decision{#d1}\nWe ship on Friday.\n\n" + reading + "::::\n\n" +
 		":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"

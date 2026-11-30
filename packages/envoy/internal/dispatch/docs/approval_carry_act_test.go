@@ -173,6 +173,7 @@ const waveBlock = ":::ask{#wave urgency=\"low\" multiple=\"false\"}\nHow many re
 // approve scope. An agent's answer under the person scope alone, and another person's answer,
 // carry nothing.
 func TestAnAnswerToABlockAddedSinceTheApprovalCarriesIt(t *testing.T) {
+	t.Parallel()
 	narrow := &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "planner", Scopes: []string{model.ScopePerson}}
 	approving := &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "architect", Scopes: []string{model.ScopePerson, model.ScopeApprove}}
 	for _, test := range []struct {

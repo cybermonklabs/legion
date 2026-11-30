@@ -954,6 +954,7 @@ func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 // CORE-1, and the read lists CORE-2 once among the links in. Each list holds one row for each
 // node, so a client keying its rows by node draws each once.
 func TestTheReferencesReadListsTheIssueOfARetiredDocumentOnce(t *testing.T) {
+	t.Parallel()
 	tx := prefixFixture(t)
 	ctx := context.Background()
 	if _, err := tx.Exec(ctx, `

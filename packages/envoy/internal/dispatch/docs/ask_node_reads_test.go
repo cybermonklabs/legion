@@ -22,6 +22,7 @@ import (
 // settlement of this build has claimed, resolves through its line instead
 // (refs' TestQuestionMapReadsTheLatestVersionsQuestionBlocks).
 func TestACopysIDResolvesThroughItsNodesCopiedFromWhateverItsLineHolds(t *testing.T) {
+	t.Parallel()
 	service, original := newTestService(t)
 	service.settle = time.Hour
 	ctx := context.Background()
@@ -100,6 +101,7 @@ func TestTheTextsAsksReadTheAnswerOffTheAsksNodeNotItsRow(t *testing.T) {
 // refuses the read as it refuses an ask read and drops the Decisions read's entry, where the text
 // once served the state it found.
 func TestTheTextsAsksRefuseAnAnswerStateTheNodeHoldsOutsideTheThree(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	ctx := context.Background()

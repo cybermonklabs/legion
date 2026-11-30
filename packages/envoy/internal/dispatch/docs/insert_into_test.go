@@ -44,6 +44,7 @@ func refusalCode(err error) string {
 // naming that paragraph. A reading into the ask that holds no answer is refused naming the reading
 // and the ask. No refused insert changes the document.
 func TestAnInsertIntoABlockStandsLastInsideIt(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}

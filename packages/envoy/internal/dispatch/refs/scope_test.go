@@ -580,6 +580,7 @@ func TestAQueuedVersionsQuestionMapSendsOnlyWhatItNeeds(t *testing.T) {
 // first: the stored version maps both to the first source, and the queued one maps c to the
 // second and d to the first.
 func TestAQueuedVersionsCopyResolvesToTheSourceItsLineNames(t *testing.T) {
+	t.Parallel()
 	database := parentDatabase(t)
 	ctx := context.Background()
 	document := newParentDocument(t, database, "COPY", "notes")

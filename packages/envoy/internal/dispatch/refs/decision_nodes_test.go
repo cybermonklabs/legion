@@ -217,6 +217,7 @@ func pairKeys(pairs []blockPair) []string {
 // the typed pass wrote and states no tie of those kinds again, while it does delete the mention
 // the version dropped, which the typed pass left standing.
 func TestTheReconcilerMovesNoRowTheTypedPassWrote(t *testing.T) {
+	t.Parallel()
 	database := parentDatabase(t)
 	ctx := context.Background()
 	document := newParentDocument(t, database, "REC", "decisions-md")
@@ -341,6 +342,7 @@ func TestTheReconcilerMovesNoRowTheTypedPassWrote(t *testing.T) {
 // that wrote every typed node of every version would lock each of their rows on every one-word
 // edit.
 func TestAOneWordEditWritesOnlyTheNodesOfTheBlocksItMoved(t *testing.T) {
+	t.Parallel()
 	database := parentDatabase(t)
 	ctx := context.Background()
 	document := newParentDocument(t, database, "ONE", "decisions-md")
@@ -482,6 +484,7 @@ func currentTies(t *testing.T, q Queryer, kind, id string, kinds ...string) []st
 // tieProjection): the node the row names states the tie, and the node it left states none. Each
 // direction is the first retype of one case, and the retype back is the other direction again.
 func TestARetypeBetweenAnAskAndADecisionMovesItsShapedTie(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name string
 		// asked is whether the first version holds the ask block, and the second the decision.
@@ -566,6 +569,7 @@ func TestARetypeBetweenAnAskAndADecisionMovesItsShapedTie(t *testing.T) {
 // only once a pass that names surviving rows runs. The tie's far end is a block of a short-named
 // document of the same issue, inside the bound: a tie naming another issue is no pair.
 func TestARetypeOfADecisionPastTheBoundToAnAskNamesItsShapedRowOnTheAsksNode(t *testing.T) {
+	t.Parallel()
 	database := parentDatabase(t)
 	// The ref_key is the issue's key, '/' and the slug, one byte short of the bound.
 	const name = "PAST"
@@ -620,6 +624,7 @@ func TestARetypeOfADecisionPastTheBoundToAnAskNamesItsShapedRowOnTheAsksNode(t *
 // would otherwise delete the ask's row when it indexes the document, and retract out of the
 // block's own node, which leaves the ask's tuple standing with no row.
 func TestADeferredVersionDropsTheTiesOfTheTypedBlocksItRemoved(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name string
 		// keeps is whether the version keeps a decision of its own, d2.

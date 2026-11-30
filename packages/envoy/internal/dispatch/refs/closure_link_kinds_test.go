@@ -107,6 +107,7 @@ func referenceLines(rows []model.ReferenceLink) []string {
 // far end is a person or a session, never an issue's own content, so from_ask is the kind that
 // holds the in statement to the rule.
 func TestTheReferencesReadListsOnlyMentionsAndDeclaredPointers(t *testing.T) {
+	t.Parallel()
 	database := parentDatabase(t)
 	ctx := context.Background()
 	alice := model.Actor{Kind: "user", ID: "alice"}

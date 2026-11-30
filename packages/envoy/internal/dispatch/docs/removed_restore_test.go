@@ -38,6 +38,7 @@ func removedRestoreAsk(id, question string) string {
 // rule for it: its heading's one moved_to reaches the ask's own node, and its words are written
 // nowhere in the spec; the decisions document is retired, and the step owes nothing more.
 func TestTheRestoreTakesBackOnlyWhatNoPersonRemoved(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const requirement = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"
 	blocks := map[string]string{
@@ -255,6 +256,7 @@ func heldRemovalsOf(t *testing.T, issue *restoreIssue, ask string) []graphstore.
 // removal of this build's own. The step declines q-own: it writes no block of it and appends one
 // removed_by to alice, under the event of the version that dropped it.
 func TestAnAnswerersOwnLaterDropOfHerAnsweredAskStays(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const head = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"
 	block := removedRestoreAsk("q-own", "Which store holds the corpus?")
@@ -300,6 +302,7 @@ func TestAnAnswerersOwnLaterDropOfHerAnsweredAskStays(t *testing.T) {
 // the ask's node; the finder reads no work for the ask; and a pass that read the ask as its work
 // before the settlement declines it, so no version writes the block back.
 func TestAPersonsBrowserDeletionOfAnAnsweredAskStaysThroughTheRestore(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const head = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"
 	issue := newRestoreIssue(t, head+removedRestoreAsk("q-own", "Which store holds the corpus?"))
@@ -352,6 +355,7 @@ func TestAPersonsBrowserDeletionOfAnAnsweredAskStaysThroughTheRestore(t *testing
 // version records her removal on the ask's node, the finder reads no work for the ask, and the
 // decisions step writes no block of it back.
 func TestAPersonsUnsettledBrowserDeletionOfAnAnsweredAskStaysThroughAnAgentsVersion(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const head = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"
 	agent := model.Actor{Kind: "session", ID: "session-unsettled-removal"}

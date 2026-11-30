@@ -176,6 +176,7 @@ func (issue *restoreIssue) requireRetiredAndOwedNothing(decisions string) {
 // the decision, the decisions document retires, the census counts no unconverted section and the
 // step owes nothing.
 func TestTheConversionMakesADecisionOfEachSectionItCannotPlaceUnderOneAsk(t *testing.T) {
+	t.Parallel()
 	const pointer = "The decisions this spec rests on are in dispatch://DOC-1/artifact/decisions-md."
 	const spec = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n" +
 		":::ask{#q-store urgency=\"med\" multiple=\"false\"}\nWhich store holds the corpus?\n:::\n\n" +
@@ -364,6 +365,7 @@ func TestAConvertedDecisionWaitsForReviewWhereAPersonWroteItsSectionLast(t *test
 // in the spec, so the decision cites no version of the section. The document retires and the step
 // owes nothing.
 func TestTheConversionMovesTheAskBlockASectionStillHoldsAndConvertsTheRest(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const shelf = ":::ask{#q-shelf urgency=\"low\" multiple=\"false\"}\nWhich shelf holds the printed corpus?\n:::\n"
 	const title = "Which shelf holds the printed corpus"
@@ -407,6 +409,7 @@ func TestTheConversionMovesTheAskBlockASectionStillHoldsAndConvertsTheRest(t *te
 // (planRestating) and the restored block holds no reading. The document retires and the step
 // owes nothing.
 func TestTheConversionWritesNoReadingUnderAnAskBlockThatWasItsSectionsWholeBody(t *testing.T) {
+	t.Parallel()
 	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n")
 	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
 		"# Decisions\n\n## Which line names a moved block\n\n:::ask{#q-doc urgency=\"low\" multiple=\"false\"}\nWhich line names a block that moved?\n:::\n")
@@ -430,6 +433,7 @@ func TestTheConversionWritesNoReadingUnderAnAskBlockThatWasItsSectionsWholeBody(
 // the spec's ask block, so a citation of it answers the live ask. The rest of the section
 // converts as any other does.
 func TestTheConversionJoinsASectionsCopyOfAnAskTheSpecHoldsAndOpensNoSecondAsk(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const shelf = ":::ask{#q-shelf urgency=\"low\" multiple=\"false\"}\nWhich shelf holds the printed corpus?\n:::\n"
 	const title = "Which shelf holds the printed corpus"
@@ -504,6 +508,7 @@ func TestTheConversionJoinsASectionsCopyOfAnAskTheSpecHoldsAndOpensNoSecondAsk(t
 // document indexes the block; once its settlement has run, the next pass moves the block into the
 // spec, converts the section, retires the document, and the step owes nothing.
 func TestTheConversionLeavesASectionHoldingAnUnindexedAskBlockForTheNextPass(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const plain = "## Files stay out of the corpus\n\nWe write no file beside the database.\n"
 	const title = "Which region goes first"
@@ -559,6 +564,7 @@ func TestTheConversionLeavesASectionHoldingAnUnindexedAskBlockForTheNextPass(t *
 // holds no version of the section yet, the section is left for the next pass, since no version
 // would hold the part the decision leaves out.
 func TestTheConversionLeavesOutOfADecisionAPartItCannotHoldAndCitesTheSection(t *testing.T) {
+	t.Parallel()
 	section := decisionSection{
 		heading: &pmdoc.Node{Type: "heading", Attrs: pmdoc.Attrs{pmdoc.BlockIDAttr: "h-census", "level": 2},
 			Children: []*pmdoc.Node{{Type: "text", Text: "The census counts in one pass"}}},
@@ -656,6 +662,7 @@ func (issue *restoreIssue) requireReadingWithLinks(decisions, heading, ask, docu
 // q-store's block, which it shapes by r1, moves the heading to that block, and retires the
 // document.
 func TestARestoreAloneLeavesASectionAboutAnAskTheSpecHoldsWithItsLinksForTheConversion(t *testing.T) {
+	t.Parallel()
 	const title = "The corpus lives in the database"
 	const words = "The person ruled it in"
 	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"+
@@ -711,6 +718,7 @@ func TestARestoreAloneLeavesASectionAboutAnAskTheSpecHoldsWithItsLinksForTheConv
 // pass writes the section as a reading into the ask's block - q-store restored into the spec, or
 // q-notes where the notes hold it - shapes it by r1, and retires the decisions document.
 func TestAPassLeavesAnIssueADocumentOfWhichOwesItsBlockIndexForALaterPass(t *testing.T) {
+	t.Parallel()
 	const title = "The corpus lives in the database"
 	const words = "The person ruled it in"
 	const head = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n"

@@ -62,6 +62,7 @@ func blockChanges(t *testing.T, tx pgx.Tx, artifact string) map[string]blockChan
 // 3; b2's reads version 3 and its time. A pass that took every changed block's version from the
 // version it indexed dates b1's rewrite to version 3.
 func TestAPassOverSeveralVersionsDatesATextChangeToTheVersionThatMadeIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tx := windowFixture(t)
 	artifact, _ := createReferenceArtifact(t, tx, "WIND-1", "WIND", "spec-md")

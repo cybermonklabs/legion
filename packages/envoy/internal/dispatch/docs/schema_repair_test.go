@@ -167,6 +167,7 @@ func TestSchemaRepairKeepsOpenAskBlocks(t *testing.T) {
 // Proof schema, and an agent's session repairs it. A repair dropping q-kept too is refused for
 // q-kept alone, and one keeping q-kept is taken.
 func TestAnAgentsRepairIsRefusedOnlyForTheAnsweredAsksTheDocumentStillHeld(t *testing.T) {
+	t.Parallel()
 	const head = "# Spec\n\nThe corpus is written once.\n\n"
 	kept := removedRestoreAsk("q-kept", "Which build writes the corpus?")
 	issue := newRestoreIssue(t, head+removedRestoreAsk("q-gone", "Which store holds the corpus?")+kept)

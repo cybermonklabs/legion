@@ -185,6 +185,7 @@ func TestTheReferencesReadAnswersALinkFromADocumentReservedForItsAuthorToThatAut
 // that links in through the issue, so nothing of theirs names it as a via. The author's read lists
 // the document, through the issue.
 func TestTheReferencesReadAnswersALinkIntoAnIssueReservedForItsAuthorToThatAuthorAlone(t *testing.T) {
+	t.Parallel()
 	tx := prefixFixture(t)
 	publicDocument, _ := createReferenceArtifact(t, tx, "", "CORE", "public-md")
 	insertReference(t, tx, "artifact", publicDocument, "issue", "CORE-1")

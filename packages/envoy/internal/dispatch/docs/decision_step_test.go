@@ -111,6 +111,7 @@ func storeGatedProject(t *testing.T, database *store.Store, key string) {
 // nothing to do. It is still running after many such ticks, and once a project stores a list of
 // gated steps that holds `decisions`, with the event its write appends, a later tick counts it.
 func TestTheDecisionsStepKeepsTickingAfterATickWithNoWork(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	step := NewDecisionStep(database, catchUpCommit, nil)
 	step.interval = 20 * time.Millisecond
@@ -227,6 +228,7 @@ func specVersions(t *testing.T, database *store.Store, document string) int {
 // row fails once. The first tick's catch-up fails, and the tick writes no version of the spec; the
 // next tick's catch-up goes through, and its phase 3 restores the ask.
 func TestATickRunsNoRestoreAfterACatchUpThatFailed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	issue := newRestoreIssue(t, "# Spec\n\n:::ask{#q-tick urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
 	issue.answer(issue.spec, "q-tick", "The base release.")
@@ -278,6 +280,7 @@ func TestATickRunsNoRestoreAfterACatchUpThatFailed(t *testing.T) {
 // seconds while the pass still waits, having marked the ask, and once the row is let go the pass
 // restores the issue's answered ask.
 func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	issue := newRestoreIssue(t, "# Spec\n\n:::ask{#q-boot urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
 	issue.answer(issue.spec, "q-boot", "The base release.")
@@ -485,6 +488,7 @@ func readRetired(t *testing.T, database *store.Store, document string) bool {
 // decisions document stands at the one version it was written at and its spec gains no version.
 // Once that process leaves the fleet, the next pass converts DOC-2 and retires its document.
 func TestAPassOfTheThirdPhaseStopsWhereAProcessOfAnotherBuildGoesLiveDuringIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const section = "# Decisions\n\n## Files stay out of the corpus\n\nWe write no file beside the database.\n"
 	first := newRestoreIssue(t, "# Spec\n\nThe corpus.\n")
@@ -559,6 +563,7 @@ func announceBuild(t *testing.T, database *store.Store, commit string) {
 // build ticks until its count reads nothing owed: the ask's node holds the answer under the
 // release before's ask.answered, the spec holds the ask's block again, and the count reads 0.
 func TestTheReleaseBeforesAnswerReachesTheNodeAfterARollBackAndAnotherRollForward(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const head = "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n"
 	issue := newRestoreIssue(t, head+"\n:::ask{#q-roll urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
@@ -685,6 +690,7 @@ func tickAfter(t *testing.T, ctx context.Context, step *DecisionStep, recorder *
 // project then stores a list of gated steps holding `decisions`, with the project.created its
 // write appends, and the next tick counts it.
 func TestATickAfterAnEventThatCannotMoveTheCountReadsNoRestoreWork(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	recorder := &storetest.StatementRecorder{}
@@ -761,6 +767,7 @@ func appendVersion(t *testing.T, database *store.Store, project, issue, slug str
 // since and none of the tables the count reads, and the count stands at nothing owed. The issue's
 // spec then gains a version, and the next tick reads the count's tables again.
 func TestATickAfterAVersionOfADocumentThatHoldsNoRestoreWorkReadsNoRestoreWork(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	recorder := &storetest.StatementRecorder{}

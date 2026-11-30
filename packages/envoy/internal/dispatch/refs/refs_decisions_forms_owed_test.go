@@ -68,6 +68,7 @@ func drainOwedFrom(t *testing.T, tx pgx.Tx, queue OwedQueue, kind, id string) {
 // relayed row in a statement after the delete that relays it, leaves the decisions queue empty
 // (TestAWriteLeavesNothingOwedInTheFormsQueue).
 func TestAnOlderBuildsSettleOfTheFormsQueueIsRelayedAndTheDecisionsDrainRestoresTheEdge(t *testing.T) {
+	t.Parallel()
 	tx := decisionsFormsFixture(t)
 	comment := insertIndexedItem(t, tx, ItemComment, "CORE-1", "The decisions: dispatch://CORE-2/decisions.")
 	if edges := edgesFrom(t, tx, "comment", comment); !slices.Equal(edges, []string{"issue CORE-2"}) {
@@ -123,6 +124,7 @@ func TestAnOlderBuildsSettleOfTheFormsQueueIsRelayedAndTheDecisionsDrainRestores
 // by the block table's own insert alone. Its drain deletes the edge this build does not write, and
 // settles.
 func TestAnOlderBuildsInsertOfTheRetiredDocumentsEdgeIsOwedWithNothingDeleted(t *testing.T) {
+	t.Parallel()
 	tx := decisionsFormsFixture(t)
 	comment := insertIndexedItem(t, tx, ItemComment, "CORE-1", "See CORE-2 and https://dispatch.example/issues/CORE-2/decisions.")
 	edges := edgesFrom(t, tx, "comment", comment)
@@ -173,6 +175,7 @@ func TestAnOlderBuildsInsertOfTheRetiredDocumentsEdgeIsOwedWithNothingDeleted(t 
 // its own write after the settle of the forms queue that relays the live row, and the drain of
 // either queue, whose first statement settles the row it listed and whose last clears the other.
 func TestACompleteIndexOfASourceOwedInBothDecisionsQueuesClearsBothDebts(t *testing.T) {
+	t.Parallel()
 	tx := decisionsFormsFixture(t)
 	const body = "The decisions: dispatch://CORE-2/decisions."
 	comment := insertIndexedItem(t, tx, ItemComment, "CORE-1", body)
