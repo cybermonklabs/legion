@@ -1039,6 +1039,30 @@ mint_person_token() {
   [ -n "$token" ] || return 1
   (umask 077 && printf '%s' "$token" >"$PERSON_TOKEN_FILE.next") && mv -f "$PERSON_TOKEN_FILE.next" "$PERSON_TOKEN_FILE"
 }
+# person_token_minter mints the person's pod's token again every PERSON_TOKEN_REFRESH_SECONDS, for
+# as long as it runs, waiting in a sleep it starts as a child. A TERM or INT sets stopping and ends
+# that sleep where its pid is known; the loop then ends the sleep and reaps it before it exits,
+# whether the signal came during the wait or between the sleep's start and the line that records
+# its pid, so the cleanup's kill leaves no sleep behind. A stop that lands during a mint waits for
+# that mint, which curl bounds. A sleep that ends any other way is the next mint's cue.
+person_token_minter() {
+  local child="" stopping=false
+  trap 'stopping=true; if [ -n "$child" ]; then kill "$child" 2>/dev/null || true; fi' TERM INT
+  while :; do
+    sleep "$PERSON_TOKEN_REFRESH_SECONDS" &
+    child=$!
+    if [ "$stopping" = true ]; then kill "$child" 2>/dev/null || true; fi
+    wait "$child" || true
+    if [ "$stopping" = true ]; then
+      kill "$child" 2>/dev/null || true
+      wait "$child" 2>/dev/null || true
+      exit 0
+    fi
+    child=""
+    mint_person_token || echo "dev-airlock: the issuer minted no new token for $PERSON_ACCOUNT; its renewer is refused once the one it holds lapses" >&2
+    if [ "$stopping" = true ]; then exit 0; fi
+  done
+}
 PERSON_ENROLLMENT_ID=""
 if [ "$SLACK_LIMIT" = true ]; then
   echo "dev-airlock: enrolling the person's pod ($PERSON_ACCOUNT, acting for $PERSON_LOGIN) naming $PRIVATE_PROJECT..." >&2
@@ -1067,22 +1091,7 @@ if [ "$SLACK_LIMIT" = true ]; then
   AGENT_SECRETS_URL="$API_FRONT_URL" AGENT_SECRETS_KEY_DIR="$PERSON_KEY_DIR" \
     "$AGENT_SECRETS_BIN" renew --pod-token-file "$PERSON_TOKEN_FILE" >"$PERSON_RENEW_LOG" 2>&1 &
   PERSON_RENEW_PID=$!
-  # The minter waits in a sleep of its own, a child it waits on, so a stop interrupts that wait at
-  # once (bash runs a trap as soon as a wait it interrupts returns), and its trap stops and reaps
-  # the sleep before it exits: the cleanup's kill leaves no sleep behind. A stop that lands during
-  # a mint waits for that mint, which curl bounds. A sleep that ends any other way is the next
-  # mint's cue.
-  (
-    sleeper=""
-    trap 'if [ -n "$sleeper" ]; then kill "$sleeper" 2>/dev/null || true; wait "$sleeper" 2>/dev/null || true; fi; exit 0' TERM INT
-    while :; do
-      sleep "$PERSON_TOKEN_REFRESH_SECONDS" &
-      sleeper=$!
-      wait "$sleeper" || true
-      sleeper=""
-      mint_person_token || echo "dev-airlock: the issuer minted no new token for $PERSON_ACCOUNT; its renewer is refused once the one it holds lapses" >&2
-    done
-  ) &
+  person_token_minter &
   PERSON_TOKEN_PID=$!
   echo "dev-airlock: enrolled the person's pod $PERSON_ENROLLMENT_ID (pod $PERSON_POD_UID, service $PERSON_SERVICE, projects $PRIVATE_PROJECT); renewing it (pid $PERSON_RENEW_PID, log $PERSON_RENEW_LOG)" >&2
 fi

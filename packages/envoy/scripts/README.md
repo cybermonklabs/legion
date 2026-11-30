@@ -237,7 +237,9 @@ policy given before the brokers start, the file of both roots, the profiles file
 with every secret but the plain App behind a kind of it by its `proxy` tag, the `anthropic` kind as
 the spec writes it and its two secrets tagged and bound, one front over each pair of ports, the
 options reaching the brokers, the enrolment written beside the session key, the session's renewer,
-what `--slack-limit` adds and that a run without it adds none of it, the usage error, and the
+what `--slack-limit` adds and that a run without it adds none of it, the person's pod's token
+minter stopping with no sleep left behind (a TERM while it waits, and one sent between its sleep's
+start and the line that records its pid), the usage error, and the
 cleanup stopping everything it started — with no real Postgres, no network and no Go build; CI runs
 it in the `envoy-go-checks` job (`.github/workflows/ci-job-envoy-go-checks.yaml`).
 
@@ -359,12 +361,16 @@ and prints as `DEFERRED:`. Every call names the stand's loopback address with cu
 
 `slack-limit` is no check of that document: it drives the header swap's Slack limit
 through the built broker, on `dev-airlock.sh --slack-limit`. The person's pod, whose
-credential names the private `PRIV`, posts under `agent-secrets AIRLOCK_SLACK_TOKEN --`
-to `C0ALLOWED1`, which the Slack stand records with the stored value in
-`Authorization`, and to `C0OTHER001`, which is refused 403 `CHANNEL_NOT_ALLOWED` and
-reaches no Slack. Its control is the same post to `C0OTHER001` from the stack's
-service pod, whose credential names no project: it reaches the stand, so the refusal
-is the channel limit's and no other.
+credential names the private `PRIV`, posts under `agent-secrets AIRLOCK_SLACK_TOKEN --`,
+one command for each channel: to `C0ALLOWED1`, during which the Slack stand must record
+exactly one request, `POST /api/chat.postMessage` naming that channel with the stored
+value in `Authorization`; and to `C0OTHER001`, which is refused 403
+`CHANNEL_NOT_ALLOWED`, and during which the stand must record nothing at all. Each row
+counts the stand's raw records before it reads any, so a request of another method or
+path, a body that is no JSON or a third channel fails the row it lands in. Its control is
+the same post to `C0OTHER001` from the stack's service pod, whose credential names no
+project: it reaches the stand, as exactly one such request, so the refusal is the
+channel limit's and no other.
 
 No line it prints is a credential: a value is compared by its SHA-256 (the first 16
 hex digits) and its length, and every line that compares one says so, which is a rule
@@ -412,7 +418,7 @@ required inputs, fake broker rules, store names, the name and reason each nested
 broker start on its own, k6's login steps (the login, the command's exit status and
 the removal of their directory, after a TERM too), k6's az wrapper with an az shim
 first on PATH (a shim that looks az up on PATH again must reach the real az, not the
-wrapper), `approve_record` against a `python3` stand-in of the broker's approval page: it must post back every `printed` and every `profile_digest` field of a page that prints two records, and the same helper without either is refused 403; the file's own EXIT trap, run in a shell of its own under `set -euo pipefail` with a stand-in that is still running and one that has already exited: the shell must end with its own status, 0 or 1, must have stopped the stand-in, and must remove its work directory. It also runs `k47`'s readers (the kind, the broker's lines, the Admin API stand's and the exchange's records, the token search, the `--secrets-json` list and the two control edits) and `k8`'s copies on fixtures, each with a control the reader must catch, and holds the verdict to exit 3 for a run with an `UNKNOWN:` or `DEFERRED:` property or none judged.
+wrapper), `approve_record` against a `python3` stand-in of the broker's approval page: it must post back every `printed` and every `profile_digest` field of a page that prints two records, and the same helper without either is refused 403; the file's own EXIT trap, run in a shell of its own under `set -euo pipefail` with a stand-in that is still running and one that has already exited: the shell must end with its own status, 0 or 1, must have stopped the stand-in, and must remove its work directory. It also runs `k47`'s readers (the kind, the broker's lines, the Admin API stand's and the exchange's records, the token search, the `--secrets-json` list and the two control edits) and `k8`'s copies on fixtures, each with a control the reader must catch, runs `slack-limit`'s three rows on fixtures of the Slack stand's records (a request of another method and path, a body that is no JSON, a third channel, two requests for one post, and a channel check that lets every post through must each fail the row they land in, and only that row), and holds the verdict to exit 3 for a run with an `UNKNOWN:` or `DEFERRED:` property or none judged.
 
 The programs the checks drive are files, not text a run writes out. The three Go
 clients are subcommands of `cmd/dev-proxy-stands`, the binary `dev-broker.sh`

@@ -1105,6 +1105,83 @@ fi
 printf 'PASS: stopping a --slack-limit run stops each of the %d processes it started, the person'"'"'s pod'"'"'s renewer, its token minter (pid %s) and the minter'"'"'s sleep (pid %s) among them\n' \
   "${#before_stop[@]}" "$minter_pid" "$next_sleep"
 
+# --- The person's pod's token minter, read out of dev-airlock.sh and run in a shell of its own with
+# a mint that only counts: a stop must end and reap its sleep however the stop lands. The normal
+# case stops it while it waits; the boundary case sends the TERM from a DEBUG hook immediately
+# before the line that records the sleep's pid, after the sleep has started, which is where a stop
+# whose trap only reads that pid would leave the sleep running for its whole length. ---
+minter_definition="$(sed -n '/^person_token_minter() {/,/^}/p' "$driver")"
+if [[ -z "$minter_definition" ]]; then
+  echo "FAIL: UNKNOWN: $driver defines no person_token_minter(), so its stop cannot be driven" >&2
+  exit 1
+fi
+minter_dir="$run_tmpdir/minter"
+mkdir -p "$minter_dir"
+# run_minter <case> [hook]: starts the minter, in a script of its own with the hook (if any) set
+# before it runs, and leaves its pid in minter_pid.
+run_minter() {
+  local case_dir="$minter_dir/$1"
+  mkdir -p "$case_dir"
+  {
+    printf '%s\n' 'set -euo pipefail' 'PERSON_TOKEN_REFRESH_SECONDS=2880' 'PERSON_ACCOUNT=minter-test'
+    printf 'mint_person_token() { printf "mint\\n" >>%q; }\n' "$case_dir/mints"
+    printf '%s\n' "$minter_definition"
+    printf '%s\n' "${2:-}" 'person_token_minter'
+  } >"$case_dir/minter.sh"
+  bash "$case_dir/minter.sh" &
+  minter_pid=$!
+}
+# minter_gone <pid>: waits up to 10 s for the minter to exit and reaps it; false if it is still up.
+minter_gone() {
+  local _
+  for _ in $(seq 1 100); do
+    if ! kill -0 "$1" 2>/dev/null; then
+      wait "$1" 2>/dev/null || true
+      return 0
+    fi
+    sleep 0.1
+  done
+  return 1
+}
+# The normal case: TERM while the minter waits in its sleep.
+run_minter normal
+minter_sleep=""
+for _ in $(seq 1 100); do
+  minter_sleep="$(cat /proc/"$minter_pid"/task/*/children 2>/dev/null | tr -s ' ' '\n' | sed -n '1p')"
+  [[ -n "$minter_sleep" ]] && break
+  sleep 0.1
+done
+if [[ -z "$minter_sleep" ]]; then
+  kill "$minter_pid" 2>/dev/null || true
+  echo "FAIL: UNKNOWN: the minter (pid $minter_pid) started no sleep within 10 s" >&2
+  exit 1
+fi
+kill -TERM "$minter_pid"
+if ! minter_gone "$minter_pid" || kill -0 "$minter_sleep" 2>/dev/null; then
+  kill "$minter_pid" "$minter_sleep" 2>/dev/null || true
+  echo "FAIL: a TERM while the minter waits left the minter (pid $minter_pid) or its sleep (pid $minter_sleep) running" >&2
+  exit 1
+fi
+# The boundary case: the TERM between the sleep's start and the line that records its pid.
+# shellcheck disable=SC2016 # the hook expands in the minter's own shell
+run_minter boundary 'set -T; trap '"'"'if [[ "$BASH_COMMAND" == "child=\$!" ]]; then trap - DEBUG; printf "%s\n" "$!" >'"$minter_dir"'/boundary/sleep; kill -TERM "$BASHPID"; fi'"'"' DEBUG'
+if ! minter_gone "$minter_pid"; then
+  kill "$minter_pid" 2>/dev/null || true
+  echo "FAIL: the minter (pid $minter_pid) did not stop within 10 s of a TERM sent between its sleep's start and the line that records its pid" >&2
+  exit 1
+fi
+boundary_sleep="$(cat "$minter_dir/boundary/sleep" 2>/dev/null || true)"
+if [[ -z "$boundary_sleep" ]]; then
+  echo "FAIL: UNKNOWN: the DEBUG hook recorded no sleep, so the TERM was not sent between the sleep's start and its pid's line" >&2
+  exit 1
+fi
+if kill -0 "$boundary_sleep" 2>/dev/null; then
+  kill "$boundary_sleep" 2>/dev/null || true
+  echo "FAIL: a TERM between the minter's sleep's start and the line that records its pid left that sleep (pid $boundary_sleep) running" >&2
+  exit 1
+fi
+printf 'PASS: the token minter stops and leaves no sleep behind on a TERM while it waits (sleep %s) and on one sent between its sleep'"'"'s start and the line that records its pid (sleep %s)\n' "$minter_sleep" "$boundary_sleep"
+
 # --- A usage error exits 2 and starts nothing. ---
 for args in "--nope" "--idle-seconds" "--idle-seconds five" "--idle-seconds 5"; do
   : >"$psql_calls"

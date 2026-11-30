@@ -2,7 +2,8 @@
 # Exercises k7's required operator inputs before it creates a work directory or starts a stack.
 # A stand-in mktemp stops the accepted run at that boundary, without network calls or builds.
 # Then, under fakes, k7's fixture and consumer boundary (airlock/k7-consumers.sh), and k8a's
-# broker start, k6's az wrapper and the run's result line, each read out of airlock-check.sh.
+# broker start, k6's az wrapper, slack-limit's three rows on fixtures of the Slack stand's records,
+# and the run's result line, each read out of airlock-check.sh.
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -767,6 +768,79 @@ label="control: k8_named does not read another kind's line as the copy's"
 check test "$(k8_named new-host 'kind "scoped": hosts extra.airlock.test added' && echo yes || echo no)" = no
 label="k8_named reads the parse position of the malformed copy"
 check k8_named malformed 'profiles check: k8/malformed.json: invalid character ] after object key:value pair at byte 74'
+
+# --- slack-limit's three rows, read out of airlock-check.sh and run on fixtures of the Slack
+# stand's raw records. The stack, the posts and the stand are fakes: each post appends its
+# fixture's records to what the stand holds, so every row reads only what each call added, as on
+# the real stack. Each allowed call must add exactly one POST /api/chat.postMessage naming its
+# channel with the stored value, and the denied call nothing at all: a wrong method or path, a
+# body that is no JSON, or a third channel fails the row it lands in, and a channel check that
+# lets every post through fails the denial row alone.
+slack_definition() { # <name>: the function's definition in airlock-check.sh, one line or a block
+  local first
+  first="$(grep -m1 "^$1() {" "$script_dir/airlock-check.sh" || true)"
+  if [[ "$first" == *"; }" ]]; then printf '%s\n' "$first"; else sed -n "/^$1() {/,/^}/p" "$script_dir/airlock-check.sh"; fi
+}
+slack_fixture() { # <name> <allowed json> <denied json> <control json> [broken]: prints the three verdicts
+  local fx="$work/slack-$1" mode="${5:-}"
+  mkdir -p "$fx"
+  printf '[]' >"$fx/records.json"
+  printf '%s' "$2" >"$fx/person-allowed.json"
+  printf '%s' "$3" >"$fx/person-other.json"
+  printf '%s' "$4" >"$fx/control.json"
+  (
+    for name in pass fail judge report expect observe control digest shape slack_status records_count \
+      slack_new_records slack_call check_slack_limit; do
+      definition="$(slack_definition "$name")"
+      [[ -n "$definition" ]] || { echo "airlock-check.sh defines no ${name}()"; exit 0; }
+      eval "$definition"
+    done
+    # shellcheck disable=SC2034 # the check's own functions read each
+    CHECK_ID=slack-limit EXPECTED=() OBSERVED=() CONTROL=() VERDICTS=() PASSED=0 TOTAL=0 NOT_JUDGED=0
+    # shellcheck disable=SC2034
+    WORK_DIR="$fx" AIRLOCK_PERSON_POD_KEY_DIR=person AGENT_SECRETS_KEY_DIR=service
+    refused=0
+    start_stack() { :; }
+    stop_stack() { :; }
+    stack_facts() { STACK_SECRETS_PREFIX=fixture-; }
+    stored_value() { printf '%s' fixture-slack-token; }
+    records() { cat "$fx/records.json"; }
+    channel_refusals() { printf '%s' "$refused"; }
+    slack_posts() { # <label> <key dir> <channel>
+      local status=200 body='{"ok":true}'
+      if [[ "$1" == person-other && "$mode" != broken ]]; then
+        status=403 body="airlock: a private project's grant of this secret posts only with POST /api/chat.postMessage: fixture"
+        refused=$((refused + 1))
+      fi
+      printf '%s=%s\n' "$3" "$status" >"$fx/slack-$1.out"
+      printf '%s' "$body" >"$fx/slack-$1-$3.body"
+      jq -s '.[0] + .[1]' "$fx/records.json" "$fx/$1.json" >"$fx/records.next" && mv "$fx/records.next" "$fx/records.json"
+    }
+    # The check's rows: allowed, denied, control, in that order. airlock-check.sh runs a check with
+    # errexit off (a refused request is an ordinary answer), and so does this.
+    set +e
+    check_slack_limit >/dev/null 2>&1
+    printf '%s\n' "${VERDICTS[@]}" | cut -d: -f1 | tr '\n' ' '
+  )
+}
+slack_post='{"method": "POST", "path": "/api/chat.postMessage", "header": {"Authorization": ["Bearer fixture-slack-token"]}, "body": "{\"channel\":\"CHANNEL\",\"text\":\"t\"}"}'
+allowed_post="[${slack_post/CHANNEL/C0ALLOWED1}]"
+other_post="[${slack_post/CHANNEL/C0OTHER001}]"
+status=0
+output="$(slack_fixture good "$allowed_post" '[]' "$other_post")"
+label="slack-limit's rows pass on one post per allowed call and nothing for the denied one"; check test "$output" = "PASS PASS PASS "
+wrong='[{"method": "GET", "path": "/api/not-the-chat-method", "header": {"Authorization": ["Bearer fixture-slack-token"]}, "body": "{\"channel\":\"C0ALLOWED1\",\"text\":\"t\"}"}]'
+output="$(slack_fixture wrong-method-path "$wrong" '[]' "${wrong/C0ALLOWED1/C0OTHER001}")"
+label="slack-limit fails the allowed row and the control row on a request of another method and path"; check test "$output" = "FAIL PASS FAIL "
+malformed='[{"method": "POST", "path": "/api/chat.postMessage", "header": {"Authorization": ["Bearer fixture-slack-token"]}, "body": "not JSON"}]'
+output="$(slack_fixture malformed-body "$allowed_post" "$malformed" "$other_post")"
+label="slack-limit fails the denial row on any request during the denied call, a body that is no JSON among them"; check test "$output" = "PASS FAIL PASS "
+output="$(slack_fixture unexpected-channel "$allowed_post" "[${slack_post/CHANNEL/C0UNEXPECTED}]" "$other_post")"
+label="slack-limit fails the denial row on a post to a third channel during the denied call"; check test "$output" = "PASS FAIL PASS "
+output="$(slack_fixture two-posts "[${slack_post/CHANNEL/C0ALLOWED1}, ${slack_post/CHANNEL/C0ALLOWED1}]" '[]' "$other_post")"
+label="slack-limit fails the allowed row on two requests where one post was made"; check test "$output" = "FAIL PASS PASS "
+output="$(slack_fixture channel-check-broken "$allowed_post" "$other_post" "$other_post" broken)"
+label="slack-limit fails the denial row alone when the channel check lets the post through"; check test "$output" = "PASS FAIL PASS "
 
 # --- The verdict: a property this head does not build is no pass, and a run that judged nothing
 # is no pass either.
