@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // askOrderSpec is the spec of TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder: the
@@ -28,6 +30,17 @@ const askOrderSpec = ":::ask{#q-one urgency=\"med\"}\nWhich store holds the queu
 	":::requirement{#r-three}\nThe second box's first statement.\n:::\n\n" +
 	":::requirement{#r-four}\nThe second box's second statement.\n:::\n" +
 	"::::\n"
+
+// The documents of the case of TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder whose
+// two asks stand in two documents of one issue (requireTheAsksOfTwoDocumentsInTheirDocumentsOrder):
+// the spec, holding one requirement, and the plan, holding one paragraph, as the issue holds them
+// before either holds a question, and the ask block an edit then adds at the end of each.
+const (
+	twoDocumentsSpec    = ":::requirement{#r-spec}\nThe spec's one statement.\n:::\n"
+	twoDocumentsPlan    = "The plan's one paragraph.\n"
+	twoDocumentsSpecAsk = ":::ask{#q-spec urgency=\"med\"}\nWhich store holds the queue?\n\n- Postgres.\n- Redis.\n:::\n"
+	twoDocumentsPlanAsk = ":::ask{#q-plan urgency=\"med\"}\nWhich step drains the queue?\n\n- The first.\n- The last.\n:::\n"
+)
 
 // TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder is c-ordered-read's case of the
 // order of the asks one edit writes (refs.CompareSiblings). An issue is created, born converted
@@ -55,9 +68,15 @@ const askOrderSpec = ":::ask{#q-one urgency=\"med\"}\nWhich store holds the queu
 // ordered read (refs.PlanOrder) answers no ask: its nodes are issue halves and plan nodes alone.
 // The control drops the document place from refs.CompareSiblings, and each read then answers the
 // top-level pair by its ids and fails, naming both asks.
+//
+// A third case holds two asks of two documents of one issue, the spec's and the plan's, made at
+// one time by the one settlement of the issue's room
+// (requireTheAsksOfTwoDocumentsInTheirDocumentsOrder): the plan's id sorts before the spec's while
+// the spec's text_rank sorts before the plan's, and every read answers the plan's ask first. Its
+// control has refs.DocumentPlace compare the path alone, and each read then answers the spec's
+// ask first and fails, naming both asks.
 func TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	blocks := []string{"q-one", "q-two", "q-three", "q-four"}
 	for _, seeded := range []struct {
@@ -73,12 +92,7 @@ func TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder(t *testing.T) {
 			}
 			var madeAt time.Time
 			for index, block := range blocks {
-				var row, node time.Time
-				if err := database.Pool.QueryRow(ctx, `
-					select k.created_at, n.made_at from asks k join graph_nodes n on n.kind = $2 and n.id = k.id::text
-					where k.id = $1::uuid`, asked[block], graphstore.KindAsk).Scan(&row, &node); err != nil {
-					t.Fatalf("read when the ask %s of %s was made: %v", asked[block], block, err)
-				}
+				row, node := askMadeAt(t, database, asked[block], block)
 				if index == 0 {
 					madeAt = row
 				}
@@ -102,59 +116,181 @@ func TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder(t *testing.T) {
 				t.Fatalf("the ask %s of the second block %s of %s does not have the smaller id beside the ask %s of the first block %s: this case proves nothing",
 					asked[second], second, key, asked[first], first)
 			}
-			textRank := func(block string) string {
-				t.Helper()
-				var held string
-				if err := database.Pool.QueryRow(ctx, `
-					select t.to_id from asks k
-					join artifacts a on a.id = k.block_artifact_id
-					join graph_tuples t on t.from_kind = $2 and t.from_id = a.ref_key || '#' || k.block_id and t.kind = $3 and t.to_kind = $4
-					where k.id = $1::uuid
-					order by t.at desc, t.seq desc limit 1`, asked[block], refs.BlockNodeKind, refs.AttributeTextRank, graphstore.KindValue).Scan(&held); err != nil {
-					t.Fatalf("read the text_rank of the block %s of %s: %v", block, key, err)
-				}
-				return held
-			}
-			if three, four := textRank("q-three"), textRank("q-four"); three <= four {
+			_, three := askBlockPlace(t, database, asked["q-three"], "q-three")
+			if _, four := askBlockPlace(t, database, asked["q-four"], "q-four"); three <= four {
 				t.Fatalf("the block q-three of %s holds the text_rank %q and q-four %q, want q-three's after q-four's, as its place among its own callout's blocks is: this case proves nothing", key, three, four)
 			}
 
 			pairs := [][2]string{{first, second}, {"q-three", "q-four"}}
-			inOrder := func(read string, addresses []string) {
-				t.Helper()
+			for _, read := range askOrderReads(t, handler, database, key) {
 				for _, pair := range pairs {
-					at := slices.Index(addresses, graphstore.KindAsk+":"+asked[pair[0]])
-					after := slices.Index(addresses, graphstore.KindAsk+":"+asked[pair[1]])
-					if at < 0 || after < 0 {
-						t.Fatalf("%s of %s answers the asks %s at %d and %s at %d, want both: it answers %v", read, key, asked[pair[0]], at, asked[pair[1]], after, addresses)
-					}
+					at, after := askPositions(t, read, key, asked[pair[0]], asked[pair[1]])
 					if after < at {
 						t.Errorf("%s of %s answers the ask %s of the second block %s before the ask %s of the first block %s, both made at %s by one edit: want them in the order of their blocks in the document, not of their ids nor of their ranks among their own siblings",
-							read, key, asked[pair[1]], pair[1], asked[pair[0]], pair[0], madeAt.UTC().Format(time.RFC3339Nano))
+							read.name, key, asked[pair[1]], pair[1], asked[pair[0]], pair[0], madeAt.UTC().Format(time.RFC3339Nano))
 					}
 				}
 			}
-			treeAddresses := func(query string) []string {
-				t.Helper()
-				read := treeRead(t, handler, key, query, "alice", false)
-				addresses := make([]string, len(read.Nodes))
-				for index, node := range read.Nodes {
-					addresses[index] = node.Kind + ":" + node.ID
-				}
-				return addresses
-			}
-			inOrder("the tree read with no view", treeAddresses(""))
-			inOrder("the tree read ?view=decisions", treeAddresses("?view=decisions"))
-			walk, err := docs.WalkIssueTree(ctx, database.Pool, key, refs.TreeCut{})
-			if err != nil {
-				t.Fatalf("walk the tree of %s: %v", key, err)
-			}
-			inOrder("the walk of the tree", walkAddresses(walk.Nodes))
-			record, err := docs.ReadQueryRecord(ctx, database.Pool, key, graphstore.QueryDecisions, refs.TreeCut{})
-			if err != nil {
-				t.Fatalf("read the decisions record of %s: %v", key, err)
-			}
-			inOrder("the decisions record", walkAddresses(record.Nodes))
 		})
 	}
+	t.Run("two documents of one room", requireTheAsksOfTwoDocumentsInTheirDocumentsOrder)
+}
+
+// requireTheAsksOfTwoDocumentsInTheirDocumentsOrder is the case of
+// TestTheTreeReadAnswersTheAsksOfOneEditInTheirDocumentsOrder whose two asks stand in two
+// documents of one issue, made at one time. Only an issue's room makes them so: its settlement
+// reconciles the ask blocks of every fragment of the room in its one transaction (docs'
+// reconcileAskBlocks) and opens each new one at that transaction's now() (createAskBlock), while
+// each document of an unconverted issue is a room of its own, settled in a transaction of its own.
+// So the test creates a converted issue, uploads its plan, which joins the issue's room, and
+// settles both; then one edit adds an ask block at the end of the spec and another at the end of
+// the plan, and one settlement of the room opens both asks. The settle delay of an hour starts no
+// settlement of its own, so the only ones are those the test runs (SettleIssueDocuments, which a
+// close runs). The test reads both asks' made_at off their rows and their nodes and fails unless
+// they are one time, and reads each block's text_parent and text_rank and fails unless each block
+// stands at the top level of its own document, so its path is its text_rank alone, and unless the
+// two orders differ: the plan's id, `<key>/plan-md`, sorts before the spec's, `<key>/spec`, while
+// the spec's text_rank, in the spec's band (refs.RankBandSpec), sorts before the plan's.
+//
+// Every read the four-ask case reads answers the plan's ask first, as the place compares the
+// document before the path (refs.DocumentPlace). Else the test fails, printing `<read> of <key>
+// answers the ask <id> of q-spec in <spec> before the ask <id> of q-plan in <plan>, both made at
+// <time> by one settlement of the issue's room: want the ask <id> of the document <plan> first, as
+// its id sorts before <spec>, whatever the text_ranks <rank> of q-spec and <rank> of q-plan say`.
+// The control has refs.DocumentPlace compare the path alone, and each read then answers the
+// spec's ask first and fails, naming both asks.
+func requireTheAsksOfTwoDocumentsInTheirDocumentsOrder(t *testing.T) {
+	ctx := context.Background()
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	settle := func(key string) {
+		t.Helper()
+		if err := deps.Docs.SettleIssueDocuments(ctx, key); err != nil {
+			t.Fatalf("settle the documents of %s: %v", key, err)
+		}
+		awaitNoSettlementOwed(t, database)
+	}
+	createReferenceAPIProject(t, handler, "ASKD")
+	key := createDigestIssue(t, handler, database, "ASKD", "Two questions of two documents", twoDocumentsSpec, false).Key
+	uploadAs(t, handler, key, "plan.md", twoDocumentsPlan, "alice")
+	settle(key)
+	spec, plan := readDecisionDocument(t, database, key, "spec"), readDecisionDocument(t, database, key, "plan-md")
+	if spec.room != plan.room {
+		t.Fatalf("the spec %s of %s is edited in the room %s and the plan %s in %s, want both in the issue's room, whose one settlement opens the asks of both: this case proves nothing",
+			spec.refKey, key, spec.room, plan.refKey, plan.room)
+	}
+	for _, write := range []struct {
+		document decisionDocument
+		markdown string
+	}{{spec, twoDocumentsSpecAsk}, {plan, twoDocumentsPlanAsk}} {
+		if response := editDocument(t, handler, write.document.id, insertAtEnd(write.markdown)); response.Code != http.StatusOK {
+			t.Fatalf("add an ask block at the end of %s: status=%d body=%s", write.document.refKey, response.Code, response.Body.String())
+		}
+	}
+	settle(key)
+	specAsk, planAsk := askOfBlock(t, database, key, "q-spec"), askOfBlock(t, database, key, "q-plan")
+	madeAt, specNode := askMadeAt(t, database, specAsk, "q-spec")
+	if planRow, planNode := askMadeAt(t, database, planAsk, "q-plan"); !specNode.Equal(madeAt) || !planRow.Equal(madeAt) || !planNode.Equal(madeAt) {
+		t.Fatalf("the ask %s of q-spec of %s was made at %s (its node at %s), and the ask %s of q-plan at %s (its node at %s): want one time, as one settlement of the issue's room opens both, without which this case proves nothing",
+			specAsk, key, madeAt, specNode, planAsk, planRow, planNode)
+	}
+	specParent, specRank := askBlockPlace(t, database, specAsk, "q-spec")
+	planParent, planRank := askBlockPlace(t, database, planAsk, "q-plan")
+	if specParent != graphstore.KindArtifact+":"+spec.refKey || planParent != graphstore.KindArtifact+":"+plan.refKey {
+		t.Fatalf("the text_parent of q-spec of %s is %s and of q-plan %s, want the nodes of their own documents, %s and %s, each at its top level: this case proves nothing",
+			key, specParent, planParent, spec.refKey, plan.refKey)
+	}
+	if !(plan.refKey < spec.refKey && specRank < planRank) {
+		t.Fatalf("the documents %s and %s of %s hold q-plan at the text_rank %q and q-spec at %q, want the plan's id before the spec's and the spec's text_rank before the plan's, so that the document and the path alone order the two asks apart: this case proves nothing",
+			plan.refKey, spec.refKey, key, planRank, specRank)
+	}
+	for _, read := range askOrderReads(t, handler, database, key) {
+		if at, after := askPositions(t, read, key, planAsk, specAsk); after < at {
+			t.Errorf("%s of %s answers the ask %s of q-spec in %s before the ask %s of q-plan in %s, both made at %s by one settlement of the issue's room: want the ask %s of the document %s first, as its id sorts before %s, whatever the text_ranks %q of q-spec and %q of q-plan say",
+				read.name, key, specAsk, spec.refKey, planAsk, plan.refKey, madeAt.UTC().Format(time.RFC3339Nano), planAsk, plan.refKey, spec.refKey, specRank, planRank)
+		}
+	}
+}
+
+// askMadeAt is when the ask ask, of the block block, was made: off its row (created_at) and off
+// its node (made_at).
+func askMadeAt(t *testing.T, database *store.Store, ask, block string) (row, node time.Time) {
+	t.Helper()
+	if err := database.Pool.QueryRow(context.Background(), `
+		select k.created_at, n.made_at from asks k join graph_nodes n on n.kind = $2 and n.id = k.id::text
+		where k.id = $1::uuid`, ask, graphstore.KindAsk).Scan(&row, &node); err != nil {
+		t.Fatalf("read when the ask %s of %s was made: %v", ask, block, err)
+	}
+	return row, node
+}
+
+// askBlockPlace is where the block block of the ask ask stands in its document's text, as the
+// store last states it: the node its text_parent names, as `<kind>:<id>`, and its text_rank among
+// the blocks of that text parent.
+func askBlockPlace(t *testing.T, database *store.Store, ask, block string) (parent, textRank string) {
+	t.Helper()
+	if err := database.Pool.QueryRow(context.Background(), `
+		select parent.to_kind || ':' || parent.to_id, rank.to_id from asks k
+		join artifacts a on a.id = k.block_artifact_id
+		cross join lateral (
+			select t.to_kind, t.to_id from graph_tuples t
+			where t.from_kind = $2 and t.from_id = a.ref_key || '#' || k.block_id and t.kind = $3
+			order by t.at desc, t.seq desc limit 1) parent
+		cross join lateral (
+			select t.to_id from graph_tuples t
+			where t.from_kind = $2 and t.from_id = a.ref_key || '#' || k.block_id and t.kind = $4 and t.to_kind = $5
+			order by t.at desc, t.seq desc limit 1) rank
+		where k.id = $1::uuid`, ask, refs.BlockNodeKind, refs.TupleTextParent, refs.AttributeTextRank, graphstore.KindValue).Scan(&parent, &textRank); err != nil {
+		t.Fatalf("read the text_parent and the text_rank of the block %s of the ask %s: %v", block, ask, err)
+	}
+	return parent, textRank
+}
+
+// askOrderRead is one read that answers the asks of an issue: what it is, and the store address,
+// `<kind>:<id>`, of each node it answers, in its order.
+type askOrderRead struct {
+	name      string
+	addresses []string
+}
+
+// askOrderReads is every read that answers the asks of key: the tree read with no view,
+// `?view=decisions`, the walk of the issue's tree every record and render is built from
+// (docs.WalkIssueTree), and the decisions record (docs.ReadQueryRecord).
+func askOrderReads(t *testing.T, handler http.Handler, database *store.Store, key string) []askOrderRead {
+	t.Helper()
+	ctx := context.Background()
+	treeAddresses := func(query string) []string {
+		t.Helper()
+		read := treeRead(t, handler, key, query, "alice", false)
+		addresses := make([]string, len(read.Nodes))
+		for index, node := range read.Nodes {
+			addresses[index] = node.Kind + ":" + node.ID
+		}
+		return addresses
+	}
+	walk, err := docs.WalkIssueTree(ctx, database.Pool, key, refs.TreeCut{})
+	if err != nil {
+		t.Fatalf("walk the tree of %s: %v", key, err)
+	}
+	record, err := docs.ReadQueryRecord(ctx, database.Pool, key, graphstore.QueryDecisions, refs.TreeCut{})
+	if err != nil {
+		t.Fatalf("read the decisions record of %s: %v", key, err)
+	}
+	return []askOrderRead{
+		{"the tree read with no view", treeAddresses("")},
+		{"the tree read ?view=decisions", treeAddresses("?view=decisions")},
+		{"the walk of the tree", walkAddresses(walk.Nodes)},
+		{"the decisions record", walkAddresses(record.Nodes)},
+	}
+}
+
+// askPositions is where read answers the asks first and second of key, and fails the test unless
+// it answers both.
+func askPositions(t *testing.T, read askOrderRead, key, first, second string) (at, after int) {
+	t.Helper()
+	at = slices.Index(read.addresses, graphstore.KindAsk+":"+first)
+	after = slices.Index(read.addresses, graphstore.KindAsk+":"+second)
+	if at < 0 || after < 0 {
+		t.Fatalf("%s of %s answers the asks %s at %d and %s at %d, want both: it answers %v", read.name, key, first, at, second, after, read.addresses)
+	}
+	return at, after
 }
