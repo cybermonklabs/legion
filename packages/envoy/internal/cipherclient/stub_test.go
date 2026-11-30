@@ -158,3 +158,15 @@ func newRawServer(t *testing.T, handler http.HandlerFunc) string {
 	t.Cleanup(server.Close)
 	return server.URL
 }
+
+// ownTransport is an HTTP transport of the calling test's own, whose idle connections close when
+// that test ends. A test that runs beside others sends on it rather than on http.DefaultTransport:
+// every other test's httptest.Server.Close closes the idle connections of http.DefaultTransport,
+// and a request about to reuse one of them at that moment fails with "http: CloseIdleConnections
+// called" (docs/testing.md, "A request on `http.DefaultTransport` beside other tests' servers").
+// It reads nothing of http.DefaultTransport.
+func ownTransport(t testing.TB) *http.Transport {
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+	return transport
+}

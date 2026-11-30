@@ -91,7 +91,7 @@ func (f renewalFailure) apply(rig *signInRig) {
 
 // personClient is the client `agent-secrets login` and SignInAuthority build for record: its
 // subject the person's own identity, renewed through the rig's device flow, and this machine as
-// the actor, on the rig's clock.
+// the actor, on the rig's clock, sending on the rig's client as Current's clients do.
 func personClient(t *testing.T, rig *signInRig, record SignInRecord, after func(time.Duration) <-chan time.Time) *Client {
 	t.Helper()
 	client, err := New(Config{
@@ -100,6 +100,7 @@ func personClient(t *testing.T, rig *signInRig, record SignInRecord, after func(
 		Subject:   &PersonIdentity{Flow: rig.flow, RefreshToken: record.RefreshToken, Person: record.Person},
 		Actor:     rig.authority.Machine,
 		Session:   SessionFor(record),
+		HTTP:      rig.authority.HTTP,
 		Now:       rig.authority.now,
 		After:     after,
 	})

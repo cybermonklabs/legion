@@ -16,11 +16,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -39,14 +42,18 @@ type signInRig struct {
 }
 
 // newSignInRig is that box, with the broker answering credential ids in turn
-// (credential-1, credential-2, …) unless answer says otherwise.
+// (credential-1, credential-2, …) unless answer says otherwise. Its device flow and its authority
+// hold one client of the test's own transport (ownTransport) from before their first call, so every
+// request of the rig goes on it: the flow's to the issuer, and the broker trades of each client
+// Current builds, which takes the authority's HTTP.
 func newSignInRig(t *testing.T, answer func(n int, form url.Values) (int, map[string]any)) *signInRig {
 	t.Helper()
 	const clientID, clientSecret = "ex" + "ample-device-client", "example-device-secret"
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "google-key")
 	issuer.EnableDeviceFlow(key, clientID, clientSecret)
-	flow := &DeviceFlow{Issuer: issuer.URL(), ClientID: clientID, ClientSecret: clientSecret}
+	client := &http.Client{Transport: ownTransport(t)}
+	flow := &DeviceFlow{Issuer: issuer.URL(), ClientID: clientID, ClientSecret: clientSecret, HTTP: client}
 	if answer == nil {
 		answer = func(n int, _ url.Values) (int, map[string]any) { return 200, mintedToken(n + 1) }
 	}
@@ -59,6 +66,7 @@ func newSignInRig(t *testing.T, answer func(n int, form url.Values) (int, map[st
 			Machine:   &scriptedSource{token: "this-machine's-identity-token", tokenType: oauthwire.SubjectTokenTypeGoogle, describe: "this machine"},
 			Flow:      flow,
 			BrokerURL: broker.Address(),
+			HTTP:      client,
 		},
 	}
 }
@@ -74,19 +82,37 @@ func mintedToken(n int) map[string]any {
 
 // signIn is a person signing in on this box as `agent-secrets login` does: the device grant at
 // the rig's issuer, and the record it leaves, with a box key and a thumbprint of its own —
-// signing in again makes a key of its own, which is what makes it another sign-in.
+// signing in again makes a key of its own, which is what makes it another sign-in. The person
+// approves the code before the rig asks for the token, so the rig redeems the approved code with
+// one token request, the device-code grant DeviceFlow.Wait's poll sends, and reads the answer as
+// Wait does (DeviceFlow.signIn). Wait sends its first poll only once the issuer's interval has
+// passed, LeastDeviceInterval at least, which here would only wait on a code already approved. The
+// tests whose subject is DeviceFlow.Wait keep it: TestDeviceSignInAsksForWhoTheyAreAndNothingElse,
+// TestASignInHoldsTheIssuersIntervalAndLifetime,
+// TestASignInWhoseCodeLapsesBeforeItsFirstPollTimesOut and
+// TestAnIssuerWhoseEndpointsRefuseTheConnectionPrintsTheClass.
 func (r *signInRig) signIn(t *testing.T, person string) SignInRecord {
 	t.Helper()
+	ctx := context.Background()
 	r.issuer.SignInByDefault(map[string]any{"sub": person, "email": person, "email_verified": true})
-	authorization, err := r.flow.Start(context.Background())
+	authorization, err := r.flow.Start(ctx)
 	if err != nil {
 		t.Fatalf("start %s's sign-in: %v", person, err)
 	}
 	if err := r.issuer.ApproveDeviceCode(authorization.UserCode); err != nil {
 		t.Fatalf("%s types the code in: %v", person, err)
 	}
-	authorization.Interval = 1
-	granted, err := r.flow.Wait(context.Background(), authorization)
+	config, err := r.flow.discover(ctx)
+	if err != nil {
+		t.Fatalf("read the issuer of %s's sign-in: %v", person, err)
+	}
+	token, err := config.Exchange(r.flow.context(ctx), "",
+		oauth2.SetAuthURLParam("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+		oauth2.SetAuthURLParam("device_code", authorization.DeviceCode))
+	if err != nil {
+		t.Fatalf("redeem %s's approved code: %v", person, err)
+	}
+	granted, err := r.flow.signIn(token, true)
 	if err != nil {
 		t.Fatalf("%s's sign-in: %v", person, err)
 	}
