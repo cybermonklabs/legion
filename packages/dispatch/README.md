@@ -1188,7 +1188,8 @@ the Agents page paints six hundred sessions inside 100 milliseconds while holdin
 thread under 150 ms, the first load inside both of those bounds of up to twenty taken) and
 `e2e/issue-page-change-time.e2e.ts` (times each Graph outline change from its key press at 1440
 and 390 px against a 200 ms gate, checks refusals, reads and write keys, and records the 2x and
-4x slowed legs without gating them), and `firefox-alone` and `webkit-alone` run
+4x latency readings without applying that gate but fails a slowed run if its measured slowdown
+is below `CPU_RATIO_SHARE` times the requested rate), and `firefox-alone` and `webkit-alone` run
 `e2e/heavy-bodies.e2e.ts` in the other two engines.
 Each sets `default: false`, so a run that names no project holds none of their 56 rows, and each
 caps its own workers at one.

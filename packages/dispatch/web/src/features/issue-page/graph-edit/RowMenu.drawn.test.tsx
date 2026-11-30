@@ -2725,7 +2725,9 @@ test("a move from the menu that puts the node past a parent's drawn children dra
   });
 });
 
-/** Holds the Outdent's answer and each of the pages read for its place. */
+/** Holds the Outdent's answer and each of the pages read for its place.
+ * Answers the first outline read with `underQuestion`, the page before the move.
+ * Later outline reads never answer. */
 function pagedOutdent(withWords = (node: TreeAnswerNode) => node) {
   const firstPage = renamed(fixture.paged.pages[0]?.body) as unknown as TreeAnswer;
   const secondPage = renamed(fixture.paged.pages[1]?.body) as unknown as TreeAnswer;
@@ -2885,6 +2887,7 @@ test("reference names keep a moved row in place after its pages are drawn, until
   // The DOM harness has no layout. Each row is 4 px tall plus 22 px per title in its words.
   stubs.push(
     spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      if (!this.matches("[data-node-row]")) return new DOMRect();
       const rows = [...document.querySelectorAll("[data-node-row]")];
       const at = rows.indexOf(this);
       if (at < 0) return new DOMRect();

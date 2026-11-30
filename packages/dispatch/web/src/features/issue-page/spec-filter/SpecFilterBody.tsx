@@ -1599,6 +1599,7 @@ function Statement({
           ) : (
             <>
               <RowText markdown={node.text} source={node.source} tree={node.tree} />
+              {/* A direct child, so the styles draw the trail after the last word. */}
               {inlineTrail}
             </>
           )}
