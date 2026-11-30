@@ -2,17 +2,17 @@ import { useQueries } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { dispatchOrigins } from "../../api/origins";
-import { referenceNameQuery } from "../../api/queries";
 import { keyMayNameIssue, useProjectKeys } from "./project-keys";
 import type { ReferenceLinking } from "./RefLink";
 import {
-  EVENT_FRESH,
+  labelNameQuery,
   questionReferences,
   REFERENCE_READ,
   referencesQuery,
   resolvedPrefixItems,
   useQuestionMap,
 } from "./reference-target";
+import { buildDispatchReference } from "./routes";
 import {
   readTextCandidates,
   readTextReferences,
@@ -50,17 +50,22 @@ export interface TextReferences extends ReferenceLinking {
  * queries and no others, and the link pass over the painted text is held to the answer
  * (`linkifyDispatchRefs`).
  *
- * A bare issue key links only while its issue exists, which is its summary read answering: the
- * same read the link's own title comes from, so a key costs one request and a 404 for it is
- * final (`api/event-refresh.ts` re-asks it on `issue.created` alone): no body that mounts later
- * naming the same key asks it again, and neither does a later body asking a question map or a
- * prefix Dispatch answered does not exist (`REFERENCE_READ`). A `#id` resolves against the
- * question map of the document the text's own source belongs to: the server says which document
- * that is (`questionsQuery`), and every text bound to it draws from that document's one read
+ * A bare issue key links only while its issue exists, which is its member in the page's one
+ * gathered names read answering it not gone (`labelNameQuery`): the read a label of the issue is
+ * titled from, so the key joins a request the page sends anyway. Events keep that read fresh
+ * (`EVENT_FRESH`) and ask it again only where they give the issue a name or change it -
+ * `issue.created`, and an `issue.updated` that changes the title (`labelNamesReads` in
+ * `api/event-refresh.ts`) - so no body that mounts later naming the same key asks it again, and
+ * neither does a later body asking a question map or a prefix Dispatch answered does not exist
+ * (`REFERENCE_READ`). A body that is a bare key alone, which draws as a card (`Unfurl`), costs two
+ * reads one after the other: the names read, and, once it says the key exists, the card's read of
+ * the issue's summary (`issueSummaryQuery`). A `#id` resolves against the question map of the
+ * document the text's own source belongs to: the server says which document that is
+ * (`questionsQuery`), and every text bound to it draws from that document's one read
  * (`useQuestionMap`); a text naming no source, or one whose text belongs to no document, links no
- * `#id`. An id written as a prefix is resolved by the graph read of the reference as
- * written (`referencesQuery`), and the item is then read under the whole id the answer carries,
- * so nothing is ever cached under a prefix.
+ * `#id`. An id written as a prefix is resolved by the graph read of the reference as written
+ * (`referencesQuery`), and the item is then read under the whole id the answer carries, so
+ * nothing is ever cached under a prefix.
  *
  * `text` is a body's markdown, or the distinct candidates a document editor's own reader found,
  * which are read one by one rather than joined into a text (`readTextCandidates`).
@@ -89,13 +94,12 @@ export function useTextReferences(
 
   // `combine` is held to its last answer by structural sharing, so these keep one identity
   // while the set of issues that exist is unchanged, however often the queries report. Each bare
-  // issue key joins the page's one gathered names read (`referenceNameQuery`) instead of reading
-  // the issue's summary on its own (INFRA-6706 R2), and links once its member answers not gone.
+  // issue key joins the page's one gathered names read (`labelNameQuery`) instead of reading the
+  // issue's summary on its own (INFRA-6706 R2), and links once its member answers not gone.
   const issues = useQueries({
     queries: keys.map((key) => ({
       ...REFERENCE_READ,
-      ...referenceNameQuery(`dispatch://${key}`),
-      ...EVENT_FRESH,
+      ...labelNameQuery(buildDispatchReference({ key, kind: "issue" })),
       retry: false,
     })),
     combine: (answers): readonly string[] =>

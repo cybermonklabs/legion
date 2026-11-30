@@ -22,9 +22,9 @@ import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter } from "react-router-dom";
 
-import { answerReferenceNames, issueNameMember } from "../../__tests__/ask-names";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
+import { answerReferenceNames, issueNameMember } from "../../__tests__/names-read";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
 import { ApiError, api } from "../../api/client";
 import type {

@@ -96,7 +96,7 @@ export interface TreeContext {
  *   read as one text run (`titleReading`), so nothing in it is parsed. The issue and each child
  *   the issue read lists are named by their whole titles, which that read holds, so their chips
  *   draw the very title their rows draw. Any other issue is named by the read's name for it,
- *   which is the first 240 characters of its title (the server's `refs.excerptRunes`). An issue
+ *   which is the first 240 characters of its title (the server's `refs.ExcerptRunes`). An issue
  *   the read has not answered for yet has no name, as a block has none.
  * - **Anything else** by the read's `name` for it. An ask's, a comment's and a message's name is
  *   the question or the body as stored, which is markdown whose marks are no word of it (R21),

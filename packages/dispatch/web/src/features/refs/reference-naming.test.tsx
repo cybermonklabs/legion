@@ -4,14 +4,14 @@ import { render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { graphNode } from "../../__tests__/graph-fixture";
 import {
   answerAskNames,
   answerReferenceNames,
   askNameMember,
   documentNameMember,
   issueNameMember,
-} from "../../__tests__/ask-names";
-import { graphNode } from "../../__tests__/graph-fixture";
+} from "../../__tests__/names-read";
 import { api } from "../../api/client";
 import { referenceNameQuery } from "../../api/queries";
 import type { Agent, IssueCollaborators, IssueReferenceSummary, MyReplyRow } from "../../api/types";

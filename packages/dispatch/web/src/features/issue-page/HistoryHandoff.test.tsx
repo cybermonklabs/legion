@@ -5,12 +5,12 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { answerReferenceNames, issueNameMember } from "../../__tests__/ask-names";
 import { displayTree } from "../../__tests__/display-trees";
 import {
   type IntersectionControl,
   installIntersectionObserver,
 } from "../../__tests__/intersection-observer";
+import { answerReferenceNames, issueNameMember } from "../../__tests__/names-read";
 import { api } from "../../api/client";
 import type { DisplayTree, HandoffSummary, IssueDetails } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -39,14 +39,14 @@ const LISTED: HandoffSummary = {
 
 // The reads a row spies on, each put back after it.
 let getHandoff: Mock<typeof api.getHandoff> | undefined;
-let summaries: Mock<typeof api.getReferenceTargets> | undefined;
+let names: Mock<typeof api.getReferenceTargets> | undefined;
 beforeEach(() => {
   getHandoff = undefined;
-  summaries = undefined;
+  names = undefined;
 });
 afterEach(() => {
   getHandoff?.mockRestore();
-  summaries?.mockRestore();
+  names?.mockRestore();
 });
 
 /** Brings the place of every handoff the history watches within one screen of Details' view, as
@@ -357,7 +357,7 @@ describe("a handoff's values are drawn as lists and keys", () => {
     await warmMarkdownRenderer();
     expect(capturedBodies.length, "the fixture holds the captured shapes").toBeGreaterThan(5);
     // The bodies cite issues by their addresses, which the renderer names from the names read.
-    summaries = answerReferenceNames((ref) => issueNameMember(ref, "An issue"));
+    names = answerReferenceNames((ref) => issueNameMember(ref, "An issue"));
     for (const captured of capturedBodies) {
       const body: Record<string, unknown> = JSON.parse(captured.body);
       const drawn = await drawBody(body);

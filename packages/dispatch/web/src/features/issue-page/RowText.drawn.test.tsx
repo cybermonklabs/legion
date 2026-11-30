@@ -5,8 +5,8 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { answerReferenceNames, issueNameMember } from "../../__tests__/ask-names";
 import { displayTree } from "../../__tests__/display-trees";
+import { answerReferenceNames, issueNameMember } from "../../__tests__/names-read";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { NOTHING_PUBLISHED } from "../refs/reference-names";
 import { useKeymapScope } from "../shell/keymap";

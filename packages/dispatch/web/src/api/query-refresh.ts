@@ -106,15 +106,25 @@ interface DeferredCheck {
   readonly when: readonly RefreshCheck[];
 }
 
-/** The gathered targets held (`RefreshTarget.gather`), the moment the first of them came
+/** The gathered targets held (`RefreshTarget.gather`), merged by query key and `exact`
+ *  (`HeldTarget`) in the order the first of each came, the moment the first of them came
  *  (`performance.now()`, which a step of the wall clock cannot move), the moment the last of them
  *  came (`Date.now()`, the clock a fetch's start is recorded by), and the timer that refreshes
  *  them. */
 interface Gathering {
   readonly first: number;
-  readonly targets: RefreshTarget[];
+  readonly held: Map<string, HeldTarget>;
   requestedAt: number;
   timer: number;
+}
+
+/** The gathered targets held under one query key and `exact` (`Gathering.held`): the queries they
+ *  reach, and the checks of them all (`RefreshTarget.when`), any of which accepts a query; none
+ *  once one of them came without a check, which accepts every query they reach. */
+interface HeldTarget {
+  readonly queryKey: QueryKey;
+  readonly exact: boolean;
+  whens: RefreshCheck[] | undefined;
 }
 
 // Per QueryClient, keyed by query hash: when each query's last fetch began (from the cache's
@@ -394,26 +404,25 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
   }
   // A hidden page holds no timer: there a gathered target refreshes at once, and each query it
   // reaches keeps the fetch it owes until the page is shown.
-  if (!focusManager.isFocused() || !targets.some((target) => target.gather === true)) {
+  const gathered: RefreshTarget[] = [];
+  const immediate: RefreshTarget[] = [];
+  for (const target of targets) {
+    (target.gather === true ? gathered : immediate).push(target);
+  }
+  if (!focusManager.isFocused() || gathered.length === 0) {
     refreshReached(state, queryClient, targets, Date.now());
     return;
   }
-  gather(
-    state,
-    queryClient,
-    targets.filter((target) => target.gather === true)
-  );
-  refreshReached(
-    state,
-    queryClient,
-    targets.filter((target) => target.gather !== true),
-    Date.now()
-  );
+  gather(state, queryClient, gathered);
+  refreshReached(state, queryClient, immediate, Date.now());
 }
 
 /** Holds gathered `targets` (`RefreshTarget.gather`) with those already held, and refreshes them
  *  all once `REFRESH_GATHER_QUIET_MS` pass with no new one, or `REFRESH_GATHER_CAP_MS` after the
- *  first, whichever comes sooner. */
+ *  first, whichever comes sooner. Targets of one query key and `exact` are held as one
+ *  (`HeldTarget`), whose check accepts a query any of theirs accepts, and every query when one of
+ *  them has none: so the refresh reaches and accepts the queries they would one by one, and
+ *  scans the cache once for each key rather than once for each event. */
 function gather(
   state: SchedulerState,
   queryClient: QueryClient,
@@ -422,18 +431,49 @@ function gather(
   const now = performance.now();
   const gathering: Gathering = state.gathering ?? {
     first: now,
+    held: new Map(),
     requestedAt: 0,
-    targets: [],
     timer: 0,
   };
   state.gathering = gathering;
   gathering.requestedAt = Date.now();
-  gathering.targets.push(...targets);
+  for (const target of targets) {
+    const exact = target.exact === true;
+    const key = hashKey([exact, target.queryKey]);
+    const held = gathering.held.get(key);
+    if (held === undefined) {
+      gathering.held.set(key, {
+        exact,
+        queryKey: target.queryKey,
+        whens: target.when === undefined ? undefined : [target.when],
+      });
+    } else if (target.when === undefined) {
+      held.whens = undefined;
+    } else {
+      held.whens?.push(target.when);
+    }
+  }
   window.clearTimeout(gathering.timer);
   gathering.timer = window.setTimeout(
     () => {
       state.gathering = undefined;
-      refreshReached(state, queryClient, gathering.targets, gathering.requestedAt);
+      // Each held target reaches its queries as one: accepted where any of its checks accepts,
+      // and always where it holds none.
+      refreshReached(
+        state,
+        queryClient,
+        [...gathering.held.values()].map(
+          ({ exact, queryKey, whens }): RefreshTarget => ({
+            exact,
+            queryKey,
+            when:
+              whens === undefined
+                ? undefined
+                : (data, query, client) => whens.some((when) => when(data, query, client)),
+          })
+        ),
+        gathering.requestedAt
+      );
     },
     Math.min(REFRESH_GATHER_QUIET_MS, Math.max(0, gathering.first + REFRESH_GATHER_CAP_MS - now))
   );

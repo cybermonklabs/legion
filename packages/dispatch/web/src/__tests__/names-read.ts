@@ -96,11 +96,6 @@ export function goneReferenceMember(ref: string, kind = ""): ReferenceTarget {
   return { gone: true, kind, name: "", ref };
 }
 
-/** The member the names read answers for an ask reference nothing answers to now. */
-export function goneAskMember(ref: string): ReferenceTarget {
-  return goneReferenceMember(ref, "ask");
-}
-
 /** Answers every names read: each reference `memberOf` answers is named by that member, and every
  *  other is gone, as the server answers a target the reader cannot see. The caller restores the
  *  spy. */

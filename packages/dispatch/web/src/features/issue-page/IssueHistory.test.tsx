@@ -14,7 +14,6 @@ import userEvent from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
-import { issueNameMember } from "../../__tests__/ask-names";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
@@ -24,6 +23,7 @@ import {
 } from "../../__tests__/intersection-observer";
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { issueNameMember } from "../../__tests__/names-read";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";

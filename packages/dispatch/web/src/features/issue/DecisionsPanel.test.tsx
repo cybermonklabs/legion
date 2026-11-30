@@ -5,10 +5,10 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
-import { answerReferenceNames, issueNameMember } from "../../__tests__/ask-names";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { answerReferenceNames, issueNameMember } from "../../__tests__/names-read";
 import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -388,7 +388,7 @@ test("an open question and the Change's name read their text's plain-text projec
     ],
   };
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(view);
-  const summary = answerReferenceNames((ref) =>
+  const names = answerReferenceNames((ref) =>
     ref === "dispatch://CORE-2" ? issueNameMember(ref, "Cut the release") : undefined
   );
   try {
@@ -406,7 +406,7 @@ test("an open question and the Change's name read their text's plain-text projec
     ).toBeDefined();
   } finally {
     read.mockRestore();
-    summary.mockRestore();
+    names.mockRestore();
   }
 });
 
@@ -443,7 +443,7 @@ test("a shaped block's link reads its first line as plain words, never by the bl
     open_questions: [],
   };
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(view);
-  const summary = answerReferenceNames((ref) =>
+  const names = answerReferenceNames((ref) =>
     ref === "dispatch://CORE-2" ? issueNameMember(ref, "Cut the release") : undefined
   );
   try {
@@ -458,7 +458,7 @@ test("a shaped block's link reads its first line as plain words, never by the bl
     expect(link.textContent).not.toContain("dispatch://");
   } finally {
     read.mockRestore();
-    summary.mockRestore();
+    names.mockRestore();
   }
 });
 

@@ -19,9 +19,9 @@ import { type ReactNode, useState } from "react";
 import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { appQueryClient } from "../../__tests__/app-query-client";
-import { answerReferenceNames, issueNameMember } from "../../__tests__/ask-names";
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { answerReferenceNames, issueNameMember } from "../../__tests__/names-read";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";

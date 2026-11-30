@@ -38,7 +38,7 @@ import {
   seedReferenceWorld,
 } from "./reference-surfaces";
 import { expect, type Locator, type Page, test } from "./test";
-import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
+import { type ApiRequests, expectLoadSettled, isNamesRead, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
 /**
@@ -179,14 +179,18 @@ async function seedLabelWorld(): Promise<LabelWorld> {
   ): Label => ({ drawn, kind, named, words, written });
 
   // The twenty asks: eighteen short, one with options whose part a block address names, and one
-  // of three blocks.
+  // of three blocks. The short ones are made together, and listed in the order of their numbers.
   const asks: Label[] = [];
   const askIds: string[] = [];
-  for (let index = 1; index <= 18; index += 1) {
-    const question = `Label ask ${index}: is the page's cache warm?`;
-    const ask = await createAsk(key, { question }, referenceAgent);
+  const shortAsks = await Promise.all(
+    Array.from({ length: 18 }, async (_, at) => {
+      const question = `Label ask ${at + 1}: is the page's cache warm?`;
+      return { ask: await createAsk(key, { question }, referenceAgent), question };
+    })
+  );
+  for (const [at, { ask, question }] of shortAsks.entries()) {
     askIds.push(ask.id);
-    asks.push(label(`ask ${index}`, `${issue}/ask/${ask.id}`, cut(question)));
+    asks.push(label(`ask ${at + 1}`, `${issue}/ask/${ask.id}`, cut(question)));
   }
   const partQuestion = "Label ask 19: which day does the cache warm?";
   const partAsk = await createAsk(
@@ -212,14 +216,19 @@ async function seedLabelWorld(): Promise<LabelWorld> {
   expect(Array.from(LONG_QUESTION.join("\n\n")).length).toBeGreaterThan(300);
 
   // The twenty comments: eighteen short, one formatted, and one of two paragraphs whose second a
-  // block address names.
+  // block address names. The short ones are made together, and listed in the order of their
+  // numbers.
   const comments: Label[] = [];
   const commentIds: string[] = [];
-  for (let index = 1; index <= 18; index += 1) {
-    const body = `Label comment ${index} says the cache is warm.`;
-    const comment = await createComment(key, { body }, referenceAgent);
+  const shortComments = await Promise.all(
+    Array.from({ length: 18 }, async (_, at) => {
+      const body = `Label comment ${at + 1} says the cache is warm.`;
+      return { body, comment: await createComment(key, { body }, referenceAgent) };
+    })
+  );
+  for (const [at, { body, comment }] of shortComments.entries()) {
     commentIds.push(comment.id);
-    comments.push(label(`comment ${index}`, `${issue}/comment/${comment.id}`, cut(body)));
+    comments.push(label(`comment ${at + 1}`, `${issue}/comment/${comment.id}`, cut(body)));
   }
   const formatted = await createComment(key, { body: FORMATTED_COMMENT }, referenceAgent);
   commentIds.push(formatted.id);
@@ -458,11 +467,7 @@ function namesReads(traffic: ApiRequests): string[][] {
   return traffic.requests
     .filter(({ method }) => method === "GET")
     .map(({ path }) => new URL(path, dashboardOrigin))
-    .filter(
-      (url) =>
-        url.pathname === "/api/v1/reference-targets" &&
-        url.searchParams.get("leading_blocks") === "true"
-    )
+    .filter(isNamesRead)
     .map((url) => url.searchParams.getAll("ref"));
 }
 
@@ -503,13 +508,12 @@ function expectNamedByTheNamesRead(
   const reads = namesReads(traffic);
   const named = new Set(reads.flat());
   const wanted = [...new Set(labels.flatMap((label) => label.named))].sort();
+  const records = recordReads(traffic, world.records);
   test.info().annotations.push({
-    description: `${reads.length} names read(s) naming ${named.size} targets (${wanted.length} cited); ${recordReads(traffic, world.records).length} record reads`,
+    description: `${reads.length} names read(s) naming ${named.size} targets (${wanted.length} cited); ${records.length} record reads`,
     type: `names reads: ${where}`,
   });
-  expect
-    .soft(recordReads(traffic, world.records), `${where}: reads of a label's own record`)
-    .toEqual([]);
+  expect.soft(records, `${where}: reads of a label's own record`).toEqual([]);
   expect
     .soft(
       wanted.filter((address) => !named.has(address)),
@@ -562,8 +566,7 @@ async function expectSpecTitles(where: string, page: Page, world: LabelWorld): P
 // SLOW(>=2s): the reference world with its source sync and question blocks, then sixty targets of
 // every kind and a citing issue seeded through the API; three pages, each waited out until nothing
 // has been in flight for 1.5 s, and a hover card.
-// @pr: INFRA-6706's one browser row on the lane: it counts the reads a page sends for its labels, which no unit row can, on the desktop and the phone.
-test("the labels of sixty targets of every kind on the Inbox, an issue page and a document page come from at most two names reads and no read of their own records, and a hover card reads its record whole @pr @phone", async ({
+test("the labels of sixty targets of every kind on the Inbox, an issue page and a document page come from at most two names reads and no read of their own records, and a hover card reads its record whole @phone", async ({
   browser,
 }) => {
   test.setTimeout(300_000);

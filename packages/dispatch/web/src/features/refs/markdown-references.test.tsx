@@ -6,8 +6,8 @@ import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { componentNameMember, issueNameMember } from "../../__tests__/ask-names";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { componentNameMember, issueNameMember } from "../../__tests__/names-read";
 import { api } from "../../api/client";
 import { referenceNameQuery } from "../../api/queries";
 import type { GraphReferences, ReferenceQuestions } from "../../api/types";
@@ -57,7 +57,7 @@ function spyTitleReads(): () => void {
     spyOn(api, "getKnownSessions").mockImplementation(stillOut),
     // A person reference reads the people Dispatch knows, for the login it is named by.
     spyOn(api, "listUsers").mockImplementation(stillOut),
-    // An ask reference reads the page's batched names read (`referenceNameQuery`).
+    // Every label kind reads the page's batched names read (`referenceNameQuery`).
     spyOn(api, "getReferenceTargets").mockImplementation(stillOut),
     spyOn(api, "getComment").mockImplementation(stillOut),
     spyOn(api, "getMessage").mockImplementation(stillOut),

@@ -4,7 +4,7 @@ import { render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { answerAskNames, askNameMember } from "../../__tests__/ask-names";
+import { answerAskNames, askNameMember } from "../../__tests__/names-read";
 import { ApiError, api } from "../../api/client";
 import type { ReferenceQuestions } from "../../api/types";
 import { MarkdownBody } from "./MarkdownBody";

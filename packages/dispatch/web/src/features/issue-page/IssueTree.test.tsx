@@ -27,11 +27,11 @@ import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "r
 import { prosemirrorJSONToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
 
-import { answerReferenceNames, issueNameMember } from "../../__tests__/ask-names";
 import { correction } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerReferenceNames, issueNameMember } from "../../__tests__/names-read";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
@@ -1285,7 +1285,7 @@ test("f steps through a row's chips, links and then the controls no key presses"
   setViewport(1440);
   const user = userEvent.setup();
   const writeText = spyOn({ writeText: async (_text: string) => undefined }, "writeText");
-  const summary = answerReferenceNames((ref) =>
+  const names = answerReferenceNames((ref) =>
     ref === "dispatch://CORE-7" ? issueNameMember(ref, "Ship the flag") : undefined
   );
   const original = navigator.clipboard;
@@ -1340,7 +1340,7 @@ test("f steps through a row's chips, links and then the controls no key presses"
     expect(await stop()).toBe("The spec block");
   } finally {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: original });
-    summary.mockRestore();
+    names.mockRestore();
   }
 });
 

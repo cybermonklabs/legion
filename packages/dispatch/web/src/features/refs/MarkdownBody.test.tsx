@@ -6,6 +6,7 @@ import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { displayTree } from "../../__tests__/display-trees";
 import {
   answerAskNames,
   answerReferenceNames,
@@ -13,8 +14,7 @@ import {
   blockNameMember,
   documentNameMember,
   postNameMember,
-} from "../../__tests__/ask-names";
-import { displayTree } from "../../__tests__/display-trees";
+} from "../../__tests__/names-read";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
 import type { IssueReferenceSummary, IssueReferenceSummaryDocument } from "../../api/types";
@@ -1437,8 +1437,7 @@ describe("A long body parsed in the worker", () => {
   test("rebuilds a body holding a picture, which its own parser writes a null title for", async () => {
     const worker = installFakeParseWorker();
     // This row's page is at `about:blank`, where the picture's bytes cannot load: it falls back
-    // to its reference, which resolves against CORE-1's summary, answered here as the rows above
-    // answer it.
+    // to its reference, which the names read names, answered here as the rows above answer it.
     const names = answerReferenceNames((ref) =>
       ref === "dispatch://CORE-1/artifact/shot-png@v1"
         ? documentNameMember(ref, picture.name, { kind: "image", latestVersion: 2 })

@@ -5,9 +5,9 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { issueNameMember } from "../../__tests__/ask-names";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { issueNameMember } from "../../__tests__/names-read";
 import { api } from "../../api/client";
 import { referenceNameQuery } from "../../api/queries";
 import type { AskRead, AskWithTrees, IssueReferenceSummary } from "../../api/types";

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -21,6 +22,23 @@ func paragraphTree(words string) map[string]any {
 	return map[string]any{"type": "doc", "content": []any{
 		map[string]any{"type": "paragraph", "content": []any{map[string]any{"type": "text", "text": words}}},
 	}}
+}
+
+// seedWebComponent seeds the component CORE/web, titled "Web client", in database, with the
+// architecture source and snapshot it stands in.
+func seedWebComponent(t *testing.T, database *store.Store) {
+	t.Helper()
+	for _, statement := range []string{
+		`insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
+			values ('CORE', 1, 'acme/core', 'main', 1, '{"kind":"system","id":"test"}')`,
+		`insert into architecture_snapshots (id, project_key, commit, files) values (901, 'CORE', 'c1', '{}')`,
+		`insert into components (project_key, id, title, prose, parent, snapshot_id, source_id)
+			values ('CORE', 'web', 'Web client', '', null, 901, 1)`,
+	} {
+		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("seed the component: %v\n%s", err, statement)
+		}
+	}
 }
 
 // INFRA-6706 R3 (G2): a request without the names read's option is answered on the same data as
@@ -59,17 +77,7 @@ func TestReferenceTargetsAnswerARequestWithoutTheOptionAsTheBaseDoes(t *testing.
 	guide := createProjectDocument(t, handler, "CORE", "Guide", "A guide paragraph.\n")
 	shot := decodeBody[uploadedArtifact](t, created(t, "upload to the agent's conversation", multipartRequest(t, handler,
 		"/api/v1/agents/"+agentSession+"/artifacts", map[string]string{"name": "shot.png"}, "shot.png", "image/png", pngBytes("shot pixels"), "alice")))
-	for _, statement := range []string{
-		`insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
-			values ('CORE', 1, 'acme/core', 'main', 1, '{"kind":"system","id":"test"}')`,
-		`insert into architecture_snapshots (id, project_key, commit, files) values (901, 'CORE', 'c1', '{}')`,
-		`insert into components (project_key, id, title, prose, parent, snapshot_id, source_id)
-			values ('CORE', 'web', 'Web client', '', null, 901, 1)`,
-	} {
-		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
-			t.Fatalf("seed the component: %v\n%s", err, statement)
-		}
-	}
+	seedWebComponent(t, database)
 	askID := createIssueAsk(t, handler, issue.Key, "Ship it on Friday?")
 	comment := createReferenceAPIComment(t, handler, issue.Key, "A comment's words.")
 	edited := createReferenceAPIComment(t, handler, issue.Key, "A comment as first written.")

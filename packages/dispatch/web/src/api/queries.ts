@@ -283,11 +283,7 @@ export function resetNameGathering(): void {
  *  a request that fails fails every query waiting on a reference it named. */
 function readGatheredNames(): void {
   const waiting = gatheringNames;
-  clearTimeout(gatheringQuietTimer);
-  clearTimeout(gatheringCapTimer);
-  gatheringQuietTimer = undefined;
-  gatheringCapTimer = undefined;
-  gatheringNames = undefined;
+  resetNameGathering();
   if (waiting === undefined) return;
   for (const batch of referenceTargetBatches(
     [...waiting.keys()].sort(),
@@ -316,23 +312,29 @@ function readGatheredNames(): void {
   }
 }
 
+/** What a label's names read (`referenceNameQuery`, `["reference-targets", [address],
+ *  "leading-blocks"]`) writes after its address, and the issue page's names reads
+ *  (`referenceTargetsQuery`, `["reference-targets", <sorted addresses>]`) do not: each kind has a
+ *  rule of its own (`labelNamesReads`, `namesReadsNaming` in `api/event-refresh.ts`). */
+export const LABEL_NAMES_READ = "leading-blocks";
+
 /** The name of one `dispatch://` reference a label draws, read with every other reference asked
  *  until `NAME_GATHER_QUIET_MS` pass with no new address (capped at `NAME_GATHER_CAP_MS` from
  *  the first) in one `GET /api/v1/reference-targets?leading_blocks=true` (INFRA-6706 R2): a page
  *  that draws a hundred labels sends one names read for them, not one read of each target. Its
- *  key is a names read of that one reference (`referenceTargetsQuery`) with `"leading-blocks"`
- *  written after the addresses, so a refresh of many labels at once gathers again into one
- *  request and no read of the same address without the option shares its answer. Events keep it
- *  fresh (`EVENT_FRESH`): an event names it again only where it changed the reference's target,
- *  together with every other label the events name, 1,000 ms after the last of them and at most
- *  3,000 ms after the first (`labelNamesReads` in `api/event-refresh.ts`, `RefreshTarget.gather`
- *  in `api/query-refresh.ts`), and a gap in the feed names every label again. The query
- *  function reads no abort signal, so a label that unmounts before or after the read is sent
- *  leaves its address in the read and its answer lands in the cache for any label that mounts
- *  again. */
+ *  key is a names read of that one reference (`referenceTargetsQuery`) with `LABEL_NAMES_READ`
+ *  (`"leading-blocks"`) written after the addresses, so a refresh of many labels at once gathers
+ *  again into one request and no read of the same address without the option shares its answer.
+ *  Events keep it fresh (`EVENT_FRESH`): an event names it again only where it changed the
+ *  reference's target, together with every other label the events name, 1,000 ms after the last
+ *  of them and at most 3,000 ms after the first (`labelNamesReads` in `api/event-refresh.ts`,
+ *  `RefreshTarget.gather` in `api/query-refresh.ts`), and a gap in the feed names every label
+ *  again. The query function reads no abort signal, so a label that unmounts before or after the
+ *  read is sent leaves its address in the read and its answer lands in the cache for any label
+ *  that mounts again. */
 export const referenceNameQuery = (reference: string) =>
   queryOptions({
-    queryKey: ["reference-targets", [reference], "leading-blocks"],
+    queryKey: ["reference-targets", [reference], LABEL_NAMES_READ],
     queryFn: (): Promise<ReferenceTargetsAnswer> => {
       if (gatheringNames === undefined) {
         gatheringNames = new Map();

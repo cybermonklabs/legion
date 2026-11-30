@@ -5,8 +5,8 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { issueNameMember } from "../../__tests__/ask-names";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { issueNameMember } from "../../__tests__/names-read";
 import { api } from "../../api/client";
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery, referenceNameQuery, userStateQuery } from "../../api/queries";

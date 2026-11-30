@@ -300,10 +300,10 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     pattern: "/issues/:key/*",
     // The title the editor draws over the bare issue key its document's first line writes
     // ("How CORE-1 is proved."): the key's own characters are hidden and the issue's title is
-    // drawn in their place once `issueSummaryQuery` answers (`proof-editor`'s
-    // `reference-decorations.ts`, `web/src/features/doc/document-references.tsx`). The tab's
-    // own test id is drawn with the empty document, so the probe read the bare key in one run
-    // and the title in the other; this waits for the document and that answer together.
+    // drawn in their place once the page's names read (`referenceNameQuery`) answers
+    // (`proof-editor`'s `reference-decorations.ts`, `web/src/features/doc/document-references.tsx`).
+    // The tab's own test id is drawn with the empty document, so the probe read the bare key in
+    // one run and the title in the other; this waits for the document and that answer together.
     ready: (page) => [page.getByTestId("verification-tab").locator("a.dispatch-reference")],
   },
   {

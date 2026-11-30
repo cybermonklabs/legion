@@ -128,14 +128,14 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	labels := r.URL.Query().Get("leading_blocks") == "true"
-	targets, err := s.referenceTargets(r.Context(), who, r.URL.Query()["ref"], trees, labels)
+	namesRead := r.URL.Query().Get("leading_blocks") == "true"
+	targets, err := s.referenceTargets(r.Context(), who, r.URL.Query()["ref"], trees, namesRead)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	trees.resolve()
-	if labels {
+	if namesRead {
 		for index := range targets {
 			if leadsByItsText(targets[index].Kind) && len(targets[index].TextTree) > 0 {
 				targets[index].TextTree = leadingBlocks(targets[index].TextTree)
@@ -157,9 +157,9 @@ func leadsByItsText(kind string) bool {
 
 // leadRunes is how much of an ask's, a comment's or a message's text, in runes, the leading
 // blocks GET /api/v1/reference-targets answers for it reach at least (leadingBlocks): the length
-// of the excerpt its name is (refs' excerptRunes), which holds the 60 characters a link titles
+// of the excerpt its name is (refs.ExcerptRunes), which holds the 60 characters a link titles
 // such an item by and the words after them that decide its ellipsis.
-const leadRunes = 240
+const leadRunes = refs.ExcerptRunes
 
 // leadingBlocks is tree, the display tree of an ask's question or of a comment's or a message's
 // body, cut to its leading blocks: its top-level blocks, whole and in order, up to and including
@@ -232,16 +232,16 @@ func textRunes(node json.RawMessage) int {
 //
 // who is the reader the read answers for, whose visibility predicates both the short ids and the
 // names are read under. trees is the request's own reader, nil for a caller that asked for no
-// tree, which then reads no block's text at all. labels is whether the request is the names read,
-// the v1 read's `leading_blocks=true` (getReferenceTargets): a reference the grammar cannot read
-// or one to a party is then a member of its own, gone (unreadReference), where it would refuse
-// the read; a document's member carries the document's kind and latest version, and an unresolved
-// issue or project document address is resolved by its current name as its summary resolves it
-// (documentsByName); a pinned block is named, and for a caller given trees given its tree, by the
-// text its version held (pinnedBlocks, pinnedBlockTrees); and each ask's, comment's and message's
-// text is registered as its member's tree (registerLeadTrees), which the caller cuts to its
-// leading blocks once the trees are resolved (leadingBlocks).
-func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader, labels bool) ([]model.ReferenceTarget, error) {
+// tree, which then reads no block's text at all. namesRead is whether the request is the names
+// read, the v1 read's `leading_blocks=true` (getReferenceTargets): a reference the grammar cannot
+// read or one to a party is then a member of its own, gone (unreadReference), where it would
+// refuse the read; a document's member carries the document's kind and latest version, and an
+// unresolved issue or project document address is resolved by its current name as its summary
+// resolves it (documentsByName); a pinned block is named, and for a caller given trees given its
+// tree, by the text its version held (pinnedBlocks, pinnedBlockTrees); and each ask's, comment's
+// and message's text is registered as its member's tree (registerLeadTrees), which the caller
+// cuts to its leading blocks once the trees are resolved (leadingBlocks).
+func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader, namesRead bool) ([]model.ReferenceTarget, error) {
 	if len(raw) == 0 {
 		return nil, errorf(apicode.InvalidReference, "ref is required, once per reference to resolve")
 	}
@@ -253,15 +253,16 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 	// refuses it; nil while there is none.
 	var unread []bool
 	for index, value := range raw {
-		ref, err := parseRequestRef(strings.TrimSpace(value), s.deps.Origins)
+		trimmed := strings.TrimSpace(value)
+		ref, err := parseRequestRef(trimmed, s.deps.Origins)
 		if err != nil {
-			if !labels {
+			if !namesRead {
 				return nil, err
 			}
 			if unread == nil {
 				unread = make([]bool, len(raw))
 			}
-			unread[index], parsed[index] = true, unreadReference(strings.TrimSpace(value), s.deps.Origins)
+			unread[index], parsed[index] = true, unreadReference(trimmed, s.deps.Origins)
 			continue
 		}
 		parsed[index] = ref
@@ -295,13 +296,13 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 			answer := &answers[index]
 			answer.Name, answer.Gone = name.Name, name.Gone
 			answer.EditedAt, answer.DeletedAt, answer.DeletedBy = name.EditedAt, name.DeletedAt, name.DeletedBy
-			if labels && answer.Kind == "artifact" && !answer.Gone {
+			if namesRead && answer.Kind == "artifact" && !answer.Gone {
 				answer.ArtifactKind, answer.LatestVersion = name.ArtifactKind, name.LatestVersion
 			}
 		}
 	}
 	var pins []pinnedBlock
-	if labels {
+	if namesRead {
 		if err := s.documentsByName(ctx, who, answers, parsed); err != nil {
 			return nil, err
 		}
@@ -317,7 +318,7 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 		return nil, err
 	}
 	budget.warnUnread("GET /api/v1/reference-targets or /api/v2/reference-targets")
-	if labels {
+	if namesRead {
 		registerLeadTrees(answers, named, names, trees)
 	}
 	return answers, nil
@@ -364,7 +365,8 @@ type documentByName struct {
 }
 
 // documentsByName resolves each member of answers that names an issue's or a project's document
-// whose slug named nothing (gone) by the document's current name, as each base read resolved it:
+// whose slug named nothing (gone) by the document's current name, as `artifactAtAddress` and
+// `resolveDocumentReference` resolve it:
 //
 //   - An issue's document (`dispatch://<KEY>/artifact/<name>`, pinned or not): a `doc` document
 //     of that issue whose current name equals `<name>`, oldest first, matching `artifactAtAddress`
@@ -388,7 +390,12 @@ func (s *server) documentsByName(ctx context.Context, who model.Actor, answers [
 		name  string
 	}
 	var issueOwners, issueNames, projectOwners, projectNames []string
-	var wanted []int
+	// wanted is each member to resolve, at its index of answers, under its document's key.
+	type wantedDocument struct {
+		index int
+		key   documentKey
+	}
+	var wanted []wantedDocument
 	seen := map[documentKey]struct{}{}
 	for index, ref := range parsed {
 		if !answers[index].Gone || answers[index].Ambiguous || ref.Kind != "artifact" || ref.Session != "" || ref.ID == "" {
@@ -403,7 +410,7 @@ func (s *server) documentsByName(ctx context.Context, who model.Actor, answers [
 		default:
 			continue
 		}
-		wanted = append(wanted, index)
+		wanted = append(wanted, wantedDocument{index: index, key: key})
 		if _, dup := seen[key]; dup {
 			continue
 		}
@@ -418,13 +425,6 @@ func (s *server) documentsByName(ctx context.Context, who model.Actor, answers [
 	}
 	if len(wanted) == 0 {
 		return nil
-	}
-	// Pass non-nil slices so pgx encodes empty lists as `{}` rather than NULL.
-	if issueOwners == nil {
-		issueOwners, issueNames = []string{}, []string{}
-	}
-	if projectOwners == nil {
-		projectOwners, projectNames = []string{}, []string{}
 	}
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		with issue_wanted(owner_key, doc_name) as (
@@ -448,7 +448,7 @@ func (s *server) documentsByName(ctx context.Context, who model.Actor, answers [
 		from matched a
 		where `+refs.VisibleKind("artifact", "a.ref_key", "$5")+`
 		order by a.is_issue, a.owner_key, a.name, a.created_at, a.id
-	`, issueOwners, issueNames, projectOwners, projectNames, refs.VisibilityArg(who))
+	`, nonNilStrings(issueOwners), nonNilStrings(issueNames), nonNilStrings(projectOwners), nonNilStrings(projectNames), refs.VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("resolve documents by name: %w", err)
 	}
@@ -467,7 +467,7 @@ func (s *server) documentsByName(ctx context.Context, who model.Actor, answers [
 		counts[key]++
 		if counts[key] == 1 {
 			resolved[key] = documentByName{
-				name:          text.HeadRefs(name, leadRunes, "", s.deps.Origins),
+				name:          refs.ItemExcerpt(name, s.deps.Origins),
 				kind:          kind,
 				latestVersion: latestVersion,
 			}
@@ -479,17 +479,12 @@ func (s *server) documentsByName(ctx context.Context, who model.Actor, answers [
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read documents by name: %w", err)
 	}
-	for _, index := range wanted {
-		ref := parsed[index]
-		key := documentKey{issue: ref.IssueKey != "", owner: ref.IssueKey, name: ref.ID}
-		if !key.issue {
-			key.owner = ref.Project
-		}
-		doc, found := resolved[key]
+	for _, want := range wanted {
+		doc, found := resolved[want.key]
 		if !found {
 			continue
 		}
-		answer := &answers[index]
+		answer := &answers[want.index]
 		answer.Name, answer.Gone = doc.name, false
 		answer.ArtifactKind, answer.LatestVersion = doc.kind, doc.latestVersion
 	}
@@ -519,7 +514,7 @@ type pinnedBlock struct {
 //
 // Each pinned block costs the statements its own read costs, one block at a time, beside the
 // statement per kind the request's names cost: a page names few blocks by a pin, and the read of
-// one pin is what the base's label of it sent.
+// one pin costs what one block reference read costs.
 func (s *server) pinnedBlocks(ctx context.Context, who model.Actor, answers []model.ReferenceTarget, parsed []text.Ref, named []refs.Target) ([]pinnedBlock, error) {
 	var pins []pinnedBlock
 	for index, ref := range parsed {
@@ -528,13 +523,7 @@ func (s *server) pinnedBlocks(ctx context.Context, who model.Actor, answers []mo
 			continue
 		}
 		query := refs.Query{Kind: named[index].Kind, ID: named[index].ID, Direction: "in"}
-		var node model.GraphNode
-		var err error
-		if ref.Item != "" {
-			node, err = s.itemBlockReferenceNode(ctx, who, query, ref)
-		} else {
-			node, err = s.blockReferenceNode(ctx, who, query, ref)
-		}
+		node, err := s.blockReferenceNodeOf(ctx, who, query, ref)
 		var refused *apiError
 		switch {
 		case errors.As(err, &refused) && refused.code == apicode.NotFound:
@@ -557,18 +546,24 @@ func (s *server) pinnedBlocks(ctx context.Context, who model.Actor, answers []mo
 // that version), and with the footnotes that version of its document defines outside it that the
 // text calls, read from that version's markdown (calledFootnotes), which also gives an ambiguous
 // or an unplaced pin its prefix, as the reference graph's read of the pin reads them
-// (readGraphFootnotes); a block of an ask or a comment as it stands. The documents it reads count
-// in budget, the request's one bound with blockTrees' (footnoteDocuments), after blockTrees'.
-// answers must have stopped growing: what is registered is a pointer into each member.
+// (pinFootnotes, readGraphFootnotes); a block of an ask or a comment as it stands. The pins'
+// containers are read first, pin by pin, and their documents then once for each version the pins
+// name, in the order the pins first name each (pinFootnotes.read), so a version of a document
+// that many pinned blocks stand in is read once. The documents it reads count in budget, the
+// request's one bound with blockTrees' (footnoteDocuments), after blockTrees'. answers must have
+// stopped growing: what is registered is a pointer into each member.
 func (s *server) pinnedBlockTrees(ctx context.Context, answers []model.ReferenceTarget, pins []pinnedBlock, trees *displayTreeReader, budget *footnoteDocuments) error {
 	if trees == nil {
 		return nil
 	}
-	for _, pinned := range pins {
-		pin, field := pinned.node.Pin, &answers[pinned.index].TextTree
-		block, ofDocument := graphDocumentBlock(pinned.node, "")
-		if !ofDocument {
-			registerBlockTree(trees, field, blockTextContent(pin.Text, false, ""), blockTreeSource{})
+	// ofDocument and prefix are, by each pin's index in pins, whether its block is a document's,
+	// and what that block's containers write before each of its lines after the first at the
+	// pinned version.
+	ofDocument, prefix := make([]bool, len(pins)), make([]string, len(pins))
+	var footnotes pinFootnotes
+	for at, pinned := range pins {
+		block, held := graphDocumentBlock(pinned.node, "")
+		if !held {
 			continue
 		}
 		// The member draws the pin's text alone, so the node's current text is left out of the
@@ -579,16 +574,15 @@ func (s *server) pinnedBlockTrees(ctx context.Context, answers []model.Reference
 		if err != nil {
 			return err
 		}
-		prefix, source := prefixes.pin, blockTreeSource{}
-		if prefixes.pinAmbiguous || prefixes.pinUnplaced || strings.Contains(pin.Text, "[^") {
-			drawn := map[int]drawnText{0: {block: block, text: pin.Text, ambiguous: prefixes.pinAmbiguous, unplaced: prefixes.pinUnplaced}}
-			called, placed := calledFootnotes(ctx, s, []int{0}, drawn, pin.Version, budget)
-			source = called[0]
-			if found, ok := placed[0]; ok {
-				prefix = found
-			}
+		ofDocument[at], prefix[at] = true, prefixes.pin
+		footnotes.hold(at, block, pinned.node.Pin, prefixes)
+	}
+	called, placed := footnotes.read(ctx, s, budget)
+	for at, pinned := range pins {
+		if found, ok := placed[at]; ok {
+			prefix[at] = found
 		}
-		registerBlockTree(trees, field, blockTextContent(pin.Text, true, prefix), source)
+		registerBlockTree(trees, &answers[pinned.index].TextTree, blockTextContent(pinned.node.Pin.Text, ofDocument[at], prefix[at]), called[at])
 	}
 	return nil
 }

@@ -12,14 +12,14 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 import { MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
 
+import { displayTree } from "../../__tests__/display-trees";
+import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import {
   answerReferenceNames,
   blockNameMember,
   documentNameMember,
   issueNameMember,
-} from "../../__tests__/ask-names";
-import { displayTree } from "../../__tests__/display-trees";
-import { installIntersectionObserver } from "../../__tests__/intersection-observer";
+} from "../../__tests__/names-read";
 import { api } from "../../api/client";
 import { referenceNameQuery } from "../../api/queries";
 import type { Actor, Agent, DisplayTree, IssueChild, ReferenceTarget } from "../../api/types";
@@ -2730,7 +2730,7 @@ test("a reference in an option draws no link inside its press, and elsewhere a l
   });
   const writer = { answer: undefined, pick: () => {} } as unknown as OutlineWriter;
   const drawOptions = (answering: OutlineWriter | undefined, tabStops: boolean) => {
-    // The reference names CORE-7, whose summary the cache holds, so it resolves at once.
+    // The reference names CORE-7, whose names read the cache holds, so it resolves at once.
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     queryClient.setQueryData(referenceNameQuery("dispatch://CORE-7").queryKey, {
       targets: [issueNameMember("dispatch://CORE-7", "Draw the header")],

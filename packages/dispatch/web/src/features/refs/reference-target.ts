@@ -65,11 +65,15 @@ import { prefixReference, routeWithWholeIds, type TextSource } from "./text-refe
 /**
  * The queries behind a `dispatch://` reference's target, shared by every surface that resolves
  * one: the inline `RefLink` inside a rendered body, the `Unfurl` card under a bare-reference
- * body, and the `RefPreview` hover card. One module, so they all draw from one fetch path and
- * one cache key per record.
+ * body, and the `RefPreview` hover card (`ReferenceReadOptions`). A label - a link, a line of
+ * plain text, the editor's title, the Plan tab's block link - reads its target's name alone, from
+ * the page's one gathered names read (`labelNameQuery`), which names every label of a page in one
+ * request. A card, and `DispatchPicture`, reads its target's own record whole, at the act that
+ * opens it. One module, so every label draws from one cache key per address, and every card from
+ * one fetch path and one cache key per record.
  *
- * A reference to an issue or a document reads what it shows through a summary read, never the
- * full issue: an issue and its documents share `issueSummaryQuery`, a project document has
+ * A card's reference to an issue or a document reads what it shows through a summary read, never
+ * the full issue: an issue and its documents share `issueSummaryQuery`, a project document has
  * `documentSummaryQuery`. A reference to a block of a document reads the block's graph read
  * (`blockQuery`), which carries the block's text. A page can link a hundred of them, so a healthy
  * summary or block read is fetched again only by an event that can change it (`staleTime:
@@ -106,6 +110,14 @@ export const EVENT_FRESH = {
   refetchOnWindowFocus: refetchFailedOnFocus,
   staleTime: Number.POSITIVE_INFINITY,
 } as const;
+
+/** A label's names read of `address` (`referenceNameQuery`), kept fresh by events
+ *  (`EVENT_FRESH`): the one query every label, and every bare issue key of a body
+ *  (`useTextReferences`), reads a target's name through. */
+export const labelNameQuery = (address: string) => ({
+  ...referenceNameQuery(address),
+  ...EVENT_FRESH,
+});
 
 /**
  * `EVENT_FRESH` while the shell shows the new issue page, and `undefined` on every other page,
@@ -478,7 +490,7 @@ function nameReadAddress(route: DispatchReferenceRoute): string | undefined {
     return undefined;
   }
   if (kind === "issue" && "key" in route) {
-    return `dispatch://${route.key}`;
+    return buildDispatchReference({ key: route.key, kind: "issue" });
   }
   return buildDispatchReference(route);
 }
@@ -532,29 +544,36 @@ export interface ReferenceData {
    *  name an artifact reference writes (`artifactAtAddress`), a project's architecture without the
    *  component, Dispatch's record of sessions without the session (one the registry lists, and
    *  one that ended, are both known), the registry without a session that holds the role and the
-   *  record's issue's collaborators without it. False while loading and for any other failure, so
-   *  a reference that names a real target never loses its link to a slow or dropped read. The
+   *  record's issue's collaborators without it. A label (`ReferenceReadOptions.read` "name")
+   *  reads no record: its target is missing where the names read answers its member gone, and,
+   *  for a block of a comment or message, only once the post's own member, asked in the same
+   *  read, has answered with no delete. False while loading and for any other failure, so a
+   *  reference that names a real target never loses its link to a slow or dropped read. The
    *  document editor reads the same answer (`document-references.tsx`, through
    *  `useReferenceTarget`), so a comment and the editor cannot disagree. */
   readonly missing: boolean;
   /** The deletion of the comment or message a block reference's block belongs to: its graph
    *  node's mark, or - where the read answers that the block is gone, which leaves no node -
-   *  the post's own read's, once read. Null for a block of a post that stands, of an ask or of a
-   *  document, and for every other target. */
+   *  the post's own read's, once read. A label (`ReferenceReadOptions.read` "name") takes it from
+   *  the names read instead: the mark of the post's own member where the block's member is gone
+   *  and the post's carries one, and else the mark of the block's member. Null for a block of a
+   *  post that stands, of an ask or of a document, and for every other target. */
   readonly blockDeletion: PostDeletion | null;
 }
 
-export interface ReferenceReadOptions {
-  /** Whether to read the named document's text into `markdown`. The Unfurl card and the hover
-   *  card show it; an inline link shows only a title and reads none. */
-  readonly text: boolean;
-  /** What a reference reads (INFRA-6706 R2 and R3). A label - a link, a line of plain text, the
-   *  editor's title, the Plan tab's block link - draws the target's name, marks and thumbnail
-   *  alone, which the page's names read answers in one gathered request (`referenceNameQuery`):
-   *  "name". A card - the hover card, an Unfurl card - and `DispatchPicture` read the target's
-   *  own record whole at the act that opens it: "whole". */
-  readonly read: "name" | "whole";
-}
+/** What a reference reads (INFRA-6706 R2 and R3). A label - a link, a line of plain text, the
+ *  editor's title, the Plan tab's block link - draws the target's name, marks and thumbnail
+ *  alone, which the page's names read answers in one gathered request (`labelNameQuery`):
+ *  "name". A card - the hover card, an Unfurl card - and `DispatchPicture` read the target's
+ *  own record whole at the act that opens it: "whole". */
+export type ReferenceReadOptions =
+  | { readonly read: "name" }
+  | {
+      readonly read: "whole";
+      /** Whether to read the named document's text into `markdown`, which the Unfurl card and
+       *  the hover card show; `DispatchPicture` draws a picture alone and reads none. */
+      readonly text: boolean;
+    };
 
 /** Warms every query the hover card will read for route, so a card mounted after the hover
  * delay renders populated instead of in its loading form: an issue's full read and its primary
@@ -724,8 +743,8 @@ export function useReferenceData(
   const nameAddress = nameOnly && route !== undefined ? nameReadAddress(route) : undefined;
   // For a block of a comment or message, a label also asks the names read for the post's own
   // address in the same gathering (the same request): where the block's member is gone and the
-  // post's member carries `deleted_at`, the block is marked deleted and not missing, as at the
-  // base (INFRA-6706 R3).
+  // post's member carries `deleted_at`, the block is marked deleted and not missing, as the post's
+  // own read marks it for a card (INFRA-6706 R3).
   const blockPostAddress =
     nameOnly &&
     route !== undefined &&
@@ -735,16 +754,14 @@ export function useReferenceData(
       ? buildDispatchReference({ ...route, block: undefined })
       : undefined;
   const nameRead = useReferenceQuery(
-    nameAddress === undefined ? undefined : { ...referenceNameQuery(nameAddress), ...EVENT_FRESH }
+    nameAddress === undefined ? undefined : labelNameQuery(nameAddress)
   );
   const blockPostRead = useReferenceQuery(
-    blockPostAddress === undefined
-      ? undefined
-      : { ...referenceNameQuery(blockPostAddress), ...EVENT_FRESH }
+    blockPostAddress === undefined ? undefined : labelNameQuery(blockPostAddress)
   );
   const nameMember = nameRead?.data?.targets[0];
   const blockPostMember = blockPostRead?.data?.targets[0];
-  // Under "whole" (cards and DispatchPicture), every kind reads its own record as at the base.
+  // Under "whole" (cards and DispatchPicture), every kind reads its own record whole.
   // Under "name" (labels), no per-record read is made at all: only the gathered names read above
   // (and the page-wide registry/people reads below for parties).
   const wholeRoute = nameOnly ? undefined : route;
@@ -786,9 +803,7 @@ export function useReferenceData(
   // whose read answers still reads its node alone, and never for a part of an ask, which no
   // delete marks.
   const goneBlockPost =
-    !nameOnly && blockGone && blockItem !== undefined && blockItem.kind !== "ask"
-      ? blockItem
-      : undefined;
+    blockGone && blockItem !== undefined && blockItem.kind !== "ask" ? blockItem : undefined;
   const message =
     record?.kind === "message"
       ? record
@@ -841,7 +856,7 @@ export function useReferenceData(
           ? artifactAtAddress(issue?.data?.documents, wholeRoute.slug)
           : undefined;
   const text = useReferenceQuery(
-    !nameOnly && options.text && artifact?.kind === "doc"
+    options.read === "whole" && options.text && artifact?.kind === "doc"
       ? artifactTextQuery(artifact.id, version)
       : undefined
   );
@@ -926,15 +941,17 @@ export function useReferenceData(
       : goneBlockPost.kind === "comment"
         ? comment?.data?.comment
         : messageQueryResult?.data?.message;
+  // A label's block whose member is gone takes its post's mark first, which the names read
+  // answers beside the block's.
+  const namedBlockDeletion =
+    (nameMember?.gone === true ? postDeletion(blockPostMember) : null) ?? postDeletion(nameMember);
+  const recordBlockDeletion =
+    goneBlockPost === undefined ? postDeletion(blockData?.node) : postDeletion(post);
   const blockDeletion = nameOnly
     ? blockReference === undefined
       ? null
-      : nameMember?.gone === true
-        ? (postDeletion(blockPostMember) ?? postDeletion(nameMember))
-        : postDeletion(nameMember)
-    : goneBlockPost === undefined
-      ? postDeletion(blockData?.node)
-      : postDeletion(post);
+      : namedBlockDeletion
+    : recordBlockDeletion;
   // A block a delete took with its comment or message is no missing target: the post stands,
   // marked deleted, so the link stays and its card says the post was deleted (deleted-post R3).
   // A gone block of a post is missing only once the post's own read has answered with no delete

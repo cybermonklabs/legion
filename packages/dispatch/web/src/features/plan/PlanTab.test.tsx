@@ -3,8 +3,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import { answerReferenceNames, blockNameMember } from "../../__tests__/ask-names";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { answerReferenceNames, blockNameMember } from "../../__tests__/names-read";
 import { api } from "../../api/client";
 import type { Artifact, ArtifactApproval, ArtifactBlock, GraphReferences } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -81,14 +81,13 @@ const blocks: ArtifactBlock[] = [
   },
 ];
 
-let restoreNames: (() => void) | undefined;
+let restore: (() => void) | undefined;
 function renderTab(artifact: Artifact | undefined, artifactBlocks: ArtifactBlock[] = blocks) {
   const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue(artifactBlocks);
   const getReferences = spyOn(api, "getReferences").mockImplementation(async (reference: string) =>
     references(reference)
   );
   const names = answerReferenceNames((ref) => blockNameMember(ref, BLOCK_TEXT[ref] ?? ""));
-  restoreNames = () => names.mockRestore();
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -99,24 +98,22 @@ function renderTab(artifact: Artifact | undefined, artifactBlocks: ArtifactBlock
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { getArtifactBlocks, getReferences, names, view };
-}
-
-let restore: (() => void) | undefined;
-afterEach(() => {
-  restore?.();
-  restore = undefined;
-  restoreNames?.();
-  restoreNames = undefined;
-});
-
-test("a plan task shows the requirements it serves and the tasks it needs", async () => {
-  const { getArtifactBlocks, getReferences, view } = renderTab(plan());
   restore = () => {
     getArtifactBlocks.mockRestore();
     getReferences.mockRestore();
     view.unmount();
+    names.mockRestore();
   };
+  return { getArtifactBlocks, getReferences, names };
+}
+
+afterEach(() => {
+  restore?.();
+  restore = undefined;
+});
+
+test("a plan task shows the requirements it serves and the tasks it needs", async () => {
+  renderTab(plan());
 
   // Only the `plan_task` blocks are tasks; the plan's prose is the document's to draw.
   const tasks = await screen.findAllByTestId("plan-task");
@@ -132,7 +129,7 @@ test("a plan task shows the requirements it serves and the tasks it needs", asyn
 });
 
 test("a task that serves and needs nothing says so", async () => {
-  const { getArtifactBlocks, getReferences, view } = renderTab(plan(), [
+  renderTab(plan(), [
     {
       from: 0,
       id: "t9",
@@ -142,11 +139,6 @@ test("a task that serves and needs nothing says so", async () => {
       type: "plan_task",
     },
   ]);
-  restore = () => {
-    getArtifactBlocks.mockRestore();
-    getReferences.mockRestore();
-    view.unmount();
-  };
 
   const task = within(await screen.findByTestId("plan-task"));
   expect(task.getByTestId("plan-task-serves").textContent).toBe("Servesnone");
@@ -159,7 +151,7 @@ test("a task that serves and needs nothing says so", async () => {
 // and no size, which a reader could neither see nor click.
 test("a pointer to a block whose text is empty reads as the reference's short form", async () => {
   const empty = "dispatch://CORE-1/artifact/plan-md#b-t8";
-  const { getArtifactBlocks, getReferences, names, view } = renderTab(plan(), [
+  const { names } = renderTab(plan(), [
     {
       attributes: [
         { kind: "block[]", name: "serves", value: "dispatch://CORE-1/spec#b-r1" },
@@ -173,11 +165,6 @@ test("a pointer to a block whose text is empty reads as the reference's short fo
       type: "plan_task",
     },
   ]);
-  restore = () => {
-    getArtifactBlocks.mockRestore();
-    getReferences.mockRestore();
-    view.unmount();
-  };
 
   const task = within(await screen.findByTestId("plan-task"));
   // The serving block's words are drawn once its read lands, and the empty block's read lands
@@ -197,7 +184,7 @@ test("a pointer to a block whose text is empty reads as the reference's short fo
 test("a value naming a block of a comment or a message is no pointer, and the tab reads and prints no post", async () => {
   const comment = "dispatch://CORE-1/comment/11111111-1111-4111-8111-111111111111#b-b1";
   const message = "dispatch://CORE-1/message/22222222-2222-4222-8222-222222222222#b-b1";
-  const { getArtifactBlocks, getReferences, names, view } = renderTab(plan(), [
+  const { getReferences, names } = renderTab(plan(), [
     {
       attributes: [
         { kind: "block[]", name: "serves", value: comment },
@@ -211,11 +198,6 @@ test("a value naming a block of a comment or a message is no pointer, and the ta
       type: "plan_task",
     },
   ]);
-  restore = () => {
-    getArtifactBlocks.mockRestore();
-    getReferences.mockRestore();
-    view.unmount();
-  };
 
   const task = within(await screen.findByTestId("plan-task"));
   // The task's own block is read and drawn; the two values beside it are not.
@@ -230,21 +212,14 @@ test("a value naming a block of a comment or a message is no pointer, and the ta
 
 // A plan is approved by its plan review, never by a person, and the chip beside it says so.
 test("the plan review's approval shows on the tab", async () => {
-  const { getArtifactBlocks, getReferences, view } = renderTab(
-    plan({ kind: "plan_review", latest_version: 2, state: "approved", version: 2 })
-  );
-  restore = () => {
-    getArtifactBlocks.mockRestore();
-    getReferences.mockRestore();
-    view.unmount();
-  };
+  renderTab(plan({ kind: "plan_review", latest_version: 2, state: "approved", version: 2 }));
 
   expect(screen.getByTestId("plan-approval").textContent).toContain("Approved by plan review v2");
   await screen.findAllByTestId("plan-task");
 });
 
 test("a plan that marks no tasks says so", async () => {
-  const { getArtifactBlocks, getReferences, view } = renderTab(plan(), [
+  renderTab(plan(), [
     {
       from: 0,
       id: "p1",
@@ -254,11 +229,6 @@ test("a plan that marks no tasks says so", async () => {
       type: "paragraph",
     },
   ]);
-  restore = () => {
-    getArtifactBlocks.mockRestore();
-    getReferences.mockRestore();
-    view.unmount();
-  };
 
   expect((await screen.findByTestId("plan-no-tasks")).textContent).toContain(
     "This plan marks no tasks."
@@ -266,12 +236,7 @@ test("a plan that marks no tasks says so", async () => {
 });
 
 test("an issue with no plan document shows the command that makes one", () => {
-  const { getArtifactBlocks, getReferences, view } = renderTab(undefined);
-  restore = () => {
-    getArtifactBlocks.mockRestore();
-    getReferences.mockRestore();
-    view.unmount();
-  };
+  const { getArtifactBlocks } = renderTab(undefined);
 
   const empty = screen.getByTestId("plan-empty");
   expect(empty.textContent).toContain("CORE-1 has no plan document.");

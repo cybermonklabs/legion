@@ -3,16 +3,21 @@
 // gathering capped at 1,000 ms, no cancellation on unmount, gone members, 503 retry gathering, and
 // `EVENT_FRESH` on window focus.
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, QueryClient } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { createElement, type ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { createElement } from "react";
 
-import { answerReferenceNames, askNameMember, issueNameMember } from "../__tests__/ask-names";
 import { displayTree } from "../__tests__/display-trees";
 import { onFakeClock, settle } from "../__tests__/fake-clock";
+import {
+  answerReferenceNames,
+  askNameMember,
+  goneReferenceMember,
+  issueNameMember,
+} from "../__tests__/names-read";
 import { answerRequests } from "../__tests__/network";
+import { wrapperOf } from "../__tests__/query-provider";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { RefLink } from "../features/refs/RefLink";
 import { useReferenceTarget } from "../features/refs/reference-target";
@@ -33,11 +38,6 @@ afterEach(() => {
   }
   focusManager.setFocused(undefined);
 });
-
-function wrapperOf(client: QueryClient) {
-  return ({ children }: { children: ReactNode }) =>
-    createElement(QueryClientProvider, { client }, createElement(MemoryRouter, null, children));
-}
 
 // N1
 test("three hundred targets drawn by two labels each are named by at most six names reads, each of at most 256 addresses and 12,000 characters of query with its option", async () => {
@@ -69,8 +69,8 @@ test("three hundred targets drawn by two labels each are named by at most six na
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const labels = renderHook(
     () => [
-      ...routes.map((route) => useReferenceTarget(route, { read: "name", text: false }).title),
-      ...routes.map((route) => useReferenceTarget(route, { read: "name", text: false }).title),
+      ...routes.map((route) => useReferenceTarget(route, { read: "name" }).title),
+      ...routes.map((route) => useReferenceTarget(route, { read: "name" }).title),
     ],
     { wrapper: wrapperOf(client) }
   );
@@ -121,8 +121,7 @@ test("three hundred targets drawn by two labels each are named by at most six na
 
   const boundaryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const boundary = renderHook(
-    () =>
-      batchRoutes.map((route) => useReferenceTarget(route, { read: "name", text: false }).title),
+    () => batchRoutes.map((route) => useReferenceTarget(route, { read: "name" }).title),
     { wrapper: wrapperOf(boundaryClient) }
   );
   try {
@@ -171,7 +170,7 @@ test("120 blocks of project documents with the longest slug Dispatch takes are n
   }));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const labels = renderHook(
-    () => routes.map((route) => useReferenceTarget(route, { read: "name", text: false }).title),
+    () => routes.map((route) => useReferenceTarget(route, { read: "name" }).title),
     { wrapper: wrapperOf(client) }
   );
   try {
@@ -200,17 +199,16 @@ test("labels that ask at 0, 45, 160 and 280 ms, as the Inbox's four groups do, a
   await onFakeClock(async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const askRoute = (id: string): DispatchReferenceRoute => ({ id, key: "CORE-1", kind: "ask" });
-    const mounted: Array<{ unmount: () => void }> = [];
-    const mount = (id: string) => {
-      const hook = renderHook(
-        () => useReferenceTarget(askRoute(id), { read: "name", text: false }),
-        {
-          wrapper: wrapperOf(client),
-        }
-      );
+    // Mounts, under `on`, the label of the ask `id` names, held in `mounted` to unmount.
+    const mounter = (on: QueryClient, mounted: Array<{ unmount: () => void }>) => (id: string) => {
+      const hook = renderHook(() => useReferenceTarget(askRoute(id), { read: "name" }), {
+        wrapper: wrapperOf(on),
+      });
       mounted.push(hook);
       return hook;
     };
+    const mounted: Array<{ unmount: () => void }> = [];
+    const mount = mounter(client, mounted);
 
     try {
       // Four groups arriving at 0, 45, 160 and 280 ms.
@@ -268,16 +266,7 @@ test("labels that ask at 0, 45, 160 and 280 ms, as the Inbox's four groups do, a
     names.mockClear();
     const capClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const capMounted: Array<{ unmount: () => void }> = [];
-    const mountCap = (id: string) => {
-      const hook = renderHook(
-        () => useReferenceTarget(askRoute(id), { read: "name", text: false }),
-        {
-          wrapper: wrapperOf(capClient),
-        }
-      );
-      capMounted.push(hook);
-      return hook;
-    };
+    const mountCap = mounter(capClient, capMounted);
     try {
       for (let step = 0; step < 10; step += 1) {
         mountCap(`c${step}`);
@@ -327,7 +316,7 @@ test("a label that unmounts after its names read is sent and mounts again, at on
   await onFakeClock(async () => {
     const client = new DispatchQueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
     const route: DispatchReferenceRoute = { id: "ask-1", key: "CORE-1", kind: "ask" };
-    const first = renderHook(() => useReferenceTarget(route, { read: "name", text: false }).title, {
+    const first = renderHook(() => useReferenceTarget(route, { read: "name" }).title, {
       wrapper: wrapperOf(client),
     });
     await act(async () => {
@@ -352,10 +341,9 @@ test("a label that unmounts after its names read is sent and mounts again, at on
     });
 
     // Mount again at once: draws from the cached answer, no second read.
-    const second = renderHook(
-      () => useReferenceTarget(route, { read: "name", text: false }).title,
-      { wrapper: wrapperOf(client) }
-    );
+    const second = renderHook(() => useReferenceTarget(route, { read: "name" }).title, {
+      wrapper: wrapperOf(client),
+    });
     try {
       expect(second.result.current).toBe("Keep the answer");
       await act(async () => {
@@ -371,7 +359,7 @@ test("a label that unmounts after its names read is sent and mounts again, at on
     await act(async () => {
       jest.advanceTimersByTime(31_000);
     });
-    const third = renderHook(() => useReferenceTarget(route, { read: "name", text: false }).title, {
+    const third = renderHook(() => useReferenceTarget(route, { read: "name" }).title, {
       wrapper: wrapperOf(client),
     });
     try {
@@ -401,14 +389,12 @@ test("a label that unmounts before its names read is sent is still named by the 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const firstRoute: DispatchReferenceRoute = { id: "ask-1", key: "CORE-1", kind: "ask" };
   const secondRoute: DispatchReferenceRoute = { id: "ask-2", key: "CORE-1", kind: "ask" };
-  const gone = renderHook(
-    () => useReferenceTarget(firstRoute, { read: "name", text: false }).title,
-    { wrapper: wrapperOf(client) }
-  );
-  const kept = renderHook(
-    () => useReferenceTarget(secondRoute, { read: "name", text: false }).title,
-    { wrapper: wrapperOf(client) }
-  );
+  const gone = renderHook(() => useReferenceTarget(firstRoute, { read: "name" }).title, {
+    wrapper: wrapperOf(client),
+  });
+  const kept = renderHook(() => useReferenceTarget(secondRoute, { read: "name" }).title, {
+    wrapper: wrapperOf(client),
+  });
   // Unmount the first label before the quiet timer fires.
   gone.unmount();
   try {
@@ -424,10 +410,9 @@ test("a label that unmounts before its names read is sent is still named by the 
   }
 
   // Mounting the first label again draws from the cached answer with no second read.
-  const returned = renderHook(
-    () => useReferenceTarget(firstRoute, { read: "name", text: false }).title,
-    { wrapper: wrapperOf(client) }
-  );
+  const returned = renderHook(() => useReferenceTarget(firstRoute, { read: "name" }).title, {
+    wrapper: wrapperOf(client),
+  });
   try {
     expect(returned.result.current).toBe("First question");
     expect(names).toHaveBeenCalledTimes(1);
@@ -442,7 +427,7 @@ test("an address the server cannot read is answered gone, and every other label 
   const issueRef = "dispatch://CORE-1";
   const askRef = "dispatch://CORE-1/ask/ask-1";
   const names = answerReferenceNames((ref) => {
-    if (ref === badRef) return { gone: true, kind: "", name: "", ref };
+    if (ref === badRef) return goneReferenceMember(ref);
     if (ref === issueRef) return issueNameMember(ref, "Ship the redrawn header");
     if (ref === askRef) return askNameMember(ref, "Ready to ship?", displayTree("Ready to ship?"));
     return undefined;
@@ -593,7 +578,7 @@ test("a label's names read is not sent again when the tab comes back 31 s after 
     // main.tsx's own QueryClient defaults (30 s staleTime, refetchOnWindowFocus true).
     const client = new DispatchQueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
     const route: DispatchReferenceRoute = { key: "CORE-1", kind: "issue" };
-    const label = renderHook(() => useReferenceTarget(route, { read: "name", text: false }).title, {
+    const label = renderHook(() => useReferenceTarget(route, { read: "name" }).title, {
       wrapper: wrapperOf(client),
     });
     try {

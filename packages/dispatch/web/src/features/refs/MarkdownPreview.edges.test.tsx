@@ -5,9 +5,9 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 
-import { answerReferenceNames, issueNameMember } from "../../__tests__/ask-names";
 import { snippetSource } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { answerReferenceNames, issueNameMember } from "../../__tests__/names-read";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
 import type { AskRead, DisplayTree, IssueReferenceSummary } from "../../api/types";

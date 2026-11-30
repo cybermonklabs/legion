@@ -2,6 +2,7 @@ import {
   answerAsk,
   createAsk,
   createComment,
+  dashboardOrigin,
   editArtifact,
   getArtifact,
   listMyAnswers,
@@ -22,6 +23,7 @@ import {
   type TargetKind,
 } from "./reference-surfaces";
 import { expect, type Locator, type Page, type Response, test } from "./test";
+import { watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
 /**
@@ -52,13 +54,11 @@ const KINDS = TARGET_KINDS.filter((kind) => kind !== "Message");
 /** An ask id of the right shape that no ask holds. */
 const MISSING_ASK = "00000000-0000-4000-8000-000000000000";
 
-/** An address whose target does not exist, and the read whose answer says so: until that read
- *  answers, every surface shows what was written, so the checks wait for it. */
+/** An address whose target does not exist: until the page's names read answers it gone
+ *  (`answeredGone`), every surface shows what was written, so the checks wait for that answer. */
 interface Missing {
   readonly label: string;
   readonly address: string;
-  /** Whether `response` is that read's answer. */
-  readonly answers: (response: Response) => Promise<boolean>;
   /** The read of its own record a label of it made before INFRA-6706, which no label makes now:
    *  the page's names read answers it gone. */
   readonly record: string;
@@ -128,13 +128,11 @@ async function seedTitles(): Promise<Seeded> {
   const missing: Missing[] = [
     {
       address: `dispatch://${missingIssue}`,
-      answers: answeredGone(`dispatch://${missingIssue}`),
       label: "Missing issue",
       record: `/api/v1/issues/${missingIssue}/summary`,
     },
     {
       address: missingQuestion,
-      answers: answeredGone(missingQuestion),
       label: "Missing question",
       record: `/api/v1/asks/${MISSING_ASK}`,
     },
@@ -231,7 +229,9 @@ async function expectDrawnTitles(scope: Locator, kind: TargetKind, target: Targe
 /** Resolves once every missing target's read has answered on `page` that the target is missing.
  *  Registered before the navigation that makes the reads. */
 function missingAnswered(page: Page, seeded: Seeded): Promise<unknown> {
-  return Promise.all(seeded.missing.map(({ answers }) => page.waitForResponse(answers)));
+  return Promise.all(
+    seeded.missing.map(({ address }) => page.waitForResponse(answeredGone(address)))
+  );
 }
 
 for (const kind of KINDS) {
@@ -332,12 +332,8 @@ test("a link its author worded keeps its words in the document, and an address w
     // editor, the margin's preview and the comment's card: none, since the names read answers
     // each address gone. A reply that is nothing but the address unfurls a card on the Inbox,
     // and a card reads its record whole at its draw, so the count stops before it.
-    const recordReads: string[] = [];
+    const traffic = watchApiRequests(page);
     const records = new Set(seeded.missing.map(({ record }) => record));
-    page.on("request", (request) => {
-      const { pathname } = new URL(request.url());
-      if (request.method() === "GET" && records.has(pathname)) recordReads.push(pathname);
-    });
     const answered = missingAnswered(page, seeded);
     await openSpec(page, world.host.key, ANCHOR);
     await answered;
@@ -363,6 +359,10 @@ test("a link its author worded keeps its words in the document, and an address w
     for (const { address } of seeded.missing) {
       await expectWordsWithNoLink(card, address);
     }
+    const recordReads = traffic.requests
+      .filter(({ method }) => method === "GET")
+      .map(({ path }) => new URL(path, dashboardOrigin).pathname)
+      .filter((pathname) => records.has(pathname));
     expect(recordReads, "reads of a missing target's own record by a label").toEqual([]);
 
     // A reply that is nothing but the address, where a reader meets it on the Inbox: the same

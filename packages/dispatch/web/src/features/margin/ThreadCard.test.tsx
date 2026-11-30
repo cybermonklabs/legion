@@ -9,6 +9,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { answerReferenceNames, issueNameMember } from "../../__tests__/names-read";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { answerThreadReads } from "../../__tests__/send-answers";
 import { heldDraftWords, stopReplySend } from "../../__tests__/stop-late-write";
@@ -888,6 +889,16 @@ test("a comment of several references shows a card for each of them", async () =
     status: "in_progress",
     title: key === "CORE-2" ? "The other issue" : "The third issue",
   }));
+  // The body's two addresses are labels too, which the page's names read names: answered here,
+  // so the read never reaches the network whenever it is sent.
+  const titles: Readonly<Record<string, string>> = {
+    "dispatch://CORE-2": "The other issue",
+    "dispatch://CORE-3": "The third issue",
+  };
+  const names = answerReferenceNames((ref) => {
+    const title = titles[ref];
+    return title === undefined ? undefined : issueNameMember(ref, title);
+  });
   const references = comment(
     "root-1",
     "dispatch://CORE-2 dispatch://CORE-3",
@@ -912,6 +923,7 @@ test("a comment of several references shows a card for each of them", async () =
   } finally {
     getIssueSummary.mockRestore();
     view.unmount();
+    names.mockRestore();
   }
 });
 

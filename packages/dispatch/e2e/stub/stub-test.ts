@@ -40,6 +40,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { dirname } from "node:path";
 import { test as base, type Page } from "@playwright/test";
 
+import { isNamesRead } from "../traffic";
 import { answerTo, type LiveClientFrame } from "./live-frames";
 import { type Har, normalise, retargeted, written } from "./recording";
 import { recordingPath } from "./recordings";
@@ -90,15 +91,6 @@ async function answerTheLiveSocket(page: Page): Promise<void> {
       if (answer !== undefined) socket.send(JSON.stringify(answer));
     });
   });
-}
-
-/** Whether `url` is a page's names read: `GET /api/v1/reference-targets?leading_blocks=true`,
- *  which every reference label's name is read through (`referenceNameQuery`). */
-function isNamesRead(url: URL): boolean {
-  return (
-    url.pathname === "/api/v1/reference-targets" &&
-    url.searchParams.get("leading_blocks") === "true"
-  );
 }
 
 /** Answers each names read from the members the recording holds for the addresses it asks,
@@ -207,10 +199,8 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           return;
         }
         const retargetedHar = test.outputPath("recording.har");
-        writeFileSync(
-          retargetedHar,
-          retargeted(readFileSync(har, "utf8"), new URL(baseURL ?? "").origin)
-        );
+        const recording = retargeted(readFileSync(har, "utf8"), new URL(baseURL ?? "").origin);
+        writeFileSync(retargetedHar, recording);
         await answerTheLiveSocket(page);
         await page.routeFromHAR(retargetedHar, {
           notFound: "abort",
@@ -223,7 +213,7 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         // handlers would never run: the build poll would be aborted rather than answered, and a
         // names read batched otherwise than the record run batched it would be aborted too.
         await answerTheBuildPoll(page);
-        await answerTheNamesRead(page, JSON.parse(readFileSync(retargetedHar, "utf8")) as Har);
+        await answerTheNamesRead(page, JSON.parse(recording) as Har);
         await use(JSON.parse(readFileSync(recordingPath(test, ".scene.json"), "utf8")) as Scene);
         return;
       }

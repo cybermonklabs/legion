@@ -14,11 +14,11 @@ import {
   architectureSourcesQuery,
   inboxQuery,
   inboxThreadsKey,
+  LABEL_NAMES_READ,
   myRepliesKey,
   projectArchitectureSourcesQuery,
   projectDefaultAssigneesQuery,
   projectsQuery,
-  referenceNameQuery,
   userAgentStateQuery,
   userStateQuery,
 } from "./queries";
@@ -2024,12 +2024,6 @@ export function correctedPostAddresses(
   const kind = POST_CORRECTIONS[event.type];
   return kind === undefined ? undefined : itemAddresses(event, kind);
 }
-
-/** What a label's names read (`referenceNameQuery`, `["reference-targets", [address],
- *  "leading-blocks"]`) writes after its address, and the issue page's names reads
- *  (`referenceTargetsQuery`, `["reference-targets", <sorted addresses>]`) do not: each kind has a
- *  rule of its own (`labelNamesReads`, `namesReadsNaming`). */
-const LABEL_NAMES_READ = referenceNameQuery("").queryKey[2];
 
 /**
  * Every names read of the issue page (`referenceTargetsQuery`) whose key (`["reference-targets",

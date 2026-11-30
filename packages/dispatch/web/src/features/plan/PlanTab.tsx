@@ -29,10 +29,7 @@ function pointers(block: ArtifactBlock, name: string): readonly string[] {
  *  so no link here prints a post. */
 function BlockLink({ reference }: { reference: string }): ReactNode {
   const route = parseNodeReference(reference);
-  const { text } = useReferenceLabel(
-    route,
-    useReferenceTarget(route, { read: "name", text: false })
-  );
+  const { text } = useReferenceLabel(route, useReferenceTarget(route, { read: "name" }));
   return <ReferenceLink label={text} reference={reference} />;
 }
 

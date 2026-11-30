@@ -21,10 +21,10 @@ import {
   useNavigate,
   useNavigationType,
 } from "react-router-dom";
-import { answerReferenceNames, issueNameMember } from "../../__tests__/ask-names";
 import { BeforeEffectsOfRead, stepBeforeEffects } from "../../__tests__/before-effects";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
+import { answerReferenceNames, issueNameMember } from "../../__tests__/names-read";
 import { recordedEditors, writeAtEnd } from "../../__tests__/recorded-editors";
 import {
   answerPriorityPatches,
@@ -1325,10 +1325,10 @@ test("the start of a description shows on a closed row, its lines run together i
 // Dispatch reference, as production's do: the closed row reads its paragraphs run together, its
 // markdown read rather than shown and the reference as every one-line projection of a stored text
 // reads it, by its target's name (`PlainText`), so a first line that fits leaves the rest after it
-// for the clamp to end in '…' (INFRA-2947, R7). The issue's summary is answered here, and the row
+// for the clamp to end in '…' (INFRA-2947, R7). The names read is answered here, and the row
 // waits for the name it gives, so no read is left out when the row ends.
 test("a closed row runs a description's paragraphs together, a reference read as its target's name", async () => {
-  const summary = answerReferenceNames((ref) =>
+  const names = answerReferenceNames((ref) =>
     ref === "dispatch://CORE-1" ? issueNameMember(ref, "Ship the parser") : undefined
   );
   page(
@@ -1343,7 +1343,7 @@ test("a closed row runs a description's paragraphs together, a reference read as
     })
   );
   // Pushed after the page's own, so the page is gone before the read is answered by nothing.
-  restores.push(() => summary.mockRestore());
+  restores.push(() => names.mockRestore());
   const row = await screen.findByRole("row", { name: "#1 Local testing is one command" });
   const excerpt = await within(row).findByText(
     "Start with CORE-1 Ship the parser. Every reader of this deployment reaches the same corpus."

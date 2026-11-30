@@ -7,16 +7,16 @@ import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { displayTree } from "../../__tests__/display-trees";
+import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { realClock, tick } from "../../__tests__/fake-clock";
 import {
   askNameMember,
   documentNameMember,
   goneReferenceMember,
   issueNameMember,
   postNameMember,
-} from "../../__tests__/ask-names";
-import { displayTree } from "../../__tests__/display-trees";
-import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock, tick } from "../../__tests__/fake-clock";
+} from "../../__tests__/names-read";
 import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,

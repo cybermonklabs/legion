@@ -4,8 +4,8 @@ import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ComponentProps, ReactNode } from "react";
 
-import { answerReferenceNames, issueNameMember } from "../../__tests__/ask-names";
 import { snippetSource } from "../../__tests__/display-trees";
+import { answerReferenceNames, issueNameMember } from "../../__tests__/names-read";
 import type { DisplayTree, IssueReferenceSummary } from "../../api/types";
 import fixtures from "./__fixtures__/display-trees.json";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -267,7 +267,8 @@ test("a hit marks the word the server matched, not the same letters inside other
   // q=port: `Report the <mark>port</mark> number to the support team before we export`. The
   // server marks whole lexemes, and the preview draws the marks of the tree and adds none of
   // its own, so `support` and `export` stay plain.
-  // The last row's plain `CORE-1` is a reference, so the preview reads that issue's summary.
+  // The last row's plain `CORE-1` is a reference, so the preview asks the names read for that
+  // issue.
   const names = answerReferenceNames((ref) =>
     ref === "dispatch://CORE-1" ? issueNameMember(ref, issue.title) : undefined
   );

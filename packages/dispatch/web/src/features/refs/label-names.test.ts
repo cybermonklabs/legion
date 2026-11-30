@@ -17,18 +17,21 @@ import {
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import {
-  answerReferenceNames,
-  askNameMember,
-  blockNameMember,
-  documentNameMember,
-  issueNameMember,
-  postNameMember,
-} from "../../__tests__/ask-names";
 import { correction, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
 import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { installFakeLiveSockets, RESTART_RECONNECT_MS } from "../../__tests__/live-socket-harness";
+import {
+  answerReferenceNames,
+  askNameMember,
+  blockNameMember,
+  componentNameMember,
+  documentNameMember,
+  goneReferenceMember,
+  issueNameMember,
+  postNameMember,
+} from "../../__tests__/names-read";
+import { wrapperOf } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
 import { BATCH_WINDOW_MS, useEventFeed } from "../../api/event-feed";
@@ -168,12 +171,23 @@ type UnreferencedRow = {
 
 type InventoryRow = NamedRow | PartyRow | UnreferencedRow;
 
-const issueMember = (): ReferenceTarget => ({
-  gone: false,
-  kind: "issue",
-  name: "Ship the redrawn header",
-  ref: "dispatch://CORE-1",
-});
+const issueMember = (): ReferenceTarget =>
+  issueNameMember("dispatch://CORE-1", "Ship the redrawn header");
+
+/** The one session the registry lists in the party rows: running, and holding `reviewer`. */
+const LISTED_REVIEWER: Agent = {
+  capabilities: ["aside"],
+  dir: "/repo",
+  host: "m1",
+  last_activity: null,
+  last_seen: 1_700_000_000,
+  machine_id: "m1",
+  open_asks: 0,
+  roles: ["reviewer"],
+  session_id: "session-listed",
+  state: "running",
+  title: "Reviewer",
+};
 
 const issueTabRow = (
   kind:
@@ -197,14 +211,11 @@ const ROUTE_KIND_INVENTORY: Record<DispatchReferenceRoute["kind"], InventoryRow>
   activity: issueTabRow("activity"),
   "agent-artifact": {
     kind: "named",
-    member: () => ({
-      artifact_kind: "image",
-      gone: false,
-      kind: "artifact",
-      latest_version: 1,
-      name: "shot.png",
-      ref: "dispatch://agent/session-1/artifact/shot-png",
-    }),
+    member: () =>
+      documentNameMember("dispatch://agent/session-1/artifact/shot-png", "shot.png", {
+        kind: "image",
+        latestVersion: 1,
+      }),
     route: { kind: "agent-artifact", session: "session-1", slug: "shot-png" },
     want: "shot.png",
   },
@@ -212,20 +223,7 @@ const ROUTE_KIND_INVENTORY: Record<DispatchReferenceRoute["kind"], InventoryRow>
     kind: "party",
     route: { kind: "agent-session", session: "session-unlisted" },
     setup: () => {
-      const listed: Agent = {
-        capabilities: ["aside"],
-        dir: "/repo",
-        host: "m1",
-        last_activity: null,
-        last_seen: 1_700_000_000,
-        machine_id: "m1",
-        open_asks: 0,
-        roles: ["reviewer"],
-        session_id: "session-listed",
-        state: "running",
-        title: "Reviewer",
-      };
-      const agents = keep(spyOn(api, "listAgents").mockResolvedValue([listed]));
+      const agents = keep(spyOn(api, "listAgents").mockResolvedValue([LISTED_REVIEWER]));
       const known = keep(
         spyOn(api, "getKnownSessions").mockResolvedValue({
           sessions: [{ session_id: "session-unlisted", title: "Ended planner" }],
@@ -237,27 +235,20 @@ const ROUTE_KIND_INVENTORY: Record<DispatchReferenceRoute["kind"], InventoryRow>
   },
   artifact: {
     kind: "named",
-    member: () => ({
-      artifact_kind: "doc",
-      gone: false,
-      kind: "artifact",
-      latest_version: 2,
-      name: "notes.md",
-      ref: "dispatch://CORE-1/artifact/notes-md",
-    }),
+    member: () =>
+      documentNameMember("dispatch://CORE-1/artifact/notes-md", "notes.md", { latestVersion: 2 }),
     route: { key: "CORE-1", kind: "artifact", slug: "notes-md" },
     want: "notes.md",
   },
   artifacts: issueTabRow("artifacts"),
   ask: {
     kind: "named",
-    member: () => ({
-      gone: false,
-      kind: "ask",
-      name: "Ship it on Friday?",
-      ref: "dispatch://CORE-1/ask/ask-1",
-      text_tree: displayTree("Ship it on Friday?"),
-    }),
+    member: () =>
+      askNameMember(
+        "dispatch://CORE-1/ask/ask-1",
+        "Ship it on Friday?",
+        displayTree("Ship it on Friday?")
+      ),
     route: { id: "ask-1", key: "CORE-1", kind: "ask" },
     want: "Ship it on Friday?",
   },
@@ -265,24 +256,16 @@ const ROUTE_KIND_INVENTORY: Record<DispatchReferenceRoute["kind"], InventoryRow>
   collaborators: issueTabRow("collaborators"),
   comment: {
     kind: "named",
-    member: () => ({
-      gone: false,
-      kind: "comment",
-      name: "A comment's words.",
-      ref: "dispatch://CORE-1/comment/comment-1",
-      text_tree: displayTree("A comment's words."),
-    }),
+    member: () =>
+      postNameMember("comment", "dispatch://CORE-1/comment/comment-1", "A comment's words.", {
+        tree: displayTree("A comment's words."),
+      }),
     route: { id: "comment-1", key: "CORE-1", kind: "comment" },
     want: "A comment's words.",
   },
   component: {
     kind: "named",
-    member: () => ({
-      gone: false,
-      kind: "component",
-      name: "Web client",
-      ref: "dispatch://CORE/component/web",
-    }),
+    member: () => componentNameMember("dispatch://CORE/component/web", "Web client"),
     route: { id: "web", kind: "component", project: "CORE" },
     want: "Web client",
   },
@@ -294,14 +277,10 @@ const ROUTE_KIND_INVENTORY: Record<DispatchReferenceRoute["kind"], InventoryRow>
   },
   decisions: {
     kind: "named",
-    member: () => ({
-      artifact_kind: "doc",
-      gone: false,
-      kind: "artifact",
-      latest_version: 2,
-      name: "decisions.md",
-      ref: "dispatch://CORE-1/artifact/decisions-md",
-    }),
+    member: () =>
+      documentNameMember("dispatch://CORE-1/artifact/decisions-md", "decisions.md", {
+        latestVersion: 2,
+      }),
     noDispatchRef: "dispatch://CORE-1/decisions",
     pageHref: `${ORIGIN}/issues/CORE-1/decisions`,
     route: { key: "CORE-1", kind: "artifact", slug: "decisions-md" },
@@ -309,14 +288,8 @@ const ROUTE_KIND_INVENTORY: Record<DispatchReferenceRoute["kind"], InventoryRow>
   },
   document: {
     kind: "named",
-    member: () => ({
-      artifact_kind: "doc",
-      gone: false,
-      kind: "artifact",
-      latest_version: 2,
-      name: "Guide",
-      ref: "dispatch://CORE/artifact/guide",
-    }),
+    member: () =>
+      documentNameMember("dispatch://CORE/artifact/guide", "Guide", { latestVersion: 2 }),
     route: { kind: "document", project: "CORE", slug: "guide" },
     want: "Guide",
   },
@@ -333,13 +306,10 @@ const ROUTE_KIND_INVENTORY: Record<DispatchReferenceRoute["kind"], InventoryRow>
   },
   message: {
     kind: "named",
-    member: () => ({
-      gone: false,
-      kind: "message",
-      name: "A message's words.",
-      ref: "dispatch://CORE-1/message/message-1",
-      text_tree: displayTree("A message's words."),
-    }),
+    member: () =>
+      postNameMember("message", "dispatch://CORE-1/message/message-1", "A message's words.", {
+        tree: displayTree("A message's words."),
+      }),
     route: { id: "message-1", key: "CORE-1", kind: "message" },
     want: "A message's words.",
   },
@@ -358,20 +328,7 @@ const ROUTE_KIND_INVENTORY: Record<DispatchReferenceRoute["kind"], InventoryRow>
     kind: "party",
     route: { kind: "role", role: "reviewer" },
     setup: () => {
-      const listed: Agent = {
-        capabilities: ["aside"],
-        dir: "/repo",
-        host: "m1",
-        last_activity: null,
-        last_seen: 1_700_000_000,
-        machine_id: "m1",
-        open_asks: 0,
-        roles: ["reviewer"],
-        session_id: "session-listed",
-        state: "running",
-        title: "Reviewer",
-      };
-      const agents = keep(spyOn(api, "listAgents").mockResolvedValue([listed]));
+      const agents = keep(spyOn(api, "listAgents").mockResolvedValue([LISTED_REVIEWER]));
       return { used: () => agents.mock.calls.length };
     },
     want: "reviewer",
@@ -421,13 +378,12 @@ const PROJECT_ROUTE_UNREFERENCED: Record<
 const VARIANT_INVENTORY: Readonly<Record<string, NamedRow>> = {
   "ask on a project document": {
     kind: "named",
-    member: () => ({
-      gone: false,
-      kind: "ask",
-      name: "Ship the guide?",
-      ref: "dispatch://CORE/artifact/guide/ask/doc-ask-1",
-      text_tree: displayTree("Ship the guide?"),
-    }),
+    member: () =>
+      askNameMember(
+        "dispatch://CORE/artifact/guide/ask/doc-ask-1",
+        "Ship the guide?",
+        displayTree("Ship the guide?")
+      ),
     route: {
       item: { id: "doc-ask-1", kind: "ask" },
       kind: "document",
@@ -442,21 +398,14 @@ const VARIANT_INVENTORY: Readonly<Record<string, NamedRow>> = {
       "dispatch://CORE-1/comment/comment-1#b-b1",
     ],
     kind: "named",
-    member: () => ({
-      gone: false,
-      kind: "block",
-      name: "Part of a comment.",
-      ref: "dispatch://CORE-1/comment/comment-1#b-b1",
-      text_tree: displayTree("Part of a comment."),
-    }),
+    member: () =>
+      blockNameMember("dispatch://CORE-1/comment/comment-1#b-b1", "Part of a comment.", {
+        tree: displayTree("Part of a comment."),
+      }),
     members: () => [
-      {
-        gone: false,
-        kind: "comment",
-        name: "Part of a comment.",
-        ref: "dispatch://CORE-1/comment/comment-1",
-        text_tree: displayTree("Part of a comment."),
-      },
+      postNameMember("comment", "dispatch://CORE-1/comment/comment-1", "Part of a comment.", {
+        tree: displayTree("Part of a comment."),
+      }),
     ],
     route: { block: { id: "b1" }, id: "comment-1", key: "CORE-1", kind: "comment" },
     want: "Part of a comment.",
@@ -467,95 +416,75 @@ const VARIANT_INVENTORY: Readonly<Record<string, NamedRow>> = {
       "dispatch://CORE-1/message/message-1#b-b1",
     ],
     kind: "named",
-    member: () => ({
-      gone: false,
-      kind: "block",
-      name: "Part of a message.",
-      ref: "dispatch://CORE-1/message/message-1#b-b1",
-      text_tree: displayTree("Part of a message."),
-    }),
+    member: () =>
+      blockNameMember("dispatch://CORE-1/message/message-1#b-b1", "Part of a message.", {
+        tree: displayTree("Part of a message."),
+      }),
     members: () => [
-      {
-        gone: false,
-        kind: "message",
-        name: "Part of a message.",
-        ref: "dispatch://CORE-1/message/message-1",
-        text_tree: displayTree("Part of a message."),
-      },
+      postNameMember("message", "dispatch://CORE-1/message/message-1", "Part of a message.", {
+        tree: displayTree("Part of a message."),
+      }),
     ],
     route: { block: { id: "b1" }, id: "message-1", key: "CORE-1", kind: "message" },
     want: "Part of a message.",
   },
   "block of a project document": {
     kind: "named",
-    member: () => ({
-      gone: false,
-      kind: "block",
-      name: "A guide paragraph.",
-      ref: "dispatch://CORE/artifact/guide#b-b-guide",
-      text_tree: displayTree("A guide paragraph."),
-    }),
+    member: () =>
+      blockNameMember("dispatch://CORE/artifact/guide#b-b-guide", "A guide paragraph.", {
+        tree: displayTree("A guide paragraph."),
+      }),
     route: { block: { id: "b-guide" }, kind: "document", project: "CORE", slug: "guide" },
     want: "A guide paragraph.",
   },
   "block of a spec": {
     kind: "named",
-    member: () => ({
-      gone: false,
-      kind: "block",
-      name: "First paragraph.",
-      ref: "dispatch://CORE-1/spec#b-b-spec",
-      text_tree: displayTree("First paragraph."),
-    }),
+    member: () =>
+      blockNameMember("dispatch://CORE-1/spec#b-b-spec", "First paragraph.", {
+        tree: displayTree("First paragraph."),
+      }),
     route: { block: { id: "b-spec" }, key: "CORE-1", kind: "spec" },
     want: "First paragraph.",
   },
   "block of a spec pinned to a version": {
     allowSpecSlugSummary: true,
     kind: "named",
-    member: () => ({
-      gone: false,
-      kind: "block",
-      name: "A pinned paragraph, as first written.",
-      ref: "dispatch://CORE-1/spec#b-b-pinned@v1",
-      text_tree: displayTree("A pinned paragraph, as first written."),
-    }),
+    member: () =>
+      blockNameMember(
+        "dispatch://CORE-1/spec#b-b-pinned@v1",
+        "A pinned paragraph, as first written.",
+        { tree: displayTree("A pinned paragraph, as first written.") }
+      ),
     route: { block: { id: "b-pinned", pin: "1" }, key: "CORE-1", kind: "spec" },
     want: "A pinned paragraph, as first written.",
   },
   "block of an ask": {
     kind: "named",
-    member: () => ({
-      gone: false,
-      kind: "block",
-      name: "Part of an ask.",
-      ref: "dispatch://CORE-1/ask/ask-1#b-b1",
-      text_tree: displayTree("Part of an ask."),
-    }),
+    member: () =>
+      blockNameMember("dispatch://CORE-1/ask/ask-1#b-b1", "Part of an ask.", {
+        tree: displayTree("Part of an ask."),
+      }),
     route: { block: { id: "b1" }, id: "ask-1", key: "CORE-1", kind: "ask" },
     want: "Part of an ask.",
   },
   "block of an issue document": {
     kind: "named",
-    member: () => ({
-      gone: false,
-      kind: "block",
-      name: "A note.",
-      ref: "dispatch://CORE-1/artifact/notes-md#b-b-note",
-      text_tree: displayTree("A note."),
-    }),
+    member: () =>
+      blockNameMember("dispatch://CORE-1/artifact/notes-md#b-b-note", "A note.", {
+        tree: displayTree("A note."),
+      }),
     route: { block: { id: "b-note" }, key: "CORE-1", kind: "artifact", slug: "notes-md" },
     want: "A note.",
   },
   "comment on a project document": {
     kind: "named",
-    member: () => ({
-      gone: false,
-      kind: "comment",
-      name: "The guide reads right.",
-      ref: "dispatch://CORE/artifact/guide/comment/doc-comment-1",
-      text_tree: displayTree("The guide reads right."),
-    }),
+    member: () =>
+      postNameMember(
+        "comment",
+        "dispatch://CORE/artifact/guide/comment/doc-comment-1",
+        "The guide reads right.",
+        { tree: displayTree("The guide reads right.") }
+      ),
     route: {
       item: { id: "doc-comment-1", kind: "comment" },
       kind: "document",
@@ -566,40 +495,26 @@ const VARIANT_INVENTORY: Readonly<Record<string, NamedRow>> = {
   },
   "issue document addressed by its current name": {
     kind: "named",
-    member: () => ({
-      artifact_kind: "doc",
-      gone: false,
-      kind: "artifact",
-      latest_version: 2,
-      name: "launch-notes",
-      ref: "dispatch://CORE-1/artifact/launch-notes",
-    }),
+    member: () =>
+      documentNameMember("dispatch://CORE-1/artifact/launch-notes", "launch-notes", {
+        latestVersion: 2,
+      }),
     route: { key: "CORE-1", kind: "artifact", slug: "launch-notes" },
     want: "launch-notes",
   },
   "issue document pinned to a version": {
     kind: "named",
-    member: () => ({
-      artifact_kind: "doc",
-      gone: false,
-      kind: "artifact",
-      latest_version: 2,
-      name: "notes.md",
-      ref: "dispatch://CORE-1/artifact/notes-md@v1",
-    }),
+    member: () =>
+      documentNameMember("dispatch://CORE-1/artifact/notes-md@v1", "notes.md", {
+        latestVersion: 2,
+      }),
     route: { key: "CORE-1", kind: "artifact", slug: "notes-md", version: 1 },
     want: "notes.md",
   },
   "project document pinned to a version": {
     kind: "named",
-    member: () => ({
-      artifact_kind: "doc",
-      gone: false,
-      kind: "artifact",
-      latest_version: 2,
-      name: "Guide",
-      ref: "dispatch://CORE/artifact/guide@v1",
-    }),
+    member: () =>
+      documentNameMember("dispatch://CORE/artifact/guide@v1", "Guide", { latestVersion: 2 }),
     route: { kind: "document", project: "CORE", slug: "guide", version: 1 },
     want: "Guide",
   },
@@ -663,13 +578,7 @@ describe("each label kind is named by the page's one names read, reads no record
         [primary.ref, primary],
         ...(row.members?.() ?? []).map((member): [string, ReferenceTarget] => [member.ref, member]),
       ]);
-      const names = keep(
-        spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => ({
-          targets: refs.map(
-            (ref): ReferenceTarget => byRef.get(ref) ?? { gone: true, kind: "", name: "", ref }
-          ),
-        }))
-      );
+      const names = keep(answerReferenceNames((ref) => byRef.get(ref)));
       const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
       const written = buildDispatchReference(route);
       const view = draw(createElement(RefLink, { reads: "name", route, text: written }), client);
@@ -1024,7 +933,7 @@ test("a label draws the marks its record's read drew: missing for each kind's go
     ],
     // Deliberately leave deleted_at off the block member so the label must read the post's own
     // member in the same gathered read to mark the block deleted rather than missing (L3 control).
-    [deletedCommentBlockRef, { gone: true, kind: "block", name: "", ref: deletedCommentBlockRef }],
+    [deletedCommentBlockRef, goneReferenceMember(deletedCommentBlockRef, "block")],
     [
       deletedMessageRef,
       postNameMember("message", deletedMessageRef, "", {
@@ -1032,17 +941,14 @@ test("a label draws the marks its record's read drew: missing for each kind's go
         deletedBy: DELETION.deleted_by,
       }),
     ],
-    [deletedMessageBlockRef, { gone: true, kind: "block", name: "", ref: deletedMessageBlockRef }],
+    [deletedMessageBlockRef, goneReferenceMember(deletedMessageBlockRef, "block")],
     [
       standingCommentRef,
       postNameMember("comment", standingCommentRef, "Standing comment", {
         tree: displayTree("Standing comment"),
       }),
     ],
-    [
-      standingCommentMissingBlockRef,
-      { gone: true, kind: "block", name: "", ref: standingCommentMissingBlockRef },
-    ],
+    [standingCommentMissingBlockRef, goneReferenceMember(standingCommentMissingBlockRef, "block")],
   ]);
 
   const recordCalls = forbidRecordReads();
@@ -1067,40 +973,35 @@ test("a label draws the marks its record's read drew: missing for each kind's go
     () => ({
       deletedComment: useReferenceTarget(
         { id: "c-del", key: "CORE-1", kind: "comment" },
-        { read: "name", text: false }
+        { read: "name" }
       ),
       deletedCommentBlock: useReferenceTarget(
         { block: { id: "b1" }, id: "c-del", key: "CORE-1", kind: "comment" },
-        { read: "name", text: false }
+        { read: "name" }
       ),
       deletedMessage: useReferenceTarget(
         { id: "m-del", key: "CORE-1", kind: "message" },
-        { read: "name", text: false }
+        { read: "name" }
       ),
       deletedMessageBlock: useReferenceTarget(
         { block: { id: "b1" }, id: "m-del", key: "CORE-1", kind: "message" },
-        { read: "name", text: false }
+        { read: "name" }
       ),
       editedComment: useReferenceTarget(
         { id: "c-edit", key: "CORE-1", kind: "comment" },
-        { read: "name", text: false }
+        { read: "name" }
       ),
       editedCommentBlock: useReferenceTarget(
         { block: { id: "b1" }, id: "c-edit", key: "CORE-1", kind: "comment" },
-        { read: "name", text: false }
+        { read: "name" }
       ),
       editedMessage: useReferenceTarget(
         { id: "m-edit", key: "CORE-1", kind: "message" },
-        { read: "name", text: false }
+        { read: "name" }
       ),
-      missing: missingRoutes.map((route) =>
-        useReferenceTarget(route, { read: "name", text: false })
-      ),
+      missing: missingRoutes.map((route) => useReferenceTarget(route, { read: "name" })),
     }),
-    {
-      wrapper: ({ children }: { children: ReactNode }) =>
-        createElement(QueryClientProvider, { client }, createElement(MemoryRouter, null, children)),
-    }
+    { wrapper: wrapperOf(client) }
   );
   try {
     await waitFor(() => {
@@ -1288,17 +1189,15 @@ test("a formatted comment's and message's label draws from its leading blocks th
   };
   const both = renderHook(
     () => ({
-      commentLabel: useReferenceTarget(commentRoute, { read: "name", text: false }).title,
+      commentLabel: useReferenceTarget(commentRoute, { read: "name" }).title,
       commentWhole: useReferenceTarget(commentRoute, { read: "whole", text: false }).title,
-      linkedCommentLabel: useReferenceTarget(linkedCommentRoute, { read: "name", text: false })
-        .title,
+      linkedCommentLabel: useReferenceTarget(linkedCommentRoute, { read: "name" }).title,
       linkedCommentWhole: useReferenceTarget(linkedCommentRoute, { read: "whole", text: false })
         .title,
-      linkedMessageLabel: useReferenceTarget(linkedMessageRoute, { read: "name", text: false })
-        .title,
+      linkedMessageLabel: useReferenceTarget(linkedMessageRoute, { read: "name" }).title,
       linkedMessageWhole: useReferenceTarget(linkedMessageRoute, { read: "whole", text: false })
         .title,
-      messageLabel: useReferenceTarget(messageRoute, { read: "name", text: false }).title,
+      messageLabel: useReferenceTarget(messageRoute, { read: "name" }).title,
       messageWhole: useReferenceTarget(messageRoute, { read: "whole", text: false }).title,
     }),
     {

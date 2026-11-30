@@ -3,9 +3,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import { answerAskNames, askNameMember } from "../../__tests__/ask-names";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { answerAskNames, askNameMember } from "../../__tests__/names-read";
 import { api } from "../../api/client";
 import type { DisplayTree, Suggestions, WriteSuggestion } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

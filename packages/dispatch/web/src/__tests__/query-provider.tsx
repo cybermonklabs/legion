@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type RenderOptions, type RenderResult, render, renderHook } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
 
 /**
  * `render` with a query client around what it draws. Every Markdown surface reads what its text
@@ -22,6 +23,16 @@ export function renderWithQueries(
     </QueryClientProvider>
   );
   return render(ui, { ...options, wrapper: Wrapper });
+}
+
+/** A `wrapper` that draws what it wraps under `client` and a router: for a hook or a render
+ *  whose test holds the client itself, as `renderWithQueries`, which makes its own, does not. */
+export function wrapperOf(client: QueryClient) {
+  return ({ children }: { children: ReactNode }): ReactElement => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter>{children}</MemoryRouter>
+    </QueryClientProvider>
+  );
 }
 
 /** `useWrite` rendered over one app's queue, with alice signed in. */

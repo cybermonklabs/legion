@@ -133,8 +133,8 @@ func (p labelPost) member(ref, kind string) namedMember {
 
 // blockOf is the member of a block of the post post names: gone, as a block read of it is refused
 // naming the delete, with the post's marks.
-func (p namedMember) blockOf(ref string) namedMember {
-	return namedMember{Ref: ref, Kind: "block", Gone: true, EditedAt: p.EditedAt, DeletedAt: p.DeletedAt, DeletedBy: p.DeletedBy}
+func (m namedMember) blockOf(ref string) namedMember {
+	return namedMember{Ref: ref, Kind: "block", Gone: true, EditedAt: m.EditedAt, DeletedAt: m.DeletedAt, DeletedBy: m.DeletedBy}
 }
 
 // The names read's inventory (INFRA-6706, G4): one row for each kind and variant of reference a
@@ -261,17 +261,7 @@ func TestTheNamesReadNamesEveryLabelKind(t *testing.T) {
 		t.Fatalf("GET /api/v1/agents/%s/artifacts/agent-shot: status=%d body=%s, want 404 (slug alone)", agentSession, byName.Code, byName.Body.String())
 	}
 
-	for _, statement := range []string{
-		`insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
-			values ('CORE', 1, 'acme/core', 'main', 1, '{"kind":"system","id":"test"}')`,
-		`insert into architecture_snapshots (id, project_key, commit, files) values (901, 'CORE', 'c1', '{}')`,
-		`insert into components (project_key, id, title, prose, parent, snapshot_id, source_id)
-			values ('CORE', 'web', 'Web client', '', null, 901, 1)`,
-	} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("seed the component: %v\n%s", err, statement)
-		}
-	}
+	seedWebComponent(t, database)
 
 	askID := createIssueAsk(t, handler, issue.Key, "Ship it on Friday?")
 	comment := createReferenceAPIComment(t, handler, issue.Key, "A comment's words.")
@@ -677,12 +667,14 @@ func TestTheNamesReadResolvesDocumentsByNameInOneBatchAndForTheReader(t *testing
 		t.Fatalf("commit private artifact nodes: %v", err)
 	}
 	privateRefs := []string{refIssue1, refProj1}
-	for _, member := range namedMembers(t, func() *httptest.ResponseRecorder { rec, _ := countedNames(privateRefs, "alice"); return rec }(), privateRefs) {
+	aliceRec, _ := countedNames(privateRefs, "alice")
+	for _, member := range namedMembers(t, aliceRec, privateRefs) {
 		if member.Gone {
 			t.Errorf("for its author alice, %s answered %s, want named", member.Ref, shownMember(member))
 		}
 	}
-	for _, member := range namedMembers(t, func() *httptest.ResponseRecorder { rec, _ := countedNames(privateRefs, "bob"); return rec }(), privateRefs) {
+	bobRec, _ := countedNames(privateRefs, "bob")
+	for _, member := range namedMembers(t, bobRec, privateRefs) {
 		if !member.Gone || member.Name != "" || member.ArtifactKind != "" || member.LatestVersion != nil {
 			t.Errorf("for another reader bob, %s answered %s, want gone", member.Ref, shownMember(member))
 		}

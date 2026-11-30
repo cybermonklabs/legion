@@ -40,12 +40,12 @@ type Target struct {
 
 // EditedTargets is what an edit of an ask's question or a comment's body from previous to body
 // moves beside the edges it inserts or deletes, found being body's references. Every edge such a
-// source writes shows the head of its text as its excerpt (Edges, itemExcerpt), cut against the
+// source writes shows the head of its text as its excerpt (Edges, ItemExcerpt), cut against the
 // server's origins, so when the edit moves that head, the panel of every target the source
 // still cites changes although its edge stays: those targets are named too. An edit that keeps
 // the head moves none.
 func EditedTargets(previous, body string, origins text.Origins, found []text.Ref) []Target {
-	if itemExcerpt(previous, origins) == itemExcerpt(body, origins) {
+	if ItemExcerpt(previous, origins) == ItemExcerpt(body, origins) {
 		return nil
 	}
 	kinds, ids := refTargets(found)

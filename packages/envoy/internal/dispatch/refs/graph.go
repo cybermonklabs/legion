@@ -36,7 +36,7 @@ import (
 // wherever replies_to is listed.
 type Query struct {
 	// Origins are the server's origins the caller reads with, whose dashboard URLs an edge's
-	// excerpt is cut around as references (itemExcerpt).
+	// excerpt is cut around as references (ItemExcerpt).
 	Origins   text.Origins
 	Direction string
 	Kind      string
@@ -691,15 +691,15 @@ type resolvedNode struct {
 	latestVersion *int
 }
 
-// name is the words shown for the node in place of its text: its own text's first excerptRunes
-// runes, cut where no reference crosses the cut (itemExcerpt; origins are the server's, whose
+// name is the words shown for the node in place of its text: its own text's first ExcerptRunes
+// runes, cut where no reference crosses the cut (ItemExcerpt; origins are the server's, whose
 // dashboard URLs are references). A block's text is its stored excerpt, already cut by
 // BlockExcerpt.
 func (n resolvedNode) name(origins text.Origins) string {
 	if n.BlockID != "" {
 		return n.text
 	}
-	return itemExcerpt(n.text, origins)
+	return ItemExcerpt(n.text, origins)
 }
 
 // resolveNodes loads every distinct other end by kind, each loader answering only what who may

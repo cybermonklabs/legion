@@ -23,6 +23,15 @@ export function isLiveSocket(url: URL): boolean {
   return url.pathname.startsWith("/ws/");
 }
 
+/** Whether `url` is a page's names read: `GET /api/v1/reference-targets?leading_blocks=true`,
+ *  which every reference label's name is read through (`referenceNameQuery`). */
+export function isNamesRead(url: URL): boolean {
+  return (
+    url.pathname === "/api/v1/reference-targets" &&
+    url.searchParams.get("leading_blocks") === "true"
+  );
+}
+
 /** Whether `request` loads a new document into the page's main frame. Such a load ends every
  *  request of the document it replaces, and Playwright reports no end for some of them: three
  *  reads Settings still had open stayed in flight after a load of an issue, so a watch started on

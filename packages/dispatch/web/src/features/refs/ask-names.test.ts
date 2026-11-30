@@ -4,7 +4,7 @@
 // at the act that opens it. The leading blocks the read answers draw the title the whole question
 // draws: the first 60 characters, and the ellipsis where more words follow.
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient } from "@tanstack/react-query";
 import {
   act,
   // biome-ignore lint/style/noRestrictedImports: A5 triggers hover-intent with a mouse pointerType user-event cannot send.
@@ -15,11 +15,12 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { createElement, type ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { createElement } from "react";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
+import { askNameMember } from "../../__tests__/names-read";
+import { wrapperOf } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
 import { NAME_GATHER_QUIET_MS } from "../../api/queries";
 import type { AskRead, ReferenceTarget } from "../../api/types";
@@ -82,13 +83,7 @@ const address = (id: string) => `dispatch://CORE-1/ask/${id}`;
 function member(id: string): ReferenceTarget {
   const question = QUESTIONS[id];
   if (question === undefined) throw new Error(`no question ${id}`);
-  return {
-    gone: false,
-    kind: "ask",
-    name: question.whole.slice(0, 240),
-    ref: address(id),
-    text_tree: displayTree(question.lead),
-  };
+  return askNameMember(address(id), question.whole.slice(0, 240), displayTree(question.lead));
 }
 
 function askRead(id: string): AskRead {
@@ -117,18 +112,13 @@ function spyReads() {
   return { asks, names };
 }
 
-function wrapperOf(client: QueryClient) {
-  return ({ children }: { children: ReactNode }) =>
-    createElement(QueryClientProvider, { client }, createElement(MemoryRouter, null, children));
-}
-
 // A1
 test("the labels of many asks drawn at once send one names read and no whole ask read", async () => {
   const { asks, names } = spyReads();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const ids = Object.keys(QUESTIONS);
   const labels = renderHook(
-    () => ids.map((id) => useReferenceTarget(route(id), { read: "name", text: false }).title),
+    () => ids.map((id) => useReferenceTarget(route(id), { read: "name" }).title),
     { wrapper: wrapperOf(client) }
   );
   try {
@@ -157,7 +147,7 @@ test("a label draws from the leading blocks the title the whole question draws",
     const both = renderHook(
       () => ({
         card: useReferenceTarget(route(id), { read: "whole", text: false }).title,
-        label: useReferenceTarget(route(id), { read: "name", text: false }).title,
+        label: useReferenceTarget(route(id), { read: "name" }).title,
       }),
       { wrapper: wrapperOf(client) }
     );
@@ -184,12 +174,9 @@ test("a label draws from the leading blocks the title the whole question draws",
 test("a question under 60 characters is drawn whole, with no ellipsis", async () => {
   spyReads();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const label = renderHook(
-    () => useReferenceTarget(route("ask-short"), { read: "name", text: false }).title,
-    {
-      wrapper: wrapperOf(client),
-    }
-  );
+  const label = renderHook(() => useReferenceTarget(route("ask-short"), { read: "name" }).title, {
+    wrapper: wrapperOf(client),
+  });
   try {
     await waitFor(() => expect(label.result.current).toBe("Ship it? Yes or no."));
   } finally {

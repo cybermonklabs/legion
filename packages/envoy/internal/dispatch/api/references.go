@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -126,11 +127,7 @@ func (s *server) readReferences(
 	}
 	var node model.GraphNode
 	if ref.Kind == "block" {
-		if ref.Item != "" {
-			node, err = s.itemBlockReferenceNode(r.Context(), who, query, ref)
-		} else {
-			node, err = s.blockReferenceNode(r.Context(), who, query, ref)
-		}
+		node, err = s.blockReferenceNodeOf(r.Context(), who, query, ref)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return graphReferencesRead{}, false
@@ -319,9 +316,10 @@ func (s *server) readGraphFootnotes(ctx context.Context, node model.GraphNode, e
 			prefixes.node = prefix
 		}
 	}
-	if pin := node.Pin; ofDocument && pin != nil && (prefixes.pinAmbiguous || prefixes.pinUnplaced || strings.Contains(pin.Text, "[^")) {
-		pinText := drawnText{block: block, text: pin.Text, ambiguous: prefixes.pinAmbiguous, unplaced: prefixes.pinUnplaced}
-		pinned, placed := calledFootnotes(ctx, s, []int{graphNodeText}, map[int]drawnText{graphNodeText: pinText}, pin.Version, &documents)
+	if pin := node.Pin; ofDocument && pin != nil {
+		var pins pinFootnotes
+		pins.hold(graphNodeText, block, pin, *prefixes)
+		pinned, placed := pins.read(ctx, s, &documents)
 		footnotes.pin = pinned[graphNodeText]
 		if prefix, found := placed[graphNodeText]; found {
 			prefixes.pin = prefix
@@ -329,6 +327,54 @@ func (s *server) readGraphFootnotes(ctx context.Context, node model.GraphNode, e
 	}
 	documents.warnUnread("GET /api/v1/references or /api/v2/references")
 	return footnotes
+}
+
+// pinFootnotes is the texts of pins of documents' blocks that a read draws the trees of with the
+// footnotes each calls and the prefix of each ambiguous or unplaced one, read from the version the
+// pin names (readGraphFootnotes, pinnedBlockTrees): texts, each such text by the key it was held
+// under, and keys, by version, the keys of the texts of that version in the order they were held,
+// the versions in the order a text of each was first held (versions).
+type pinFootnotes struct {
+	versions []int
+	keys     map[int][]int
+	texts    map[int]drawnText
+}
+
+// hold holds the text of pin, the pin of the document's block block, under key, with prefixes,
+// what the read of the block's containers answered (readGraphPrefixes), where the text calls a
+// note (`[^`) or is ambiguous or unplaced; any other pin's text reads no document, and is not
+// held.
+func (p *pinFootnotes) hold(key int, block refs.DocumentBlock, pin *model.BlockPin, prefixes graphPrefixes) {
+	text := drawnText{block: block, text: pin.Text, ambiguous: prefixes.pinAmbiguous, unplaced: prefixes.pinUnplaced}
+	if !text.ambiguous && !text.unplaced && !strings.Contains(text.text, "[^") {
+		return
+	}
+	if p.texts == nil {
+		p.keys, p.texts = map[int][]int{}, map[int]drawnText{}
+	}
+	if _, held := p.keys[pin.Version]; !held {
+		p.versions = append(p.versions, pin.Version)
+	}
+	p.keys[pin.Version] = append(p.keys[pin.Version], key)
+	p.texts[key] = text
+}
+
+// read is, by key, what calledFootnotes answers for the texts held: called, the source of each
+// one's tree, and placed, the prefix of each ambiguous or unplaced one that its document's parse
+// gives. It calls calledFootnotes once for each version held, in versions' order, with the keys
+// of that version's texts in the order they were held, each call spending from budget: so a
+// version of a document is read once, in one place of budget, however many of its blocks' pins
+// were held. With nothing held it reads nothing, and answers nil maps.
+func (p *pinFootnotes) read(ctx context.Context, s *server, budget *footnoteDocuments) (called map[int]blockTreeSource, placed map[int]string) {
+	for _, version := range p.versions {
+		versionCalled, versionPlaced := calledFootnotes(ctx, s, p.keys[version], p.texts, version, budget)
+		if called == nil {
+			called, placed = map[int]blockTreeSource{}, map[int]string{}
+		}
+		maps.Copy(called, versionCalled)
+		maps.Copy(placed, versionPlaced)
+	}
+	return called, placed
 }
 
 // graphPrefixes is, for a read of the reference graph whose queried node is a document's block,
@@ -614,6 +660,16 @@ func (s *server) sinceHorizon(ctx context.Context) (int64, error) {
 		return safe, err
 	}
 	return s.horizon().Safe(ctx)
+}
+
+// blockReferenceNodeOf is the block node ref names (query addresses it), read for who: a part of
+// an ask and a block of a comment or a message through itemBlockReferenceNode, and a document's
+// block through blockReferenceNode.
+func (s *server) blockReferenceNodeOf(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {
+	if ref.Item != "" {
+		return s.itemBlockReferenceNode(ctx, who, query, ref)
+	}
+	return s.blockReferenceNode(ctx, who, query, ref)
 }
 
 // blockReferenceNode is the block node ref names (query addresses it), with its whole current

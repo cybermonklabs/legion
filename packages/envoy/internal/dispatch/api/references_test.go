@@ -282,7 +282,7 @@ func TestArtifactReferencesListOutgoingAndReferencedBy(t *testing.T) {
 }
 
 // A document's Referenced by cuts each citer's excerpt as the graph read cuts the head of a text
-// beside an edge: around this deployment's dashboard URLs as references (refs.itemExcerpt). A
+// beside an edge: around this deployment's dashboard URLs as references (refs.ItemExcerpt). A
 // comment whose dashboard URL crosses the 240-rune bound is listed with its words before the URL,
 // read through GET /api/v1/artifacts/{id}/references as through GET /api/v1/references, and not
 // with the URL cut in half, as a read that knew no deployment would cut it.
@@ -1412,7 +1412,7 @@ func TestReferencesReadBacklinksAcrossProjectsWithProvenance(t *testing.T) {
 }
 
 // The heads an edge shows are cut where no reference crosses the cut: the 240-rune head of the
-// ask an outgoing edge reaches (refs.itemExcerpt), and the 480-rune excerpt of the message block
+// ask an outgoing edge reaches (refs.ItemExcerpt), and the 480-rune excerpt of the message block
 // and of the document block an incoming edge comes from (refs.BlockExcerpt). A key either bound
 // falls inside is left out whole, rather than shown as `CORE-12`, a working link to another issue.
 func TestReferencesExcerptsCutNoReferenceInHalf(t *testing.T) {

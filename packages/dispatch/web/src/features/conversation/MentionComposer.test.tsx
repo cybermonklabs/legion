@@ -7,18 +7,18 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { createRef, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { displayTree } from "../../__tests__/display-trees";
+import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
+import { graphNode } from "../../__tests__/graph-fixture";
+import { heldNotDisabled } from "../../__tests__/held-press";
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import {
   answerReferenceNames,
   askNameMember,
   componentNameMember,
   goneReferenceMember,
   issueNameMember,
-} from "../../__tests__/ask-names";
-import { displayTree } from "../../__tests__/display-trees";
-import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
-import { graphNode } from "../../__tests__/graph-fixture";
-import { heldNotDisabled } from "../../__tests__/held-press";
-import { messageCorrectionFields } from "../../__tests__/message-fixture";
+} from "../../__tests__/names-read";
 import {
   architectureTree,
   issueCollaborators,

@@ -139,8 +139,10 @@ func withoutStandInDefinitions(tree json.RawMessage, count int) (json.RawMessage
 // version does where the request has an ambiguous or an unplaced block of that document, renders
 // the parse once more for them (footnoteParseOf, nestedBlocks), about 38% more time: 1.30 ms
 // beside a parse of 3.41 ms for a document of 39,573 bytes, so 16 such parses take about 300 ms at
-// that size. A request reads at most one version a pin names, the one its node's pin names
-// (readGraphFootnotes).
+// that size. A request of the reference graph's read reads at most one version a pin names, the
+// one its node's pin names (readGraphFootnotes). A names read (`leading_blocks=true`) reads each
+// version of a document its pinned blocks name once, however many of its blocks they pin, after
+// blockTrees' documents and within this same bound (pinnedBlockTrees, pinFootnotes.read).
 const footnoteDocumentsMax = 16
 
 // footnoteDocuments is what one request reads of its documents for the trees of their blocks'

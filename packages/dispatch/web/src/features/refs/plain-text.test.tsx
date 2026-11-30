@@ -4,13 +4,13 @@ import { render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { displayTree } from "../../__tests__/display-trees";
 import {
   answerAskNames,
   answerReferenceNames,
   askNameMember,
   blockNameMember,
-} from "../../__tests__/ask-names";
-import { displayTree } from "../../__tests__/display-trees";
+} from "../../__tests__/names-read";
 import { api } from "../../api/client";
 import { Publisher } from "../issue-page/projection-fixture";
 import { MarkdownBody } from "./MarkdownBody";
