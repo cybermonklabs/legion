@@ -40,6 +40,8 @@ type ExecOptions struct {
 	Changed []string
 	// RunIncomplete is the run's file RunIncompleteFile names, or "" for none.
 	RunIncomplete string
+	// TempDir holds the steps' captured output and script files; "" is this process's TMPDIR.
+	TempDir string
 	// SelectOnly runs the router job alone and decides every other step without running it.
 	SelectOnly bool
 	// RecordGroup, when set, records each step's process group as it starts, beside the tree, so

@@ -331,11 +331,12 @@ func TestMovedHeadReasonPrintsNoNil(t *testing.T) {
 	}
 }
 
-// A run's logs and scratch live beside its execution tree, on the tree's disk, not in TMPDIR: a
-// pod's TMPDIR can be memory (gVisor's root filesystem), where a run's caches count against the
-// pod's memory limit.
+// A run's logs and scratch, and its steps' TMPDIR, live beside its execution tree, on the tree's
+// disk, not in the caller's TMPDIR: a pod's TMPDIR can be memory (gVisor's root filesystem), where
+// a build's temporary files count against the pod's memory limit.
 func TestARunKeepsItsFilesBesideTheTree(t *testing.T) {
-	co := runCheckout(t, "  lint:\n    needs: changes\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Lint\n        run: test \"${RUNNER_TEMP#$TMPDIR}\" = \"$RUNNER_TEMP\"\n")
+	co := runCheckout(t, "  lint:\n    needs: changes\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Lint\n        run: test \"${RUNNER_TEMP#$OUTER}\" = \"$RUNNER_TEMP\"\n        env:\n          OUTER: "+os.Getenv("TMPDIR")+"\n"+
+		"      # prepush: check\n      - name: Temp\n        run: case \"$TMPDIR\" in */runs/run-*/tmp) touch \"$TMPDIR/x\" ;; *) exit 1 ;; esac\n")
 	var stdout, stderr bytes.Buffer
 	res, err := Run(context.Background(), runOptions(t, co, ""), &stdout, &stderr)
 	if err != nil {
@@ -346,7 +347,10 @@ func TestARunKeepsItsFilesBesideTheTree(t *testing.T) {
 		t.Fatalf("the run's files are at %s, not under the state home %s", res.Logs, state)
 	}
 	if r := result(t, res, "Lint"); r.Status != run.StepPassed {
-		t.Fatalf("RUNNER_TEMP is under TMPDIR: %+v", r)
+		t.Fatalf("RUNNER_TEMP is under the caller's TMPDIR: %+v", r)
+	}
+	if r := result(t, res, "Temp"); r.Status != run.StepPassed {
+		t.Fatalf("a step's TMPDIR is not the run's own, beside the tree: %+v", r)
 	}
 }
 

@@ -273,3 +273,13 @@ func TestOutputIsStdoutOrOneError(t *testing.T) {
 		t.Fatalf("a timed-out command gives %v", err)
 	}
 }
+
+// A command's captured output and script files go to its TempDir when it names one, not to this
+// process's TMPDIR.
+func TestRunCommandKeepsItsFilesInTempDir(t *testing.T) {
+	dir := t.TempDir()
+	r := runOK(t, Command{ID: "temp", Shell: "bash", Body: `ls "$D"`, TempDir: dir, Env: append(os.Environ(), "D="+dir)})
+	if !strings.Contains(r.Stdout, "quality-stdout-") || !strings.Contains(r.Stdout, "quality-step-") {
+		t.Fatalf("TempDir holds %q, want the command's captures and script", r.Stdout)
+	}
+}

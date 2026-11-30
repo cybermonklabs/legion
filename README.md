@@ -190,7 +190,8 @@ fetches into the Go module cache (`go env GOMODCACHE`). A checkout's tree, with 
 cache and `node_modules`, takes about 27 GB; remove it with
 `chmod -R u+w ~/.local/state/legion/quality-prepush && rm -rf ~/.local/state/legion/quality-prepush`,
 since the module cache is read-only. Each run's step logs stay beside the tree, in its `runs/`
-directory, never in `$TMPDIR`, which a pod can hold in memory.
+directory, and so do its steps' `$TMPDIR` and its own temporary files, never in the caller's
+`$TMPDIR`, which a pod can hold in memory.
 
 In a Legion issue pod, the issue's roles share one memory limit, and a whole run can fill it for
 every role. `skills/legion-worker/references/tools.md` keeps in the pod the tests and files a role

@@ -33,6 +33,8 @@ type Command struct {
 	Started func(pgid int)
 	// Stdin is the command's standard input; nil is none.
 	Stdin io.Reader
+	// TempDir holds the command's captured output and script files; "" is this process's TMPDIR.
+	TempDir string
 }
 
 // CommandResult is what a Command did. Incomplete names why it has no verdict of its own: it
@@ -110,12 +112,12 @@ func RunCommand(ctx context.Context, command Command) (CommandResult, error) {
 		return CommandResult{}, err
 	}
 	defer cleanup()
-	stdout, err := os.CreateTemp("", "quality-stdout-*")
+	stdout, err := os.CreateTemp(command.TempDir, "quality-stdout-*")
 	if err != nil {
 		return CommandResult{}, err
 	}
 	defer removeCapture(stdout)
-	stderr, err := os.CreateTemp("", "quality-stderr-*")
+	stderr, err := os.CreateTemp(command.TempDir, "quality-stderr-*")
 	if err != nil {
 		return CommandResult{}, err
 	}
@@ -199,7 +201,7 @@ func (c Command) argv() ([]string, func(), error) {
 	if err != nil {
 		return nil, none, fmt.Errorf("command %s: %w", c.ID, err)
 	}
-	dir, err := os.MkdirTemp("", "quality-step-*")
+	dir, err := os.MkdirTemp(c.TempDir, "quality-step-*")
 	if err != nil {
 		return nil, none, err
 	}

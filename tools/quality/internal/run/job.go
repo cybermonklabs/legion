@@ -697,7 +697,7 @@ func (e *executor) script(js *jobState, s *Step, c Contexts, extraEnv map[string
 		fileCmd[name] = p
 	}
 	full := e.environment(js, s, actionPath, fileCmd, env, extraPath)
-	cmd := proc.Command{ID: res.Identity, Dir: wd, Shell: shell, Body: body, Env: full, Timeout: timeout}
+	cmd := proc.Command{ID: res.Identity, Dir: wd, Shell: shell, Body: body, Env: full, Timeout: timeout, TempDir: e.opts.TempDir}
 	if e.opts.RecordGroup != nil {
 		cmd.Started = func(pgid int) {
 			if err := e.opts.RecordGroup(pgid); err != nil {

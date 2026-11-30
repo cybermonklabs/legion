@@ -56,7 +56,7 @@ var runnerPath = []string{"/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/us
 
 // passed is the environment a step takes from this process: locale, identity, proxies and
 // certificates, which reach the network as this machine does and change no verdict.
-var passed = []string{"USER", "LOGNAME", "TMPDIR", "TZ", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR"}
+var passed = []string{"USER", "LOGNAME", "TZ", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR"}
 
 // hostOS is the operating system this process runs on.
 var hostOS = runtime.GOOS
@@ -247,6 +247,12 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 		return run.CIResult{}, err
 	}
 	baseEnv = append(baseEnv, "LANG=C.UTF-8", "QUALITY_PREPUSH_TOOL_CACHE="+cache.Dir, MissingEnv+"="+missingBin, gitx.RunTokenEnv+"="+token)
+	// The steps' TMPDIR, and the run's own captures and scripts, are the run's, beside the tree.
+	tmp := filepath.Join(inv, "tmp")
+	if err := os.MkdirAll(tmp, 0o755); err != nil {
+		return run.CIResult{}, err
+	}
+	baseEnv = append(baseEnv, "TMPDIR="+tmp)
 	runIncomplete := filepath.Join(inv, "run-incomplete")
 	if err := os.WriteFile(runIncomplete, nil, 0o644); err != nil {
 		return run.CIResult{}, err
@@ -272,7 +278,7 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 	started = true
 	res, err := run.ExecuteCI(ctx, plan, sel, run.ExecOptions{
 		Workspace: tree.Dir, Home: filepath.Join(filepath.Dir(tree.Dir), "home"), Out: inv, Jobs: jobs,
-		Path: []string{bin}, BasePath: basePath, BaseEnv: baseEnv,
+		Path: []string{bin}, BasePath: basePath, BaseEnv: baseEnv, TempDir: tmp,
 		Actions: actions, Secret: secret, Changed: changed, Log: stderr, RunIncomplete: runIncomplete, SelectOnly: o.selectOnly,
 		RecordGroup: tree.RecordGroup, RunToken: token,
 	})
