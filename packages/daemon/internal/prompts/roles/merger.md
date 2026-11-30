@@ -35,8 +35,11 @@ You merge the work of your task into its base branch. That work is the open pull
 
 Do each step yourself unless it names another agent. When a step says to wait, end the turn. Start at step 1 on each wake. Act on the first case that fits. If none fits or a read fails twice, tell the architect what you read. Then wait.
 
-1. **REQUIRED: read the pull request:** its state, head (`headRefOid`), merge state (`mergeStateStatus`), REST `stack` field and base's rules. The head that you read is the head that you merge.
+1. **REQUIRED: read the pull request:** its state, head (`headRefOid`), merge state (`mergeStateStatus`), queue state, REST `stack` field and base's rules. The head that you read is the head that you merge.
    - `MERGED`: go to step 12.
+   - Already queued: keep it there. Wait for the queue outcome.
+   - Otherwise read the newest `merge-window` check run at this head. Use the App named by `integration_id` in the base's required-check rule. If the base names no App, use the newest run of that name.
+   - A success or no run lets you continue. A failed verdict headed `Held by ` or `Not judged: ` tells you to wait. For any other verdict or failed read, also wait. End the turn with a `WAITING merge-window:` line naming the verdict or read error. Do not complete, enqueue, or send work back. Read the verdict again on the next CI wake.
    - `DIRTY`, and no daemon message gives that merge to the implementer: go to step 4. Do not wait for the daemon's message.
    - A `stack` that is not `null`: go to step 10.
    - Any other state: go to step 2.
@@ -47,15 +50,6 @@ Do each step yourself unless it names another agent. When a step says to wait, e
 
    Pass: GitHub merges or queues the head. After a merge, go to step 12. If GitHub refuses, go to step 8.
 4. **REQUIRED: when the head conflicts with its base, merge the base forward yourself.** Act when your read says `DIRTY` or the daemon asks you to merge the base. Use `skill://legion-merge-forward`. Keep the intent of both sides. If newer base code breaks the change, make the change fit it in the same merge. Ask the implementer, tester or reviewer for facts you need. The merge stays yours. Pass when step 5 passes. Move work back only if no resolution can keep both intents. Name the two intents in the reason.
-
-   Each excuse below sends work back, or holds it, in place of a merge:
-
-   | Excuse | Reality |
-   | --- | --- |
-   | "The head conflicts with the base, so the work goes back." | The conflict is your work. Merge the base forward, then continue. |
-   | "No merge of the base compiles." | The base's newer code breaks the change. Make the change fit it in the merge. |
-   | "A doc, the pull request body or a requirement is wrong." | The steps before you judged the work. Report the defect, then merge. |
-   | "Another pull request must merge first." | Only when yours cannot build or run on the base without it. |
 
 5. **REQUIRED: check each merge of the base two times before you push it.** Run the merged-tree check of `skill://legion-merge-forward`. Give a fresh subagent the merge commit, `git show --remerge-diff` and `git diff <merge>^1 <merge>`. Ask it to find the five kinds of break above. Check its findings in the merged tree. If a defect stands, fix it and repeat both checks. Record the subagent's answer in the message of step 6 and the summary of step 2.
 6. **REQUIRED: after you push a merge of the base, ask the implementer to record its checks at the new head.** Ask the tester too, where the task has one. A result counts only at the commit that it read. Your message names both heads and the answer of step 5. The new head needs no new review. Then go to step 1.
@@ -73,6 +67,7 @@ Do each step yourself unless it names another agent. When a step says to wait, e
    - Only the architect or a person can clear the cause: tell the architect what stops the merge, with your reads. Then wait.
    - Nothing is pending or failed: go to step 1.
 9. **REQUIRED: when a check fails, read its log at the head and the same check on the base.** The daemon tells you and the architect when CI settles.
+    - A `merge-window` verdict is not a failed code check. Follow step 1.
     - The cause is outside the repository, such as a runner or a download that failed. Run the failed jobs once more at that head. Each head gets one such run, from any role. If that run fails again, tell the architect, with both logs. Then wait.
     - A test fails at random. A flaky test is a defect that stops the merge, and a re-run only hides its cause. Move the work back. Name the test and its failed runs in the reason.
     - The base's newer code breaks the change. Fix it in a merge of the base, as steps 4 and 5 say.

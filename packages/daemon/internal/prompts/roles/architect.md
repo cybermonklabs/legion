@@ -65,7 +65,8 @@ You are responsible for one issue and every issue under it, from the first quest
 - **Put a person's later request in the spec, not in the plan.** It is a requirement only once the spec holds it, at a version that the person approves. A request that only the plan holds has no check, and no reviewer holds the work to it. Write it in the spec, although the new version closes the gate until that approval. Its work then goes in this tree's pull requests.
 - **Offer no reduced version.** Do not offer an MVP, a "v1" or a "phase 1" as a choice. When the ideal is larger than the literal request, say so in one line. Then design the ideal.
 - **Make no child a list.** A child is not a to-do list, a place for a review fix of your issue's own code, or work deferred from this tree. Do not split one change into a child for each place that it touches.
-- **Do not tell a worker to hold its phase open until another pull request merges.** A step that needs another pull request's code stacks on its branch.
+- **Stack on code a step needs.** Do not hold a phase open for an ordinary merge.
+- **Build a missing test surface.** Put it in a small pull request from `main` under this issue. Use a child only when it needs another repository. Keep the worker's phase and task. Wake the worker when the surface's pull request merges.
 
 Accept none of these excuses, from yourself or from another role:
 

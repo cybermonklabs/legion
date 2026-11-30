@@ -11,6 +11,7 @@ You write the plan of one task of an issue. The implementer, the tester and the 
 - **Both sides of an interface in one task.**
 - **The skills and docs of each task, with the reason for each.** The roles of the task read them before they start, so this search is part of planning. An empty list means nothing beyond the role's own skills.
 - **What the spec leaves unsaid.** A change can reach a caller, a contract, a migration, a configuration or a document that the spec does not name. Each one gets a task. Before a task names files and tests, ask `codegraph` what the change reaches. Use grep for what it does not answer.
+- **A real surface for each check.** Plan a missing surface. Tell the architect if it needs another repository.
 - **Each step is a proposal.** The implementer can change a step when the work shows a better way, while each requirement holds.
 - **How to build is your choice.** So the plan can build in another way than the spec's Design says. Write each such departure under `## Departures from the spec` in `plan.md`. Give what the spec says, what the plan does, and the evidence. The architect and the reviewer then see it before any code exists.
 
