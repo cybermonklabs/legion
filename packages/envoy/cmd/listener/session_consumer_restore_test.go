@@ -185,8 +185,12 @@ func TestASessionThatRacesADeleteThroughItsEntryWriteIsOfferedNothingItAcked(t *
 	rig := newRelayRig(t)
 	sessionID := "ses_entry_write_race_" + id.New()
 	agent := contracts.LegacyAgentSubject(sessionID)
-	hub := testnats.StartProxy(t, rig.url, testnats.ProxyLatency(sessionEntryWriteDelay))
-	slow, err := session.OpenSessionRegistry(t.Context(), testnats.Connect(t, hub.URL()), session.WithSessionReplicas(1))
+	hub := testnats.StartProxy(t, rig.url)
+	conn := testnats.Connect(t, hub.URL())
+	// The connection is made before its link slows, so its connect spends none of the server's auth
+	// timeout on the round trip (Proxy.SetLatency).
+	hub.SetLatency(sessionEntryWriteDelay)
+	slow, err := session.OpenSessionRegistry(t.Context(), conn, session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open the registry the entry write that races the delete is made through: %v", err)
 	}
