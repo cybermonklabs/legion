@@ -476,56 +476,101 @@ func (w *workflowRuntime) sweptHeadOwed(ctx context.Context, entry config.Verdic
 	return !owedWrites(decided, view, recorded).none(), nil
 }
 
-// openPullRequests is every open pull request of repository, read sweptPullsPerPage to a page
-// (openPullRequestsQuery) with token, with each author's last opinionated review where reviews is
-// set and each head's legion-verdict runs of the App and newest legion-verdict status, with the
-// queries it made and the points GitHub charged them. Before each query it makes none while
-// GitHub's GraphQL limit stands on repository's owner (verdictLimit). A page GitHub answers with
-// errors beside its data is taken, with each pull request an error names marked unread
-// (markRefused), so its head is read over REST, and logged with how many heads that is
-// (verdictSweptPageRefused). A pull request GitHub answered as null names nothing, so it is passed
-// over and logged (verdictSweptNull). A page whose list GitHub answered as null, or with no
-// repository in it, fails the read.
-func (w *workflowRuntime) openPullRequests(ctx context.Context, token string, repository ghrepo.Repository, reviews bool) (sweptListing, error) {
+// sweptCost is what GitHub charged one query of the sweep's paged reads (rateLimit.cost), which
+// each page of them carries.
+type sweptCost struct {
+	RateLimit *struct {
+		Cost int `json:"cost"`
+	} `json:"rateLimit"`
+}
+
+// charged is the points GitHub charged the query, 0 where its answer names none.
+func (c sweptCost) charged() int {
+	if c.RateLimit == nil {
+		return 0
+	}
+	return c.RateLimit.Cost
+}
+
+// sweptPageInfo is where a page of one of the sweep's paged reads ends, and whether another page
+// follows it.
+type sweptPageInfo struct {
+	HasNextPage bool   `json:"hasNextPage"`
+	EndCursor   string `json:"endCursor"`
+}
+
+// next is the cursor of the page after this one, nil after the last.
+func (p sweptPageInfo) next() *string {
+	if !p.HasNextPage {
+		return nil
+	}
+	cursor := p.EndCursor
+	return &cursor
+}
+
+// sweepPages reads query of repository a page at a time with token, variables being every variable
+// of it but $after, the cursor, which it adds: none for the first page, and then each page's end.
+// Before each query it makes none while GitHub's GraphQL limit stands on repository's owner
+// (verdictLimit), and it counts each query, and the points GitHub charged it, on listing. take is
+// handed each page with its query's error, keeps what the page holds, and answers the cursor of the
+// page after it, nil after the last, or the error that ends the read.
+func sweepPages[P interface{ charged() int }](ctx context.Context, w *workflowRuntime, token string, repository ghrepo.Repository,
+	query string, variables map[string]any, listing *sweptListing, take func(page P, err error) (*string, error)) error {
 	client := githubrest.Client{Token: token, API: githubrest.GraphQLEndpoint(w.githubAPI)}
-	var listing sweptListing
 	var after *string
 	for {
-		var page struct {
-			RateLimit *struct {
-				Cost int `json:"cost"`
-			} `json:"rateLimit"`
-			Repository *struct {
-				PullRequests struct {
-					PageInfo struct {
-						HasNextPage bool   `json:"hasNextPage"`
-						EndCursor   string `json:"endCursor"`
-					} `json:"pageInfo"`
-					Nodes []sweptPullRequest `json:"nodes"`
-				} `json:"pullRequests"`
-			} `json:"repository"`
-		}
 		if err := w.verdictLimit(repository.Owner(), githubrest.BudgetGraphQL); err != nil {
-			return listing, err
+			return err
 		}
+		variables["after"] = after
+		var page P
 		read, cancel := context.WithTimeout(ctx, issueRead)
-		err := client.GraphQL(read, openPullRequestsQuery, map[string]any{"owner": repository.Owner(), "name": repository.Name(), "after": after,
-			"reviews": reviews, "app": w.verdicts.appID, "check": verdict.CheckName}, &page)
+		err := client.GraphQL(read, query, variables, &page)
 		cancel()
 		listing.queries++
-		if page.RateLimit != nil {
-			listing.points += page.RateLimit.Cost
+		listing.points += page.charged()
+		next, err := take(page, err)
+		if err != nil || next == nil {
+			return err
 		}
+		after = next
+	}
+}
+
+// openPullRequestsPage is one page of openPullRequestsQuery's answer.
+type openPullRequestsPage struct {
+	sweptCost
+	Repository *struct {
+		PullRequests struct {
+			PageInfo sweptPageInfo      `json:"pageInfo"`
+			Nodes    []sweptPullRequest `json:"nodes"`
+		} `json:"pullRequests"`
+	} `json:"repository"`
+}
+
+// openPullRequests is every open pull request of repository, read sweptPullsPerPage to a page
+// (openPullRequestsQuery, sweepPages) with token, with each author's last opinionated review where
+// reviews is set and each head's legion-verdict runs of the App and newest legion-verdict status,
+// with the queries it made and the points GitHub charged them. A page GitHub answers with errors
+// beside its data is taken, with each pull request an error names marked unread (markRefused), so
+// its head is read over REST, and logged with how many heads that is (verdictSweptPageRefused). A
+// pull request GitHub answered as null names nothing, so it is passed over, counted and logged
+// (verdictSweptNull). A page whose list GitHub answered as null, or with no repository in it,
+// fails the read.
+func (w *workflowRuntime) openPullRequests(ctx context.Context, token string, repository ghrepo.Repository, reviews bool) (sweptListing, error) {
+	var listing sweptListing
+	err := sweepPages(ctx, w, token, repository, openPullRequestsQuery, map[string]any{"owner": repository.Owner(), "name": repository.Name(),
+		"reviews": reviews, "app": w.verdicts.appID, "check": verdict.CheckName}, &listing, func(page openPullRequestsPage, err error) (*string, error) {
 		var refused githubrest.GraphQLErrors
 		switch {
 		case errors.As(err, &refused) && page.Repository != nil && page.Repository.PullRequests.Nodes == nil:
-			return listing, fmt.Errorf("read the open pull requests of %s: GitHub answered a page's list as null: %w", repository, err)
+			return nil, fmt.Errorf("read the open pull requests of %s: GitHub answered a page's list as null: %w", repository, err)
 		case errors.As(err, &refused) && page.Repository != nil:
 			markRefused(page.Repository.PullRequests.Nodes, refused)
 		case err != nil:
-			return listing, fmt.Errorf("read the open pull requests of %s: %w", repository, err)
+			return nil, fmt.Errorf("read the open pull requests of %s: %w", repository, err)
 		case page.Repository == nil:
-			return listing, fmt.Errorf("read the open pull requests of %s: GitHub answered no repository", repository)
+			return nil, fmt.Errorf("read the open pull requests of %s: GitHub answered no repository", repository)
 		}
 		listed := page.Repository.PullRequests
 		answered := len(listed.Nodes)
@@ -538,69 +583,51 @@ func (w *workflowRuntime) openPullRequests(ctx context.Context, token string, re
 			w.log.Warn(verdictSweptPageRefused, "repository", repository.String(), "rest_heads", unread, "error", err)
 		}
 		listing.pulls = append(listing.pulls, nodes...)
-		if !listed.PageInfo.HasNextPage {
-			return listing, nil
-		}
-		cursor := listed.PageInfo.EndCursor
-		after = &cursor
-	}
+		return listed.PageInfo.next(), nil
+	})
+	return listing, err
 }
 
-// queueEntries is every entry of the merge queue of repository's default branch (mergeQueueQuery),
-// sweptEntriesPerPage to a page, read with token, the implement App's read token, which holds no
-// merge_queues permission and needs none: GitHub answered the queue's entries, with their group
-// commits and pull requests, to an App's token that held none. It adds its queries, and the points
-// GitHub charged them, to listing. Before each query it makes none while GitHub's GraphQL limit
-// stands on repository's owner (verdictLimit). A repository whose default branch has no merge queue
-// has no entry. A page GitHub answered with errors fails the read, which the next pass makes again:
-// an entry it left out is a group no write of this pass reaches.
+// mergeQueuePage is one page of mergeQueueQuery's answer.
+type mergeQueuePage struct {
+	sweptCost
+	Repository *struct {
+		MergeQueue *struct {
+			Entries struct {
+				PageInfo sweptPageInfo `json:"pageInfo"`
+				Nodes    []queueEntry  `json:"nodes"`
+			} `json:"entries"`
+		} `json:"mergeQueue"`
+	} `json:"repository"`
+}
+
+// queueEntries is every entry of the merge queue of repository's default branch (mergeQueueQuery,
+// sweepPages), sweptEntriesPerPage to a page, read with token, the implement App's read token,
+// which holds no merge_queues permission and needs none: GitHub answered the queue's entries, with
+// their group commits and pull requests, to an App's token that held none. It adds its queries,
+// and the points GitHub charged them, to listing. A repository whose default branch has no merge
+// queue has no entry. A page GitHub answered with errors fails the read, which the next pass makes
+// again: an entry it left out is a group no write of this pass reaches.
 func (w *workflowRuntime) queueEntries(ctx context.Context, token string, repository ghrepo.Repository, listing *sweptListing) ([]queueEntry, error) {
-	client := githubrest.Client{Token: token, API: githubrest.GraphQLEndpoint(w.githubAPI)}
 	var entries []queueEntry
-	var after *string
-	for {
-		var page struct {
-			RateLimit *struct {
-				Cost int `json:"cost"`
-			} `json:"rateLimit"`
-			Repository *struct {
-				MergeQueue *struct {
-					Entries struct {
-						PageInfo struct {
-							HasNextPage bool   `json:"hasNextPage"`
-							EndCursor   string `json:"endCursor"`
-						} `json:"pageInfo"`
-						Nodes []queueEntry `json:"nodes"`
-					} `json:"entries"`
-				} `json:"mergeQueue"`
-			} `json:"repository"`
-		}
-		if err := w.verdictLimit(repository.Owner(), githubrest.BudgetGraphQL); err != nil {
-			return nil, err
-		}
-		read, cancel := context.WithTimeout(ctx, issueRead)
-		err := client.GraphQL(read, mergeQueueQuery, map[string]any{"owner": repository.Owner(), "name": repository.Name(), "after": after}, &page)
-		cancel()
-		listing.queries++
-		if page.RateLimit != nil {
-			listing.points += page.RateLimit.Cost
-		}
-		switch {
-		case err != nil:
-			return nil, fmt.Errorf("read the merge queue of %s: %w", repository, err)
-		case page.Repository == nil:
-			return nil, fmt.Errorf("read the merge queue of %s: GitHub answered no repository", repository)
-		case page.Repository.MergeQueue == nil:
-			return entries, nil
-		}
-		listed := page.Repository.MergeQueue.Entries
-		entries = append(entries, listed.Nodes...)
-		if !listed.PageInfo.HasNextPage {
-			return entries, nil
-		}
-		cursor := listed.PageInfo.EndCursor
-		after = &cursor
+	err := sweepPages(ctx, w, token, repository, mergeQueueQuery, map[string]any{"owner": repository.Owner(), "name": repository.Name()}, listing,
+		func(page mergeQueuePage, err error) (*string, error) {
+			switch {
+			case err != nil:
+				return nil, fmt.Errorf("read the merge queue of %s: %w", repository, err)
+			case page.Repository == nil:
+				return nil, fmt.Errorf("read the merge queue of %s: GitHub answered no repository", repository)
+			case page.Repository.MergeQueue == nil:
+				return nil, nil
+			}
+			listed := page.Repository.MergeQueue.Entries
+			entries = append(entries, listed.Nodes...)
+			return listed.PageInfo.next(), nil
+		})
+	if err != nil {
+		return nil, err
 	}
+	return entries, nil
 }
 
 // markRefused marks unread each pull request of nodes, one page of the listing, that an error of
