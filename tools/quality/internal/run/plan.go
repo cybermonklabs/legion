@@ -217,6 +217,9 @@ const (
 // it ended.
 type StepResult struct {
 	Identity string `json:"identity"`
+	// Index is the step's place in its job's steps, from 0, or -1 for a step of a local action:
+	// CI's record of the job numbers its steps from 1, "Set up job" first.
+	Index    int    `json:"index"`
 	File     string `json:"file"`
 	Line     int    `json:"line"`
 	Job      string `json:"job"`

@@ -360,7 +360,7 @@ func (e *executor) step(js *jobState, s *Step, index int) {
 	js.mu.Unlock()
 	local.JobStatus, ci.JobStatus = status, status
 	key := js.n.key + "/" + stepKey(s)
-	res := StepResult{Identity: key, File: s.File, Line: s.Line, Job: js.n.display, Name: s.Display(), Class: string(s.Marker.Class), SelectedBy: "ci"}
+	res := StepResult{Identity: key, Index: index, File: s.File, Line: s.Line, Job: js.n.display, Name: s.Display(), Class: string(s.Marker.Class), SelectedBy: "ci"}
 	if !js.n.selectedCI {
 		res.SelectedBy = "lane"
 	}
@@ -889,7 +889,7 @@ func (e *executor) composite(js *jobState, call *Step, caller Contexts, res *Ste
 		if prepFailed != "" {
 			c.JobStatus = ResultFailure
 		}
-		child := StepResult{Identity: js.n.key + "/" + stepKey(call) + ">" + a.File + "#" + stepKey(s), File: s.File, Line: s.Line, Job: js.n.display, Name: s.Display(), Class: string(s.Marker.Class), SelectedBy: res.SelectedBy, Advisory: res.Advisory}
+		child := StepResult{Identity: js.n.key + "/" + stepKey(call) + ">" + a.File + "#" + stepKey(s), Index: -1, File: s.File, Line: s.Line, Job: js.n.display, Name: s.Display(), Class: string(s.Marker.Class), SelectedBy: res.SelectedBy, Advisory: res.Advisory}
 		run, err := Condition(s.If, c)
 		var effect stepEffect
 		switch {

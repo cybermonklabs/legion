@@ -179,9 +179,11 @@ func (e *executor) graph() ([]*node, error) {
 		var own []*node
 		for _, j := range wf.Jobs {
 			n := &node{key: prefix + wf.Path + "#" + j.ID, wf: wf, job: j, caller: caller, done: make(chan struct{}), needsDone: make(chan struct{}), inputsReady: make(chan struct{})}
-			n.display = j.ID
+			// GitHub names a job by its name:, else its id, and a called workflow's job after the
+			// job that calls it.
+			n.display = firstNonEmpty(j.Name, j.ID)
 			if caller != nil {
-				n.display = caller.display + " / " + j.ID
+				n.display = caller.display + " / " + n.display
 			}
 			byID[j.ID] = n
 			own = append(own, n)
@@ -628,7 +630,11 @@ func (e *executor) record(n *node, steps []*Step, status, reason string) {
 	for _, s := range steps {
 		switch {
 		case s.Marker.Class == ClassCheck || s.Marker.Class == ClassCompletion:
-			e.add(StepResult{Identity: n.key + "/" + stepKey(s), File: s.File, Line: s.Line, Job: n.display, Name: s.Display(), Class: string(s.Marker.Class), Status: status, Reason: reason})
+			index := s.Index
+			if s.Job == "" {
+				index = -1
+			}
+			e.add(StepResult{Identity: n.key + "/" + stepKey(s), Index: index, File: s.File, Line: s.Line, Job: n.display, Name: s.Display(), Class: string(s.Marker.Class), Status: status, Reason: reason})
 		case s.Action != nil && s.Marker.Class != ClassOutOfScope:
 			e.record(n, s.Action.Steps, status, reason)
 		}

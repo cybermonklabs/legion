@@ -1,0 +1,218 @@
+package prepush
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/legion/tools/quality/internal/proc"
+	"github.com/sjawhar/legion/tools/quality/internal/run"
+)
+
+// CIJob is one job of one attempt of a CI run, as GitHub's jobs API records it.
+type CIJob struct {
+	ID         int64    `json:"id"`
+	Name       string   `json:"name"`
+	Attempt    int      `json:"run_attempt"`
+	Conclusion string   `json:"conclusion"`
+	HeadSHA    string   `json:"head_sha"`
+	Steps      []CIStep `json:"steps"`
+}
+
+// CIStep is one step of a job's record: GitHub numbers them from 1, "Set up job" first, and a
+// local action is one step.
+type CIStep struct {
+	Number     int    `json:"number"`
+	Name       string `json:"name"`
+	Conclusion string `json:"conclusion"`
+}
+
+// ran reports whether CI ran the step: it ended in success or failure. A skipped step, one
+// cancelled before it started or one with no conclusion did not run, so it proves nothing.
+func (s CIStep) ran() bool {
+	return s.Conclusion == "success" || s.Conclusion == "failure"
+}
+
+// latest is each job's record from the last attempt that holds it.
+func latest(jobs []CIJob) map[string]CIJob {
+	out := map[string]CIJob{}
+	for _, j := range jobs {
+		if prev, ok := out[j.Name]; !ok || j.Attempt > prev.Attempt {
+			out[j.Name] = j
+		}
+	}
+	return out
+}
+
+// CompareParity holds a local run's checks and completions, each a step of a job (a local
+// action's own children are one step on CI's record), to the CI records of the same head: every
+// one CI's conditions selected ran here exactly where it ran in the pull request's run, with the
+// same verdict, and every one only the lane rewrite selected (a slow suite CI holds back on the
+// pull request) did not run in the pull request's run and did run in the full run. It returns
+// one line per disagreement; a local step that is incomplete, or a comparison of no step, is
+// UNKNOWN, never agreement.
+func CompareParity(local run.CIResult, pr, full []CIJob) []string {
+	prJobs, fullJobs := latest(pr), latest(full)
+	var findings []string
+	compared := 0
+	stepOf := func(jobs map[string]CIJob, r run.StepResult) (CIStep, bool) {
+		job, ok := jobs[r.Job]
+		if !ok {
+			return CIStep{}, false
+		}
+		for _, s := range job.Steps {
+			if s.Number == r.Index+2 {
+				return s, true
+			}
+		}
+		return CIStep{}, false
+	}
+	for _, r := range local.Steps {
+		if r.Index < 0 || (r.Class != string(run.ClassCheck) && r.Class != string(run.ClassCompletion)) {
+			continue
+		}
+		name := fmt.Sprintf("%s: %s (step %d)", r.Job, r.Name, r.Index+2)
+		ranHere := r.Status != run.StepNotApplicable
+		ci, onCI := stepOf(prJobs, r)
+		if onCI && !sameStep(r, ci) {
+			findings = append(findings, fmt.Sprintf("%s: CI's record names step %d %q, not this step", name, ci.Number, ci.Name))
+			continue
+		}
+		compared++
+		ranOnCI := onCI && ci.ran()
+		switch {
+		case r.Status == run.StepIncomplete:
+			findings = append(findings, fmt.Sprintf("%s: UNKNOWN: the local run could not complete it (%s)", name, r.Reason))
+		case r.SelectedBy == "lane" && ranHere:
+			if ranOnCI {
+				findings = append(findings, fmt.Sprintf("%s: only the lane rewrite selected it here, and CI held it back yet ran it", name))
+				continue
+			}
+			if full == nil {
+				findings = append(findings, fmt.Sprintf("%s: the lane rewrite selected it, and there is no full run to show CI runs it", name))
+				continue
+			}
+			f, ok := stepOf(fullJobs, r)
+			if !ok || !f.ran() {
+				findings = append(findings, fmt.Sprintf("%s: the lane rewrite selected it, and the full run did not run it", name))
+				continue
+			}
+			findings = append(findings, verdictFinding(name, r, f)...)
+		case ranHere && !ranOnCI:
+			findings = append(findings, fmt.Sprintf("%s: the local run ran it and CI did not (%s)", name, conclusion(onCI, ci)))
+		case !ranHere && ranOnCI:
+			findings = append(findings, fmt.Sprintf("%s: CI ran it and the local run did not (%s)", name, r.Reason))
+		case ranHere:
+			findings = append(findings, verdictFinding(name, r, ci)...)
+		}
+	}
+	if compared == 0 {
+		findings = append(findings, "UNKNOWN: no step of the local run was held to CI's record, so nothing was compared")
+	}
+	return findings
+}
+
+func conclusion(onCI bool, s CIStep) string {
+	if !onCI {
+		return "CI's record holds no such step or job"
+	}
+	if s.Conclusion == "" {
+		return "its record has no conclusion"
+	}
+	return "its conclusion is " + s.Conclusion
+}
+
+// verdictFinding compares a step both ran: passed and success, failed and failure. A report-only
+// step's verdict is not compared: CI's record keeps its outcome under a successful conclusion.
+func verdictFinding(name string, r run.StepResult, ci CIStep) []string {
+	if r.Advisory {
+		return nil
+	}
+	if (r.Status == run.StepPassed) != (ci.Conclusion == "success") {
+		return []string{fmt.Sprintf("%s: %s here and %s on CI", name, r.Status, ci.Conclusion)}
+	}
+	return nil
+}
+
+// sameStep reports whether CI's record of a step is the local step: the same name where the
+// step has one. A step with no name is "Run <its command or action>" on CI, and its local name
+// is its id or its index, so only its number holds it.
+func sameStep(r run.StepResult, ci CIStep) bool {
+	_, local, _ := strings.Cut(r.Name, "/")
+	if strings.HasPrefix(ci.Name, "Run ") && !strings.Contains(local, " ") {
+		return true
+	}
+	return local == ci.Name
+}
+
+// ReadRunJobs is every job of every attempt of the CI run id of repo, through gh, each page of
+// each attempt: actions/runs/<id>/attempts/<n>/jobs, 100 a page.
+func ReadRunJobs(ctx context.Context, gh, repo string, id int64) ([]CIJob, error) {
+	var meta struct {
+		Attempts int    `json:"run_attempt"`
+		HeadSHA  string `json:"head_sha"`
+		Event    string `json:"event"`
+	}
+	if err := ghJSON(ctx, gh, fmt.Sprintf("repos/%s/actions/runs/%d", repo, id), &meta); err != nil {
+		return nil, err
+	}
+	var all []CIJob
+	for attempt := 1; attempt <= meta.Attempts; attempt++ {
+		for page := 1; ; page++ {
+			var body struct {
+				Total int     `json:"total_count"`
+				Jobs  []CIJob `json:"jobs"`
+			}
+			if err := ghJSON(ctx, gh, fmt.Sprintf("repos/%s/actions/runs/%d/attempts/%d/jobs?per_page=100&page=%d", repo, id, attempt, page), &body); err != nil {
+				return nil, err
+			}
+			all = append(all, body.Jobs...)
+			if len(body.Jobs) < 100 || page*100 >= body.Total {
+				break
+			}
+		}
+	}
+	if len(all) == 0 {
+		return nil, fmt.Errorf("UNKNOWN: run %d of %s holds no job in any of its %d attempts", id, repo, meta.Attempts)
+	}
+	return all, nil
+}
+
+// mergeLine is what actions/checkout prints for a pull request's merge: HEAD is now at <C>
+// Merge <H> into <T>.
+var mergeLine = regexp.MustCompile(`HEAD is now at [0-9a-f]+ Merge ([0-9a-f]{40}) into ([0-9a-f]{40})`)
+
+// ReadMergeTarget is the target T a pull request run's merge was built on, read from the log of
+// its job named job: the line actions/checkout prints.
+func ReadMergeTarget(ctx context.Context, gh, repo string, jobs []CIJob, job string) (head, target string, err error) {
+	j, ok := latest(jobs)[job]
+	if !ok {
+		return "", "", fmt.Errorf("the run holds no job %s", job)
+	}
+	res, err := proc.RunCommand(ctx, proc.Command{ID: "gh job log", Args: []string{gh, "api", fmt.Sprintf("repos/%s/actions/jobs/%d/logs", repo, j.ID)}, Timeout: 2 * time.Minute})
+	if err != nil {
+		return "", "", err
+	}
+	if res.ExitCode != 0 || res.Incomplete != "" {
+		return "", "", fmt.Errorf("the log of job %s could not be read: %s%s", job, res.Incomplete, lastLines(res.Stderr, 3))
+	}
+	m := mergeLine.FindStringSubmatch(res.Stdout)
+	if m == nil {
+		return "", "", fmt.Errorf("UNKNOWN: the log of job %s names no merge actions/checkout made", job)
+	}
+	return m[1], m[2], nil
+}
+
+// parityRun is the JSON shape of a jobs record kept as evidence.
+type parityRun struct {
+	Run  int64   `json:"run"`
+	Jobs []CIJob `json:"jobs"`
+}
+
+func evidence(id int64, jobs []CIJob) []byte {
+	raw, _ := json.MarshalIndent(parityRun{Run: id, Jobs: jobs}, "", "  ")
+	return raw
+}
