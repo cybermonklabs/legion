@@ -3525,6 +3525,14 @@ test("a reply under a resolved question stands under the question at every width
       `${at} the reply was sent with ask_id ${askId}, not the question's ${questionId}`
     ).toBe(questionId);
     const stored = await commentWithBody(seeded.key, undefined, words);
+    // The send lands the reader on their reply once the read that draws it answers (R16,
+    // `IssueTree.tsx`): the page unfolds the reply's branch itself and focuses its row. So
+    // wait for that landing before the row opens branches of its own. A press made while the
+    // landing unfolds the same branch waits for a control that the landing took away.
+    await expect(
+      nodeRow(page, stored.id).first(),
+      `${at} the send did not land the focus on the reply's row`
+    ).toBeFocused();
     // A resolved question is no path to anything open, so its branch is folded, and a phone
     // draws what lies a level below its row as one line counting it: both are opened, as part
     // L's row opens them, before the reply's place is read.
