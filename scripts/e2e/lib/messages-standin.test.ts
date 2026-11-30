@@ -71,7 +71,7 @@ let standin: Standin;
 let scripted: Standin;
 beforeAll(async () => {
   writeFileSync(keyFile, `${key}\n`, { mode: 0o600 });
-  // A scripted stand-in, as lib/plugin-smoke-model.ts and its siblings are: one that calls the
+  // A scripted stand-in, as lib/session-delivery-model.ts is: one that calls the
   // offered exec_command, then answers with the tool result the next request carries.
   const module = join(dir, "scripted-model.ts");
   writeFileSync(

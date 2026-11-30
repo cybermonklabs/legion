@@ -507,8 +507,8 @@ func (r *leftSessionClaimsLive) dispatchHolder(key string) *scratchActor {
 // ---- the Envoy listener the run starts ----------------------------------------------------------
 //
 // The run starts the listener this checkout builds as approved-version-news's part two starts it
-// beside each of its runs (approved_version_news_sessions_setup_live_test.go, still built with
-// `-tags e2e`), which takes these helpers from here.
+// beside each of its runs (approved_version_news_sessions_live_test.go); part two and its setup
+// (approved_version_news_sessions_setup_live_test.go) take these helpers from here.
 
 // startSessionsListener starts the Envoy listener from the checkout on natsURL, serving on a
 // loopback port held for it (ENVOY_LISTEN_FD), and waits for its /healthz to answer healthy. Its
@@ -542,15 +542,11 @@ func startSessionsListener(t *testing.T, logs, natsURL string) string {
 	return base
 }
 
-// sessionsLog is the file name in the evidence directory, appended to, with also when it is not
-// nil.
+// sessionsLog is the file name in the evidence directory, appended to (evidenceFile), with also
+// when it is not nil.
 func sessionsLog(t *testing.T, logs, name string, also io.Writer) io.Writer {
 	t.Helper()
-	file, err := os.OpenFile(filepath.Join(logs, name), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		t.Fatalf("open %s: %v", name, err)
-	}
-	t.Cleanup(func() { file.Close() })
+	file := evidenceFile(t, filepath.Join(logs, name))
 	if also == nil {
 		return file
 	}
@@ -580,15 +576,9 @@ func startSessionsProcess(t *testing.T, what string, command *exec.Cmd) {
 	})
 }
 
-// sessionsAwait polls ready every 250 ms until it holds, and fails the test naming what after
-// within.
+// sessionsAwait polls ready every 250 ms until it holds, and fails the test naming what and
+// within once within has passed (testwait.WithinPolling).
 func sessionsAwait(t *testing.T, what string, within time.Duration, ready func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(within)
-	for !ready() {
-		if time.Now().After(deadline) {
-			t.Fatalf("waited %s for %s", within, what)
-		}
-		time.Sleep(250 * time.Millisecond)
-	}
+	testwait.WithinPolling(t, within, 250*time.Millisecond, fmt.Sprintf("%s within %s", what, within), ready)
 }

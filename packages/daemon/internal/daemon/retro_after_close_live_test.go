@@ -352,17 +352,6 @@ func (a *retroAgent) answer() {
 	a.send(shimwire.Raw{Type: "message_end", JSON: frame})
 }
 
-// reportIdle posts the turn-end activity report saying no background work runs, as pi-legion posts
-// before agent_end, so the next phase's adoption does not hold on an unreported turn.
-func (a *retroAgent) reportIdle() {
-	if status, body := a.r.d.request(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
-		ClaimToken: a.token, SessionID: a.session, Secret: a.secret,
-		Activity: claim.SessionActivity{At: time.Now().UTC()},
-	}, false); status != http.StatusNoContent {
-		a.r.t.Fatalf("report %s's turn-end activity = %d %s, want 204", a.token, status, body)
-	}
-}
-
 // endTurn ends every turn a prompt started: the turn-end activity report, the agent_end, and the
 // result of each prompt.
 func (a *retroAgent) endTurn() {
@@ -373,7 +362,7 @@ func (a *retroAgent) endTurn() {
 	if len(open) == 0 {
 		return
 	}
-	a.reportIdle()
+	a.r.d.reportTurnEnd(a.token, a.session, a.secret)
 	a.send(shimwire.AgentEnd{})
 	for _, id := range open {
 		a.send(shimwire.PromptResult{ID: id, AgentInvoked: true})
@@ -441,7 +430,7 @@ func (a *retroAgent) beginOwnTurn() {
 func (a *retroAgent) endOwnTurn() {
 	a.r.t.Helper()
 	a.answer()
-	a.reportIdle()
+	a.r.d.reportTurnEnd(a.token, a.session, a.secret)
 	a.mu.Lock()
 	a.inTurn = false
 	a.mu.Unlock()
@@ -464,13 +453,11 @@ func (r *retroLive) plan(key string) {
 	planner.endTurn()
 }
 
-// until waits up to retroWait for cond to hold, and fails the test with what it waited for
-// otherwise.
+// until waits up to retroWait for cond to hold, asking every retroPoll, and fails the test with
+// what it waited for and that bound otherwise (testwait.WithinPolling).
 func (r *retroLive) until(what string, cond func() bool) {
 	r.t.Helper()
-	if !testwait.Holds(retroWait, retroPoll, cond) {
-		r.t.Fatalf("%s: not within %s", what, retroWait)
-	}
+	testwait.WithinPolling(r.t, retroWait, retroPoll, fmt.Sprintf("%s within %s", what, retroWait), cond)
 }
 
 // newKey is the key of the next issue the proof makes.

@@ -75,7 +75,8 @@ nothing.
 Nine Go families, each one a restore step of ci.yaml's run names, keyed on the runner's
 architecture and on the Go version the family's own module installs (go-envoy-infra on the hash
 of its module files too, for the reason its job gives): go-notices (lint's notices step),
-go-daemon (typecheck, daemon-go, plugin-pack, step-models-chain and pi-legion), go-envoy
+go-daemon (typecheck, daemon-go, plugin-pack, step-models-chain, daemon-live, agent-harness and
+pi-legion), go-envoy
 (envoy-go-build, envoy-go-checks, listener-server-change, envoy-e2e-local, envoy-session-stall
 and envoy-refill, and the embedder job of .github/workflows/dispatch-browser.yaml), go-envoy-test
 (envoy-go,
@@ -106,8 +107,9 @@ objects. So each family is filled on every architecture one of its readers runs 
 leg per runner: go-notices and go-envoy-race on ubuntu-24.04-arm alone, where lint and the race
 lane run; go-daemon, go-envoy, go-envoy-test and go-envoy-infra on ubuntu-24.04-arm and on
 ubuntu-24.04 both, since each has a reader on each (typecheck and the envoy lanes but one on the
-first; daemon-go, plugin-pack, step-models-chain, pi-legion, envoy-go-build, envoy-go-checks,
-envoy-go-claim-model, the browser lane, the two-build jobs and the release builds on the second);
+first; daemon-go, plugin-pack, step-models-chain, pi-legion, daemon-live, agent-harness,
+envoy-go-build, envoy-go-checks, envoy-go-claim-model, the browser lane, the two-build jobs and the
+release builds on the second);
 and go-envoy-smoke, go-envoy-darwin-vet and go-browser-binaries on ubuntu-24.04 alone, where
 envoy-smoke, envoy-go-build and the binaries job run. A leg builds what that
 runner's readers build and no more: go-daemon's arm64 reader is typecheck alone, so its arm64 leg

@@ -26,9 +26,10 @@ name: Dispatch browser nightly
 
 on:
   schedule:
-    # Nightly, hours from codeql.yaml's weekly 04:17, the repository's other schedule: a full lane
-    # takes its shard machines, three alone machines and a two-process machine at once, and two
-    # scheduled runs starting together would queue behind each other for the account's runners.
+    # Nightly, hours from the repository's two other schedules, codeql.yaml's weekly 04:17 and
+    # dispatch-unit-repeat.yaml's Saturday 09:23: a full lane takes its shard machines, three alone
+    # machines and a two-process machine at once, and two scheduled runs starting together would
+    # queue behind each other for the account's runners.
     - cron: "17 2 * * *"
     # The re-record job below, at an hour of its own and away from the full lane's: the two
     # share this workflow's concurrency group, so a second cron at 02:17 would queue behind a

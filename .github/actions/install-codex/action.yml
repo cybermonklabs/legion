@@ -2,13 +2,16 @@ name: Install the pinned Codex CLI
 description: >-
   Installs the @openai/codex release .codex-pin pins (the repository's one copy of the pin, an npm
   version on one line) with Bun into the runner's temporary directory, and exports the path of its
-  native binary as LEGION_TEST_CODEX for the test that runs it
-  (packages/claude-envoy/tests/codex-real.test.ts), which refuses on GitHub Actions without one.
+  native binary as LEGION_TEST_CODEX for scripts/e2e/nats-callout-sessions.sh, which refuses to
+  run without one. Its one caller is .github/actions/agent-harness/install, in the
+  nats-callout-sessions leg of ci.yaml's agent-harness job, the leg that runs that script.
   The native binary, not the package's bin/codex.js: that is a Node process that runs the native
-  one as its child, and the test finds the session record under the process it started, where the
-  plugin's hooks write it under their own parent, the native codex. `bun add` rather than `bunx`,
-  as install-claude-code installs Claude Code, so the binary has a path the job names. Needs the
-  repository checked out and Bun on PATH (.github/actions/setup-bun).
+  one as its child. The script asks for the native codex, as
+  packages/claude-envoy/tests/codex-real.test.ts does on a dev box: that test finds the session
+  record under the process it started, where the plugin's hooks write it under their own parent,
+  the native codex. `bun add` rather than `bunx`, as install-claude-code installs Claude Code, so
+  the binary has a path the job names. Needs the repository checked out and Bun on PATH
+  (.github/actions/setup-bun).
 runs:
   using: composite
   steps:

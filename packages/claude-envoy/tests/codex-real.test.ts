@@ -7,7 +7,9 @@
 // question runs in an ephemeral fork with the plugin off.
 //
 // `LEGION_TEST_CODEX` names the binary (`~/.local/bin/codex` on a dev box); without it the file
-// skips, and nothing in CI installs Codex. Measured on Codex CLI 0.154.0.
+// skips, as it does in the claude-envoy CI job, which sets none. The agent-harness job's
+// nats-callout-sessions leg installs Codex (.github/actions/install-codex) for
+// scripts/e2e/nats-callout-sessions.sh, not for this test. Measured on Codex CLI 0.154.0.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"

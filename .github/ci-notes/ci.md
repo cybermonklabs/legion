@@ -1335,7 +1335,7 @@ setup-go caches nothing here (`cache: false` on every step, the two check action
 included). The jobs that cache Go restore, in steps of their own, one of the families below with
 actions/cache/restore: go-daemon (typecheck, daemon-go, plugin-pack — which compiles internal/daemon's
 test binary with no race detector — step-models-chain, which compiles that
-package's test binary under the `e2e` tag, and pi-legion; the test job restored
+package's test binary under the `e2e` tag, pi-legion, daemon-live and agent-harness; the test job restored
 it while it ran the daemon's Go suite and does not now), go-docs (docs, and the build job
 of docs-pages.yaml, which saves it), go-envoy (envoy-e2e-local, envoy-session-stall and
 envoy-refill, which build the same listener and natsd, listener-server-change and
@@ -3078,10 +3078,10 @@ env). In envoy-go-checks they are queued right after the Go cache restore and th
 (the cluster test's nats.yaml render runs that helm, and a pooled harness takes the PATH of the
 step that queued it), longest first. Two plain steps stand after the fourth harness's step, when
 the first four hold every slot: the one that generates en_US.UTF-8 where the runner lacks it, and
-the one that pulls the Compose 2.12.2 image the deploy tests take. envoy-session-stall queues its
-fourteen stack suites the same way, after the contracts build they all import and the build of the
-Go commands they build that the go-envoy entry does not hold
-(#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack).
+the one that pulls the Compose 2.12.2 image the deploy tests take. envoy-session-stall's two legs
+queue their fourteen stack suites the same way, each leg its own, after the contracts build they
+all import and, in the leg whose suites build them, the build of the Go commands that the go-envoy
+entry does not hold (#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack).
 
 Each job that queues harnesses also keeps a record of when each line of each harness's log was
 written. GitHub stamps a job's log by the line, and a pooled harness's log reaches GitHub only
@@ -3150,7 +3150,7 @@ which no job of this router ran (dispatch://INFRA-5797). They run here by name, 
 under .github/scripts/go-test.sh, and the daemon-go race step, which runs their package, skips
 them by name: ci_job_reads.py builds the run and the skip from the one list, holds each step to
 the text it builds, and refuses at import a name the package no longer declares and a second test
-in one of their files (hold_daemon_live_tests), so a rename cannot move a test back into
+in one of their files (hold_live_tests), so a rename cannot move a test back into
 daemon-go. The job is written in ci.yaml itself, as test-reach is, since ci.yaml calls as many
 reusable workflows as .github/scripts/check-workflow-files.sh allows
 (#two-jobs-that-call-one-file): its checkout, .github/actions/ci-postgres, which starts its
@@ -3227,7 +3227,7 @@ each is there.
   `legion` and packs both Oh My Pi plugins from this checkout. The daemon-go race step, which
   runs their package, skips them by name, its `-skip` built from the same list, and
   ci_job_reads.py refuses at import a name the package no longer declares and a second test in one
-  of their files (hold_agent_harness_pane_tests). The leg needs the NATS image of
+  of their files (hold_live_tests). The leg needs the NATS image of
   internal/testnats, pulled first, jj, which the daemon refuses to start without, Oh My Pi, Bun
   and the frozen install, and gotestsum.
 - tmux-scripts runs scripts/e2e/clean-session-stop-tmux.sh: a role whose agent is killed under
@@ -3256,9 +3256,10 @@ There are four legs, not fewer. The source branch (cybermonklabs/legion#4397) me
 drivers' tests at 2.90, 1.83 and 2.38 minutes, envoy-session-delivery.sh at 4.03 minutes, which
 session-scripts runs three times, nats-callout-sessions.sh's leg at 4.62 minutes, and
 clean-session-stop-tmux.sh at 0.39 minutes (dispatch://INFRA-3411's test-value table). The
-clean stop would fit beside the Codex sessions under the 18 minutes a leg may take, but each of
-the three scripts names in its own header the leg that runs it, and a leg of its own keeps one
-script's failure off the other's check run.
+clean stop would fit beside the Codex sessions under the 18 minutes that dispatch://INFRA-3411's
+R10 allows a leg at the 90th percentile of its runs (the legs' timeout-minutes, 40, 20, 30 and 25,
+are longer), but each of the three scripts names in its own header the leg that runs it, and a leg
+of its own keeps one script's failure off the other's check run.
 
 Its filter is internal/daemon's test closure with what its test files' //ci: lines declare, and
 what the legs read beyond it, declared on .github/ci-gates/agent-harness.py: the pane drivers'
@@ -4150,8 +4151,8 @@ the listener's live window, gone horizon and reap interval): as one step after a
 thirteen were 628 s of the job's 673 s median (31 green merge-group jobs, runs 46065919629 to
 46103162044, 2026-11-27 and 28), and over the ten of them that ran on 2026-11-27 the runner's
 four cores were 9.6 to 10.5 % busy (vmstat every 5 s, four jobs of probe run 46024057392). So
-the job queues them through the harness pool (#the-harness-pool), and its wait step is their
-verdict.
+each leg queues its suites through the harness pool (#the-harness-pool), and the leg's wait step
+is their verdict.
 
 The go-envoy entry holds no objects of ./cmd/dispatch, of the NATS auth service or of the four
 commands the CI-result stack builds (./cmd/cipherd, ./cmd/dev-oidc-issuer, ./cmd/dev-proxy-stands
@@ -4175,6 +4176,26 @@ the CI-result suite 56.3 s, queued after claude-envoy's stall, and the role topi
 refused result 17.0 s, queued after the comment mention. The result-role suite joined the job
 after that job and has no wall measured in the pool yet; it is queued last, after the
 moved-approval advice, the suite whose rows it is built like.
+
+The suites run in two legs, because one job of all fourteen ran past the 5 minutes R5 of
+dispatch://INFRA-5794/spec#b-r5 sets for envoy-session-stall: 4.65 to 5.28 minutes over six runs
+at fb7cde5c (pull-request runs 46434636490, 46486114153, 46486125202 and 46486137338; every-job
+runs 46436090694 and 46482591324), 5.28 at the 90th percentile. Of each job's 4.7 to 5.2
+minutes, the rig before the first suite took 117 to 143 s, 77 to 83 s of it the build of the six
+Go commands, and the pool 156 to 164 s, its four longest suites side by side and the other ten
+waiting 78 to 154 s for a core. The suites' walls in the pool, the median of those six jobs: the
+smoke 120.7 s, envoy-client's NATS stall 107.3 s, the session state rig 88.4 s, claude-envoy's
+stall 77.2 s, the CI-result suite 54.6 s, pi-envoy's stall 32.0 s, the broker credential tests
+29.7 s, the comment mention 19.0 s, the role topics 18.1 s, the refused result 16.4 s, the
+design-gate advice 13.8 s, the keyed resend 12.5 s, the moved-approval advice 11.9 s and the
+result-role suite 9.6 s. Leg 1 holds the six suites that start only test/envoy-stack.ts's
+listener and natsd (the smoke, the three stalls of the client, claude-envoy and pi-envoy, the
+session state rig and the role topics), which the go-envoy cache builds, so it skips the build of
+the six commands: its four longest fill the runner's four cores and the two others the cores the
+shorter free, about 121 s of pool after a rig of about 40 s. Leg 2 holds the eight that start a
+Dispatch server, the NATS auth service or the CI-result stack, and alone pays that build, about
+80 s, before about 60 s of pool. Each suite is in exactly one leg, by its step's
+`if: matrix.leg`, and each leg queues its own longest first.
 
 ## What the refill live proof shows
 

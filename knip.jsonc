@@ -139,10 +139,7 @@
         "scripts/role-takeover/listener-proxy.ts",
         "scripts/role-takeover/omp-client.ts",
         // scripts/e2e/lib/codex-host.sh, at the repository root.
-        "scripts/role-takeover/codex-client.ts",
         "scripts/role-takeover/codex-probe.ts",
-        // scripts/smoke-registration-stall.sh.
-        "scripts/stall-fixture.ts",
         // Run as processes by extensions/envoy-relay-socket.test.ts, extensions/envoy.test.ts and
         // extensions/stopping-session.test.ts.
         "test/relay-session-process.ts",
@@ -152,8 +149,6 @@
     },
     "packages/pi-legion": {
       "entry": [
-        // scripts/e2e/refusal-fallback-omp.sh, at the repository root.
-        "scripts/refusal-fallback-pane.ts",
         // scripts/skill-scenarios/rig.sh.
         "scripts/skill-scenarios/worker-pane.ts",
         "scripts/skill-scenarios/gh-standin.ts",
@@ -162,9 +157,7 @@
         // scripts/skill-scenarios/dispatch-proxy.test.ts runs it as a process.
         "scripts/skill-scenarios/dispatch-proxy.ts",
         // src/host-stop.test.ts runs it as a process.
-        "test/host-stop-pane.ts",
-        // scripts/e2e/register-gate-basis.sh, at the repository root.
-        "test/register-gate-basis-driver.ts"
+        "test/host-stop-pane.ts"
       ]
     },
     "packages/envoy-client": {

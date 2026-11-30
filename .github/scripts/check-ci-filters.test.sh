@@ -7234,6 +7234,54 @@ run_generate "$root"
 check "the generation computes the filter" "$(computed_app)"
 check "and so it does where the step runs in the module and its Run names another directory" "$(selects app tools/notes.txt)"
 
+# Rule 27 counts what a gate holds as gate_read_sets does: a go command this check does not reduce
+# holds every file under a Go module's directory but those of the modules it leaves out
+# (modules_left_out: the steps after the command's are not among what can move it), so a test of
+# an own-workspace module that another Run of the gate compiles
+# still names, in a //ci: line, a file of its module outside its package that no package of the
+# gate holds: the filter leaves that file out, and a change to it would start no job that runs
+# the test. Counted as every module's tree, as before main's #6297 left such modules out of the
+# fallback, the read passed with no line.
+echo "case: rule 27 holds a read inside an own-workspace module that an unreduced command leaves out"
+root=$(fixture own-workspace-rule27)
+own_workspace_tree "$root" mod
+mkdir -p "$root/tools/lib" "$root/tools/assets"
+printf 'package lib\n' > "$root/tools/lib/lib.go"
+echo '{}' > "$root/tools/assets/data.json"
+cat > "$root/tools/lib/lib_test.go" <<'GO'
+package lib
+
+import (
+	"os"
+	"testing"
+)
+
+func TestAssets(t *testing.T) {
+	if _, err := os.ReadFile("../assets/data.json"); err != nil {
+		t.Fatal(err)
+	}
+}
+GO
+cat > "$root/.github/ci-gates/app.py" <<'PY'
+GATE = gate("app", "app", runs=[
+    run("tools", ["./..."], at("app", "Test the tools") + ": go test ./...", step="Test the tools", text="go test ./..."),
+    run("mod", ["./..."], at("app", "Test the app") + ": go test ./...", step="Test the app", text="go test ./..."),
+], reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition")])
+PY
+replace "$root/.github/workflows/ci.yaml" $'      - name: Test the app\n        run: go test ./cmd/app ./lib\n        working-directory: mod' \
+  $'      - name: Test the app\n        run: go test ./... | tee out\n        working-directory: mod\n      - name: Test the tools\n        run: go test ./...\n        working-directory: tools'
+run_check "$root"
+check "a read the unreduced command's fallback leaves out, and no //ci: line names, fails" "$(is "$status" 1)"
+check "naming the test file and the path" \
+  "$(contains "$out" '::error file=tools/lib/lib_test.go::tools/lib/lib_test.go reads tools/assets/data.json through "../assets/data.json", outside its package tools/lib')"
+replace "$root/tools/lib/lib_test.go" $'package lib\n\nimport (' \
+  $'package lib\n\n//ci:reads tools/assets/data.json TestAssets reads ../assets/data.json\n\nimport ('
+run_check "$root"
+check "the check passes once a //ci:reads line names it" "$(is "$status" 0)"
+run_generate "$root"
+check "the generation computes the filter" "$(computed_app)"
+check "and the filter then selects the file" "$(selects app tools/assets/data.json)"
+
 echo "case: a hand glob whose but leaves out an own-workspace module stays as written"
 root=$(fixture own-workspace-hand-glob)
 own_workspace_tree "$root" mod

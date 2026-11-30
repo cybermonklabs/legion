@@ -503,7 +503,7 @@ done
 [[ $heartbeat_ms =~ ^[1-9][0-9]*$ ]] ||
   fail "CLEAN_SESSION_STOP_HEARTBEAT_MS is '$heartbeat_ms'; it must be a positive whole number of milliseconds"
 [ -n "$pg_dsn" ] ||
-  fail "LEGION_TEST_PG_DSN is required: a loopback PostgreSQL the run creates the daemon's own database in (the agent-harness job's service in CI)"
+  fail "LEGION_TEST_PG_DSN is required: a loopback PostgreSQL the run creates the daemon's own database in (in CI, the one a step of the agent-harness job starts with .github/actions/ci-postgres)"
 case $pg_dsn in
   postgres://* | postgresql://*) ;;
   *) fail "LEGION_TEST_PG_DSN must be a postgres:// or postgresql:// URL" ;;

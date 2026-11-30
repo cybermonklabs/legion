@@ -478,8 +478,10 @@ COMMAND_PLACE = (
 )
 SOURCED = r"(?:^|[\s;&|\"'])(?:source|\.)\s+[\"']?(?:.*/)?"
 ASSIGNED = r"(?:^|[\s;&|])[A-Za-z_]\w*=.*/"
-# A local action, at the root of the checkout or of another checkout inside it (`./base/`).
-LOCAL_ACTION = re.compile(r"^\./(?:[^/]+/)*\.github/actions/([^/]+)/?$")
+# A local action, at the root of the checkout or of another checkout inside it (`./base/`), and
+# nested in .github/actions as deep as it lies: the group is its directory under .github/actions.
+LOCAL_ACTION = re.compile(r"^\./(?:[^/]+/)*\.github/actions/((?:[^/]+/)*[^/]+)/?$")
+ACTIONS = Path(".github/actions")
 
 
 def runs_any(text: str, names: set[str]) -> list[str]:
@@ -498,10 +500,10 @@ def runs_any(text: str, names: set[str]) -> list[str]:
 
 def helper_reachers() -> tuple[set[str], set[str]]:
     """The basenames of the scripts of .github/scripts that reach HELPER, HELPER itself among
-    them, and the names of the actions of .github/actions whose steps' `run:` reaches one: a
-    script reaches it when a line of it runs or sources HELPER or a script that does
-    (runs_any), followed until nothing more joins. Test files and their libraries run no step's
-    API call and are left out."""
+    them, and the directories under .github/actions (`agent-harness/install` for a nested one) of
+    the actions whose steps' `run:` reaches one: a script reaches it when a line of it runs or
+    sources HELPER or a script that does (runs_any), followed until nothing more joins. Test files
+    and their libraries run no step's API call and are left out."""
     texts: dict[str, str] = {}
     for script in Path(".github/scripts").glob("*.sh"):
         if script.name.endswith(".test.sh") or "test-lib" in script.name:
@@ -517,7 +519,7 @@ def helper_reachers() -> tuple[set[str], set[str]]:
             break
         scripts |= joined
     actions: set[str] = set()
-    for action in Path(".github/actions").glob("*/action.y*ml"):
+    for action in ACTIONS.glob("**/action.y*ml"):
         try:
             doc = yaml.safe_load(action.read_text(errors="replace"))
         except (OSError, yaml.YAMLError):
@@ -528,7 +530,7 @@ def helper_reachers() -> tuple[set[str], set[str]]:
             continue
         text = "\n".join(str(step.get("run", "")) for step in steps if isinstance(step, dict))
         if runs_any(text, scripts):
-            actions.add(action.parent.name)
+            actions.add(action.parent.relative_to(ACTIONS).as_posix())
     return scripts, actions
 
 
@@ -697,9 +699,6 @@ def check_postgres_services(path: Path, root: object, command: str | None) -> No
                 )
 
 
-ACTIONS = Path(".github/actions")
-
-
 def logical_lines(text: str) -> list[str]:
     """A step's shell text as the shell reads its commands: backslash continuations joined, and a
     comment, from a `#` that starts a word outside quotes, dropped."""
@@ -770,7 +769,7 @@ def check_postgres_actions(command: str | None) -> None:
     """Rule 7 of the header for the composite actions: each Postgres container a step's `docker run`
     starts ends on `command` and has a name, and a step of the same action reads its settings back
     with SETTINGS and that name. An action that does not parse is actionlint's to refuse."""
-    for action in sorted(ACTIONS.glob("*/action.y*ml")) if ACTIONS.is_dir() else []:
+    for action in sorted(ACTIONS.glob("**/action.y*ml")):
         root, _ = composed(action)
         steps = mapping_get(mapping_get(root, "runs"), "steps")
         if not isinstance(steps, yaml.SequenceNode):

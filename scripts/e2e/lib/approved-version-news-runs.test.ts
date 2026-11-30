@@ -591,7 +591,8 @@ host.describe("the script's run", () => {
   }, 60_000);
 });
 
-// A full run's part two: every head run passes, and off's base runs fail at their assertion.
+// A full run, which is part two alone: every head run passes, and off's base runs fail at their
+// assertion.
 const fullRun = [
   ...runsOf(a4, "head", passed, passed, passed),
   ...runsOf(off, "head", passed, passed, passed),
@@ -601,7 +602,7 @@ const fullRun = [
 /** What part two's stand-in driver kept as NAME in `seen/` of the run's directory DIR. */
 const seen = (dir: string, name: string) => readFileSync(join(dir, "seen", name), "utf8");
 
-// A full run of both parts again, for where part two takes its model key from. Where the key file
+// A full run again, for where part two takes its model key from. Where the key file
 // holds a key, the run takes it, an audience named beside it or not, and mints nothing. Where it
 // holds none and APPROVED_VERSION_NEWS_GATEWAY_AUDIENCE names an audience, the run mints the
 // pod's identity token from the stand-in `curl` as from the metadata server, into a key file of

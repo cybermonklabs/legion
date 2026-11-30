@@ -1122,9 +1122,10 @@ under the race detector, once per run, split by test name over the three race le
 is "Test the concurrent packages under the race detector" (`.github/workflows/ci-job-daemon-go.yaml`,
 job `daemon-go-race-legs`), beside the plain legs; the plain step ("Test the Go daemon") leaves it
 out, and `go vet -tags e2e ./...` in the `typecheck` job still compiles it without the detector.
-The race step skips by name the tests `.github/scripts/ci_job_reads.py`'s `PLUGIN_PACK_TESTS` and
-`DAEMON_LIVE_TESTS` name, which ci.yaml's `plugin-pack` and `daemon-live` jobs run by name on
-inputs of their own: a whole-daemon live test that needs the Bun install, as one that runs the
+The race step skips by name the tests `.github/scripts/ci_job_reads.py`'s `PLUGIN_PACK_TESTS`,
+`DAEMON_LIVE_TESTS` and `AGENT_HARNESS_PANE_TESTS` name, which ci.yaml's `plugin-pack` and
+`daemon-live` jobs and the pane-drivers leg of its `agent-harness` job run by name on inputs of
+their own: a whole-daemon live test that needs the Bun install, as one that runs the
 `dispatch` CLI does, goes in a `*_live_test.go` file of its own and in `DAEMON_LIVE_TESTS`, and
 what it reads beyond the package's build goes on `.github/ci-gates/daemon-live.py`. It also skips
 the kind job's three Stage 4b tests, which `KIND_TESTS` names beside internal/runtime/sandbox's

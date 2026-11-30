@@ -48,12 +48,13 @@ glob or the path instead, which a grep resolves. at()'s third argument, and a ga
 is the workflow file
 that holds the job's steps, and it is the job's own called file (job_file): ci.yaml's job of
 each gated id keeps the gate and calls .github/workflows/ci-job-<id>.yaml, which holds the
-steps, or, for a job SHARED_FILE names, the file of the job it maps to. Two
+steps, or, for a job SHARED_FILE names, the file of the job it maps to. Three
 gates whose steps are elsewhere name their file themselves: ci.yaml's docs job calls
 docs-site.yaml, whose job carries an id of its own, so that gate stays on ci.yaml, the file its
-own job id is in, and cites docs-site.yaml's build job (at_docs); and ci.yaml's daemon-live job
-holds its own steps, most of them in its composite action, so its gate names ci.yaml and cites
-each step of the action with the action's action.yml as at()'s third argument (action_step). The
+own job id is in, and cites docs-site.yaml's build job (at_docs); and ci.yaml's daemon-live and
+agent-harness jobs hold their own steps, most of them in composite actions (daemon-live's one,
+agent-harness's two), so each of those two gates names ci.yaml and cites each step of an action
+with that action's action.yml as at()'s third argument (action_step). The
 Read lists of the jobs without Go steps (the Bun packages) are as hand-kept as RULES: the check
 proves the filter covers them, not that they are complete.
 
@@ -145,8 +146,9 @@ def action_step(action, step):
     text), written as a token of ci_citations.py's form: in backticks, the action's path, a hash and
     the step. check-ci-filters.sh holds each workflow citation to its file and holds no action file,
     so this holds the step here, when the gate that cites it loads: an action that no longer has
-    exactly one such step is refused, naming both. The daemon-live job's steps are its composite
-    action's (.github/actions/daemon-live), so its gate cites them through this."""
+    exactly one such step is refused, naming both. The daemon-live and agent-harness jobs' steps are
+    their composite actions' (.github/actions/daemon-live; .github/actions/agent-harness and
+    .github/actions/agent-harness/install), so their gates cite them through this."""
     found = [s for s in composite_steps((REPO / action).parent) if step_matches(s, step)]
     if len(found) != 1:
         raise ValueError(f"a why cites step \"{step}\" of the composite action {action}, which has "
@@ -165,8 +167,8 @@ def gate(filter, job, runs=(), reads=(), step="", exact=(), workflow=""):
     filter is computed from (ci_filter_sources.load_gate_files adds that one). The first two are
     appended here rather than written out on each gate, so a gate's own `reads` say only what is
     its own. The gates that name a file - docs, dispatch_browser and dispatch_browser_pr, whose
-    called workflows carry job ids of their own, and daemon_live, whose job's steps are ci.yaml's
-    own - declare what they read themselves, CI_SELF among it."""
+    called workflows carry job ids of their own, and daemon_live and agent_harness, whose jobs'
+    steps are ci.yaml's own - declare what they read themselves, CI_SELF among it."""
     if not workflow:
         reads = list(reads) + CI_SELF + job_self(job)
     return gate_in(filter, job, runs, reads, step, exact, workflow or job_file(job))
@@ -1047,14 +1049,15 @@ def two_builds_go_reads():
 
 # ---------------------------------------------------------------- reading a Go file as text
 # The lanes below read Go source as text rather than with a toolchain's listing of each step's
-# build: the holds of PLUGIN_PACK_TESTS, DAEMON_LIVE_TESTS, SESSION_CLIENT_LEFT_TESTS,
-# SUPERVISE_TABLE_TESTS, WEB_FIXTURE_TESTS and UNIT_ALONE_TESTS read the tests a package declares
-# (declared_tests), and the envoy lane finds the tests only a plain run covers
-# (race_impossible_tests_of). Each looks for an identifier the compiler reads, so each blanks what
-# it does not read first. Which files the six holds read is no reading of theirs: `go list -find`
-# says which test files a runner's build
-# compiles (declared_tests, through go_build_tags.compiled), so Go's own constraint grammar,
-# `// +build` lines, file-name suffixes and cgo decide it.
+# build: the holds of PLUGIN_PACK_TESTS, DAEMON_LIVE_TESTS, AGENT_HARNESS_PANE_TESTS,
+# SESSION_CLIENT_LEFT_TESTS, SUPERVISE_TABLE_TESTS, WEB_FIXTURE_TESTS and UNIT_ALONE_TESTS read the
+# tests a package declares (declared_tests; the holds of DAEMON_LIVE_TESTS and
+# AGENT_HARNESS_PANE_TESTS share one call of it), and the envoy lane finds the tests only a plain
+# run covers (race_impossible_tests_of). Each looks for an identifier the compiler reads, so each
+# blanks what it does not read first. Which files the seven holds read is no reading of theirs:
+# `go list -find` says which test files a runner's build compiles (declared_tests, through
+# go_build_tags.compiled), so Go's own constraint grammar, `// +build` lines, file-name suffixes
+# and cgo decide it.
 def go_code_only(text: str) -> str:
     """`text` with every comment, string and rune literal blanked out and its newlines kept, so a
     name found in what is left is an identifier the compiler reads, at its own offset."""
@@ -1531,39 +1534,38 @@ if DAEMON_LIVE_PACKAGE not in DAEMON_RACE_PACKAGES:
 DAEMON_LIVE_SOURCE = f"{DAEMON}/{DAEMON_LIVE_PACKAGE}"
 
 
-def hold_daemon_live_tests():
-    """Refuse a DAEMON_LIVE_TESTS that is no longer the truth about internal/daemon's tests: a
-    name this list holds that no compiled file of the package declares, and a test this list
-    does not hold in a file that declares one it holds. Held to nothing, a rename passes every
-    other check green: the daemon-live step's -run matches the names that are left, the race
+# Called below, once AGENT_HARNESS_PANE_TESTS is written, for this list and that one, over one read
+# of the package's files that serves both.
+def hold_live_tests(files, list_name, tests, source, job, renamed, reads):
+    """Refuse a list of tests of the package at `source` that the job `job` runs by name and the
+    daemon-go race step skips by name (DAEMON_LIVE_TESTS, AGENT_HARNESS_PANE_TESTS), named
+    `list_name`, that is no longer the truth about the package's tests: a name the list holds that
+    no compiled file of the package declares, and a test the list does not hold in a file that
+    declares one it holds. Held to nothing, a rename passes every other check green: the race
     step's -skip stops naming the renamed test, so the daemon-go race step runs it, whose filter
-    names none of the reads the daemon-live gate declares for these names. The second rule keeps
-    each of these files the daemon-live job's whole: a second test in one of them would run in the
-    race step beside the rig and the reads its file shares with the test this list names. A test
-    is what hold_plugin_pack_tests() reads one as (declared_tests), and only in a file the two
-    steps' runner (ubuntu-24.04, amd64) compiles with no -tags, since neither step passes -tags;
-    a file of the package that writes none of these names is not read."""
-    files = declared_tests(DAEMON, [DAEMON_LIVE_SOURCE], DAEMON_LIVE_TESTS, (AMD64,))
+    names none of `reads`, the reads the job's tests need; `renamed` says what the rename costs, in
+    the first refusal's words. The second rule keeps each of these files the job's whole: a second
+    test in one of them would run in the race step beside the rig and the reads its file shares
+    with the test the list names. A test is what hold_plugin_pack_tests() reads one as
+    (declared_tests), and only in a file the race step's runner (ubuntu-24.04, amd64) compiles
+    with no -tags, since no step of either job passes -tags. `files` is declared_tests' answer for
+    `source` and any other directory, of which only the files of `source` are held here; a file
+    of the package that writes none of the list's names is not read."""
+    files = {path: names for path, names in files.items() if Path(path).parent == Path(source)}
     declared = {name for names in files.values() for name in names}
-    gone = ", ".join(name for name in sorted(DAEMON_LIVE_TESTS) if name not in declared)
+    gone = ", ".join(name for name in sorted(tests) if name not in declared)
     if gone:
-        raise ValueError(f"DAEMON_LIVE_TESTS names {gone}, which no file of {DAEMON_LIVE_SOURCE} that the runner's "
+        raise ValueError(f"{list_name} names {gone}, which no file of {source} that the runner's "
                          f"linux/amd64 build compiles declares as a test `go test` runs (a top-level `func Test…`, "
-                         f"`func Fuzz…` or `func Example…`, TestMain apart): the daemon-live step's -run matches "
-                         f"nothing of that name, and the race step's -skip skips nothing, so a test renamed out of "
-                         f"this list runs in the daemon-go race step with none of the daemon-live gate's reads on that "
-                         f"job's filter. Follow the rename, or take the name out of this list and the test out of "
-                         f"the daemon-live job")
+                         f"`func Fuzz…` or `func Example…`, TestMain apart): {renamed}. Follow the rename, or take "
+                         f"the name out of this list and the test out of the {job} job")
     for path, names in sorted(files.items()):
-        unnamed = ", ".join(name for name in sorted(names) if name not in DAEMON_LIVE_TESTS)
-        if unnamed and any(name in DAEMON_LIVE_TESTS for name in names):
-            raise ValueError(f"{path} declares {unnamed} beside a test DAEMON_LIVE_TESTS names: the daemon-live "
-                             f"job takes each of its files whole, and a test of one this list leaves out runs in the "
-                             f"daemon-go race step instead, with none of the daemon-live gate's reads on that job's "
-                             f"filter. Add the name to this list, or move the test to a file of its own")
-
-
-hold_daemon_live_tests()
+        unnamed = ", ".join(name for name in sorted(names) if name not in tests)
+        if unnamed and any(name in tests for name in names):
+            raise ValueError(f"{path} declares {unnamed} beside a test {list_name} names: the {job} job takes "
+                             f"each of its files whole, and a test of one this list leaves out runs in the "
+                             f"daemon-go race step instead, with none of {reads} on that job's filter. Add the "
+                             f"name to this list, or move the test to a file of its own")
 
 
 # ---------------------------------------------------------------- the agent-harness pane drivers
@@ -1596,36 +1598,19 @@ if AGENT_HARNESS_PANE_PACKAGE not in DAEMON_RACE_PACKAGES:
 AGENT_HARNESS_PANE_SOURCE = f"{DAEMON}/{AGENT_HARNESS_PANE_PACKAGE}"
 
 
-def hold_agent_harness_pane_tests():
-    """Refuse an AGENT_HARNESS_PANE_TESTS that is no longer the truth about internal/daemon's
-    tests, as hold_daemon_live_tests() refuses a DAEMON_LIVE_TESTS: a name this list holds that no
-    compiled file of the package declares, and a test this list does not hold in a file that
-    declares one it holds. Held to nothing, a rename passes every other check green: the race
-    step's -skip stops naming the renamed test, so the daemon-go race step runs it, on a runner
-    with no Oh My Pi and none of the pane drivers' reads on that job's filter. The second rule keeps
-    each of these files the agent-harness job's whole. A test is what hold_plugin_pack_tests() reads
-    one as (declared_tests), and only in a file the race step's runner (ubuntu-24.04, amd64)
-    compiles with no -tags; a file of the package that writes none of these names is not read."""
-    files = declared_tests(DAEMON, [AGENT_HARNESS_PANE_SOURCE], AGENT_HARNESS_PANE_TESTS, (AMD64,))
-    declared = {name for names in files.values() for name in names}
-    gone = ", ".join(name for name in sorted(AGENT_HARNESS_PANE_TESTS) if name not in declared)
-    if gone:
-        raise ValueError(f"AGENT_HARNESS_PANE_TESTS names {gone}, which no file of {AGENT_HARNESS_PANE_SOURCE} that the "
-                         f"runner's linux/amd64 build compiles declares as a test `go test` runs (a top-level "
-                         f"`func Test…`, `func Fuzz…` or `func Example…`, TestMain apart): the race step's -skip skips "
-                         f"nothing of that name, so a test renamed out of this list runs in the daemon-go race step, "
-                         f"which installs no Oh My Pi. Follow the rename, or take the name out of this list and the "
-                         f"test out of the agent-harness job")
-    for path, names in sorted(files.items()):
-        unnamed = ", ".join(name for name in sorted(names) if name not in AGENT_HARNESS_PANE_TESTS)
-        if unnamed and any(name in AGENT_HARNESS_PANE_TESTS for name in names):
-            raise ValueError(f"{path} declares {unnamed} beside a test AGENT_HARNESS_PANE_TESTS names: the "
-                             f"agent-harness job takes each of its files whole, and a test of one this list leaves out "
-                             f"runs in the daemon-go race step instead, with none of the pane drivers' reads on that "
-                             f"job's filter. Add the name to this list, or move the test to a file of its own")
-
-
-hold_agent_harness_pane_tests()
+# The holds of DAEMON_LIVE_TESTS and of this list (hold_live_tests) read their package's files in
+# one go: one listing and one read over both lists' names, since the changes job's generate step
+# imports this module on every run. A file can declare only a test whose name its text writes, so
+# each list's two rules give the same verdicts over the files of both lists' names as over its own.
+LIVE_TEST_FILES = declared_tests(DAEMON, sorted({DAEMON_LIVE_SOURCE, AGENT_HARNESS_PANE_SOURCE}),
+                                 DAEMON_LIVE_TESTS + AGENT_HARNESS_PANE_TESTS, (AMD64,))
+hold_live_tests(LIVE_TEST_FILES, "DAEMON_LIVE_TESTS", DAEMON_LIVE_TESTS, DAEMON_LIVE_SOURCE, "daemon-live",
+                "the daemon-live step's -run matches nothing of that name, and the race step's -skip skips "
+                "nothing, so a test renamed out of this list runs in the daemon-go race step with none of the "
+                "daemon-live gate's reads on that job's filter", "the daemon-live gate's reads")
+hold_live_tests(LIVE_TEST_FILES, "AGENT_HARNESS_PANE_TESTS", AGENT_HARNESS_PANE_TESTS, AGENT_HARNESS_PANE_SOURCE,
+                "agent-harness", "the race step's -skip skips nothing of that name, so a test renamed out of this "
+                "list runs in the daemon-go race step, which installs no Oh My Pi", "the pane drivers' reads")
 
 # ci.yaml's agent-harness job, whose steps are composite actions: the installs, which write the
 # job's environment (AGENT_HARNESS_INSTALL), and every other step of each leg (AGENT_HARNESS_ACTION).

@@ -377,7 +377,9 @@ edit(f"{api}/answers.go", answers)
 def fixture(text):
     path = f"{api}/contract_shapes_test.go"
     lines = text.splitlines(keepends=True)
-    opener = lines.index("\treturn map[AnswerID]answerFixture{\n")
+    # The map opens as "return map..." in older bases and as "fixtures := map..." in newer ones.
+    opener = next(i for i, line in enumerate(lines)
+                  if line in ("\treturn map[AnswerID]answerFixture{\n", "\tfixtures := map[AnswerID]answerFixture{\n"))
     closer = lines.index("\t}\n", opener)
     row = ["\t\t// The conversion test's answer, which carries no body.\n", "\t\tAnswerConvertProbe: {},\n"]
     with tempfile.TemporaryDirectory() as tmp:

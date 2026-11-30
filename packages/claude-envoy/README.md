@@ -386,7 +386,9 @@ Neither is an ephemeral session (`codex exec --ephemeral`), which no message cou
   `codex` from `CODEX_THREAD_ID`, for a shell that can reach Dispatch.
 
 `tests/codex-real.test.ts` runs the real binary (`LEGION_TEST_CODEX=<path to codex>`) against a
-stand-in model; it skips without one, and nothing in CI installs Codex.
+stand-in model; it skips without one, as it does in the claude-envoy CI job, which sets none.
+The agent-harness job's nats-callout-sessions leg installs Codex (`.github/actions/install-codex`)
+for `scripts/e2e/nats-callout-sessions.sh`, not for this test.
 
 ## Skills
 
