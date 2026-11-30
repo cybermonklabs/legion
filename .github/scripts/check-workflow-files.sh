@@ -100,13 +100,26 @@
 #      .github/scripts/bun_test_steps.py, whose head lists the forms it does not read; the names
 #      it holds steps and the action to are bun_test_record.py's, which every reader of the
 #      record imports, so they have one spelling.
+#  11. in every action file of this repository (a file named action.yml or action.yaml at any depth
+#      under .github/actions), a `${{` in any value outside the three fields that take an
+#      expression: everything under `runs`, an input's `default` and an output's `value`. So the
+#      action's `name` and `description`, and each input's and output's `description`, hold none.
+#      The runner reads an action file against actions/runner's src/Runner.Worker/action_yaml.json,
+#      which gives an expression context to those three fields alone, and it reads each `${{` of
+#      any other value as an expression with no context: a function or a context the expression
+#      names fails the load, and every job that uses the action fails at that step
+#      (`action.yml (Line: 2, Col: 14): Unrecognized function: 'cancelled'`, then `Failed to load`
+#      the file, for a description that named `if: ${{ !cancelled() }}`). actionlint 1.7.12 reads
+#      a local action's file for the inputs a step passes it, and reports nothing of this. A
+#      refusal names the file, the line of the `${{` and the field's keys.
 #
 # A file that is not valid YAML is still measured for its bytes, and cannot be read for the other
 # faults.
 #
-# Scope: every file whose parent directory is .github/workflows and whose suffix is .yaml or .yml.
-# Any other file of that directory is passed over. Files are discovered by listing that directory,
-# not by asking git, so an unsnapshotted change cannot read green locally.
+# Scope: every file whose parent directory is .github/workflows and whose suffix is .yaml or .yml,
+# and, for rule 11 alone, every action file under .github/actions. Any other file of those
+# directories is passed over. Files are discovered by listing the directories, not by asking git,
+# so an unsnapshotted change cannot read green locally.
 #
 # Run from anywhere: .github/scripts/check-workflow-files.sh
 # CI runs it in ci.yaml's ci-filters job and in .github/workflows/workflow-files.yaml, and its tests
@@ -689,6 +702,82 @@ def check_postgres_services(path: Path, root: object, command: str | None) -> No
                 )
 
 
+# Rule 11 of the header. The directory every action of this repository is under, the names the
+# runner reads an action's metadata from, and the start of an expression.
+ACTIONS = Path(".github/actions")
+ACTION_NAMES = {"action.yml", "action.yaml"}
+EXPRESSION = "${{"
+
+actions = (
+    sorted(path for path in ACTIONS.rglob("*") if path.name in ACTION_NAMES and path.is_file())
+    if ACTIONS.is_dir()
+    else []
+)
+
+
+def takes_expression(keys: tuple[str, ...]) -> bool:
+    """Whether the value at `keys`, from the action file's root, is one actions/runner's
+    action_yaml.json gives an expression context: everything under `runs`, an input's `default`
+    (input-default-context) and an output's `value` (output-value)."""
+    if keys[:1] == ("runs",):
+        return True
+    return len(keys) == 3 and (keys[0], keys[2]) in {("inputs", "default"), ("outputs", "value")}
+
+
+def check_action_text(path: Path, root: object) -> None:
+    """Rule 11: no scalar of the action file outside takes_expression holds `${{`. The line named
+    is the line of the `${{` in the file's text, where the scalar's own text holds it (a block
+    scalar starts lines above it), else the scalar's first line. A node is read once, and a field
+    that takes an expression marks none read, so a node an alias also places in plain text is
+    still held there."""
+    text = path.read_text()
+    stack: list[tuple[object, tuple[str, ...]]] = [(root, ())]
+    seen: set[int] = set()
+    while stack:
+        node, keys = stack.pop()
+        if takes_expression(keys) or id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, yaml.MappingNode):
+            stack.extend((value, keys + (scalar(name) or "",)) for name, value in node.value)
+        elif isinstance(node, yaml.SequenceNode):
+            stack.extend((item, keys + (str(index),)) for index, item in enumerate(node.value))
+        elif isinstance(node, yaml.ScalarNode) and EXPRESSION in node.value:
+            written = text[node.start_mark.index:node.end_mark.index]
+            at = written.find(EXPRESSION)
+            line = node.start_mark.line + 1 + (written[:at].count("\n") if at >= 0 else 0)
+            field = ".".join(keys) or "the document"
+            problem(
+                path,
+                f"{path}:{line}: the action's `{field}` holds `{EXPRESSION}`, which the runner reads "
+                f"as the start of an expression. An action file gives an expression a context only "
+                f"under `runs`, in an input's `default` and in an output's `value` (actions/runner's "
+                f"action_yaml.json); anywhere else a function or a context the expression names "
+                f"fails the load of the action (`Unrecognized function`, `Unrecognized "
+                f"named-value`, then `Failed to load` the file), and every job that uses it fails "
+                f"at that step. Write the text without `{EXPRESSION}`: name the condition or the "
+                f"value in words, or in code quotes with no braces, such as `!cancelled()`.",
+                line=line,
+            )
+
+
+def check_action(path: Path) -> None:
+    """Rule 11 for one action file, or the refusal that says it cannot be read for it: the runner
+    loads such a file no further than this check does, so an unread file is no pass."""
+    node, error = composed(path)
+    if error is not None:
+        why = "is not valid YAML" if isinstance(error, yaml.YAMLError) else "could not be read"
+        problem(
+            path,
+            f"{path} {why}: {one_line(error)}. The runner loads it no further than this check "
+            f"does, so every job that uses the action fails at that step, and rule 11 cannot read "
+            f"its text for an expression.",
+        )
+    elif node is not None:
+        check_action_text(path, node)
+
+
+
 REACHERS = helper_reachers()
 COMMAND = service_command()
 # Rule 10 of the header (.github/scripts/bun_test_steps.py) reads ci.yaml and every workflow of
@@ -759,6 +848,9 @@ for path in targets:
         check_call_permissions(path, document, jobs)
         check_one_condition(path, jobs)
 
+for path in actions:
+    check_action(path)
+
 # Rule 10's last refusal, once: the action every such job keeps its reports with.
 if census.jobs:
     check_upload_action(problem)
@@ -767,7 +859,8 @@ if problems:
     for annotation in problems:
         print(annotation)
     print(
-        f"{len(problems)} problem(s) across the {len(targets)} workflow file(s) under {WORKFLOWS}",
+        f"{len(problems)} problem(s) across the {len(targets)} workflow file(s) under {WORKFLOWS}"
+        + (f" and the {len(actions)} action file(s) under {ACTIONS}" if actions else ""),
         file=sys.stderr,
     )
     sys.exit(1)
@@ -785,5 +878,11 @@ print(
     f"{SETTINGS}'s command line with a step that reads it back, grant each workflow they call "
     f"every scope it declares, write one condition in a job's name and in every `if:` beside it, "
     f"and {kept}"
+)
+print(
+    f"all {len(actions)} action files under {ACTIONS} hold no `{EXPRESSION}` outside `runs`, an "
+    f"input's `default` and an output's `value`" if actions else
+    f"action files UNKNOWN: there is no file named action.yml or action.yaml under {ACTIONS}, so "
+    f"rule 11 read none"
 )
 PY

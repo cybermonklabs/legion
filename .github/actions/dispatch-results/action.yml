@@ -17,11 +17,12 @@ description: >-
   dispatch command under Bun. The calling step sets DISPATCH_URL, AGENT_SECRETS_URL and
   AGENT_SECRETS_MACHINE_AUDIENCE, and the job has `id-token: write`, for agent-secrets' exchange.
 
-  The calling step runs after the job's go test step with `if: ${{ !cancelled() }}`: under a
-  step's default `if: success()`, a go test step whose test failed skips this one, and none of
-  the job's results is written, its passes among them. A failed test is a result to write, so it
-  fails no call: the step fails when a call fails, when it cannot read its inputs, when `go build`
-  of its two commands fails, or when agent-secrets' exchange is refused.
+  The calling step runs after the job's go test step with an `if:` whose expression is
+  `!cancelled()`, written in the expression braces, since YAML reads a bare leading `!` as a tag:
+  under a step's default `if: success()`, a go test step whose test failed skips this one, and
+  none of the job's results is written, its passes among them. A failed test is a result to
+  write, so it fails no call: the step fails when a call fails, when it cannot read its inputs,
+  when `go build` of its two commands fails, or when agent-secrets' exchange is refused.
 
 inputs:
   report:
