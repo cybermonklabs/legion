@@ -783,15 +783,16 @@ func compareStaleCuts(a, b staleCut) int {
 // the marks of the fold keys new versions moved (markMovedKeys), naming the evals marks holds for
 // it: the ids of the project's evals whose rows the move moved into or out of the cut
 // (staleMarksOf), or whose stored rows of the cut hold another fold key, none of which holds ','.
-// A cut no mark holds is marked at
-// generation 1, naming those evals, its first paint and its refold to begin (ready_through and
-// next_day null). One a mark holds already, whose refold may have begun, is marked at its next
-// generation, its first paint to be folded again and its refold to begin again from the cut's last
-// end day (ready_through and next_day null), naming the evals of both marks, or every eval where
-// the standing mark names every one (null): so a read of the cut reads none of the stored figures
-// the generation before folded of the evals it names, a refold begun before the mark folds again,
-// under the defaults and the fold keys that stand, every eval either mark named, and no mark it set
-// is cleared (refoldStaleCuts). A cut of a project deleted since is left. In statements of at most
+// A cut no mark holds is marked at generation 1, naming those evals, its first paint and its
+// refold to begin (ready_through and next_day null). One a mark holds already, whose refold may
+// have begun, is marked at its next generation, its first paint to be folded again and its refold
+// to begin again from the cut's last end day (ready_through and next_day null), naming the evals
+// of both marks, or every eval where the standing mark names every one (null), by
+// store.StaleCutMerge, the conflict clause the boot's rename pass marks its cuts by too
+// (store's markRenamedCuts): so a read of the cut reads none of the stored figures the generation
+// before folded of the evals it names, a refold begun before the mark folds again, under the
+// defaults and the fold keys that stand, every eval either mark named, and no mark it set is
+// cleared (refoldStaleCuts). A cut of a project deleted since is left. In statements of at most
 // statementBytes, each in the byte order of the marks' keys, the order every writer of them takes
 // them in. It answers the mark it wrote of each cut, by cut, as readCutMark would read it in tx
 // after it: its generation and its evals, its first paint and its refold to begin (ready and next
@@ -815,9 +816,7 @@ func markStaleCuts(ctx context.Context, tx pgx.Tx, marks map[staleCut][]string) 
 			from unnest($1::text[], $2::text[], $3::text[]) with ordinality as given(project_key, repo, evals, sent)
 			join projects p on p.key = given.project_key
 			order by given.sent
-			on conflict (project_key, repo) do update set generation = eval_figure_cuts_stale.generation + 1, ready_through = null, next_day = null,
-				evals = case when eval_figure_cuts_stale.evals is not null and excluded.evals is not null then array(
-					select id from unnest(eval_figure_cuts_stale.evals || excluded.evals) as id group by id order by id collate "C") end
+			`+store.StaleCutMerge+`
 			returning project_key, repo, generation, evals
 		`, projects, repos, evals)
 		if err != nil {
