@@ -85,11 +85,11 @@ interface BindRequest<Editor> {
 export interface BlockRoom<Editor extends KeptEditor> {
   start(): void;
   requestBind(artifact: RoomArtifact, request: BindRequest<Editor>): () => void;
-  /** Calls `listener` as the spec's room opens - the room the end of the load opens (`start`),
-   *  which a reader's bind opens too where that room serves it: every bind of a converted issue,
-   *  and a bind of the spec itself - and at once where it is open already; answers how to stop. A
-   *  bind to another document of an issue not yet converted opens that document's room alone, and
-   *  calls nothing. */
+  /** Calls `listener` once the spec's room has opened - its first sync applied - whoever began the
+   *  open: the end of the load (`start`), or a reader's bind that room serves (every bind of a
+   *  converted issue, and a bind of the spec itself); and at once where it has opened already;
+   *  answers how to stop. An open that fails before that sync calls nothing, and nor does a bind
+   *  to another document of an issue not yet converted, which opens that document's room alone. */
   onSpecRoom(listener: () => void): () => void;
   destroy(): void;
 }
@@ -369,6 +369,10 @@ export function createBlockRoom<Editor extends KeptEditor>({
           onSynced() {
             if (!active()) return;
             session.synced = true;
+            if (artifact.id === spec.id) {
+              for (const listener of specRoomListeners) listener();
+              specRoomListeners.clear();
+            }
             ready(Y);
           },
         });
@@ -394,10 +398,6 @@ export function createBlockRoom<Editor extends KeptEditor>({
     };
     sessions.set(artifact.id, session);
     void open(artifact, session);
-    if (artifact.id === spec.id) {
-      for (const listener of specRoomListeners) listener();
-      specRoomListeners.clear();
-    }
     return session;
   }
 
@@ -431,7 +431,7 @@ export function createBlockRoom<Editor extends KeptEditor>({
       };
     },
     onSpecRoom(listener) {
-      if (sessions.has(spec.id)) {
+      if (sessions.get(spec.id)?.synced === true) {
         listener();
         return () => {};
       }
@@ -469,10 +469,11 @@ function heldTree(queryClient: QueryClient, issueKey: string): TreeAnswer | unde
 }
 
 /** The page's end of the load for `room` (`watchLoadEnd`), whose end opens the spec's room
- *  (`start`). Once that room is open - by that end, by a reader's bind it serves, or by the room's
- *  own start - the wait ends, so no change of the queries after it runs the wait's check; a later
- *  end would open nothing more (`load-end.ts`). A bind to another document of an issue not yet
- *  converted leaves the wait on, and its end still opens the spec's room. */
+ *  (`start`). Once that room has opened - its first sync applied, whether that end, a reader's bind
+ *  it serves or the room's own start began the open - the wait ends, so no change of the queries
+ *  after it runs the wait's check; a later end would open nothing more (`load-end.ts`). An open
+ *  that fails before it has opened leaves the wait on, and its end opens the room again, as does a
+ *  bind to another document of an issue not yet converted. */
 export function watchRoomLoadEnd<Editor extends KeptEditor>(
   room: BlockRoom<Editor>,
   options: Omit<LoadEndOptions, "start">
