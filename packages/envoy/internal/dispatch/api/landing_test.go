@@ -193,10 +193,15 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 }
 
 // Every other page of the landing answers its own member and leaves the issue's null, and each
-// member carries what that page's own routes answer.
+// member carries what that page's own routes answer. The fake listener holds one session's
+// interest in every Dispatch topic, so the document page's subscribers are a list of one on both
+// sides rather than the 503 a deployment with no listener gives.
 func TestLandingBoardInboxAndDocumentPagesAnswerWhatTheirRoutesAnswer(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	listenerURL, _ := newFakeListener(t,
+		map[string][]string{"ses-1": {"notifications.dispatch.>"}},
+		[]map[string]any{{"session_id": "ses-1", "title": "writer", "machine_id": "box-1", "last_seen": 100}})
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, envoyURL: listenerURL})
 	createTestProject(t, handler, "LAND")
 	addArchitectureSource(t, database, "LAND", "legion/land")
 	// The board needs an open issue to list; nothing here reads the issue itself, and
@@ -248,8 +253,13 @@ func TestLandingBoardInboxAndDocumentPagesAnswerWhatTheirRoutesAnswer(t *testing
 		{"page.document.blocks", page["blocks"], "/api/v1/artifacts/" + document.ID + "/blocks"},
 		{"page.document.asks", page["asks"], "/api/v1/artifacts/" + document.ID + "/asks?state=all"},
 		{"page.document.comments", page["comments"], "/api/v1/artifacts/" + document.ID + "/comments"},
+		{"page.document.subscribers", page["subscribers"], "/api/v1/artifacts/" + document.ID + "/subscribers"},
 	} {
 		assertSameJSON(t, part.part, part.body, getBody(t, handler, part.route))
+	}
+	var subscribers []subscriber
+	if err := json.Unmarshal(page["subscribers"], &subscribers); err != nil || len(subscribers) != 1 {
+		t.Errorf("page.document.subscribers = %s (%v), want the one session the listener holds an interest for", page["subscribers"], err)
 	}
 }
 
