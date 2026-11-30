@@ -68,6 +68,15 @@ Until the ruleset requires the name, a failed run here is a red check that block
 merge group ci.yaml reports `private-names`, public-only, over a tree whose pull request this
 job has checked.
 
+The same rule holds back every open pull request whose head saw none of this workflow's events
+since it merged: such a head has no `private-names` row, and a required check with no row never
+passes. .github/scripts/private-names-sweep.sh, run right after the ruleset requires the name,
+lists the open pull requests into main whose ready, same-repository head carries no
+`private-names` check run and edits each body once (an HTML comment appended, or removed where the
+body ends with it). That `edited` event runs this workflow and pr-title.yaml, not ci.yaml, so no
+suite runs again and no pull request leaves the queue; its header says what it reads and when it
+stops.
+
 A fork's pull request is skipped, by the same-event id pair
 (docs/solutions/github/a-same-event-id-pair-answers-is-this-a-fork-and-needs-a-partner-clause-pr2734.md):
 actions/checkout refuses a fork's head under `pull_request_target`, and the job's verdict would let

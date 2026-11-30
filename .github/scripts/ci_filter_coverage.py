@@ -49,7 +49,8 @@ from pathlib import Path
 import yaml
 from audited_scripts import Unreadable, reading_of
 from go_build_tags import constraint_names, decode_stream, go_files, go_skips_dir, is_tag, platforms
-from workflow_paths import REQUIRED_CHECKS, PathsFilter, UniqueKeyLoader, events, glob_regex, unread_filter_patterns
+from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, PathsFilter, UniqueKeyLoader,
+                            events, glob_regex, merge_group_check_name, unread_filter_patterns)
 
 WORKFLOW = ".github/workflows/ci.yaml"
 # The workflow that fills, on a push to main, the Go cache families WORKFLOW's jobs restore.
@@ -2618,6 +2619,11 @@ CALLER_VALUE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}")
 # alone: on a dispatch of main too it is `pr-title (dispatch)`, which main's ruleset does not read.
 # What keeps a skipped pr-title from posting a pass named pr-title is that its name is an
 # expression at all.
+#
+# A MERGE_GROUP_CHECKS check (workflow_paths.py) is posted on a pull request's head by another
+# workflow, so its ci.yaml job runs on a merge group's first attempt alone (MERGE_GROUP_CHECK_IF)
+# and carries merge_group_check_name's expression, whose condition is that `if:`: every other run
+# skips it, evaluates no name, and posts the expression's text, never the check.
 VERDICT_JOB = "ci-ok"
 REF_OUTPUT = "ref_is_main"
 REF_OUTPUT_VALUE = "${{ steps.ref.outputs.is_main }}"
@@ -2646,9 +2652,13 @@ RECONCILE_IF = (f"${{{{ always() && (github.event_name != 'workflow_dispatch' ||
 
 
 def dispatch_name(job_id: str) -> str:
-    """The one `name:` a REQUIRED_CHECKS job carries: `<job id> (dispatch)` on a dispatch of any
-    ref but exactly refs/heads/main, and the job id on every other run that evaluates it. A run
-    that skips the job evaluates no name, and its check run carries this expression's text."""
+    """The one `name:` a REQUIRED_CHECKS job carries: for ci-ok and pr-title, `<job id> (dispatch)`
+    on a dispatch of any ref but exactly refs/heads/main, and the job id on every other run that
+    evaluates it; for a MERGE_GROUP_CHECKS job, the job id on a merge group's first attempt, the one
+    run that evaluates it. A run that skips the job evaluates no name, and its check run carries
+    this expression's text."""
+    if job_id in MERGE_GROUP_CHECKS:
+        return merge_group_check_name(job_id)
     return DISPATCH_NAMES[job_id]
 
 
@@ -2753,6 +2763,20 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
                                             f"in CI_OK_SELECTED_BY instead"))
     for job_id, job in jobs.items():
         named = str((job or {}).get("name", job_id))
+        if job_id in MERGE_GROUP_CHECKS:
+            want_name = dispatch_name(job_id)
+            if named != want_name:
+                carried = f"carries `name: {named}`" if "name" in (job or {}) else "carries no `name:`"
+                problems.append(error(WORKFLOW, f"job {job_id} {carried}, and {job_id} is a check main's "
+                                                f"ruleset requires that another workflow posts on a pull request's "
+                                                f"head: give it `name: {want_name}`, so that it reports {job_id} on a "
+                                                f"merge group's first attempt alone and every run that skips it posts "
+                                                f"the expression's text, never a passing {job_id}"))
+            if str((job or {}).get("if", "")).strip() != MERGE_GROUP_CHECK_IF:
+                problems.append(error(WORKFLOW, f"job {job_id} carries `if: {squash(str((job or {}).get('if', '')))}`: "
+                                                f"give it `if: {MERGE_GROUP_CHECK_IF}`, the condition its name holds, "
+                                                f"so it runs on a merge group's first attempt and nowhere else"))
+            continue
         if job_id in REQUIRED_CHECKS:
             want_name = dispatch_name(job_id)
             if named != want_name:

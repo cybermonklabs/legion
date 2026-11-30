@@ -1027,6 +1027,49 @@ YAML
 run_check "$root"
 check "exits 0: each yields its required name where its condition fails, and so is no such job" "$(is "$status" 0)"
 
+echo "case: a check posted on a merge group alone sets no condition for the other jobs of its file"
+# merge_group_file <root> <the private-names job's name condition> <its if:>: ci.yaml's shape, a
+# required check posted on a merge group alone beside jobs that run on other events.
+merge_group_file() {
+  cat > "$1/.github/workflows/ci.yaml" <<YAML
+name: CI
+on: [pull_request, merge_group]
+jobs:
+  changes:
+    if: \${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo changes
+  private-names:
+    name: \${{ $2 && 'private-names' || 'private-names (not run)' }}
+    if: $3
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo names
+  notes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo notes
+YAML
+}
+merge_group_if="github.event_name == 'merge_group' && github.run_attempt == '1'"
+root=$(fixture merge-group-check)
+merge_group_file "$root" "$merge_group_if" "$merge_group_if"
+run_check "$root"
+check "exits 0: the jobs beside it write conditions of their own" "$(is "$status" 0)"
+root=$(fixture merge-group-check-control)
+merge_group_file "$root" "github.event_name == 'pull_request'" "github.event_name == 'pull_request'"
+run_check "$root"
+check "the same job named for a pull request's condition: exits 1" "$(is "$status" 1)"
+check "names the job beside it that writes another condition" \
+  "$(contains "$out" "job 'changes' waits for no job and writes .* where job 'private-names', which a required check is named for")"
+root=$(fixture merge-group-check-drift)
+merge_group_file "$root" "$merge_group_if" "github.event_name == 'merge_group'"
+run_check "$root"
+check "a merge-group name whose condition is not the job's if: exits 1" "$(is "$status" 1)"
+check "names the drift" "$(contains "$out" "job 'private-names' is named private-names, a check main's ruleset requires, where")"
+
 echo "case: a caller of a file that holds no mapping, comments alone or a list"
 root=$(fixture call-non-mapping)
 printf '# nothing here yet\n' > "$root/.github/workflows/comments.yaml"

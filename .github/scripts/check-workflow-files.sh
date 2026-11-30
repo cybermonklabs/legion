@@ -78,7 +78,10 @@
 #      the name it can carry, not by its condition's text, so no drift of a condition, a name or
 #      an `if:` takes it out of the rule; an expression that yields the check's name only where
 #      its condition fails (the `ci-ok (dispatch)` name of the main CI workflow) is evaluated wherever its job runs, and
-#      a skipped one posts the expression's text, so it is held to nothing here. And a workflow
+#      a skipped one posts the expression's text, so it is held to nothing here. A job named for a
+#      check only on a merge group's first attempt (workflow_paths.MERGE_GROUP_CHECK_IF, ci.yaml's
+#      `private-names`) is held to its own `if:` but sets no condition for the other jobs of its
+#      file, since such a check holds no pull request out of the queue. And a workflow
 #      that calls ci.yaml must name a job for ci-ok: its call posts `<job> / ci-ok`, which no
 #      ruleset reads, so only a job of its own holds the queue while the call runs.
 #      .github/workflows/large-pr-lanes.yaml is the file this was written for, where a `lead` that
@@ -134,7 +137,8 @@ from pathlib import Path
 
 import yaml
 from bun_test_steps import Census, check_bun_test_steps, check_upload_action
-from workflow_paths import REQUIRED_CHECKS, mapping_get, one_line, repeated_keys, scalar
+from workflow_paths import (MERGE_GROUP_CHECK_IF, REQUIRED_CHECKS, mapping_get, one_line, repeated_keys,
+                            scalar)
 
 WORKFLOWS = Path(".github/workflows")
 SUFFIXES = {".yaml", ".yml"}
@@ -397,7 +401,10 @@ def check_one_condition(path: Path, jobs: dict) -> None:
                           f"GitHub evaluates the name only where the job runs, so the two must be "
                           f"one text, or the check is posted where it should not be, or "
                           f"missing where it should." + limits(path))
-        if holder is None:
+        # A check posted on a merge group alone (workflow_paths.MERGE_GROUP_CHECK_IF) holds no pull
+        # request out of the queue, so it sets no condition for the other jobs of its file: the
+        # merge group is held by every required check.
+        if holder is None and wanted != condition_text(MERGE_GROUP_CHECK_IF):
             held, holder = own, str(job_id)
     calls_ci = any(isinstance(job, dict) and str(job.get("uses", "")).strip() == CI_WORKFLOW for job in jobs.values())
     if calls_ci and not verdict_named:

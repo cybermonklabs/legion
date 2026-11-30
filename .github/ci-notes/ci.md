@@ -1244,7 +1244,9 @@ dispatch-references and worker-image), which never runs there
 (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 ci-ok condenses every job's result into one check: it fails when a job `changes` selected did
 not succeed.
-Main's ruleset requires ci-ok and pr-title. ci-ok is the `ci-ok` job
+Main's ruleset requires ci-ok, pr-title and private-names; private-names joins it once
+.github/workflows/private-names.yaml reports it after the merge of dispatch://INFRA-6739, and this
+file posts it on a merge group alone (#the-private-names-job-on-a-merge-group). ci-ok is the `ci-ok` job
 at the end of this file, which needs every job of it but itself and those CI_OK_EXEMPT names,
 and fails when .github/scripts/ci-ok.sh's verdict over their results is failure, so the
 verdict rides on that job's own check run — a job's check run is in its run's own check suite,

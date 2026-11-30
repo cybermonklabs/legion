@@ -115,8 +115,8 @@
 #      own result decides then gets no failing ci-ok until the ci-ok job has waited for every
 #      other job of the run; a job CI_OK_EXEMPT names that does report to ci-ok, or that
 #      CI_OK_SELECTED_BY also maps, or
-#      that is no job of the file at all; a job named for a check main's ruleset requires (ci-ok
-#      and pr-title), or named by an expression that can evaluate to one, that is not the job of
+#      that is no job of the file at all; a job named for a check main's ruleset requires (ci-ok,
+#      pr-title and private-names), or named by an expression that can evaluate to one, that is not the job of
 #      that name; ci-ok carrying any `name:` but `${{ github.event_name == 'workflow_dispatch' &&
 #      needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}`, pr-title
 #      any but `${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' ||
@@ -135,6 +135,11 @@
 #      reports that check on a pull request or a merge group, or whose `if:` is any but `${{
 #      !github.event.pull_request.draft }}`, since GitHub names a job it skips by its name
 #      expression's literal text, so a dispatch must run it to name it pr-title (dispatch); a
+#      private-names job that is missing, since the merge queue gets that check from it alone,
+#      whose `if:` is any but `github.event_name == 'merge_group' && github.run_attempt == '1'`, or
+#      whose `name:` is any but `${{ <that if:> && 'private-names' || 'private-names (not run)' }}`,
+#      since a pull request's head gets the check from .github/workflows/private-names.yaml and
+#      nothing else may post it there; a
 #      ci-ok job — the verdict, whose own
 #      check run is the other check that ruleset requires — that is missing, that CI_OK_EXEMPT
 #      does not name, or whose
