@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# legion: not a test - force-cancels the merge-group runs the merge queue has replaced or removed, which merge-group-cancels.sh decides, and reports what the removal act cancelled; it judges no code of this repository.
+# legion: not a test - force-cancels the merge-group runs the merge queue has replaced or removed, which merge-group-cancels.sh decides, and reports on the removal act's cancels; it judges no code of this repository.
 # The merge queue's two cancel acts, and the proof of the second. Three programs share this file,
 # each in a section of its own below that starts with its entry function's name, and the last
 # lines pick one:
