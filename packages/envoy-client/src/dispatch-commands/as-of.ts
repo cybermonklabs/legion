@@ -121,6 +121,7 @@ export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   anchor_block: "where each anchored block stands in its document",
   "anchor/orphaned": "whether each anchor's mark was gone",
   "anchor/block_id": "the block id of each anchor a backfill pinned with no event",
+  rewrite: "the rewrite of each ask",
   "deliveries/*/state": "the state of each delivery",
   "deliveries/*/reply_id": "the reply of each delivery",
   "deliveries/*/envelope_id": "the envelope of each delivery",

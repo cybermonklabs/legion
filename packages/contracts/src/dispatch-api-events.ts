@@ -5,6 +5,7 @@ import type {
   AskEditEventPayload,
   AskEventPayload,
   AskFollowerEventPayload,
+  AskRewriteEventPayload,
 } from "./dispatch-api-asks";
 import type {
   CommentDeliveryEventPayload,
@@ -246,6 +247,19 @@ export type DispatchEvent =
       readonly type: "ask.asked_of";
       readonly payload: AskEventPayload;
     })
+  /** A person's Rewrite of an ask started (INFRA-3231's R7): the ask's `rewrite` reads
+   *  `rewriting`. Quiet: no session gets it as a card, and an open page follows the rewrite on it.
+   *  The rewrite ends with the ask's quiet `ask.edited`, or with `ask.rewrite_failed`. */
+  | (DispatchEventBase & {
+      readonly type: "ask.rewriting";
+      readonly payload: AskRewriteEventPayload;
+    })
+  /** A person's Rewrite failed or was not applied: the ask stays as it was, and its `rewrite`
+   *  reads `failed` with the reason. Quiet, as `ask.rewriting` is. */
+  | (DispatchEventBase & {
+      readonly type: "ask.rewrite_failed";
+      readonly payload: AskRewriteEventPayload;
+    })
   | (DispatchEventBase & {
       readonly type: "ask.answered";
       readonly payload: AskAnsweredEventPayload;
@@ -418,6 +432,8 @@ const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "ask.handed_back": true,
   "ask.opened": true,
   "ask.resolved": true,
+  "ask.rewrite_failed": true,
+  "ask.rewriting": true,
   "block.invalid": true,
   "block.repaired": true,
   "child.added": true,

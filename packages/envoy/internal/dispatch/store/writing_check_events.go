@@ -6,10 +6,10 @@ import (
 	"time"
 )
 
-// outcomeRewriteRequested is the outcome of the row a person's Rewrite request writes, whose
+// WritingCheckRewriteRequested is the outcome of the row a person's Rewrite request writes, whose
 // reader is the person who asked for it (WritingCheckEvent.Reader). Migrations 20261119050001 and
 // 20261119050002 list every outcome writing_check_events admits.
-const outcomeRewriteRequested = "rewrite_requested"
+const WritingCheckRewriteRequested = "rewrite_requested"
 
 // WritingCheckEvent is one row of writing_check_events: what the writing check decided for one
 // write, or a Rewrite a person asked for. Every string the write did not carry is "", stored as

@@ -600,30 +600,17 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		actor = *asThePerson
 	}
 
-	previous := model.NewAskEditPrevious(ask)
-	if input.Question != nil {
-		ask.Question = *input.Question
-	}
-	if input.Options != nil {
-		ask.Options = *input.Options
-	}
-	if input.Multiple != nil {
-		ask.Multiple = *input.Multiple
-	}
+	wording := askWording{Question: input.Question, Options: input.Options, Multiple: input.Multiple}
 	if input.Urgency != nil {
-		ask.Urgency = requestedUrgency
+		wording.Urgency = &requestedUrgency
 	}
 	// The bound is on the ask as it will be stored, not on the fields this request named: an
 	// edit that sends options alone is held against the question the row already holds.
-	if err := validateAskWording(ask.Question, ask.Options); err != nil {
+	edited := wording.applyTo(ask)
+	if err := validateAskWording(edited.Question, edited.Options); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	// The block is the text's source of truth. Write it first, then take the row's values from
-	// what the block parses back to, so trimming can never leave the two disagreeing and the
-	// next settlement has nothing to reconcile. Only the fields this request named are written:
-	// the row holds the question as plain text, so rebuilding the whole body from it would strip
-	// an untouched question's formatting and links and orphan the anchors inside it.
 	if ask.BlockID != nil {
 		blockArtifact, err := blockArtifactOf(ask)
 		if err != nil {
@@ -637,72 +624,8 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 			s.writeHandlerError(w, r, err)
 			return model.Ask{}, false
 		}
-		edit := docs.AskBlockEdit{Question: input.Question, Options: input.Options, Multiple: input.Multiple}
-		if input.Urgency != nil {
-			edit.Urgency = &requestedUrgency
-		}
-		stored, err := s.deps.Docs.SetAskBlockText(documentCtx, blockArtifact, *ask.BlockID, edit, actor)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return model.Ask{}, false
-		}
-		ask.Question = stored.Question
-		// The row keeps the options it held where the write left a block no parse reads as a
-		// decision, whose joined options a row must not take for the reason
-		// docs.AskBlockText.SeveralOptionLists holds. It keeps them whichever fields the
-		// request named: a request that sends the question and options together sends those
-		// joined options, since a block holding two lists is refused any others
-		// (docs.SetAskBlockText), so taking the request's own would write that same reading
-		// into the row. The next edit of a block that reads as a decision writes the options
-		// it sends.
-		if stored.SeveralOptionLists {
-			ask.Options = previous.Options
-		} else {
-			ask.Options = stored.Options
-		}
-		ask.Multiple = stored.Multiple
-		ask.Urgency = stored.Urgency
 	}
-	options, err := encodeJSON(ask.Options)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
-	// edited_at is the transaction's now(), which the queued update writes, read here so the ask
-	// this route answers and its event carry it before that update runs.
-	editedAt, err := ledger.Now(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
-	if err := queueExec(ledger, `
-		update asks
-		set question = $2, options = $3, multiple = $4, urgency = $5, edited_at = $6
-		where id = $1
-	`, ask.ID, ask.Question, options, ask.Multiple, ask.Urgency, editedAt); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
-	ask.EditedAt = timestampPtr(&editedAt)
-	askChanges, err := s.queueEditedReferences(documentCtx, tx, ledger, ask.Author, "ask", ask.ID, previous.Question, ask.Question)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
-	// The edit writes the question and the options, so it is a revision of the ask's parts: plan
-	// them at the edited_at the queued update writes, which the row above carries already, queue
-	// the index after that update and after the question's reconciliation just queued, and name
-	// what they moved beside the rest.
-	askChanges, err = s.queueAskParts(documentCtx, ledger, ask, nil, editedAt, true, askChanges)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
-	event, err := s.queueStampedEvent(ledger, ownerOf(ask.IssueKey, ask.ArtifactID).event(
-		"ask.edited",
-		actor,
-		model.NewAskEditEventPayload(ask, previous, actor, askChanges),
-	), "ask", ask.ID)
+	ask, previous, event, err := s.writeAskEdit(documentCtx, tx, ledger, ask, wording, actor, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
@@ -718,6 +641,125 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	s.storeDisplayTrees(r.Context(), ask.ID, texttrees.AskWrittenTexts(
 		texttrees.AskWrittenTexts(nil, ask.Question, ask.Options), previous.Question, previous.Options)...)
 	return ask, true
+}
+
+// askWording is a rewording of an ask: the fields an edit names, nil for each it leaves as it
+// is. Urgency is already normalized (normalizeAskUrgency). QuestionMarkdown is whether Question is
+// markdown, which a decision block's rewrite alone writes (rewriteDecisionBlock,
+// docs.AskBlockEdit.QuestionMarkdown); every other edit's question is plain text.
+type askWording struct {
+	Question         *string
+	Options          *[]model.AskOption
+	Multiple         *bool
+	Urgency          *string
+	QuestionMarkdown bool
+}
+
+// applyTo is ask with the wording's named fields in place of its own.
+func (wording askWording) applyTo(ask model.Ask) model.Ask {
+	if wording.Question != nil {
+		ask.Question = *wording.Question
+	}
+	if wording.Options != nil {
+		ask.Options = *wording.Options
+	}
+	if wording.Multiple != nil {
+		ask.Multiple = *wording.Multiple
+	}
+	if wording.Urgency != nil {
+		ask.Urgency = *wording.Urgency
+	}
+	return ask
+}
+
+// writeAskEdit writes wording into the open ask as actor's edit, in tx, whose document context
+// is ctx and whose writes queue on ledger (docs.API.Join): the edit route's one path (rewordAsk),
+// which a Rewrite takes too (applyAskRewrite, rewriteDecisionBlock). The caller has taken the
+// ask's owner's lock, read the ask under it, checked the wording's bounds and, for a block ask,
+// who writes its document. A block ask's `:::ask` block is written first and the row takes what
+// the block parses back to, so the document's next version holds the wording; the row, the ask's
+// references and its parts follow, and an ask.edited holding the previous wording is appended,
+// each queued on the ledger in that order. rewrite, where set, is the rewrite the edit is: the
+// event carries it and is quiet, so it reaches no session as a card (INFRA-3552's R3). It answers
+// the ask as edited, its previous wording and the event, which is the appended one once the
+// caller's commit has run the write phase, and which the caller publishes then.
+func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, wording askWording, actor model.Actor, rewrite *model.AskRewriteEdit) (model.Ask, model.AskEditPrevious, *model.Event, error) {
+	previous := model.NewAskEditPrevious(ask)
+	ask = wording.applyTo(ask)
+	// The block is the text's source of truth. Write it first, then take the row's values from
+	// what the block parses back to, so trimming can never leave the two disagreeing and the
+	// next settlement has nothing to reconcile. Only the fields this edit named are written:
+	// the row holds the question as plain text, so rebuilding the whole body from it would strip
+	// an untouched question's formatting and links and orphan the anchors inside it.
+	if ask.BlockID != nil {
+		blockArtifact, err := blockArtifactOf(ask)
+		if err != nil {
+			return model.Ask{}, previous, nil, err
+		}
+		edit := docs.AskBlockEdit{
+			Question: wording.Question, Options: wording.Options, Multiple: wording.Multiple, Urgency: wording.Urgency,
+			QuestionMarkdown: wording.QuestionMarkdown,
+		}
+		stored, err := s.deps.Docs.SetAskBlockText(ctx, blockArtifact, *ask.BlockID, edit, actor)
+		if err != nil {
+			return model.Ask{}, previous, nil, err
+		}
+		ask.Question = stored.Question
+		// The row keeps the options it held where the write left a block no parse reads as a
+		// decision, whose joined options a row must not take for the reason
+		// docs.AskBlockText.SeveralOptionLists holds. It keeps them whichever fields the
+		// edit named: an edit that sends the question and options together sends those
+		// joined options, since a block holding two lists is refused any others
+		// (docs.SetAskBlockText), so taking the edit's own would write that same reading
+		// into the row. The next edit of a block that reads as a decision writes the options
+		// it sends.
+		if stored.SeveralOptionLists {
+			ask.Options = previous.Options
+		} else {
+			ask.Options = stored.Options
+		}
+		ask.Multiple = stored.Multiple
+		ask.Urgency = stored.Urgency
+	}
+	options, err := encodeJSON(ask.Options)
+	if err != nil {
+		return model.Ask{}, previous, nil, err
+	}
+	// edited_at is the transaction's now(), which the queued update writes, read here so the ask
+	// this edit answers and its event carry it before that update runs.
+	editedAt, err := ledger.Now(ctx)
+	if err != nil {
+		return model.Ask{}, previous, nil, err
+	}
+	if err := queueExec(ledger, `
+		update asks
+		set question = $2, options = $3, multiple = $4, urgency = $5, edited_at = $6
+		where id = $1
+	`, ask.ID, ask.Question, options, ask.Multiple, ask.Urgency, editedAt); err != nil {
+		return model.Ask{}, previous, nil, err
+	}
+	ask.EditedAt = timestampPtr(&editedAt)
+	askChanges, err := s.queueEditedReferences(ctx, tx, ledger, ask.Author, "ask", ask.ID, previous.Question, ask.Question)
+	if err != nil {
+		return model.Ask{}, previous, nil, err
+	}
+	// The edit writes the question and the options, so it is a revision of the ask's parts: plan
+	// them at the edited_at the queued update writes, which the row above carries already, queue
+	// the index after that update and after the question's reconciliation just queued, and name
+	// what they moved beside the rest.
+	askChanges, err = s.queueAskParts(ctx, ledger, ask, nil, editedAt, true, askChanges)
+	if err != nil {
+		return model.Ask{}, previous, nil, err
+	}
+	payload := model.NewAskEditEventPayload(ask, previous, actor, askChanges)
+	if rewrite != nil {
+		payload.Rewrite, payload.Quiet = rewrite, true
+	}
+	event, err := s.queueStampedEvent(ledger, ownerOf(ask.IssueKey, ask.ArtifactID).event("ask.edited", actor, payload), "ask", ask.ID)
+	if err != nil {
+		return model.Ask{}, previous, nil, err
+	}
+	return ask, previous, event, nil
 }
 
 // blockArtifactOf is the document an indexed ask's block lives in. Every write that touches the
@@ -1282,9 +1324,10 @@ var (
 
 // queryOwnerAsks returns an owner's asks, oldest first, filtered by state ("all",
 // "open", or "answered"), each with its opening event id, its block document, the part ids of its
-// options and answer with its part revision (attachAskPartIDs), and WaitingOn when open. The
-// newest reply in each ask's thread is returned keyed by ask id; an ask nobody has replied to has
-// no entry. The issue detail's `open_asks` and the issue's own ask list read through it.
+// options and answer with its part revision (attachAskPartIDs), its rewrite (attachAskRewrites)
+// and WaitingOn when open. The newest reply in each ask's thread is returned keyed by ask id; an
+// ask nobody has replied to has no entry. The issue detail's `open_asks` and the issue's own ask
+// list read through it.
 func (s *server) queryOwnerAsks(ctx context.Context, q queryer, who model.Actor, owner owner, state string) ([]model.Ask, map[string]model.AskLastReply, error) {
 	var query, value string
 	switch {
@@ -1315,9 +1358,9 @@ func (s *server) queryOwnerAsks(ctx context.Context, q queryer, who model.Actor,
 }
 
 // queryAskReads runs statement, an askReadColumns query, and answers its asks in the order it
-// lists them, each with its details (loadAskDetails), and the newest reply in each ask's thread
-// keyed by ask id (scanAskReads). An owner's asks (queryOwnerAsks) and an issue's ask page
-// (readAskThreadPage) read through it.
+// lists them, each with its details and its rewrite (loadAskReadDetails), and the newest reply in
+// each ask's thread keyed by ask id (scanAskReads). An owner's asks (queryOwnerAsks) and an
+// issue's ask page (readAskThreadPage) read through it.
 func queryAskReads(ctx context.Context, q queryer, who model.Actor, statement string, args ...any) ([]model.Ask, map[string]model.AskLastReply, error) {
 	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
@@ -1328,7 +1371,7 @@ func queryAskReads(ctx context.Context, q queryer, who model.Actor, statement st
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := loadAskDetails(ctx, q, who, askReadPointers(asks)); err != nil {
+	if err := loadAskReadDetails(ctx, q, who, askReadPointers(asks)); err != nil {
 		return nil, nil, err
 	}
 	return asks, replies, nil

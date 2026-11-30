@@ -45,6 +45,39 @@ export const AskOptionSchema = z.strictObject(askOptionFields).readonly();
 
 export type AskOption = z.output<typeof AskOptionSchema>;
 
+/** A text's wording in its kind's fields: an issue's `title` and spec (`body`), an ask's question
+ *  (`body`), `options` and choice (`multiple`), and any other kind's `body`. */
+export const textWordingFields = {
+  title: z.string().optional(),
+  body: z.string(),
+  options: z.array(AskOptionSchema).optional(),
+  multiple: z.boolean().optional(),
+};
+
+export const TextWordingSchema = z.strictObject(textWordingFields).readonly();
+
+/** The states of a rewrite: a person's Rewrite that runs, a text whose wording is a rewrite, and
+ *  a person's Rewrite that failed or was not applied, which left the text as it was. */
+export const TEXT_REWRITE_STATES = ["rewriting", "rewritten", "failed"] as const;
+
+/** Whose rewrite it is: a person's Rewrite. */
+export const TEXT_REWRITE_BY = ["person"] as const;
+
+/** The `rewrite` an ask's read carries where a rewrite of it runs, was written or failed
+ *  (INFRA-3231's Decision 23): its `state`, whose rewrite it is (`by`), when it started, was
+ *  written or failed (`at`), the wording before it (`original`), and why a failed one failed
+ *  (`reason`, which the card shows only as the badge's tooltip). Absent where no rewrite touched
+ *  the text, and on every event payload. */
+export const textRewriteFields = {
+  state: z.enum(TEXT_REWRITE_STATES),
+  by: z.enum(TEXT_REWRITE_BY),
+  at: z.string(),
+  original: TextWordingSchema,
+  reason: z.string().optional(),
+};
+
+export const TextRewriteSchema = z.strictObject(textRewriteFields).readonly();
+
 export const askAnswerFields = {
   /** The part the ask's current answer is stored as, read as an option's `id` is and never
    *  written by a caller; a superseded answer, which no part of the ask holds, carries none. */
@@ -314,6 +347,40 @@ export const WrittenAskEditEventPayloadSchema = z
   .readonly();
 
 export type AskEditEventPayload = z.output<typeof WrittenAskEditEventPayloadSchema>;
+
+/** The payload of `ask.rewriting` (a person's Rewrite started) and `ask.rewrite_failed` (it
+ *  failed or was not applied): the ask, its owner, and its `rewrite` as a read now carries it.
+ *  Both are quiet: no session gets them as a card, and an open page follows the rewrite on them.
+ *  A rewrite that is applied ends with the ask's quiet `ask.edited` instead. */
+export const askRewriteEventPayloadFields = {
+  id: z.string(),
+  issue_key: z.string().nullable(),
+  artifact_id: z.string().nullable(),
+  rewrite: TextRewriteSchema,
+};
+
+export const WrittenAskRewriteEventPayloadSchema = z
+  .strictObject(askRewriteEventPayloadFields)
+  .readonly();
+
+export type AskRewriteEventPayload = z.output<typeof WrittenAskRewriteEventPayloadSchema>;
+
+/** What a reader of the bus makes of an `ask.rewriting` or `ask.rewrite_failed` payload: the ask
+ *  and its rewrite's state, each optional, with `state` and `by` open strings, so a state or a
+ *  kind a later release adds costs an older reader nothing but that value. */
+export const AskRewriteEventPayloadSchema = z.object({
+  id: askRewriteEventPayloadFields.id.optional(),
+  issue_key: askRewriteEventPayloadFields.issue_key.optional(),
+  artifact_id: askRewriteEventPayloadFields.artifact_id.optional(),
+  rewrite: z
+    .object({
+      state: z.string().optional(),
+      by: z.string().optional(),
+      at: textRewriteFields.at.optional(),
+      reason: textRewriteFields.reason,
+    })
+    .optional(),
+});
 
 /**
  * The fields a reader of the bus makes of an `ask.*` payload: the ones Dispatch clients render,
