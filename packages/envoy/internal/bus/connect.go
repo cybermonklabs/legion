@@ -276,9 +276,9 @@ func handshakeReadFailed(err error) bool {
 // disconnect behind it (Client.queueReconnect runs the reconnect hooks off that goroutine for
 // exactly that reason).
 type connectCallbacks struct {
-	// reconnected, when not nil, runs on each connect and reconnect of the connection, the first
-	// connection of a client that connects in the background excepted: that one reports through
-	// connectFirstInBackground's connected instead, once the client has installed it.
+	// reconnected, when not nil, runs on each reconnect of the connection (nats.go's
+	// ReconnectedCB), never on its first connect: a client that connects in the background hears
+	// that one through connectFirstInBackground's connected instead, once the client has installed it.
 	reconnected func(*nats.Conn)
 	// disconnected, when not nil, runs once the connection has disconnected, after the line this
 	// package logs for it: a disconnect is a connection event the client reports to the callers

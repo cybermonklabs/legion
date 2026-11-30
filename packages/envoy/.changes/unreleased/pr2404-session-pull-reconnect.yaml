@@ -10,7 +10,12 @@ body: |-
     unsubscribe, so no message goes to the dropped request -- and
     its relay restarts at the session's ack floor at once, waiting out no retry backoff: a pull
     request lost with its connection is no failure of the session's, so the wait a run's earlier
-    failures had raised, up to 30 s, is not spent, and it starts again from one second.
+    failures had raised, up to 30 s, is not spent, and it starts again from one second. A relay
+    whose pull failed, and that loses its session in the retry wait before its next restart, now
+    hands over the messages it held, giving back at once those its connection can still reach,
+    and writes its hand-over line, which says when it could not give one back: a pull that a
+    closed connection failed gives back none, and those still wait out the ack wait. Before,
+    they all waited out the consumer's 60 s ack wait, and no line said so.
 time: 2026-11-02T02:30:00.000000000Z
 custom:
     Issue: pr2404

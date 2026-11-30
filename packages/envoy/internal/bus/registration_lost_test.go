@@ -47,8 +47,8 @@ func TestARegistrationWriteLostWithItsConnectionFailsAtTheReconnect(t *testing.T
 // consumer makes before it deletes) whose request reached the socket and died with it fails with
 // bus.ErrRequestLostWithConnection at the reconnect, rather than holding its caller for its whole
 // budget for an answer nothing will send. The relay drops that read's stream message get and then
-// cuts the link. Control: with the leader read made without bus.BoundedOn (RefreshFromLeader
-// before this row), it waits out the call's context and the row fails.
+// cuts the link. Control: with the leader read made without bus.BoundedOn, it waits out the call's
+// context and the row fails.
 // It must not run in parallel: the refresh must fail within 500 ms of the reconnect it times.
 func TestASessionRefreshFromTheLeaderLostWithItsConnectionFailsAtTheReconnect(t *testing.T) {
 	const sessionID = "ses_refresh_leader_read_lost"

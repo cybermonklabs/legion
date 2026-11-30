@@ -961,10 +961,8 @@ const (
 // report and never decide its status. A starting answer carries Status beside them alone, and an
 // answer about one failed dependency Status and Error beside them alone; every other answer
 // carries the fields below that apply to it. The fields are declared in the alphabetical order of
-// their JSON names, which is the order encoding/json wrote the keys of the map this answer was
-// before it was a struct, so the answer's bytes did not change; a new field keeps that order. A
-// group of fields some answers carry at their zero values is an embedded pointer, set on every
-// answer that carries the group.
+// their JSON names; a new field keeps that order. A group of fields some answers carry at their
+// zero values is an embedded pointer, set on every answer that carries the group.
 type Health struct {
 	// CICache is not_applicable on a listener that mounts no GitHub webhook route, which keeps no
 	// CI cache.

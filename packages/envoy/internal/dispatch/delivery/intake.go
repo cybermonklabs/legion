@@ -574,32 +574,44 @@ func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint
 // the one failure this hands the envelope back for (delivery.ErrHeadNotStored): nothing else
 // repairs a head row that was never stored, since the reconcile's passes read the rows that
 // exist, and both statements behind that write are `on conflict … do update`, so the
-// redelivery writes the same pair. That covers the write itself and the two reads of Postgres
-// before it, the repository's canonical name and the attribution (recordPullRequestHead).
-// Two other failures of it are logged here and the merge handling goes on from them. A rate
-// limit the attribution hit leaves no row either, and no pass offers a row that was never
-// written, but it is acknowledged all the same: handing every rate-limited envelope back
-// would spend the whole limit over again, and the next `pull_request` event of that pull
-// request — a synchronize, a label, the merge — writes the row the limit cost this one. A
-// repository name that is not `owner/repo` is malformed in the envelope itself, so the same
-// envelope delivered again fails on the same name. A read of GitHub the App refused for any
-// other reason is no failure of this write at all: the row is written from the envelope
-// alone, incomplete and unstamped, and the reconcile's own pass reads it again.
+// redelivery writes the same pair. That covers the write itself and the read of Postgres before
+// it, the attribution; the repository's canonical name is no read.
+// One other failure of it is logged here and the merge handling goes on from it: a repository
+// name that is not `owner/repo` is malformed in the envelope itself, so the same envelope
+// delivered again fails on the same name. A read of GitHub the App refused, a rate limit
+// included, is no failure of this write at all: the row is written from the envelope alone,
+// incomplete and unstamped, and the reconcile's own pass reads it again.
 // The head write reads no setting, so it runs with no settings saved (settings nil) as well.
-// Only a merge (action "closed", merged "true") does anything for the delivery timeline
-// after that, and only by the settings; its author and excluded-repository checks run on the
-// envelope's own fields, so a merge by anyone outside the population costs no GitHub call of its
-// own. It reports whether it stored the pull request's delivery row: a head write is not one, and
-// neither is a row it deleted or a pull request outside the population, so neither ships with
-// anything.
+//
+// An `edited` envelope of a merged pull request first marks the attribution inputs of its
+// delivery row stale (ForgetAttributionInputs), so the backfill reads the edited text from
+// GitHub, as the head write reads it from the envelope; a failure of that write returns before
+// the head write and is handed back with it. Only a merge (action "closed", merged "true") does
+// anything else for the delivery timeline, and only by the settings; its author and
+// excluded-repository checks run on the envelope's own fields, so a merge by anyone outside the
+// population costs no GitHub call of its own. It reports whether it stored the pull request's
+// delivery row: a head write is not one, and neither is a row it deleted or a pull request
+// outside the population, so neither ships with anything.
+//
+// The forget and the merge key the delivery row by the repository's canonical name
+// (refs.Renames.Canonical), as the head write keys the head row: an envelope a publisher keyed by
+// a name the repository was renamed away from would otherwise forget nothing, since the boot's
+// rename pass moved the stored row to the new name, and the merge would write a row under the
+// old one. The rename pass moves the excluded repositories and the deploy repository of the
+// settings to the new name as well, so the population checks compare like with like.
 func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *DeliverySettings, payload map[string]string) (wrote bool, err error) {
 	if payload["kind"] != "pr" {
 		return false, nil
 	}
-	repoFull := payload["repo"]
+	repoFull := in.attributor.canonical(payload["repo"])
 	number, err := strconv.Atoi(payload["number"])
 	if err != nil {
 		return false, fmt.Errorf("pull-request envelope: malformed number %q: %w", payload["number"], err)
+	}
+	if payload["action"] == "edited" && payload["merged"] == "true" {
+		if err := ForgetAttributionInputs(ctx, in.pool, repoFull, number); err != nil {
+			return false, markHeadNotStored(err)
+		}
 	}
 	// The commit messages the head write read, when it needed them, so the merge below pages
 	// the same commits once rather than twice.
@@ -770,6 +782,15 @@ type commitMessagePayload struct {
 // request, and a PR beyond that is not worth the API cost of chasing its full history.
 const maxCommitPages = 5
 
+// commitPageLimit bounds the body of one page of a pull request's commits, in place of
+// githubapp's generic 1 MiB. Each commit in that list carries its message, which GitHub cuts to
+// 65,536 characters, and a signed commit also carries its verification payload: the raw commit,
+// whose message GitHub does not cut. A page of 97 signed commits has measured 1,694,058 bytes, its
+// largest commit 202,339 bytes (a message cut to 65,536 characters and a payload of 127,720).
+// Sixteen MiB holds 100 commits of 167,772 bytes each, about ten times that page's mean commit.
+// A page is read whole and only its messages are decoded (commitMessagePayload).
+const commitPageLimit = 16 << 20
+
 // fetchCommitMessages reads a pull request's commit messages, in commit order: what its session
 // trailers (sessionTrailers) and its commit-message issue keys (AttributionInputs.CommitKeys) are
 // read from. Shared by Intake and Reconcile (both complete a PR the same way; reconcile must read
@@ -794,7 +815,7 @@ func fetchCommitMessagesWithToken(ctx context.Context, client *githubapp.Client,
 			return messages, page - 1, fmt.Errorf("mint installation token for %s/%s PR #%d commits page %d: %w", owner, repo, number, page, err)
 		}
 		commitsPath := fmt.Sprintf("/repos/%s/%s/pulls/%d/commits?per_page=100&page=%d", url.PathEscape(owner), url.PathEscape(repo), number, page)
-		body, status, header, err := readGitHubPage(ctx, client, current, commitsPath)
+		body, status, header, err := readGitHubPageWithin(ctx, client, current, commitsPath, commitPageLimit)
 		if err != nil {
 			return messages, page, fmt.Errorf("fetch commits of PR #%d page %d: %w", number, page, err)
 		}
