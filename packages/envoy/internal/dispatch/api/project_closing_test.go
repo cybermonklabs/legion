@@ -23,6 +23,8 @@ import (
 // TestSwitchRefusedWhileDevboxTokenLive drives the unmounted switch handler under each caller's
 // viewer. Only the owner can switch, and the same closing state must survive the broker's count.
 func TestSwitchRefusedWhileDevboxTokenLive(t *testing.T) {
+	t.Parallel()
+
 	const key, other = "CLOSE", "BACK"
 	database := storetest.Open(t)
 	var keyRequests, otherRequests, live atomic.Int32
