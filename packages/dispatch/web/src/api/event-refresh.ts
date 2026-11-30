@@ -1026,6 +1026,71 @@ function priorityWriteTargets(
 }
 
 /**
+ * What a change of who may see a project (`project.access_changed`) changes of the reads that
+ * answer a record as the viewer may see it: an issue's summary, an ask's read (the reply-thread
+ * card's read of it too), a comment's read and a reference list, whose edges, like an ask's count
+ * (`referenced_by_count`), hold only what the viewer may see. The event names no person, so a tab
+ * cannot tell whether its own viewer is the one who lost or gained the project. A loss can change
+ * a read that answers something of the project (an ask or a comment of a document whose project
+ * the row does not name may be one), a list that shows the project's node or an edge from it, and
+ * an ask whose count may hold the project's citations; a gain can change a read that answered
+ * nothing, and every list and ask, which may now show the project's. A person or group added is a
+ * gain alone, one taken off a loss alone, and an owner or a visibility either; a change of the
+ * project's Slack channels moves what nobody may see. The question maps are read again by
+ * `questionMapTargets`.
+ */
+function accessChangeTargets(
+  event: Extract<DispatchEvent, { type: "project.access_changed" }>
+): RefreshTarget[] {
+  const { change, project } = event.payload;
+  if (change === "slack_channels") {
+    return [];
+  }
+  const gained = change !== "person_removed" && change !== "group_removed";
+  const lost = change !== "person_added" && change !== "group_added";
+  const onProjectIssue = (key: unknown) => typeof key === "string" && issueProject(key) === project;
+  // An ask's or a comment's row names its issue, and an ask of a project document names the
+  // document's project (`anchor_artifact`, `approval_artifact`); a comment of one names only the
+  // document's id.
+  const mayBeProjects = (row: unknown) => {
+    if (row === undefined) return false;
+    const key = field(row, "issue_key");
+    if (typeof key === "string") return issueProject(key) === project;
+    const named = [field(row, "anchor_artifact"), field(row, "approval_artifact")]
+      .map((document) => field(document, "project"))
+      .find((each): each is string => typeof each === "string");
+    return named === undefined || named === project;
+  };
+  const ask: RefreshCheck = (data) => {
+    if (gained) return true;
+    const row = field(data, "ask");
+    const count = field(row, "referenced_by_count");
+    return row !== undefined && (mayBeProjects(row) || (typeof count === "number" && count > 0));
+  };
+  const showsProject = ({ edges, node }: GraphReferences) =>
+    [node, ...edges.map((edge) => edge.node)].some(
+      (each) => each.project === project || onProjectIssue(each.issue_key)
+    );
+  return [
+    {
+      queryKey: ["issue-summary"],
+      when: (data, { queryKey }) =>
+        onProjectIssue(queryKey[1]) && (data === undefined ? gained : lost),
+    },
+    { queryKey: ["ask"], when: ask },
+    { queryKey: ["ask-thread"], when: ask },
+    {
+      queryKey: ["comment"],
+      when: (data) => (data === undefined ? gained : lost && mayBeProjects(field(data, "comment"))),
+    },
+    {
+      queryKey: ["references", "to"],
+      when: (data) => gained || (data !== undefined && showsProject(data as GraphReferences)),
+    },
+  ];
+}
+
+/**
  * Which question maps each event type can change, each rule one that `questionMapTargets`
  * applies. A record over every type the feed carries (`EventType`), so a type added to the union
  * fails the typecheck until it is given its rule here.
@@ -1397,10 +1462,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return priorityWriteTargets(event);
   }
   if (event.type === "project.access_changed") {
-    // An owner given, or another change of who may see the project: no read of the dashboard
-    // carries a project's owner, visibility or access list yet, so nothing is refreshed here.
-    // What the reader may see of each question map is read again by `questionMapTargets`.
-    return [];
+    // No read of the dashboard carries a project's owner, visibility or access list, but every
+    // read answers a record as its viewer may see it, so a change of who may see the project
+    // moves the reads that hold the project's records, edges and counts.
+    return accessChangeTargets(event);
   }
   if (event.type === "subscription.remove_requested") {
     return [];
@@ -1549,13 +1614,19 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // A correction moves the title the issue's document list, the document's own read and every
     // reference to it show; a removal takes the row out of them. Both name the document itself,
     // and both move the `attached_to` edge the issue's backlink panel lists. Neither touches a
-    // version, so the coverage and the results stand.
+    // version, so the coverage and the results stand. A removal also states the document's own
+    // node gone, which its Referenced by reads: nothing else lists it, since Dispatch removes
+    // only a document nothing links to and that holds no text (`artifactIsUntouched`).
+    const { id } = event.payload.artifact;
     targets.push(
       { queryKey: ["artifacts", key] },
-      { queryKey: ["artifact", event.payload.artifact.id] },
+      { queryKey: ["artifact", id] },
       issueSummaryOf(key, event),
       referencePanel(issueReference)
     );
+    if (event.type === "artifact.removed") {
+      targets.push(referencePanels(({ node }) => node.kind === "artifact" && node.id === id));
+    }
     return targets;
   }
   if (event.type === "artifact.approved" || event.type === "artifact.changes_requested") {
@@ -1706,10 +1777,11 @@ function changedReferences(event: DispatchEvent): readonly ChangedReference[] {
   return Array.isArray(changed) ? (changed as ChangedReference[]) : [];
 }
 
-/** Every read that holds a count or a panel: what an event that says it was cut without saying
- *  which kinds refreshes, as a server written before `references_changed_truncated_kinds` says. */
+/** Every read that holds a count or a panel: what an event that cut a kind this build does not
+ *  know refreshes, since any of them may count it. */
 const EVERY_REFERENCE_READ: readonly RefreshTarget[] = [
   { queryKey: ["issue"] },
+  { queryKey: ["ask"] },
   { queryKey: ["asks"] },
   { queryKey: ["ask-thread"] },
   { queryKey: ["artifact"] },
@@ -1721,8 +1793,10 @@ const EVERY_REFERENCE_READ: readonly RefreshTarget[] = [
  *  kind from `references_changed` refreshes in place of the targets it no longer names: every
  *  issue's detail and references tab and every issue panel; every ask's read and thread, every
  *  ask list (an issue's, and a document's, the `["artifact", id, "asks"]` read whose rows are
- *  asks), the Inbox and every ask panel; every document panel; every block's graph read and every
- *  document panel, which lists the edges at its blocks. */
+ *  asks), the Inbox and every ask panel; every document panel; every graph read of a block of a
+ *  document and every document panel, which lists the edges at its blocks. A block of a comment,
+ *  a message or an ask is counted as its item (`refs.CountedChanges`), so no cut of blocks moves
+ *  its read. */
 const TRUNCATED_KIND_READS: Readonly<Partial<Record<string, readonly RefreshTarget[]>>> = {
   artifact: [referencePanels(({ node }) => node.kind === "artifact")],
   ask: [
@@ -1736,9 +1810,19 @@ const TRUNCATED_KIND_READS: Readonly<Partial<Record<string, readonly RefreshTarg
     { queryKey: inboxKey },
     referencePanels(({ node }) => node.kind === "ask"),
   ],
-  block: [referencePanels(({ node }) => node.kind === "block" || node.kind === "artifact")],
+  block: [
+    referencePanels(
+      ({ node }) =>
+        node.kind === "artifact" || (node.kind === "block" && node.parent?.kind === "artifact")
+    ),
+  ],
   issue: [{ queryKey: ["issue"] }, referencePanels(({ node }) => node.kind === "issue")],
 };
+
+/** The kinds a server written before `references_changed_truncated_kinds` counted, and so the
+ *  kinds an event it cut without that list may have cut: #2324 added the list and the document
+ *  and block kinds together. */
+const UNLISTED_TRUNCATED_KINDS: readonly string[] = ["issue", "ask"];
 
 /**
  * The reads that carry a changed target's backlinks, which `refs.CountedChanges` names in the
@@ -1749,19 +1833,18 @@ const TRUNCATED_KIND_READS: Readonly<Partial<Record<string, readonly RefreshTarg
  * panel, which lists the edges at its blocks. Past the server's cap of one kind the event names
  * none of that kind's targets and lists the kind in `references_changed_truncated_kinds`, so every
  * read of that kind refreshes beside the targets of the other kinds; an event that is truncated
- * without the list (an older server), or lists a kind this build does not know, refreshes every
- * read that holds a count or a panel.
+ * without the list (an older server) cut issues or asks, and one that lists a kind this build
+ * does not know refreshes every read that holds a count or a panel.
  */
 function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
-  const truncatedKinds = payloadStrings(event, "references_changed_truncated_kinds");
-  if (
-    (truncatedKinds === undefined &&
-      payloadValue(event, "references_changed_truncated") === true) ||
-    truncatedKinds?.some((kind) => TRUNCATED_KIND_READS[kind] === undefined) === true
-  ) {
+  const listedKinds = payloadStrings(event, "references_changed_truncated_kinds");
+  if (listedKinds?.some((kind) => TRUNCATED_KIND_READS[kind] === undefined) === true) {
     return [...EVERY_REFERENCE_READ];
   }
-  const targets: RefreshTarget[] = (truncatedKinds ?? []).flatMap(
+  const truncatedKinds =
+    listedKinds ??
+    (payloadValue(event, "references_changed_truncated") === true ? UNLISTED_TRUNCATED_KINDS : []);
+  const targets: RefreshTarget[] = truncatedKinds.flatMap(
     (kind) => TRUNCATED_KIND_READS[kind] ?? []
   );
   for (const target of changedReferences(event)) {

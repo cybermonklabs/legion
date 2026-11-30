@@ -159,9 +159,13 @@ const READS = {
   otherIssueMessage: { key: messageQuery("CORE-9", "message-9").queryKey },
   otherProjectAsks: { key: ["asks", "OTHER-1"] },
   otherProjectList: { key: projectIssuesQuery("OTHER", []).queryKey },
-  // Another block of CORE-1's spec, which a link elsewhere on the page names.
+  // Another block of CORE-1's spec, which a link elsewhere on the page names. A block of a
+  // document belongs to it (`parent`), as the server answers every one.
   otherSpecBlock: {
-    data: { edges: [], node: { id: "CORE-1/spec#outro", kind: "block" } },
+    data: {
+      edges: [],
+      node: { id: "CORE-1/spec#outro", kind: "block", parent: { id: "artifact-3", kind: "artifact" } },
+    },
     key: blockQuery("dispatch://CORE-1/spec#b-outro").queryKey,
   },
   // Another issue's step records, which the Steps tab of CORE-9 reads.
@@ -201,11 +205,17 @@ const READS = {
   // A block of CORE-1's spec, read by a link to it (its panel shares the key) and, pinned to
   // version 2, by another link.
   specBlock: {
-    data: { edges: [], node: { id: "CORE-1/spec#intro", kind: "block" } },
+    data: {
+      edges: [],
+      node: { id: "CORE-1/spec#intro", kind: "block", parent: { id: "artifact-3", kind: "artifact" } },
+    },
     key: blockQuery("dispatch://CORE-1/spec#b-intro").queryKey,
   },
   specBlockPinned: {
-    data: { edges: [], node: { id: "CORE-1/spec#intro", kind: "block" } },
+    data: {
+      edges: [],
+      node: { id: "CORE-1/spec#intro", kind: "block", parent: { id: "artifact-3", kind: "artifact" } },
+    },
     key: blockQuery("dispatch://CORE-1/spec#b-intro@v2").queryKey,
   },
   // CORE-1's spec itself, as its document page reads it (`ProofDocument`).
@@ -996,7 +1006,9 @@ const rules: Record<string, Rule> = {
     refreshes: ["summary"],
     spares: ["specBlock", "specBlockPinned", "otherSpecBlock"],
   },
-  "an event cut past the server's cap that names no kinds (an older server) refreshes every count and every panel":
+  // A server written before `references_changed_truncated_kinds` (#2324, which added the list and
+  // the document and block kinds together) counted issues and asks alone.
+  "an event cut past the server's cap that names no kinds (an older server) refreshes every issue and ask count and panel, and no document's":
     {
       event: event("message.created", { id: "message-2", references_changed_truncated: true }),
       refreshes: [
@@ -1004,11 +1016,12 @@ const rules: Record<string, Rule> = {
         "parent",
         "issuePanel",
         "unrelatedPanel",
-        "documentPanel",
-        "specBlock",
+        "ask",
+        "otherAsk",
+        "askPanel",
         "inbox",
       ],
-      spares: ["projects"],
+      spares: ["projects", "documentPanel", "specBlock", "commentBlock"],
     },
   "an event that cut only documents refreshes every document panel and still the issue it names": {
     event: event("message.created", {
@@ -1070,22 +1083,33 @@ const rules: Record<string, Rule> = {
     ],
     spares: ["unrelatedDetail", "parent", "issuePanel", "documentPanel", "docBlocks", "specBlock"],
   },
-  "an event that cut only blocks refreshes every block read and every document panel": {
-    event: event("message.created", {
-      id: "message-2",
-      references_changed_truncated: true,
-      references_changed_truncated_kinds: ["block"],
-    }),
-    refreshes: ["specBlock", "specBlockPinned", "otherSpecBlock", "specPanel", "documentPanel"],
-    spares: ["unrelatedDetail", "issuePanel", "inbox", "askPanel", "docAsks", "docBlocks"],
-  },
+  "an event that cut only blocks refreshes every block read of a document and every document panel, and no block of a comment or message":
+    {
+      event: event("message.created", {
+        id: "message-2",
+        references_changed_truncated: true,
+        references_changed_truncated_kinds: ["block"],
+      }),
+      refreshes: ["specBlock", "specBlockPinned", "otherSpecBlock", "specPanel", "documentPanel"],
+      spares: [
+        "unrelatedDetail",
+        "issuePanel",
+        "inbox",
+        "askPanel",
+        "docAsks",
+        "docBlocks",
+        "commentBlock",
+        "otherCommentBlock",
+        "messageBlock",
+      ],
+    },
   "an event that cut a kind this build does not know refreshes every count and every panel": {
     event: event("message.created", {
       id: "message-2",
       references_changed_truncated: true,
       references_changed_truncated_kinds: ["component"],
     }),
-    refreshes: ["unrelatedDetail", "issuePanel", "documentPanel", "specBlock", "inbox"],
+    refreshes: ["unrelatedDetail", "ask", "issuePanel", "documentPanel", "specBlock", "inbox"],
     spares: ["projects"],
   },
   "the viewer's pin in another tab refreshes the pinned list": {
@@ -2015,12 +2039,19 @@ test("a priority.updated of a deleted priority refetches no issue read that does
   ]);
 });
 
-// No read of this page carries a project's owner, visibility or access list yet, and the one
-// family a change of them refreshes, every question-map read (`questionMapTargets` in
-// `api/event-refresh.ts`, held by `api/question-map-refresh.test.ts`), is not among this page's
-// reads. The feed knows the type, so it is no unknown one, which would refresh every query.
-test("a project.access_changed refreshes none of this page's reads, which hold no question map", () => {
-  expect(refreshedReads(eventsByType["project.access_changed"])).toEqual([]);
+// A person taken off a project this page holds nothing of (PROJ) moves none of its reads: none
+// answers a record of PROJ, no list shows a node of it, and no ask here counts anything. The rows
+// of a loss and a gain on a page that holds the project are the request ledger's
+// (`features/refs/reference-read-ledger.test.ts`); a change of access also reads every question
+// map (`questionMapTargets`, held by `api/question-map-refresh.test.ts`), none of which is here.
+// The feed knows the type, so it is no unknown one, which would refresh every query.
+test("a person taken off another project refreshes none of this page's reads", () => {
+  const removed = event(
+    "project.access_changed",
+    { change: "person_removed", project: "PROJ" },
+    { issue_key: null, project: "PROJ" }
+  );
+  expect(refreshedReads(removed)).toEqual([]);
 });
 
 /** One event of every type the feed can carry, keyed by type so a new one fails to compile here
