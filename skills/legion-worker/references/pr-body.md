@@ -34,9 +34,9 @@ Edit the live body: read it (`gh api repos/{owner}/{repo}/pulls/{number} --jq .b
 Where the diff the round reads touches no runtime code, each row reads `not run (<the whole change | <last-reviewed-sha>..<sha>> touches no runtime code)`, and the two rows of the last round the pair ran in stay beside them.
 With no reviewer step, the implementer writes the pair as the one line `thermonuclear pair: not run (no reviewer step in this task)` instead of the two rows, whatever the diff touches; do not record a second pair.
 
-**Checks:** one line per `check` block of the issue's Verification document, in the document's
-order. Each is the line `dispatch result` printed when the result was recorded, or the
-`Pull request line` that `dispatch results` prints for a check with `ci_check`:
+**Checks:** one line per `check` block of the issue's Verification document, in document order.
+For a recorded result, use the line `dispatch result` printed.
+For a check with `ci_check`, use the `Pull request line` for this pull request's head, as `skill://legion-worker/references/ci-checks.md` describes:
 - Check <block id> (<when>): <pass|fail> at <the commit>, recorded by <role>. <the reading that role recorded, cut with an ellipsis where it is long>
 - Check <block id> (<when>): <pass|fail> at <the commit>, recorded with no role of the issue. <the reading that session recorded, cut with an ellipsis where it is long>
 - Check <block id> (before_merge): <pass|fail> at <the commit>, from CI run <name>. <the check's words>
