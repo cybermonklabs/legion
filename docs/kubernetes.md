@@ -2043,10 +2043,13 @@ To end such a session, run `psql` as [Reaching the daemon's database by hand](#r
 
 2. Confirm that no running daemon is the holder.
    The host in the holder's name can be cut, since the server keeps 63 bytes of the name: for a project key of four letters such as `ACME`, `legion <PROJECT> boot <id> pid <pid> host ` takes about 33 of them, and a Deployment's pod is named `<deployment>-<replicaset hash>-<5 characters>`, about 35 bytes for a Deployment named `legion-acme-daemon`, so the server cuts such a host.
-   Under Kubernetes, list the pods with `kubectl -n <namespace> get pods -o name` and match the host as a prefix of their names: `kubectl -n <namespace> get pod <host>` answers `NotFound` for a cut host, and that proves nothing.
+   Under Kubernetes, list the pods whose names start with the host, each with its `STATUS`: `kubectl -n <namespace> get pods --no-headers | grep '^<host>'`.
+   `kubectl -n <namespace> get pod <host>` answers `NotFound` for a cut host, and that proves nothing; `kubectl get pods -o name` prints each name as `pod/<name>` and no status, so neither answers this step.
    A pod and its replacement share that prefix and can have the same pid, so the holder's `daemon_boot` row and its server session, the `pid` and `backend_start` that step 1 read, tell the holder apart.
-   Confirm that no running pod whose name starts with the host is that daemon.
-   A daemon's log names its boot in `boot` of its `legion daemon started` line, and its server session in `serverPid` of its `legion daemon took its project's hold` line or of a later `legion daemon took its project's hold again after its session ended` line: the holder's line gives step 1's `pid`, at a time after step 1's `backend_start`.
+   Confirm that no pod those lines list as `Running` is that daemon.
+   A daemon's log names its boot in `boot` of its `legion daemon started` line, and a server session of its own in `serverPid` of each of these lines: `legion daemon took its project's hold`, `legion daemon took its project's hold again after its session ended`, and `legion daemon's project hold is still held by its own earlier session, which the server has yet to end; the next check takes it again`.
+   The last one names a session the daemon dialled and whose take it never read an answer to, which it logs as taken nowhere else.
+   The holder is that daemon where one of these lines gives step 1's `pid`, at a time after step 1's `backend_start`.
    Under tmux, the host runs no process `<pid>`, and `legion status <PROJECT>` there prints `legion <PROJECT>: not running`.
    Where a running pod or process is that daemon, stop here: it still holds its project.
 
