@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
 )
@@ -164,7 +165,8 @@ func ReadSpecs() []ReadSpec {
 	return specs
 }
 
-// readTools is every read tool request.Reads supplies, in readTools' order.
+// readTools is every read tool request.Reads supplies, in readTools' order. Each call joins the
+// run's steps by the tool's name.
 func (r *answerRun) readTools() []agentloop.Tool {
 	tools := make([]agentloop.Tool, 0, len(readTools))
 	for _, tool := range readTools {
@@ -177,7 +179,9 @@ func (r *answerRun) readTools() []agentloop.Tool {
 			Description: tool.description,
 			Schema:      tool.schema,
 			Run: func(ctx context.Context, call agentloop.ToolCall) (string, bool) {
+				begun := r.toolBegins()
 				output, isError := r.readCall(ctx, tool.name, read, call)
+				r.step(tool.name, begun, time.Now(), ctx.Err() != nil)
 				r.toolChars.Add(int64(len(output)))
 				return output, isError
 			},

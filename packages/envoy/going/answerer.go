@@ -83,7 +83,8 @@ When the question asks for counts that a read you made holds, give those counts 
 
 // noAnswerWords are the words answerRules has an answer say where what the model was given holds
 // no answer. The structured call's check refuses them, in any case, beside a block that a read
-// fills (answerRun.check).
+// fills, and beside no block the server draws before the run made the read that would back them
+// (answerRun.check).
 const noAnswerWords = "Dispatch holds no answer"
 
 // The sentences check asks the model again with. The first six name the read that fills the block
@@ -91,14 +92,16 @@ const noAnswerWords = "Dispatch holds no answer"
 // read the run made, an answer that gives none of the counts that read holds, the same two beside a
 // block that read cannot fill, which say why and name the tables the read holds, and an answer of
 // no answer, or one that gives no count, beside a block filled by a read the run has not made,
-// which say nothing of what that read holds. The seventh is an answer of no answer beside no block,
-// to words that name a kind of block, before the run made any read that fills one: it names those
-// kinds and those reads. The last four are an answer to words that name a chart, a table or a
-// kind of block that draws counts (checkedKinds) that writes a number no read the run made
-// returned, and one that names a chart or a table beside no block the server draws: where the run
-// can still make a read that fills a kind of block among those the words name, each names those
-// reads and asks for one, and otherwise it asks for the answer without such a number and without
-// naming a chart or a table.
+// which say nothing of what that read holds. The seventh is an answer of no answer beside no block
+// the server draws, to words that name a kind of block a read the request holds fills, before the
+// run made any read that fills one: it names those kinds and those reads. The eighth is the same
+// answer to any other words, before the run called any read at all: it names every read the
+// request holds. The last four are an answer to words that name a chart, a table or a kind of
+// block that draws counts (checkedKinds) that writes a number no read the run made returned, and
+// one that names a chart or a table beside no block the server draws: where the run can still make
+// a read that fills a kind of block among those the words name, each names those reads and asks
+// for one, and otherwise it asks for the answer without such a number and without naming a chart
+// or a table.
 const (
 	noAnswerBesideRead     = "Your answer says Dispatch holds no answer, but the read you made in this run that fills the block you drew, %s with %s, holds the answer: write the answer from what that read holds."
 	noCountBesideRead      = "Your answer gives none of the counts the question asks for, and the read you made in this run that fills the block you drew, %s with %s, holds them: write the answer with the counts that read holds."
@@ -107,6 +110,7 @@ const (
 	noAnswerBesideUnread   = "Your answer says Dispatch holds no answer beside a block filled by %s with %s, a read you have not made in this run: call %[1]s with those arguments, then write the answer from what it holds, or, where it holds none, say so and write block kind none."
 	noCountBesideUnread    = "Your answer gives no count, and the block you drew is filled by %s with %s, a read you have not made in this run: call %[1]s with those arguments, then write the answer with the counts it holds, or, where it holds none, say so and write block kind none."
 	noAnswerBeforeRead     = "Your answer says Dispatch holds no answer, but the words ask for a %s, which %s fills, and you have made no such read in this run: call the read the question needs, then write the answer from what it holds, or, where it holds none, say so."
+	noAnswerBeforeAnyRead  = "Your answer says Dispatch holds no answer, and you have made no read in this run: call the read the question needs, of %s, then write the answer from what it holds, or, where it holds none, say so."
 	countsBeforeRead       = "Your answer gives a number that no read you made in this run returned: every number of the answer must be a count or a total that a read returned, never one you work out from them. Call %s, then write the answer with the counts it holds, or, where it holds none, say so."
 	countsWithoutRead      = "Your answer gives a number that no read you made in this run returned, and this run can make no read that returns it: every number of the answer must be a count or a total that a read returned, never one you work out from them. Write the answer without that number, and without naming a chart, a graph, a plot or a table."
 	chartBeforeRead        = "Your answer names a chart, a graph, a plot or a table, and no block is drawn beside it: call %s, then write the answer with the counts it holds, and draw a block that read fills or write the answer without naming one."
@@ -311,8 +315,10 @@ type Request struct {
 // of the refused reply's answer had already streamed, a replace frame voids it first and the
 // answer starts again (answerRun.replace). A service that refuses that request with a 400, or
 // answers it with a reply that does not fit the schema, is asked the same again for prose, whose
-// text frames are the prose itself; the run then has no block, and reports the refusal.
+// text frames are the prose itself; the run then has no block, and reports the refusal. However
+// it ends, the run says the time of each of its steps in one log line as it returns (logSteps).
 func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) error) error {
+	started := time.Now()
 	run := &answerRun{
 		request:   request,
 		emit:      emit,
@@ -320,14 +326,22 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		runesLeft: contracts.GoingRequestRuneMax,
 		pacer:     a.pacer,
 		named:     KindsNamed(request.Words),
+		started:   started,
+		steps:     make([]answerStep, 0, answerStepRoom),
 	}
+	// Each return below sets how the run ended; one that sets nothing hands back the stream
+	// writer's failure.
+	ended, code := endedWriterFailed, ""
+	defer func() { run.logSteps(ended, code) }()
 	// The run's window is measured from here, the moment it began: both of its answer calls
 	// share it, so a fallback to prose spends what the structured attempt left.
-	deadline := time.Now().Add(contracts.GoingRunWindow)
+	deadline := started.Add(contracts.GoingRunWindow)
 	// The server's own seeding search is the first of contracts.GoingSearchMax: the model gets
 	// what the question itself found before it is asked anything.
 	items, err := run.search(ctx, request.Words)
+	run.step(seedingSearchStep, started, time.Now(), false)
 	if err != nil {
+		ended, code = endedReadFault, readFaultCode(ctx, err)
 		return run.readFault(ctx, err)
 	}
 
@@ -405,9 +419,11 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 	// end follows it.
 	if run.readErr != nil {
 		outcome = Outcome{}
+		ended, code = endedReadFault, readFaultCode(ctx, run.readErr)
 		return run.end(outcome, func() error { return run.readFault(ctx, run.readErr) })
 	}
-	if code := a.faultCode(ctx, run, result, runErr); code != "" {
+	if code = a.faultCode(ctx, run, result, runErr); code != "" {
+		ended = endedFault
 		return run.end(outcome, func() error { return run.send(Fault(code)) })
 	}
 	// The model answered, or it spent the call budget: either way what the filter cleared up to
@@ -417,6 +433,7 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 	if err := filter.Settle(); err != nil {
 		return err
 	}
+	ended = endedAnswered
 	return run.end(outcome, filter.Close)
 }
 
@@ -520,14 +537,15 @@ func (a *Answerer) paced(run *answerRun) agentloop.Model {
 }
 
 // answerRun is one run's own state: what the model has been given, what is left of the run's
-// budgets, and the failures that end the run.
+// budgets, the failures that end the run, and the times of its steps.
 type answerRun struct {
 	request Request
 	emit    func(Event) error
 
 	// mu orders the run's two writers: the search tool, which adds the hits it finds to the
 	// citations, and the callback that feeds the answer to the filter, which reads them at
-	// each link and emits what it cleared. agentloop calls them from goroutines of its own.
+	// each link and emits what it cleared. agentloop calls them from goroutines of its own,
+	// and the steps those goroutines end are kept under it too.
 	mu sync.Mutex
 	// citations is every hit given to the model, with or without a body, keyed by href as the
 	// filter reads it. The filter holds this same map, so a hit a later search found is citable.
@@ -579,6 +597,21 @@ type answerRun struct {
 	stop context.CancelFunc
 	// emitErr is the stream writer's failure, the one failure Run hands back to its caller.
 	emitErr error
+
+	// started is when the run began, from which every step's times are counted. steps is each
+	// step of the run as it ended, which logSteps says, and mark the end of the last of them,
+	// where the next model call starts. called counts the model calls of the attempt in flight
+	// among steps, stepped the steps OnStep was given, and from is how many steps the run held
+	// as that attempt began. askAgain says check refused the last reply, so the next model call
+	// carries its sentence, and askedAgain that check did so in this run. All but started are
+	// read and written under mu.
+	started         time.Time
+	steps           []answerStep
+	mark            time.Duration
+	called, stepped int
+	from            int
+	askAgain        bool
+	askedAgain      bool
 }
 
 // attempt makes one answer call: structured asks for the Final object, told the blocks it may
@@ -589,7 +622,8 @@ type answerRun struct {
 // carries none. It has what is left of the run's window and calls model calls. Each model call is
 // charged what it spent past its draws as it ends (settle): agentloop gives it to OnStep before
 // the next call is paced, and a call it gives none - one whose reply passed its limit, or that
-// came after a callback failed - is charged as Run returns.
+// came after a callback failed - is charged as Run returns. Each model call joins the run's
+// steps as it ends (toolBegins, stepGiven, attemptEnded).
 func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadline time.Time, calls int,
 	filter *answerFilter, structured bool) (agentloop.Result, error) {
 	left := time.Until(deadline)
@@ -610,7 +644,7 @@ func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadlin
 		// A reply the check refuses is asked for once more, and the reply to that is the
 		// answer. An answer withheld keeps reaches the filter only once its reply is accepted;
 		// one that streamed before the check refused its reply is voided by a replace frame.
-		call.Check = func(value json.RawMessage) error { return r.replace(filter, r.check(value)) }
+		call.Check = func(value json.RawMessage) error { return r.asksAgain(r.replace(filter, r.check(value))) }
 		call.AskAgain = 1
 		// Beside a kind among checkedKinds the words name, check holds every number of the
 		// answer to the run's reads, which a later word of the answer may still break, and
@@ -636,19 +670,27 @@ func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadlin
 	call.OnStep = func(step agentloop.Step) error {
 		settled.Add(1)
 		r.settle(step.Usage)
+		r.stepGiven(time.Now())
 		return nil
 	}
+	r.beginAttempt()
 	result, err := agentloop.Run(ctx, call)
 	for _, step := range result.Steps[min(int(settled.Load()), len(result.Steps)):] {
 		r.settle(step.Usage)
 	}
+	r.attemptEnded(result, err, time.Now())
 	return result, err
 }
 
 // charge keeps what the pacer did with one HTTP attempt of the model call in flight
 // (Pacer.Paced): the tokens it drew for it, or, where it refused it, that the quota failed to
-// pace the call.
+// pace the call. Where the pacer held the attempt, its wait joins the run's steps, ending now,
+// so the model call starts after it.
 func (r *answerRun) charge(charge Charge) {
+	if charge.Held > 0 {
+		now := time.Now()
+		r.step(pacerStep, now.Add(-charge.Held), now, false)
+	}
 	if charge.Err != nil {
 		r.paceFailed.Store(true)
 		return
@@ -660,6 +702,170 @@ func (r *answerRun) charge(charge Charge) {
 // its HTTP attempts (Pacer.Owe), and starts the count of the next call's draws.
 func (r *answerRun) settle(usage agentloop.Usage) {
 	r.pacer.Owe(SpentTokens(usage) - int(r.drawn.Swap(0)))
+}
+
+// The names of a run's steps that are no tool call: a tool call's step is named by its tool
+// (answerStep).
+const (
+	seedingSearchStep = "search"
+	modelStep         = "model"
+	pacerStep         = "pacer"
+)
+
+// How a run ended, as its log line says it (logSteps): through the filter, on a fault, on a store
+// read that failed, or on the stream writer's failure, which Run hands back.
+const (
+	endedAnswered     = "answered"
+	endedFault        = "fault"
+	endedReadFault    = "read fault"
+	endedWriterFailed = "writer failed"
+)
+
+// answerStepRoom is how many steps a run keeps before its slice grows: the model calls of both its
+// attempts, its searches and its reads.
+const answerStepRoom = 2*contracts.GoingModelCallMax + contracts.GoingSearchMax + readMax
+
+// answerStep is one step of a run, with its start and end from the run's start: the seeding
+// search, a model call, a tool call by its tool's name, or the pacer's wait before an HTTP
+// attempt.
+type answerStep struct {
+	name       string
+	start, end time.Duration
+	// askedAgain marks the model call that carries check's sentence, and noReply one that left
+	// no step: the attempt ended while it was in flight, or its service refused it.
+	askedAgain, noReply bool
+	// stopped marks a tool call that returned once the run's calls had ended, after which no
+	// model call is made.
+	stopped bool
+}
+
+// step adds the step named name, from begun to ended.
+func (r *answerRun) step(name string, begun, ended time.Time, stopped bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.add(answerStep{name: name, start: begun.Sub(r.started), end: ended.Sub(r.started), stopped: stopped})
+}
+
+// add appends step under mu and moves the mark to its end.
+func (r *answerRun) add(step answerStep) {
+	r.steps = append(r.steps, step)
+	r.mark = step.end
+}
+
+// modelCall adds, under mu, the attempt's next model call, from the mark to ended: the end of
+// what came before it, the run's seeding search, a tool call, the pacer's wait or the call before
+// it. It is the call that asks again where check refused the reply before it.
+func (r *answerRun) modelCall(ended time.Time, noReply bool) {
+	r.add(answerStep{name: modelStep, start: r.mark, end: ended.Sub(r.started), askedAgain: r.askAgain, noReply: noReply})
+	r.askAgain = false
+	r.called++
+}
+
+// callEnds adds, under mu, the model call of the step agentloop is on, ending at ended, unless it
+// is among steps already.
+func (r *answerRun) callEnds(ended time.Time) {
+	if r.called == r.stepped {
+		r.modelCall(ended, false)
+	}
+}
+
+// beginAttempt starts the counts of an attempt's model calls (answerRun.called).
+func (r *answerRun) beginAttempt() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.called, r.stepped, r.from = 0, 0, len(r.steps)
+}
+
+// toolBegins answers when a tool call begins, which ends the model call whose step called it:
+// agentloop runs a step's tool calls once its reply has streamed whole, and gives OnStep the step
+// only once they have returned.
+func (r *answerRun) toolBegins() time.Time {
+	now := time.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.callEnds(now)
+	return now
+}
+
+// stepGiven is OnStep given a model call's step at ended, which ends that call where no tool call
+// of its step ended it first (toolBegins).
+func (r *answerRun) stepGiven(ended time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.callEnds(ended)
+	r.stepped++
+}
+
+// asksAgain hands check's refusal on, and where there is one, marks the next model call as the one
+// that asks again: agentloop calls Check only where it can ask again (replace).
+func (r *answerRun) asksAgain(refusal error) error {
+	if refusal != nil {
+		r.mu.Lock()
+		r.askAgain, r.askedAgain = true, true
+		r.mu.Unlock()
+	}
+	return refusal
+}
+
+// attemptEnded ends, at ended, as agentloop returns, each model call of the attempt whose step
+// OnStep was not given, and the call in flight where the attempt ended short of an answer with
+// one, which left no step. A call is in flight where the attempt has no step yet, where check
+// asked again after its last model call, or where its last step is the pacer's wait or a tool
+// call the run's calls had not ended by. An attempt that spent its calls ended on a tool call,
+// with no call after it.
+func (r *answerRun) attemptEnded(result agentloop.Result, err error, ended time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for r.called < len(result.Steps) {
+		r.modelCall(ended, false)
+	}
+	if (err == nil && result.Fault == "") || result.Fault == agentloop.FaultCalls {
+		return
+	}
+	inFlight := len(r.steps) == r.from || r.askAgain
+	if !inFlight {
+		last := r.steps[len(r.steps)-1]
+		inFlight = last.name != modelStep && !last.stopped
+	}
+	if inFlight {
+		r.modelCall(ended, true)
+	}
+}
+
+// logSteps says the run's steps in one line as Run returns, however it ended: each step in order,
+// with its start and end in milliseconds from the run's start, the model call that asks again and
+// one that left no step marked; the run's total; its model calls and its reads; whether it asked
+// again; and how it ended, with the code the reader was told where that is a fault or a store
+// read that failed. A tool call is named by its tool alone, so the line carries no credential,
+// none of the question's or the answer's words, and no tool's arguments, which may quote the
+// question.
+func (r *answerRun) logSteps(ended, code string) {
+	total := time.Since(r.started).Milliseconds()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	line := make([]byte, 0, 24*len(r.steps))
+	calls := 0
+	for i, step := range r.steps {
+		if i > 0 {
+			line = append(line, "; "...)
+		}
+		line = append(line, step.name...)
+		line = append(line, ' ')
+		line = strconv.AppendInt(line, step.start.Milliseconds(), 10)
+		line = append(line, '-')
+		line = strconv.AppendInt(line, step.end.Milliseconds(), 10)
+		if step.askedAgain {
+			line = append(line, " asked again"...)
+		}
+		if step.noReply {
+			line = append(line, " no reply"...)
+		}
+		if step.name == modelStep {
+			calls++
+		}
+	}
+	slog.Info("going: the short answer's steps", "steps", string(line), "total_ms", total, "calls", calls,
+		"reads", r.reads, "asked_again", r.askedAgain, "ended", ended, "code", code)
 }
 
 // grow feeds the filter what answer adds to the answer fed so far. A snapshot is the whole of
@@ -738,10 +944,14 @@ func (r *answerRun) replace(filter *answerFilter, refusal error) error {
 //     accept the reply: the server fills the block from that read all the same, and a reader
 //     shown words that give no answer or no count beside it is not told what the block may show;
 //   - it draws no block the server draws - no block (ErrNoBlock), a block whose spec does not
-//     parse, or one of a kind the words do not name, each of which leaves the reader the words
-//     alone - while the words name a kind of block a read the request holds fills
-//     (OfferedKinds), and the run has made none of those reads and has a read left: an answer
-//     that says Dispatch holds no answer (noAnswerBeforeReads), which no read of the run backs;
+//     parse, one of a kind the words do not name, or one filled by a read the request does not
+//     hold, each of which leaves the reader the words alone - and the run has a read left: an
+//     answer that says Dispatch holds no answer, which no read of the run backs
+//     (noAnswerBeforeReads). Where the words name a kind of block a read the request holds fills
+//     (OfferedKinds) and the run has made none of those reads, the sentence names those kinds and
+//     reads (noAnswerBeforeRead); otherwise, whatever the words name, where the run has called no
+//     read at all and the request holds one, it names every read the request holds and asks for
+//     the one the question needs (noAnswerBeforeAnyRead);
 //   - the words name a chart, a table or a kind of block that draws counts (checkedKinds), and
 //     the answer writes a whole number (answerNumbers) that is none of the counts and totals the
 //     reads the run made returned (givesAnUnreturnedNumber), whatever block the reply draws or
@@ -793,6 +1003,10 @@ func (r *answerRun) check(value json.RawMessage) error {
 	if !read {
 		_, held := r.request.Reads[block.Source]
 		switch {
+		case !held && noAnswer:
+			if refusal := r.noAnswerBeforeReads(); refusal != nil {
+				return refusal
+			}
 		case !held || r.reads >= readMax:
 		case noAnswer:
 			return fmt.Errorf(noAnswerBesideUnread, source.tool, source.arguments)
@@ -820,23 +1034,40 @@ func (r *answerRun) check(value json.RawMessage) error {
 	return fmt.Errorf(noCountBesideRead, source.tool, source.arguments)
 }
 
-// noAnswerBeforeReads is check's refusal of an answer of no answer beside no block: where the words
-// name a kind of block that a read the request holds fills, the run has made none of those reads,
-// and it has a read left, the sentence that names those kinds and reads (noAnswerBeforeRead); nil
-// otherwise.
+// noAnswerBeforeReads is check's refusal of an answer of no answer beside no block the server
+// draws, where the run has a read left: where the words name a kind of block that a read the
+// request holds fills and the run has made none of those reads, the sentence that names those
+// kinds and reads (noAnswerBeforeRead); otherwise, whatever the words name, where the run has
+// called no read at all and the request holds one, the sentence that names every read the request
+// holds (noAnswerBeforeAnyRead); nil otherwise. A read the server refused is a read the run
+// called: the model was told why, and an answer of no answer after it is the model's to give.
 func (r *answerRun) noAnswerBeforeReads() error {
-	sources := r.heldSources(false)
-	if len(sources) == 0 || r.reads >= readMax {
+	if r.reads >= readMax {
 		return nil
 	}
+	if sources := r.heldSources(false); len(sources) > 0 {
+		if r.madeOneOf(sources) {
+			return nil
+		}
+		return fmt.Errorf(noAnswerBeforeRead, strings.Join(OfferedKinds(r.request.Words, r.request.Reads), " or "), strings.Join(sources, " or "))
+	}
+	held := r.heldReads()
+	if r.reads > 0 || len(held) == 0 {
+		return nil
+	}
+	return fmt.Errorf(noAnswerBeforeAnyRead, strings.Join(held, " or "))
+}
+
+// madeOneOf reports whether the run made a read with one of tools.
+func (r *answerRun) madeOneOf(tools []string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for source := range r.made {
-		if slices.Contains(sources, source.tool) {
-			return nil
+		if slices.Contains(tools, source.tool) {
+			return true
 		}
 	}
-	return fmt.Errorf(noAnswerBeforeRead, strings.Join(OfferedKinds(r.request.Words, r.request.Reads), " or "), strings.Join(sources, " or "))
+	return false
 }
 
 // unbacked is check's refusal of a reply the other rules pass, for what no read or block of the run
@@ -910,6 +1141,17 @@ func (r *answerRun) heldSources(checked bool) []string {
 		}
 	}
 	return sources
+}
+
+// heldReads is each read the request holds, in the order a call offers them (readTools).
+func (r *answerRun) heldReads() []string {
+	var held []string
+	for _, tool := range readTools {
+		if _, ok := r.request.Reads[tool.name]; ok {
+			held = append(held, tool.name)
+		}
+	}
+	return held
 }
 
 // readTables is the names of the tables read holds, in order, as the model is told them: a block's
@@ -1063,7 +1305,7 @@ func (r *answerRun) search(ctx context.Context, q string) (string, error) {
 // not serve is the one thing that does end it: the alternative is telling the model to answer
 // from what it has and then disowning the answer it writes, which is an answer a reader was
 // given and then told to ignore. agentloop runs a turn's calls one at a time, so the budget
-// needs no lock of its own.
+// needs no lock of its own. Each call joins the run's steps by the tool's name.
 func (r *answerRun) searchTool() agentloop.Tool {
 	return agentloop.Tool{
 		Name: contracts.GoingSearchTool,
@@ -1072,7 +1314,9 @@ func (r *answerRun) searchTool() agentloop.Tool {
 			contracts.GoingSearchMax),
 		Schema: searchToolSchema,
 		Run: func(ctx context.Context, call agentloop.ToolCall) (string, bool) {
+			begun := r.toolBegins()
 			output, isError := r.searchCall(ctx, call)
+			r.step(contracts.GoingSearchTool, begun, time.Now(), ctx.Err() != nil)
 			r.toolChars.Add(int64(len(output)))
 			return output, isError
 		},

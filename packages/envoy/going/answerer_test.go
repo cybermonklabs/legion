@@ -694,9 +694,10 @@ func TestTheShortAnswerOfNoAnswerToAChartItsReadHoldsIsAskedToRead(t *testing.T)
 	}
 }
 
-// TestTheShortAnswerOfNoAnswerBesideNoBlockIsAccepted: an answer that says Dispatch holds no answer
-// and draws no block is what the rules ask for where the items and reads hold none, so the run
-// accepts it at once, with one model call, and the reader is shown it whole once its reply ends.
+// TestTheShortAnswerOfNoAnswerBesideNoBlockIsAccepted: where the request holds no read, an answer
+// that says Dispatch holds no answer and draws no block is what the rules ask for where the items
+// hold none, so the run accepts it at once, with one model call, and the reader is shown it whole
+// once its reply ends.
 func TestTheShortAnswerOfNoAnswerBesideNoBlockIsAccepted(t *testing.T) {
 	const words = "Dispatch holds no answer to that question."
 	model := goingtest.NewModel(t, goingtest.Reply{Final: &goingtest.Final{Answer: words}, Chunk: 5})
@@ -1091,6 +1092,169 @@ func TestTheShortAnswerReplacesAStreamedAnswerTheCheckRefused(t *testing.T) {
 			outcome := stream.reported(t)
 			if outcome.StructuredOutput != going.StructuredOutputAccepted || outcome.Final == nil || outcome.Final.Answer != accepted {
 				t.Errorf("outcome = %+v, want the reply from the read, %q, accepted", outcome, accepted)
+			}
+		})
+	}
+}
+
+// TestTheShortAnswerOfNoAnswerBeforeAnyReadIsAskedToRead: words that name no kind of block, such
+// as a question of what an agent is doing, still have their answer in a read the request holds.
+// So an answer that says Dispatch holds no answer, beside no block the server draws, written
+// before the run called any read while the request holds one, is asked for once more, with a
+// sentence that names every read the request holds, in the order a call offers them, and asks for
+// the one the question needs; and so is the same answer to words that name a kind no read the
+// request holds fills, beside a block of a read it does not hold. The model then makes the read
+// and answers from it, and the reader is shown that answer alone: a refused answer that opens with
+// the no-answer words was withheld, and one that streamed is voided by a replace frame. The same
+// answer is accepted at once where the request holds no read, and once the run has made a read;
+// an answer that says anything else is never asked again. Each run stays inside its one ask again
+// and contracts.GoingModelCallMax calls.
+func TestTheShortAnswerOfNoAnswerBeforeAnyReadIsAskedToRead(t *testing.T) {
+	t.Parallel()
+	const (
+		words    = "what is the planner doing on DEMO"
+		noAnswer = "Dispatch holds no answer to the question."
+		fromRead = "The planner on DEMO is writing the plan."
+		other    = "The plan of DEMO is in review."
+		// asked is the refusal, which names the two reads the request holds, the roster first,
+		// as a call offers them.
+		asked = "Your answer says Dispatch holds no answer, and you have made no read in this run: call the read the question needs, of read_roster or read_progress, then write the answer from what it holds, or, where it holds none, say so."
+	)
+	none := goingtest.Block{}
+	// An agent status, a kind the words do not name, so the server draws no block from it.
+	unnamed := goingtest.Block{Kind: going.BlockAgentStatus, Title: "DEMO sessions", Spec: `{"source":"read_roster","params":{}}`}
+	// A timeline, which only the delivery read fills, and the request does not hold it.
+	unheld := goingtest.Block{Kind: going.BlockTimeline, Title: "DEMO week", Spec: `{"source":"read_delivery","params":{"view":"timeline"}}`}
+	roster := goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_roster", Name: going.ReadRoster, Arguments: `{}`}}}
+	reply := func(answer string, block goingtest.Block) goingtest.Reply {
+		return goingtest.Reply{Final: &goingtest.Final{Answer: answer, Block: block}, Chunk: 5}
+	}
+	for _, c := range []struct {
+		name string
+		// question is the words asked, words where it is empty.
+		question string
+		replies  []goingtest.Reply
+		// asked says the first reply is refused, so the second call asks again.
+		asked bool
+		// replaced says the refused reply's words streamed, so the run voids them.
+		replaced bool
+		answer   string
+		// noRead leaves the request no read.
+		noRead bool
+		reads  int
+	}{
+		{
+			name:    "no answer before any read, opening with the no-answer words, is withheld and asked to read",
+			replies: []goingtest.Reply{reply(noAnswer, none), roster, reply(fromRead, none)},
+			asked:   true,
+			answer:  fromRead,
+			reads:   1,
+		},
+		{
+			name:     "no answer after other words, before any read, streams, is replaced and is asked to read",
+			replies:  []goingtest.Reply{reply("For DEMO, Dispatch holds no answer.", none), roster, reply(fromRead, none)},
+			asked:    true,
+			replaced: true,
+			answer:   fromRead,
+			reads:    1,
+		},
+		{
+			name:    "no answer beside a block of a kind the words do not name, before any read, is asked to read",
+			replies: []goingtest.Reply{reply(noAnswer, unnamed), roster, reply(fromRead, none)},
+			asked:   true,
+			answer:  fromRead,
+			reads:   1,
+		},
+		{
+			name:     "no answer to words that name a kind no held read fills, beside a block of a read the request does not hold, before any read, is asked to read",
+			question: "show the timeline of the planner on DEMO",
+			replies:  []goingtest.Reply{reply(noAnswer, unheld), roster, reply(fromRead, none)},
+			asked:    true,
+			answer:   fromRead,
+			reads:    1,
+		},
+		{
+			name:    "no answer where the request holds no read passes",
+			replies: []goingtest.Reply{reply(noAnswer, none)},
+			answer:  noAnswer,
+			noRead:  true,
+		},
+		{
+			name:    "no answer after the run made a read passes",
+			replies: []goingtest.Reply{roster, reply(noAnswer, none)},
+			answer:  noAnswer,
+			reads:   1,
+		},
+		{
+			name:    "an answer that says something else, before any read, passes",
+			replies: []goingtest.Reply{reply(other, none)},
+			answer:  other,
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			model := goingtest.NewModel(t, c.replies...)
+			answerer := testAnswerer(t, model, going.AnswererConfig{})
+			stream := &answerStream{}
+			request := testReads().request(cmp.Or(c.question, words), stream)
+			reads := 0
+			if !c.noRead {
+				request.Reads = map[string]going.ReadFunc{
+					going.ReadRoster: func(context.Context, json.RawMessage) (going.Read, error) {
+						reads++
+						return going.Read{Tables: map[string][]map[string]any{"sessions": {
+							{"session_id": "ses-1", "title": "DEMO planner", "state": "live"},
+						}}}, nil
+					},
+					going.ReadProgress: func(context.Context, json.RawMessage) (going.Read, error) {
+						t.Error("the run read the progress, which no reply calls")
+						return going.Read{}, nil
+					},
+				}
+			}
+			if err := answerer.Run(t.Context(), request, stream.emit); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+
+			stream.ended(t)
+			requests := model.Requests()
+			if len(requests) != len(c.replies) || len(requests) > contracts.GoingModelCallMax {
+				t.Fatalf("model served %d calls, want %d within %d", len(requests), len(c.replies), contracts.GoingModelCallMax)
+			}
+			// The call that asks again ends with the refusal, and no other call ends with one.
+			for i, request := range requests {
+				last := request.Messages[len(request.Messages)-1]
+				refusal := last.Role == "user" && strings.HasPrefix(last.Content, "Your answer")
+				if want := c.asked && i == 1; refusal != want || (want && last.Content != asked) {
+					t.Errorf("call %d ends with the %s message %q; want the user message %q on the call that asks again alone (asked again: %t)", i+1, last.Role, last.Content, asked, c.asked)
+				}
+			}
+			if reads != c.reads {
+				t.Errorf("the run read the roster %d times, want %d", reads, c.reads)
+			}
+			names := stream.names()
+			replaces := 0
+			if c.replaced {
+				replaces = 1
+			}
+			if got := stream.count(contracts.GoingEventReplace); got != replaces {
+				t.Fatalf("stream %v holds %d replace frames, want %d", names, got, replaces)
+			}
+			// After the replace frame, or from the first frame where there is none, the reader is
+			// shown the answer the run accepted alone. The text frames escape every punctuation
+			// byte, the full stop among them.
+			var shown strings.Builder
+			for _, event := range stream.events[slices.Index(names, contracts.GoingEventReplace)+1:] {
+				if data, ok := event.Data.(going.TextData); ok {
+					shown.WriteString(data.Text)
+				}
+			}
+			if got, want := shown.String(), strings.ReplaceAll(c.answer, ".", `\.`); got != want {
+				t.Errorf("the reader was shown %q, want the reply the run accepted alone, %q", got, want)
+			}
+			outcome := stream.reported(t)
+			if outcome.StructuredOutput != going.StructuredOutputAccepted || outcome.Final == nil || outcome.Final.Answer != c.answer {
+				t.Errorf("outcome = %+v, want the reply %q accepted", outcome, c.answer)
 			}
 		})
 	}

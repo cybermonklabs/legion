@@ -10,7 +10,10 @@ body: |-
   not made that read, an answer that says Dispatch holds no answer, or, beside a chart, a metric or
   a progress block, one that gives no count, is asked to make it first, and so is an answer that
   says Dispatch holds no answer beside no block the server draws, to words that ask for a block,
-  before the run made any read that fills one. Where the words ask for a chart, a table, a metric
+  before the run made any read that fills one. Whatever the words ask for, an answer that says
+  Dispatch holds no answer beside no block the server draws, written before the run called any
+  read, is asked to call the read the question needs and answer from it, where the run may call
+  one. Where the words ask for a chart, a table, a metric
   or a progress block, or for a count, an answer that writes a whole number that is none of the
   counts and totals the reads the run made returned is refused, whatever block it draws: a number
   no read returned, or one worked out from them, such as a difference of two counts. A number
@@ -25,4 +28,8 @@ body: |-
   where the check refuses one some of whose words had already streamed, the stream carries a
   `replace` frame before the answer the model is asked for again, which voids every text, item,
   cut, changed and none frame before it, and the bar's card then shows that answer alone with the
-  line "Dispatch checked the first answer and replaced it."
+  line "Dispatch checked the first answer and replaced it." Each short answer writes one log line,
+  `going: the short answer's steps`, with each step's start and end in milliseconds from the
+  run's start - the seeding search, each model call, each tool call by its tool's name and the
+  quota's wait - and the run's total, its model calls and reads, whether it asked again, and how
+  it ended, with no word of the question or the answer.
