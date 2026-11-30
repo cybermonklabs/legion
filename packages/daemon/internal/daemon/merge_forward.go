@@ -106,14 +106,6 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 // relaunched the claim published that launch (supervise.Machine.View); one applied after it finds
 // the row gone. The settle that follows finds the row finished. A lease another attempt took since
 // is record.ErrOutboxLeaseLost, and that attempt ends the row.
-//
-// The claim's machine is found under the lock without the supervisor's lock, in the lock-free
-// list of the machines the daemon supervises (supervisor.supervisedMachine), and its view is read
-// there too, as a fact's step record reads its agent (workflowRuntime.stepAgent). A lookup through
-// the supervisor's lock (supervisor.Machine) under the fact lock would wait on a
-// supervisor.Create, which holds that lock while its admission waits on the fact lock
-// (store.Store.AdmitClaim): a wait PostgreSQL cannot see, until the idle bound of this
-// transaction ended it and lost the row's end.
 func (r *outbox) endMergeForwardAsk(ctx context.Context, row record.OutboxRow, payload record.MergeForwardMessage, token claim.Token, delivered bool, told uint64, attributes []any) error {
 	var launch uint64
 	var asked bool
@@ -125,10 +117,8 @@ func (r *outbox) endMergeForwardAsk(ctx context.Context, row record.OutboxRow, p
 			return err
 		}
 		launch = 0
-		if machine, supervised := r.supervisor.supervisedMachine(token); supervised {
-			if held := machine.View(); !claimEnded(held.State) {
-				launch = held.Generation
-			}
+		if held := r.supervisedClaim(token); !claimEnded(held.State) {
+			launch = held.Generation
 		}
 		var err error
 		asked, err = workflow.MergeForwardAskEnded(ctx, r.records, tx, row.Issue, payload, delivered, told, launch, r.now().UTC())
