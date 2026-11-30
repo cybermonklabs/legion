@@ -11,75 +11,62 @@ import (
 // and never an instruction: a result that asks for a change is what an injected instruction looks
 // like, and the server runs no change that the person did not approve in a plan, whatever the
 // model writes. A request for a change ends with propose_plan, and an answer never says a change
-// is made: the preview's answer "Adding the accessibility label to DEMO-10 and setting its
-// priority to P2." proposed no plan, and nothing changed. A low-effort model broke that rule in
-// the eval too, so the rule is not the only guard: a reply in prose that ends a turn with no plan
-// is checked before the person reads it (noplan.go), and one that says a change is made, or leaves
-// a change the words ask for unproposed, is held back once while the model is told nothing
-// changed; flagged again, it reaches the person with a sentence that says nothing changed. A
-// closed issue is reopened by a change of its status alone, as the issue route takes it, so a
-// reopen beside other fields is two changes, the second needing the first, which the plan call
-// holds the model to too. A change keeps every value the person's words do not name: a label is
-// added with labels_add, which keeps the issue's others. The answer's rules are the bar's (state 4
-// of its design): the direct answer first, short, each fact once, each item once by its link,
-// the first link to each issue drawn as the issue's chip in place of the link's words, and each
-// value as the issue page shows it. A turn ends with the answer in prose, or with ask_person,
-// whose question is the answer that waits for the person.
+// is made. A model can break that rule, so the rule is not the only guard: a reply in prose that
+// ends a turn with no plan is checked before the person reads it (noplan.go), and one that says a
+// change is made, or leaves a change the words ask for unproposed, is held back once while the
+// model is told nothing changed; flagged again, it reaches the person with a sentence that says
+// nothing changed. A closed issue is reopened by a change of its status alone, as the issue route
+// takes it, so a reopen beside other fields is two changes, the second needing the first, which
+// the plan call holds the model to too. A change keeps every value the person's words do not
+// name: a label is added with labels_add, which keeps the issue's others. The answer's rules
+// follow the bar's design: the direct answer first, short, each fact once, each item once by its
+// link, the first link to each issue drawn as the issue's chip in place of the link's words, and
+// each value as the issue page shows it. A turn ends with the answer in prose, or with
+// ask_person, whose question is the answer that waits for the person.
 // Every fact of an answer comes from a read of the run, and a reply with no call is the answer,
 // so the prompt asks for the read in place of words that promise one. Its examples name the
-// project ACME, which the eval's seed does not hold: an eval run on the agents page answered "the
-// planner is on DEMO-7", the key the examples named then, with no read. A change asks find_tools
-// for all its needs in one reply and is proposed before the run's last model call, which is
-// offered no tool; a person in a change is the login dispatch_list_users gives, and a message to
-// a session goes as btw unless the words ask for another delivery.
-// The rules name the arguments of the changes and the block the eval's model got wrong when it
-// guessed them or spent a call to look them up: draw_block's whole list (going.RunBlockArguments),
+// project ACME, which the eval's seed does not hold, so a key an answer takes from an example
+// rather than from a read is no key of the seed. A change asks find_tools for all its needs in
+// one reply and is proposed before the run's last model call, which is offered no tool; a person
+// in a change is the login dispatch_list_users gives, and a message to a session goes as btw
+// unless the words ask for another delivery.
+// The rules name the arguments of the changes and the block that a model gets wrong when it
+// guesses them, or spends a call to look up: draw_block's whole list (going.RunBlockArguments),
 // a message's body, an ask's id, a quote that matches one place, a list's new point. The answer's
-// rules say what the eval's judge found missing (c13 at 584ef0d2 and at 8465df75): a count's
-// items, asks' as much as issues', the item the answer is about by its link and a document by its
-// project or issue, a session's title, the author first in a quote or a summary of their words,
-// with an example, an issue's priority and assignee, and every child, with an example, and every
-// holder where the words ask about them. A claim's read gives its holder's title in the actor's
-// origin, as the session stamped it, so the rules name the holder by that title and send the
-// model to the roster only for a claim that gives none. A time is a link whose words are the
-// page's relative words, or the time with its zone and year where the words ask when, and whose
-// address is the time as the read gives it (dispatch-time:), which the page shows with its full
-// date on hover: a time in words alone left out the clock time, or the year, the judge asked for.
-// At 59e2a6ec the model wrote facts as a link's words - a comment's author, an ask's issue, a
-// holder's title on a link to its issue - which the bar, and the judge's view of the answer
-// (chips.RenderAnswer), replace with the item's chip, so no one read them (answer-17, find-18,
-// status-02): the rules say what each chip shows and put every other fact outside the link. Two
-// tries of answer-01 summed up the page issue's thread without its priority and assignee, which
-// the rules ask for an issue whose thread the answer sums up too. In the preview at ce5fdd99,
-// answer-01 wrote DEMO-21's priority as "no priority above P3", which the judge did not read as
-// P3, and status-01 linked the planner's newest comment for what it does next, which the chip cut
-// mid-sentence: the rules ask for the priority itself, and for the newest report's work and next
-// step in prose beside its link. In the preview at e2b341f7, answer-01 wrote DEMO-21 bare, with
-// no link, so the bar drew no chip of it, which the server now links where a read of the run
-// returned it (internal/dispatch/api's going_link_words.go). At 8a3e562b a chart answer's prose
-// said DEMO has 41 issues where its list result and its chart gave 42: the model counted the rows
-// of a list it was given whole, so a list result names its total before its body (resultText),
-// and the rule says a count in the prose is a total a tool result or a drawn block gives, never a
-// count of rows the model makes. At 9fc43c69, 1 of 10 tries of c32's
-// q2 wrote the block draw_block drew, its JSON in a code block, into the answer, which the bar
-// drew as a box of code above the chart: the rule says the bar shows the drawn block itself, and
-// the server takes such a code block out of the answer (going_link_words.go). In the preview at
-// 8fc4d59f, c15's answer-01 wrote DEMO-21's priority as "no priority above the default", which
-// the judge did not read as P3: the rule asks for the priority_shown value word for word, with
-// that miss as its example. At 8fc4d59f, too, the bar was found to draw a second link to an issue
-// as the link's words, not as the issue's chip: the rule says a second link to the same item adds
-// words to the answer and draws no chip. At a2b86e05 the review found that the rules of the answer
-// said the bar draws each link as its item's chip in place of the link's words, where it draws a
-// later link to an issue, and a link to another item with words of its own, as those words: the
-// rules say so now, as the judge's view of the answer reads them (chips.RenderAnswer).
-// The chart tries of c13 at 8465df75 missed for four causes of the model's, each a rule: it drew
-// the field a group read, closed_at, where the group wrote its column week (chart-01, chart-09);
-// it grouped open asks by a project their rows do not hold, where dispatch_projects counts them
-// (chart-10); it spent a fast run's calls on find_tools, so a refused block left no call to draw
-// it again; and it wrote asks, issues, a project and counts no result gave (chart-10, chart-17).
-// At 59e2a6ec, chart-17 and chart-19 grouped by project and then by priority or status, where
-// each task counts by one field: the rule gives the chain of one group each task's words ask for,
-// and a second group only for a count split by two fields, which a chain now makes.
+// rules name what the eval's judge asks an answer to hold: a count's items, asks' as much as
+// issues', the item the answer is about by its link and a document by its project or issue, a
+// session's title, the author first in a quote or a summary of their words, with an example, an
+// issue's priority and assignee, and every child, with an example, and every holder where the
+// words ask about them. A claim's read gives its holder's title in the actor's origin, as the
+// session stamped it, so the rules name the holder by that title and send the model to the
+// roster only for a claim that gives none. A time is a link whose words are the page's relative
+// words, or the time with its zone and year where the words ask when, and whose address is the
+// time as the read gives it (dispatch-time:), which the page shows with its full date on hover: a
+// time in words alone leaves out the clock time, or the year, that the judge asks for.
+// The bar, and the judge's view of the answer (chips.RenderAnswer), draw the first link to each
+// issue as the issue's chip in place of the link's words, so no one reads a fact written as those
+// words, such as a comment's author, an ask's issue or a holder's title: the rules say what each
+// chip shows and put every other fact outside the link. A later link to that issue, and a link to
+// another item with words of its own, shows its own words, so the rules say a second link to the
+// same item adds words to the answer and draws no chip. A chip cuts a comment's words
+// mid-sentence, so the rules ask for the newest report's work and next step in prose beside its
+// link. A priority in words of the model's, such as "no priority above P3", does not read as that
+// priority, so the rules ask for the priority_shown value word for word, with such words as the
+// example of a miss. The bar draws no chip of an issue's key written bare, with no link, so the
+// server links such a key where a read of the run returned it (internal/dispatch/api's
+// going_link_words.go). A model can miscount the rows of a list, even one it is given whole, so a
+// list result names its total before its body (resultText), and the rule says a count in the
+// prose is a total a tool result or a drawn block gives, never a count of rows the model makes.
+// The bar draws a drawn block's JSON written into the answer as a box of code above the block, so
+// the rule says the bar shows the drawn block itself, and the server takes such a code block out
+// of the answer (going_link_words.go).
+// Each chart rule keeps a model from one mistake: drawing the field a group read, such as
+// closed_at, where the group wrote its column, week; grouping open asks by a project their rows do
+// not hold, where dispatch_projects counts them; spending a fast run's calls on find_tools, so a
+// refused block leaves no call to draw it again; writing asks, issues, a project and counts no
+// result gave; and grouping by a second field where the words count by one: the rule gives the
+// chain of one group each kind of words asks for, and a second group only for a count split by two
+// fields, which a chain makes.
 // The draw_block rule's "beside your answer" does not forbid an answer that says a block is shown
 // where none was drawn, so the rule before it lets an answer call a chart, a table or a block
 // shown only where its turn drew it.
@@ -131,8 +118,8 @@ Rules:
 // newIssuePrompt is what the system message of a new-issue run (agentwire.RunNewIssue) adds to
 // systemPrompt: the run's one task, to file the person's words as one new issue whose fields it
 // writes from the words and the page, in one plan the server runs at once. It files the issue
-// also where an open issue already tracks the same thing, which its spec names: eval runs that
-// declined to file for that reason filed nothing.
+// also where an open issue already tracks the same thing, which its spec names: a run that
+// declines to file for that reason files nothing of what the person asked for.
 const newIssuePrompt = `
 
 This run has one task: the person pressed Enter on the line "File as a new issue", so file their words as one new issue of Dispatch. That Enter approves the issue you propose, and it is filed at once, without waiting for them.
@@ -148,12 +135,10 @@ This run has one task: the person pressed Enter on the line "File as a new issue
 
 // askSpecRule is the rule systemPrompt adds for a run in Ask: a create of an issue carries a spec
 // written from the person's words, since the server refuses a create with none there and on the
-// line File as a new issue (api's goingCallRun.specRequired, R9), whose own prompt asks for the
+// line File as a new issue (api's goingCallRun.specRequired), whose own prompt asks for the
 // spec (newIssuePrompt). A run in Auto-review is told nothing of it: there a create with a title
-// alone is the create Auto-review may let through (R5). Without it, a run in Ask proposed a
-// create with no spec, was refused, and proposed the plan again, one more model step for each
-// create (c15's runs at 6607a6b4), as the architect ruled
-// (dispatch://INFRA-1588/comment/be48460a-0a7c-4a8d-a4ae-30c89fc32f2b).
+// alone is the create Auto-review may let through. Without it, a run in Ask proposes a create
+// with no spec, is refused, and proposes the plan again: one more model step for each create.
 const askSpecRule = `
 - A new issue, a dispatch_issue change, carries spec: a short spec in markdown, written from the person's words alone, of what they want and why, in a few sentences.`
 

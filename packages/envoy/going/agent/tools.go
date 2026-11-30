@@ -22,12 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// The six tools a run's model is given: the five of the spec's Design (R12), a search of Dispatch,
-// a read of one item, the tool specs that fit a need, a read by a tool's name and the plan of
-// changes the person approves, and a sixth, a question to the person (ask_person). A tool reads
-// only through a call of agent/v1 to the server, which makes it as the run's person: none reads a
-// file or another process. A question reads nothing: the reply that asks it is the run's answer
-// (saveReply).
+// The six tools a run's model is given: a search of Dispatch, a read of one item, the tool specs
+// that fit a need, a read by a tool's name, the plan of changes the person approves, and a
+// question to the person (ask_person). A tool reads only through a call of agent/v1 to the
+// server, which makes it as the run's person: none reads a file or another process. A question
+// reads nothing: the reply that asks it is the run's answer (saveReply).
 const (
 	toolSearch      = "search"
 	toolRead        = "read"
@@ -372,8 +371,8 @@ var barReadDescriptions = map[string]string{
 	going.ReadProgress: "Read progress: for an issue, its task and child counts and its children; " +
 		fmt.Sprintf("for a project, how many issues it holds (total) and at most %d of them, each with its status and its progress. ", contracts.MaxIssuePageLimit) +
 		"Name issue, or project; with neither, the page's issue or project is read.",
-	// No longer than going's own description of the read, so find_tools ranks it where it did
-	// (fitting: of two tools that hold as many of a need's words, the shorter first).
+	// No longer than going's own description of the read, so find_tools ranks it as it would rank
+	// that one (fitting: of two tools that hold as many of a need's words, the shorter first).
 	going.ReadRoster: "Read the agent sessions Dispatch knows of, at most 50 in all: each session's title, state, roles, the delivery modes it takes " +
 		"(capabilities: btw, aside or steer), last_seen, open asks and last activity - when it was, and where: the issue and the event type of its newest event " +
 		"(last_activity_issue, last_activity_type), where to read what it last wrote - and the claims it holds (claims: each open issue it works on and since when, at), " +
@@ -936,11 +935,10 @@ func resultText(call agentwire.CallRequest, answer agentwire.CallAnswer) string 
 // It gives how many items the list holds (listTotal), and, where the object also gives a whole
 // total (answerTotal), as a page does (model.IssueSummaryPage), how many items match and how many
 // of them the list holds (pageTotal), in the label's noun, "item" for a tool whose label counts
-// none; a step's label counts them so too (ended). A model that counted the rows of a list it was
-// given miscounted them (at 8a3e562b a chart answer said 41 issues of a list of 42, given whole),
-// and a list past modelResultLimit reaches the model as its first bytes alone, so the total stands
-// before the body, where no cut reaches it. Any other body has no such line, nor does an answer
-// the server cut, whose body does not parse.
+// none; a step's label counts them so too (ended). A model can miscount the rows of a list, even
+// one it is given whole, and a list past modelResultLimit reaches the model as its first bytes
+// alone, so the total stands before the body, where no cut reaches it. Any other body has no such
+// line, nor does an answer the server cut, whose body does not parse.
 func resultCount(call agentwire.CallRequest, answer agentwire.CallAnswer) string {
 	// Only a list, or an object of a tool whose label counts a list, is decoded; a list's rows are
 	// counted unread.
