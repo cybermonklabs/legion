@@ -410,6 +410,54 @@ func TestATickOrATurnsEndAtADeadlinesInstantLeavesItsPass(t *testing.T) {
 	}
 }
 
+// turnEdgeWindow is a window from 10:00 to 14:00 under a cap of 3, the daemon booting at 09:00:
+// ACME-1 and ACME-2 hold slots from 09:05 and 09:10, their architects idle since 09:30 and 09:55;
+// ACME-3, below P0, is filed todo and handed to Legion at 11:00, which the record does not start;
+// and ACME-2's architect works from 11:30 to 12:00. The idle share is recorded over the whole span.
+func turnEdgeWindow(t *testing.T) Window {
+	b := newWindowBuilder(t, clock(10, 0), clock(14, 0))
+	b.capped(3)
+	b.boot(clock(9, 0))
+	promotedRoot(b, clock(9, 5), "ACME-1", "a1")
+	promotedRoot(b, clock(9, 10), "ACME-2", "a2")
+	b.turnEnds(clock(9, 30), "ACME-1", claim.RoleArchitect)
+	b.turnEnds(clock(9, 55), "ACME-2", claim.RoleArchitect)
+	b.file(clock(11, 0), "ACME-3", filing{Title: "Ship the ACME-3 change", Status: "todo", Rank: "a3", Labels: handedToLegion})
+	b.turnStarts(clock(11, 30), "ACME-2", claim.RoleArchitect)
+	b.turnEnds(clock(12, 0), "ACME-2", claim.RoleArchitect)
+	b.window.Signals = map[string][]Span{SignalIdle: {{From: clock(9, 0), To: clock(14, 0)}}}
+	return b.build()
+}
+
+// S4: a replay of a recorded window gives the daemon's own decisions; S5: a slot holder's turn
+// start or end runs an admission pass where it changes a signal's hold against the last committed
+// pass. On turnEdgeWindow under signals with a limit of 0.6 on the idle share, d an hour, ACME-3's
+// filing at 11:00 finds both holders idle an hour or more, a share of 1, which holds its start.
+// ACME-2's turn start at 11:30 brings the share to 0.5, under the limit: the daemon's turn edge
+// changes the idle share's hold, so it runs an event's pass there, which gives ACME-3 the free
+// slot at 11:30. The replay must give it at 11:30 too, by an event's pass.
+func TestAHoldersTurnStartThatMovesTheIdleHoldStartsTheRootAtThatEdge(t *testing.T) {
+	t.Parallel()
+	w := turnEdgeWindow(t)
+	probes := []time.Time{clock(11, 0), clock(11, 30)}
+	result := signalRun(t, w, "signals", map[string]float64{SignalIdle: 0.6}, time.Hour, probes...)
+	checkProbed(t, result, SignalIdle, []probed{
+		valueAt(clock(11, 0), 1, "ACME-1 idle since 09:30 and ACME-2 since 09:55, both an hour or more by 11:00"),
+		valueAt(clock(11, 30), 0.5, "ACME-2's architect works from 11:30, so ACME-1 alone is idle"),
+	})
+	var gives []SlotPass
+	for _, pass := range result.SlotPasses {
+		if pass.Issue == "ACME-3" && pass.Action == slotGive {
+			gives = append(gives, pass)
+		}
+	}
+	want := SlotPass{Issue: "ACME-3", At: clock(11, 30), Action: slotGive, PassKind: signals.PassEvent}
+	if len(gives) == 0 || gives[0] != want {
+		t.Errorf("ACME-3 was given a slot at %+v, want first %+v: the daemon runs an event's pass at the turn start that moves the idle share's hold, and the replay must too (every slot pass: %+v)",
+			gives, want, result.SlotPasses)
+	}
+}
+
 // Run refuses a limit that signals.CheckLimit refuses, a limit on the provider's refusals among them,
 // which are no signal (spec R11, v52), a d below zero and a token limit below zero, naming it, before
 // it replays: each run is given the replay's own server, on which it would otherwise run.
