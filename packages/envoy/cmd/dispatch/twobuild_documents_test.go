@@ -1,9 +1,10 @@
 //go:build twobuild
 
 // The stored-document half of the two-build suite: each build reading, editing and keeping the
-// references of the other's documents, over the API and the document socket, and the list of
-// terms of The Spec that this build reads after the other build's moves (twobuild_harness_test.go
-// holds the harness both halves start their builds with).
+// references of the other's documents, over the API and the document socket, the list of terms
+// of The Spec that this build reads after the other build's moves, and what the previous build
+// writes to a document this build deleted and leaves of its asks (twobuild_harness_test.go holds
+// the harness both halves start their builds with).
 
 package main
 
@@ -262,8 +263,13 @@ func createDocument(t *testing.T, p *dispatchProcess, project, title, markdown s
 // the document in the request's own transaction.
 func appendParagraph(t *testing.T, p *dispatchProcess, artifactID, paragraph string) {
 	t.Helper()
-	p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits",
-		jsonBody(t, map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": paragraph + "\n"}}}), http.StatusOK)
+	p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", paragraphEdit(t, paragraph), http.StatusOK)
+}
+
+// paragraphEdit is the body of an edit that appends paragraph at the end of a document.
+func paragraphEdit(t *testing.T, paragraph string) string {
+	t.Helper()
+	return jsonBody(t, map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": paragraph + "\n"}}})
 }
 
 // withParagraph is render with paragraph appended as the document's last block.
@@ -1326,4 +1332,234 @@ func refRowsText(rows []string) string {
 		text.WriteString("\t" + row + "\n")
 	}
 	return text.String()
+}
+
+// ───── deleted documents ────────────────────────────────────────────────────
+
+// A build before the deleted mark does not read it, so while a release rolls it shows and writes
+// a document this build deleted, and each of its writes lands in the rows the delete kept. The
+// row: the previous build holds the document's room open, through a socket with the previous
+// page's parameters whose room has answered, and this build deletes the document. The previous
+// build then uploads a version under the document's name, appends a paragraph to it and settles
+// it, and this build still answers each read of the document 410 ARTIFACT_DELETED. This build
+// restores it, and the document then reads, through this build, with the text the previous build
+// last rendered and every version the previous build lists. The row fails where a write of the
+// previous build is refused or lost, where this build serves the deleted document, and where the
+// restore lacks a write the previous build made. Beside a build of the deleted mark, such as this
+// tree built as the previous build (dispatch-two-builds-same), the previous build refuses its own
+// upload and edit 410 ARTIFACT_DELETED, and the restore brings the document back as it stood at
+// the delete.
+func TestTwoBuildsKeepTheEarlierBuildsWritesToADeletedDocument(t *testing.T) {
+	builds := newTwoBuilds(t)
+	builds.startPrevious(t, nil)
+	builds.startCurrent(t, nil)
+	previous, current := builds.previous(), builds.current()
+	project := uniqueProjectKey(t, "DELW")
+	current.createProject(t, project, "A deleted document the previous build writes")
+	issue, _ := createDocument(t, current, project, "A document this build deletes and the previous build writes", "The spec.\n")
+	const name = "design.md"
+	artifactID, _ := uploadDocument(t, current, issue, name, "# Design\n\nThe design as this build wrote it.\n")
+	before := current.documentText(t, artifactID)
+	room := openDocumentSocket(t, previous, artifactID, builds.documentSides(t)[0].page)
+	room.awaitRoomAnswer(t)
+
+	current.call(t, http.MethodDelete, "/api/v1/artifacts/"+artifactID, "", http.StatusNoContent)
+	const (
+		uploaded  = "# Design\n\nThe text the previous build uploaded under the deleted name.\n"
+		paragraph = "The paragraph the previous build appended to the deleted document."
+	)
+	if previousReadsTheDeletedMark(t, builds, artifactID) {
+		requireAnswersDeleted(t, builds, previous, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", documentUpload(t, name, uploaded))
+		requireAnswersDeleted(t, builds, previous, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", paragraphEdit(t, paragraph))
+		restoreDocument(t, current, artifactID)
+		if got := current.documentText(t, artifactID); got != before {
+			t.Errorf("after the restore this build renders the document as\n%q\nwant it as it stood at the delete\n%q", got, before)
+		}
+		return
+	}
+
+	again, version := uploadDocument(t, previous, issue, name, uploaded)
+	if again != artifactID {
+		t.Fatalf("the %s stored its upload under %s as %s, want the next version of the deleted document %s",
+			builds.previousName(), name, again, artifactID)
+	}
+	appendParagraph(t, previous, artifactID, paragraph)
+	testwait.Until(t, "the "+builds.previousName()+" to settle the deleted document it edited", func() (string, bool) {
+		if settlementOwed(t, builds.database, artifactID) {
+			return "the document still owes a settlement", false
+		}
+		return "settled", true
+	})
+	written := previous.documentText(t, artifactID)
+	if !strings.Contains(written, "The text the previous build uploaded under the deleted name.") || !strings.Contains(written, paragraph) {
+		t.Fatalf("the %s renders the deleted document it wrote as\n%q\nwant its upload with its paragraph after it", builds.previousName(), written)
+	}
+	versions := versionNumbers(t, previous, artifactID)
+	if len(versions) < 3 || !slices.Contains(versions, version) {
+		t.Fatalf("the %s lists the versions %v of the deleted document, want this build's first, its own upload's %d and its edit's",
+			builds.previousName(), versions, version)
+	}
+	for _, path := range []string{"/api/v1/artifacts/" + artifactID, "/api/v1/artifacts/" + artifactID + "/text"} {
+		requireAnswersDeleted(t, builds, current, http.MethodGet, path, "")
+	}
+
+	restoreDocument(t, current, artifactID)
+	if got := current.documentText(t, artifactID); got != written {
+		t.Errorf("after the restore this build renders the document as\n%q\nwant the text the %s wrote while it was deleted\n%q",
+			got, builds.previousName(), written)
+	}
+	restored := versionNumbers(t, current, artifactID)
+	for _, number := range versions {
+		if !slices.Contains(restored, number) {
+			t.Errorf("after the restore this build lists the versions %v, which lack version %d of the %v the %s listed while the document was deleted",
+				restored, number, versions, builds.previousName())
+		}
+	}
+}
+
+// A build before the deleted mark leaves closed the asks this build's delete withdrew. The delete
+// resolves each open block ask of the document document_deleted, a kind of its own beside the
+// close's withdrawn, and the reopen and the ask repair of every build before the mark open only
+// the asks resolved withdrawn. The row: this build deletes a document that holds an open block
+// ask, the previous build closes the issue and reopens it, and the ask still reads
+// document_deleted, with no ask.opened the reopen appended. This build then restores the
+// document on the reopened issue, and the ask reads open. A build of the deleted mark, such as
+// this tree built as the previous build, leaves the ask closed too, since its reopen opens no ask
+// of a deleted document.
+func TestTwoBuildsLeaveTheAsksOfADeletedDocumentClosed(t *testing.T) {
+	builds := newTwoBuilds(t)
+	builds.startPrevious(t, nil)
+	builds.startCurrent(t, nil)
+	previous, current := builds.previous(), builds.current()
+	project := uniqueProjectKey(t, "DELA")
+	current.createProject(t, project, "The asks of a deleted document")
+	issue, _ := createDocument(t, current, project, "A deleted document's ask and the previous build's reopen", "The spec.\n")
+	artifactID, _ := uploadDocument(t, current, issue, "design.md", "# Design\n\n"+
+		":::ask{#design_q urgency=\"med\" multiple=\"false\"}\nWhich store keeps the design?\n\n"+
+		"- Postgres: The store Dispatch runs on.\n- Files: A directory beside it.\n:::\n")
+	askID := waitForBlockAsk(t, current, issue, "design_q")
+	requireAskState(t, current, askID, "before the delete", "open", "")
+
+	current.call(t, http.MethodDelete, "/api/v1/artifacts/"+artifactID, "", http.StatusNoContent)
+	requireAskState(t, current, askID, "after this build's delete", "resolved", model.AskResolutionDocumentDeleted)
+	opened := askOpenedEvents(t, builds, issue, askID)
+
+	previous.call(t, http.MethodPatch, "/api/v1/issues/"+issue, `{"status":"done"}`, http.StatusOK)
+	previous.call(t, http.MethodPatch, "/api/v1/issues/"+issue, `{"status":"backlog"}`, http.StatusOK)
+	requireAskState(t, current, askID, "after the "+builds.previousName()+" closed and reopened the issue",
+		"resolved", model.AskResolutionDocumentDeleted)
+	if got := askOpenedEvents(t, builds, issue, askID); got != opened {
+		t.Errorf("the issue's history holds %d ask.opened of the ask %s after the %s closed and reopened the issue, want the %d it held before",
+			got, askID, builds.previousName(), opened)
+	}
+
+	restoreDocument(t, current, artifactID)
+	requireAskState(t, current, askID, "after this build's restore on the reopened issue", "open", "")
+}
+
+// previousReadsTheDeletedMark answers whether the previous build reads a document's deleted mark,
+// by its read of the text of the document artifactID, which this build deleted: 410
+// ARTIFACT_DELETED from a build of the mark, such as this tree built as the previous build
+// (dispatch-two-builds-same), and 200 from a build before it. Any other answer fails the test.
+func previousReadsTheDeletedMark(t *testing.T, builds *twoBuilds, artifactID string) bool {
+	t.Helper()
+	answer := builds.previous().send(t, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", "", asUser(dispatchTestLogin))
+	switch {
+	case answer.status == http.StatusOK:
+		return false
+	case answer.status == http.StatusGone && answer.code() == "ARTIFACT_DELETED":
+		return true
+	}
+	t.Fatalf("the %s answers the text of the document this build deleted with %s, want 200 from a build before the deleted mark or 410 ARTIFACT_DELETED from a build of it",
+		builds.previousName(), answer)
+	return false
+}
+
+// requireAnswersDeleted fails the test unless p answers method path with body 410
+// ARTIFACT_DELETED.
+func requireAnswersDeleted(t *testing.T, builds *twoBuilds, p *dispatchProcess, method, path, body string) {
+	t.Helper()
+	if answer := p.send(t, method, path, body, asUser(dispatchTestLogin)); answer.status != http.StatusGone || answer.code() != "ARTIFACT_DELETED" {
+		t.Errorf("the %s answers %s %s of the deleted document with %s, want 410 ARTIFACT_DELETED", builds.buildName(p), method, path, answer)
+	}
+}
+
+// documentUpload is the JSON upload of markdown under name.
+func documentUpload(t *testing.T, name, markdown string) string {
+	t.Helper()
+	return jsonBody(t, map[string]string{"name": name, "content": markdown})
+}
+
+// uploadDocument uploads markdown as the issue's document name through p: a new document, or the
+// next version of the document the name finds. It answers the document's id and the number of
+// the version the upload wrote.
+func uploadDocument(t *testing.T, p *dispatchProcess, issue, name, markdown string) (string, int) {
+	t.Helper()
+	uploaded := p.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", documentUpload(t, name, markdown), http.StatusCreated)
+	var answer struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+		Version struct {
+			Number int `json:"number"`
+		} `json:"version"`
+	}
+	if err := json.Unmarshal(uploaded, &answer); err != nil || answer.Artifact.ID == "" || answer.Version.Number == 0 {
+		t.Fatalf("upload %s to %s: %v: %s", name, issue, err, uploaded)
+	}
+	return answer.Artifact.ID, answer.Version.Number
+}
+
+// versionNumbers is the number of each version of the document as p lists it
+// (GET /api/v1/artifacts/{id}), in order.
+func versionNumbers(t *testing.T, p *dispatchProcess, artifactID string) []int {
+	t.Helper()
+	var read model.Artifact
+	getJSON(t, p, "/api/v1/artifacts/"+artifactID, &read)
+	numbers := make([]int, 0, len(read.Versions))
+	for _, version := range read.Versions {
+		numbers = append(numbers, version.Number)
+	}
+	slices.Sort(numbers)
+	return numbers
+}
+
+// restoreDocument restores the deleted document through p (POST /api/v1/artifacts/{id}/restores),
+// and fails the test unless the answer is the document, live.
+func restoreDocument(t *testing.T, p *dispatchProcess, artifactID string) {
+	t.Helper()
+	answer := p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/restores", "", http.StatusOK)
+	var restored model.Artifact
+	if err := json.Unmarshal(answer, &restored); err != nil || restored.ID != artifactID || restored.DeletedAt != nil {
+		t.Fatalf("restore the document %s: %v: %s, want the document, live", artifactID, err, answer)
+	}
+}
+
+// requireAskState fails the test unless p reads the ask askID in state, with a resolution of kind,
+// or with none where kind is empty.
+func requireAskState(t *testing.T, p *dispatchProcess, askID, when, state, kind string) {
+	t.Helper()
+	var read struct {
+		Ask model.Ask `json:"ask"`
+	}
+	getJSON(t, p, "/api/v1/asks/"+askID, &read)
+	got := ""
+	if read.Ask.Resolution != nil {
+		got = read.Ask.Resolution.Kind
+	}
+	if read.Ask.State != state || got != kind {
+		t.Fatalf("%s, the ask %s reads %s %q, want %s %q", when, askID, read.Ask.State, got, state, kind)
+	}
+}
+
+// askOpenedEvents counts the ask.opened events of the issue's history that name the ask askID.
+func askOpenedEvents(t *testing.T, builds *twoBuilds, issue, askID string) int {
+	t.Helper()
+	var count int
+	if err := builds.database.Pool.QueryRow(context.Background(),
+		`select count(*)::int from events where issue_key = $1 and type = 'ask.opened' and payload->>'id' = $2`, issue, askID,
+	).Scan(&count); err != nil {
+		t.Fatalf("count the ask.opened events of the ask %s: %v", askID, err)
+	}
+	return count
 }

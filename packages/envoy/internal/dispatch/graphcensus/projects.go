@@ -186,13 +186,15 @@ const (
 
 // orphanKindList is the kinds the census reads the state and the node side of too, as a SQL list:
 // the kinds the backfill writes a node for from their rows (objectKinds) - an issue, a document,
-// an ask and a message - whose rows only their own creates write and only a document's removal
-// deletes. A node of one of them stands while its row does, and the removal of this build
-// states it gone as it deletes the row; a build before this one writes no node, so during a roll
-// or after a rollback it can create a row at an address whose node this build stated gone (gone),
-// or remove a row whose node this build wrote (orphaned). The store census reads both directions
-// for a comment and a block already (projections), so the project census reads them for these
-// alone. A kind added to objectKinds is read every way from that one list.
+// an ask and a message - whose rows only their own creates write and only the removal of a
+// document by a build before the deleted mark deletes. A node of one of them stands while its row
+// does: this build deletes no such row, since its delete of a document keeps the row and marks it,
+// and a build from document nodes until the mark states the node gone as its removal deletes the
+// row. A build before document nodes writes no node, so during a roll or after a rollback it can
+// create a row at an address whose node a later build stated gone (gone), or remove a row whose
+// node this build wrote (orphaned). The store census reads both directions for a comment and a
+// block already (projections), so the project census reads them for these alone. A kind added to
+// objectKinds is read every way from that one list.
 var orphanKindList = func() string {
 	quoted := make([]string, len(objectKinds))
 	for index, kind := range objectKinds {

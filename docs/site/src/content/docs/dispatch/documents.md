@@ -1,6 +1,6 @@
 ---
 title: Documents
-description: Specs and other documents, versions, margin comments, suggestions, decision blocks, approvals, block links, and search.
+description: Specs and other documents, versions, deleting and restoring, margin comments, suggestions, decision blocks, approvals, block links, and search.
 sidebar:
   order: 3
 ---
@@ -40,6 +40,28 @@ Every version records how big it is stored: a document's markdown in bytes, as a
 issue's Artifacts tab and the project's Documents tab show each document's latest size beside its
 kind, and a document's version list shows every version's, so you can find a document close to
 the 1 MiB limit without opening it.
+
+## Deleting and restoring a document
+
+**Delete** is in the header of each document of an issue, open or closed, and of a project, and
+on the document's row in the issue's Artifacts tab and the project's Documents tab. The issue's
+spec and a document that plays a role, such as `plan.md`, cannot be deleted, so they show no
+**Delete**.
+
+**Delete** asks `Delete <name>?` with the document's name, and says what stays: comments, asks
+and links on the document stay, and **Restore** brings it back. **Cancel** keeps the document.
+
+Dispatch keeps every version, comment, ask, review and link of a deleted document, and records
+who deleted it and when. The document leaves the Artifacts tab, the Documents tab and search. Its
+page shows no text: it reads **Deleted by** who deleted it **at** the time, with a **Restore**
+button. A link to the document reads **Deleted by** and who deleted it.
+
+The delete withdraws each open decision block and approval request of the document. An answered
+decision stays answered. **Restore** brings the document back with all that it kept, and opens
+again what the delete withdrew. On a closed issue, those open again when the issue reopens.
+
+An agent deletes a document with `dispatch artifact-delete` and restores it with
+`dispatch artifact-restore`.
 
 ## Comments in the margin
 

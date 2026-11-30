@@ -1773,6 +1773,21 @@ So for each surface the two builds share, this is what build N+1 may change whil
   What this build does answer is an element it does not know (`DOC_NEWER_CONTENT`, above) and the encodings two deployed builds already speak, which the two-build documents test drives; neither is the upgrade.
   This is the one statement of that rule; the other documents point here for it.
 
+- **A deleted document.**
+  The delete of a document keeps every row of it and marks it deleted (`DELETE /api/v1/artifacts/{id}`, Routes below).
+  A build before migration `20261130142332_artifacts_deleted` does not read the mark (Database migrations, below), so this is what an earlier build does with a deleted document while a release rolls:
+
+  - It shows a deleted document and writes it: an upload under its name, an edit, a document socket and a settlement.
+    Each such write lands in the rows the delete kept, and the restore brings it back with the document.
+
+  - Its removal of a document of an issue that nobody wrote in can still take a deleted document.
+    That removal deletes the rows, and the restore then answers `404 ARTIFACT_NOT_FOUND`.
+
+  - Its reopen and its ask repair open only the asks resolved `withdrawn`, so they leave the `document_deleted` asks of a deleted document closed.
+
+  - An owed settlement of a copy of a deleted document's block ask that it runs shows the withdrawn source as resolved.
+    The copy's next settlement on this build opens the copy's own ask.
+
 - **NATS.**
   The settings of the stream `ENVOY_NOTIFICATIONS` and of the delivery durables carry a generation in their metadata (`dispatch.stream-generation`, `dispatch.consumer-generation`).
   A change to the stream's `MaxAge`, `Duplicates` or subjects, or to a durable's config, takes a new generation (`streamConfigGeneration` in `internal/bus/stream.go`, `consumerConfigGeneration` in `internal/dispatch/delivery/intake.go`, each pinned by a test row).
@@ -1874,7 +1889,15 @@ The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test
 ./cmd/dispatch`, CI job `dispatch-two-builds`).
 `packages/envoy/scripts/build-dispatch-build.sh` builds the previous release from its commit, and the test runs it beside this tree on one Postgres, cloned at this tree's schema, and one NATS.
 It drives each build's `dispatch` command against the other build's server, reads and edits each build's stored documents and opens their document socket on the other build, passes messages both ways while it checks that the stream and consumer settings stay as they are, races a write of each build on one issue, the previous build's committing first, boots the previous build, with its web app, while a write of this tree is between its owner lock and its write, and boots it with no web app while a write of this tree holds the gate longer than the registration's bound, which refuses that registration and keeps every heartbeat of this tree inside the live window.
-On the previous build it makes a document again where this build removed one, and removes a document this build made, once it has read whether that build writes document nodes (`twobuild_nodes_test.go`): beside a build that writes none, it holds the census to naming the removed document's node `orphaned`, the backfill to leaving it, and this build's block-index tick to curing every row the previous build left once that build stops; beside one that writes them, as this tree built as the previous build does (CI job `dispatch-two-builds-same`), it holds each node to that build's own statement and the census to naming none.
+Through this build it deletes a document, which keeps its row and its live node, so the census names neither (`twobuild_nodes_test.go`).
+On the previous build it removes a document this build made, once it has read whether that build writes document nodes.
+Beside a build that writes none, it holds the census to naming the removed document's node `orphaned`, the backfill to leaving it, and this build's block-index tick to curing every row the previous build left once that build stops.
+Beside one that writes them, it holds each node to that build's own statement and the census to naming none.
+Beside this tree built as the previous build (CI job `dispatch-two-builds-same`), whose delete keeps the row too, the orders of a removal skip.
+It deletes a document through this build while the previous build holds the document's room open, and the previous build then uploads a version under its name, edits it and settles it (`twobuild_documents_test.go`).
+This build answers each read of the document `410 ARTIFACT_DELETED` meanwhile, and its restore brings back each write of the previous build.
+Beside this tree built as the previous build, the previous build refuses its own writes `410 ARTIFACT_DELETED` instead.
+It also deletes a document that holds an open block ask, and the previous build closes the issue and reopens it: the ask stays `document_deleted` until this build's restore opens it.
 It also runs the page admission across the earlier build's departure.
 Beside the previous release, a page of this tree is admitted by that release's numbers, and it stays writable throughout when they are this tree's own.
 The first rollout of the fleet's numbers needs a release before the fleet columns, so `build-dispatch-build.sh` builds the first-rollout build as well, with `--commit edb69e0d7588ec037847182e74a04a343a0664c9` (the release tagged `legion-envoy-v30.20.2`), and the test runs it and holds a page of this tree read-only while that build's process is live and writable once that process has left.
@@ -2626,9 +2649,9 @@ code repairs them instead (`api.RepairIssueAsks`).
 Every boot runs a pass, bounded at 30 s, and then every 10 minutes (`api.IssueAskRepairInterval`) one process runs another under the lease `issue-ask-repair`, bounded at 5 minutes, for the life of the process.
 Each issue is repaired in its own transaction holding the issue's row:
 a closed issue holding open asks gets them withdrawn exactly as a close withdraws them, attributed to the actor of its latest `issue.closed` (an issue with no such event is logged and skipped), so the asks left open on issues closed before the release are withdrawn naming each issue's earlier closer;
-an open issue holding `withdrawn` asks gets them restored, attributed to the actor of the event that reopened it;
+an open issue holding `withdrawn` asks gets them restored, attributed to the actor of the event that reopened it, but for an ask of a deleted document, which stays closed (`DELETE /api/v1/artifacts/{id}`, Routes below);
 and a closed issue that holds open asks, or whose documents owe a settlement marked since the last pass (at boot, the last 10 minutes;
-on the first interval pass, any), gets the close's final sweep in the same write of each document, which writes block `state` attributes only, never an ask row or a record.
+on the first interval pass, any), gets the close's final sweep in the same write of each of its documents that is not deleted, which writes block `state` attributes only, never an ask row or a record.
 The sweep's write leaves the document owed, and the document's settlement saves that write whether or not the issue is closed.
 A restore leaves an approval request `resolved` when its covered document breaks the form of The Spec, as a reopen does (`PATCH /api/v1/issues/{key}`, below).
 Its reason names the findings.
@@ -3185,8 +3208,10 @@ One row per document is an index over exactly the versions search reads.
 The table declares no foreign key to `artifacts` or to `artifact_versions`:
 a `references` makes the census size the table it points at, and when this migration was written the census did not admit a `create table`, so a key to `artifact_versions` would have refused every deploy carrying this migration.
 Today the census still sizes the table a `references` points at, and it holds that table to the limit unless the migration is exempt ("Pre-deploy census" below), which needs the census to admit every statement of the migration.
-Nothing is lost by leaving it out, because every reader joins `artifacts` on `a.kind = 'doc'`, so a row whose document no longer exists cannot surface;
-there is no delete path and no trigger for one, since no production code path deletes an artifact or a version.
+Nothing is lost by leaving it out, because every reader joins `artifacts` on `a.kind = 'doc'`, so a row whose document no longer exists cannot surface.
+No trigger deletes a row of it.
+This build deletes no artifact and no version: the delete of a document marks its row and keeps the rest (`DELETE /api/v1/artifacts/{id}`, Routes below).
+The removal of a document that an earlier build serves deletes the document's row of this table itself, in the removal's own transaction.
 Both statements lock only the table this same migration creates, which no other session can reach before the commit, so the transaction holds nothing of `artifacts` or `artifact_versions` and takes milliseconds.
 Its census answers `0`: the table is new and holds no row, and the migration reads no other table.
 No operator follow-up — `20261101182454` keeps the table in step and the boot's fill (`20261101182501` below) covers the documents already stored, both in the same boot.
@@ -3409,7 +3434,7 @@ A delete that cascades from the owner's own delete owes nothing: the owner is go
 Each holds its table's lock alone for its short transaction and touches no row; each census answers `0`.
 
 This release settles a source's row only in a transaction that indexed the source's whole text, its blocks too, after every delete that index made:
-`refs.replaceRefs` after the block index the same write made before it, an ask's parts index after its question (`refs.PlanAskParts` queued with `ItemIndexing.SettlingForms`, and the question reconciled after the parts on a write that holds the parts alone, as an answer, a resolution and the block index of an owed ask do), a gone source's re-index and `refs.ForgetDocument` after their delete, and `rebuild-refs`' orphan sweep, which deletes the edges of every gone source and then what the queue holds for every gone source, in one transaction.
+`refs.replaceRefs` after the block index the same write made before it, an ask's parts index after its question (`refs.PlanAskParts` queued with `ItemIndexing.SettlingForms`, and the question reconciled after the parts on a write that holds the parts alone, as an answer, a resolution and the block index of an owed ask do), a gone source's re-index after its delete, and `rebuild-refs`' orphan sweep, which deletes the edges of every gone source and then what the queue holds for every gone source, in one transaction.
 A write that leaves the source's blocks for later settles nothing of this queue: `rebuild-refs`' re-index of each source, and a document version with no rendering, leave the source owed until this release's own block index of it, which a process of the previous release may otherwise take and write without these forms.
 So only a delete by a build that does not settle the queue, or a write of this release that left the blocks to its block index, leaves a source owed.
 The server drains the queue itself, in a duty of its own (`docs.Service.RunRefsFormsReconciliation`, lease `refs-forms`, `packages/envoy/AGENTS.md`), so the edges of these forms in text stored before this release, or rewritten by the release before it, appear with no edit and no command run.
@@ -3540,6 +3565,18 @@ That re-read was the one repair of an open row stored wrong and stamped: a close
 Unread, each open row is read once by the first passes of this release, at most `delivery.PullRequestHeadBatch` (200) a pass, and then not again until a write leaves it unread.
 The release before this one reads an unread open row as it reads one read long ago, so both builds can run together.
 The update takes `ROW EXCLUSIVE` on `pull_request_heads` and a lock on each open row until the runner's one transaction commits, so a head write of an open pull request waits for that commit.
+Its census answers `0`.
+
+Migration `20261130142332_artifacts_deleted` adds `artifacts.deleted_at` and `artifacts.deleted_by`, nullable and with no default, and the check `artifacts_deleted_together`, `not valid`, which holds the two columns set together or null together.
+The delete of a document sets both (`DELETE /api/v1/artifacts/{id}`, Routes below), and its restore sets both to null again, so every document stored before this release reads live.
+The statement writes the catalog alone and reads and rewrites no row, and it holds `artifacts` in `ACCESS EXCLUSIVE` only for the migration's short transaction.
+The release before this one names neither column, so both builds run together, and "A deleted document" in "Two builds at once" (above) says what that release does with a deleted document.
+Its census answers `0`.
+
+Migration `20261130142333_events_artifact_deleted` builds `events_artifact_deleted` concurrently, on `((payload->'artifact'->>'id'), id)` where `type` is `artifact.removed` or `artifact.restored`.
+A read at a past time finds through it whether a document was deleted at the cut, from the newest of those two events of the document at or before the cut (`asof.ArtifactDeletedTypes`).
+The build takes `SHARE UPDATE EXCLUSIVE` on `events`, which no ordinary read or write of `events` waits on, and the census does not apply its size limit to it (Pre-deploy census, below).
+A build that fails leaves an invalid index, which the next boot drops and builds again.
 Its census answers `0`.
 
 Migration `20261116163813_issue_role_holders` creates `issue_role_holders`, the session that holds each Legion role of an issue, which the Legion daemon publishes (`PUT /api/v1/issues/{key}/role-holders`, Routes below).
@@ -4415,8 +4452,8 @@ The kinds are:
   Each row of those kinds is held to what its node must carry, by the rule its writer follows (`graphcensus.scopedRows`): an issue's project; a document's project, or its conversation's session for a conversation's file; an ask's and a comment's issue's project, else its document's, else that document's conversation; a message's issue's project, or, on no issue, the parties of its thread's root (`graphstore.ThreadParties`: who wrote the root, and the session it was sent to); a block's document's.
   It prints one line per kind, `census: project kind=<kind> rows=<n> missing=<n> gone=<n> differs=<n> unscoped=<n> orphaned=<n>`: a row whose node the store does not hold, a row whose node is gone (a node at any other state, a later release's `proposed` included, is there) or is another row's, a row whose node names another project or other parties than the row's, a row whose node names neither, and a node no row stands behind.
   A second line per kind, `census: project past_bound kind=<kind> addresses=<n>`, counts its rows whose address is past the store's bound - a document whose `ref_key` is, a block whose address is, a comment on such a document - which no writer projects; they are in no count of the first line and no finding, as the store lines' `addresses_past_bound=` are.
-  `gone` and `orphaned` are read for an issue, a document, an ask and a message, whose rows only their own creates write and only a document's removal deletes; the store census above reads both directions for a comment and a block.
-  A document the removal can take - one of an issue that is not its spec, plays no role and is a document - gives up its address to the next document of that issue and name, so a node there may be an earlier row's: the census reads the newest state statement a create, removal or backfill made as this row's only when the row's own `artifact.created` caused it, or when it is at the sentinel and the row has no such event; a later release's mark is passed over.
+  `gone` and `orphaned` are read for an issue, a document, an ask and a message, whose rows only their own creates write and only an earlier build's removal of a document deletes (this build's delete keeps the row and marks it); the store census above reads both directions for a comment and a block.
+  A document an earlier build's removal can take - one of an issue that is not its spec, plays no role and is a document - gives up its address to the next document of that issue and name, so a node there may be an earlier row's: the census reads the newest state statement a create, removal or backfill made as this row's only when the row's own `artifact.created` caused it, or when it is at the sentinel and the row has no such event; a later release's mark is passed over.
   Every release appends that event for such a document, so no shared time makes an earlier row's statement read as a later one's.
   Every other document keeps its address while the store holds it, and a node not `gone` is enough for it; not all of them record an `artifact.created` of their own (`issue.created` records a spec, and a conversation's upload appends no event).
   A removal made to take another shape of document must add it to `graphcensus.removableDocument` in the same change, which `TestEveryDocumentARemovalCanTakeIsReadByItsCreateEvent` holds.
@@ -4440,7 +4477,7 @@ the write rate by kind over the last 28 days of `events`; the row count and tota
 The kinds are a term for each kind R20 gives the five children of the parent change, each printed on a `census: sizing tuples-a-write ` line and a `census: sizing share ` line that names the child that moves it (`moved_by=`, one of the five names below), its writes inside the window and its share of the tuples a day.
 Where a write states facts beyond its node, each such fact is a term of its own, counted over the writes that state it:
 
-- `this-change`, this change itself: a comment's node and its three base attributes (visibility, state, and project or parties), and its `authored_by`, `anchored_to`, `owned_by` and aliases where its row names each; the node and three base attributes of an issue, an artifact, an ask and a message, and the `gone` state a document's removal states of its node (`artifact_removed`); a comment delivery's `delivered_to`; a block a version inserts afresh, restores, drops (its `gone` state) or moves to another parent (the old parent's retraction and the new one's assertion); a block reference's assertion and the retraction that may end it; and a person, a session, a role and a role's page, each counted over the ones the window records for the first time.
+- `this-change`, this change itself: a comment's node and its three base attributes (visibility, state, and project or parties), and its `authored_by`, `anchored_to`, `owned_by` and aliases where its row names each; the node and three base attributes of an issue, an artifact, an ask and a message, and the `gone` state stated of the node of a document that an earlier build's removal took away (`artifact_removed`, which counts no delete that keeps the row); a comment delivery's `delivered_to`; a block a version inserts afresh, restores, drops (its `gone` state) or moves to another parent (the old parent's retraction and the new one's assertion); a block reference's assertion and the retraction that may end it; and a person, a session, a role and a role's page, each counted over the ones the window records for the first time.
 
 - `inbox-child`, the child that moves the inbox, the messages and the read state: a message's `authored_by` and `part_of`, and the tuples its target and its broadcast become; a reply's meaning tuple and its `part_of`; a comment's mentions; a person's part in a thread; the `delivered_to` of each write to every other participant of its thread and of an ask to the person it waits on, and the move of that person; the body blocks of a comment, a message and an ask, their links and their removal; a delivery attempt's node; and the message deliveries, read marks, clears, dismissals and snoozes.
 
@@ -4558,7 +4595,7 @@ What the run reads instead is the two versions the document's own row records: `
 A document whose `store_version` is below its `version` is one another release indexed after the store stated it, and the run marks it too.
 The reconciliation's index pass over its latest version finds the store last stated the document at a version other than the latest one any release indexed, so it reads what the store still asserts of the document beside the rows and decides from the version's render: a block the store holds live that the version does not hold is stated `gone`, as a block a version drops is, and a link the store asserts that no block of the version holds is retracted (`TestTheBlockAndTheLinkThePreviousReleaseDroppedAreGoneAfterTheBackfill`).
 A version of the document that this release writes before the run does the same, in its own index pass.
-No release deletes a comment's row: no route of either deletes one, and a document is removed only while no comment points at it, so a comment leaves nothing to state `gone`.
+No release deletes a comment's row: no route of either deletes one, an earlier build removes a document only while no comment points at it, and this build's delete of a document keeps every row of it, so a comment leaves nothing to state `gone`.
 
 It is no repair.
 Its input is each row's own content and the two versions each document's row records: it never reads one side of a projection to write the other, so a row its marker marks is left alone and a kind whose rows disagree with the store is for the census to report.
@@ -6603,6 +6640,8 @@ Each item below names a path with its method and identity, then its purpose.
   An ask block that has no ask row gets no ask: the settlement saves it `state="resolved"` and records its author.
   An ask answered or resolved before the close is left as it was, and the close records no answer and no approval.
   A reopening `status` (any but `done`) opens again the asks the close withdrew, each with one `ask.opened` before `issue.updated`, and they return to the Inbox.
+  The close writes no block state into a deleted document, and no ask of a deleted document is open to withdraw: its delete made each one `document_deleted` (`DELETE /api/v1/artifacts/{id}`, below).
+  The reopen opens no ask of a deleted document, and the document's restore opens them.
 
   - The exception is an approval request a text of whose covered document breaks the form of The Spec (`POST /api/v1/artifacts/{id}/approval-requests`, below):
     it stays `resolved`, now with resolution kind `resolved`, the findings as its reason and the reopener as its actor, and gets one `ask.resolved` after the `ask.opened` events.
@@ -6786,7 +6825,7 @@ Each item below names a path with its method and identity, then its purpose.
   On a block ask the block's `state` is written with it, and that is not weighed, so an ask on a document past what one upload may hold can still be resolved.
   On a block ask in the spec or the Verification document of an issue Legion runs, or one with a copy there, a writer that is no person and no architect of the issue or of an issue above it is `403 DOCUMENT_WRITER_NOT_ARCHITECT` (Document errors below).
   A reason beginning `removed from the document in version`, which marks a retraction settlement wrote and would have the retract undone when the block returns, is `400 INVALID_RESOLUTION`.
-  The kind is `retracted` or `resolved`, and any other is `400 INVALID_RESOLUTION`: `withdrawn` is written only by an issue's close, and `declined` only by `POST /api/v1/asks/{id}/decline`, below.
+  The kind is `retracted` or `resolved`, and any other is `400 INVALID_RESOLUTION`: `withdrawn` is written only by an issue's close, `document_deleted` only by the delete of the ask's document (`DELETE /api/v1/artifacts/{id}`, below), and `declined` only by `POST /api/v1/asks/{id}/decline`, below.
   An ask on a closed issue is `409 ISSUE_CLOSED`; reopen the issue first.
 
 - `/api/v1/asks/{id}/decline` (POST; cookie, trusted header, or bearer; needs the `person` scope)
@@ -7382,6 +7421,8 @@ Each item below names a path with its method and identity, then its purpose.
   Any other file's kind is read from its bytes, never from the part's declared `Content-Type`:
   it is `image` only when its bytes are a PNG, JPEG, GIF or WebP, stored with `mime` the type its bytes are (a JPEG declared `image/png` is `image/jpeg`), and otherwise a `file` under its declared type, an SVG among them, so no client stores other bytes as an image.
   An upload's name finds the issue's artifact whose name or slug it is, so a name that is an artifact's slug (`plan-md` for `plan.md`) is that artifact's next version, never a second artifact the same reference would also name.
+  A deleted document is left out of the list, and `include_deleted=true` lists it too, with its `deleted_at` and `deleted_by` and with no text.
+  An upload under the name or the slug of a deleted document is `410 ARTIFACT_DELETED`, whose message names `dispatch artifact-restore`: the deleted document keeps its name and its slug until its restore.
 
   - A document an issue first holds under `verification.md`, `plan.md` or `decisions.md` carries that role (`artifacts.role`, `verification`, `plan` or `decisions`), which the row keeps for good:
     a later upload of the same name is that document's next version, and no upload moves a role.
@@ -7422,6 +7463,8 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/projects/{key}/artifacts` (GET, POST; cookie, trusted header, or bearer)
 
   List non-primary project artifacts (or only unlinked documents with `?unlinked=true`), or create an unlinked project artifact, its kind read, and a new artifact's name held to 2692 bytes, as an issue upload's are.
+  A deleted document is left out of the list, and `include_deleted=true` lists it too, with its `deleted_at` and `deleted_by` and with no text, alone or beside `unlinked=true`.
+  An upload under the name or the slug of a deleted document is `410 ARTIFACT_DELETED`, as an issue upload is.
   An ask block whose body breaks its content rule (`paragraph+ bullet_list?`:
   one or more paragraphs, then at most one bullet list, last) is `400 INVALID_ASK_BLOCK`; a new version is held to it only for the asks it writes or changes.
   A check block that breaks a `ci_check` rule is `400 INVALID_CI_CHECK` (Document errors below).
@@ -7437,6 +7480,40 @@ Each item below names a path with its method and identity, then its purpose.
   `{id}` must be a UUID.
   Every version on every artifact read and list (this route, the issue and project artifact lists, the issue read, the reference reads, and each version write's answer and event) carries `size`:
   the bytes it stores, a file's or an image's bytes or a document's markdown, read from the row's own length without rendering the document or loading its history.
+
+- `/api/v1/artifacts/{id}` (DELETE; cookie, trusted header, or bearer)
+
+  Delete a document of an issue or of a project, on an open or a closed issue, written in or not, with an optional body `{actor?}`.
+  Any credential that may write the document's project deletes it: a read-only token is `403 READ_ONLY_TOKEN`, and a token of another project is `403 PROJECT_SCOPE`.
+  A session names itself in `actor` where its credential proves none, and a person's own credential (a browser cookie, or a personal token) is that person and names nothing.
+  Dispatch keeps every row of the document: its versions, comments, asks, reviews, check results and links.
+  It marks the document deleted with who deleted it and when (`artifacts.deleted_at` and `deleted_by`), answers `204` with no body, and appends `artifact.removed` to the issue's history, or to a project document's own events.
+  A second delete of a deleted document answers `204` and appends nothing.
+  The issue's primary document and a document that plays a role are `409 ARTIFACT_NOT_DELETABLE`, which says which, and a file, an image and a file of an agent's conversation are `400 ARTIFACT_KIND_MISMATCH`.
+  Its `/api/v2` successor is `DELETE /api/v2/artifacts/{id}`, the same delete (`deleteArtifactAs`).
+
+  - While the document is deleted, every route keyed by it answers `410 ARTIFACT_DELETED` (Document errors below), but for its events, comments, asks, reviews and references, which answer as for a live document.
+    The lists, the issue read and both arms of search leave it out, and a reference read carries `deleted_at` and `deleted_by` on its node.
+    A read at a past time gives the document as it stood at the cut.
+
+  - The delete withdraws each open block ask of the document and each open approval request of it.
+    Each is recorded `resolved` with resolution kind `document_deleted` and the reason `Withdrawn by the delete of <name>.`, and gets one `ask.resolved`.
+    An answered ask stays answered.
+    On a closed issue, each ask of the document that the close withdrew becomes `document_deleted`, with no event of its own.
+    The issue's reopen and the ask repair open no `document_deleted` ask.
+    The delete marks owed the settlement of each other document that shows a copy of an open block ask of the deleted document, and that settlement opens an ask of its own for the copy.
+
+- `/api/v1/artifacts/{id}/restores` (POST; cookie, trusted header, or bearer)
+
+  Restore a deleted document, on an open or a closed issue.
+  The restore takes the credentials and the optional body `{actor?}` that the delete takes.
+  It clears the deleted mark, so the document reads again with every version, comment, ask, review and link it kept, and it answers `200` with the document and appends `artifact.restored` to the issue's history, or to a project document's own events.
+  On an open issue, and for a project document, the asks its delete withdrew open again.
+  On a closed issue they become `withdrawn`, so the issue's reopen opens them.
+  The settlement that the document owed at its delete runs, so an edit typed before the delete that no settlement saved is in the document again.
+  A restore of a live document answers `200` with the document, changes nothing and appends nothing.
+  A file, an image and a file of an agent's conversation are `400 ARTIFACT_KIND_MISMATCH`, and an artifact that no row holds is `404 ARTIFACT_NOT_FOUND`.
+  `POST /api/v2/artifacts/{id}/restores` is the same row.
 
 - `/api/v1/artifacts/{id}/rebuild` (POST; cookie, trusted header, or bearer; needs the `person` scope)
 
@@ -8319,6 +8396,13 @@ Each item below names a status and code, then its meaning.
   Nothing was deleted.
   The message names the latest saved version, says that Dispatch rebuilds only a document whose stored history cannot load, and tells the caller to stop and ask a person what to do with the document;
   it offers no repair.
+
+- `410 ARTIFACT_DELETED`
+
+  The document is deleted (`DELETE /api/v1/artifacts/{id}`, Routes above).
+  Every route keyed by the document answers it, but for its events, comments, asks, reviews and references, and so does an upload under its name or its slug.
+  The body carries `deleted_at` and `deleted_by` beside `code` and `error`, and the message names the document, who deleted it and when, and says that `dispatch artifact-restore` brings it back.
+  The answer carries `Cache-Control: no-store`: a browser may keep a `410` that carries no cache header, and would then read a restored document as deleted.
 
 ## Comment errors
 
