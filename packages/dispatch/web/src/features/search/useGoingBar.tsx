@@ -93,8 +93,13 @@ export interface GoingBar {
   /** Whether `shownAnswer` answers words the person has typed past. */
   readonly stale: boolean;
   /** The person's stop of the answer to the words in the box (`useGoingAnswer`'s
-   *  `stopAnswer`): the card's Stop, and Esc in the box, while that answer is asked or streams. */
+   *  `stopAnswer`): the card's Stop, and Esc in the box, while `stoppable`. */
   readonly stopAnswer: () => void;
+  /** Whether the answer to the words in the box can be stopped (`useGoingAnswer`'s
+   *  `stoppable`): it is asked or streams, whether or not `shownAnswer` is that answer - it is
+   *  undefined until the hits are shown, and the `stale` answer while that answer has nothing of
+   *  its own to draw. */
+  readonly stoppable: boolean;
   /** Whether Jev may still name another line for the words in the box: they are asked of a
    *  model, this Dispatch has a deciding model it reaches, and the line is not settled yet. The
    *  line on top reads Ask with a faint pulsing dot meanwhile; with no deciding model it reads
@@ -145,7 +150,7 @@ export function useGoingBar({
   const capability = useQuery(goingCapabilityQuery());
   const answers = capability.data?.answer.configured === true;
   const asked = enabled && answers;
-  const { answer, drop, earlier, stopAnswer } = useGoingAnswer({
+  const { answer, drop, earlier, stopAnswer, stoppable } = useGoingAnswer({
     context,
     enabled: asked,
     login,
@@ -222,5 +227,6 @@ export function useGoingBar({
       earlier ?? (answer !== undefined && (answer.replayed || showHits) ? answer : undefined),
     stale: earlier !== undefined,
     stopAnswer,
+    stoppable,
   };
 }

@@ -1,21 +1,25 @@
-import { type Mock, spyOn } from "bun:test";
+import { expect, type Mock, spyOn } from "bun:test";
 import { GOING_RUN_MS } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
 import { Profiler } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
 import type { GoingCapability, GoingEvent, IssueReferenceSummary } from "../../api/types";
 import { Notice } from "../going/Notice";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { SearchPalette } from "./SearchPalette";
 import { searchAnswer } from "./search-fixture";
+import { KEYSTROKE_DEBOUNCE_MS, MEANING_PAUSE_MS } from "./useTieredSearch";
 
 /**
  * The command bar on a Dispatch that answers, as the answer's and the line on top's rows drive
  * it: every part of the bar configured, one hit for whatever is typed, and each run's stream
- * handed to the row to send frames down, the bar's abort rejecting it as a browser's does.
+ * handed to the row to send frames down, the bar's abort rejecting it as a browser's does; and
+ * the steps the answer's rows of AnswerPanel.test.tsx and AnswerPanel.stop.test.tsx share.
  */
 
 /** A Dispatch with an answering model that draws blocks, a deciding model it reaches, and a
@@ -144,4 +148,30 @@ export function renderBar(
       queryClient.clear();
     },
   };
+}
+
+/** Types `words` and moves the clock past the keystroke's search, short of the pause. */
+export async function type(user: UserEvent, words: string): Promise<void> {
+  const input = screen.getByRole<HTMLInputElement>("combobox", { name: "Search" });
+  await user.click(input);
+  await user.keyboard(words);
+  await tick(KEYSTROKE_DEBOUNCE_MS);
+  await waitFor(() => expect(screen.getAllByRole("option").length).toBeGreaterThan(0));
+}
+
+/** Hands `stream` `frames`, in order, as the server writes them. */
+export function send(stream: OpenedStream | undefined, ...frames: GoingEvent[]): void {
+  act(() => {
+    for (const frame of frames) stream?.send(frame);
+  });
+}
+
+export const pauseRest = MEANING_PAUSE_MS - KEYSTROKE_DEBOUNCE_MS;
+
+/** Waits for the panel's mark on an answer kept from words the person typed past, and reads that
+ *  it is a status naming exactly `words`, the words that answer answers. */
+export async function expectKeptFor(words: string): Promise<void> {
+  const mark = await screen.findByTestId("going-answer-stale");
+  expect(mark).toHaveAttribute("role", "status");
+  expect(mark).toHaveTextContent(new RegExp(`\\b${words}\\b`));
 }

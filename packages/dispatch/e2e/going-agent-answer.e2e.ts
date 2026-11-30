@@ -15,6 +15,7 @@ import {
   decided,
   modelsLane,
   prose,
+  releaseDecisions,
   runCalls,
   say,
   scriptChat,
@@ -98,9 +99,19 @@ import { withAlice } from "./users";
 // showed, says "You stopped this answer." and offers Stop no more, keeps the bar open with the
 // words in its box, and ends the run on the server, whose cancel ends the model call: the fake
 // writing model records that the call's caller left before the reply was whole. Negative control:
-// a stop that changes the card and sends no cancel (no `api.cancelGoingRequest` in
-// `useGoingAnswer`'s `stopAnswer`) leaves the model call running, which fails each row's server
-// check.
+// a stop that changes the card and sends no cancel (`useGoingAnswer`'s `stopAnswer` letting the
+// stream go itself, not through `stop`, whose `cancelRun` calls `api.cancelGoingRequest`) leaves
+// the model call running, which fails each row's server check.
+//
+// So the person can stop a question asked after an answer before any frame of its answer comes
+// (R3), again in one row with the card's Stop and in another with Esc in the box: the words typed
+// past an answer are asked on the pause, the fake decision model holds that run's decision and the
+// fake writing model its first words, and the card still shows the earlier words' answer in the
+// newer run's place. The hints say Esc Stop and that card offers Stop; the stop says "You stopped
+// this answer.", keeps the bar open with the newer words in its box, and ends the newer run's
+// model call on the server. Negative control: a bar that reads whether the answer can be stopped
+// from the card it shows (`answerStoppable` from `shownAnswer` and `!stale`) offers no Stop on
+// that card and says Esc Close, which fails each row's hint.
 
 /** The value the chart draws for the point of `status`, whether the chart writes it as stored
  *  (`in_progress`) or in words (`In progress`). */
@@ -298,7 +309,8 @@ test("Open in panel on the card of a long reply starts one run, and the panel sh
   await createProject({ key: "CORE", name: "Core" });
   await createIssue({ project: "CORE", title: "Map the lunar craters" });
   const words = "list every note on the crater mapping";
-  // 150 words: past the 120 at which an earlier build held an answer back for one more turn.
+  // 150 words, past the 120 a short answer carries (`GOING_ANSWER_WORD_MAX`): the row reads that
+  // the panel shows all of them, as the run ended its answer.
   const full = plainWords("note", 150);
   await scriptChat({
     default: prose(plainWords("preview", 150)),
@@ -514,6 +526,77 @@ for (const [way, stop] of STOPS) {
           timeout: 5_000,
         })
         .toEqual([true]);
+    });
+  });
+}
+
+for (const [way, stop] of STOPS) {
+  // SLOW(>=2s): a seeded issue, two pauses, the first one's answer, and the second one's decision
+  // held past the server's one-second bound before its model call starts.
+  test(`${way} stops the newer question of words typed past an answer before its first frame, and the bar keeps those words`, async ({
+    browser,
+  }) => {
+    modelsLane();
+    await seedCoreIssue("Map the lunar craters");
+    const earlier = "where are the lunar craters mapped";
+    const words = "where are the lunar craters mapped now";
+    const reply = "The craters are mapped in one place.";
+    // The first question's decision is answered at once, and every later one is held, so the
+    // newer run sends no decision frame; its model call, made once the server stops waiting on the
+    // decision, writes its first words a minute later, so the newer run has no frame when the row
+    // stops it.
+    await scriptDecision({
+      default: { ...decided("none", 0.99), hold: true },
+      replies: [decided("none", 0.99)],
+    });
+    await scriptChat({
+      default: prose(plainWords("crater", 200), { chunk: 4, delayMs: 60_000 }),
+      replies: [prose(reply)],
+    });
+    await withAlice(browser, async (page) => {
+      try {
+        const asked = countAskedRuns(page);
+        const hints = bar(page).getByTestId("search-keyboard-hints");
+        await openBarOver(page, "/projects/CORE/issues");
+        await askAndWait(page, earlier);
+        await expect(answerText(page)).toHaveText(reply);
+
+        // Words typed past the answer, asked on the pause: until the newer run has something of
+        // its own to draw, the card shows the earlier words' answer in its place.
+        await searchBox(page).fill(words);
+        await expect.poll(() => asked.words).toEqual([earlier, words]);
+        const card = answerPanel(page);
+        await expect(card).toHaveAttribute("data-state", "stale");
+        await expect(hints).toContainText("Esc Stop");
+        await expect(card.getByTestId("going-answer-stop")).toBeVisible();
+        // The newer run's model call is out, and its caller has not left it.
+        await expect
+          .poll(async () => (await chatCalls()).received.map((call) => call.left !== null), {
+            timeout: 5_000,
+          })
+          .toEqual([false, false]);
+        await expect(card).toHaveAttribute("data-state", "stale");
+
+        await stop(page);
+        await expect(card).toHaveAttribute("data-state", "stopped");
+        await expect(card.getByTestId("going-answer-stopped")).toHaveText(
+          "You stopped this answer."
+        );
+        await expect(card.getByTestId("going-answer-stop")).toHaveCount(0);
+        await expect(hints).toContainText("Esc Close");
+        // The bar stays open, with the newer words in its box.
+        await expect(bar(page)).toBeVisible();
+        await expect(searchBox(page)).toHaveValue(words);
+        // The stop ended the newer run on the server, whose cancel ended its model call: the fake
+        // saw that call's caller leave, and the first call end whole.
+        await expect
+          .poll(async () => (await chatCalls()).received.map((call) => call.left !== null), {
+            timeout: 5_000,
+          })
+          .toEqual([false, true]);
+      } finally {
+        await releaseDecisions();
+      }
     });
   });
 }

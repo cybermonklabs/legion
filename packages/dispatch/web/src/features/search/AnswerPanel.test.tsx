@@ -2,11 +2,9 @@ import { afterEach, beforeEach, expect, jest, type Mock, spyOn, test } from "bun
 import {
   GOING_ERROR_ANSWER_DID_NOT_ARRIVE,
   GOING_ERROR_ANSWER_FAILED,
-  GOING_ERROR_ANSWER_STOPPED,
-  GOING_ERROR_ANSWER_SUPERSEDED,
   GOING_ERROR_ANSWER_WITHDRAWN,
   GOING_ERROR_NO_MODEL_CONFIGURED,
-  GOING_ERROR_SERVER_RESTARTED,
+  GOING_ERROR_SERVER_BUSY,
 } from "@legion/contracts";
 import { focusManager } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
@@ -21,20 +19,25 @@ import { goingState } from "../going/going-store";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { TABLE_ROWS } from "./blocks/TableBlock";
 import {
+  expectKeptFor,
   type GoingBarSpies,
   type OpenedStream,
+  pauseRest,
   renderBar,
+  send,
   spyOnGoingBar,
+  type,
 } from "./going-bar-fixture";
 import { forgetAnsweredRun } from "./useGoingAnswer";
-import { KEYSTROKE_DEBOUNCE_MS, MEANING_PAUSE_MS } from "./useTieredSearch";
+import { MEANING_PAUSE_MS } from "./useTieredSearch";
 
 // The bar's answer as the person meets it: asked on the pause and never on a keystroke, one run
-// out at a time, cancelled by the next keystroke, by closing the bar and by the card's Stop, each
-// frame of its stream drawn as its line, the answer the person typed past kept, marked as the
-// earlier words', until the next answer's first words take its place, and the last answer drawn
-// again as the bar reopens. The clock is held, as in SearchPalette.test.tsx, so which of the bar's
-// timers has fired is the row's to decide.
+// out at a time, cancelled by the next keystroke and by closing the bar, each frame of its stream
+// drawn as its line, the answer the person typed past kept, marked as the earlier words', until
+// the next answer's first words take its place, and the last answer drawn again as the bar
+// reopens. The card's Stop, the endings that stop the answer and a replace frame are
+// AnswerPanel.stop.test.tsx's. The clock is held, as in SearchPalette.test.tsx, so which of the
+// bar's timers has fired is the row's to decide.
 
 let streams: OpenedStream[];
 let createGoingRequest: Mock<typeof api.createGoingRequest>;
@@ -53,32 +56,6 @@ afterEach(() => {
   forgetAnsweredRun();
   realClock();
 });
-
-/** Types `words` and moves the clock past the keystroke's search, short of the pause. */
-async function type(user: UserEvent, words: string): Promise<void> {
-  const input = screen.getByRole<HTMLInputElement>("combobox", { name: "Search" });
-  await user.click(input);
-  await user.keyboard(words);
-  await tick(KEYSTROKE_DEBOUNCE_MS);
-  await waitFor(() => expect(screen.getAllByRole("option").length).toBeGreaterThan(0));
-}
-
-/** Hands `stream` `frames`, in order, as the server writes them. */
-function send(stream: OpenedStream | undefined, ...frames: GoingEvent[]): void {
-  act(() => {
-    for (const frame of frames) stream?.send(frame);
-  });
-}
-
-const pauseRest = MEANING_PAUSE_MS - KEYSTROKE_DEBOUNCE_MS;
-
-/** Waits for the panel's mark on an answer kept from words the person typed past, and reads that
- *  it is a status naming exactly `words`, the words that answer answers. */
-async function expectKeptFor(words: string): Promise<void> {
-  const mark = await screen.findByTestId("going-answer-stale");
-  expect(mark).toHaveAttribute("role", "status");
-  expect(mark).toHaveTextContent(new RegExp(`\\b${words}\\b`));
-}
 
 test("the pause asks once with the chip's context, and the next keystroke cancels the run out", async () => {
   await warmMarkdownRenderer();
@@ -539,253 +516,6 @@ test("closing the bar cancels the run out, and a run that ended is never cancell
   expect(cancelGoingRequest.mock.calls.map(([id]) => id)).toEqual(["run-1"]);
 });
 
-// The keystroke's cancel names its reason: where the bar asks the words now in the box, a newer
-// question takes the run's place, so the cancel says the run was superseded - for a run whose
-// request was still out too, cancelled with that reason the moment its id is known. Emptying the
-// box asks no newer question: its cancel gives no reason, which Dispatch reads as a stop.
-test("the keystroke's cancel says a newer question superseded the run, one whose request was still out included, and emptying the box says nothing, a stop", async () => {
-  const user = userOnFakeClock();
-  const bar = renderBar();
-  const reasons = () => cancelGoingRequest.mock.calls.map(([id, , reason]) => [id, reason]);
-  try {
-    await type(user, "astrolabe");
-    await tick(pauseRest);
-    await waitFor(() => expect(streams).toHaveLength(1));
-    send(streams[0], { data: { text: "The first answer" }, event: "text" });
-    await user.clear(screen.getByRole("combobox", { name: "Search" }));
-    await waitFor(() => expect(reasons()).toEqual([["run-1", undefined]]));
-
-    // The next question's request is held, and one more letter types past it while it is out.
-    const answered = Promise.withResolvers<void>();
-    createGoingRequest.mockImplementationOnce(async (input) => {
-      await answered.promise;
-      return {
-        author: { id: "alice", kind: "user" },
-        created_at: new Date().toISOString(),
-        ends_at: new Date(Date.now() + 60_000).toISOString(),
-        id: "run-late",
-        project: input.project ?? "",
-        words: input.words,
-      };
-    });
-    await type(user, "sextant");
-    await tick(pauseRest);
-    await waitFor(() => expect(createGoingRequest).toHaveBeenCalledTimes(2));
-    await user.keyboard("s");
-    await tick(0);
-    expect(reasons()).toEqual([["run-1", undefined]]);
-    await act(async () => answered.resolve());
-    await waitFor(() =>
-      expect(reasons()).toEqual([
-        ["run-1", undefined],
-        ["run-late", "superseded"],
-      ])
-    );
-  } finally {
-    bar.unmount();
-  }
-});
-
-// The person can stop the short answer at any time (R3): the card offers Stop beside Open in
-// panel, in its style, while the answer is asked or streams. Stop cancels the run on Dispatch,
-// once, and lets its stream go; the card keeps the text it drew, settled, says the person stopped
-// it, and offers Stop no more. The press leaves the focus in the box.
-test("Stop on the card of a streaming answer cancels its run once, keeps its text, and says the person stopped it", async () => {
-  await warmMarkdownRenderer();
-  const user = userOnFakeClock();
-  const bar = renderBar();
-  try {
-    await type(user, "astrolabe");
-    await tick(pauseRest);
-    await waitFor(() => expect(streams).toHaveLength(1));
-    const card = await screen.findByTestId("going-answer");
-    // Asked and not yet streaming, the card offers Stop already.
-    expect(card).toHaveAttribute("data-state", "asking");
-    expect(within(card).getByRole("button", { name: "Stop" })).toBeInTheDocument();
-
-    send(streams[0], { data: { text: "The first answer" }, event: "text" });
-    await waitFor(() => expect(card).toHaveAttribute("data-state", "streaming"));
-    const stop = within(card).getByRole("button", { name: "Stop" });
-    expect(stop).toHaveAttribute("data-testid", "going-answer-stop");
-    const open = within(card).getByRole("button", { name: "Open in panel" });
-    expect(stop.parentElement).toBe(open.parentElement);
-    expect(stop.className).toBe(open.className);
-    expect(cancelGoingRequest).not.toHaveBeenCalled();
-
-    await user.click(stop);
-    await waitFor(() => expect(card).toHaveAttribute("data-state", "stopped"));
-    expect(cancelGoingRequest.mock.calls.map(([id, , reason]) => [id, reason])).toEqual([
-      ["run-1", undefined],
-    ]);
-    expect(streams[0]?.signal.aborted).toBe(true);
-    expect(screen.getByTestId("going-answer-text").textContent).toBe("The first answer");
-    expect(screen.getByTestId("going-answer-stopped")).toHaveTextContent(
-      "You stopped this answer."
-    );
-    expect(within(card).queryByRole("button", { name: "Stop" })).toBeNull();
-    expect(screen.queryByTestId("going-answer-status")).toBeNull();
-    expect(card).toHaveAttribute("aria-busy", "false");
-    expect(screen.getByRole("combobox", { name: "Search" })).toHaveFocus();
-    // A frame the let-go stream still delivers is drawn nowhere.
-    send(streams[0], { data: { text: " and more" }, event: "text" });
-    await tick(0);
-    expect(screen.getByTestId("going-answer-text").textContent).toBe("The first answer");
-  } finally {
-    bar.unmount();
-  }
-  // Closing the bar after the stop cancels nothing more.
-  expect(cancelGoingRequest).toHaveBeenCalledTimes(1);
-});
-
-// Stop is offered only while the answer to the words in the box is asked or streams: never once
-// it ended or failed, since nothing of it is still to come, and never on an answer the person
-// typed past, whose run the keystroke already cancelled.
-test("the card offers Stop only while the answer to the words in the box streams: not once it ended or failed, nor on an answer typed past", async () => {
-  const user = userOnFakeClock();
-  const bar = renderBar();
-  try {
-    await type(user, "astrolabe");
-    await tick(pauseRest);
-    await waitFor(() => expect(streams).toHaveLength(1));
-    send(streams[0], { data: { text: "The first answer" }, event: "text" });
-    await waitFor(() => expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument());
-    send(streams[0], { data: { items: 0, words: 3 }, event: "end" });
-    await waitFor(() =>
-      expect(screen.getByTestId("going-answer")).toHaveAttribute("data-state", "ended")
-    );
-    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Open in panel" })).toBeInTheDocument();
-
-    await user.keyboard("s");
-    await tick(MEANING_PAUSE_MS);
-    await waitFor(() => expect(streams).toHaveLength(2));
-    send(streams[1], { data: { text: "The second answer" }, event: "text" });
-    await waitFor(() => expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument());
-    // One more letter: the answer still streaming is kept as the earlier words', with no Stop.
-    await user.keyboard("e");
-    await expectKeptFor("astrolabes");
-    expect(screen.getByTestId("going-answer")).toHaveAttribute("data-state", "stale");
-    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
-
-    await tick(MEANING_PAUSE_MS);
-    await waitFor(() => expect(streams).toHaveLength(3));
-    send(streams[2], { data: { code: GOING_ERROR_ANSWER_FAILED }, event: "error" });
-    await waitFor(() =>
-      expect(screen.getByTestId("going-answer")).toHaveAttribute("data-state", "failed")
-    );
-    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
-  } finally {
-    bar.unmount();
-  }
-  // The keystroke cancelled the run it typed past, as superseded; the run that ended and the one
-  // that failed were never cancelled.
-  expect(cancelGoingRequest.mock.calls.map(([id, , reason]) => [id, reason])).toEqual([
-    ["run-2", "superseded"],
-  ]);
-});
-
-// A short answer its server ended as it shut down (`GOING_ERROR_SERVER_RESTARTED`) was stopped by
-// no person: the card keeps the words that streamed before, says Dispatch restarted and to ask
-// again, with no full-answer step, and says nothing of a stop.
-test("an answer its server ended as it shut down says Dispatch restarted and to ask again, and not that the person stopped it", async () => {
-  await warmMarkdownRenderer();
-  const user = userOnFakeClock();
-  const bar = renderBar();
-  try {
-    await type(user, "astrolabe");
-    await tick(pauseRest);
-    await waitFor(() => expect(streams).toHaveLength(1));
-    send(
-      streams[0],
-      { data: { text: "The first answer" }, event: "text" },
-      { data: { code: GOING_ERROR_SERVER_RESTARTED }, event: "error" }
-    );
-    await waitFor(() =>
-      expect(screen.getByTestId("going-answer-error").textContent).toBe(
-        "Dispatch restarted while it answered. Ask again."
-      )
-    );
-    const card = screen.getByTestId("going-answer");
-    expect(card).toHaveAttribute("data-state", "failed");
-    expect(screen.getByTestId("going-answer-text").textContent).toBe("The first answer");
-    expect(screen.queryByTestId("going-answer-stopped")).toBeNull();
-    expect(card.textContent).not.toContain("You stopped this answer.");
-    expect(card.textContent).not.toContain("Ask for the full answer.");
-    expect(card.textContent).not.toContain(GOING_ERROR_SERVER_RESTARTED);
-    expect(within(card).queryByRole("button", { name: "Stop" })).toBeNull();
-  } finally {
-    bar.unmount();
-  }
-  expect(cancelGoingRequest).not.toHaveBeenCalled();
-});
-
-// A reader that did not stop the answer - a reload, another tab - reads the person's stop as the
-// stream's ending (`GOING_ERROR_ANSWER_STOPPED`): the card settles it as its own Stop does, keeping
-// the words that streamed, with the note and no alert, and this card cancels nothing.
-test("an answer whose stream ends with ANSWER_STOPPED settles as stopped, with the note and no alert", async () => {
-  await warmMarkdownRenderer();
-  const user = userOnFakeClock();
-  const bar = renderBar();
-  try {
-    await type(user, "astrolabe");
-    await tick(pauseRest);
-    await waitFor(() => expect(streams).toHaveLength(1));
-    send(
-      streams[0],
-      { data: { text: "The first answer" }, event: "text" },
-      { data: { code: GOING_ERROR_ANSWER_STOPPED }, event: "error" }
-    );
-    const card = screen.getByTestId("going-answer");
-    await waitFor(() => expect(card).toHaveAttribute("data-state", "stopped"));
-    expect(screen.getByTestId("going-answer-stopped")).toHaveTextContent(
-      "You stopped this answer."
-    );
-    expect(screen.getByTestId("going-answer-text").textContent).toBe("The first answer");
-    expect(screen.queryByTestId("going-answer-error")).toBeNull();
-    expect(within(card).queryByRole("alert")).toBeNull();
-    expect(within(card).queryByRole("button", { name: "Stop" })).toBeNull();
-    expect(card).toHaveAttribute("aria-busy", "false");
-    expect(card.textContent).not.toContain(GOING_ERROR_ANSWER_STOPPED);
-  } finally {
-    bar.unmount();
-  }
-  expect(cancelGoingRequest).not.toHaveBeenCalled();
-});
-
-// A newer question of the same person replaced the answer (`GOING_ERROR_ANSWER_SUPERSEDED`): the
-// card keeps the words that streamed and says so, with no full-answer step, since the newer
-// question is the one answered now, and says nothing of a stop.
-test("an answer whose stream ends with ANSWER_SUPERSEDED says a newer question replaced it, with no full-answer step", async () => {
-  await warmMarkdownRenderer();
-  const user = userOnFakeClock();
-  const bar = renderBar();
-  try {
-    await type(user, "astrolabe");
-    await tick(pauseRest);
-    await waitFor(() => expect(streams).toHaveLength(1));
-    send(
-      streams[0],
-      { data: { text: "The first answer" }, event: "text" },
-      { data: { code: GOING_ERROR_ANSWER_SUPERSEDED }, event: "error" }
-    );
-    await waitFor(() =>
-      expect(screen.getByTestId("going-answer-error").textContent).toBe(
-        "A newer question replaced this answer."
-      )
-    );
-    const card = screen.getByTestId("going-answer");
-    expect(card).toHaveAttribute("data-state", "failed");
-    expect(screen.getByTestId("going-answer-text").textContent).toBe("The first answer");
-    expect(card.textContent).not.toContain("Ask for the full answer.");
-    expect(card.textContent).not.toContain(GOING_ERROR_ANSWER_SUPERSEDED);
-    expect(screen.queryByTestId("going-answer-stopped")).toBeNull();
-    expect(within(card).queryByRole("button", { name: "Stop" })).toBeNull();
-  } finally {
-    bar.unmount();
-  }
-  expect(cancelGoingRequest).not.toHaveBeenCalled();
-});
-
 test("each frame of the stream is drawn as its own line, and the item frames are the only links, an issue's key in the text its chip", async () => {
   await warmMarkdownRenderer();
   const user = userOnFakeClock();
@@ -847,84 +577,6 @@ test("each frame of the stream is drawn as its own line, and the item frames are
     expect(screen.queryByTestId("going-answer-no-source")).not.toBeInTheDocument();
     // A stream with no replace frame says nothing of a replaced answer.
     expect(screen.queryByTestId("going-answer-replaced")).not.toBeInTheDocument();
-  } finally {
-    bar.unmount();
-  }
-});
-
-// The server may replace an answer some of whose words had already streamed (R3): where its check
-// refuses the reply, or where the model's next answer does not extend a preamble that streamed. Its
-// replace frame voids every frame of the answer before it - the text, the items, the cut and the
-// changed lines - and the frames after it are the answer from its first word, under a line that
-// says Dispatch replaced the first.
-test("a replace frame voids every frame of the answer before it, and the card draws the answer after it alone, saying Dispatch replaced the first", async () => {
-  await warmMarkdownRenderer();
-  const user = userOnFakeClock();
-  const bar = renderBar();
-
-  try {
-    await type(user, "astrolabe");
-    await tick(pauseRest);
-    await waitFor(() => expect(streams).toHaveLength(1));
-    send(
-      streams[0],
-      { data: { text: "For LEGION\\-3\\, Dispatch holds no answer\\." }, event: "text" },
-      {
-        data: { href: "/issues/LEGION-3", id: "LEGION-3", kind: "issue", title: "Instruments" },
-        event: "item",
-      },
-      { data: { words: 120 }, event: "cut" },
-      { data: { dropped: 1 }, event: "changed" }
-    );
-    await tick(0);
-    const first = await screen.findByTestId("going-answer-text");
-    await waitFor(() =>
-      expect(within(first).getByTestId("item-chip")).toHaveTextContent("LEGION-3TodoInstruments")
-    );
-    expect(screen.getByTestId("going-answer-cut")).toBeInTheDocument();
-    expect(screen.getByTestId("going-answer-changed")).toBeInTheDocument();
-    expect(screen.queryByTestId("going-answer-replaced")).not.toBeInTheDocument();
-
-    // The replace frame alone: nothing of the first answer stays, and the card says it was
-    // replaced.
-    send(streams[0], { data: {}, event: "replace" });
-    await waitFor(() => expect(screen.getByTestId("going-answer-replaced")).toBeInTheDocument());
-    const replaced = screen.getByTestId("going-answer");
-    expect(within(replaced).queryByTestId("going-answer-text")).not.toBeInTheDocument();
-    expect(replaced.querySelectorAll("a")).toHaveLength(0);
-    expect(within(replaced).queryByTestId("going-answer-cut")).not.toBeInTheDocument();
-    expect(within(replaced).queryByTestId("going-answer-changed")).not.toBeInTheDocument();
-
-    // The frames after it are the answer, from its first word.
-    send(
-      streams[0],
-      { data: { text: "The astrolabe is kept in the tower\\." }, event: "text" },
-      {
-        data: { href: "/issues/LEGION-9", id: "LEGION-9", kind: "issue", title: "Instruments" },
-        event: "item",
-      },
-      { data: { items: 1, words: 7 }, event: "end" }
-    );
-    await waitFor(() =>
-      expect(
-        within(screen.getByTestId("going-answer-item")).getByTestId("item-chip")
-      ).toHaveTextContent("LEGION-9TodoInstruments")
-    );
-    const card = screen.getByTestId("going-answer");
-    expect(card).toHaveAttribute("data-state", "ended");
-    expect(within(card).getByTestId("going-answer-text").textContent).toBe(
-      "The astrolabe is kept in the tower."
-    );
-    expect([...card.querySelectorAll("a")].map((link) => link.getAttribute("href"))).toEqual([
-      "/issues/LEGION-9",
-    ]);
-    expect(card.textContent).not.toContain("holds no answer");
-    expect(card.textContent).not.toContain("LEGION-3");
-    expect(within(card).queryByTestId("going-answer-cut")).not.toBeInTheDocument();
-    expect(within(card).queryByTestId("going-answer-changed")).not.toBeInTheDocument();
-    expect(within(card).getByTestId("going-answer-replaced")).toHaveTextContent(
-      /^Dispatch replaced the first answer\.$/u
-    );
   } finally {
     bar.unmount();
   }
@@ -1314,4 +966,31 @@ test("a failed short answer says why in words with its next step, and never its 
   } finally {
     bar.unmount();
   }
+});
+
+// A short answer Dispatch was too busy to give (`GOING_ERROR_SERVER_BUSY`) waited its whole window
+// for a model-call slot and asked the model nothing: the card says Dispatch was too busy and to ask
+// again, with no full-answer step, and never the code.
+test("an answer Dispatch was too busy to give says so and to ask again, with no full-answer step", async () => {
+  const user = userOnFakeClock();
+  const bar = renderBar();
+  try {
+    await type(user, "astrolabe");
+    await tick(pauseRest);
+    await waitFor(() => expect(streams).toHaveLength(1));
+    send(streams[0], { data: { code: GOING_ERROR_SERVER_BUSY }, event: "error" });
+    await waitFor(() =>
+      expect(screen.getByTestId("going-answer-error").textContent).toBe(
+        "Dispatch was too busy to answer. Ask again."
+      )
+    );
+    const card = screen.getByTestId("going-answer");
+    expect(card).toHaveAttribute("data-state", "failed");
+    expect(card.textContent).not.toContain("Ask for the full answer.");
+    expect(card.textContent).not.toContain(GOING_ERROR_SERVER_BUSY);
+    expect(screen.queryByTestId("going-answer-stopped")).toBeNull();
+  } finally {
+    bar.unmount();
+  }
+  expect(cancelGoingRequest).not.toHaveBeenCalled();
 });

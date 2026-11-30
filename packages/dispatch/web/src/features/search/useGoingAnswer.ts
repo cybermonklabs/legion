@@ -129,6 +129,11 @@ export interface GoingAnswer {
   /** The line on top the decision model's action gives (`decision` frame), undefined until that
    *  frame comes, and for a run that carries none. */
   readonly line: GoingLine | undefined;
+  /** The cancel the person's stop of this answer sends (`stopAnswer`): `"out"` while Dispatch has
+   *  not answered it, and `"failed"` where it failed twice, so the stop did not reach Dispatch and
+   *  the answer may go on there. Undefined once Dispatch took it, for a stop Dispatch itself
+   *  reported (`GOING_ERROR_ANSWER_STOPPED`), and for an answer the person did not stop. */
+  readonly stopCancel: "out" | "failed" | undefined;
 }
 
 /** The last run of this page that answered, kept outside the bar so that reopening the bar draws
@@ -174,6 +179,7 @@ function freshAnswer(words: string, replayed: boolean, runId?: string): GoingAns
     roster: undefined,
     runId,
     state: "asking",
+    stopCancel: undefined,
     text: "",
     unreachable: undefined,
     words,
@@ -234,7 +240,9 @@ function unreachableAnswer(answer: GoingAnswer, error: unknown): GoingAnswer {
 
 /** The run the bar has out: at most one per bar. `id` is unset while its request is out.
  *  `reason` is what its cancel tells Dispatch once the bar lets it go: `"superseded"` where a
- *  newer question of the person's takes its place, and undefined, a stop, otherwise. */
+ *  newer question of the person's takes its place, and undefined, a stop, otherwise. `told`
+ *  hears whether that cancel reached Dispatch, where the person's stop let the run go
+ *  (`stopAnswer`), and is undefined for every other let-go, whose cancel no one waits on. */
 interface OutRun {
   readonly controller: AbortController;
   readonly replayed: boolean;
@@ -242,10 +250,12 @@ interface OutRun {
   id: string | undefined;
   ended: boolean;
   reason: "superseded" | undefined;
+  told: ((reached: boolean) => void) | undefined;
 }
 
 /** What `useGoingAnswer` answers: the answer, the earlier answer the panel keeps in its place,
- *  the person's stop of the answer, and the drop of the answer no card draws. */
+ *  the person's stop of the answer and whether it has one to stop, and the drop of the answer no
+ *  card draws. */
 export interface GoingAnswerHook {
   readonly answer: GoingAnswer | undefined;
   /** The answer to words the person has typed past, as it stood at the keystroke, which the
@@ -254,9 +264,13 @@ export interface GoingAnswerHook {
   readonly earlier: GoingAnswer | undefined;
   /** The person's stop of the answer to the words in the box, the card's Stop and Esc in the
    *  box: cancels its run on Dispatch and lets its stream go, as a keystroke does, and keeps
-   *  what it drew, settled as `stopped`. A replay, or an answer that has settled, has nothing to
-   *  stop. */
+   *  what it drew, settled as `stopped`, its cancel `stopCancel` until Dispatch answers it. A
+   *  replay, or an answer that has settled, has nothing to stop. */
   readonly stopAnswer: () => void;
+  /** Whether `stopAnswer` has an answer to stop: the answer to the words in the box is asked or
+   *  streams, and is no replay. So it is while the panel keeps an `earlier` answer in its place,
+   *  and before any card draws it. */
+  readonly stoppable: boolean;
   /** Drops the answer to the words in the box, under a line on top that acts on the words
    *  rather than answers them (Do, or a File line): stops its run as a keystroke does, lets the
    *  answer go, so the next words keep nothing of it, and forgets its run where it is the last
@@ -271,8 +285,9 @@ export interface GoingAnswerHook {
  * closing the bar, a line on top that acts on the words (`drop`) and the person's own stop
  * (`stopAnswer`) each cancel it (`POST /api/v1/going/requests/{id}/cancel`), so a run the person
  * typed past or stopped stops spending and no frame of it reaches the panel after the keystroke
- * or the stop. A question goes with the chip's `context`, and is asked only where `enabled` says
- * this Dispatch answers at all.
+ * or the stop. The person's stop sends its cancel once more where the first fails, and the answer
+ * says whether either reached Dispatch (`stopCancel`). A question goes with the chip's `context`,
+ * and is asked only where `enabled` says this Dispatch answers at all.
  *
  * What the panel drew of the run typed past stays, as it stood at the keystroke, as the `earlier`
  * answer, until the answer to the words in the box has words of its own, or finds none, or
@@ -284,7 +299,7 @@ export interface GoingAnswerHook {
  * still serves it.
  *
  * Answers the run of the words in the box, the replay while the box is empty, or undefined, the
- * earlier answer, `stopAnswer` and `drop`.
+ * earlier answer, `stopAnswer`, whether it has an answer to stop, and `drop`.
  */
 export function useGoingAnswer({
   context,
@@ -329,6 +344,9 @@ export function useGoingAnswer({
     });
   }
   const out = useRef<OutRun | null>(null);
+  // The run the person's last stop let go, whose cancel the answer waits on: a later stop's run
+  // takes its place, so only the cancel of the stop the answer shows settles it.
+  const stopped = useRef<OutRun | null>(null);
   // The chip and the asker are read as a request goes, not watched: moving the chip between
   // keystrokes is no new question, and the run asked before the move keeps the chip it was asked
   // with.
@@ -340,25 +358,53 @@ export function useGoingAnswer({
   // silence deadline, as the one keyed path takes every write of the page.
   const bounds = useCallback((): WriteBounds => goingBounds(loginNow.current), []);
 
+  // Cancels `run`, whose id is `id`, on Dispatch with its reason. The person's stop (`told`) is
+  // sent once more where the first cancel fails, and hears whether either reached Dispatch; any
+  // other cancel is sent once, and no one waits on it.
+  const cancelRun = useCallback(
+    (run: OutRun, id: string) => {
+      const send = () => api.cancelGoingRequest(id, bounds(), run.reason);
+      const told = run.told;
+      if (told === undefined) {
+        send().catch(() => undefined);
+        return;
+      }
+      send()
+        .catch(send)
+        .then(
+          () => told(true),
+          () => told(false)
+        );
+    },
+    [bounds]
+  );
+
   // Lets the run out go, cancelling it on Dispatch with `reason`, which only the next keystroke's
-  // newer question gives: the person's stop, closing the bar and `drop` give none.
+  // newer question gives: the person's stop, closing the bar and `drop` give none. The person's
+  // stop passes `told`, which hears whether the cancel reached Dispatch.
   const stop = useCallback(
-    (reason?: "superseded") => {
+    (reason?: "superseded", told?: (reached: boolean) => void) => {
       const run = out.current;
       out.current = null;
       if (run === null) {
         return;
       }
       run.reason = reason;
+      run.told = told;
       run.controller.abort();
       // A run still answering is cancelled on Dispatch, so its model call ends. One whose
       // request is still out is cancelled as that request answers (`ask`), with the same reason,
       // and one that ended, or a replay of one, has nothing left to stop.
-      if (run.id !== undefined && !run.ended && !run.replayed) {
-        api.cancelGoingRequest(run.id, bounds(), run.reason).catch(() => undefined);
+      if (run.id === undefined) {
+        return;
+      }
+      if (!run.ended && !run.replayed) {
+        cancelRun(run, run.id);
+      } else {
+        told?.(true);
       }
     },
-    [bounds]
+    [cancelRun]
   );
 
   const drop = useCallback(() => {
@@ -372,21 +418,33 @@ export function useGoingAnswer({
   }, [stop]);
 
   // The person's stop: the run is cancelled and let go as a keystroke lets it go, and the answer
-  // keeps what it drew, settled as `stopped`. A run that ended has no answer left to stop.
+  // keeps what it drew, settled as `stopped`, its cancel `"out"` until Dispatch answers it: the
+  // cancel took, or failed twice, and the stop did not reach Dispatch. A run that ended has no
+  // answer left to stop.
   const stopAnswer = useCallback(() => {
     const run = out.current;
     if (run === null || run.replayed) {
       return;
     }
-    stop();
+    const ours = (current: GoingAnswer | undefined): current is GoingAnswer =>
+      current !== undefined && !current.replayed && current.words === run.words;
+    stopped.current = run;
     setAnswer((current) =>
-      current !== undefined &&
-      !current.replayed &&
-      current.words === run.words &&
-      !answerSettled(current)
-        ? { ...current, state: "stopped" }
+      ours(current) && !answerSettled(current)
+        ? { ...current, state: "stopped", stopCancel: "out" }
         : current
     );
+    stop(undefined, (reached) => {
+      if (stopped.current !== run) {
+        return;
+      }
+      stopped.current = null;
+      setAnswer((current) =>
+        ours(current) && current.stopCancel === "out"
+          ? { ...current, stopCancel: reached ? undefined : "failed" }
+          : current
+      );
+    });
   }, [stop]);
 
   const follow = useCallback((run: OutRun, id: string, createdAt: string | undefined) => {
@@ -439,6 +497,7 @@ export function useGoingAnswer({
         id: undefined,
         reason: undefined,
         replayed: false,
+        told: undefined,
         words: asked,
       };
       out.current = run;
@@ -450,7 +509,7 @@ export function useGoingAnswer({
         (request) => {
           run.id = request.id;
           if (out.current !== run) {
-            api.cancelGoingRequest(request.id, bounds(), run.reason).catch(() => undefined);
+            cancelRun(run, request.id);
             return;
           }
           setAnswer((current) =>
@@ -462,6 +521,9 @@ export function useGoingAnswer({
         },
         (error: unknown) => {
           if (out.current !== run) {
+            // Dispatch started no run of the request, so a stop that let it go has nothing left
+            // to stop.
+            run.told?.(true);
             return;
           }
           run.ended = true;
@@ -473,7 +535,7 @@ export function useGoingAnswer({
         }
       );
     },
-    [bounds, follow]
+    [bounds, cancelRun, follow]
   );
 
   // Every change of the words cancels the run out, and the pause after the last of them asks
@@ -509,6 +571,7 @@ export function useGoingAnswer({
       id: kept.id,
       reason: undefined,
       replayed: true,
+      told: undefined,
       words: kept.words,
     };
     out.current = run;
@@ -525,5 +588,6 @@ export function useGoingAnswer({
     drop,
     earlier: current !== undefined && answerArrived(current) ? undefined : keeping.answer,
     stopAnswer,
+    stoppable: current !== undefined && !current.replayed && !answerSettled(current),
   };
 }

@@ -3404,7 +3404,8 @@ test("Esc in the box while the short answer streams stops it once, and the bar s
       ["run-1", undefined],
     ]);
     expect(spies.streams[0]?.signal.aborted).toBe(true);
-    expect(screen.getByTestId("going-answer-stopped")).toHaveTextContent(
+    // The card says so once Dispatch took the cancel.
+    expect(await screen.findByTestId("going-answer-stopped")).toHaveTextContent(
       "You stopped this answer."
     );
     expect(screen.getByTestId("going-answer-text").textContent).toBe("The first answer");

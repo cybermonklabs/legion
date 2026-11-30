@@ -128,7 +128,6 @@ import {
   withoutDirectiveSyntax,
 } from "./search-model";
 import { useBarScope } from "./useBarScope";
-import { answerSettled } from "./useGoingAnswer";
 import { useGoingBar } from "./useGoingBar";
 import { useTieredSearch } from "./useTieredSearch";
 
@@ -1274,6 +1273,7 @@ function PaletteDialog({
     shownAnswer,
     stale,
     stopAnswer,
+    stoppable,
   } = useGoingBar({
     context: scope.context,
     enabled: queryEnabled && !namesItsHit && filing === undefined,
@@ -1370,16 +1370,19 @@ function PaletteDialog({
   // listed, as over the empty box, which draws the last answer again; never under Do or a filing
   // line, which act on the words rather than answer them.
   const doOrFilingOnTop = lineRows[0] !== undefined && lineRows[0].line !== "ask";
-  // The answer can be stopped while it is asked or streams: the answer to the words in the box,
-  // under the line Ask, never one typed past (`stale`), whose run the keystroke already stopped,
-  // nor the last answer drawn again, whose run ended. The card shows Stop then, Esc in the box
-  // presses it, and the hints say Esc Stop.
-  const answerStoppable =
-    shownAnswer !== undefined &&
-    !stale &&
-    !shownAnswer.replayed &&
-    !doOrFilingOnTop &&
-    !answerSettled(shownAnswer);
+  // The answer can be stopped while the answer to the words in the box is asked or streams
+  // (`stoppable`), under the line Ask: never the last answer drawn again, whose run ended. That
+  // holds while the card still shows the answer to words typed past (`stale`), whose run the
+  // keystroke already stopped, in the place of the newer run the pause asked, and while no card
+  // shows yet: Stop and Esc stop the newer run. The card shows Stop then, Esc in the box presses
+  // it, and the hints say Esc Stop.
+  const answerStoppable = stoppable && !doOrFilingOnTop;
+  // The card's Stop leaves the focus in the box, so the person types on: a Stop pressed from the
+  // keyboard would take the focus with it as it leaves with the answer it stopped.
+  const stopFromCard = () => {
+    stopAnswer();
+    inputRef.current?.focus();
+  };
   // Continue on the empty box: the newest conversation History lists, where it is from the last
   // hour, by its first question.
   const newest = conversations.data?.rows?.[0];
@@ -1634,13 +1637,14 @@ function PaletteDialog({
   const searchOut = waitingForQuery || (queryEnabled && search.isFetching);
   const firstMore = rows.length - footRows;
   const walkable = searchOut && activeIndex < firstMore ? firstMore : rows.length;
-  // The box before Enter: Esc while the card's answer is asked or streams stops that answer, as
-  // the card's Stop does, and any other Esc is the dialog's, which closes the bar and so cancels
-  // a run still out; "/" in the empty box opens the filters, Tab and Backspace move the chip, the
-  // arrows walk the list, and Enter acts on the highlighted row. A key that is part of an input
-  // method's composition, or the one that ends it (`inputMethodKey`), is the composition's, and
-  // its default stays the browser's: it stops no answer, moves no highlight, moves no chip (Tab,
-  // Backspace), opens no filters, and the Enter that confirms a conversion opens no row.
+  // The box before Enter: Esc while the answer to its words is asked or streams stops that
+  // answer, as the card's Stop does, and any other Esc is the dialog's, which closes the bar and
+  // so cancels a run still out; "/" in the empty box opens the filters, Tab and Backspace move the
+  // chip, the arrows walk the list, and Enter acts on the highlighted row. A key that is part of
+  // an input method's composition, or the one that ends it (`inputMethodKey`), is the
+  // composition's, and its default stays the browser's: it stops no answer, moves no highlight,
+  // moves no chip (Tab, Backspace), opens no filters, and the Enter that confirms a conversion
+  // opens no row.
   const handleSearchKey = (event: KeyboardEvent<HTMLInputElement>) => {
     if (inputMethodKey(event.nativeEvent)) return;
     if (event.key === "Escape" && answerStoppable) {
@@ -1878,17 +1882,18 @@ function PaletteDialog({
                 </p>
               ) : null}
               {/* The short answer of the pause (R3), as a compact card above the hits and outside
-                  the list, with Open in panel, and Stop while its answer is asked or streams:
-                  under the line Ask, never under Do or a filing line (`doOrFilingOnTop`), and no
-                  button on an answer to words typed past, nor on the last answer drawn again
-                  while the box is empty. */}
+                  the list, with Open in panel, and Stop while the answer to the words in the box
+                  is asked or streams (`answerStoppable`): under the line Ask, never under Do or a
+                  filing line (`doOrFilingOnTop`). Open in panel is on no answer to words typed
+                  past, and neither button on the last answer drawn again while the box is
+                  empty. */}
               {shownAnswer === undefined || doOrFilingOnTop ? null : (
                 <AnswerPanel
                   answer={shownAnswer}
                   onOpenInPanel={
                     stale || shownAnswer.replayed || searchText === "" ? undefined : askRow.select
                   }
-                  onStop={answerStoppable ? stopAnswer : undefined}
+                  onStop={answerStoppable ? stopFromCard : undefined}
                   stale={stale}
                 />
               )}
@@ -2096,10 +2101,10 @@ function PaletteDialog({
                   than any row above them - and only where there is a pointer that can hover,
                   since a touch reader has none of these keys - then History and the move, which
                   the search keeps here rather than in a header of their own. Esc in the hints
-                  says what Esc in the box does now: Stop while the card's answer is asked or
-                  streams (`answerStoppable`), and otherwise Close, the one Close the search
-                  shows. The space before the word is in the word's own string, so the browser
-                  lays it out as one text node, as the visual baselines were drawn. */}
+                  says what Esc in the box does now: Stop while the answer to the words in the box
+                  is asked or streams (`answerStoppable`), and otherwise Close, the one Close the
+                  search shows. The space before the word is in the word's own string, so the
+                  browser lays it out as one text node, as the visual baselines were drawn. */}
               <div
                 className={`flex shrink-0 items-center gap-2 border-t px-3 py-1.5 ${borderDefault}`}
                 data-testid="search-foot"
