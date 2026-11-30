@@ -1,2 +1,2 @@
 kind: Changed
-body: '`legion-testpg` starts PostgreSQL with `max_connections` 999, up from 991, because a Dispatch server now opens up to 122 connections, one more for the eval day-row refresher.'
+body: '`legion-testpg` starts PostgreSQL with `max_connections` 1007, up from 999, because a Dispatch server now opens up to 123 connections, one more for the eval day-row refresher.'
