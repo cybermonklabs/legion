@@ -1144,10 +1144,11 @@ func TestACheckWithNoModelCallLeftReturnsTheLastReply(t *testing.T) {
 }
 
 // A CallOneOf refusal names the tools the call answering it must call one of: on Chat
-// Completions that call offers those tools alone, of the ones the request offers, with
-// tool_choice naming the one, or "required" for several; the call before it and the call after
-// it, in the same ask, offer every tool with tool_choice auto, as a refusal naming no tool the
-// request offers leaves every call; and the run's last call still offers none.
+// Completions that call sends tool_choice naming the one, with every tool still offered, or
+// offers several of the ones the request offers alone, with tool_choice "required"; the call
+// before it and the call after it, in the same ask, offer every tool with tool_choice auto, as a
+// refusal naming no tool the request offers leaves every call; and the run's last call still
+// offers none.
 func TestACheckRefusalNamingToolsRequiresOneOfThemOnTheCallAnsweringIt(t *testing.T) {
 	t.Parallel()
 	const other = "write"
@@ -1175,7 +1176,7 @@ func TestACheckRefusalNamingToolsRequiresOneOfThemOnTheCallAnsweringIt(t *testin
 		offered []string
 	}{
 		{name: "one tool", tools: []string{toolName}, calls: 4,
-			choice: map[string]any{"type": "function", "function": map[string]any{"name": toolName}}, offered: []string{toolName}},
+			choice: map[string]any{"type": "function", "function": map[string]any{"name": toolName}}, offered: every},
 		{name: "two tools", tools: []string{other, toolName, other}, calls: 4, choice: "required", offered: []string{toolName, other}},
 		{name: "a tool the request does not offer", tools: []string{"delete"}, calls: 4, choice: "auto", offered: every},
 		{name: "the run's last call", tools: []string{toolName}, calls: 2, choice: "none", offered: every},

@@ -201,9 +201,6 @@ func (r *run) refusal(ctx context.Context, result Result) (string, bool) {
 		var one CallOneOf
 		if errors.As(err, &one) {
 			r.required = r.offered(one.Tools)
-			// askedAgain moves before to every call made so far: the ask that answers
-			// starts there.
-			r.requiredAt = len(result.Steps)
 		}
 		return err.Error(), true
 	}
@@ -260,6 +257,7 @@ func (r *run) dropped() {
 	r.mu.Lock()
 	r.steps[len(r.steps)-1].Dropped = true
 	r.before = len(r.steps)
+	r.required = nil
 	r.mu.Unlock()
 }
 
@@ -404,10 +402,9 @@ type run struct {
 	// change only between two asks, before the stream that reads them starts.
 	before, asked, cut, bound int
 	// required is the tools the first call of the ask that answers a CallOneOf refusal must
-	// call one of, of those the request offers, and requiredAt the before of that ask; set by
-	// refusal between two asks, like the counts above, and read by prepareStep.
-	required   []string
-	requiredAt int
+	// call one of, of those the request offers: set by refusal between two asks, like the counts
+	// above, cleared by dropped, whose next ask answers no refusal, and read by prepareStep.
+	required []string
 
 	mu sync.Mutex
 	// steps are the model calls that finished, in order; text and reason are the last of
@@ -592,19 +589,21 @@ func (r *run) failure() error {
 // the SDK builds a step's response messages from the step's own output.
 //
 // The first call of the ask that answers a CallOneOf refusal (refusal), where it is not the run's
-// last, offers the tools that refusal named alone and requires one of them: the one by its name,
-// or any of several. No other call is changed by it, a later call of the same ask included.
+// last, requires one of the tools that refusal named: one tool by its name, with every tool still
+// offered, so the call's prompt begins as the call before it did and the provider's cache serves
+// it; several by offering those tools alone and requiring a call of any. No other call is changed
+// by it, a later call of the same ask included.
 func (r *run) prepareStep(state aisdk.PrepareStepState) (*aisdk.PrepareStepResult, error) {
 	r.order.forget()
 	result := &aisdk.PrepareStepResult{}
 	last := r.before+state.StepNumber == r.bound-1
+	answering := state.StepNumber == 0 && len(r.required) > 0
 	switch {
 	case last:
 		result.ToolChoice = &provider.ToolChoice{Type: provider.ToolChoiceNone}
-	case state.StepNumber == 0 && r.before == r.requiredAt && len(r.required) == 1:
-		result.ActiveTools = r.required
+	case answering && len(r.required) == 1:
 		result.ToolChoice = &provider.ToolChoice{Type: provider.ToolChoiceTool, ToolName: r.required[0]}
-	case state.StepNumber == 0 && r.before == r.requiredAt && len(r.required) > 1:
+	case answering && len(r.required) > 1:
 		result.ActiveTools = r.required
 		result.ToolChoice = &provider.ToolChoice{Type: provider.ToolChoiceRequired}
 	}

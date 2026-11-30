@@ -57,11 +57,13 @@ type readSource struct {
 }
 
 // madeRead is what one read the run made answered, which the check of the run's reply reads
-// (answerRun.check): the read, which a block whose source it is fills from, and every whole number
-// it holds, among which the answer's counts are looked for.
+// (answerRun.check): the read, which a block whose source it is fills from, every whole number
+// it holds, among which the answer's counts are looked for, and every issue key its JSON text
+// writes (issueKeys), among which the keys of the run's words are looked for.
 type madeRead struct {
 	answer Read
 	counts map[int64]bool
+	keys   map[string]bool
 }
 
 // ReadFunc makes one read with the arguments the model wrote, as the run's author. An error a
@@ -230,7 +232,7 @@ func (r *answerRun) readCall(ctx context.Context, tool string, read ReadFunc, ca
 	if r.made == nil {
 		r.made = make(map[readSource]madeRead)
 	}
-	r.made[readSource{tool: tool, arguments: canonicalArguments(arguments)}] = madeRead{answer: answer, counts: wholeNumbers(encoded)}
+	r.made[readSource{tool: tool, arguments: canonicalArguments(arguments)}] = madeRead{answer: answer, counts: wholeNumbers(encoded), keys: issueKeysOf(encoded)}
 	r.mu.Unlock()
 	return "That read answered " + storedDataNote + ":\n" + string(encoded), false
 }
@@ -246,6 +248,15 @@ func canonicalArguments(arguments json.RawMessage) string {
 		}
 	}
 	return string(bytes.TrimSpace(arguments))
+}
+
+// issueKeysOf is every issue key the JSON text of a read writes (issueKeys).
+func issueKeysOf(encoded []byte) map[string]bool {
+	keys := make(map[string]bool)
+	for _, key := range issueKeys.FindAll(encoded, -1) {
+		keys[string(key)] = true
+	}
+	return keys
 }
 
 // wholeNumbers is every whole number the JSON text of a read holds, in its facts and in its

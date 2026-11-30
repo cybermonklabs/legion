@@ -280,10 +280,11 @@ type Request struct {
 	// refusal of that value stands. A nil Check, or an AskAgain of zero, asks nothing again
 	// and changes nothing the run sends. A Check without a Final is a request the loop cannot
 	// run. A refusal that is a CallOneOf (errors.As) also names the tools the call answering it
-	// must call one of: that ask's first call offers those tools alone, of the ones Tools
-	// offers, with a tool choice that requires one of them, unless it is the run's last call,
-	// which offers none; every later call is sent as without it. A refusal that names no tool
-	// Tools offers is sent as any other refusal is.
+	// must call one of: that ask's first call sends a tool choice that requires one of them,
+	// naming the one where there is one, with every tool still offered, and offering those of
+	// several alone, of the ones Tools offers; unless it is the run's last call, which offers
+	// none. Every later call is sent as without it. A refusal that names no tool Tools offers is
+	// sent as any other refusal is.
 	Check    func(value json.RawMessage) error
 	AskAgain int
 	// LastCall is the caller's sentence for the run's last call, the one that offers no

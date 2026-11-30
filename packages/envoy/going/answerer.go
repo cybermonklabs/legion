@@ -87,7 +87,8 @@ When the question asks for counts that a read you made holds, give those counts 
 
 // noAnswerWords are the words answerRules has an answer say where what the model was given holds
 // no answer. The structured call's check refuses them, in any case, beside a block that a read
-// fills, and beside no block the server draws before the run made the read that would back them
+// fills, beside no block the server draws before the run made the read that would back them, and
+// beside no block after a read whose rows name an issue the words name by its key
 // (answerRun.check).
 const noAnswerWords = "Dispatch holds no answer"
 
@@ -108,7 +109,7 @@ const noAnswerWords = "Dispatch holds no answer"
 // kind of block among those the words name, each names those reads and asks for one, and
 // otherwise it asks for the answer without such a number and without naming a chart or a table.
 // Each sentence that asks the model to call a read is sent through askRead, which, where the run
-// has made none of those reads, has the call that answers it offer them alone and require one.
+// has made none of those reads, has the call that answers it call one of them.
 const (
 	noAnswerBesideRead      = "Your answer says Dispatch holds no answer, but the read you made in this run that fills the block you drew, %s with %s, holds the answer: write the answer from what that read holds."
 	noCountBesideRead       = "Your answer gives none of the counts the question asks for, and the read you made in this run that fills the block you drew, %s with %s, holds them: write the answer with the counts that read holds."
@@ -338,7 +339,7 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		asked:     slices.Collect(answerNumbers(request.Words)),
 		started:   started,
 		steps:     make([]answerStep, 0, answerStepRoom),
-		charges:   make([]callCharge, 0, 2*contracts.GoingModelCallMax),
+		charges:   make([]callCharge, 0, answerCallRoom),
 	}
 	// Each return below sets how the run ended; one that sets nothing hands back the stream
 	// writer's failure.
@@ -717,8 +718,8 @@ func (r *answerRun) charge(charge Charge) {
 // its HTTP attempts (Pacer.Owe), keeps both for the run's log line (logSteps), and starts the
 // count of the next call's draws.
 func (r *answerRun) settle(usage agentloop.Usage) {
-	charged := callCharge{drew: int(r.drawn.Swap(0)), spent: SpentTokens(usage)}
-	r.pacer.Owe(charged.spent - charged.drew)
+	charged := callCharge{drawn: int(r.drawn.Swap(0)), spent: SpentTokens(usage)}
+	r.pacer.Owe(charged.spent - charged.drawn)
 	r.mu.Lock()
 	r.charges = append(r.charges, charged)
 	r.mu.Unlock()
@@ -727,7 +728,7 @@ func (r *answerRun) settle(usage agentloop.Usage) {
 // callCharge is what the pacer drew for one model call's HTTP attempts and what the call spent
 // (settle).
 type callCharge struct {
-	drew, spent int
+	drawn, spent int
 }
 
 // The names of a run's steps that are no tool call: a tool call's step is named by its tool
@@ -747,9 +748,12 @@ const (
 	endedWriterFailed = "writer failed"
 )
 
+// answerCallRoom is how many model calls a run makes at most: those of both its attempts.
+const answerCallRoom = 2 * contracts.GoingModelCallMax
+
 // answerStepRoom is how many steps a run keeps before its slice grows: the model calls of both its
 // attempts, its searches and its reads.
-const answerStepRoom = 2*contracts.GoingModelCallMax + contracts.GoingSearchMax + readMax
+const answerStepRoom = answerCallRoom + contracts.GoingSearchMax + readMax
 
 // answerStep is one step of a run, with its start and end from the run's start: the seeding
 // search, a model call, a tool call by its tool's name, or the pacer's wait before an HTTP
@@ -763,8 +767,9 @@ type answerStep struct {
 	// stopped marks a tool call that returned once the run's calls had ended, after which no
 	// model call is made.
 	stopped bool
-	// drew is what the pacer drew for a model call that left no step, which settle never charges.
-	drew int
+	// drawn is what the pacer drew for a model call that left no step, which settle never
+	// charges.
+	drawn int
 }
 
 // step adds the step named name, from begun to ended.
@@ -787,7 +792,7 @@ func (r *answerRun) add(step answerStep) {
 func (r *answerRun) modelCall(ended time.Time, noReply bool) {
 	step := answerStep{name: modelStep, start: r.mark, end: ended.Sub(r.started), askedAgain: r.askAgain, noReply: noReply}
 	if noReply {
-		step.drew = int(r.drawn.Load())
+		step.drawn = int(r.drawn.Load())
 	}
 	r.add(step)
 	r.askAgain = false
@@ -880,7 +885,7 @@ func (r *answerRun) logSteps(ended, code string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	line := make([]byte, 0, 40*len(r.steps))
-	calls, settled, drew, spent := 0, 0, 0, 0
+	calls, settled, drawn, spent := 0, 0, 0, 0
 	for i, step := range r.steps {
 		if i > 0 {
 			line = append(line, "; "...)
@@ -894,16 +899,16 @@ func (r *answerRun) logSteps(ended, code string) {
 		case step.name != modelStep:
 		case step.noReply:
 			line = append(line, " drew "...)
-			line = strconv.AppendInt(line, int64(step.drew), 10)
-			drew += step.drew
+			line = strconv.AppendInt(line, int64(step.drawn), 10)
+			drawn += step.drawn
 		case settled < len(r.charges):
 			charged := r.charges[settled]
 			settled++
 			line = append(line, " drew "...)
-			line = strconv.AppendInt(line, int64(charged.drew), 10)
+			line = strconv.AppendInt(line, int64(charged.drawn), 10)
 			line = append(line, " spent "...)
 			line = strconv.AppendInt(line, int64(charged.spent), 10)
-			drew, spent = drew+charged.drew, spent+charged.spent
+			drawn, spent = drawn+charged.drawn, spent+charged.spent
 		}
 		if step.askedAgain {
 			line = append(line, " asked again"...)
@@ -916,7 +921,7 @@ func (r *answerRun) logSteps(ended, code string) {
 		}
 	}
 	attrs := []any{"steps", string(line), "total_ms", total, "calls", calls, "reads", r.reads,
-		"drew", drew, "spent", spent}
+		"drew", drawn, "spent", spent}
 	if r.pacer != nil {
 		attrs = append(attrs, "pacer_tokens_a_minute", r.pacer.perMinute())
 	}
@@ -1007,7 +1012,10 @@ func (r *answerRun) replace(filter *answerFilter, refusal error) error {
 //     (OfferedKinds) and the run has made none of those reads, the sentence names those kinds and
 //     reads (noAnswerBeforeRead); otherwise, whatever the words name, where the run has called no
 //     read at all and the request holds one, it names every read the request holds and asks for
-//     the one the question needs (noAnswerBeforeAnyRead);
+//     the one the question needs (noAnswerBeforeAnyRead); and, whatever reads the run has left,
+//     where a read the run made returned rows that name an issue the words name by its key, the
+//     sentence names that read and that key and asks for the answer from those rows
+//     (noAnswerAfterNamedRows);
 //   - the words name a chart, a table or a kind of block that draws counts (checkedKinds), and
 //     the answer writes a whole number (answerNumbers) that is none of the counts and totals the
 //     reads the run made returned and none of the numbers the words write
@@ -1030,9 +1038,10 @@ func (r *answerRun) replace(filter *answerFilter, refusal error) error {
 // chartWithoutRead).
 //
 // Each read and call a refusal asks for stays inside the run's bounds (readMax,
-// contracts.GoingModelCallMax). The refusal is the sentence the model is asked again with, once
-// (AskAgain); the reply to it is the answer as it stands, which agentloop checks no further. Every
-// other reply passes.
+// contracts.GoingModelCallMax); a refusal that asks for a read the run has not made has the call
+// that answers it call one (askRead). The refusal is the sentence the model is asked again with,
+// once (AskAgain); the reply to it is the answer as it stands, which agentloop checks no further.
+// Every other reply passes.
 //
 // Every rule holds every reply it is given, whether or not some of its answer has reached the
 // filter: withheld, and attempt for words that name a kind among checkedKinds, keep the answer of
@@ -1094,50 +1103,46 @@ func (r *answerRun) check(value json.RawMessage) error {
 
 // noAnswerBesideNoBlock is check's refusal of an answer of no answer beside no block the server
 // draws: one written before the reads that would back it (noAnswerBeforeReads), else one written
-// after a read whose rows name an issue the words name (noAnswerBesideNamedRows); nil otherwise.
+// after a read whose rows name an issue the words name (noAnswerAfterNamedRows); nil otherwise.
 func (r *answerRun) noAnswerBesideNoBlock() error {
 	if refusal := r.noAnswerBeforeReads(); refusal != nil {
 		return refusal
 	}
-	return r.noAnswerBesideNamedRows()
+	return r.noAnswerAfterNamedRows()
 }
 
 // issueKeys are the issue keys a text writes, such as DEMO-7, each a whole word: a project key of
 // two or more capital letters and digits, a letter first, a hyphen and a number.
 var issueKeys = regexp.MustCompile(`\b[A-Z][A-Z0-9]+-[0-9]+\b`)
 
-// noAnswerBesideNamedRows is check's refusal of an answer of no answer where a read the run made
+// noAnswerAfterNamedRows is check's refusal of an answer of no answer where a read the run made
 // returned rows that name an issue the words name: an issue key the words write stands in the
-// read's answer as a whole word, case as written. Its sentence names the first such read, by its
-// tool and arguments in that order, and the key, and asks for the answer from what those rows hold
-// (noAnswerBesideNamedRows); nil where the words write no key or no read the run made names one.
-func (r *answerRun) noAnswerBesideNamedRows() error {
+// read's answer as a whole word, case as written (madeRead.keys). Its sentence names the first
+// such read, in the order madeSources gives them, and the key, and asks for the answer from what
+// those rows hold (noAnswerBesideNamedRows); nil where the words write no key or no read the run
+// made names one, whatever reads the run has left.
+func (r *answerRun) noAnswerAfterNamedRows() error {
 	keys := issueKeys.FindAllString(r.request.Words, -1)
 	if len(keys) == 0 {
 		return nil
 	}
 	r.mu.Lock()
-	sources := slices.SortedFunc(maps.Keys(r.made), func(a, b readSource) int {
-		return cmp.Or(strings.Compare(a.tool, b.tool), strings.Compare(a.arguments, b.arguments))
-	})
-	answers := make([]Read, len(sources))
-	for i, source := range sources {
-		answers[i] = r.made[source].answer
-	}
-	r.mu.Unlock()
-	for i, source := range sources {
-		encoded, err := json.Marshal(answers[i])
-		if err != nil {
-			continue
-		}
-		named := issueKeys.FindAll(encoded, -1)
+	defer r.mu.Unlock()
+	for _, source := range r.madeSources() {
 		for _, key := range keys {
-			if slices.ContainsFunc(named, func(found []byte) bool { return string(found) == key }) {
+			if r.made[source].keys[key] {
 				return fmt.Errorf(noAnswerBesideNamedRows, source.tool, source.arguments, key)
 			}
 		}
 	}
 	return nil
+}
+
+// madeSources is each read the run made, by its tool and then its arguments, read under mu.
+func (r *answerRun) madeSources() []readSource {
+	return slices.SortedFunc(maps.Keys(r.made), func(a, b readSource) int {
+		return cmp.Or(strings.Compare(a.tool, b.tool), strings.Compare(a.arguments, b.arguments))
+	})
 }
 
 // noAnswerBeforeReads is check's refusal of an answer of no answer beside no block the server
@@ -1165,9 +1170,9 @@ func (r *answerRun) noAnswerBeforeReads() error {
 }
 
 // askRead is a refusal whose sentence, format with args, asks the model to call one of tools, the
-// reads it names. Where the run has made none of those reads, the call that answers it is offered
-// them alone and must call one (agentloop.CallOneOf); where it has made one, the model may answer
-// from that read, and the call is sent as any other.
+// reads it names. Where the run has made none of those reads, the call that answers it must call
+// one (agentloop.CallOneOf); where it has made one, the model may answer from that read, and the
+// call is sent as any other.
 func (r *answerRun) askRead(tools []string, format string, args ...any) error {
 	sentence := fmt.Sprintf(format, args...)
 	if r.madeOneOf(tools) {

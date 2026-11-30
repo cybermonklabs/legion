@@ -27,8 +27,8 @@ body: |-
   these two is asked to make a read that returns the counts the words ask for where the run can
   still make one, and otherwise to answer without such a number and without naming a chart or a
   table. The model is asked for a refused answer once more. Where that refusal asks it to call a
-  read and the run has made none of the reads it names, the call that answers is offered those
-  reads alone and must call one of them, so the answer cannot skip the read. The short answer to
+  read and the run has made none of the reads it names, the call that answers must call one of
+  them, so the answer cannot skip the read. The short answer to
   words that ask for a chart, a table, a metric, a progress block or a count reaches the reader
   whole once its reply is checked, so a refused reply of such words reaches no reader. Every
   other short answer, but one that opens with "Dispatch holds no answer", streams as the model

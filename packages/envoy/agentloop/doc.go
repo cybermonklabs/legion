@@ -242,10 +242,12 @@
 //
 // A refusal can also require a tool call: a CallOneOf names the tools the call answering it must
 // call one of, so a model asked to read before it answers cannot answer without the read. That
-// call offers those tools alone and sends the provider's own tool choice that requires one (on
-// Chat Completions, tool_choice naming the function, or "required" for several); the SDK ends the
-// run with an error where a reply calls none of them. The call after it, and the run's last call,
-// which offers no tool, are sent as with any other refusal.
+// call sends the provider's own tool choice that requires one: for one tool, the choice that
+// names it (on Chat Completions, tool_choice naming the function), with every tool still offered
+// so the call's prompt begins as the call before it did; for several, "required", with those
+// tools offered alone. The SDK ends the run with an error where a reply calls none of them. The
+// call after it, and the run's last call, which offers no tool, are sent as with any other
+// refusal.
 //
 // An ask again is no new run. Bounds.Calls counts every model call of the run, and the run's last
 // call offers no tool, and carries Request.LastCall, whichever ask it falls in;

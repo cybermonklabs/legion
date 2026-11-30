@@ -1,9 +1,9 @@
 kind: Added
 body: |-
   agentloop's `Request.Check` can refuse a reply with `agentloop.CallOneOf`, which names the tools
-  the call answering the refusal must call one of. That call offers those tools alone, of the ones
-  the request offers, with the provider's tool choice that requires one: on Chat Completions,
-  `tool_choice` naming the function for one tool, or `"required"` for several. The call after it
-  and the run's last call, which offers no tool, are sent as with any other refusal, and a refusal
-  that names no tool the request offers changes nothing the run sends. A run with no `Check`
-  sends what it sent before.
+  the call answering the refusal must call one of. That call sends the provider's tool choice that
+  requires one: for one tool, the choice that names it (on Chat Completions, `tool_choice` naming
+  the function), with every tool still offered; for several, `"required"`, with those tools offered
+  alone. The call after it and the run's last call, which offers no tool, are sent as with any
+  other refusal, and a refusal that names no tool the request offers changes nothing the run
+  sends. A run with no `Check` sends what it sent before.
