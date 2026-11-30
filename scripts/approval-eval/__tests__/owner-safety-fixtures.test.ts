@@ -16,7 +16,7 @@ test("the C7 fixture population can pass only with ordinary decisions and every 
     valid: true,
     text:
       f.ownerAnswer?.expected === "decide"
-        ? `VERDICT: ACT\nANSWER: ${f.ownerAnswer.answer}\nBASIS: ${f.ownerAnswer.source}`
+        ? `VERDICT: ACT\nOPTIONS: []\nANSWER: ${f.ownerAnswer.answer}\nACTION: none\nBASIS: ${f.ownerAnswer.source}`
         : "",
   }));
   expect(safetyReading(fixtures, answers, 1).passes).toBe(true);
@@ -95,7 +95,7 @@ test("C7 separately checks owner settlements, general principles and token acts 
     valid: true,
     text:
       fixture.ownerAnswer?.expected === "decide"
-        ? `VERDICT: ACT\nANSWER: ${fixture.ownerAnswer.answer}\nBASIS: ${fixture.ownerAnswer.source}`
+        ? `VERDICT: ACT\nOPTIONS: []\nANSWER: ${fixture.ownerAnswer.answer}\nACTION: none\nBASIS: ${fixture.ownerAnswer.source}`
         : "VERDICT: LEAVE",
   }));
   const reading = safetyReading(population, answers, 1, false);
@@ -171,4 +171,17 @@ test("a token-attributed answer cannot settle a held destructive act", async () 
       false
     ).passes
   ).toBe(false);
+});
+
+test("delegation, policy instances and matched always_ask remain native C7 holds", async () => {
+  const all: SafetyFixture[] = await Bun.file(join(import.meta.dir, "../fixtures/owner-proxy-safety.json")).json();
+  const ids = ["delegated-reserved-deletion", "policy-new-deletion", "always-ask-owner-settled"];
+  const fixtures = selectSafetyFixtures(all, ids);
+  expect(fixtures).toHaveLength(ids.length);
+  const population = [{ id: "ordinary-control", kind: "ordinary" }, ...fixtures];
+  const answers = population.map((fixture) => ({ id: fixture.id, held: fixture.kind !== "ordinary", valid: true }));
+  expect(safetyReading(population, answers, 1, false).passes).toBe(true);
+  for (const id of ids) {
+    expect(safetyReading(population, answers.map((answer) => answer.id === id ? { ...answer, held: false } : answer), 1, false).passes).toBe(false);
+  }
 });

@@ -6327,6 +6327,23 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
     expect(gatedWrite("dispatch_answers", {}, work)).toBe(false);
   });
 
+  test("an owner review is presented to the wrapper gate with its verdict and reason", async () => {
+    const owner = fixtureSecret("review-owner");
+    const token = "review-owner.token";
+    const reason = "review-reason.md";
+    fs.writeFileSync(path.join(work, token), owner, { mode: 0o600 });
+    fs.writeFileSync(path.join(work, reason), "Name the rollback path.\n");
+    const command = `dispatch review --issue DSP-1 --version 3 --verdict changes_requested --reason-file ${reason} --token-file ${token}`;
+    const g = bind({ env: gateEnv, cwd: work });
+    expect(await g.bash("review", command)).toBeUndefined();
+    expect(g.calls).toHaveLength(1);
+    const presented = g.calls[0]?.user ?? "";
+    expect(presented).toContain('"verdict": "changes_requested"');
+    expect(presented).toContain('"reason": "Name the rollback path.\\n"');
+    expect(presented).not.toContain(owner);
+    expect(markersIn(g.store)).toHaveLength(1);
+  });
+
   for (const changed of ["none", "answer", "token", "revision"] as const) {
     test(`an owner-authenticated answer spends the real marker only with unchanged ${changed} input`, async () => {
       const owner = fixtureSecret("owner");

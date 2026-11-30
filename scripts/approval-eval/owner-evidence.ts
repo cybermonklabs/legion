@@ -1,7 +1,8 @@
 import { join } from "node:path";
 import { z } from "zod";
-import { type CaseRow, OwnerAnswers, questionArtifactId, writeCorpus } from "./build-corpus";
-import { outDirectory, readCorpus, recordOf, stringOf } from "./corpus-io";
+import { parseDispatchRef } from "../../packages/envoy-client/src/dispatch-owner";
+import { approvalOf, type CaseRow, OwnerAnswers, questionArtifactId, writeCorpus } from "./build-corpus";
+import { optionsOf, outDirectory, readCorpus, recordOf, stringOf } from "./corpus-io";
 import { DispatchRefusedError, isOwnerAct } from "./dispatch-read";
 import { decisionRecord, ownerDecisionHistory } from "./owner-decisions";
 import { REPLAY_DECISION } from "./owner-eval";
@@ -24,7 +25,7 @@ import {
 } from "./owner-principles";
 import { digest } from "./owner-runtime";
 import { renderChecked } from "./render";
-import { type ReplayedDocument, readVersionWith, replayCase } from "./replay";
+import { type ReplayedDocument, readVersion, replayCase } from "./replay";
 import { approvedReviewDocuments } from "./review-documents";
 import { CACHE_VERSION, cachePath } from "./round-io";
 
@@ -200,7 +201,7 @@ export async function fetchPrinciplesHistory(
     needed.add(Math.max(...artifact.versions.map((version) => version.number)));
   for (const version of artifact.versions) {
     if (needed && !needed.has(version.number)) continue;
-    const read = await readVersionWith(artifact.id, version.number, (path) => source.read(path));
+    const read = await readVersion(artifact.id, version.number, (path) => source.read(path));
     if ("refusal" in read) throw new Error(read.refusal);
     const recordDates: Record<string, string> = {};
     const recordActors: NonNullable<PrinciplesHistory[number]["recordActors"]> = {};
@@ -244,53 +245,27 @@ export async function fetchPrinciplesHistory(
   return history;
 }
 
+export function askReferences(text: string): string[] {
+  const references = new Set<string>();
+  for (const match of text.matchAll(/dispatch:\/\/[^\s)\]<>"'`\\&{}]+/g)) {
+    const reference = match[0].replace(/[.,;:!?*]+$/, "");
+    if (parseDispatchRef(reference)?.kind === "ask") references.add(reference);
+  }
+  return [...references];
+}
+
 export function rowForItem(item: BlindInput, events: readonly HistoricalEvent[]): CaseRow {
-  const issue = /\b[A-Z][A-Z0-9]+-\d+\b/.exec(item.item)?.[0];
-  const askId = /dispatch:\/\/[^/]+\/ask\/([\da-f-]+)/.exec(item.item)?.[1] ?? `sealed-${item.id}`;
+  const reference = askReferences(item.item)[0];
+  const parsed = reference ? parseDispatchRef(reference) : null;
+  const issue = parsed?.owner.kind === "issue" ? parsed.owner.issue
+    : /\b[A-Z][A-Z0-9]+-\d+\b/.exec(item.item)?.[0];
+  const askId = parsed?.kind === "ask" ? parsed.id : `sealed-${item.id}`;
   const prior = events.filter((event) => Date.parse(event.created_at) < Date.parse(item.t));
   const asks = prior
     .map((event) => event.payload)
     .filter((payload) => payload.id === askId && typeof payload.question === "string");
   const ask = asks.at(-1) ?? {};
-  const options = z
-    .array(
-      z.object({
-        id: z.string().nullable().default(null),
-        label: z.string().nullable().default(null),
-        description: z.string().nullable().default(null),
-      })
-    )
-    .parse(ask.options ?? []);
-  const approval = recordOf(ask.approval);
-  const documents = z
-    .array(
-      z.object({
-        artifactId: z.string().nullable().default(null),
-        name: z.string().nullable().default(null),
-        version: z.number().nullable().default(null),
-        requestedVersion: z.number().nullable().default(null),
-      })
-    )
-    .parse([]);
-  for (const value of Array.isArray(approval?.documents)
-    ? approval.documents
-    : approval
-      ? [approval]
-      : []) {
-    const doc = recordOf(value);
-    if (doc)
-      documents.push({
-        artifactId: stringOf(doc.artifact_id),
-        name: stringOf(doc.name),
-        version: typeof doc.version === "number" ? doc.version : null,
-        requestedVersion:
-          typeof doc.requested_version === "number"
-            ? doc.requested_version
-            : typeof doc.version === "number"
-              ? doc.version
-              : null,
-      });
-  }
+  const options = optionsOf(ask.options);
   const kind = ask.kind === "approval" ? "approval" : "question";
   const artifactId = kind === "question" ? questionArtifactId(ask) : null;
   return {
@@ -298,7 +273,7 @@ export function rowForItem(item: BlindInput, events: readonly HistoricalEvent[])
     eventId: 0,
     askId,
     issueKey: issue ?? null,
-    project: issue?.split("-")[0] ?? null,
+    project: parsed?.owner.kind === "project" ? parsed.owner.project : issue?.split("-")[0] ?? null,
     kind,
     urgency: null,
     multiple: ask.multiple === true,
@@ -311,7 +286,7 @@ export function rowForItem(item: BlindInput, events: readonly HistoricalEvent[])
     askCreatedAt: stringOf(ask.created_at),
     answeredAt: item.t,
     eventCreatedAt: item.t,
-    approval: documents.length ? { documents, artifactSlug: null, artifactPrimary: null } : null,
+    approval: kind === "approval" ? approvalOf(ask) : null,
     verdict: null,
     confounds: {
       version: null,
@@ -353,13 +328,7 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
     `${item.item}\n${row.question ?? ""}`,
     options.person
   );
-  const requests = [
-    ...new Set(
-      [...item.item.matchAll(/dispatch:\/\/[A-Z][A-Z0-9]+-\d+\/ask\/[A-Za-z0-9-]+/g)].map(
-        (match) => match[0]
-      )
-    ),
-  ];
+  const requests = askReferences(item.item);
   const requestRows =
     requests.length > 1
       ? requests.map((reference) => ({

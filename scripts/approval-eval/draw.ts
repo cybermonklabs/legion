@@ -113,8 +113,7 @@ import {
  * the run (the claim's point 9): it reads no backlog roots and puts no case to the rule, so no
  * case is held and none is left out as `rule-unreadable`; no case of an eligible tree is left out
  * as a question no arm can be scored on either, so every eligible tree goes to report whole with
- * every case it holds, and the claim's bundle, with its fact check and judges, decides
- * never-decide, as it does live. `draw.json` records that the rule was not applied
+ * every case it holds. `draw.json` records that the never-decide rule was not applied
  * (`neverDecideApplied`), and the claim run and the sha256 of each of the three files of the build
  * it read, `snapshot.json`, `corpus.jsonl` and `trees.json` (`claimRun`), so the record names the
  * bytes of the build it was drawn from. Such a draw refuses an `--out` holding another draw's
@@ -442,8 +441,8 @@ const DEVELOPMENT_ORDER: readonly SliceName[] = SLICES.filter((slice) => slice !
  * case of an eligible tree is left out as a question no arm can be scored on, so every case of
  * an eligible tree is drawn. An `eligible` group goes to report whole, whatever report's targets:
  * the final test is every eligible tree, which item 8 lets only never-decide and the run's own
- * (c) and (d) narrow, never-decide being the claim's bundle's own to decide, and the reserve is
- * read once, so a tree sent elsewhere for want of room would be lost to it. Every other group
+ * (c) and (d) narrow. The reserve is read once, so a tree sent elsewhere for want of room would
+ * be lost to it. Every other group
  * skips report, and its questions no arm can be scored on are left out as outside a read. The
  * reserved cases that went to another slice are named in `finalTest.heldOutsideReport`, each
  * group's parent changes after its first ask opened in `finalTest.parentChanges`, each
@@ -1078,10 +1077,7 @@ async function claimModeOf(
     (row) => grouping.outcomes.get(grouping.groupOf(row)) === "ask-before-cut"
   );
   const left = new Set(beforeCut.map((row) => row.caseId));
-  console.log(
-    "the rule          not applied: under a registered read, the claim's bundle, with its " +
-      "fact check and judges, decides never-decide"
-  );
+  console.log("the rule          not applied under a registered read");
   return {
     kind: "claim",
     finalTest: { reference, holds, grouping, beforeCut },
@@ -1250,9 +1246,7 @@ async function draw(flags: Flags, options: DrawOptions): Promise<number> {
   // Only a registered read opens the reserve (`readCorpus`), so a corpus read under one is the
   // claim's: it groups by tree joined over near-duplicate evidence, its report slice is the final
   // test item 6 allows, and it applies no never-decide rule (the claim's point 9), which reads
-  // Dispatch as it stands at the run: the claim's bundle, with its fact check and judges, decides
-  // never-decide over the final test, as it decides it live, so it reads no backlog roots and asks
-  // no model.
+  // Dispatch as it stands at the run. This path reads no backlog roots and asks no rule model.
   const readUnder = corpus.reserve.readUnder;
   const mode =
     readUnder === null

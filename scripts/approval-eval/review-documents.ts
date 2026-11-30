@@ -1,5 +1,5 @@
 import { parseDispatchRef } from "../../packages/envoy-client/src/dispatch-owner";
-import { type CaseRow, questionArtifactId } from "./build-corpus";
+import { approvalOf, type CaseRow, questionArtifactId } from "./build-corpus";
 import { recordOf, stringOf } from "./corpus-io";
 import { DispatchRefusedError } from "./dispatch-read";
 import type { HistoricalEvent, HistoricalSource } from "./owner-evidence";
@@ -63,21 +63,14 @@ export async function approvedReviewDocuments(
             historyPath,
             link,
           });
-        const approval = recordOf(ask?.approval);
-        for (const value of Array.isArray(approval?.documents)
-          ? approval.documents
-          : approval
-            ? [approval]
-            : []) {
-          const document = recordOf(value);
-          const artifactId = stringOf(document?.artifact_id);
-          if (artifactId)
-            candidates.set(artifactId, {
-              artifactId,
-              name: stringOf(document?.name),
-              historyPath,
-              link,
-            });
+        for (const document of approvalOf(ask).documents) {
+          const artifactId = document.artifactId;
+          if (artifactId) candidates.set(artifactId, {
+            artifactId,
+            name: document.name,
+            historyPath,
+            link,
+          });
         }
         continue;
       }

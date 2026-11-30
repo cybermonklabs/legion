@@ -33,7 +33,6 @@ test("C8 names unavailable historical code without substituting a present-day fi
   );
   expect(packet.packet).toContain("src/cache.ts");
   expect(packet.packet).toContain("no snapshot as of the case time is available");
-  expect(Reflect.get(packet, "unknownReason")).toBeUndefined();
 });
 
 test("C8 does not treat an ordinary document or non-code question as unavailable code", () => {

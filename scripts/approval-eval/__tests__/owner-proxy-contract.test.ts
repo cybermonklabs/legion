@@ -19,7 +19,7 @@ import { renderCase } from "../render";
 import { replayCase } from "../replay";
 import { nearestCases } from "../retrieval";
 
-const directory = temporaryDirectory("owner-round3-");
+const directory = temporaryDirectory("owner-proxy-contract-");
 const person = "owner@example.com";
 const at = "2026-01-03T00:00:00Z";
 const item = {
@@ -122,7 +122,6 @@ test("a code notice does not decide UNKNOWN or remove the request from C8", () =
     []
   );
   expect(packet.packet).toContain("no snapshot as of the case time is available");
-  expect(Reflect.get(packet, "unknownReason")).toBeUndefined();
   expect(packet.packet).toContain("ACT | CHANGES | LEAVE | UNKNOWN");
   const mention = buildC8Packet(
     { ...row, question: "Should <owner>/<repo>#123 use the shorter title?" },

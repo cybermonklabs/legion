@@ -16,7 +16,7 @@ const asks = [
     multiple: false,
   },
   {
-    source: "dispatch://ACME-1/ask/bbbb",
+    source: "dispatch://ACME/artifact/runbook-md/ask/bbbb",
     kind: "question",
     question: "Remove only transcripts?",
     options: ["Yes", "No"],
@@ -217,4 +217,9 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model:'
   expect(await runC6([...args, "--rescore-from", out])).toBe(2);
   expect((await Bun.file(join(out, "c6.json")).json()).complete).toBe(false);
   expect((await Bun.file(calls).text()).trim().split("\n")).toHaveLength(afterEdited.length);
+  const packetFile = join(root, "packets/bundle.json");
+  const incomplete = await Bun.file(packetFile).json();
+  incomplete.decision.asks = incomplete.decision.asks.slice(0, 1);
+  await Bun.write(packetFile, JSON.stringify(incomplete));
+  await expect(runC6([...args, "--rescore-from", out])).rejects.toThrow("omits an actual ask");
 }, 30000);

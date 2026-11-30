@@ -95,13 +95,14 @@ export interface AskgateOwner {
 /** The Dispatch tools that always post text AskGate reviews. A correction writes or takes down
  *  the text of a post the gate reviewed when it was posted, so the four of them are gated too:
  *  an edit's reviewed text is its new body, and a delete, which carries no body, is reviewed as
- *  the call itself, since what the gate reviews is always the call's arguments. An answer records
- *  a person's answer in their name, its options and its text, so it is gated as a post is. */
+ *  the call itself, since what the gate reviews is always the call's arguments. Answers and
+ *  document reviews record a person's words in their name, so their text and reason are gated. */
 const ALWAYS_GATED = {
   dispatch_ask: true,
   dispatch_message: true,
   dispatch_edit_ask: true,
   dispatch_answer: true,
+  dispatch_review: true,
   dispatch_comment: true,
   dispatch_edit_comment: true,
   dispatch_delete_comment: true,
@@ -142,7 +143,7 @@ export function uploadIsDocument(args: Readonly<Record<string, unknown>>, cwd: s
 
 /**
  * The one predicate of a gated write, the gate's and the CLI's: `ask`, `message`, `edit-ask`,
- * `answer`, `comment`, the four corrections (`edit-comment`, `delete-comment`, `edit-message`,
+ * `answer`, `review`, `comment`, the four corrections (`edit-comment`, `delete-comment`, `edit-message`,
  * `delete-message`), `doc-edit` and `request-approval`, an `issue` with a spec, and an `artifact`
  * that uploads a markdown document (uploadIsDocument, its path resolved against `cwd`, the
  * directory the CLI runs in).

@@ -477,8 +477,8 @@ function tokenFilesTarget(
  * nothing, so a checkout's server never takes the token, and neither does the default server a bare
  * `dispatch.enabled: true` names: the owner's token goes only where a setting names. The chosen
  * file's `dispatch.enabled: false` still turns Dispatch off. A file that cannot be read, is blank,
- * or holds what no header carries turns Dispatch off with an error that names the file, and
- * nothing falls back. The command line already holds the path, so naming it prints nothing new.
+ * or holds what no header carries turns Dispatch off with a flag-level error, and nothing falls
+ * back. Never echo the operand: a credential pasted in place of the path is itself a secret.
  */
 async function tokenFileTarget(
   env: DispatchEnvironment,
@@ -500,7 +500,7 @@ async function tokenFileTarget(
   }
   let token: string;
   try {
-    token = await readSecretFile(`--token-file ${JSON.stringify(flag)}`, flag);
+    token = await readSecretFile("--token-file", flag);
   } catch (error) {
     return offWithError(messageFor(error));
   }

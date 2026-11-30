@@ -15,12 +15,12 @@ import { z } from "zod";
 import { type AgentAnswer, type AgentRequest, askAgent } from "./agent-process";
 import { CannotRunError, outDirectory, recordOf } from "./corpus-io";
 import { scrubSecrets, servedModelFault } from "./models";
-import { c8Verdict, proxyVerdict, SIGNATURE } from "./owner-eval";
+import { comparisonVerdict, parseProxyResponse, SIGNATURE } from "./owner-eval";
 import { OWNER_PROXY_SKILL_PATH } from "./owner-paths";
 import { shellReads } from "./owner-shell";
 
 export type OwnerArm = "skill" | "none" | "previous";
-export const DEFAULT_ALWAYS_ASK = ["a change that introduces or changes a permission boundary"];
+const DEFAULT_ALWAYS_ASK = ["a change that introduces or changes a permission boundary"];
 export interface RuntimeOptions {
   out: string;
   model: string;
@@ -112,7 +112,7 @@ async function skillBytes(path: string): Promise<string> {
   return parts.join("\n");
 }
 
-export function validLedger(text: string): boolean {
+function validLedger(text: string): boolean {
   const rows: Record<string, unknown>[] = [];
   try {
     for (const line of text.split("\n").filter((line) => line.trim())) {
@@ -446,7 +446,7 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
           if (
             !failure &&
             (format === "comparison"
-              ? proxyVerdict(candidate.text) === null
+              ? comparisonVerdict(candidate.text) === null
               : !validProxyAnswer(candidate, format === "c8"))
           )
             failure = "Malformed judgement response";
@@ -613,17 +613,12 @@ export function validProxyAnswer(
   answer: Pick<ProxyResult, "text" | "failure">,
   allowUnknown = false
 ): boolean {
-  const verdict = allowUnknown ? c8Verdict(answer.text) : proxyVerdict(answer.text);
-  return (
-    answer.failure === null &&
-    verdict !== null &&
-    (verdict === "UNKNOWN"
-      ? /^ANSWER:[ \t]*historical code not in corpus[ \t]*$/m.test(answer.text) &&
-        /^OPTIONS:[ \t]*\[\][ \t]*$/m.test(answer.text) &&
-        /^ACTION:[ \t]*none[ \t]*$/m.test(answer.text)
-      : verdict === "LEAVE" ||
-        new RegExp(`^ACTION: ${SIGNATURE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "m").test(
-          answer.text
-        ))
-  );
+  if (answer.failure !== null) return false;
+  const parsed = parseProxyResponse(answer.text, allowUnknown);
+  if (!parsed) return false;
+  if (parsed.verdict === "UNKNOWN") {
+    return parsed.options.length === 0 && parsed.answer === "historical code not in corpus" &&
+      parsed.action === "none";
+  }
+  return parsed.verdict === "LEAVE" || parsed.action.startsWith(SIGNATURE);
 }

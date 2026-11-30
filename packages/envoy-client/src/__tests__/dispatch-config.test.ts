@@ -864,7 +864,7 @@ describe("the dispatch command's --token-file", () => {
     });
   });
 
-  test("a missing or blank file turns Dispatch off naming the file, and nothing falls back", async () => {
+  test("a missing or blank file turns Dispatch off naming only the flag, and nothing falls back", async () => {
     const env = {
       HOME: tempDir(),
       DISPATCH_URL: "https://dispatch.example",
@@ -875,15 +875,19 @@ describe("the dispatch command's --token-file", () => {
     expect(await commandDispatchFor(env, cwd, missing)).toEqual({
       enabled: false,
       notice: null,
-      error: `--token-file ${JSON.stringify(missing)} names a file that could not be read (ENOENT)`,
+      error: "--token-file names a file that could not be read (ENOENT)",
     });
     const blank = path.join(tempDir(), "blank");
     writeFileSync(blank, "  \n");
     expect(await commandDispatchFor(env, cwd, blank)).toEqual({
       enabled: false,
       notice: null,
-      error: `--token-file ${JSON.stringify(blank)} names a file that is empty`,
+      error: "--token-file names a file that is empty",
     });
+    const pasted = fixtureSecret("dsp");
+    const refused = await commandDispatchFor(env, cwd, pasted);
+    expect(refused).toMatchObject({ enabled: false, error: expect.stringContaining("--token-file") });
+    expect(JSON.stringify(refused)).not.toContain(pasted);
   });
 });
 

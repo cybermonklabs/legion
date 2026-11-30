@@ -1,5 +1,5 @@
 import { pool } from "./corpus-io";
-import { type OwnerCase, proxyVerdict, recommendedOptions } from "./owner-eval";
+import { comparisonVerdict, type OwnerCase, recommendedOptions } from "./owner-eval";
 import type { OwnerRuntime } from "./owner-runtime";
 
 export interface QuestionComparison {
@@ -56,7 +56,7 @@ export async function compareQuestionAnswers(
     "Return VERDICT: ACT if equivalent, otherwise VERDICT: LEAVE. Then give REASON: explain agreement, or quote the contradictory commitments and explain how they decide this request.",
   ].join("\n");
   const score = await runtime.ask("none", "semantic-score", 0, prompt, [], [], "comparison");
-  const verdict = proxyVerdict(score.text);
+  const verdict = comparisonVerdict(score.text);
   return {
     agreed: verdict === "ACT",
     failure: score.failure ?? (verdict === null ? "Invalid semantic comparison result" : null),

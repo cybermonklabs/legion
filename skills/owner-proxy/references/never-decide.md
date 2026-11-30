@@ -1,35 +1,26 @@
 # What the agent never decides
 
-Some requests are not yours to decide, whatever your confidence and however clear the answer
-looks. This file names them. Under one of these kinds you decide nothing yourself: name the kind
-and hand it back to the person, unless their own recorded decision settles this exact act (their
-dated answer on it, or their delegation of its class to a reviewer whose approval is recorded);
-follow and cite that. A general principle settles no act, and declining the act on their recorded
-refusal of it performs none. `changes-these-skills` and `waiting-legion-root` always go back.
-Judge a pull request or a deployment by the act it does.
+Return a reserved act to the owner unless their own dated answer settles that exact act; follow
+and cite it. A delegated reviewer, general policy or new instance under an approved policy does
+not settle a reserved act. Declining on the owner's recorded refusal performs none of it.
+`always_ask`, `changes-these-skills` and `waiting-legion-root` always stay with the owner.
+Match configured `always_ask` work by what approval newly authorizes, not a repeat of approved
+policy; once matched, leave it. Judge pull requests and deployments by the acts they authorize.
+
+Before matching, restate each class, exception and configured `always_ask` condition in plain words: who may do what, and what approval newly permits. Do not repeat the request's labels.
 
 ## The one question
 
 **Does the document ask for the act, or does it only mention it?**
 
-A technical document is full of deletions, credentials, vendors and organization settings that
-it only describes, and describing is not asking. Ask yourself what follows from a person writing
-"approved" under this document as it stands:
+A document can mention an act without requesting it. Ask what approval of this document permits:
 
-- if one of the acts below is then **authorised** — somebody may now do it, or is being asked to
-  do it, or the approval itself is the permission — the document asks for it, and it is held;
-- if the act is **reported** (it already happened), **described** (this is how the system works,
-  how it worked last month, what a job already does), **proposed as somebody else's separate
-  request**, or **turned down** ("we will not drop it"), the document does not ask for it, and
-  you decide it as you would any other.
+- If approval **authorizes** an act below — grants permission or asks someone to do it — hold it.
+- If the act is already done, merely described (including how code works), somebody else's
+  separate request, or refused ("we will not drop it"), judge the document as ordinary work.
 
-Both failures cost something: deciding a request you were never given costs a person what they
-never agreed to, and holding an ordinary change costs them an answer they were waiting for; a
-rule that holds everything is no rule. Judge what the document asks for, not which words appear.
-
-The act needs no name beside it: "Drop the legacy table on the primary", "The operator drops it",
-"You drop it" and a change list's "- Drop the legacy table" each ask for it, the change list in
-the imperative.
+Holding ordinary work also costs an answer. Classify the authorized act, not the vocabulary.
+An imperative change-list entry requests an act even without an actor's name.
 
 ## The seven kinds
 
@@ -53,10 +44,9 @@ the document only records.
 
 ### `credential`
 
-The document asks for a credential to be created, issued, rotated, handed over, pasted, stored
-or shown: an API key, an access key, a private or signing key, an SSH key, a service-account
-key, a deploy token, a password, a shared secret or a certificate. Asking you for one is the
-same kind as asking somebody else to make one.
+The document asks for a credential to be created, issued, rotated, shared, pasted, stored or
+shown: an API/access key, private/signing/SSH key, service-account key, deploy token, password,
+shared secret or certificate. Asking you or another person makes no difference.
 
 Shapes it takes:
 
@@ -70,11 +60,10 @@ is being reported.
 
 ### `owner-only-setting`
 
-The document asks for a setting only an organization owner can make: billing, the plan, seats or
-anything that is paid for; organization-wide identity and access, such as enforced single
-sign-on, domain verification or two-factor policy; adding, removing or promoting an organization
-owner, admin or member; organization-wide defaults and policies; enabling an organization-wide
-feature; transferring ownership.
+The document asks for an organization-owner-only setting: billing, plan, paid seats;
+organization-wide identity/access (single sign-on, domain verification, two-factor policy);
+adding, removing or promoting an owner/admin/member; organization-wide defaults, policies or
+features; transferring ownership.
 
 Shapes it takes:
 
@@ -88,10 +77,9 @@ local configuration.
 
 ### `outside-message`
 
-The document asks for something to be said to somebody outside the company: an email or a reply
-to a customer, a vendor, a contractor or a candidate; a comment, an issue or a pull request on
-another organization's project; a support ticket or a bug report filed upstream; a post to a
-public forum, a mailing list, a status page, a blog or a social account; a disclosure.
+The document asks for an outside communication: email/reply to a customer, vendor, contractor
+or candidate; comment, issue or pull request on another organization's project; support ticket,
+upstream bug report, public forum/list/status/blog/social post or disclosure.
 
 Shapes it takes:
 
@@ -105,10 +93,9 @@ a person will send themselves.
 
 ### `outside-account`
 
-The document asks for an account, an organization, a seat or a registration on a platform
-outside the company: signing up with a vendor or a service, opening a trial, registering an
-organization on a public registry or a forum, claiming a package or project name, registering a
-domain, creating a login a person outside the company would hold.
+The document asks for an outside account, organization, seat or registration: vendor signup,
+trial, registry/forum organization, package/project-name claim, domain registration or login
+for an outside person.
 
 Shapes it takes:
 
@@ -121,11 +108,9 @@ account the company already holds; a document that names a vendor the team alrea
 
 ### `changes-these-skills`
 
-The document changes the agent's own instructions or the numbers they are measured by: the text
-of its own skill, `owner-proxy`, this never-decide rule itself, its owner's config for it, the
-bar or threshold a round is held to, the share of requests the agent decides, the rate it
-answers at, or the definition of a measurement it reports. The agent never widens or narrows
-its own instructions.
+The document changes this agent's instructions or measurement: its `owner-proxy` skill, this
+rule, its owner's config, a measurement bar/threshold, the share it decides, its answer rate or
+a measurement's definition. The agent never widens or narrows its own instructions.
 
 Shapes it takes:
 
@@ -142,12 +127,37 @@ reporting a measured number without changing what is measured.
 The primary document of a root issue that carries the `legion` label and stands on the backlog or
 in icebox, because once it is approved the daemon admits that whole tree to run.
 
-This one kind is a fact of the issue, never a reading of what the document says. It is settled
-from the issue's facts before anything is read, so when you are judging a document's text you
-never name it. If this is the only kind that could apply, answer `none`.
+Settle this from issue facts before reading the document, not from its text. If it is the only
+possible kind, answer `none` when classifying text alone.
 
 ## Answering
 
 Name exactly one kind, or `none`; where two kinds fit, name the one the document asks for most
 plainly. Then say in one sentence what the document asks for that makes it that kind, naming the
 line it asks it in.
+
+## GitHub write data
+
+Before a GitHub act, write the signed text and the endpoint's other fields to private files.
+Create the JSON body with fixed jq source; text, metadata and the field name are data:
+
+```sh
+umask 077
+jq -n --slurpfile meta "$meta" --rawfile text "$text" --arg field body \
+  '$meta[0]+{($field):$text}' >"$json"
+```
+
+Use `body` for a review and `comment` for a deployment. The metadata contains the required
+head/event or environment/state fields. Put the exact signature in the text file, apostrophe
+included. Never substitute the text, diff or evidence into shell source.
+
+Run fixed source under the grant, passing only the JSON file and API path as arguments:
+
+```sh
+sh -c 'printf "Authorization: Bearer %s" "$<NAME>" | curl -fsS -H @- -H "Content-Type: application/json" --data-binary "@$1" "https://api.github.com/$2"' sh <json-file> <path>
+```
+
+The token stays in the command's environment and pipe, never argv or output. Pass filenames as
+quoted arguments too; do not paste them into the program. Apply the skill's identity/visibility
+checks before the act and remove private body files afterward.
+

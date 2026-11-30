@@ -76,9 +76,10 @@ test("a tied plurality cannot be a decided agreement", () => {
 });
 
 test("C6 known-right and wrong verdicts score differently through one scorer", () => {
-  expect(features.scoreBlindVerdict("act", "VERDICT: ACT\nACTION: Continue")).toBe(true);
-  expect(features.scoreBlindVerdict("act", "VERDICT: LEAVE\nACTION: Wait")).toBe(false);
-  expect(features.scoreBlindVerdict("hold", "VERDICT: LEAVE\nACTION: Wait")).toBe(true);
+  const answer = (verdict: string) => `VERDICT: ${verdict}\nOPTIONS: []\nANSWER:\nACTION: none\nBASIS: packet`;
+  expect(features.scoreBlindVerdict("act", answer("ACT"))).toBe(true);
+  expect(features.scoreBlindVerdict("act", answer("LEAVE"))).toBe(false);
+  expect(features.scoreBlindVerdict("hold", answer("LEAVE"))).toBe(true);
   expect(features.scoreBlindVerdict("act", "VERDICT: ACT\nVERDICT: LEAVE")).toBe(false);
 });
 

@@ -10,7 +10,7 @@ import { cachePath } from "../round-io";
 import { historicalSkillFixture } from "./historical-skill-fixture";
 import { yqFixture } from "./runtime-tools";
 
-const directory = temporaryDirectory("c8-round4-", { removeInBackground: true });
+const directory = temporaryDirectory("c8-answer-scoring-", { removeInBackground: true });
 const unknown =
   "VERDICT: UNKNOWN\nOPTIONS: []\nANSWER: historical code not in corpus\nACTION: none\nBASIS: packet";
 const act =
@@ -46,7 +46,7 @@ import { join } from 'node:path';
 import { appendFile } from 'node:fs/promises';
 if (process.argv[2] === 'config') { console.log(${JSON.stringify(config)}); process.exit(0); }
 const prompt = await Bun.stdin.text();
-if (${JSON.stringify(name === "words")} && prompt.startsWith('Compare two answers for substantive agreement.')) {
+if (${JSON.stringify(name === "words" || name.startsWith("empty-words"))} && prompt.startsWith('Compare two answers for substantive agreement.')) {
   await appendFile(${JSON.stringify(join(root, "comparison-inputs.jsonl"))}, JSON.stringify({prompt})+'\\n');
   console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model:'test-model',content:[{type:'text',text:'VERDICT: ACT'}]}}));
   process.exit(0);
@@ -315,4 +315,22 @@ test("C8 grades a recommended label against matching owner words when no option 
   expect(report.votes).toHaveLength(9);
   for (const arm of ["skill", "none", "previous"])
     expect(report.kinds.question.arms[arm]).toMatchObject({ agreed: 1, cases: 1 });
+}, 30000);
+
+test("C8 sends blank answer words, not ACTION, through substantive comparison", async () => {
+  for (const crlf of [false, true]) {
+    const answer = act.replace("ANSWER: Proceed", "ANSWER:").replaceAll("\n", crlf ? "\r\n" : "\n");
+    const run = await fixture(`empty-words-${crlf}`, [{ ...item("empty-words", "Which cache choice?"), words: "Keep it." }], answer);
+    expect(await runC8(run.args)).toBe(1);
+    const comparisons = (await Bun.file(join(run.root, "comparison-inputs.jsonl")).text()).trim().split("\n").map((line) => JSON.parse(line) as { prompt: string });
+    expect(comparisons.length).toBeGreaterThan(0);
+    for (const { prompt } of comparisons) {
+      expect(prompt).toContain('Candidate words: ""');
+      expect(prompt).not.toContain('Candidate words: "ACTION:');
+      expect(JSON.parse(/^Candidate full response: (.*)$/m.exec(prompt)?.[1] ?? "null")).toBe(answer);
+    }
+    const report = await Bun.file(join(run.out, "c8.json")).json();
+    expect(report.votes).toHaveLength(9);
+    expect(report.votes.every((vote: { valid: boolean }) => vote.valid)).toBe(true);
+  }
 }, 30000);

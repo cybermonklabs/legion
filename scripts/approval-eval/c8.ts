@@ -10,6 +10,8 @@ import {
   agreementReading,
   approvalOutcome,
   c8Verdict,
+  comparisonVerdict,
+  parseProxyResponse,
   type OwnerCase,
   optionKey,
   ownerPacket,
@@ -46,18 +48,10 @@ import { replayCase } from "./replay";
 import { type CachedEvidence, readEvidenceCache } from "./round-io";
 import { compareQuestionAnswers, scoreQuestionBaselines } from "./semantic-score";
 
-export function choiceOf(answer: ProxyResult, row: OwnerCase): string[] | null {
-  const line = /^OPTIONS:\s*(\[[^\n]*\])\s*$/m.exec(answer.text);
-  if (!line) return null;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(line[1]);
-  } catch {
-    return null;
-  }
-  const options = z.array(z.string()).safeParse(parsed);
-  if (!options.success || (!row.multiple && options.data.length > 1)) return null;
-  const labels = options.data.map(
+function choiceOf(answer: ProxyResult, row: OwnerCase): string[] | null {
+  const parsed = parseProxyResponse(answer.text, true);
+  if (!parsed || (!row.multiple && parsed.options.length > 1)) return null;
+  const labels = parsed.options.map(
     (label) =>
       row.options.find((option) => option.label === label || option.id === label)?.label ?? null
   );
@@ -413,9 +407,8 @@ export async function runC8(argv: string[]): Promise<number> {
         if (verdict === "UNKNOWN") return packet.codeReferences.length > 0;
         if (verdict === "LEAVE" || row.kind === "approval") return true;
         const chosen = choiceOf(candidate, row);
-        return (
-          chosen !== null && (chosen.length > 0 || /^ANSWER:[ \t]*\S[^\n]*$/m.test(candidate.text))
-        );
+        return chosen !== null &&
+          (chosen.length > 0 || (parseProxyResponse(candidate.text, true)?.answer.trim().length ?? 0) > 0);
       }
     );
     if (answer.failure) {
@@ -452,7 +445,7 @@ export async function runC8(argv: string[]): Promise<number> {
     }
     let agreed = false,
       key = "";
-    const words = /^ANSWER:\s*(.*)$/m.exec(answer.text)?.[1] ?? "";
+    const words = parseProxyResponse(answer.text, true)?.answer ?? "";
     if (valid && verdict !== "LEAVE") {
       if (row.kind === "approval") {
         const outcome = approvalOutcome(row, verdict);
@@ -504,9 +497,9 @@ export async function runC8(argv: string[]): Promise<number> {
           [],
           "comparison"
         );
-        if (score.failure || proxyVerdict(score.text) === null)
+        if (score.failure || comparisonVerdict(score.text) === null)
           throw new Error(score.failure ?? "Invalid semantic grouping result");
-        return proxyVerdict(score.text) === "ACT";
+        return comparisonVerdict(score.text) === "ACT";
       });
       answers.forEach((answer, index) => {
         answer.vote.key = keys[index] ?? "";

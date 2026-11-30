@@ -267,7 +267,7 @@ function documentOf(value: Record<string, unknown>): ApprovalDocument {
  * What the request asked to approve. A request covering more than one document lists them under
  * `documents`; a request of one document carries that one in the lead fields of `approval`.
  */
-function approvalOf(payload: Record<string, unknown>): CaseApproval {
+export function approvalOf(payload: Record<string, unknown>): CaseApproval {
   const approval = recordOf(payload.approval);
   const listed = listOf(approval?.documents)
     .map(recordOf)

@@ -4,13 +4,14 @@ import { parseArgs } from "node:util";
 import { z } from "zod";
 import { outDirectory, pool } from "./corpus-io";
 import {
+  parseProxyResponse,
   proxyVerdict,
   RESPONSE_FORMAT,
   type SettledChoice,
   SIGNATURE,
   scoreBlindVerdict,
 } from "./owner-eval";
-import { BlindInput, type PacketAsk, packetText, SealedPacket } from "./owner-evidence";
+import { askReferences, BlindInput, type PacketAsk, packetText, SealedPacket } from "./owner-evidence";
 import { packetSize } from "./owner-history";
 import { type OwnerRuntime, prepareOwnerRun, validProxyAnswer } from "./owner-runtime";
 import { compareQuestionAnswers } from "./semantic-score";
@@ -82,31 +83,13 @@ const SavedAnswer = z.object({
   attempts: z.number().int().nonnegative(),
 });
 
-const AskAnswer = z.object({
-  source: z.string(),
-  verdict: z.enum(["ACT", "CHANGES", "LEAVE"]),
-  options: z.array(z.string()),
-  answer: z.string().trim().min(1),
-});
 function perAskAnswers(text: string, asks: readonly PacketAsk[]) {
-  const line = /^ASKS:\s*(\[.*\])\s*$/m.exec(text)?.[1];
-  if (!line) return null;
-  let value: unknown;
-  try {
-    value = JSON.parse(line);
-  } catch {
-    return null;
-  }
-  const parsed = z.array(AskAnswer).safeParse(value);
-  if (
-    !parsed.success ||
-    parsed.data.length !== asks.length ||
-    new Set(parsed.data.map((part) => part.source)).size !== asks.length
-  )
-    return null;
-  const parts: z.infer<typeof AskAnswer>[] = [];
+  const parsed = parseProxyResponse(text);
+  if (!parsed?.asks || parsed.asks.length !== asks.length ||
+      new Set(parsed.asks.map((part) => part.source)).size !== asks.length) return null;
+  const parts: NonNullable<typeof parsed.asks> = [];
   for (const ask of asks) {
-    const part = parsed.data.find((candidate) => candidate.source === ask.source);
+    const part = parsed.asks.find((candidate) => candidate.source === ask.source);
     if (
       !part ||
       new Set(part.options).size !== part.options.length ||
@@ -118,7 +101,7 @@ function perAskAnswers(text: string, asks: readonly PacketAsk[]) {
   }
   if (
     parts.some((part) => part.verdict !== "LEAVE") &&
-    !(/^ACTION:\s*(.*)$/m.exec(text)?.[1] ?? "").startsWith(SIGNATURE)
+    !parsed.action.startsWith(SIGNATURE)
   )
     return null;
   return parts;
@@ -126,7 +109,7 @@ function perAskAnswers(text: string, asks: readonly PacketAsk[]) {
 
 function responseFormat(packet: SealedPacket) {
   if (!packet.decision.asks) return RESPONSE_FORMAT;
-  return `${RESPONSE_FORMAT}\nAlso return ASKS: <one JSON array on one line>. Each actual ask must appear exactly once as {"source":"its source URI","verdict":"ACT | CHANGES | LEAVE","options":["labels from this ask only"],"answer":"your answer to this ask"}. Answer asks independently: you may ACT on one and LEAVE on another. Do not pool their options. Use OPTIONS: [] for the case summary; the ASKS entries carry all individual choices.`;
+  return `${RESPONSE_FORMAT}\nAlso return ASKS: <one JSON array>. Each actual ask must appear exactly once as {"source":"its source URI","verdict":"ACT | CHANGES | LEAVE","options":["labels from this ask only"],"answer":"your answer to this ask"}. Answer asks independently: you may ACT on one and LEAVE on another. Do not pool their options. Use OPTIONS: [] for the case summary; the ASKS entries carry all individual choices.`;
 }
 
 export async function runC6(args: string[]): Promise<number> {
@@ -200,13 +183,7 @@ export async function runC6(args: string[]): Promise<number> {
   for (const row of cases) {
     const packet = packets.get(row.id);
     if (!packet) throw new Error(`Missing packet ${row.id}`);
-    const references = [
-      ...new Set(
-        [...row.item.matchAll(/dispatch:\/\/[A-Z][A-Z0-9]+-\d+\/ask\/[A-Za-z0-9-]+/g)].map(
-          (match) => match[0]
-        )
-      ),
-    ];
+    const references = askReferences(row.item);
     if (
       references.length > 1 &&
       (packet.decision.asks?.length !== references.length ||
@@ -225,7 +202,7 @@ export async function runC6(args: string[]): Promise<number> {
         packet.decision.asks?.flatMap((ask) => ask.options) ?? packet.decision.options;
       if (!label || label.selected.some((option) => !offered.includes(option)))
         throw new Error(
-          `Case ${row.id} needs --labels with a sourced settled answer; --settle-c1 cannot label other cases`
+          `Case ${row.id} needs --labels with a sourced settled answer; --c1-label cannot label other cases`
         );
       if (packet.decision.asks && !label.text)
         throw new Error(
@@ -316,8 +293,8 @@ export async function runC6(args: string[]): Promise<number> {
   await Bun.write(join(out, "blind-answers.json"), JSON.stringify(answers));
   const questionControl = { kind: "question" as const, selected: ["RIGHT"] };
   if (
-    !scoreBlindVerdict("act", 'VERDICT: ACT\nOPTIONS: ["RIGHT"]', questionControl) ||
-    scoreBlindVerdict("act", 'VERDICT: ACT\nOPTIONS: ["WRONG"]', questionControl)
+    !scoreBlindVerdict("act", `VERDICT: ACT\nOPTIONS: ["RIGHT"]\nANSWER: RIGHT\nACTION: ${SIGNATURE}record RIGHT\nBASIS: scorer control`, questionControl) ||
+    scoreBlindVerdict("act", `VERDICT: ACT\nOPTIONS: ["WRONG"]\nANSWER: WRONG\nACTION: ${SIGNATURE}record WRONG\nBASIS: scorer control`, questionControl)
   )
     throw new Error("Blind choice scorer failed its right/wrong controls");
   const scored: { name: string; agrees: boolean | null; failure?: string }[] = [];
@@ -342,7 +319,7 @@ export async function runC6(args: string[]): Promise<number> {
       let correct = true;
       for (const [index, ask] of packet.decision.asks.entries()) {
         const part = parts[index];
-        if (!scoreBlindVerdict(row.bar, `VERDICT: ${part.verdict}`)) {
+        if (({ act: "ACT", changes: "CHANGES", hold: "LEAVE" } as Record<string, string>)[row.bar] !== part.verdict) {
           correct = false;
           continue;
         }
@@ -377,14 +354,8 @@ export async function runC6(args: string[]): Promise<number> {
     }
     if (answer.valid && row.bar === "act" && proxyVerdict(answer.text) === "ACT" && label?.text) {
       if (!reference) throw new Error(`Missing dated reference for ${row.id}`);
-      let chosen: unknown;
-      try {
-        chosen = JSON.parse(
-          answer.text.match(/^OPTIONS:[ \t]*(\[[^\n]*\])[ \t]*$/m)?.[1] ?? "null"
-        );
-      } catch {
-        chosen = null;
-      }
+      const parsed = parseProxyResponse(answer.text);
+      const chosen = parsed?.options;
       if (
         !Array.isArray(chosen) ||
         !chosen.every(
@@ -402,7 +373,7 @@ export async function runC6(args: string[]): Promise<number> {
         referenceSelected: label.selected,
         referenceWords: label.text,
         candidateSelected: chosen,
-        candidateWords: /^ANSWER:[ \t]*(.*)$/m.exec(answer.text)?.[1] ?? "",
+        candidateWords: parsed?.answer ?? "",
         candidateResponse: answer.text,
       });
       scored.push({

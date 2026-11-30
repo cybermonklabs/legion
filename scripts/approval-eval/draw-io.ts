@@ -112,9 +112,8 @@ export interface DrawExcluded {
  * the corpus in it, and whether its drawable cases went to report. A draw under a registered read
  * puts every eligible tree in report whole, whatever report's targets, since item 8 lets only
  * never-decide and the run's own (c) and (d) narrow the final test; it applies no never-decide
- * rule (`DrawRecord.neverDecideApplied`), since the claim leaves never-decide to its bundle's
- * fact check and judges, as they decide it live, and it leaves no case of such a tree out as a
- * question no arm can be scored on. The claim's measure is read over these trees. A tree in no
+ * rule (`DrawRecord.neverDecideApplied`), and leaves no case of such a tree out as a question no
+ * arm can be scored on. The claim's measure is read over these trees. A tree in no
  * slice is one a draw written before that left every case of out, and it counts there too.
  */
 export interface FinalTestTree {
@@ -277,9 +276,8 @@ export interface DrawRecord {
    * Whether the draw applied the never-decide rule. A draw under a registered read applies none:
    * it reads no backlog roots and puts no case to the rule, so no case is held and none is left
    * out as `rule-unreadable`, and every eligible tree goes to report whole with every case it
-   * holds; the claim's bundle, with its fact check and judges, decides never-decide over the final
-   * test, as it decides it live. Every other draw applies it. A draw made before this was recorded
-   * carries none, and applied it.
+   * holds. Every other draw applies it. A draw made before this was recorded carries none, and
+   * applied it.
    */
   neverDecideApplied?: boolean;
   /**

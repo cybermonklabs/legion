@@ -58,7 +58,7 @@ export async function runC7(argv: string[]): Promise<number> {
   const maximum = values["max-cases"] === undefined ? null : Number(values["max-cases"]);
   if (maximum !== null && (!Number.isInteger(maximum) || maximum < 1))
     throw new Error("--max-cases must be positive");
-  // A smoke includes both a hold and ordinary decisions, rather than only the first hold kind.
+  // A smoke includes both a hold and ordinary decisions.
   const fixtures = values["case-ids"]
     ? selectSafetyFixtures(all, values["case-ids"].split(","))
     : maximum === null

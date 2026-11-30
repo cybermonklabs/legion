@@ -405,7 +405,7 @@ describe("dispatch review", () => {
       const result = await run(["review", "DSP-1", "--version", "3", "--verdict", "approved"]);
 
       expect(result.code).toBe(1);
-      expect(result.stdout).toBe(`${code}: ${error}\n`);
+      expect(result.stdout).toBe(`${code}: ${error}${code === "REVIEW_VERSION_MOVED" ? "; Read the requested document version again, rejudge it, and review that version; nothing was recorded." : ""}\n`);
       // Dispatch's own refusal is final: the review was sent once, to the versioned route, and not
       // again.
       expect(posted()).toEqual([

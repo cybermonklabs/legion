@@ -105,7 +105,7 @@ interface ApprovedDocumentSelection {
 }
 
 /**
- * One case as the person saw it. Approvals use the requested version; questions use a named
+ * One case as the person saw it. Approvals use the effective active target; questions use a named
  * pre-answer version, or the newest version strictly before the answer when none qualifies.
  */
 export async function replayCase(
@@ -234,17 +234,9 @@ export type VersionRead =
 /**
  * One document version, `GET /api/v1/artifacts/{id}/versions/{version}`: the version's own record
  * and its markdown, or, where the route refuses the read or answers no markdown, why there is
- * none. Every reader of a version in this directory reads it here (`replayCase`).
+ * none. Shared by document replay and historical principles reads.
  */
 export async function readVersion(
-  artifactId: string,
-  version: number,
-  config: DispatchConfig
-): Promise<VersionRead> {
-  return readVersionWith(artifactId, version, (path) => readJson<unknown>(path, config));
-}
-
-export async function readVersionWith(
   artifactId: string,
   version: number,
   read: (path: string) => Promise<unknown>
@@ -304,7 +296,7 @@ export async function replayDocument(
   if (document.artifactId === null || target === null) {
     return { ...unread, refusal: "the case names no artifact and version for this document" };
   }
-  const read = await readVersionWith(document.artifactId, target, source);
+  const read = await readVersion(document.artifactId, target, source);
   if ("refusal" in read) return { ...unread, refusal: read.refusal };
   const { markdown, version } = read;
   return {

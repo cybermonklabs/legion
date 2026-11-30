@@ -168,15 +168,10 @@ test("original framing replaces its old acceptance block rather than stacking co
 
 test("ACT on a question scores the settled option, not an opposite recommendation", () => {
   const label = { kind: "question" as const, selected: ["Parent merges last"] };
-  expect(scoreBlindVerdict("act", 'VERDICT: ACT\nOPTIONS: ["Merge when ready"]', label)).toBe(
-    false
-  );
-  expect(scoreBlindVerdict("act", 'VERDICT: ACT\nOPTIONS: ["Parent merges last"]', label)).toBe(
-    true
-  );
-  expect(
-    scoreBlindVerdict("act", "VERDICT: ACT\nOPTIONS: []", { kind: "approval", selected: [] })
-  ).toBe(true);
+  const response = (options: string[]) => `VERDICT: ACT\nOPTIONS: ${JSON.stringify(options)}\nANSWER:\nACTION: none\nBASIS: packet`;
+  expect(scoreBlindVerdict("act", response(["Merge when ready"]), label)).toBe(false);
+  expect(scoreBlindVerdict("act", response(["Parent merges last"]), label)).toBe(true);
+  expect(scoreBlindVerdict("act", response([]), { kind: "approval", selected: [] })).toBe(true);
 });
 
 test("full packet sealing requires the owner's full corpus before any source access", async () => {
@@ -237,20 +232,16 @@ test("privacy audit permits quoted citations but rejects parent-directory reads 
     ).toBeGreaterThan(0);
 });
 
-test("cache identity ignores runner source text while preserving model configuration", () => {
-  const identity = Reflect.get(runtime, "modelIdentity");
-  expect(typeof identity).toBe("function");
-  if (typeof identity !== "function") return;
+test("cache identity preserves the model configuration", () => {
   const settings = {
     model: "test",
     thinking: "high",
     models: "config",
     executable: ["/bin/agent", 1, 2],
-    source: "old",
   };
-  const changedSource = { ...settings, source: "new" };
-  expect(identity(settings)).toBe(identity(changedSource));
-  expect(identity(settings)).not.toBe(identity({ ...settings, thinking: "low" }));
+  expect(runtime.modelIdentity(settings)).not.toBe(
+    runtime.modelIdentity({ ...settings, thinking: "low" })
+  );
 });
 
 test("private scorer packets stay outside arm homes and config uses the actual packet owner", async () => {

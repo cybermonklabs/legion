@@ -10,7 +10,7 @@ import {
   optionalString,
   stringArg,
 } from "./context";
-import { refusalWithCode } from "./failures";
+import { dispatchAnswered, refusalWithCode } from "./failures";
 import { writeResultDetails } from "./results";
 
 function verdictArg(context: CommandContext): "approved" | "changes_requested" {
@@ -45,9 +45,12 @@ export async function reviewCommand(context: CommandContext): Promise<DispatchTo
       ...defined("reason", optionalString(args, "reason")),
     });
   } catch (error) {
-    // The description names REVIEW_VERSION_MOVED, OAUTH_SCOPE_REQUIRED and SIGN_IN_REQUIRED, and
-    // a build without the route refuses NOT_FOUND, so the code reaches the caller.
-    throw refusalWithCode(error);
+    throw refusalWithCode(
+      error,
+      dispatchAnswered(error, 409) && error.code === "REVIEW_VERSION_MOVED"
+        ? "Read the requested document version again, rejudge it, and review that version; nothing was recorded."
+        : ""
+    );
   }
   const readOwner =
     resolved.issue === undefined

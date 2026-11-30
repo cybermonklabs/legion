@@ -96,7 +96,7 @@ function outcomeCode(error: unknown): string {
  * the file's bearer goes to `DISPATCH_URL` in the placeholder's place, and Dispatch judges it.
  * Its dry run reads the file as the call does: one that gives no credential refuses the dry run
  * with the call's line and exit 2, and one that does is named on standard error with the server
- * (`tokenFileLine`), never the token. A dry run without the flag reads no credential, as before.
+ * (`tokenFileLine`), never the token. A dry run without the flag reads no credential.
  *
  * What it prints goes into a GitHub Actions runner's log, which reads workflow commands from it,
  * so each text it did not write (an argument, a variable, an answer of the airlock proxy or of

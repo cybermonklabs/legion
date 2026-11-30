@@ -2213,8 +2213,8 @@ and a key that is not P-256 in one PKCS#8 PEM block each fail the request with a
 the setting and the file and quotes none of its bytes. Under a read-only token, a write prints
 Dispatch's refusal (`READ_ONLY_TOKEN: …`) and exits 1.
 
-Only the `dispatch` command reads the two settings: it passes `tokenFiles` to
-`sessionDispatchSettings`. Every other caller of `dispatchSettings` that finds either set, each
+Only the `dispatch` command reads the two settings, through
+`sessionCommandDispatchSettings` and `commandDispatchSettings`. Every other caller of `dispatchSettings` that finds either set, each
 plugin and its hooks included (claude-envoy, its Codex server, pi-envoy, pi-legion), turns Dispatch
 off with an error that says so, rather than writing with another credential beside them.
 
@@ -2392,3 +2392,16 @@ scope, so Dispatch refuses a credential without it `403 OAUTH_SCOPE_REQUIRED`; w
 names the ask, its issue, the person and the session Dispatch recorded, and the options and the
 text of the answer it holds. AskGate reviews the call, and the CLI asks for its marker
 (`gatedWrite`, `src/askgate-marker.ts`), as for a comment.
+
+`dispatch review` is also an AskGate-scoped write: the gate reviews its verdict and reason,
+and the marker binds the literal arguments and the bytes of `--reason-file` and `--token-file`.
+Versioned reviews currently record the owner identified by the credential, not the originating
+agent session. A displayed session in a server response is not proof that this route records it.
+
+An unreadable or empty `--token-file` operand is reported by flag name alone. The operand may be
+a credential pasted in place of a path; it is not copied into the error or the session ledger.
+
+The owner proxy requires `XDG_RUNTIME_DIR` for its single-act Dispatch token staging. Legion
+pods do not set it; supply a private runtime directory before a Dispatch act. There is no
+`/tmp` fallback. Recurring reads use the session after its owner identity matches the config,
+not a retained grant token file.
