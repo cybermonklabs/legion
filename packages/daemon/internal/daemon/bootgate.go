@@ -99,9 +99,10 @@ const (
 // machine (ProbeController), which runs the load probe alone, before any contract check, at the
 // operator's terminal. As the daemon's boot gate on the plugins every pane loads, it runs before
 // the daemon opens its store, so no pane launches until it passes, and it
-// runs under the environment a pane will have (tmux.PaneEnvironment: the allow-listed variables,
-// the XDG directories under `<state_dir>/home`), because the daemon's own HOME, profile, and XDG
-// directories are not what a pane's Oh My Pi reads. Two probes, in this order: the contract probe
+// runs under the environment a pane will have (tmux.PaneEnvironment: the daemon's own
+// environment less the names Legion owns, with the operator's `runtime.tmux` block over it),
+// because the profile and the overlays a pane's Oh My Pi reads are the operator's rather than
+// whatever this probe's own process was started with. Two probes, in this order: the contract probe
 // reads the installed pi-legion manifest and refuses a plugin that does not declare the gate's
 // contract; the load probe runs Oh My Pi the way a pane or a pod does and refuses a pi-legion it
 // did not load — installed but disabled, or not registered — or one it loaded from another root
@@ -507,8 +508,8 @@ type loaded struct {
 
 // loadedFrom is the load probe (verifyLegionPluginLoaded, boot-probes.ts), under the gate's
 // retry, and answers where the plugins loaded from: Oh My Pi, launched as a pane or a pod launches
-// it — through the launch prefix, under the gate's environment, with its XDG directories created
-// first as a spawn creates them — lists its models with the probe extension added in lane's way,
+// it — through the launch prefix, under the gate's environment — lists its models with the probe
+// extension added in lane's way,
 // and passes only when the probe saw pi-legion's load marker and no pre-split package's, saw
 // pi-envoy publishing the interface version pi-legion speaks from a manifest of its name (under
 // the lane's Envoy root, when it has one), found every task agent and skill check names (none for
@@ -518,13 +519,6 @@ type loaded struct {
 // the shipped one (killedOutcome, and verifyLegionPluginLoaded's own transient and definitive
 // rule).
 func (g pluginGate) loadedFrom(ctx context.Context, lane pluginLane, version string, check promptCheck) (loaded, error) {
-	for _, name := range []string{"XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"} {
-		if dir := g.env[name]; dir != "" {
-			if err := os.MkdirAll(dir, 0o700); err != nil {
-				return loaded{}, fmt.Errorf("%s: create the %s Oh My Pi runs under: %w", g.label(), name, err)
-			}
-		}
-	}
 	dir, probe, err := g.writeProbe("legion-plugin-probe-", pluginLoadProbe)
 	if err != nil {
 		return loaded{}, err

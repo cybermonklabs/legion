@@ -2,6 +2,7 @@ package tmux
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -35,7 +37,7 @@ func TestThePaneIsToldTheOperatorsVariablesAndOverlays(t *testing.T) {
 	if !slices.Contains(values, want) {
 		t.Errorf("a pane's pairs = %q, want %q among them", values, want)
 	}
-	order := []string{"XDG_STATE_HOME=/state/home/.local/state", "DISPATCH_PUBLIC_URL=https://dispatch.example", "LAKE_CACHE_DIR=/legion/lake-cache", "JJ_USER=legion-tester"}
+	order := []string{"PERSON_SIGNIN_TRADE=off", "DISPATCH_PUBLIC_URL=https://dispatch.example", "LAKE_CACHE_DIR=/legion/lake-cache", "JJ_USER=legion-tester"}
 	last := -1
 	for _, pair := range order {
 		at := slices.Index(values, pair)
@@ -143,7 +145,7 @@ func TestNewRefusesAPaneVariableThatMovesSessionsOrHoldsAPassword(t *testing.T) 
 			if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := readProviderKeyNames(dir, true); err == nil {
+			if _, err := readProviderKeyNames(dir, nil, true); err == nil {
 				t.Errorf("%s is told %s after the operator's variables, and a provider key may take its name", kind, name)
 			}
 		}
@@ -218,6 +220,71 @@ func TestALaunchedPaneIsToldTheOperatorsBlock(t *testing.T) {
 	for _, pair := range pairs {
 		if strings.HasPrefix(pair, "PATH=") {
 			t.Errorf("PATH rode a -e pair: %q", pair)
+		}
+	}
+}
+
+// paneEnvXDGFile is a whole legion.yaml whose `runtime.tmux` block sets the four XDG base
+// directories under a home of its own: the four lines the release notes give an operator who
+// wants their panes' plugins, profile, sessions and envoy.json where the release before this one
+// put them.
+const paneEnvXDGFile = `project: DEMO
+state_dir: /var/lib/legion
+postgres_dsn: postgres://legion@127.0.0.1:5432/legion
+projects:
+  DEMO: {}
+github_apps:
+  implement:
+    app_id: "1"
+    private_key: implement-stand-in-key
+  review:
+    app_id: "2"
+    private_key: review-stand-in-key
+runtime:
+  tmux:
+    pane_env:
+      XDG_CONFIG_HOME: /var/lib/legion/home/.config
+      XDG_CACHE_HOME: /var/lib/legion/home/.cache
+      XDG_DATA_HOME: /var/lib/legion/home/.local/share
+      XDG_STATE_HOME: /var/lib/legion/home/.local/state
+`
+
+// An operator may set any XDG base directory in `pane_env`, because the runtime sets none of
+// them itself any more (R1 point 2): the loader takes the four (config's readPaneEnv), the
+// runtime takes them at boot (checkPaneEnv, which reads runtimeOwned), and the pane the runtime
+// launches is told each one. That is how a deployment keeps the home its panes had before this
+// release.
+func TestPaneEnvMaySetXDGConfigHome(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "legion.yaml")
+	if err := os.WriteFile(file, []byte(paneEnvXDGFile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(file, func(string) string { return "" })
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	want := map[string]string{
+		"XDG_CONFIG_HOME": "/var/lib/legion/home/.config",
+		"XDG_CACHE_HOME":  "/var/lib/legion/home/.cache",
+		"XDG_DATA_HOME":   "/var/lib/legion/home/.local/share",
+		"XDG_STATE_HOME":  "/var/lib/legion/home/.local/state",
+	}
+	if !maps.Equal(cfg.Runtime.Tmux.PaneEnv, want) {
+		t.Fatalf("the loaded pane_env = %v, want %v", cfg.Runtime.Tmux.PaneEnv, want)
+	}
+	if err := checkPaneEnv(cfg.Runtime.Tmux.PaneEnv, nil); err != nil {
+		t.Fatalf("checkPaneEnv of the operator's XDG directories: %v", err)
+	}
+
+	f := newFakeServerRuntime(t, staticCredential, nil)
+	f.operatorEnv = cfg.Runtime.Tmux.PaneEnv
+	if _, err := f.Spawn(context.Background(), f.spec(t, claim.RoleTester)); err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	pairs := f.pairs(t)
+	for name, value := range want {
+		if !slices.Contains(pairs, name+"="+value) {
+			t.Errorf("the pane's pairs = %q, want %s=%s among them", pairs, name, value)
 		}
 	}
 }

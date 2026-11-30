@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -82,9 +83,13 @@ func TestParseShellEnvironmentNamesEveryEntry(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := parseShellEnvironment(tc.dump, globalTable)
+			entries, err := parseShellEnvironment(tc.dump, globalTable)
 			if err != nil {
 				t.Fatalf("parseShellEnvironment: %v", err)
+			}
+			got := make([]string, 0, len(entries))
+			for _, entry := range entries {
+				got = append(got, entry.name)
 			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("names = %q, want %q", got, tc.want)
@@ -125,103 +130,61 @@ func TestParseShellEnvironmentRefusesOtherShapesWithoutQuotingThem(t *testing.T)
 	}
 }
 
-// The pane environment is the allow-list read verbatim from the daemon's own environment, less any
-// credential-shaped name, with the four XDG base directories moved under `<state_dir>/home`
-// (environment.ts:191-294; LEGION-206 P1).
-func TestPaneEnvironment(t *testing.T) {
-	environ := []string{
-		"HOME=/home/legion",
-		"PATH=/usr/local/bin:/usr/bin",
-		"LANG=en_US.UTF-8",
-		"LC_ALL=C.UTF-8",
-		"TMUX_TMPDIR=/run/tmux",
-		"OMP_PROFILE=legion",
-		"MISE_DATA_DIR=/opt/mise",
-		"XDG_CONFIG_HOME=/home/legion/.config",
-		"XDG_RUNTIME_DIR=/run/user/1000",
-		"https_proxy=http://proxy:3128",
-		// Not on the list: a pane never sees them.
-		"DISPATCH_TOKEN=leaked",
-		"LEGION_DAEMON_URL=http://127.0.0.1:1",
-		"SSH_AUTH_SOCK=/tmp/agent",
-		"TMUX=/tmp/tmux-1000/default,1,0",
-		"OMP_SESSION_ID=01a0",
-		"ANTHROPIC_API_KEY=leaked",
-		// The daemon's own NATS seed, which no pane may hold (LEGION-279).
-		"NATS_DAEMON_NKEY_SEED=leaked",
-		"NATS_DAEMON_NKEY_SEED_FILE=/leaked/nats-daemon.seed",
-		// The file of the daemon's own NATS service token, which no pane may hold either.
-		"NATS_DAEMON_SERVICE_TOKEN_FILE=/leaked/nats-token",
-		// The operator's session bus, which the keyring behind their hawk login answers on: a
-		// tmux stage proof hands it to its model key command alone (scripts/e2e/lib/
-		// install-model-gateway.sh), never to a pane.
-		"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus",
-		"MALFORMED",
-	}
-	got := PaneEnvironment(environ, "/var/lib/legion")
-	want := map[string]string{
-		"HOME":            "/home/legion",
-		"PATH":            "/var/lib/legion/bin:/usr/local/bin:/usr/bin",
-		"LANG":            "en_US.UTF-8",
-		"LC_ALL":          "C.UTF-8",
-		"TMUX_TMPDIR":     "/run/tmux",
-		"OMP_PROFILE":     "legion",
-		"MISE_DATA_DIR":   "/opt/mise",
-		"XDG_RUNTIME_DIR": "/run/user/1000",
-		"https_proxy":     "http://proxy:3128",
-		"XDG_CONFIG_HOME": "/var/lib/legion/home/.config",
-		"XDG_CACHE_HOME":  "/var/lib/legion/home/.cache",
-		"XDG_DATA_HOME":   "/var/lib/legion/home/.local/share",
-		"XDG_STATE_HOME":  "/var/lib/legion/home/.local/state",
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("PaneEnvironment =\n%v\nwant\n%v", got, want)
-	}
-}
-
-// The launcher directory leads a pane's PATH exactly once, whatever the daemon inherited: a daemon
-// started from an agent's shell carries its predecessor's bin, and every other entry stays.
-func TestPaneEnvironmentPutsTheLauncherDirectoryFirstExactlyOnce(t *testing.T) {
-	stateDir := "/var/lib/legion"
-	bin := filepath.Join(stateDir, "bin")
-	env := PaneEnvironment([]string{
-		"PATH=" + bin + ":/usr/local/bin:" + bin + ":/usr/bin",
-	}, stateDir)
-	if got, want := env["PATH"], bin+":/usr/local/bin:/usr/bin"; got != want {
-		t.Fatalf("PATH = %q, want %q", got, want)
-	}
-	if strings.Count(env["PATH"], bin) != 1 {
-		t.Fatalf("PATH = %q carries the launcher directory more than once", env["PATH"])
-	}
-}
-
-// bun (measured: bun 1.3.14, LEGION-198) resolves its install cache at $BUN_INSTALL_CACHE_DIR if
-// set, else $BUN_INSTALL/install/cache if set, else $XDG_CACHE_HOME/.bun/install/cache if set,
-// else $HOME/.bun/install/cache — and bun hardlinks that cache's files into every worktree's
-// node_modules, so any two panes sharing one cache directory corrupt each other's node_modules on
-// a forced reinstall. Neither BUN_INSTALL nor BUN_INSTALL_CACHE_DIR is on paneEnvAllowList, and
-// PaneEnvironment always sets XDG_CACHE_HOME from stateDir (xdgDirectories), so every pane of one
-// deployment shares that deployment's own cache under its state dir — sharing within a deployment
-// is intended; the isolation this locks is between deployments — even when the daemon's own
-// environment, where an operator's interactive shell sets all three for their own use, carries
-// values that would otherwise point every deployment back at the operator's one shared
-// $HOME/.bun/install/cache.
-func TestPaneEnvironmentGivesEachDeploymentItsOwnBunCache(t *testing.T) {
-	stateDir := "/var/lib/legion"
-	environ := []string{
-		"HOME=/home/ubuntu",
-		"XDG_CACHE_HOME=/home/ubuntu/.cache",
-		"BUN_INSTALL=/home/ubuntu/.bun",
-		"BUN_INSTALL_CACHE_DIR=/home/ubuntu/.bun/install/cache",
-	}
-	env := PaneEnvironment(environ, stateDir)
-	if want := filepath.Join(stateDir, "home", ".cache"); env["XDG_CACHE_HOME"] != want {
-		t.Errorf("XDG_CACHE_HOME = %q, want %q (bun's cache dir, $XDG_CACHE_HOME/.bun/install/cache, must live under the state dir)",
-			env["XDG_CACHE_HOME"], want)
-	}
-	for _, name := range []string{"BUN_INSTALL", "BUN_INSTALL_CACHE_DIR"} {
-		if _, leaked := env[name]; leaked {
-			t.Errorf("%s leaked from the daemon's own environment into the pane; it is not on paneEnvAllowList and would send bun back to the operator's own cache", name)
-		}
+// The scrub reads each entry's value as well as its name, from dumps of the tmux the pod runs
+// (3.5a), captured in a scratch directory by the command the plan's "The four kinds" section
+// gives, under an environment of their own so that no name of the machine that captured them is
+// in a fixture. The dumps hold tmux's own escapes (`$`, a backtick, `"` and `\`), a value with a
+// newline in it, a `-r` marker, which is no entry, and a session table of its own. The value of
+// a name set twice is the one the table holds.
+//
+// The last row is why the runtime reads a table as a UTF-8 client (showEnvironmentArgv): to a
+// client whose environment names no UTF-8 locale, tmux renders the newline inside MULTI as `_`,
+// so a value read from that dump is not the value, and the scrub would set it on the server as
+// the daemon's own.
+func TestParseShellEnvironmentReadsEachValueAsTmuxPrintsIt(t *testing.T) {
+	for _, tc := range []struct {
+		fixture string
+		table   envTable
+		want    []envEntry
+	}{
+		{
+			fixture: "show-environment-global-utf8.txt",
+			table:   globalTable,
+			want: []envEntry{
+				{"ESC", "a$b`c\"d\\e"},
+				{"MULTI", "l1\nl2"},
+				{"PLAIN", "v"},
+				{"PWD", "/"},
+			},
+		},
+		{
+			fixture: "show-environment-session-utf8.txt",
+			table:   sessionTable("s"),
+			want:    []envEntry{{"SESSIONONLY", "s"}},
+		},
+		{
+			fixture: "show-environment-global-c.txt",
+			table:   globalTable,
+			want: []envEntry{
+				{"ESC", "a$b`c\"d\\e"},
+				{"MULTI", "l1_l2"},
+				{"PLAIN", "v"},
+				{"PWD", "/"},
+			},
+		},
+	} {
+		t.Run(tc.fixture, func(t *testing.T) {
+			dump, err := os.ReadFile(filepath.Join("testdata", tc.fixture))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := parseShellEnvironment(string(dump), tc.table)
+			if err != nil {
+				t.Fatalf("parseShellEnvironment: %v", err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("entries = %+v, want %+v", got, tc.want)
+			}
+		})
 	}
 }

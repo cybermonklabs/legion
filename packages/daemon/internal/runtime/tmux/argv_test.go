@@ -111,16 +111,27 @@ func TestArgvMatchesTheShippedStrings(t *testing.T) {
 			},
 		},
 		{
-			// tmux.ts:131-132, tmux.test.ts:265.
+			// tmux.ts:131-132, tmux.test.ts:265, with `-u`: the dump is read for its values too.
 			name: "show-environment, the global table",
 			got:  showEnvironmentArgv(socket, globalTable),
-			want: []string{"tmux", "-L", "legion-omp", "show-environment", "-s", "-g"},
+			want: []string{"tmux", "-u", "-L", "legion-omp", "show-environment", "-s", "-g"},
 		},
 		{
 			// tmux.ts:131-132, tmux.test.ts:266.
 			name: "show-environment, the session table",
 			got:  showEnvironmentArgv(socket, sessionTable("legion-omp")),
-			want: []string{"tmux", "-L", "legion-omp", "show-environment", "-s", "-t", "legion-omp"},
+			want: []string{"tmux", "-u", "-L", "legion-omp", "show-environment", "-s", "-t", "legion-omp"},
+		},
+		{
+			name: "set-environment of the daemon's own value, the global table",
+			got:  setEnvironmentArgv(socket, globalTable, "ERRANDS_HOME", "/opt/errands"),
+			want: []string{"tmux", "-L", "legion-omp", "set-environment", "-g", "ERRANDS_HOME", "/opt/errands"},
+		},
+		{
+			// A value is a token like a name: tmux strips a trailing `;` from either (argvToken).
+			name: "set-environment of a value ending in ;",
+			got:  setEnvironmentArgv(socket, globalTable, "ERRANDS_HOME", "/opt/errands;"),
+			want: []string{"tmux", "-L", "legion-omp", "set-environment", "-g", "ERRANDS_HOME", `/opt/errands\;`},
 		},
 		{
 			// tmux.ts:156-157, tmux.test.ts:339.
@@ -135,7 +146,7 @@ func TestArgvMatchesTheShippedStrings(t *testing.T) {
 			want: []string{"tmux", "-L", "legion-omp", "set-environment", "-t", "legion-omp", "-u", "SSH_AUTH_SOCK"},
 		},
 		{
-			// tmux.ts:142-147 (nameToken), tmux.test.ts:348: tmux strips a trailing `;` from a token.
+			// tmux.ts:142-147 (argvToken), tmux.test.ts:348: tmux strips a trailing `;` from a token.
 			name: "set-environment -u of a name ending in ;",
 			got:  unsetEnvironmentArgv(socket, globalTable, "HOME;"),
 			want: []string{"tmux", "-L", "legion-omp", "set-environment", "-g", "-u", `HOME\;`},

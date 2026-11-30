@@ -423,7 +423,7 @@ func gateUnder(t *testing.T, f fakeOmp, legion string) (pluginGate, *bytes.Buffe
 	return pluginGate{
 		env: map[string]string{
 			"HOME": home, "OMP_PROFILE": "gate", "PATH": os.Getenv("PATH"),
-			"XDG_DATA_HOME": filepath.Join(home, "state", "home", ".local", "share"),
+			"XDG_DATA_HOME": filepath.Join(home, ".local", "share"),
 		},
 		workDir:    t.TempDir(),
 		invocation: f.invocation,
@@ -590,9 +590,6 @@ func TestTheLoadProbeRunsWhatAPaneRunsAndPassesOnTheLoadedMarker(t *testing.T) {
 	}
 	if _, set := env["LEGION_DAEMON_ONLY_SECRET"]; set {
 		t.Error("the probe ran with a variable of the daemon's own environment")
-	}
-	if info, err := os.Stat(gate.env["XDG_DATA_HOME"]); err != nil || !info.IsDir() {
-		t.Errorf("the pane's XDG_DATA_HOME was not created before the probe: %v", err)
 	}
 }
 

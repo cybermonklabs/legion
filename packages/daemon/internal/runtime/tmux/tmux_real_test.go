@@ -628,7 +628,8 @@ func (r *rig) mustTmux(args ...string) string {
 
 // spec is a spawn spec for a claim, with a boot token minted for this launch and known to the
 // daemon, no repository — so the runtime makes the issue's own workspace (rig.workspace) — a PATH
-// distinguishable from the daemon's, and an Envoy secret.
+// distinguishable from the daemon's and led by the daemon's launcher directory, as a deployment's
+// own is (the runtime prepends nothing), and an Envoy secret.
 func (r *rig) spec(tree, issue string, role claim.Role) runtime.SpawnSpec {
 	r.t.Helper()
 	// The token is the one the claim's coordinates derive, as the daemon mints it and as
@@ -650,7 +651,7 @@ func (r *rig) spec(tree, issue string, role claim.Role) runtime.SpawnSpec {
 		Role:       role,
 		Generation: 1,
 		BootToken:  bootToken,
-		Env:        map[string]string{"PATH": "/legion-test-path-marker:" + os.Getenv("PATH")},
+		Env:        map[string]string{"PATH": filepath.Join(r.stateDir, "bin") + ":/legion-test-path-marker:" + os.Getenv("PATH")},
 		Secrets:    map[string]string{"ENVOY_TOKEN": "envoy-" + randomHex(r.t, 8), "NATS_NKEY_SEED": "SU" + randomHex(r.t, 8)},
 		Prompt: runtime.PromptParts{
 			RolePromptPaths:            []string{r.rolePrompt},
@@ -1012,17 +1013,14 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	env := procEnviron(t, omp)
 	secrets := filepath.Join(r.stateDir, "secrets")
 	for name, want := range map[string]string{
-		"PATH":                   filepath.Join(r.stateDir, "bin") + ":" + spec.Env["PATH"],
+		"PATH":                   spec.Env["PATH"],
 		"GH_CONFIG_DIR":          filepath.Join(secrets, string(spec.Claim)+"-gh", "acme"),
 		"LEGION_GH_OWNERS_DIR":   filepath.Join(secrets, string(spec.Claim)+"-gh"),
 		"LEGION_GH_PATH":         fakeGH,
 		"GH_TOKEN":               "",
 		"GITHUB_TOKEN":           "",
 		"GH_HOST":                "",
-		"XDG_CONFIG_HOME":        filepath.Join(r.stateDir, "home", ".config"),
-		"XDG_CACHE_HOME":         filepath.Join(r.stateDir, "home", ".cache"),
-		"XDG_DATA_HOME":          filepath.Join(r.stateDir, "home", ".local", "share"),
-		"XDG_STATE_HOME":         filepath.Join(r.stateDir, "home", ".local", "state"),
+		"PERSON_SIGNIN_TRADE":    "off",
 		"LEGION_TREE":            "LEGION-1",
 		"LEGION_ISSUE":           "LEGION-1",
 		"LEGION_ROLE":            "architect",
@@ -1528,8 +1526,9 @@ func TestRealTmuxUncertainOnABrokenSocket(t *testing.T) {
 }
 
 // The scrub removes what the pane environment does not carry — including a multi-line value set
-// the way tmux prints raw to a UTF-8 client — and keeps every allow-listed name.
-func TestRealTmuxScrubRemovesAPlantedVariableAndKeepsTheAllowList(t *testing.T) {
+// the way tmux prints raw to a UTF-8 client — and leaves the whole pane environment on the
+// server, each name at the value the daemon holds.
+func TestRealTmuxScrubRemovesAPlantedVariableAndKeepsThePaneEnvironment(t *testing.T) {
 	r := newRig(t)
 	ctx := testwait.Context(t)
 	loc, err := r.rt.Spawn(ctx, r.spec("LEGION-5", "LEGION-5", claim.RoleArchitect))
@@ -1540,10 +1539,6 @@ func TestRealTmuxScrubRemovesAPlantedVariableAndKeepsTheAllowList(t *testing.T) 
 	r.mustTmux("set-environment", "-g", "PLANTED_TOKEN", "stale-secret")
 	r.mustTmux("set-environment", "-g", "PLANTED_PEM", "-----BEGIN KEY-----\nMIIabc=\nHOME;=x\n\"; export HOME;\n-----END KEY-----")
 	r.mustTmux("set-environment", "-t", session, "SSH_AUTH_SOCK", "/tmp/agent.sock")
-	globalsBefore, _, err := r.rt.environmentNames(ctx, globalTable)
-	if err != nil {
-		t.Fatalf("read the global table: %v", err)
-	}
 
 	removed, err := r.rt.ScrubServerEnvironment(ctx)
 	if err != nil {
@@ -1555,39 +1550,106 @@ func TestRealTmuxScrubRemovesAPlantedVariableAndKeepsTheAllowList(t *testing.T) 
 		}
 	}
 	for _, name := range removed {
-		if _, allowed := r.rt.paneEnv[name]; allowed {
-			t.Errorf("the scrub removed allow-listed %s", name)
+		if _, carried := r.rt.paneEnv[name]; carried {
+			t.Errorf("the scrub removed %s, which the pane environment carries", name)
 		}
 	}
-	globals, _, err := r.rt.environmentNames(ctx, globalTable)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range globals {
-		if _, allowed := r.rt.paneEnv[name]; !allowed && !tmuxOwnGlobals[name] {
+	globals := environmentOf(t, r.rt, globalTable)
+	for name := range globals {
+		if _, carried := r.rt.paneEnv[name]; !carried && !tmuxOwnGlobals[name] {
 			t.Errorf("the global table still holds %s", name)
 		}
 	}
-	for _, name := range globalsBefore {
-		if _, allowed := r.rt.paneEnv[name]; allowed && !slices.Contains(globals, name) {
-			t.Errorf("the scrub lost allow-listed %s", name)
+	for name, want := range r.rt.paneEnv {
+		if got, there := globals[name]; !there || got != want {
+			t.Errorf("the global table holds %s = %q (set %v) after the scrub, want the daemon's own value", name, got, there)
 		}
 	}
-	for _, name := range []string{"HOME", "PATH", "XDG_CONFIG_HOME"} {
-		if !slices.Contains(globals, name) {
-			t.Errorf("the global table lacks allow-listed %s after the scrub", name)
-		}
-	}
-	sessionNames, _, err := r.rt.environmentNames(ctx, sessionTable(session))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if slices.Contains(sessionNames, "SSH_AUTH_SOCK") {
+	if _, there := environmentOf(t, r.rt, sessionTable(session))["SSH_AUTH_SOCK"]; there {
 		t.Errorf("the session table still holds SSH_AUTH_SOCK")
 	}
 	if obs := probe(t, r.rt, loc); obs.Kind != runtime.Alive {
 		t.Errorf("the pane did not survive the scrub: %+v", obs)
 	}
+}
+
+// A server the daemon finds already running was forked under another environment: an earlier
+// daemon's, or an operator's. The scrub settles both its tables on this daemon's pane
+// environment — a stale name and a credential-shaped one go, a name this daemon holds and the
+// server never had arrives, a name whose value this daemon has since changed is set to the
+// current one, and a session-table entry that would hide that value goes — so no pane opened
+// afterwards inherits what the server was forked with (R2).
+func TestRealTmuxScrubSetsCurrentValuesAndRemovesStaleNames(t *testing.T) {
+	const stale, current, ledger = "/opt/errands/old", "/opt/errands/now", "/opt/errands/ledger"
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	// This daemon's own environment, which is its panes': small, so the scrub's work is the
+	// rows below and not the pod's own hundred variables. TMUX_TMPDIR and HOME are the rig's,
+	// since every tmux client the runtime starts runs under the pane environment.
+	rt := r.newRuntime(func(o *Options) {
+		o.Environ = []string{
+			"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(r.dir, "home"), "TMUX_TMPDIR=" + r.dir,
+			"ERRANDS_HOME=" + current, "ERRANDS_LEDGER=" + ledger,
+		}
+	})
+	// The server is forked here rather than by a launch, under an environment of its own: an
+	// earlier daemon's, which held a stale value, a name this one does not carry, a
+	// credential-shaped one its allow-list let through, and nothing of ERRANDS_LEDGER.
+	forked := []string{
+		"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(r.dir, "home"), "TMUX_TMPDIR=" + r.dir,
+		"ERRANDS_HOME=" + stale, "ERRANDS_SCRATCH=/opt/errands/scratch", "ERRANDS_TOKEN=planted",
+	}
+	session := rt.Socket()
+	fork := exec.Command("tmux", "-f", "/dev/null", "-L", session, "new-session", "-d", "-s", session, "sleep 300")
+	fork.Env = forked
+	if out, err := fork.CombinedOutput(); err != nil {
+		t.Fatalf("fork a server under an older environment: %v: %s", err, out)
+	}
+	// A session-table entry of a name the pane environment carries: it outranks the global
+	// table, so a pane would read it rather than the value the scrub sets below.
+	r.mustTmux("set-environment", "-t", session, "ERRANDS_HOME", "/opt/errands/session")
+
+	removed, err := rt.ScrubServerEnvironment(ctx)
+	if err != nil {
+		t.Fatalf("ScrubServerEnvironment: %v", err)
+	}
+
+	for _, name := range []string{"ERRANDS_SCRATCH", "ERRANDS_TOKEN"} {
+		if !slices.Contains(removed, name) {
+			t.Errorf("the scrub did not remove %s (removed %q)", name, removed)
+		}
+	}
+	globals := environmentOf(t, rt, globalTable)
+	for name, want := range map[string]string{"ERRANDS_HOME": current, "ERRANDS_LEDGER": ledger} {
+		if got := globals[name]; got != want {
+			t.Errorf("the global table holds %s = %q after the scrub, want the daemon's own %q", name, got, want)
+		}
+	}
+	for _, name := range []string{"ERRANDS_SCRATCH", "ERRANDS_TOKEN"} {
+		if value, there := globals[name]; there {
+			t.Errorf("the global table still holds %s = %q", name, value)
+		}
+	}
+	if value, there := environmentOf(t, rt, sessionTable(session))["ERRANDS_HOME"]; there {
+		t.Errorf("the session table still holds ERRANDS_HOME = %q, which outranks the daemon's own value", value)
+	}
+}
+
+// environmentOf is one table of the runtime's server as the runtime reads it, by name.
+func environmentOf(t *testing.T, rt *Runtime, table envTable) map[string]string {
+	t.Helper()
+	entries, present, err := rt.environmentEntries(testwait.Context(t), table)
+	if err != nil {
+		t.Fatalf("read the %s table: %v", table, err)
+	}
+	if !present {
+		t.Fatalf("there is no %s table to read", table)
+	}
+	held := make(map[string]string, len(entries))
+	for _, entry := range entries {
+		held[entry.name] = entry.value
+	}
+	return held
 }
 
 // A crash between new-window creating its pane and the daemon recording that pane's locator leaves
@@ -1860,7 +1922,7 @@ func TestRealTmuxVerifiesAPaneByItsConfiguredHarnessesMarkers(t *testing.T) {
 	env := procEnviron(t, descendant(t, pid, "sleep"))
 	secrets := filepath.Join(r.stateDir, "secrets")
 	for name, want := range map[string]string{
-		"PATH":                 filepath.Join(r.stateDir, "bin") + ":" + spec.Env["PATH"],
+		"PATH":                 spec.Env["PATH"],
 		"GH_CONFIG_DIR":        filepath.Join(secrets, string(spec.Claim)+"-gh", "acme"),
 		"LEGION_GH_OWNERS_DIR": filepath.Join(secrets, string(spec.Claim)+"-gh"),
 		"LEGION_GH_PATH":       fakeGH,
@@ -1912,9 +1974,12 @@ func (m markedLauncher) SessionsDir(runtime.SpawnSpec, Host, map[string]string, 
 
 // A provider key reaches a pane's OMP as the daemon resolved it at boot — the secretsd key's value
 // under the variable OMP reads, through the daemon-held file the real shim is pointed at — and
-// reaches nothing else: not the shim's own environment, not under the secretsd key's own name, and
-// no pane ever sees the secret store's config or age identity, even when the daemon's own
-// environment names them.
+// reaches nothing else: not the shim's own environment, and not under the secretsd key's own name.
+// No pane holds the age identity the secret store decrypts with, by value or by pointer, since
+// each such name is credential-shaped (runtime.IsSecretLikeName). The store's own configuration
+// is the operator's variable and reaches a pane as the rest of the operator's environment does;
+// what keeps a pane out of the store is that `secrets` there has no terminal and no session
+// token, which is why `omp_launch_prefix` refuses it (config's readLaunchPrefix).
 func TestRealTmuxProviderKeysReachOMPAndNothingElse(t *testing.T) {
 	r := newRig(t)
 	ctx := testwait.Context(t)
@@ -1960,7 +2025,7 @@ func TestRealTmuxProviderKeysReachOMPAndNothingElse(t *testing.T) {
 		t.Errorf("the shim's own environment carries the provider key; only OMP's may")
 	}
 	for _, env := range []map[string]string{ompEnv, shimEnv} {
-		for _, name := range []string{"SOPS_AGE_KEY_FILE", "SOPS_AGE_KEY", "SECRETSD_CONFIG"} {
+		for _, name := range []string{"SOPS_AGE_KEY_FILE", "SOPS_AGE_KEY"} {
 			if _, ok := env[name]; ok {
 				t.Errorf("a pane process carries %s", name)
 			}
@@ -1971,8 +2036,8 @@ func TestRealTmuxProviderKeysReachOMPAndNothingElse(t *testing.T) {
 			}
 		}
 	}
-	if _, err := os.Stat(filepath.Join(ompEnv["XDG_CONFIG_HOME"], "sops", "age", "keys.txt")); !os.IsNotExist(err) {
-		t.Errorf("an age identity is readable under the pane's XDG_CONFIG_HOME (stat: %v)", err)
+	if _, carried := ompEnv["SECRETSD_CONFIG"]; !carried {
+		t.Errorf("OMP's environment carries no SECRETSD_CONFIG, which it inherits from the daemon as any variable of the operator's own")
 	}
 	flagged := false
 	for _, argv := range r.recorded() {
@@ -2122,7 +2187,7 @@ func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 		}
 	}
 	spec := r.spec("LEGION-10", "LEGION-10", claim.RoleArchitect)
-	spec.Env["PATH"] = decoy + ":" + os.Getenv("PATH")
+	spec.Env["PATH"] = filepath.Join(r.stateDir, "bin") + ":" + decoy + ":" + os.Getenv("PATH")
 
 	loc, err := r.rt.Spawn(ctx, spec)
 	if err != nil {
@@ -2132,9 +2197,8 @@ func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 	env := procEnviron(t, descendant(t, panePid(t, loc), "omp"))
 	bin := filepath.Join(r.stateDir, "bin")
 	launcher := filepath.Join(bin, "legion")
-	want := bin + ":" + spec.Env["PATH"]
-	if env["PATH"] != want {
-		t.Fatalf("OMP's PATH = %q, want %q", env["PATH"], want)
+	if env["PATH"] != spec.Env["PATH"] {
+		t.Fatalf("OMP's PATH = %q, want %q", env["PATH"], spec.Env["PATH"])
 	}
 	// The pane's own PUBLIC_LEAK_CHECK is the check the daemon resolved on its machine through
 	// the pointer file, the route a real operator's box takes: the runtime told it, nothing of
@@ -2179,7 +2243,7 @@ func TestRealTmuxAPanesGitWrapperTrailsACommit(t *testing.T) {
 	r := newRig(t)
 	git := fixturegit.CompiledGit(t)
 	spec := r.spec("LEGION-11", "LEGION-11", claim.RoleArchitect)
-	spec.Env["PATH"] = filepath.Dir(git) + ":" + spec.Env["PATH"]
+	spec.Env["PATH"] = filepath.Join(r.stateDir, "bin") + ":" + filepath.Dir(git) + ":" + os.Getenv("PATH")
 	if err := workerbin.Install(r.stateDir, r.legion, spec.Env["PATH"]); err != nil {
 		t.Fatalf("workerbin.Install: %v", err)
 	}
@@ -2190,8 +2254,8 @@ func TestRealTmuxAPanesGitWrapperTrailsACommit(t *testing.T) {
 	r.daemon.awaitReady(t, spec.BootToken)
 	env := procEnviron(t, descendant(t, panePid(t, loc), "omp"))
 	bin := filepath.Join(r.stateDir, "bin")
-	if want := bin + ":" + spec.Env["PATH"]; env["PATH"] != want || env["LEGION_ROLE"] != "architect" {
-		t.Fatalf("OMP's PATH = %q and LEGION_ROLE = %q, want %q and architect", env["PATH"], env["LEGION_ROLE"], want)
+	if env["PATH"] != spec.Env["PATH"] || env["LEGION_ROLE"] != "architect" {
+		t.Fatalf("OMP's PATH = %q and LEGION_ROLE = %q, want %q and architect", env["PATH"], env["LEGION_ROLE"], spec.Env["PATH"])
 	}
 	repo := filepath.Join(t.TempDir(), "repo")
 	fixturegit.Isolated(t, t.TempDir()).Run(t.TempDir(), append([]string{git}, fixturegit.InitWorkTree(repo, "")[1:]...)...)

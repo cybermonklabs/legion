@@ -66,15 +66,34 @@ var runtimeOwned = map[string]bool{
 	"LEGION_TREE": true, "LEGION_ISSUE": true, "LEGION_ISSUE_TRAILER": true, "LEGION_ROLE": true,
 	"LEGION_GENERATION": true, "LEGION_PROJECT": true, "LEGION_DAEMON_URL": true,
 	"LEGION_STATE_DIR": true, "LEGION_WORKSPACE": true, "ENVOY_NATS_URL": true, "ENVOY_URL": true,
-	"GIT_TERMINAL_PROMPT": true, "XDG_CONFIG_HOME": true, "XDG_CACHE_HOME": true, "XDG_DATA_HOME": true,
-	"XDG_STATE_HOME": true, "LEGION_BOOT_TOKEN_FILE": true, "DISPATCH_URL": true, "DISPATCH_TOKEN_FILE": true,
+	"GIT_TERMINAL_PROMPT": true, "LEGION_BOOT_TOKEN_FILE": true,
+	"DISPATCH_URL": true, "DISPATCH_TOKEN_FILE": true,
 	"GH_CONFIG_DIR": true, "GH_TOKEN": true, "GITHUB_TOKEN": true, "GH_HOST": true,
 	"LEGION_GH_OWNERS_DIR": true, "LEGION_GH_PATH": true,
 	"PI_SHELL_PREFIX": true, "PI_CONFIG_FILES": true,
+	// The person sign-in trade, off on every pane (personTradeVariable).
+	personTradeVariable: true,
 	// The deployment's manifest digest (Options.LeakCheckManifestSHA256), told where the deployment names a shared
 	// leak check: the daemon's setting alone, so no operator's pane variable and no spec moves it.
 	leakguard.CheckerVar: true,
 }
+
+// personTradeVariable holds a pane off the person sign-in an operator made on this machine: the
+// TypeScript client reads it (cipher-client's signins.ts, PERSON_TRADE_VAR) and under `off`
+// trades this machine's own identity even where a sign-in record is there to be found. A pane
+// inherits the operator's HOME and XDG_STATE_HOME, where that record lives, so without this a
+// pane would act in Dispatch as the person who signed in. `legion controller start` sets the same
+// variable for the same reason (cmd/legion/controller.go's controllerPersonTradeVar).
+const personTradeVariable = "PERSON_SIGNIN_TRADE"
+
+// personTradeOff is that variable's one value: unset or blank leaves the person trade on, and
+// any other value fails every broker call of the process that carries it.
+const personTradeOff = "off"
+
+// emptiedGHVariables are the three variables a pane with a gh bundle is told as the empty value,
+// which gh ignores: a token or a host in the daemon's own environment would otherwise outrank the
+// bundle's files (panePairs, VariablesTheRuntimeEmpties).
+var emptiedGHVariables = []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_HOST"}
 
 // controllerOwned are the variables a controller pane is told in place of a tree pane's
 // LEGION_TREE, LEGION_ISSUE, LEGION_ISSUE_TRAILER and LEGION_WORKSPACE: the controller marker the
@@ -280,8 +299,9 @@ type PaneInputs struct {
 // PI_CONFIG_FILES, the operator's overlays, then the role's own, then the
 // overlays of each arm this pane's unit was drawn into, in the order the project's file declares
 // the experiments, and nothing of Legion's own, which names no
-// settings overlay at all — empty where none of the three names one), the
-// four XDG base directories under `<state_dir>/home`, PUBLIC_LEAK_CHECK where the daemon
+// settings overlay at all — empty where none of the three names one), PERSON_SIGNIN_TRADE=off,
+// which holds the pane off the person sign-in of the operator whose HOME it
+// inherits (personTradeVariable), PUBLIC_LEAK_CHECK where the daemon
 // resolved a shared public leak check on its own machine (LeakCheck) and nothing where it
 // resolved none, the deployment's manifest digest where it names one (LeakCheckManifestSHA256), the operator's
 // pane variables sorted, less the composed one (composed), then
@@ -289,7 +309,9 @@ type PaneInputs struct {
 // and role written after them (runtime.SpendResourceAttributes), so a pane's attributes name the
 // issue it serves, then the
 // spec's own variables sorted, then a `<NAME>_FILE` pointer per secret file. PATH is never among
-// them — tmux would replace it (LEGION-91) — and neither is any secret's value. No other tool path
+// them — tmux would replace it (LEGION-91) — and neither is any secret's value. No XDG base
+// directory is among them either: a pane reads the operator's own, as it reads the rest of the
+// daemon's environment (PaneEnvironment). No other tool path
 // is told: a pane's jj and its git are the launcher directory's jj and git wrappers where
 // workerbin.Install writes each, and the first jj and the first git on that PATH otherwise.
 //
@@ -335,18 +357,16 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 	}
 	if in.GHOwnersDir != "" {
 		add("GH_CONFIG_DIR", ghconfig.Dir(in.GHOwnersDir, in.GHDefault))
-		add("GH_TOKEN", "")
-		add("GITHUB_TOKEN", "")
-		add("GH_HOST", "")
+		for _, name := range emptiedGHVariables {
+			add(name, "")
+		}
 		add("LEGION_GH_OWNERS_DIR", in.GHOwnersDir)
 		add("LEGION_GH_PATH", in.GH)
 	}
 	add("PI_SHELL_PREFIX", shellprefix.For(workerbin.LauncherDir(in.StateDir)))
 	add("PI_CONFIG_FILES", strings.Join(slices.Concat(in.PiConfigFiles, in.RoleConfigFiles, runtime.VariantOverlays(in.Variants)), ":"))
 	add("GIT_TERMINAL_PROMPT", "0")
-	for _, dir := range xdgDirectories(in.StateDir) {
-		add(dir[0], dir[1])
-	}
+	add(personTradeVariable, personTradeOff)
 	if in.LeakCheck != "" {
 		add(leakguard.CheckVar, in.LeakCheck)
 	}
@@ -375,25 +395,13 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 	return pairs
 }
 
-// makePaneHome makes the four XDG base directories every pane is told, under the daemon's home.
-func makePaneHome(stateDir string) error {
-	for _, dir := range xdgDirectories(stateDir) {
-		if err := os.MkdirAll(dir[1], 0o700); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // PaneVariables is a launch's environment without the launch, for a process this runtime does not
 // start that must be told exactly what a pane is: the rigs under packages/pi-legion/scripts, which
-// run Oh My Pi under it. It makes the pane's home as a launch does (makePaneHome), then returns the
-// variables panePairs tells a pane for spec, NAME=value in their order, files being the secret
-// files they point at.
+// run Oh My Pi under it. It returns the variables panePairs tells a pane for spec, NAME=value in
+// their order, files being the secret files they point at. The error is the signature's, kept
+// because the rigs call this function against older checkouts of this module as well as this one;
+// nothing here can fail any more, now that the runtime makes no directory for a pane.
 func PaneVariables(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile) ([]string, error) {
-	if err := makePaneHome(in.StateDir); err != nil {
-		return nil, err
-	}
 	pairs := panePairs(spec, in, files)
 	variables := make([]string, 0, len(pairs)/2)
 	for i := 1; i < len(pairs); i += 2 {
@@ -628,9 +636,6 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		// and no id.
 		spec.ResumeSessionFile, spec.ResumeSession = found, ""
 	}
-	if err := makePaneHome(r.stateDir); err != nil {
-		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
-	}
 	// The credential is minted before the launch lock, since a mint is a network call every other
 	// launch would wait out; only the writes into the claim's directories wait for the refusal.
 	credential, err := r.mintGitHubCredential(ctx, spec)
@@ -654,11 +659,13 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if err != nil {
 		return runtime.Locator{}, err
 	}
+	// The pane's PATH is the spec's where it names one, else the daemon's own as the pane
+	// environment carries it. The runtime puts nothing in front of it: the operator leads their
+	// own PATH with the daemon's launcher directory, and boot refuses one that does not.
 	path := r.paneEnv["PATH"]
 	if spec.Env["PATH"] != "" {
 		path = spec.Env["PATH"]
 	}
-	path = workerbin.Path(path, r.stateDir)
 	inner, backendPairs, err := launcher.Launch(spec, Host{StateDir: r.stateDir, Legion: r.legion}, promptFile)
 	if err != nil {
 		return runtime.Locator{}, err

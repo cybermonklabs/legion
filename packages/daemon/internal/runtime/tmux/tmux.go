@@ -62,8 +62,8 @@ type Options struct {
 	// Project names the private server: its socket, its session, and the owner marker on every
 	// window are all `legion-<Project>` (tmux.ts:8-16).
 	Project string
-	// StateDir is the daemon's state directory: the secrets live under it, and the panes' XDG base
-	// directories under its `home`.
+	// StateDir is the daemon's state directory: the secrets, the claims' gh bundles and the
+	// workspaces live under it.
 	StateDir string
 	// StreamAddress is the worker stream listener's address, `unix://<path>` or `tcp://host:port`,
 	// passed to every pane's shim as `--connect`.
@@ -76,10 +76,9 @@ type Options struct {
 	// DispatchURL and DispatchTokenFile are the configured Dispatch service and the daemon-held
 	// 0600 bearer file every pane is told as DISPATCH_URL and DISPATCH_TOKEN_FILE. Both or neither:
 	// without them, a pane's Dispatch is the one in the envoy.json of the omp profile it runs under
-	// (OMP_PROFILE, set in omp_launch_prefix). A pane in the default profile reads
-	// <state_dir>/home/.config/legion/envoy.json, since its XDG_CONFIG_HOME is under the daemon's
-	// home (xdgDirectories), never the operator's own file, so it has Dispatch only when
-	// dispatch_url is set.
+	// (OMP_PROFILE, set in omp_launch_prefix). A pane in the default profile reads the
+	// envoy.json under the XDG_CONFIG_HOME it inherits from the daemon, which is the operator's
+	// own (PaneEnvironment), so what Dispatch it reaches there is the operator's to provision.
 	DispatchURL       string
 	DispatchTokenFile string
 	// GitHubCredential is the daemon's function for a role's gh bundle (runtime.GitHubCredential):
@@ -166,8 +165,8 @@ type Options struct {
 	// Conns is the directory of agent connections (the worker stream listener): a stop's graceful
 	// half and AdoptWorkingCopy go through it.
 	Conns runtime.Conns
-	// Environ is the daemon's own environment, in os.Environ() form; os.Environ() when nil. Only
-	// the allow-listed names are used (PaneEnvironment).
+	// Environ is the daemon's own environment, in os.Environ() form; os.Environ() when nil. A
+	// pane gets it less the names Legion owns (PaneEnvironment).
 	Environ []string
 	// Executable resolves the `legion` binary a pane runs `worker-shim` from; os.Executable when
 	// nil. It is called once, by New.
@@ -213,9 +212,9 @@ type Runtime struct {
 	environ              []string
 	// ownEnviron is the daemon's own environment, as Options.Environ gave it and before
 	// PaneEnvironment made a pane's out of it: what a launch resolves the machine's shared public
-	// leak check in (resolveLeakCheck). environ above is the pane environment, which carries
-	// neither the operator's XDG_CONFIG_HOME nor any name off the allow list, so it is no
-	// environment to resolve that check in.
+	// leak check in (resolveLeakCheck). environ above is the pane environment, which carries no
+	// name Legion owns, PUBLIC_LEAK_CHECK among them, so it is no environment to resolve that
+	// check in.
 	ownEnviron []string
 	tmuxPath   string
 	legion     string
@@ -327,7 +326,7 @@ func New(opts Options) (*Runtime, error) {
 	paneEnv := PaneEnvironment(environ, opts.StateDir)
 	var providerKeys []string
 	if opts.ProviderEnvDir != "" {
-		if providerKeys, err = readProviderKeyNames(opts.ProviderEnvDir, opts.DispatchTokenFile != ""); err != nil {
+		if providerKeys, err = readProviderKeyNames(opts.ProviderEnvDir, paneEnv, opts.DispatchTokenFile != ""); err != nil {
 			return nil, err
 		}
 	}

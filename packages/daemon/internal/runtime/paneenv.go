@@ -7,16 +7,53 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 )
 
-// sessionPlacing are the variables that decide where Oh My Pi keeps the session a resume reads:
-// its config root and agent directory, under which a file session lives (PI_CONFIG_DIR,
+// SessionPlacingNames are the variables that decide where Oh My Pi keeps the session a resume
+// reads: its config root and agent directory, under which a file session lives (PI_CONFIG_DIR,
 // PI_CODING_AGENT_DIR, and OMP_CONFIG_ROOT, which from the pinned Oh My Pi on replaces the config
 // root the agent directory and file sessions live under), its session store (OMP_SESSION_STORAGE),
 // and the session database's URL, by pointer or by value (OMP_SESSION_SQL_DSN_FILE,
 // OMP_SESSION_SQL_DSN). The Sandbox runtime refuses the same names in an operator's pod, from
 // ompdirs', ompsessions' and podsafety's constants (sandbox.CheckPod), and
 // TestPaneVariableRefusalCoversTheSandboxRuntimesSessionNames holds this list to those constants:
-// ompsessions imports this package, so its names are spelled out here.
-var sessionPlacing = []string{ompdirs.ConfigRootVariable, "OMP_SESSION_SQL_DSN", "OMP_SESSION_SQL_DSN_FILE", "OMP_SESSION_STORAGE", "PI_CODING_AGENT_DIR", "PI_CONFIG_DIR"}
+// ompsessions imports this package, so its names are spelled out here. It is exported because the
+// tmux runtime keeps every one of them out of the environment a pane inherits from the daemon
+// (tmux.PaneEnvironment), where this package's own refusal reads only one name at a time.
+var SessionPlacingNames = []string{ompdirs.ConfigRootVariable, "OMP_SESSION_SQL_DSN", "OMP_SESSION_SQL_DSN_FILE", "OMP_SESSION_STORAGE", "PI_CODING_AGENT_DIR", "PI_CONFIG_DIR"}
+
+// PostgresNames are the variables the daemon's database connection reads: the 25 names pgx's
+// parseEnvSettings looks up (pgconn/config.go at v5.13.0, the version packages/daemon/go.mod
+// pins). A pane inherits none of them (tmux.PaneEnvironment): with them a pane reaches the
+// deployment's database as the daemon does, and PGPASSWORD, PGPASSFILE and PGSSLKEY are the
+// credentials of that reach.
+var PostgresNames = []string{
+	"PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD", "PGPASSFILE", "PGAPPNAME",
+	"PGCONNECT_TIMEOUT", "PGSSLMODE", "PGSSLKEY", "PGSSLCERT", "PGSSLCERTMODE", "PGSSLSNI",
+	"PGSSLROOTCERT", "PGSSLPASSWORD", "PGSSLNEGOTIATION", "PGTARGETSESSIONATTRS", "PGSERVICE",
+	"PGSERVICEFILE", "PGTZ", "PGOPTIONS", "PGMINPROTOCOLVERSION", "PGMAXPROTOCOLVERSION",
+	"PGCHANNELBINDING", "PGREQUIREAUTH",
+}
+
+// SessionIdentityNames name another agent session: the one the daemon was started from, where an
+// operator started it from an agent's shell. A pane inherits none of them
+// (tmux.PaneEnvironment), because a pane told them registers as that session and reports its
+// turns under it: ENVOY_SESSION_ID outranks a Claude Code pane's own id
+// (envoy-client's dispatch-commands/host-session.ts), and an inherited DISPATCH_SESSION_ID has
+// already emptied a pane's own (packages/pi-envoy, pr4153-dispatch-session-id-empty).
+var SessionIdentityNames = []string{
+	"DISPATCH_HOST", "DISPATCH_SESSION_ID", "DISPATCH_SESSION_TITLE", "ENVOY_ROLE_TOPICS",
+	"ENVOY_SESSION_ID", "ENVOY_SESSION_ROLE", "ENVOY_SESSION_ROLE_SESSION", "OMP_SESSION_ID",
+	"PI_SESSION_FILE", "PI_SESSION_ID",
+}
+
+// GitConfigurationNames are the variables that carry git configuration in the environment, which
+// outranks every file a repository holds and can name a credential helper. A pane inherits
+// neither them nor a name of GitConfigurationPrefixes (tmux.PaneEnvironment), for the reason
+// provisioning strips the same names from the git commands it runs (workspace's config.go).
+var GitConfigurationNames = []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"}
+
+// GitConfigurationPrefixes begin the numbered keys and values GIT_CONFIG_COUNT counts
+// (GIT_CONFIG_KEY_0, GIT_CONFIG_VALUE_0, …), which no pane inherits either.
+var GitConfigurationPrefixes = []string{"GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"}
 
 // ClaudeConfigDirVariable is the variable a Claude Code worker's own configuration directory is
 // named in, under either runtime (claudelaunch.Environment): the claim's session transcripts, MCP
@@ -81,7 +118,7 @@ var urlPassword = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s/?#@:]*:[^\s
 // value.
 func PaneVariableRefusal(name, value string) string {
 	switch {
-	case slices.Contains(sessionPlacing, name):
+	case slices.Contains(SessionPlacingNames, name):
 		return "it decides where Oh My Pi keeps the session a resume reads, which the runtime places itself"
 	case name == ClaudeConfigDirVariable || slices.Contains(ClaudeDisabledFeatures, name):
 		return "the runtime sets it on every Claude Code pane itself, after the operator's variables"
