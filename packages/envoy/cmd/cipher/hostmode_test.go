@@ -430,9 +430,7 @@ func TestRegisterExecWarnsWhenWaitedButNotEnrolled(t *testing.T) {
 
 // TestRegisterExecWithoutHelperWarnsAndStillExecs: with no helper to reach, register --exec gives
 // up once its connect patience has passed, warns that the helper is unreachable and still runs the
-// command; keep it — it is the launch-ordering case tmux-resurrect hits at boot. It runs the
-// hooked build with that patience set to 100 ms (helperPatienceEnv), so it gives up in a fraction
-// of a second.
+// command; keep it — it is the launch-ordering case tmux-resurrect hits at boot.
 func TestRegisterExecWithoutHelperWarnsAndStillExecs(t *testing.T) {
 	t.Parallel()
 	cmd := exec.Command(buildRecordingBackoff(t), "register", "--exec", "--", "sh", "-c", "echo ran")

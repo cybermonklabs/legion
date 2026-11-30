@@ -45,10 +45,9 @@ const gcloudPidName = "gcloud.pid"
 
 // gcloudOutputWait is TestGcloudSignInSignalHelper's own wait for the output a leftover child of
 // its stub gcloud holds once gcloud has exited (exec.Cmd.WaitDelay): at childWaited the stub exits
-// leaving its child, which holds gcloud's output until it is killed. The helper sets it through the
-// options its writer opens with (secretstore.WriterOptions.Run), so the childWaited row does not
-// wait runChild's childWaitDelay of a second for that output; the child is killed after the wait in
-// any case.
+// leaving its child, which holds gcloud's output until it is killed. It is short, so the
+// childWaited row does not wait runChild's childWaitDelay of a second for that output; the child
+// is killed after the wait in any case.
 const gcloudOutputWait = 20 * time.Millisecond
 
 // TestGcloudSignInSignalHelper is the process the gcloud sign-in signal rows signal: `secret list`

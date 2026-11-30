@@ -331,8 +331,12 @@ func init() {
 	}
 	virtual := false
 	if value, set := os.LookupEnv("` + backoffVirtualEnv + `"); set {
-		if value != "1" || os.Getenv("` + backoffLogEnv + `") == "" {
-			fmt.Fprintf(os.Stderr, "` + backoffVirtualEnv + `=%q: want 1, beside ` + backoffLogEnv + `\n", value)
+		if value != "1" {
+			fmt.Fprintf(os.Stderr, "` + backoffVirtualEnv + `=%q: want 1\n", value)
+			os.Exit(2)
+		}
+		if os.Getenv("` + backoffLogEnv + `") == "" {
+			fmt.Fprintln(os.Stderr, "` + backoffLogEnv + ` is not set, and ` + backoffVirtualEnv + ` needs it")
 			os.Exit(2)
 		}
 		virtual = true
