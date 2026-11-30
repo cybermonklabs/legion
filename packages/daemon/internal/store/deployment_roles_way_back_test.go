@@ -55,11 +55,12 @@ func deploymentRolesWayBackFor(t *testing.T, project string) string {
 	return strings.ReplaceAll(deploymentRolesWayBack(t), rollingBackProject, project)
 }
 
-// The release before this one, the release this rollback goes back to, is main at cafc84bebac1,
-// the main this branch last merged; the lines cited below are its. It decodes and runs each row the
-// way back leaves as main at 1917c68c619e and 167c7d3ed6e7, legion-v26.24.1 and main at
-// 41524d0dd5a8 do, but for the conflict notices it tells (record.RoleMessage.Conflict), which those
-// four do not know: a probe ran each other such row of the fixture through those four releases' own
+// The release this rollback goes back to is a release before cybermonklabs/legion#6423, whose
+// claim of an issue is on one of Legion's six alone; the lines cited below are those of main at
+// cafc84bebac1, one such release. It decodes and runs each row the way back leaves as main at
+// 1917c68c619e and 167c7d3ed6e7, legion-v26.24.1 and main at 41524d0dd5a8 do, but for the
+// conflict notices it tells (record.RoleMessage.Conflict), which those four do not know: a probe
+// ran each other such row of the fixture through those four releases' own
 // decoder and outbox executor (dispatch://INFRA-4333/artifact/way-back-probe-sh). Of a conflict
 // notice it refuses one addressed to a claim whose token ends in no role of Legion's six
 // (validateOutboxPayload, record/outbox.go:3542-3546, through claim.Token.Role:

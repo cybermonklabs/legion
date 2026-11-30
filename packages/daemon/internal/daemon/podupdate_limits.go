@@ -38,39 +38,22 @@ const (
 	limitPodUpdateRoundsPerMinute podUpdateLimit = "pod_update_rounds_per_minute"
 )
 
-// limitSetting is the number legion.yaml sets limit to, the one statement of which setting each
-// limit reads: the controller's notice of a wait the limit holds back (tellLimitHeldWait) and the
-// refusal of a request it holds back (podUpdateLimitHolds) name it beside the limit. Only a limit
-// the project sets holds an opening back (podUpdateAllowance), so a limit this daemon does not
-// know, or one the project does not set, is an error and never a number.
-func (s *supervision) limitSetting(limit podUpdateLimit) (int, error) {
-	var set *int
-	switch limit {
-	case limitPodUpdateOpenRounds:
-		set = s.cfg.PodUpdateMaxOpenRounds
-	case limitPodUpdateRoundsPerMinute:
-		set = s.cfg.PodUpdateRoundsPerMinute
-	default:
-		return 0, fmt.Errorf("%q is no limit of the project's update rounds", limit)
-	}
-	if set == nil {
-		return 0, fmt.Errorf("the project does not set %s", limit)
-	}
-	return *set, nil
-}
-
 // podUpdateHeld is one issue whose update round a limit of the project held back at this sweep.
 type podUpdateHeld struct {
 	issue string
 	limit podUpdateLimit
 }
 
-// podUpdateAllowance is how much of one limit a sweep has left, and whether the project sets
-// that limit at all: a legion.yaml that names neither key asks for no limit, which no number
-// says (config.Config's PodUpdateMaxOpenRounds).
+// podUpdateAllowance is how much of one limit a sweep has left, whether the project sets that
+// limit at all, and the number legion.yaml sets it to (set): a legion.yaml that names neither key
+// asks for no limit, which no number says (config.Config's PodUpdateMaxOpenRounds). Only a limit
+// the project sets holds an opening back (holds), so the controller's notice of a wait the limit
+// holds back (tellLimitHeldWait) and the refusal of a request it holds back (podUpdateLimitHolds)
+// name set beside the limit.
 type podUpdateAllowance struct {
 	left    int
 	limited bool
+	set     int
 }
 
 func (a podUpdateAllowance) exhausted() bool { return a.limited && a.left <= 0 }
@@ -121,22 +104,23 @@ type podUpdateOpening struct {
 	reasons string
 }
 
-// holds is whether a limit of the project holds this issue's opening back, and which limit, and
-// records the issue as waiting under the limit that did. Where both hold it back the limit on open
-// rounds is the one recorded: it is the one that will still hold the issue back at the next sweep,
-// and the one an operator reading the record has to weigh.
-func (sweep *podUpdateSweep) holds(issue string) (podUpdateLimit, bool) {
+// holds is whether a limit of the project holds this issue's opening back, which limit, and the
+// number legion.yaml sets it to, and records the issue as waiting under the limit that did. Where
+// both hold it back the limit on open rounds is the one recorded: it is the one that will still
+// hold the issue back at the next sweep, and the one an operator reading the record has to weigh.
+func (sweep *podUpdateSweep) holds(issue string) (podUpdateLimit, int, bool) {
 	var limit podUpdateLimit
+	var set int
 	switch {
 	case sweep.slots.exhausted():
-		limit = limitPodUpdateOpenRounds
+		limit, set = limitPodUpdateOpenRounds, sweep.slots.set
 	case sweep.budget.exhausted():
-		limit = limitPodUpdateRoundsPerMinute
+		limit, set = limitPodUpdateRoundsPerMinute, sweep.budget.set
 	default:
-		return "", false
+		return "", 0, false
 	}
 	sweep.waiting = append(sweep.waiting, podUpdateHeld{issue: issue, limit: limit})
-	return limit, true
+	return limit, set, true
 }
 
 // charge takes one opening that reached a worker from both limits, and names the issue it was
@@ -259,10 +243,10 @@ func (s *supervision) podUpdateSweepOf(now time.Time, byIssue map[string][]super
 				held++
 			}
 		}
-		sweep.slots = podUpdateAllowance{left: *rounds - held, limited: true}
+		sweep.slots = podUpdateAllowance{left: *rounds - held, limited: true, set: *rounds}
 	}
 	if perMinute := s.cfg.PodUpdateRoundsPerMinute; perMinute != nil {
-		sweep.budget = podUpdateAllowance{left: *perMinute, limited: true}
+		sweep.budget = podUpdateAllowance{left: *perMinute, limited: true, set: *perMinute}
 		if !opened.IsZero() && now.Sub(opened) <= podUpdateOpeningGap {
 			sweep.budget.left = 0
 		}

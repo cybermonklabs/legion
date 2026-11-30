@@ -379,6 +379,9 @@ type pauseDaemonRig struct {
 	built   *built
 	o       overrides
 	d       *daemon
+	// waitFor is the wait a test sets in place of the binary's deadline (eventually), before the
+	// boot; nil for none.
+	waitFor func(what string, holds func() bool)
 
 	mu    sync.Mutex
 	sup   *supervisor
@@ -668,7 +671,7 @@ func (r *pauseDaemonRig) applyFact(source, eventID string, fact intake.Fact) {
 func (r *pauseDaemonRig) awaitState(token claim.Token, state supervise.ClaimState, why string) supervise.Claim {
 	r.t.Helper()
 	var c supervise.Claim
-	testwait.Eventually(r.t, fmt.Sprintf("%s to be %s: %s", token, state, why), func() bool {
+	r.eventually(fmt.Sprintf("%s to be %s: %s", token, state, why), func() bool {
 		c = r.claim(token)
 		return c.State == state && r.count(`select count(*) from claims where token = $1 and state = $2`, string(token), string(state)) == 1
 	})
@@ -743,7 +746,7 @@ func (r *pauseDaemonRig) advance(d time.Duration) {
 func (r *pauseDaemonRig) awaitPasses() {
 	r.t.Helper()
 	since := r.mark()
-	testwait.Eventually(r.t, "two passes of the idle release at the clock's new moment", func() bool {
+	r.eventually("two passes of the idle release at the clock's new moment", func() bool {
 		seen := map[string]int{}
 		for _, msg := range []string{"idle release: the pod is kept", "unowned release: the pod is kept",
 			"unowned release: decided every pod of the project no claim owns"} {
@@ -768,9 +771,22 @@ func (r *pauseDaemonRig) awaitPasses() {
 func (r *pauseDaemonRig) awaitFullSweep() {
 	r.t.Helper()
 	before := len(r.rt.CallsOf("ReconcileOrphans"))
-	testwait.Eventually(r.t, "a whole pass of the daemon's sweep after this moment", func() bool {
+	r.eventually("a whole pass of the daemon's sweep after this moment", func() bool {
 		return len(r.rt.CallsOf("ReconcileOrphans")) >= before+2
 	})
+}
+
+// eventually waits until holds reports true, under the rig's own wait where the test set one
+// (waitFor), and otherwise until the binary's deadline (testwait.Eventually). The rig's waits for
+// its daemon (awaitState, awaitPasses, awaitFullSweep, makeDue, awaitLaunch, and ready through
+// awaitState) wait through it.
+func (r *pauseDaemonRig) eventually(what string, holds func() bool) {
+	r.t.Helper()
+	if r.waitFor != nil {
+		r.waitFor(what, holds)
+		return
+	}
+	testwait.Eventually(r.t, what, holds)
 }
 
 // lines is every line of the daemon's log whose message is msg, decoded.
@@ -1002,7 +1018,7 @@ func (r *pauseDaemonRig) dueNow() time.Time {
 func (r *pauseDaemonRig) makeDue(kind record.OutboxKind, issues ...string) int {
 	r.t.Helper()
 	of := fmt.Sprintf("the %s rows of %s", kind, strings.Join(issues, ", "))
-	testwait.Eventually(r.t, "no lane to hold "+of, func() bool {
+	r.eventually("no lane to hold "+of, func() bool {
 		return r.count(`select count(*) from outbox where kind = $1 and issue = any($2) and lease_token <> ''`, string(kind), issues) == 0
 	})
 	moved, err := r.pool.Exec(r.ctx, `update outbox set next_at = least(now(), $3) - interval '1 minute' where kind = $1 and issue = any($2)`,

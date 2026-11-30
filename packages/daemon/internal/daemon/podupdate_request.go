@@ -229,7 +229,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 			"a project's pause holds the pod %s of %s: the pause kept the pod and the work on its disk for the roles it stopped, and no update round opens over it until the hold ends. The hold ends when the project is resumed with a role of the pod running, or when a role of the pod is ready again. Nothing was opened; ask again then", pod, issue)
 	}
 	if step.held != "" {
-		return refusePodUpdate(api.PodUpdateLimited, "%s", s.podUpdateLimitHolds(issue, step.held))
+		return refusePodUpdate(api.PodUpdateLimited, "%s", podUpdateLimitHolds(issue, step.held, step.heldSet))
 	}
 	if step.opened {
 		s.log.Info("supervise: the project's controller asked for the replacement of this issue's pod; its update round is posted",
@@ -333,20 +333,14 @@ func (s *supervision) podRoundRecorded(ctx context.Context, issue, round string)
 }
 
 // podUpdateLimitHolds is the sentence of a refusal a limit of the project made (requestPodUpdate),
-// naming the limit as legion.yaml names it and the number it is set to (limitSetting). A setting
-// that cannot be read leaves the number out.
-func (s *supervision) podUpdateLimitHolds(issue string, limit podUpdateLimit) string {
-	number, err := s.limitSetting(limit)
-	switch {
-	case err == nil && limit == limitPodUpdateOpenRounds:
-		return fmt.Sprintf("the project's %s (%d) holds back the update round of %s: that many issues hold an open update round now. Nothing was opened; ask again once one of those rounds ends",
-			limit, number, issue)
-	case err == nil && limit == limitPodUpdateRoundsPerMinute:
-		return fmt.Sprintf("the project's %s (%d) holds back the update round of %s: this daemon opened an update round less than a minute ago. Nothing was opened; ask again in a minute",
-			limit, number, issue)
-	default:
-		return fmt.Sprintf("the project's %s holds back the update round of %s. Nothing was opened; ask again later", limit, issue)
+// naming the limit as legion.yaml names it and number, the number it is set to
+// (podUpdateAllowance.set).
+func podUpdateLimitHolds(issue string, limit podUpdateLimit, number int) string {
+	why := "this daemon opened an update round less than a minute ago. Nothing was opened; ask again in a minute"
+	if limit == limitPodUpdateOpenRounds {
+		why = "that many issues hold an open update round now. Nothing was opened; ask again once one of those rounds ends"
 	}
+	return fmt.Sprintf("the project's %s (%d) holds back the update round of %s: %s", limit, number, issue, why)
 }
 
 // refusePodUpdate is postRequestedPodUpdate's refusal, its sentence written as format says.

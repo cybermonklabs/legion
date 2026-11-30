@@ -570,31 +570,33 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 			return nil
 		}
 	}
-	if !walkOwnsPod(group, clock.held()) {
-		// No claim records a pod, no round is open over one and no pause's hold keeps one: no
-		// drift can be read of a pod no claim records, so no round opens over it, and the walk
-		// tells nothing of it. A start that waits on the issue's live pod is its own fence's to
-		// tell, which reads the same predicate (the outbox's podlessWaitNotice).
+	ownership, pod := walkOwnsPod(group, clock.held())
+	switch ownership {
+	case walkOwnsNoPod:
+		// The walk does not own the pod (walkOwnsPod): no drift can be read of a pod no claim
+		// records, so no round opens over it, and the walk tells nothing of it. A start that waits
+		// on the issue's live pod is its own fence's to tell (the outbox's podlessWaitNotice).
 		return nil
-	}
-	pod, split := groupPod(group)
-	if split {
+	case walkOwnsSplitPods:
 		s.log.Info("supervise: the claims of this issue run in two pods; their update round waits for the replacement in flight",
 			"issue", issue)
 		return nil
-	}
-	open := openPodRound(group)
-	if pod == "" {
-		if open != "" {
-			return s.podlessRound(ctx, issue, group, open, waiting, clock)
-		}
-		// The walk owns a pod no claim records and no round is open over for the hold alone
-		// (walkOwnsPod): a start that waits on the issue's live pod still waits for that pod's
-		// round, or for its release, and while the hold of an ended pause keeps the pod neither
-		// comes, so the controller is told (tellPodlessPauseHeldWait).
+	case walkOwnsPodlessRound:
+		return s.podlessRound(ctx, issue, group, openPodRound(group), waiting, clock)
+	case walkOwnsHeldPod:
+		// A start that waits on the issue's live pod still waits for that pod's round, or for its
+		// release, and while the hold of an ended pause keeps the pod neither comes, so the
+		// controller is told (tellPodlessPauseHeldWait).
 		s.tellPodlessPauseHeldWait(ctx, issue, group, waiting, clock.holds)
 		return nil
+	case walkOwnsRecordedPod:
+		// The walk below reads the drift of the pod the claims record and decides its round.
+	default:
+		s.log.Error("supervise: walkOwnsPod answered a way of owning a pod the walk has no case for; the walk decides nothing for this issue",
+			"issue", issue, "ownership", int(ownership))
+		return nil
 	}
+	open := openPodRound(group)
 	round := supervise.PodRound(pod)
 	if open != "" && open != round {
 		// The claims record the pod that replaced the round's own, which is the evidence that the
@@ -762,7 +764,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		// A limit of the project holds the opening back (podUpdateSweep.holds), and the sweep's
 		// one line names every issue held (walkPodUpdates). Where a start or a claim waits on the
 		// pod for this round, the controller is told, once for each wait (tellLimitHeldWait).
-		s.tellLimitHeldWait(ctx, issue, pod, group, waiting, step.held, clock.now)
+		s.tellLimitHeldWait(ctx, issue, pod, group, waiting, step.held, step.heldSet, clock.now)
 	case step.opened:
 		s.log.Info(roundOpensLine, "issue", issue, "round", round, "pod", pod, "kinds", drift.reasons.Kinds(), "reasons", terms)
 	}
@@ -3579,12 +3581,14 @@ func (s *supervision) endRoundOverAGonePod(ctx context.Context, issue string, gr
 // podOpeningStep is what the opening step of an issue's pod round did (openPodUpdateUnderLimits):
 // whether a project's pause held the pod, the reasons its post carried, whether that post was a
 // new opening charged to the project's limits, and the limit that held the opening back, "" where
-// none did. An opening the pause or a limit held back posted nothing and carries no reasons.
+// none did, with the number legion.yaml sets it to (heldSet). An opening the pause or a limit held
+// back posted nothing and carries no reasons.
 type podOpeningStep struct {
 	pauseHeld bool
 	reasons   string
 	opened    bool
 	held      podUpdateLimit
+	heldSet   int
 }
 
 // openPodUpdateUnderLimits is the opening step of the pod round of an issue whose claims record no
@@ -3625,8 +3629,8 @@ func (s *supervision) openPodUpdateUnderLimits(ctx context.Context, sweep *podUp
 		s.openPodUpdate(ctx, issue, told, pod, inFlight.reasons, repository, clock)
 		return podOpeningStep{reasons: inFlight.reasons}
 	}
-	if limit, held := sweep.holds(issue); held {
-		return podOpeningStep{held: limit}
+	if limit, set, held := sweep.holds(issue); held {
+		return podOpeningStep{held: limit, heldSet: set}
 	}
 	opened := s.openPodUpdate(ctx, issue, told, pod, reasons, repository, clock)
 	if opened {
@@ -4465,25 +4469,57 @@ func openPodRound(group []supervise.Claim) string {
 	return ""
 }
 
-// walkOwnsPod is whether the walk owns the pod of the issue whose claims are group, as the walk
-// groups them (podUpdateGroups), where held is whether a project's pause holds that pod
-// (roundClock.held; the start's fence reads store.Store.PausePodHoldOf): whether
-// reconcileIssuePodUpdate decides what becomes of a wait on the pod and is the one that tells the
-// controller of it. It is the one statement of that rule, and the walk and the fence of a start
-// that waits on its pod (the outbox's podlessWaitNotice) both read it, so that no wait is told
-// twice and no notice of the fence names an end the walk does not make. The walk owns the pod
-// where a claim records it (groupPod: a process in it, or the pod a launch waits on); where the
-// claims record two pods (it logs the split and returns, and nobody is told: the claims' next
-// try records one pod again); where a round is open over a pod no claim records (openPodRound:
-// podlessRound ends the round, replaces the pod by issue, or tells of the late round or of the
-// pause's hold); and where a pause's hold keeps a pod no claim records (tellPodlessPauseHeldWait,
-// which tells nothing while the pause is open).
-func walkOwnsPod(group []supervise.Claim, held bool) bool {
-	if held || openPodRound(group) != "" {
-		return true
-	}
+// podOwnership is how the walk owns the pod of an issue, or that it does not (walkOwnsPod): the
+// one answer reconcileIssuePodUpdate switches on, naming each value in one case, and the one the
+// fence of a start that waits on the pod reads (the outbox's podlessWaitNotice tells of the wait
+// only where the walk owns no pod). The switch's default logs an answer it has no case for and
+// decides nothing, so a value added here and to walkOwnsPod alone falls into no other case.
+type podOwnership int
+
+const (
+	// walkOwnsNoPod: no claim records a pod, no round is open over one and no pause's hold keeps
+	// one. The walk decides nothing and tells nothing of the pod; the fence of a start that waits
+	// on it tells of the wait.
+	walkOwnsNoPod podOwnership = iota
+	// walkOwnsSplitPods: the claims record two pods, a replacement in flight (groupPod). The walk
+	// logs the split and returns, and nobody is told until the claims' next try records one pod
+	// again.
+	walkOwnsSplitPods
+	// walkOwnsRecordedPod: a claim records the pod, a process in it or the pod a launch waits on
+	// (groupPod). The walk reads the pod's drift and decides its round.
+	walkOwnsRecordedPod
+	// walkOwnsPodlessRound: a round is open over a pod no claim records (openPodRound).
+	// podlessRound ends the round, replaces the pod by issue, or tells of the late round or of
+	// the pause's hold.
+	walkOwnsPodlessRound
+	// walkOwnsHeldPod: a pause's hold keeps a pod no claim records, and no round is open over it.
+	// tellPodlessPauseHeldWait tells of a start that waits on the pod, and tells nothing while the
+	// pause is open.
+	walkOwnsHeldPod
+)
+
+// walkOwnsPod is how the walk owns the pod of the issue whose claims are group, as the walk groups
+// them (podUpdateGroups), where held is whether a project's pause holds that pod (roundClock.held;
+// the start's fence reads store.Store.PausePodHoldOf), and the pod the claims record, "" for any
+// ownership but walkOwnsRecordedPod. Where it owns the pod, reconcileIssuePodUpdate decides what
+// becomes of a wait on the pod and is the one that tells the controller of it. It is the one
+// statement of that rule, and the walk and the fence of a start that waits on its pod (the
+// outbox's podlessWaitNotice) both read it, so that no wait is told twice and no notice of the
+// fence names an end the walk does not make. Where more than one case holds, the first of these
+// decides: two pods, a pod a claim records, a round open over a pod no claim records, the hold.
+func walkOwnsPod(group []supervise.Claim, held bool) (podOwnership, string) {
 	pod, split := groupPod(group)
-	return pod != "" || split
+	switch {
+	case split:
+		return walkOwnsSplitPods, ""
+	case pod != "":
+		return walkOwnsRecordedPod, pod
+	case openPodRound(group) != "":
+		return walkOwnsPodlessRound, ""
+	case held:
+		return walkOwnsHeldPod, ""
+	}
+	return walkOwnsNoPod, ""
 }
 
 // roundReasons is what the round was opened for, as its claims recorded it: the one string the

@@ -5660,18 +5660,12 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 // until a start of it waits here, and the sweep then opens the round over the pod at once
 // (waitingStartDrift, runtime.DriftRoles).
 //
-// Whether the walk owns the issue's pod is one predicate, walkOwnsPod, which the walk reads as
-// well: a claim of the issue records the pod — a process in it, or a launch that waits on it
-// (podLocator, groupPod, read through the walk's own grouping, podUpdateGroups) — or the claims
-// record two pods, or a round is open over a pod no claim records (openPodRound), or a project's
-// pause holds the pod (store.Store.PausePodHoldOf). Where it owns the pod, the walk decides the
-// round by its own clock and rules, and it tells the controller what holds that round back where
-// anything is told (reconcileIssuePodUpdate: a decline, a pause's hold, the project's round
-// limits, a late round over a pod no claim records); where the claims record two pods it logs
-// and returns, and nobody is told until the claims' next try records one pod again. The fence
-// then tells nothing, so no wait is told twice and no notice of the fence can say what the walk
-// does not do. A later try that finds the walk no longer owns the pod tells what holds the wait
-// then.
+// Whether the walk owns the issue's pod is one answer, walkOwnsPod, which the walk switches on
+// (reconcileIssuePodUpdate). Where the walk owns the pod, it decides the round by its own clock
+// and rules and tells the controller what holds that round back where anything is told, so the
+// fence then tells nothing: no wait is told twice, and no notice of the fence can say what the
+// walk does not do. A later try that finds the walk no longer owns the pod tells what holds the
+// wait then.
 //
 // Where the walk does not own the pod, no update round can open over it (podlessWaitNotice).
 // Under a deployment with no idle release (idleReleases false) the idle release of a pod no claim
@@ -5718,9 +5712,9 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 // podlessWaitNotice is what the controller is told of the wait of a start of role on pod, issue's
 // pod, by the start's own fence (roleWaitsForItsPod), and nil where the fence tells nothing. The
 // issue's claims are read as the walk groups them (podUpdateGroups), with the hold a project's
-// pause has on the pod (store.Store.PausePodHoldOf), and where the walk owns the pod (walkOwnsPod:
-// a claim records it, the claims record two, a round is open over it, or the hold stands) the
-// fence tells nothing, since the walk decides the wait and tells of it where anything is told.
+// pause has on the pod (store.Store.PausePodHoldOf), and where the walk owns the pod (walkOwnsPod
+// answers other than walkOwnsNoPod) the fence tells nothing, since the walk decides the wait and
+// tells of it where anything is told.
 // Where the walk does not own the pod, no round can open: under no idle release the wait is told
 // as one nothing ends until an operator acts (podWaitWithNoReleaseWords); with the release on, a
 // decline of the pod that stands (pods.IdleDecline.Stands, read over the same claims, declineView)
@@ -5738,7 +5732,7 @@ func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim
 	if err != nil {
 		return nil, fmt.Errorf("read the pause's hold of the pod of %s for the wait of its %s: %w", issue, role, err)
 	}
-	if walkOwnsPod(group, held) {
+	if ownership, _ := walkOwnsPod(group, held); ownership != walkOwnsNoPod {
 		return nil, nil
 	}
 	if !r.idleReleases {

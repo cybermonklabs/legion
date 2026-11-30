@@ -300,6 +300,7 @@ func newLacksRoleRig(t *testing.T, idleMinutes int, claims ...func(*lacksRoleRig
 	r.pods = &lacksRoleRuntime{pauseRuntime: r.rt, pods: map[string]*lacksRolePod{}}
 	r.o.runtime = fakeRuntime(r.pods, r.built).runtime
 	r.o.orphanSweep = 200 * time.Millisecond
+	r.waitFor = r.await
 	r.issue = r.pauseDaemonRig.issue(1)
 	r.pod = r.pods.buildBeforeChecker(r.issue)
 	seeded := []supervise.Claim{r.running(r.issue, claim.RoleImplementer, supervise.StateIdle)}
@@ -365,10 +366,11 @@ func (r *lacksRoleRig) startsTheChecker(method, path string, body any) {
 	}
 }
 
-// lacksRoleBound is how long each wait of this test waits for what it waits for, as awaitTold
-// waits: a minute of the rig's sweeps, each 200 ms after the last. The cases run in parallel, so a
-// wait bounded by the binary's deadline alone (testwait.Eventually) that never sees its state
-// would fail every case beside it at that deadline, not for a reason of its own.
+// lacksRoleBound is how long each wait of this test waits for what it waits for: a minute of the
+// rig's sweeps, each 200 ms after the last. The pause rig's waits for the daemon wait under it too
+// (pauseDaemonRig.waitFor, through await). The cases run in parallel, so a wait bounded by the
+// binary's deadline alone (testwait.Eventually) that never sees its state would fail every case
+// beside it at that deadline, not for a reason of its own.
 const lacksRoleBound = time.Minute
 
 // await waits for holds at most lacksRoleBound, asking it every 100 ms, and otherwise fails the
@@ -487,14 +489,15 @@ func (r *lacksRoleRig) wantToldOnce(what string) {
 	}
 }
 
-// awaitTold waits, for a minute of sweeps, for the controller to be told of the checker's wait on
-// the rig's pod, which no round ends while what holds the round back stands.
+// awaitTold waits, for lacksRoleBound of sweeps, for the controller to be told of the checker's
+// wait on the rig's pod, which no round ends while what holds the round back stands, and
+// otherwise fails the test with where the checker's and the implementer's claims stand (standing).
 func (r *lacksRoleRig) awaitTold(what string) {
 	r.t.Helper()
-	if !testwait.Holds(time.Minute, 100*time.Millisecond, func() bool { return len(r.podWaitNotices()) > 0 }) {
+	if !testwait.Holds(lacksRoleBound, 100*time.Millisecond, func() bool { return len(r.podWaitNotices()) > 0 }) {
 		_, gone := r.pods.podOf(r.issue)
-		r.t.Fatalf("%s: a minute of sweeps told the controller nothing of the checker's wait on %s, and the wait did not end (pod taken: %t)",
-			what, r.pod, gone)
+		r.t.Fatalf("%s: %s of sweeps told the controller nothing of the checker's wait on %s, and the wait did not end (pod taken: %t); %s; %s",
+			what, lacksRoleBound, r.pod, gone, r.standing(r.checker()), r.standing(r.implementer()))
 	}
 }
 
@@ -709,12 +712,13 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 		t.Parallel()
 		r := newLacksRoleRig(t, pauseRigIdleMinutes)
 		r.advance(pauseRigIdleMinutes*time.Minute + time.Minute)
-		if !testwait.Holds(time.Minute, 100*time.Millisecond, func() bool {
+		if !testwait.Holds(lacksRoleBound, 100*time.Millisecond, func() bool {
 			_, gone := r.pods.podOf(r.issue)
 			return gone
 		}) {
 			kept := r.lines("idle release: the pod is kept")
-			t.Fatalf("the idle release did not take the pod; its last %d passes kept it: %v", min(len(kept), 3), kept[max(0, len(kept)-3):])
+			t.Fatalf("the idle release did not take the pod within %s; its last %d passes kept it: %v; %s; %s", lacksRoleBound,
+				min(len(kept), 3), kept[max(0, len(kept)-3):], r.standing(r.checker()), r.standing(r.implementer()))
 		}
 		r.startChecker()
 		r.wantCheckerStarted("the start after the idle release")
