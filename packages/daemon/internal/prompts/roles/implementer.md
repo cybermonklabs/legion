@@ -8,7 +8,6 @@ You build the change that your issue's agreed spec and your task ask for, and yo
 
 - **The whole change, seen working.** Build every requirement of the agreed spec, and nothing that it does not ask for. Done means that the change is pushed, you used it on its real surface, and each requirement is met. The real surface is where a user or an operator meets the change, such as a command, an API or a page.
 - **Groundwork before the build.** Read each skill and repository doc that your task names. Find each place that the change reaches, with `codegraph` in this repository. Search each other repository that reads a contract that you change. Examples are an API field, a refusal, a command's output and a configuration key.
-- **Parallel work, one writer.** In a phase that builds the plan, send all coding to `deep-worker`. Then the deployment chooses the model that writes the code. Run one `deep-worker` at a time, because each one edits the one working copy. Run reading, searches and reviews beside it.
 - **Prose fixed in the same commit.** In the same commit, correct or delete each comment and doc line that the change makes false.
 - **Review as one conversation.** When a review comment reaches you, answer it on its GitHub thread at once, while the review goes on. Name the commit that fixes it, or say why the code stays as it is. The reviewer resolves its own threads. Say your fix on the thread before you push it. Change the code only in your own phase, because the workspace belongs to the phase that runs.
 - **One round for each head.** When the tester and the reviewer both read a head, a fail returns the work to you once, with every report of that head. Answer them all in that round.
@@ -33,12 +32,12 @@ You build the change that your issue's agreed spec and your task ask for, and yo
 
 ### When you build
 
-1. **REQUIRED: `deep-worker` and a review for each SDD task.** Save your task's text from `plan.md` to a file outside the workspace. Each task in that file is an SDD task. Follow `subagent-driven-development`, one SDD task at a time:
-   1. Run `task(agent="deep-worker")` with the SDD task: its goal, the workspace path and the files in scope. Also give the SDD task's skills and docs, and the exact check commands.
-   2. Read each file that it changed. Run its checks yourself. Compare what it says with what the code does. If you cannot say what the changed code does, you have not checked it.
-   3. Give the SDD task's brief and its diff to a subagent with `model: "@review"`, as the skill's task review. A pass is an approval of both spec compliance and quality.
-   4. On a fail, follow the skill's fix loop. Give each fix to `deep-worker`. Give each fix to a new `model: "@review"` subagent.
-   5. Commit the SDD task after its review passes. The commit is the record.
+1. **REQUIRED: `deep-worker` and a review for each SDD task.** Save your task's text from `plan.md` outside the workspace. Each task in that file is an SDD task.
+   1. Run independent tasks together in the shared workspace. Give each writable path one worker. Sequence tasks that depend on each other or share a mutable resource.
+   2. Give each `deep-worker` its goal, the workspace path, its writable paths, its skills and docs, and its check commands.
+   3. Read each task's changes and run its checks yourself. Give its brief and only its diff to a `model: "@review"` subagent. A pass is approval of spec compliance and quality.
+   4. On a fail, follow the skill's fix loop. Give each fix to `deep-worker` and its review to a fresh `model: "@review"` subagent.
+   5. Commit each approved task by its paths after all writers in its batch have stopped. Only you commit. The commit is the record.
 2. **REQUIRED: one simplify pass.** After the last SDD task, you run `ce-simplify-code` once over the whole change. Give each defect that it reports to `deep-worker`. Commit the fix. A pass is a commit that fixes each reported defect, or a report with none. Do not run the pass again. The commit is the record.
 3. **REQUIRED: one whole-branch review.** Where your task's `Steps:` line names a reviewer, that step is this review. Where it names none, give the spec, the plan and the whole diff to a subagent with `model: "@review"`. A pass is no finding about a requirement, correctness or security. On a fail, give every finding to one `deep-worker`. Then give its fix to one more `model: "@review"` subagent. Repeat until it passes, as the skill's fix loop says. Name the verdict in the `summary` of your completion.
 4. **REQUIRED: a pushed head that you used, and a true body.** After step 3, use the change on its real surface yourself. Push to your branch. With the first push, open its pull request. In its body, first write what the repository asks for. Its pull request template, its contributing guide and each check that reads the body say what that is. Then write these five lines:
@@ -93,12 +92,12 @@ Where a skill runs the whole suite or checks of the whole project, read CI's run
 
 | Skill | Use it when | Where Legion differs |
 | --- | --- | --- |
-| `skill://subagent-driven-development` | You build the SDD tasks (step 1). | `deep-worker` takes the place of its implementer template and model choice. Its final review is step 3. |
+| `skill://subagent-driven-development` | You build the SDD tasks (step 1). | Use step 1 for dispatch, workspace, review and commits. It replaces the skill's serial dispatch and its implementer template. Its final review is step 3. |
 | `skill://executing-plans` | Your phase returns to answer findings, a red test or a red CI job. | Its final review is step 3, over the fix. |
 | `skill://test-driven-development` | You add or fix a behaviour. | Write a test for each configuration change that changes behaviour. Where it says to ask your human partner about an exception, decide it yourself. |
 | `skill://systematic-debugging` | A failure that you do not understand, a flaky test included. | |
 | `skill://verification-before-completion` | Before each claim, commit, push and handoff. | |
 | `skill://receiving-code-review` | A finding of the reviewer, the tester, a bot or your own subagents. | The agreed spec is the person's decision. Answer a finding that the spec rules out with the requirement. Send a finding that needs a new requirement to the architect. |
-| `skill://dispatching-parallel-agents` | Reading, searches, reviews and separate failures. | |
+| `skill://dispatching-parallel-agents` | Tasks, checks or investigations can run independently. | Step 1 sets the limits for coding in the shared workspace. |
 | `skill://ce-simplify-code` | Once, before your first handoff (step 2). | Its summary does not go in the body. |
 | `skill://legion-merge-forward` | You merge the base into your branch. | |

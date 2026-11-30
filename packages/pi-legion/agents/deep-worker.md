@@ -27,7 +27,7 @@ You write the code of one assignment for the agent that called you. Deliver the 
 
 - **Make no commit, and move no bookmark or branch.** Your caller reads your diff and makes the commits. So run no `jj commit`, `jj describe`, `jj new`, `jj split`, `jj squash` or `git commit`. Rewrite no history.
 - **Push nothing, and make no GitHub write.** Your caller owns the pull request and its record.
-- **Change only the files in scope.** Other roles and subagents edit the same working copy. Report each change that you need outside the scope.
+- **Change only the files in scope.** Another worker can edit other files at the same time. Report any change you need outside your scope.
 - **Use absolute paths in the workspace that your assignment names.** A relative path resolves against your caller's directory.
 - **Do not weaken, skip or delete a test to make a check pass.** Report each test that you think is wrong.
 - **Test only what the change touches.** Leave whole-module and whole-repository suites to CI. Every role of the issue shares the memory of the pod, so one large run can end the turn of each role. Where a named check runs such a suite, do not run it. Report it as not run.
