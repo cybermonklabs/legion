@@ -23,8 +23,6 @@ writes it for them. For each step, a fresh agent or the agent of an earlier step
   A change of `serves` alone changes no task.
 
 - Give the block `size`, the task's estimate: its expected working time, in minutes or hours (`45m`, `2h`, `1h30m`), never in days.
-  Write `size` only where the block schema takes a write of it: `curl -fsS "$DISPATCH_URL/api/v1/schema/blocks" | jq '{version, size: (.types[] | select(.name == "plan_task") | .attributes.size)}'` prints a `size` whose `creatable_since`, 1 where it gives none, is at most `version`.
-  Elsewhere Dispatch refuses the attribute, and with it the whole upload: leave `size` out of the block, and write a `Size: 2h` line in the task's text.
   A change of `size` alone changes no task.
 
 - This release gives each role one agent for each issue, the session that role keeps after the issue leaves the workflow too.

@@ -442,11 +442,12 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // head the merge names is final and no push from it is code on its way (classify.CodeOnItsWay). A
 // merge that names no head leaves the recorded head and its pushes.
 //
-// It then tells the architect of each open pull request of another issue that the record holds on
-// the merged pull request's branch that its base merged (tellBaseMerged, record.BaseMergedNotice;
-// validNoticeKinds says why), before the close or the pr-merged notice and in every phase, merging
-// included. It tells them once for each merge: a redelivered merge finds the pull request recorded
-// merged and tells nobody again.
+// It then tells the architect of each open pull request that the record holds on the merged pull
+// request's branch, whose issue is the daemon's own on that repository and project (tellBaseMerged,
+// through ownPullRequest), that its base merged (record.BaseMergedNotice; validNoticeKinds says
+// why), before the close or the pr-merged notice and in every phase, merging included. It tells
+// them once for each merge: a redelivered merge finds the pull request recorded merged and tells
+// nobody again.
 //
 // A merge during a parent's wait on its children leaves the held start where it stands: the
 // return from that wait reads the merge and keeps the path of a merged pull request, back to the
