@@ -66,6 +66,8 @@ type issueResponse struct {
 	ResolvedRepo           *string         `json:"resolved_repo"`
 	BlockedBy              []string        `json:"blocked_by"`
 	Claim                  *claimResponse  `json:"claim"`
+	Children               []IssueChild    `json:"children"`
+	ExternalLinks          []IssueLink     `json:"external_links"`
 }
 
 // issue is the response as Issue: Dispatch's issue detail, and the issue its PATCH answers with.
@@ -89,6 +91,8 @@ func (r issueResponse) issue() Issue {
 		BlockedBy:              r.BlockedBy,
 		Claim:                  r.Claim.claim(),
 		ClaimUnread:            r.Claim.unread(),
+		Children:               r.Children,
+		Links:                  r.ExternalLinks,
 	}
 }
 
