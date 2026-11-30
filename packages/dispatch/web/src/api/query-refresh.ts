@@ -1,4 +1,10 @@
-import { hashKey, type Query, type QueryClient, type QueryKey } from "@tanstack/react-query";
+import {
+  focusManager,
+  hashKey,
+  type Query,
+  type QueryClient,
+  type QueryKey,
+} from "@tanstack/react-query";
 
 import { ApiError } from "./client";
 import { heldAfterSearchTimeout } from "./query-client";
@@ -7,6 +13,12 @@ import { heldAfterSearchTimeout } from "./query-client";
  *  by events. */
 export function isLiveQuery(query: Pick<Query, "meta">): boolean {
   return query.meta?.live === true;
+}
+
+/** Whether a query reads GitHub (`meta.github`, `GITHUB` in `api/queries.ts`): no Dispatch event
+ *  changes its answer, so the whole-cache refresh passes it by. */
+export function isGitHubQuery(query: Pick<Query, "meta">): boolean {
+  return query.meta?.github === true;
 }
 
 /** Whether a query's last answer was a 404: the record it reads does not exist. A refresh that
@@ -30,6 +42,10 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
  *   after the event is the one shown, and the response already on its way is never discarded;
  * - a query whose last fetch began less than `MIN_REFETCH_INTERVAL_MS` ago is fetched at that
  *   start plus the interval;
+ * - while the page is hidden (TanStack's `focusManager`, which reads `visibilitychange`), no
+ *   query is fetched here and no timer is held: each keeps the fetch it owes, and the page shown
+ *   again fetches each such query once, under these same rules. This holds for every fetch this
+ *   scheduler starts, an owner's read among them;
  * - any other query is fetched now.
  *
  * When a fetch takes longer than the interval, the in-flight rule wins: the next fetch starts when
@@ -74,12 +90,15 @@ interface DeferredCheck {
 // refresh the interval holds back, and the checks waiting for the response of a fetch that is out
 // (a first load or a refetch) to land. Every entry of a hash leaves when its query is removed,
 // but for `owners`, the refresh listeners of each `ownQuery` owner, which their owners remove.
+// `unhold` is the subscription to `focusManager` held while the hidden page holds a fetch back,
+// and only then, so no client stays subscribed to the page's visibility once it owes nothing.
 interface SchedulerState {
   readonly started: Map<string, number>;
   readonly owed: Map<string, number>;
   readonly timers: Map<string, number>;
   readonly deferred: Map<string, DeferredCheck>;
   readonly owners: Map<string, Set<() => void>>;
+  unhold: (() => void) | undefined;
 }
 
 const schedulers = new WeakMap<QueryClient, SchedulerState>();
@@ -95,6 +114,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     owners: new Map(),
     started: new Map(),
     timers: new Map(),
+    unhold: undefined,
   };
   schedulers.set(queryClient, state);
   const cache = queryClient.getQueryCache();
@@ -106,7 +126,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       window.clearTimeout(state.timers.get(hash));
       state.timers.delete(hash);
       state.started.delete(hash);
-      state.owed.delete(hash);
+      forgive(state, hash);
       state.deferred.delete(hash);
       return;
     }
@@ -224,7 +244,8 @@ function owe(state: SchedulerState, query: Query, requestedAt: number): void {
   state.owed.set(hash, Math.max(state.owed.get(hash) ?? requestedAt, requestedAt));
 }
 
-/** Starts the fetch a query owes, now or once the in-flight and interval rules allow it. */
+/** Starts the fetch a query owes, now or once the in-flight, interval and hidden-page rules allow
+ *  it. */
 function drive(state: SchedulerState, queryClient: QueryClient, hash: string): void {
   const requestedAt = state.owed.get(hash);
   const query = queryClient.getQueryCache().get(hash);
@@ -234,7 +255,7 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
   const started = state.started.get(hash);
   if (started !== undefined && started > requestedAt) {
     // A fetch begun after the request already answers it, whoever started it.
-    state.owed.delete(hash);
+    forgive(state, hash);
     return;
   }
   if (query.state.fetchStatus !== "idle" || state.timers.has(hash)) {
@@ -251,8 +272,13 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
     // when it mounts. Nor is a static query fetched here, or a search whose fetch out at the
     // request answered that it ran past the server's bound (`heldAfterSearchTimeout`), which
     // fetches when the reader asks for it again.
-    state.owed.delete(hash);
+    forgive(state, hash);
     query.invalidate();
+    return;
+  }
+  if (!focusManager.isFocused()) {
+    // The page is hidden: the query keeps its debt, and the page shown again fetches it.
+    holdUntilShown(state, queryClient);
     return;
   }
   // Clamped to the interval, so a wall clock stepped backwards never holds a refresh longer.
@@ -267,8 +293,37 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
     driveAfter(state, queryClient, hash, wait);
     return;
   }
-  state.owed.delete(hash);
+  forgive(state, hash);
   void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
+}
+
+/** Subscribes, once, to the page's visibility while the hidden page holds a fetch back; the page
+ *  shown again drops the subscription and drives every query that still owes a fetch. */
+function holdUntilShown(state: SchedulerState, queryClient: QueryClient): void {
+  if (state.unhold !== undefined) {
+    return;
+  }
+  state.unhold = focusManager.subscribe((focused) => {
+    if (!focused) {
+      return;
+    }
+    state.unhold?.();
+    state.unhold = undefined;
+    for (const hash of [...state.owed.keys()]) {
+      drive(state, queryClient, hash);
+    }
+  });
+}
+
+/** Drops the fetch a query owes, and with the last one the subscription the hidden page held
+ *  (`holdUntilShown`), so no client stays subscribed to the page's visibility once it owes no
+ *  fetch. */
+function forgive(state: SchedulerState, hash: string): void {
+  state.owed.delete(hash);
+  if (state.owed.size === 0 && state.unhold !== undefined) {
+    state.unhold();
+    state.unhold = undefined;
+  }
 }
 
 /** Schedules `drive` for a query `ms` from now, holding its timer until then. */
@@ -289,8 +344,8 @@ function driveAfter(
 
 /**
  * Refreshes the queries `targets` reach, or, with no targets, every query the app holds but the
- * live-owned ones (the whole-cache refresh after a gap in the feed, or an event this build cannot
- * read), through the rules above.
+ * live-owned ones and GitHub reads (the whole-cache refresh after an incomplete replay), through
+ * the rules above.
  */
 export function refreshQueries(queryClient: QueryClient, targets?: readonly RefreshTarget[]): void {
   const state = schedulerFor(queryClient);
@@ -301,6 +356,12 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
   const reached = new Map<Query, true | RefreshCheck[]>();
   if (targets === undefined) {
     for (const query of cache.getAll()) {
+      // No Dispatch event changes GitHub's answer. Explicit refreshes, window focus and each
+      // GitHub query's own interval while the page is shown read it, rather than every incomplete
+      // replay.
+      if (isGitHubQuery(query)) {
+        continue;
+      }
       reached.set(query, true);
     }
   } else {

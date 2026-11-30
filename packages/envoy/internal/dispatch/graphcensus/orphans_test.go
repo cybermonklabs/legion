@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // orphanIssue is the issue seedOrphan writes its document on.
@@ -153,13 +154,8 @@ func TestTheOrphanSweepLosesNothingOfACreateItRacesWith(t *testing.T) {
 		t.Fatalf("commit the create: %v", err)
 	}
 	create.Release()
-	select {
-	case err := <-swept:
-		if !errors.Is(err, ErrNotOrphaned) {
-			t.Errorf("the sweep queued behind the create answered %v, want ErrNotOrphaned", err)
-		}
-	case <-time.After(lockstep.Wait):
-		t.Fatalf("the sweep did not answer within %s of the create's commit", lockstep.Wait)
+	if err := testwait.Receive(t, "the sweep's answer once the create committed", swept); !errors.Is(err, ErrNotOrphaned) {
+		t.Errorf("the sweep queued behind the create answered %v, want ErrNotOrphaned", err)
 	}
 	node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, ref)
 	if err != nil || !held || node.State != graphstore.StateLive {
@@ -304,15 +300,19 @@ func TestRowsNoPassCanWriteNeitherSpendTheBudgetNorKeepMore(t *testing.T) {
 }
 
 // A backlog of rows no pass can write - more than one batch of them - opens no transaction of the
-// pass and takes no owner lock, so a pass over it ends within its bound even while a writer holds
-// the owners' locks: 200 conversation files whose session holds white space and ORPH-1/a-md, whose
-// node is gone in project ELSEWHERE, behind an issue and an ask that hold their nodes. With issue
-// ORPH-1's owner lock held by another transaction, a pass of one batch answers no row, no More and
-// the moved row, well before the test's deadline.
+// pass and takes no owner lock, so a pass over it answers even while a writer holds the owners'
+// locks: 200 conversation files whose session holds white space and ORPH-1/a-md, whose node is
+// gone in project ELSEWHERE, behind an issue and an ask that hold their nodes. With issue ORPH-1's
+// owner lock held by another transaction, a pass of one batch, run on a connection of its own,
+// answers no row, no More and the moved row, and its backend never queues behind the held lock
+// (storetest.WaitForQueuedBehind). A pass that queued there would stay queued while the lock is
+// held, so the test reads that absence from the lock state, and not from a span of time.
 //
-// Its control is every batch written through writeObjectBatch, as before writableRows: the
-// first batch, which holds ORPH-1/a-md, queues behind the held owner lock and the pass runs out
-// the deadline.
+// Its control is writableRows without its check of the project the store holds a node in, so
+// ORPH-1/a-md is written through writeObjectBatch: its batch queues behind the held owner lock,
+// and the test fails at once, naming that lock. Writing every row through writeObjectBatch is no
+// control, because the first conversation file's refused party fails the batch before it takes a
+// lock.
 func TestABacklogOfRowsNoPassCanWriteTakesNoOwnerLock(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -352,13 +352,28 @@ func TestABacklogOfRowsNoPassCanWriteTakesNoOwnerLock(t *testing.T) {
 	if err := store.LockOwners(ctx, holder, store.IssueOwner(orphanIssue)); err != nil {
 		t.Fatalf("hold issue %s's owner lock: %v", orphanIssue, err)
 	}
-	bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	started := time.Now()
-	pass, err := WriteOwedObjectNodes(bounded, database, 1)
-	if err != nil || pass.Rows != 0 || pass.More || pass.Moved == nil {
-		t.Fatalf("a pass of one batch over the backlog answered %+v (%v) after %s, want no row, no More and the moved row, with %s's owner lock held elsewhere",
-			pass, err, time.Since(started).Round(time.Millisecond), orphanIssue)
+	passer := storetest.SingleConnection(t, database)
+	var pid uint32
+	if err := passer.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the pass's backend: %v", err)
+	}
+	type passAnswer struct {
+		pass ObjectPass
+		err  error
+	}
+	answered := make(chan passAnswer, 1)
+	go func() {
+		pass, err := WriteOwedObjectNodes(ctx, passer, 1)
+		answered <- passAnswer{pass, err}
+	}()
+	got, done := storetest.WaitForQueuedBehind(t, holder, pid, answered)
+	if !done {
+		t.Fatalf("the pass over the backlog queued behind %s's owner lock, held elsewhere, at %q: a batch of rows no pass can write took the owner lock",
+			orphanIssue, lockstep.WaitingStatement(t, database, pid))
+	}
+	if got.err != nil || got.pass.Rows != 0 || got.pass.More || got.pass.Moved == nil {
+		t.Fatalf("a pass of one batch over the backlog answered %+v (%v), want no row, no More and the moved row, with %s's owner lock held elsewhere",
+			got.pass, got.err, orphanIssue)
 	}
 }
 

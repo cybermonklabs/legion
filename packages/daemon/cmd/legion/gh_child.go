@@ -108,7 +108,8 @@ var ghChildTestEnviron []string
 // PAGER, GH_HOST, GH_ENTERPRISE_TOKEN, GITHUB_ENTERPRISE_TOKEN, GH_TELEMETRY_ENDPOINT_URL,
 // GH_TELEMETRY, DO_NOT_TRACK, GH_DEBUG, GH_FORCE_TTY, and CLAUDE_CONFIG_DIR and DOCKER_CONFIG, which
 // only `gh skills` and `gh attestation verify oci://` read and no Legion caller runs through
-// `legion gh`, among them.
+// `legion gh`, among them. A caller's GH_DEBUG is not gh's: runGhChild hands gh one of its own
+// (ghDebugValue) where it reads gh's standard error, and takes the lines it adds out of it.
 func ghChildKeeps(environ []string) func(name, value string) bool {
 	tokenChild := leakguard.TokenChildKeeps(environ, leakguard.TokenOf(environ))
 	return func(name, value string) bool { return tokenChild(name, value) || ghChildNames[name] }
