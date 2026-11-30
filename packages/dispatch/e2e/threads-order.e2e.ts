@@ -1,6 +1,8 @@
 import { INBOX_THREAD_KINDS } from "@legion/contracts";
+import { openAgents } from "./agents";
 import { listMyReplies } from "./api";
-import { inboxPane } from "./inbox-pane";
+import { drawer } from "./inbox-drawer";
+import { inboxPane, selectRow } from "./inbox-pane";
 import { holdReadMarks, replyRowId } from "./inbox-threads";
 import { expect, test } from "./test";
 import {
@@ -23,11 +25,11 @@ import { asUser } from "./users";
 /**
  * One thread order everywhere, in the surfaces that sit on the live document: a
  * document block's thread in the spec, the margin thread beside the passage it is about, with
- * the Conversation card next to it, and the Inbox's reading pane over the comment thread. That
- * thread is anchored to the spec, so the pane draws it inside the spec's live room, under its
- * block (the in-document pane, R3). An ask's own thread in the Inbox is in
- * `threads-order.stub.e2e.ts`, and the three threads both files are read over are in
- * `threads-order.ts`.
+ * the Conversation card next to it, and the Inbox's reading pane over the comment thread, with
+ * its reading view below the pane's width and the drawer's card. That thread is anchored to the
+ * spec, so the pane draws it inside the spec's live room, under its block (the in-document pane,
+ * R3). An ask's own thread in the Inbox is in `threads-order.stub.e2e.ts`, and the three threads
+ * both files are read over are in `threads-order.ts`.
  *
  * Everything here is made up: this repository is public, so nothing names a real person, host or
  * project.
@@ -137,7 +139,7 @@ test("a margin thread and the Conversation show every reply in the chosen order"
   }
 });
 
-test("the Inbox's pane reads a thread in the chosen order, and keeps it over a reload", async ({
+test("the Inbox's pane, its reading view and the drawer's card read a thread in the chosen order, and keep it over a reload", async ({
   browser,
 }) => {
   // The comment thread read through its fourth reply, so the fold holds four.
@@ -186,11 +188,35 @@ test("the Inbox's pane reads a thread in the chosen order, and keeps it over a r
 
     // Newest first: the root, the box, 6, 5, then the fold.
     await setThreadOrder(page, "newest");
+    body = await openInPane(page, id);
+    expect(
+      await verticalOrder(collapsedParts(body, 4, body.getByRole("textbox", { name: "Reply" })))
+    ).toEqual(["root", "box", "reply-6", "reply-5", "fold"]);
+
     // The choice is the reader's, kept for their browser across a reload.
     await page.reload();
     body = await openInPane(page, id);
     expect(
       await verticalOrder(collapsedParts(body, 4, body.getByRole("textbox", { name: "Reply" })))
+    ).toEqual(["root", "box", "reply-6", "reply-5", "fold"]);
+
+    // Below the pane's width the row opens in place of the list, in the same pane, and the drawer's
+    // row is its own card; both read the same way.
+    await page.setViewportSize({ height: 900, width: 1024 });
+    await page.goto("/");
+    await selectRow(page, id);
+    body = inboxPane(page).locator("[data-inbox-thread-body]");
+    await expect(page.getByTestId("inbox-reading-view")).toBeVisible();
+    expect(
+      await verticalOrder(collapsedParts(body, 4, body.getByRole("textbox", { name: "Reply" })))
+    ).toEqual(["root", "box", "reply-6", "reply-5", "fold"]);
+    // The drawer's key is bound once sign-in answers, which `openAgents` waits for.
+    await openAgents(page);
+    await page.keyboard.press("i");
+    const card = drawer(page).locator(`[data-inbox-row="${id}"] [data-inbox-thread-body]`);
+    await expect(card).toBeVisible();
+    expect(
+      await verticalOrder(collapsedParts(card, 4, card.getByRole("textbox", { name: "Reply" })))
     ).toEqual(["root", "box", "reply-6", "reply-5", "fold"]);
   } finally {
     await alice.close();
