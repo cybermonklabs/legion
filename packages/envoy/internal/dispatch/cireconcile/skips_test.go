@@ -286,11 +286,11 @@ func TestNoBucketYetNoPass(t *testing.T) {
 // about it, counted and named at WARN under the name the pass reads (splitRepo,
 // refs.SplitGitHubRepo): project defaults stored as `acme/..`, `acme/.git` and `acme/`, as a
 // write before the routes held a name to GitHub's names or direct SQL could leave them, an
-// issue's own `Zeta/..`, and the rename pair's new name `acme/...git`, which the default
+// issue's own `zeta/..`, and the rename pair's new name `acme/...git`, which the default
 // `oldco/tools` is read under.
 //
 // The negative control is splitRepo reading a name as two non-empty halves, as it did, which
-// takes `acme/..`, `acme/.git`, `Zeta/..` and `acme/...git` and asks GitHub about
+// takes `acme/..`, `acme/.git`, `zeta/..` and `acme/...git` and asks GitHub about
 // `/repos/acme/../installation`.
 func TestARefusedStoredNameIsSkippedAndNamed(t *testing.T) {
 	t.Parallel()
@@ -298,13 +298,13 @@ func TestARefusedStoredNameIsSkippedAndNamed(t *testing.T) {
 	h.seedProjectDefault("acme/..")
 	h.seedProjectDefault("acme/.git")
 	h.seedProjectDefault("acme/")
-	h.issueInRepository("Zeta/..")
+	h.issueInRepository("zeta/..")
 	h.seedRenamePair("oldco/tools", "acme/...git")
 	h.seedProjectDefault("oldco/tools")
 
 	h.pass()
 
-	refused := []string{"acme/..", "acme/.git", "acme/", "Zeta/..", "acme/...git"}
+	refused := []string{"acme/..", "acme/.git", "acme/", "zeta/..", "acme/...git"}
 	skipped := map[string]map[string]any{}
 	for _, line := range h.lines("ci reconcile skipped a repository whose name is not an owner/name GitHub allows") {
 		skipped[fmt.Sprint(line["repository"])] = line
