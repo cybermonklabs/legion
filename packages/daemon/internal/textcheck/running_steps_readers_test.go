@@ -46,6 +46,8 @@ var runningStepsReaders = map[readerSite]roleForReader{
 	{file: "internal/daemon/design_news_send.go", fn: "memberDraft.told"}: {calls: 3, tests: []string{"TestDesignNewsReachesTheRoleOfARunningDeploymentStep"}},
 	{file: "internal/daemon/idle.go", fn: "checkClaim"}: {calls: 1, tests: []string{
 		"TestAnIdleReleaseAtAStepReadsThroughTheRoleOfTheStep", "TestAStepWorkspaceDeclineReachesItsWorkerBesideAnOlderRoleClaim"}},
+	{file: "internal/daemon/issue_reads.go", fn: "issueRecords.implementing"}: {calls: 1, tests: []string{
+		"TestAMissingPullRequestIsOfTheCompletingTask", "TestAHeldTaskIsNotToldItsPullRequestIsMissing"}},
 	{file: "internal/daemon/outbox.go", fn: "outbox.heldStartRefused"}: {calls: 1, tests: []string{
 		"TestAStartRowLaunchesTheAgentOfAHeldClaimAgainOnlyWhenSomeoneDecidedIt"}},
 	{file: "internal/daemon/outbox.go", fn: "outbox.supervise"}: {calls: 1, tests: []string{"TestAStartOfAnotherStepsRoleFinishesWithoutActing"}},

@@ -21,8 +21,9 @@ import (
 // branch confirms the conflict, which R0 then decides on with the base's rules this read carries,
 // and MERGEABLE releases the first read.
 //
-// Each attempt first reads the issue and its pull request record in one transaction
-// (issueRecord), and finishes the row without reading GitHub, with one line naming why, once the
+// Each attempt first reads the issue and the record of the pull request the row names by its number,
+// whichever task's it is, in one transaction (issueRecord, issueRecords.numbered), and finishes the
+// row without reading GitHub, with one line naming why, once the
 // pull request is not open at the row's head or the record no longer holds the row's first read,
 // of that head and made at the row's FirstReadAt (conflictReadLeft): a later read already
 // confirmed or released it, a new head left it behind, or it was released and a later read of the
@@ -54,10 +55,11 @@ func (r *outbox) conflictConfirm(ctx context.Context, row record.OutboxRow, payl
 	if r.readPullRequest == nil || r.applyMergeability == nil || r.mergeStateWait == nil || r.queueMergeStateFollow == nil {
 		return errors.New("conflict confirm executor has no read of a pull request from GitHub")
 	}
-	issue, pr, err := issueRecord(ctx, r.pool, r.records, row.Issue)
+	recorded, err := issueRecord(ctx, r.pool, r.records, row.Issue, "")
 	if err != nil {
 		return err
 	}
+	issue, pr := recorded.issue, recorded.numbered(payload.Number)
 	attributes := []any{"row", row.ID, "issue", row.Issue, "pullRequest", payload.Number, "head", payload.Head}
 	if left := conflictReadLeft(issue, pr, payload); left != "" {
 		r.log.Info("outbox conflict confirm finished without a read", append(attributes, "why", left)...)
@@ -132,9 +134,7 @@ func conflictReadLeft(issue *record.Issue, pr *record.PullRequest, payload recor
 	case issue == nil:
 		return "the issue is not recorded"
 	case pr == nil:
-		return "the record holds no pull request for the issue"
-	case pr.Number != payload.Number:
-		return fmt.Sprintf("the record holds pull request #%d for the issue", pr.Number)
+		return fmt.Sprintf("the record holds no pull request #%d for the issue", payload.Number)
 	case pr.State != record.PullRequestOpen:
 		return fmt.Sprintf("the pull request is %s", pr.State)
 	case pr.HeadSHA != payload.Head:

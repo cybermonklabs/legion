@@ -809,25 +809,29 @@ func leftPhase(issue record.Issue, at phase.Phase, lingers bool) string {
 // nothing else tells anybody it is missing - the implementer's completion was applied with GitHub
 // unread, or the pull request it read was closed without merging since. The notice names the
 // issue, the repository, the branch and the handoff commit, and the topic of the implementer to
-// tell: the claim that works the implementer's step (workerClaim), which a key's agent can be,
-// not a topic spelled from the role. It says what to do. It tells nothing
+// tell: the claim that works the implementer's step of the fact's task (stepWorker), which a key's
+// agent can be, not a topic spelled from the role. It says what to do. It tells nothing
 // when the issue has left implementing, its implementer's handoff is another commit, or an open or
 // merged pull request is recorded: the read asked GitHub before the record changed, or the merge
-// told the architect (merged) and a completion moves the issue on it.
+// told the architect (merged) and a completion moves the issue on it. The fact is of the task whose
+// branch it names (issueOfPullRequest), read on that task's copy of the issue, so a held task, whose
+// copy stands held, is told nothing; the pull request that lets it move is the row of that branch,
+// the task's own.
 func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMissing) (intake.Result, error) {
-	issue, err := e.store.Issue(ctx, tx, fact.Issue)
-	if err != nil || issue == nil || issue.Phase != phase.Implementing {
+	s, ok, err := e.issueOfPullRequest(ctx, tx, record.PullRequest{Issue: fact.Issue, Repo: fact.Repo, Branch: fact.Branch})
+	if err != nil || !ok || s.issue.Phase != phase.Implementing {
 		return intake.Result{}, err
 	}
+	issue := s.issue
 	row, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleImplementer)
 	if err != nil || row.HandoffCommit != fact.HandoffCommit {
 		return intake.Result{}, err
 	}
-	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
+	pr, err := e.store.PullRequestRowOnBranch(ctx, tx, issue.Key, fact.Branch)
 	if err != nil || record.LetsImplementationMove(pr) {
 		return intake.Result{}, err
 	}
-	worker, err := e.workerClaim(ctx, tx, *issue, claim.RoleImplementer)
+	worker, err := e.stepWorker(ctx, tx, s, claim.RoleImplementer)
 	if err != nil {
 		return intake.Result{}, err
 	}
