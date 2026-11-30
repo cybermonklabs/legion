@@ -1,8 +1,7 @@
 import { createContext, type ReactNode, useContext } from "react";
 import { createPortal } from "react-dom";
 
-import type { HoldPanel } from "../../components/panel-nesting";
-import { HoldsPanels } from "../../components/usePanelDismiss";
+import { EnclosingPanel, type HoldPanel } from "../../components/panel-nesting";
 
 /** Where a phone's reading view draws parts of the open item (`PhoneReadingView`): the item's
  *  marks in its strip, and the More panel that holds the head's controls. Each element is null
@@ -35,7 +34,7 @@ export function StripMark({ children }: { children: ReactNode }): ReactNode {
  * wraps. Inside a phone's reading view the controls go into the view's More panel, and `mark` (an
  * approval's state) into its strip (`StripMark`), so the item's own words start under the strip.
  * A panel a control there opens - a Snooze's list - is More's while it stands open
- * (`HoldsPanels`). Everywhere else the head stands where the pane draws it, and `mark` is not
+ * (`EnclosingPanel`). Everywhere else the head stands where the pane draws it, and `mark` is not
  * drawn: the controls carry the same state.
  */
 export function PaneHead({ children, mark }: { children: ReactNode; mark?: ReactNode }): ReactNode {
@@ -48,9 +47,9 @@ export function PaneHead({ children, mark }: { children: ReactNode; mark?: React
       {slots.menu === null
         ? null
         : createPortal(
-            <HoldsPanels hold={slots.holdPanels}>
+            <EnclosingPanel.Provider value={slots.holdPanels}>
               <header className="flex flex-wrap items-center gap-x-3 gap-y-2">{children}</header>
-            </HoldsPanels>,
+            </EnclosingPanel.Provider>,
             slots.menu
           )}
       <StripMark>{mark}</StripMark>
