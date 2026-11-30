@@ -1,0 +1,18 @@
+# classify-go-redelivery-dropped: the rule before #6418 in redundantSettlement, with the Lean copy
+# left as it is. While a head run is open, any settlement a step of the run already holds is
+# dropped as a copy, even one a renumbered settlement of its head came between, so the settlement
+# that stands depends on where the head's push fell. Caught by the comparison (FuzzClassifyCopy,
+# seeds redelivery-push-last and renumbered). Applied with patch -p1 from a copy.
+
+--- a/packages/daemon/internal/classify/run.go
++++ b/packages/daemon/internal/classify/run.go
+@@ -203,8 +203,7 @@ func ApplyCheckSettlement(pr record.PullRequest, candidate SettlementCandidate) (record.PullRe
+ func redundantSettlement(pr record.PullRequest, settlement record.Settlement) bool {
+ 	for _, held := range pr.Run.Steps {
+ 		if held.Settlement != nil && sameSettlement(*held.Settlement, settlement) {
+-			_, changes := settle(pr, candidateOf(settlement))
+-			return !changes
++			return true
+ 		}
+ 	}
+ 	return false

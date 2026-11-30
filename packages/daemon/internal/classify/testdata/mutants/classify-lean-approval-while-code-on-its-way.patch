@@ -1,0 +1,17 @@
+# classify-lean-approval-while-code-on-its-way: the copy's approvalStands no longer reads
+# codeOnItsWay, so an approval of the head stands while a push from it is on its way, the fault
+# #4089 fixed. Caught by lake build: no_approval_stands_while_code_is_on_its_way no longer holds.
+# Applied with patch -p1 from a copy.
+
+--- a/packages/daemon/internal/classify/lean/Classify/Model.lean
++++ b/packages/daemon/internal/classify/lean/Classify/Model.lean
+@@ -1093,7 +1093,8 @@
+ 
+ /-- `ApprovalStands`. -/
+ def approvalStands (pr : PR) (reviewed : String) : Bool :=
+-  reviewed != "" && reviewed == pr.ci.head && !codeOnItsWay pr
++  -- MUTANT: an approval of the head stands whatever is on its way from it.
++  reviewed != "" && reviewed == pr.ci.head
+ 
+ /-- `ApprovalSetAside`. -/
+ def approvalSetAside (pr : PR) (reviewed : String) : Bool :=

@@ -1,0 +1,18 @@
+# classify-lean-stamps-the-wrong-commit: the copy's stampedRuns keeps the head each run's report
+# names rather than stamping it with the commit its settlement is of, so the fence can hold a CI
+# result of another commit. Caught by lake build: stampedRuns_head, the step of
+# fence_holds_only_its_heads_runs that says every run a settlement brings in is its commit's, no
+# longer holds. Applied with patch -p1 from a copy.
+
+--- a/packages/daemon/internal/classify/lean/Classify/Model.lean
++++ b/packages/daemon/internal/classify/lean/Classify/Model.lean
+@@ -366,7 +366,8 @@
+ /-- `stampedRuns`: never nil (`make`). -/
+ def stampedRuns (c : Settlement) : Slice AttemptRun :=
+   some ((items c.checkRuns).map fun r =>
+-    let r := { r with head := c.head }
++    -- MUTANT: each run keeps the head its own report names, not its settlement's commit.
++    let r := { r with head := r.head }
+     match listedConclusion c r.name with
+     | some k => { r with conclusion := k }
+     | none => if r.conclusion != runSkipped then { r with conclusion := runSucceeded } else r)

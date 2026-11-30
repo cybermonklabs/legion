@@ -1,0 +1,16 @@
+# classify-go-skipped-becomes-succeeded: the rule before #4541 in stampedRuns, with the Lean copy
+# left as it is. A run the listener's decoder took as skipped, whose name no list of its settlement
+# gives, comes into the fence succeeded. Caught by the comparison (FuzzClassifyCopy, seed
+# conclusions). Applied with patch -p1 from a copy.
+
+--- a/packages/daemon/internal/classify/settlement.go
++++ b/packages/daemon/internal/classify/settlement.go
+@@ -215,7 +215,7 @@ func stampedRuns(in SettlementCandidate) []record.AttemptRun {
+ 		run.Head = in.Head
+ 		if conclusion, listed := concluded[run.Name]; listed {
+ 			run.Conclusion = conclusion
+-		} else if run.Conclusion != record.RunSkipped {
++		} else {
+ 			run.Conclusion = record.RunSucceeded
+ 		}
+ 		runs = append(runs, run)

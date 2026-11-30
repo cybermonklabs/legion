@@ -1,0 +1,17 @@
+# classify-go-deletion-on-its-way: CodeOnItsWay reads a deletion of the branch (a push to
+# record.NoCommit) as code on its way, with the Lean copy left as it is, so an approval of the head
+# no longer stands while nothing is on its way. Caught by the comparison (FuzzClassifyCopy, seed
+# code-on-its-way, the predicates CodeOnItsWay, ApprovalStands and ApprovalSetAside). Applied with
+# patch -p1 from a copy.
+
+--- a/packages/daemon/internal/classify/decisions.go
++++ b/packages/daemon/internal/classify/decisions.go
+@@ -1214,7 +1214,7 @@
+ // the release before recorded, or a merge that names no head. That push can be the code GitHub
+ // merged, so it stays on its way, and an approval of the head it left does not stand.
+ func CodeOnItsWay(pr record.PullRequest) bool {
+-	return len(pathFrom(withoutDeletions(pr.Pushes), pr.HeadSHA, true)) > 0
++	return len(pathFrom(pr.Pushes, pr.HeadSHA, true)) > 0
+ }
+ 
+ // withoutDeletions is pushes less GitHub's deletions of the branch, the pushes to no commit

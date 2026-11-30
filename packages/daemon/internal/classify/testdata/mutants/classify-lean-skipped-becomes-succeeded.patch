@@ -1,0 +1,16 @@
+# classify-lean-skipped-becomes-succeeded: the copy's stampedRuns takes back the rule before #4541,
+# so a skipped run no list names comes into the fence succeeded. Caught by lake build:
+# a_skipped_run_no_list_names_stays_skipped no longer holds. Applied with patch -p1 from a copy.
+
+--- a/packages/daemon/internal/classify/lean/Classify/Model.lean
++++ b/packages/daemon/internal/classify/lean/Classify/Model.lean
+@@ -369,7 +369,8 @@
+     let r := { r with head := c.head }
+     match listedConclusion c r.name with
+     | some k => { r with conclusion := k }
+-    | none => if r.conclusion != runSkipped then { r with conclusion := runSucceeded } else r)
++    -- MUTANT: a run no list names succeeded, whatever the decoder took it for.
++    | none => { r with conclusion := runSucceeded })
+ 
+ /-- `byContext[status.Context] = status`. -/
+ def upsertStatus (m : List CommitStatus) (s : CommitStatus) : List CommitStatus :=

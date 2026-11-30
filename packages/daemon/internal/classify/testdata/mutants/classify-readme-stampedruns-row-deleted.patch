@@ -1,0 +1,12 @@
+# classify-readme-stampedruns-row-deleted: the README of the copy loses the row of stampedRuns, a
+# function of the fold's call tree. Caught by TestTheLeanREADMENamesEveryFunction, which names
+# stampedRuns as a function with no row. Applied with patch -p1 from a copy.
+
+--- a/packages/daemon/internal/classify/lean/README.md
++++ b/packages/daemon/internal/classify/lean/README.md
+@@ -206,5 +206,4 @@
+ | `statusNews` | settlement.go | `statusNews`, `keptCreated` | |
+ | `EffectiveOutcome` | settlement.go | `effectiveOutcome`, `CiOutcome` | |
+-| `stampedRuns` | settlement.go | `stampedRuns`, `listedConclusion` | |
+ | `mergedStatuses` | settlement.go | `mergedStatuses`, `upsertStatus`, `sortByContext`, `insertByContext` | The map, then `sort.Slice` by context over contexts that are unique. |
+ | `concludedBy` | settlement.go | `concludedBy`, `concludedNames`, `decidedOf` | |
