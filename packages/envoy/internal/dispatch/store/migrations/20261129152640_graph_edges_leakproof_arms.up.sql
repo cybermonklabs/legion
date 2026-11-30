@@ -31,19 +31,34 @@
 -- of its own after this one (20261129162727, 20261129162728, 20261129162729), so no build holds
 -- SHARE on a component table against the writes of the build before this one while both run.
 --
--- graph_edges is stated again with every arm of 20261120122700 in the same order, and one change: the
--- two arms over comments.replies_to_block tell an ask's part from a comment's block by
+-- graph_edges is stated again with every arm of 20261120122700 in the same order, and two changes.
+-- The two arms over comments.replies_to_block tell an ask's part from a comment's block by
 -- starts_with(replies_to_block, 'ask/'), which is leakproof, where they read `like 'ask/%'`, which is
 -- not. The two answer the same rows: `/` is no pattern character, and both arms test that the column
--- is not null. CREATE OR REPLACE VIEW replaces a view's options with the ones it states, so it states
--- security_invoker = on again (20261128165639), and graph_edge_links is made with it: each reads its
--- base tables under the row security of whoever reads it. The role migration's default privileges
--- give dispatch_app select on the new view, as on every relation this login creates.
+-- is not null. And the two anchored_to arms, which join an ask or a comment to the document its
+-- anchor names on an expression of the anchor (asks_anchor_artifact, comments_anchor_artifact), read
+-- through dispatch_document_anchored_asks and dispatch_document_anchored_comments, made here: a read
+-- keyed at a document's end (refs.Edges into a document, refs.ReferencedBy) reads the document by its
+-- ref_key under row security and the function finds the asks and comments anchored to it, by that
+-- document's id alone, through the expression index, which under row security no join condition
+-- keeps (form F2, plan D6 group E); each ask and comment it answers is read by its id under row
+-- security, so the arm answers the rows it answered. A read keyed at the item's end reads the item
+-- by its id and its document by artifacts_pkey: the arm computes the anchor's document id behind
+-- `offset 0` (form F1), so the join compares two uuid columns, which no row security keeps from the
+-- key, and the function then answers that document's items, the item among them. Each arm still
+-- reads its own table first, so the arm is named by it. CREATE OR REPLACE VIEW replaces a view's
+-- options with the ones it states, so it states security_invoker = on again (20261128165639), and
+-- graph_edge_links is made with it:
+-- each reads its base tables under the row security of whoever reads it. The role migration's
+-- default privileges give dispatch_app select on the new view, as on every relation this login
+-- creates.
 --
 -- Re-stating graph_edges holds it ACCESS EXCLUSIVE for the migration's short transaction, so a
 -- reference read waits behind it; creating graph_edge_links locks none of its base tables beyond
 -- ACCESS SHARE. Nothing here refuses or rewrites a row. Rollback is an image rollback: the release
--- before this one reads graph_edges alone, which answers what it answered.
+-- before this one reads graph_edges alone, which answers what it answered, and calls neither
+-- function. store.TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole holds how each
+-- function runs.
 
 create view graph_edge_links (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq)
 with (security_invoker = on) as
@@ -115,6 +130,27 @@ with (security_invoker = on) as
             offset 0)
         end;
 
+-- The asks anchored to the document whose id is artifact: an ask block's document
+-- (block_artifact_id), else the document its anchor names, as asks_anchor_artifact keys them and
+-- graph_edges' anchored_to arm joins them.
+create function public.dispatch_document_anchored_asks(artifact uuid)
+returns table (id uuid)
+language sql stable parallel safe rows 10 security definer set search_path = pg_catalog, public
+as $$
+	select k.id from public.asks k
+	where coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid) = $1
+$$;
+
+-- The comments anchored to the document whose id is artifact, as comments_anchor_artifact keys them
+-- and graph_edges' anchored_to arm joins them.
+create function public.dispatch_document_anchored_comments(artifact uuid)
+returns table (id uuid)
+language sql stable parallel safe rows 10 security definer set search_path = pg_catalog, public
+as $$
+	select c.id from public.comments c
+	where (c.anchor->>'artifact_id')::uuid = $1
+$$;
+
 create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq)
 with (security_invoker = on) as
   select from_kind, from_id, kind, to_kind, to_id, created_at, source_seq from refs
@@ -129,10 +165,16 @@ with (security_invoker = on) as
   from artifacts where issue_key is not null
   union all
   select 'ask', k.id::text, 'anchored_to', 'artifact', a.ref_key, k.created_at, null
-  from asks k join artifacts a on a.id = coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid)
+  from asks k
+  cross join lateral (select coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid) as id offset 0) anchored
+  join (artifacts a cross join lateral public.dispatch_document_anchored_asks(a.id) found)
+    on a.id = anchored.id and found.id = k.id
   union all
   select 'comment', c.id::text, 'anchored_to', 'artifact', a.ref_key, c.created_at, null
-  from comments c join artifacts a on a.id = (c.anchor->>'artifact_id')::uuid
+  from comments c
+  cross join lateral (select (c.anchor->>'artifact_id')::uuid as id offset 0) anchored
+  join (artifacts a cross join lateral public.dispatch_document_anchored_comments(a.id) found)
+    on a.id = anchored.id and found.id = c.id
   where c.node_kind is null
   union all
   select 'ask', k.id::text, 'owned_by', 'artifact', a.ref_key, k.created_at, null

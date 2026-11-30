@@ -52,6 +52,18 @@ type dismissedScaleExplained struct {
 	relation string
 	noSortOn string
 	onceOver string
+	// lookup is the owner-run function the read reads index through under row security (plan D6),
+	// empty for a read whose own plan reads it: the read's plan must call it, and the plan of its
+	// body, run as its owner on the arguments dismissedScaleLookupArguments takes from the read's,
+	// must read index.
+	lookup string
+}
+
+// dismissedScaleLookupArguments are the arguments of each lookup of dismissedScaleStatements as a
+// read binds it: dispatch_person_direct_roots takes the login and the session the read binds at $1
+// and $3 (myAgentFoundRoots).
+var dismissedScaleLookupArguments = map[string]func(args []any) []any{
+	"dispatch_person_direct_roots": func(args []any) []any { return []any{args[0], args[2]} },
 }
 
 // dismissedScaleCount is one count of the work a14's statements did, by Postgres's own count
@@ -227,11 +239,13 @@ func dismissedScaleKind(sql string) (string, bool) {
 // (dismissedScaleTrace) on one shape. Each read is run again under EXPLAIN (ANALYZE, BUFFERS) with
 // the arguments it was sent, and enable_seqscan and enable_bitmapscan left on, so the plan is what
 // the planner really does at this size: counted under both its plans (countDismissedScale), and
-// held to answering the rows the route read. The statements the test names (dismissedScaleStatements)
-// are found among them by their text, and each one the request did not send fails the row. On the
-// loaded shape each named read's plan made for its arguments is also held to its index and its
-// sort rule; on the baselines those are printed and held to nothing, since a scan of an empty table
-// is the right plan for an empty table.
+// held to answering the rows the route read. Each runs as the request role runs it under the
+// person's viewer (dismissedScaleRequestRole), under row security. The statements the test names
+// (dismissedScaleStatements) are found among them by their text, and each one the request did not
+// send fails the row. On the loaded shape each named read's plan made for its arguments is also
+// held to its index and its sort rule, the index in its lookup's own plan where it reads through
+// one (dismissedScaleLookupPlan); on the baselines those are printed and held to nothing, since a
+// scan of an empty table is the right plan for an empty table.
 func explainDismissedScale(
 	t *testing.T, shape *dismissedScaleShape, operation string, sent []dismissedScaleSent, hold bool,
 ) dismissedScaleWork {
@@ -242,6 +256,7 @@ func explainDismissedScale(
 		t.Fatalf("acquire a connection for the plans: %v", err)
 	}
 	defer connection.Release()
+	settings := viewerSettingsArguments(personViewer(t, shape.database, dismissedScaleLogin))
 	named := map[string]dismissedScaleExplained{}
 	for _, explained := range dismissedScaleStatements() {
 		if explained.operation == operation {
@@ -269,8 +284,8 @@ func explainDismissedScale(
 			t.Logf("%s, not a read: %d rows changed or locked: %s", name, statement.rows, dismissedScaleFirstLine(statement.sql))
 			continue
 		}
-		custom, plan := countDismissedScale(t, connection.Conn(), name, statement.sql, statement.args, false)
-		generic, genericPlan := countDismissedScale(t, connection.Conn(), name+", generic plan", statement.sql, statement.args, true)
+		custom, plan := countDismissedScale(t, connection.Conn(), settings, name, statement.sql, statement.args, false)
+		generic, genericPlan := countDismissedScale(t, connection.Conn(), settings, name+", generic plan", statement.sql, statement.args, true)
 		for _, counted := range []speedWork{custom, generic} {
 			if int64(counted.answered) != statement.rows {
 				t.Fatalf("%s answered %.0f rows counted and %d rows in the route: the count did not read what the route read, so nothing was measured\n%s",
@@ -279,7 +294,7 @@ func explainDismissedScale(
 		}
 		work.custom.add(custom)
 		work.generic.add(generic)
-		text := explainDismissedScaleText(t, connection.Conn(), name, statement.sql, statement.args)
+		text := explainDismissedScaleText(t, connection.Conn(), settings, name, statement.sql, statement.args)
 		t.Logf("%s; under the generic plan %.0f rows and %.0f buffer accesses (%s):\n%s",
 			custom, generic.rows, generic.buffers, dismissedScalePlanNodes(t, genericPlan), text)
 		if !hold || !isNamed {
@@ -288,7 +303,15 @@ func explainDismissedScale(
 		if explained.relation != "" && explaintest.SeqScansRelation(t, plan, explained.relation) {
 			t.Errorf("%s scans %s:\n%s", name, explained.relation, text)
 		}
-		if !planReadsIndex(t, plan, explained.index) {
+		switch {
+		case explained.lookup != "":
+			if !planCallsFunction(t, plan, explained.lookup) {
+				t.Errorf("%s calls no %s, the lookup it reads %s through:\n%s", name, explained.lookup, explained.index, text)
+			}
+			if body := dismissedScaleLookupPlan(t, connection.Conn(), settings, explained.lookup, statement.args); !planReadsIndex(t, body, explained.index) {
+				t.Errorf("%s's lookup %s does not read %s:\n%s", name, explained.lookup, explained.index, body)
+			}
+		case !planReadsIndex(t, plan, explained.index):
 			t.Errorf("%s does not read %s:\n%s", name, explained.index, text)
 		}
 		if explained.onceOver != "" {
@@ -382,7 +405,7 @@ func planLoopsOver(t *testing.T, planJSON json.RawMessage, relation string) floa
 // it is compared, against a baseline or at the pile (TestDismissedScaleHoldsTheInboxsReads). It
 // answers the counted plan too, which the plan checks read.
 func countDismissedScale(
-	t *testing.T, connection *pgx.Conn, name, statement string, args []any, generic bool,
+	t *testing.T, connection *pgx.Conn, settings []any, name, statement string, args []any, generic bool,
 ) (speedWork, json.RawMessage) {
 	t.Helper()
 	ctx := context.Background()
@@ -412,6 +435,7 @@ func countDismissedScale(
 		if err != nil {
 			t.Fatalf("begin the count of %s: %v", name, err)
 		}
+		dismissedScaleRequestRole(t, tx, settings, name)
 		defer tx.Rollback(ctx)
 		var raw []byte
 		if err := tx.QueryRow(ctx, explain, bound...).Scan(&raw); err != nil {
@@ -496,14 +520,16 @@ func dismissedScaleLiterals(t *testing.T, connection *pgx.Conn, name string, oid
 }
 
 // explainDismissedScaleText is one statement's plan made for its arguments, run under EXPLAIN
-// (ANALYZE, BUFFERS) as text, which the report prints, inside a transaction it rolls back.
-func explainDismissedScaleText(t *testing.T, connection *pgx.Conn, name, statement string, args []any) string {
+// (ANALYZE, BUFFERS) as text, which the report prints, inside a transaction it rolls back, as the
+// request role runs it under the viewer whose settings are settings (dismissedScaleRequestRole).
+func explainDismissedScaleText(t *testing.T, connection *pgx.Conn, settings []any, name, statement string, args []any) string {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := connection.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the explain of %s: %v", name, err)
 	}
+	dismissedScaleRequestRole(t, tx, settings, name)
 	defer tx.Rollback(ctx)
 	rows, err := tx.Query(ctx, "explain (analyze, buffers) "+statement, args...)
 	if err != nil {
@@ -524,6 +550,48 @@ func explainDismissedScaleText(t *testing.T, connection *pgx.Conn, name, stateme
 	return strings.Join(lines, "\n")
 }
 
+// dismissedScaleRequestRole takes, in tx, the request role with the viewer whose settings are
+// settings, plan D2's settings statement (requestViewerSettings): each plan the test reads is then
+// the one dispatch_app runs under row security, as the server's request store runs the routes'
+// statements.
+func dismissedScaleRequestRole(t *testing.T, tx pgx.Tx, settings []any, name string) {
+	t.Helper()
+	if _, err := tx.Exec(context.Background(), requestViewerSettings, settings...); err != nil {
+		t.Fatalf("take the request role for %s: %v", name, err)
+	}
+}
+
+// dismissedScaleLookupPlan is the plan of the body of lookup, an owner-run function a read of
+// dismissedScaleStatements calls, made for the arguments the read binds it with, args being the
+// read's own (dismissedScaleLookupArguments), as the function runs it: as its owner under the
+// viewer's settings (ownerViewerSettings), inside a transaction it rolls back.
+func dismissedScaleLookupPlan(t *testing.T, connection *pgx.Conn, settings []any, lookup string, args []any) json.RawMessage {
+	t.Helper()
+	arguments, known := dismissedScaleLookupArguments[lookup]
+	if !known {
+		t.Fatalf("dismissedScaleLookupArguments names no arguments of %s", lookup)
+	}
+	ctx := context.Background()
+	var body string
+	if err := connection.QueryRow(ctx, `select p.prosrc from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = $1`,
+		lookup).Scan(&body); err != nil {
+		t.Fatalf("read the body of %s: %v", lookup, err)
+	}
+	tx, err := connection.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the plan of %s: %v", lookup, err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, ownerViewerSettings, settings...); err != nil {
+		t.Fatalf("take the viewer's settings as the owner for %s: %v", lookup, err)
+	}
+	var raw []byte
+	if err := tx.QueryRow(ctx, "explain (format json) "+body, arguments(args)...).Scan(&raw); err != nil {
+		t.Fatalf("explain the body of %s: %v", lookup, err)
+	}
+	return explaintest.OnePlan(t, raw)
+}
+
 // dismissedScaleStatements is the statements the test names, with the index each is held to: the
 // list route's two halves per state (api/replies.go and api/replies_agent.go), the dismissal's
 // read of the rows it was given (api/inbox_dismiss.go) and the mark-all's two reads
@@ -532,23 +600,23 @@ func explainDismissedScaleText(t *testing.T, connection *pgx.Conn, name, stateme
 // (explainDismissedScale); these are the ones whose plans are held to an index.
 func dismissedScaleStatements() []dismissedScaleExplained {
 	return []dismissedScaleExplained{
-		{"state=inbox", "reply", myRepliesInboxPageQuery, "user_threads_inbox", "user_threads", "", ""},
+		{"state=inbox", "reply", myRepliesInboxPageQuery, "user_threads_inbox", "user_threads", "", "", ""},
 		// The Inbox's own three reads take the person's dismissal marks as one set, so each is
 		// held to reading that table once rather than to an access path of its own.
 		{"state=inbox", "agent", myAgentInboxRowsQuery,
-			"messages_direct_roots", "", "dismissed_at", "user_agent_thread_dismissed"},
-		{"unread count", "reply count", myRepliesCountQuery, "user_threads_unread", "user_threads", "", ""},
-		{"unread count", "reply page", myRepliesPageQuery, "user_threads_unread", "user_threads", "", ""},
+			"messages_direct_roots", "", "dismissed_at", "user_agent_thread_dismissed", "dispatch_person_direct_roots"},
+		{"unread count", "reply count", myRepliesCountQuery, "user_threads_unread", "user_threads", "", "", ""},
+		{"unread count", "reply page", myRepliesPageQuery, "user_threads_unread", "user_threads", "", "", ""},
 		{"unread count", "agent page and total", myAgentCountedRowsQuery,
-			"messages_direct_roots", "", "dismissed_at", "user_agent_thread_dismissed"},
+			"messages_direct_roots", "", "dismissed_at", "user_agent_thread_dismissed", "dispatch_person_direct_roots"},
 		{"dismissed page 1", "reply page", myRepliesDismissedPageQuery,
-			"user_threads_dismissed", "user_threads", "", ""},
+			"user_threads_dismissed", "user_threads", "", "", ""},
 		{"dismissed page 1", "agent page", myAgentDismissedRowsQuery,
-			"user_agent_thread_dismissed_login_dismissed_at", "user_agent_thread_dismissed", "dismissed_at", ""},
+			"user_agent_thread_dismissed_login_dismissed_at", "user_agent_thread_dismissed", "dismissed_at", "", ""},
 		{"dismissed page 50,000 deep", "reply page", myRepliesDismissedFromQuery,
-			"user_threads_dismissed", "user_threads", "", ""},
+			"user_threads_dismissed", "user_threads", "", "", ""},
 		{"dismissed page 50,000 deep", "agent page", myAgentDismissedFromQuery,
-			"user_agent_thread_dismissed_login_dismissed_at", "user_agent_thread_dismissed", "dismissed_at", ""},
+			"user_agent_thread_dismissed_login_dismissed_at", "user_agent_thread_dismissed", "dismissed_at", "", ""},
 		// The two write routes sort the rows they matched by thread id, which is the lock order
 		// markInboxReadThreads writes down and not an order any index owes them, so what each is
 		// held to is that nothing sorts by the state's own order. The dismissal's read of the
@@ -556,9 +624,10 @@ func dismissedScaleStatements() []dismissedScaleExplained {
 		// page drew in them is the request's, written over that answer in the server rather
 		// than sent to this read (readInboxDismissThreads).
 		{"120-thread dismiss", "reply rows", inboxDismissNamedThreads,
-			"user_threads_pkey", "user_threads", "replied_at", ""},
-		{"mark all read", "reply rows", inboxReadReplyThreads, "user_threads_unread", "user_threads", "replied_at", ""},
-		{"mark all read", "agent rows", inboxReadAgentThreads, "messages_direct_roots", "", "dismissed_at", "user_agent_thread_dismissed"},
+			"user_threads_pkey", "user_threads", "replied_at", "", ""},
+		{"mark all read", "reply rows", inboxReadReplyThreads, "user_threads_unread", "user_threads", "replied_at", "", ""},
+		{"mark all read", "agent rows", inboxReadAgentThreads, "messages_direct_roots", "", "dismissed_at", "user_agent_thread_dismissed",
+			"dispatch_person_direct_roots"},
 	}
 }
 
@@ -613,7 +682,7 @@ func dismissedScaleNegativeControl(
 		t.Fatalf("acquire a connection for the negative control: %v", err)
 	}
 	defer connection.Release()
-	control, _ := countDismissedScale(t, connection.Conn(),
+	control, _ := countDismissedScale(t, connection.Conn(), viewerSettingsArguments(personViewer(t, shape.database, dismissedScaleLogin)),
 		"negative control (the per-root Agent count over the recursive thread query) @ "+shape.name,
 		dismissedScaleControlAgentCount, []any{dismissedScaleLogin, dismissedScaleLogin, nil}, false)
 	with := page

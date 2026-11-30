@@ -840,11 +840,7 @@ func (s *server) firstToWarn(ctx context.Context, key warnedProductionRun, jobNa
 	if _, warned := s.warnedUnmatchedRuns.LoadOrStore(key, struct{}{}); warned {
 		return false
 	}
-	err := s.deps.Store.Pool.QueryRow(ctx, `
-		insert into delivery_run_warnings (repo, run_id, job_names, apply_step) values ($1, $2, $3, $4)
-		on conflict do nothing
-		returning true
-	`, key.repo, key.runID, jobNames, key.applyStep).Scan(new(bool))
+	err := s.deps.Store.Pool.QueryRow(ctx, firstToWarnStatement, key.repo, key.runID, jobNames, key.applyStep).Scan(new(bool))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false
 	}
@@ -854,6 +850,14 @@ func (s *server) firstToWarn(ctx context.Context, key warnedProductionRun, jobNa
 	}
 	return true
 }
+
+// firstToWarnStatement is firstToWarn's insert, arbitrated by delivery_run_warnings' primary key,
+// its one unique index, which ON CONFLICT keeps under row security as it stands. The insert names
+// the key's columns as its conflict target, so the plan names the index it arbitrates by.
+const firstToWarnStatement = `
+		insert into delivery_run_warnings (repo, run_id, job_names, apply_step) values ($1, $2, $3, $4)
+		on conflict (repo, run_id, job_names, apply_step) do nothing
+		returning true`
 
 // deliveryIssue is what the timeline reads of one issue a pull request names: its project, title,
 // the priority it resolves to and the issue that priority comes from (refs.IssuePriorityTerms:

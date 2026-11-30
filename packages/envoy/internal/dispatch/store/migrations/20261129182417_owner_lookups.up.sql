@@ -1,6 +1,6 @@
 -- 20261129182417_owner_lookups.up.sql — the owner lookups of the reads at a past time and of the
--- request reads of plan D6's groups D and E (form F2, with F3 where no row the viewer reads gives
--- the key), INFRA-6168.
+-- request reads of plan D6's groups D, E and G (form F2, with F3 where no row the viewer reads
+-- gives the key), INFRA-6168.
 --
 -- Under row security PostgreSQL uses no index for a condition that calls a function that is not
 -- leakproof on a table with a policy: jsonb_object_field_text (->>) and lower are none of them, so
@@ -18,15 +18,31 @@
 --   of that row, whose owner is the row's owner or the row itself. The function applies no rule
 --   of its own and answers only what the row's own events say of the row. A read at a past time
 --   (asof's shadows) takes the cut as a second argument; its events are the ones the cut's
---   shadow would read.
+--   shadow would read. Three of the api's F2 functions read the rows that name the key rather
+--   than its events: dispatch_document_block_anchors the comments and asks anchored to the blocks
+--   of a document the statement read, dispatch_session_asks the asks of the sessions the request
+--   names, and dispatch_owner_windows the embeddings windows of a document or an item the caller
+--   read or writes; the statement reads each row they answer by its key under row security, so
+--   one the viewer does not read stays out of the answer.
 --
---   F3, owner candidates under the viewer rule. A repository mapping deleted since the cut has no
---   row to read under row security, so dispatch_repo_project_mappings_at reads the mappings at the
---   cut as the owner and applies repo_projects' own policy to each mapping it answers, in the
---   policy's order: the R5 fast path first, then the mapping's project in the viewer's list or
---   dispatch_sees_project, so a mapping it answers is one the viewer reads at the present when its
---   repository's row stands. As the F3 functions of 20261129015910 do, it reads the role its
---   caller runs as from the role setting, so the system pool reads every mapping.
+--   F3, owner candidates under the viewer rule, where no row the viewer reads gives the key:
+--
+--   - A repository mapping deleted since the cut has no row to read under row security, so
+--     dispatch_repo_project_mappings_at reads the mappings at the cut as the owner and applies
+--     repo_projects' own policy to each mapping it answers, in the policy's order: the R5 fast
+--     path first, then the mapping's project in the viewer's list or dispatch_sees_project, so a
+--     mapping it answers is one the viewer reads at the present when its repository's row stands.
+--   - A person's reads of their own words and a session's newest event are keyed by the person's
+--     login or the session's id, which no row gives: dispatch_session_last_event,
+--     dispatch_person_answer_events, dispatch_person_ask_replies and
+--     dispatch_person_direct_roots read their indexes by that key as the owner and apply their
+--     table's own policy to each row, in the policy's order (the fast path first, then the
+--     table's rule function: dispatch_event_row_visible, dispatch_issue_or_document_visible,
+--     dispatch_message_row_visible), and answer the keys of the rows it passes alone, which the
+--     statement reads under row security, so a row answered passes both.
+--
+--   As the F3 functions of 20261129015910 do, each reads the role its caller runs as from the
+--   role setting, so the system pool reads every row.
 --
 -- Each event read names, in its condition, the type list of the partial index that serves it,
 -- word for word, so the planner proves the index's predicate (asof's
@@ -293,15 +309,18 @@ as $$
 	order by e.id limit 1
 $$;
 
--- How many edits and deletes of the comment began at or after post_body_history did (migration
--- 20261110224508) and at or before the cut: the transaction of each wrote one history row.
-create function public.dispatch_comment_rewrites_at(comment text, cut timestamptz)
+-- How many edits and deletes of the comment began at or after since and at or before the cut:
+-- since is the time post_body_history began (migration 20261110224508), from which the
+-- transaction of each wrote one history row. The caller reads it (asof.postHistoryBegan) and
+-- passes it, so no migration names schema_migrations, which a store migrated into another
+-- schema, or a census store, does not hold.
+create function public.dispatch_comment_rewrites_at(comment text, cut timestamptz, since timestamptz)
 returns table (rewrites bigint)
 language sql stable parallel safe rows 1 security definer set search_path = pg_catalog, public
 as $$
 	select count(*) from public.events e
 	where e.payload->>'id' = $1 and e.type in ('comment.edited', 'comment.deleted')
-		and e.created_at >= (select m.applied_at from public.schema_migrations m where m.version = 20261110224508)
+		and e.created_at >= $3
 		and e.created_at <= $2
 $$;
 
@@ -327,15 +346,15 @@ as $$
 	order by e.id limit 1
 $$;
 
--- How many edits and deletes of the message began at or after post_body_history did and at or
--- before the cut.
-create function public.dispatch_message_rewrites_at(message text, cut timestamptz)
+-- How many edits and deletes of the message began at or after since, the time post_body_history
+-- began, and at or before the cut, as dispatch_comment_rewrites_at counts a comment's.
+create function public.dispatch_message_rewrites_at(message text, cut timestamptz, since timestamptz)
 returns table (rewrites bigint)
 language sql stable parallel safe rows 1 security definer set search_path = pg_catalog, public
 as $$
 	select count(*) from public.events e
 	where e.payload->>'id' = $1 and e.type in ('message.edited', 'message.deleted')
-		and e.created_at >= (select m.applied_at from public.schema_migrations m where m.version = 20261110224508)
+		and e.created_at >= $3
 		and e.created_at <= $2
 $$;
 
@@ -421,15 +440,111 @@ as $$
 	where k.anchor->>'artifact_id' = $1 and k.anchor->>'block_id' is not null and k.anchor->>'block_id' <> ''
 $$;
 
--- The open asks a session wrote, of each session sessions names
+-- The asks a session wrote, of each session sessions names that the caller sees, in every state
 -- (asks_session_author_created_at_id_idx): the agents list's open ask counts (api's
--- agentOpenAskCounts), given the sessions the list answers the viewer.
-create function public.dispatch_session_open_asks(sessions text[])
+-- agentOpenAskCounts), given the sessions the list answers the viewer, and the open asks of one
+-- author session (api's listOpenAsks, ?author_session=) and the ask list's author_session filter
+-- (api's listAsksV2), given the session the request names. A session no row the caller reads
+-- names is kept only where the caller sees it (dispatch_session_visible, the session rule the
+-- policies call, read from the role setting as the F3 functions read it), so the function answers
+-- no ask of a session the caller cannot see. Each statement reads every ask it answers by its id
+-- under row security, so a session's ask the viewer does not read stays out.
+create function public.dispatch_session_asks(sessions text[])
 returns table (id uuid)
-language sql stable parallel safe rows 10 security definer set search_path = pg_catalog, public
+language sql stable rows 10 security definer set search_path = pg_catalog, public
 as $$
 	select k.id from public.asks k
-	where k.author->>'kind' = 'session' and k.author->>'id' = any($1) and k.state = 'open'
+	where k.author->>'kind' = 'session' and k.author->>'id' = any(array(
+		select asked from unnest($1::text[]) asked
+		where (select current_setting('role', true) is distinct from 'dispatch_app')
+			or public.dispatch_session_visible(asked)))
+$$;
+
+-- The embeddings windows of one owner, a document or an item named by its address, of one window
+-- kind (embeddings_window_owner, whose predicate names the four kinds word for word): the block
+-- states of a document's or an item's blocks (refs' BlockEmbeddingStates) and the windows a write
+-- of an owner's windows drops (refs' windowsStatement), given the address of a document or an item
+-- the caller read or writes under row security. The statement reads or deletes each window it
+-- answers by its key under row security.
+create function public.dispatch_owner_windows(kind text, owner text)
+returns table (id text)
+language sql stable parallel safe rows 10 security definer set search_path = pg_catalog, public
+as $$
+	select e.id from public.embeddings e
+	where e.kind = $1 and e.kind in ('document_block', 'comment_block', 'message_block', 'ask_part')
+		and split_part(e.id, '#', 1) = $2
+$$;
+
+-- The results path's reads of plan D6's group G. Each compares a repository or a URL without case
+-- (lower, not leakproof), so the request role reads its table whole through the comparison; each
+-- of these reads its index by that comparison as the owner and answers keys alone: the primary key
+-- (repo, number) of a stored pull request head, or the URL of an issue's external link, which the
+-- statement reads again by that key under row security. Each applies its table's own policy to each
+-- row, in the policy's order (the fast path first, then pull_request_heads' issue or repository
+-- rule, or issue_external_links' issue rule), so it answers no key of a row the caller's policy
+-- refuses; the statement's own condition, read again over the rows it reads, keeps its answer. A
+-- read-only caller's read lays the heads its request learned from GitHub beside the stored rows
+-- (delivery's answeredHeadsRelation), and only its stored arm reads through these, so a head the
+-- request learned from GitHub alone stays in its answer.
+
+-- The stored heads of a repository, compared without case, at one head commit
+-- (pull_request_heads_repo_head): delivery's HeadStoredAt, given a repository and a commit of a
+-- result of an issue the caller read.
+create function public.dispatch_pull_request_heads_at_commit(repository text, head_commit text)
+returns table (repo text, number integer)
+language sql stable rows 1 security definer set search_path = pg_catalog, public
+as $$
+	select h.repo, h.number from public.pull_request_heads h
+	where lower(h.repo) = lower($1) and h.head_sha = $2
+		and ((select current_setting('role', true) is distinct from 'dispatch_app')
+			or (select public.dispatch_viewer_open() and not public.dispatch_viewer_private())
+			or (case when h.issue_key is not null then public.dispatch_issue_visible(h.issue_key)
+				else public.dispatch_repo_visible(h.repo) end))
+$$;
+
+-- The stored head of one pull request of a repository compared without case
+-- (pull_request_heads_repo_head's leading column): the linked heads of an issue (delivery's
+-- linkedHeadJoin, given each pull request the issue's external links name) and a merged pull
+-- request's row (delivery's MergedPullRequestOf, given a pull request of a head the caller read).
+create function public.dispatch_pull_request_head_of(repository text, pull integer)
+returns table (repo text, number integer)
+language sql stable rows 1 security definer set search_path = pg_catalog, public
+as $$
+	select h.repo, h.number from public.pull_request_heads h
+	where lower(h.repo) = lower($1) and h.number = $2
+		and ((select current_setting('role', true) is distinct from 'dispatch_app')
+			or (select public.dispatch_viewer_open() and not public.dispatch_viewer_private())
+			or (case when h.issue_key is not null then public.dispatch_issue_visible(h.issue_key)
+				else public.dispatch_repo_visible(h.repo) end))
+$$;
+
+-- The stored merged heads of a repository, compared without case, whose head was one branch
+-- (pull_request_heads_merged_head_ref, whose predicate names the same state): delivery's
+-- LandingOf, given a repository and a branch of a merge the caller read.
+create function public.dispatch_pull_request_heads_merged_from(repository text, branch text)
+returns table (repo text, number integer)
+language sql stable rows 1 security definer set search_path = pg_catalog, public
+as $$
+	select h.repo, h.number from public.pull_request_heads h
+	where lower(h.repo) = lower($1) and h.head_ref = $2 and h.state = 'merged'
+		and ((select current_setting('role', true) is distinct from 'dispatch_app')
+			or (select public.dispatch_viewer_open() and not public.dispatch_viewer_private())
+			or (case when h.issue_key is not null then public.dispatch_issue_visible(h.issue_key)
+				else public.dispatch_repo_visible(h.repo) end))
+$$;
+
+-- The external links whose URL, lower-cased, is one of spellings (issue_external_links_url_lower):
+-- delivery's attributionCandidates, given the spellings of a pull request's URL or of a GitHub
+-- issue its text cites.
+create function public.dispatch_issue_links_at_url(spellings text[])
+returns table (url text)
+language sql stable rows 1 security definer set search_path = pg_catalog, public
+as $$
+	select l.url from public.issue_external_links l
+	where lower(l.url) = any($1)
+		and ((select current_setting('role', true) is distinct from 'dispatch_app')
+			or (select public.dispatch_viewer_open() and not public.dispatch_viewer_private())
+			or public.dispatch_issue_visible(l.issue_key))
 $$;
 
 -- The rest are form F3: a person's reads of their own words, and the newest event of a session,

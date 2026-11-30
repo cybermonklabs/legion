@@ -227,7 +227,9 @@ project that repository maps to, or to your own project's
 controller when Dispatch maps it to none, to file. A defect that needs a person's
 decision, a deploy window or work much larger than this tree's own, and any other problem that
 needs a decision, is a `dispatch ask`
-(`skill://legion-worker/references/findings.md`). A product, scope, or design decision the human
+(`skill://legion-worker/references/findings.md`).
+An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.
+A product, scope, or design decision the human
 must make, yours, one a worker escalated or one a child's architect sent you, is a decision block
 you write in the root spec; after approval its new version closes the gate until the human answers.
 When their answer is the whole change since the version they approved, Dispatch carries the

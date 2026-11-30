@@ -472,12 +472,15 @@ var backlinkArms = map[string][]backlinkArm{
 	// The view addresses an artifact by artifacts.ref_key, so each arm starts at artifacts
 	// through the unique artifacts_ref_key_key and joins the table that points at it.
 	"artifact": {
-		// asks_anchor_artifact, on the same coalesce the join makes.
-		{kind: "anchored_to", from: `artifacts a join asks k on coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid) = a.id`, toID: `a.ref_key`,
+		// asks_anchor_artifact, on the coalesce graph_edges' arm joins on, read through the
+		// owner lookup that arm reads (dispatch_document_anchored_asks, plan D6, form F2), since
+		// under row security no join condition keeps an index of an expression of the anchor.
+		{kind: "anchored_to", from: `artifacts a cross join lateral public.dispatch_document_anchored_asks(a.id) found join asks k on k.id = found.id`, toID: `a.ref_key`,
 			fromKind: "ask", fromID: `k.id::text`},
-		// comments_anchor_artifact, on the same cast the join makes; the store states the same
-		// fact as a comment's anchored_to, answered while the comment's row carries its node.
-		{kind: "anchored_to", from: `artifacts a join comments c on (c.anchor->>'artifact_id')::uuid = a.id`, toID: `a.ref_key`,
+		// comments_anchor_artifact, on the cast graph_edges' arm joins on, through its owner lookup
+		// alike; the store states the same fact as a comment's anchored_to, answered while the
+		// comment's row carries its node.
+		{kind: "anchored_to", from: `artifacts a cross join lateral public.dispatch_document_anchored_comments(a.id) found join comments c on c.id = found.id`, toID: `a.ref_key`,
 			fromKind: graphstore.KindComment, fromID: `c.id::text`, projected: `c.node_kind`, tupleKind: graphstore.TupleAnchoredTo, projectedIn: "comments"},
 		// asks_artifact_id.
 		{kind: "owned_by", from: `artifacts a join asks k on k.artifact_id = a.id`, toID: `a.ref_key`,

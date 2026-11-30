@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -86,7 +87,10 @@ func newAllPublicPair(t *testing.T, world *driveWorld, documents bool, change fu
 // limited member, the server on the request store answers what main answers. The state is the read
 // drive's seeded store (newDriveWorld), every kind of state a GET row reads; each row compares the
 // server production builds with a baseline server on the same database whose request store meets
-// no policy (storetest.RequestAsOwner). Each subtest builds its own pair on that database.
+// no policy (storetest.RequestAsOwner). Each subtest builds its own pair on that database, but
+// writes_answer_alike, which writes to a database of each server's own, and
+// a_head_learned_only_from_github_stays_in_the_answer, whose pair reads a GitHub of its own on a
+// database of its own (readOnlyResultsRig).
 func TestAllPublicDeploymentUnchanged(t *testing.T) {
 	t.Parallel()
 	world := newDriveWorld(t)
@@ -160,6 +164,52 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 				t.Errorf("%s: the request store answers %d %q (%s), and the baseline %d %q (%s)",
 					write.what, got.Code, gotCode, cutBody(got.Body.String()), want.Code, wantCode, cutBody(want.Body.String()))
 			}
+		}
+	})
+	t.Run("a_head_learned_only_from_github_stays_in_the_answer", func(t *testing.T) {
+		// A read-only caller's results read of a result at the head of a pull request no row
+		// holds: the read learns the head from GitHub, stores it nowhere, and lays it beside the
+		// stored rows (delivery's answeredHeadsRelation), whose stored arm reads only the keys
+		// group G's owner lookups find (plan D6). The server on the request store answers that
+		// head as the baseline does, on one database, with one GitHub.
+		rig, github := readOnlyResultsRig(t)
+		issue := issueInRepository(t, rig.handler, "RORP", "acme/widgets", "Opened after the record")
+		uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
+		recorded := decodeBody[recordedResult](t, recordResult(t, rig.handler, issue.Key, resultBody("k1", "pass", headCommit, nil)))
+		github.answersPulls(openPullAt(91, issue.Key))
+		deps := rig.deps
+		deps.Store = storetest.RequestAsOwner(t, rig.database)
+		baseline := newRecordingMux()
+		served := register(baseline, t.Context(), deps)
+		served.readWorkers = &backgroundWork{}
+		t.Cleanup(func() { waitBackgroundOf(t, served) })
+		caller := newBrokerCaller(t)
+		const token = "a-token-that-only-reads"
+		rig.broker.Says(token, readOnlyToken(caller.jkt))
+		path := "/api/v1/issues/" + issue.Key + "/results"
+		awaitSettledDocuments(t, rig.database)
+		before := countStoredRows(t, rig.database)
+		var answers []string
+		for _, server := range []struct {
+			who     string
+			handler http.Handler
+		}{{"the baseline", baseline}, {"the request store's server", rig.handler}} {
+			read := readResultsTimed(t, server.who+"'s read-only read", func() *httptest.ResponseRecorder {
+				response := httptest.NewRecorder()
+				server.handler.ServeHTTP(response, caller.presenting(t, http.MethodGet, path, token, nil))
+				return response
+			})
+			stands := standsAt(t, read.read, "k1", recorded.Result.ID, server.who+"'s read of a result at a head GitHub alone named", model.CommitAtBasis, false)
+			if stands.Basis == nil || stands.Basis.PullRequest == nil || *stands.Basis.PullRequest != 91 {
+				t.Fatalf("%s stands the result at %+v, want the head of pull request 91, which its request learned from GitHub alone", server.who, stands.Basis)
+			}
+			answers = append(answers, answerButReadTimes(t, server.who+"'s read-only read", read))
+		}
+		if after := countStoredRows(t, rig.database); after != before {
+			t.Errorf("the read-only reads stored %+v, from %+v: a head learned from GitHub alone is stored nowhere", after, before)
+		}
+		if answers[1] != answers[0] {
+			t.Errorf("the request store's server answered\n%s\nand the baseline\n%s", answers[1], answers[0])
 		}
 	})
 	t.Run("keyword_and_meaning_search_answer_alike", func(t *testing.T) {

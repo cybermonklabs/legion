@@ -119,8 +119,8 @@ func myAgentUnreadReplyTest(reply, mark string) string {
 // myAgentRootFilter is what makes a message one of the person's one-off messages to a session: an
 // issue-less message of theirs targeted at a session, which no session took as a turn of its live
 // conversation. row names the relation it reads the message from, since the Dismissed view reads
-// that message by its primary key (myAgentRootIsOneOff) and the Inbox's own states read it off
-// messages_direct_roots.
+// that message by its primary key (myAgentRootIsOneOff) and the Inbox's own states read it from
+// myAgentFoundRoots, whose function answers only the messages its first lines pass.
 func myAgentRootFilter(row string) string {
 	return row + `.issue_key is null and ` + row + `.in_reply_to is null
 		  and ` + row + `.target like 'session:%'
@@ -131,6 +131,15 @@ func myAgentRootFilter(row string) string {
 			where delivered.message_id = ` + row + `.id and delivered.accepted_as = 'user_turn'
 		  )`
 }
+
+// myAgentFoundRoots is where the Inbox's own two states read the person's messages to a session
+// from, as m: the roots messages_direct_roots holds, keyed on the lower-cased login, which no
+// condition under row security keeps an index for, so dispatch_person_direct_roots (plan D6, form
+// F3, migration 20261129182417) reads that index as the owner and applies messages' own rule to
+// each root, and each is read by its id under row security.
+const myAgentFoundRoots = `
+		from public.dispatch_person_direct_roots($1, $3::text) found
+		join messages m on m.id = found.id`
 
 // myAgentRootIsOneOff asks that of the root a dismissal mark names, read by the message's primary
 // key. Two fences, both load-bearing. The outer `offset 0` stops the planner pulling the test up
@@ -225,8 +234,7 @@ var (
 	// a root that still carries one holds nothing unread.
 	myAgentUnreadRoots = myAgentMarks + myAgentDismissedRootSet + `
 	roots as (
-		select m.id as root_id, null::timestamptz as dismissed_at
-		from messages m
+		select m.id as root_id, null::timestamptz as dismissed_at` + myAgentFoundRoots + `
 		cross join lateral (select ` + agentMarkOf(agentSessionOf("m.target")) + ` as at) mark
 		where ` + myAgentRootFilter("m") + `
 		  and not ` + myAgentDismissedRoot("m.id") + `
@@ -238,8 +246,7 @@ var (
 	)`
 	myAgentInboxRoots = myAgentMarks + myAgentDismissedRootSet + `
 	roots as (
-		select m.id as root_id, null::timestamptz as dismissed_at
-		from messages m
+		select m.id as root_id, null::timestamptz as dismissed_at` + myAgentFoundRoots + `
 		where ` + myAgentRootFilter("m") + `
 		  and not ` + myAgentDismissedRoot("m.id") + `
 	)`
