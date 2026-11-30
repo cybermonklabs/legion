@@ -168,11 +168,11 @@ var runtimeOwned = func() map[string]bool {
 // (roleOperatorEnv), and a launch spec may not set one. A spec's own pair would be a second pair
 // of that name in the process's environment, where the C library's lookup answers with the first,
 // so the value the runtime composed could go unread — and for the spend attributes the runtime's
-// pairs are written last on purpose (runtime.SpendAttributesVariable). The composing is the shape
-// settingsOverlays has had here all along; what this set adds is the refusal, which the overlays
-// are not held to: no spec has ever been refused for naming PI_CONFIG_FILES, and taking that away
-// is a change of its own.
-var composed = map[string]bool{runtime.SpendAttributesVariable: true}
+// pairs are written last on purpose (runtime.SpendAttributesVariable). For the settings overlays
+// the value composed is also the one a launch that keeps its pod can show that pod holds
+// (keptPod.told), and Oh My Pi refuses to start on an entry whose file is not there, so a spec's
+// own value could start a role on a file its pod lacks.
+var composed = map[string]bool{settingsOverlays: true, runtime.SpendAttributesVariable: true}
 
 // runtimeOwnedOrComposed is every variable a launch spec may not set where the deployment names no
 // exchange audience (Runtime.specOwned): the runtime's own and the composed ones together, since
@@ -469,7 +469,8 @@ type keptPod struct {
 	// a candidate for told that the pod cannot be shown to hold, and an entry that a launch
 	// building a pod now would tell this role and the pod's record does not hold. source is the
 	// key that names the entry (overlayEntry), and why the reason it is left out
-	// (overlayAnswer.told, overlayNotRecorded).
+	// (overlayAnswer.told, overlayNotRecorded). A launch that leaves any out logs them in one line
+	// once its start is sent, with notCarried and record (relaunch).
 	leftOut []string
 	// notCarried is each arm of the launch's unit that carried lacks, as `<experiment>/<arm>`:
 	// the role runs outside such an arm, though it is still told the arm's files that the pod holds.
@@ -1669,9 +1670,8 @@ const settingsOverlays = "PI_CONFIG_FILES"
 
 // roleOperatorEnv is operatorEnv as the launch's role is told it: two names carry a value this
 // launch composes — settingsOverlays and runtime.SpendAttributesVariable — and every other entry
-// is the operator's as the operator wrote it. The `composed` set is the subset of those two a
-// launch spec is refused for naming: the spend attributes alone, since no spec has ever been
-// refused for naming PI_CONFIG_FILES.
+// is the operator's as the operator wrote it. Both are `composed`, so a launch spec that names
+// either is refused (Runtime.specOwned).
 //
 // For a launch that builds its pod, PI_CONFIG_FILES carries the launch's own overlays
 // (launch.overlays, the role's from Options.RoleConfigFiles and then those of the arms its unit

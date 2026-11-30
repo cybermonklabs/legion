@@ -597,6 +597,16 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err := r.launchers.start(starting, spec.Claim, session, command); err != nil {
 		return fail("start through its authenticated launcher", errors.Join(err, r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)))
 	}
+	// A launch that keeps a pod lacking an entry a launch building the pod now would tell its role
+	// says so once its start is sent, in one line naming every entry it left out, whatever its
+	// source (keptPod.leftOut): the role runs without them until the pod's idle release. A launch
+	// that builds its pod, or leaves nothing out, writes no such line, and nor does one that fails
+	// before its start.
+	if l.kept != nil && len(l.kept.leftOut) > 0 {
+		r.log.Warn("sandbox runtime: the pod this launch keeps cannot be shown to hold these settings overlays, so its role starts without them until the pod's idle release",
+			"issue", spec.Issue, "role", spec.Role, "generation", spec.Generation, "pod", pod.UID,
+			"leftOut", l.kept.leftOut, "notCarried", l.kept.notCarried, "record", l.kept.record)
+	}
 	r.nameSession(loc, l)
 	r.launchedDispatchToken(loc, carried)
 	r.join(loc)

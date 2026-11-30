@@ -101,8 +101,8 @@ func exchangeOf(agentSecrets *AgentSecrets, broker bool) PodExchange {
 // image (ImageEnv), every launch's spec (the role App's git identity, the table of every role's
 // identity, runtime.RoleIdentitiesVariable, which a workflow role's launch alone carries, and each
 // launch secret's `<NAME>_FILE` pointer), the pod baseline, the two names this runtime composes
-// for each role out of the operator's own value (roleOperatorEnv: the settings overlays, which are
-// hand-added here since `composed` deliberately leaves them out, and every name of `composed`, the
+// for each role out of the operator's own value (roleOperatorEnv: the settings overlays, named
+// first with a text of their own, and every other name of `composed`, which holds both, the
 // spend attributes alone today), and the operator's own pod env. The exchange identity's two
 // variables (exchangeOwned) are the runtime's only where exchange carries that identity
 // (ExchangeIdentity or ExchangeAndBroker); otherwise nothing of Legion's sets them, and the
@@ -134,14 +134,21 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	}
 	add(claudelaunch.SessionVariable, claude, false)
 	add(runtime.SessionExclusiveVariable, "Legion's runtime sets on every launch that resumes a recorded Oh My Pi session, to hold it to that session", false)
-	// The composed names are this runtime's to compose as well, from the operator's own value and
-	// the launch's issue and role (runtime.SpendResourceAttributes, roleOperatorEnv): the operator
-	// writes the attributes its whole deployment is billed under, and the runtime writes the
-	// launch's after them, so a pod's attributes name the issue it serves. A provider key of
+	// The settings overlays are this runtime's to compose, from the operator's own pod env and the
+	// role's own files (roleOperatorEnv): the operator sets the pod's value, which is where its own
+	// overlays come from, but a provider key of that name would be exported over a value every
+	// role's agent already starts with. They are a composed name, and are named here, before the
+	// loop over composed, so the refusal says what they are composed from.
+	add(settingsOverlays, "the runtime composes in every pod from the operator's own overlays and the role's own (role_config_files)", true)
+	// The other composed names are this runtime's to compose as well, from the operator's own value
+	// and the launch's issue and role (runtime.SpendResourceAttributes, roleOperatorEnv): the
+	// operator writes the attributes its whole deployment is billed under, and the runtime writes
+	// the launch's after them, so a pod's attributes name the issue it serves. A provider key of
 	// such a name would be exported over a value every role's agent already starts with. The names
 	// come from the registry (composed) rather than from a list here, so a second one is covered
 	// by this refusal the day it is added rather than left for an operator's pod to write over;
-	// composed holds the spend attributes alone today, which is what the text names.
+	// past the settings overlays, named above, composed holds the spend attributes alone today,
+	// which is what the text names.
 	for _, name := range slices.Sorted(maps.Keys(composed)) {
 		add(name, "the runtime composes in every pod from the operator's own attributes and the launch's issue and role", true)
 	}
@@ -174,11 +181,6 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	for _, v := range podsafety.Variables() {
 		add(v.Name, "the pod baseline sets, and "+v.Reserved, false)
 	}
-	// The settings overlays are this runtime's to compose, from the operator's own pod env and the
-	// role's own files (roleOperatorEnv): the operator sets the pod's value, which is where its own
-	// overlays come from, but a provider key of that name would be exported over a value every
-	// role's agent already starts with.
-	add(settingsOverlays, "the runtime composes in every pod from the operator's own overlays and the role's own (role_config_files)", true)
 	for name := range pod.Env {
 		add(name, "runtime.kubernetes.pod.env sets", true)
 	}
