@@ -2939,7 +2939,7 @@ Do not put the narrower check back: it refuses each row with the empty role.
 
 #### Who reads the state
 
-`GET /legion/v1/state`, its observed view (`?view=observed`) and `GET /legion/v1/issues/{key}/record` answer only a caller that presents a credential of the daemon, and refuse every other with `403 Invalid state read credential` before the state is read (dispatch://INFRA-6740, daemon API contract entry 20261130025255, state-read-credential).
+`GET /legion/v1/state`, its observed view (`?view=observed`) and `GET /legion/v1/issues/{key}/record` answer only a caller that presents a credential of the daemon, and refuse every other with `403 Invalid state read credential` before the state is read (daemon API contract entry 20261130025255, state-read-credential).
 Each daemon serves one project, so a credential of it reads that project's state and no other.
 Three credentials are admitted:
 
@@ -2949,7 +2949,7 @@ Three credentials are admitted:
 
 - the secret a registration of the daemon issued, as the bearer, with the claim it was issued for in the `Legion-Claim` header:
   a role's own claim token, or the project's controller token for the controller.
-  The `legion` tool's `read_state` and `read_record` present the session's own; a secret a later registration replaced is refused.
+  A role's `legion` tool presents its own on `read_record` and on the record read before each `handoff_complete`, and the controller's on `read_state`; a secret a later registration replaced is refused.
 
 A caller's address and the contract it states still choose the shape it is served, never whether it is served.
 
@@ -2966,9 +2966,12 @@ Roll it out in this order:
    The `envoy-infra` Dispatch component's `legionStateTokens` mounts each project's token as the file of its key under `/var/run/secrets/legion-state-tokens`, the directory `DISPATCH_LEGION_STATE_TOKEN_DIR` names, and the intake's whole read presents it.
    A daemon of an earlier release ignores the header, so this release reads it as before.
 
-3. **The daemon release.**
-   It refuses a state read without a credential from its first request.
-   Its contract number is one above the release before, so every role running an earlier plugin is relaunched onto this one's (an Oh My Pi role through the stale-plugin lane, a Claude Code role at its pod's update round); until then, that role's `read_state` and `read_record` answer the 403.
+3. **The daemon release, with the worker image built from it.**
+   Pin the daemon's image and `runtime.kubernetes.image` to this release together: the image probe refuses a worker image whose `pi-legion` declares another daemon API contract, and the worker image's own claude-envoy is the plugin a Claude Code role runs.
+   Add `state_token_file` to each project's `legion.yaml` in the same change, naming the file step 1 mounted.
+   The daemon refuses a state read without a credential from its first request.
+   A role on an earlier plugin reads its record with no credential, so until it runs this release's plugin it cannot complete a step: the record read that comes before each `handoff_complete` answers the 403, and so do its `read_record` and the controller's `read_state`.
+   Its contract number is one above the release before, so every such role is moved onto this release's plugin: an Oh My Pi role when the stale-plugin lane relaunches it, a Claude Code role only when its pod's update round replaces the pod with one of the new worker image, since no relaunch reaches the claude-envoy of the pod it runs in.
    Scripts that read `GET /legion/v1/state` with `curl` must send a bearer: `scripts/e2e/multi-repo-acceptance.sh` reads `LEGION_E2E_DAEMON_TOKEN_FILE`.
 
 **Rolling back.**

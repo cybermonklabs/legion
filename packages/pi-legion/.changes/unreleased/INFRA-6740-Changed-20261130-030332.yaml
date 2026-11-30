@@ -1,8 +1,9 @@
 kind: Changed
 body: |-
-    The `legion` tool's `read_state` and `read_record` present the session's own registration (its
-    claim token in `Legion-Claim` and its secret as the bearer; the controller's, for the
-    controller), which the daemon now requires of every state read (dispatch://INFRA-6740).
+    A role's `read_record`, and the record read before each `handoff_complete`, present the
+    session's own registration (its claim token in `Legion-Claim` and its secret as the bearer), and
+    the controller's `read_state` presents the controller's, which the daemon now requires of every
+    state read (daemon API contract entry 20261130025255, state-read-credential).
 time: 2026-11-30T03:03:32Z
 custom:
     Issue: INFRA-6740

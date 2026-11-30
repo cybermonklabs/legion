@@ -8,10 +8,14 @@ body: |-
     state. `legion state` presents the operator's bearer (`--operator-token-file`, else the
     `operator_token_file` of the `legion.yaml` it reads) and no longer prints the `LEGION_ISSUE`
     record in a pane, which holds no operator token. Daemon API contract entry 20261130025255
-    (state-read-credential): a role running an earlier plugin is relaunched onto this one's, and its
-    `read_state` and `read_record` answer 403 until then. Roll out the read-only tokens and the
-    Dispatch release first (docs/kubernetes.md, "Rolling out the release that requires a credential
-    of each state read").
+    (state-read-credential): a role on an earlier plugin reads its record with no credential, so
+    until it runs this release's plugin it cannot complete a step (the record read before each
+    `handoff_complete` answers 403, as its `read_record` does). An Oh My Pi role is relaunched onto
+    this release's plugin by the stale-plugin lane; a Claude Code role under Kubernetes moves only
+    when its pod's update round brings the worker image built from this release, whose claude-envoy
+    presents the claim's credential, so pin `runtime.kubernetes.image` to that image with the
+    daemon. Roll out the read-only tokens and the Dispatch release first (docs/kubernetes.md,
+    "Rolling out the release that requires a credential of each state read").
 time: 2026-11-30T03:03:32Z
 custom:
     Issue: INFRA-6740

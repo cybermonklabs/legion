@@ -1,8 +1,7 @@
 kind: Added
 body: |-
     The fixture of daemon API contract entry 20261130025255 (state-read-credential): the state and
-    an issue's record answer only a credential of the daemon (dispatch://INFRA-6740). No answer's
-    shape moves.
+    an issue's record answer only a credential of the daemon. No answer's shape moves.
 time: 2026-11-30T03:03:32Z
 custom:
     Issue: INFRA-6740

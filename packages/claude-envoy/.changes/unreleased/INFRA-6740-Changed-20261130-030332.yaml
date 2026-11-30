@@ -2,7 +2,7 @@ kind: Changed
 body: |-
     A role's state and record reads present the session's own registration (its claim token in
     `Legion-Claim` and its secret as the bearer), which the daemon now requires of every state read
-    (dispatch://INFRA-6740).
+    (daemon API contract entry 20261130025255, state-read-credential).
 time: 2026-11-30T03:03:32Z
 custom:
     Issue: INFRA-6740
