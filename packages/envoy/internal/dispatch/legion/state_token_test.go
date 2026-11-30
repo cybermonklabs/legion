@@ -14,8 +14,8 @@ import (
 )
 
 // stateReaderDaemon serves the observed golden to a request presenting token as its bearer, and the
-// daemon's 403 to every other, as a daemon's stateReader does (dispatch://INFRA-6740). It counts
-// the requests it was sent.
+// daemon's 403 to every other, as a daemon's stateReader does (daemon API contract entry
+// 20261130025255). It counts the requests it was sent.
 func stateReaderDaemon(t *testing.T, token string) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 	body, err := os.ReadFile(daemonAPIFixture("observed-state.json"))
@@ -52,10 +52,10 @@ func goldenProject(t *testing.T) string {
 }
 
 // A whole read presents the read-only bearer Dispatch holds for the setting's project, the file of
-// that project's key in DISPATCH_LEGION_STATE_TOKEN_DIR, read at the read, so a rotation needs no
-// restart. A directory naming no file for the project, or no directory at all, presents nothing,
-// which a daemon that requires a credential refuses: the read fails naming the 403. Another
-// project's file is never presented.
+// that project's key in DISPATCH_LEGION_STATE_TOKEN_DIR, read at the read. A directory naming no
+// file for the project, or no directory at all, presents nothing, which a daemon that requires a
+// credential refuses: the read fails naming the 403. Another project's file is never presented. A
+// token the daemon refuses fails the read the same way, and the failure never names the token.
 func TestAWholeReadPresentsTheProjectsStateToken(t *testing.T) {
 	t.Parallel()
 	const token = "state-reader-bearer-for-dispatch-tests"
@@ -81,14 +81,29 @@ func TestAWholeReadPresentsTheProjectsStateToken(t *testing.T) {
 			t.Errorf("%s: a whole read = failure %v, want the daemon's 403", name, read.failure)
 		}
 	}
+
+	const refused = "refused-state-reader-bearer-7f3a9c"
+	wrong := t.TempDir()
+	if err := os.WriteFile(filepath.Join(wrong, project), []byte(refused+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read := fetchWhole(t.Context(), setting, wrong, time.Now(), time.Now)
+	if !errors.Is(read.failure, ErrUnavailable) || !strings.Contains(read.failure.Error(), "answered 403") {
+		t.Errorf("a token the daemon refuses: a whole read = failure %v, want the daemon's 403", read.failure)
+	}
+	if read.failure != nil && strings.Contains(read.failure.Error(), refused) {
+		t.Errorf("a token the daemon refuses: the failure %q names the token", read.failure)
+	}
 }
 
 // A token file the read cannot use fails the read before the daemon is called, naming the setting
-// and the project and never the file's contents.
+// and the project and never the file's contents: a file the process may not read holds a token
+// the failure is searched for.
 func TestAWholeReadRefusesAStateTokenItCannotRead(t *testing.T) {
 	t.Parallel()
+	const held = "unreadable-state-reader-bearer-4d81e2"
 	project := goldenProject(t)
-	server, calls := stateReaderDaemon(t, "unused")
+	server, calls := stateReaderDaemon(t, held)
 	setting := Settings{Project: project, StateURL: server.URL}
 
 	unreadable := t.TempDir()
@@ -99,10 +114,26 @@ func TestAWholeReadRefusesAStateTokenItCannotRead(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(blank, project), []byte(" \n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for name, dir := range map[string]string{"a directory in the file's place": unreadable, "a blank file": blank} {
+	dirs := map[string]string{"a directory in the file's place": unreadable, "a blank file": blank}
+	if os.Geteuid() == 0 {
+		// Root reads a file of mode 000, so that row cannot be made here; the CI job runs it.
+		if os.Getenv("GITHUB_ACTIONS") == "true" {
+			t.Fatal("the CI job runs every row, and root cannot make a file it may not read")
+		}
+	} else {
+		denied := t.TempDir()
+		if err := os.WriteFile(filepath.Join(denied, project), []byte(held+"\n"), 0o000); err != nil {
+			t.Fatal(err)
+		}
+		dirs["a file holding a token the process may not read"] = denied
+	}
+	for name, dir := range dirs {
 		read := fetchWhole(t.Context(), setting, dir, time.Now(), time.Now)
 		if read.failure == nil || !strings.Contains(read.failure.Error(), "DISPATCH_LEGION_STATE_TOKEN_DIR") || !strings.Contains(read.failure.Error(), project) {
 			t.Errorf("%s: a whole read = failure %v, want one naming DISPATCH_LEGION_STATE_TOKEN_DIR and %s", name, read.failure, project)
+		}
+		if read.failure != nil && strings.Contains(read.failure.Error(), held) {
+			t.Errorf("%s: the failure %q names the file's contents", name, read.failure)
 		}
 	}
 	if n := calls.Load(); n != 0 {
