@@ -487,19 +487,18 @@ function ThreadShortRow({
 
 /**
  * The drawer's row: the question's whole card, whose frame's head is the row's two lines made
- * one (dispatch://INFRA-6758; the design's Part 2, 9.1): the mark checkbox inside the frame, the
- * kind, the urgency and the priority control beside it, the issue or document the question
- * belongs to, the reply chip, and at the right "Assign to me", Snooze and the "⋯" menu. Each
- * control shows once, and too narrow a head wraps them as whole controls.
+ * one (dispatch://INFRA-6758; the design's Part 2, 9.1): the kind, the urgency and the priority
+ * control beside it, the issue or document the question belongs to, the reply chip, and at the
+ * right "Assign to me", Snooze and the "⋯" menu. Each control shows once, and too narrow a head
+ * wraps them as whole controls. An open card draws no mark checkbox: its head starts on the
+ * card's content edge with the kind (the design's Part 5, 21.2 rule 1).
  */
 function InboxCardRow({
   ask,
   assignLive,
   group: groupKey,
-  marked,
   onAnswered,
   onAssignLive,
-  onMark,
   onRelease,
   onSnoozeLive,
   ordinal,
@@ -522,7 +521,7 @@ function InboxCardRow({
   /** The signed-in person's lowercase email; "Assign to me" writes it. */
   viewer: string;
 }): ReactNode {
-  const { name, reads } = useControlName(ask, ordinal);
+  const { reads } = useControlName(ask, ordinal);
   return (
     <InboxRowShell
       group={groupKey}
@@ -537,12 +536,7 @@ function InboxCardRow({
         head={{
           assignLive,
           issueLine: true,
-          lead: (
-            <>
-              {reads}
-              <MarkCheckbox id={ask.id} marked={marked} name={name} onMark={onMark} />
-            </>
-          ),
+          lead: reads,
           onAssignWrite: onAssignLive,
           onSnoozeLive,
           openPage: openPagePath(ask, undefined),
