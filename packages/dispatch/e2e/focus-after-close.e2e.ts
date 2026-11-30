@@ -10,7 +10,7 @@ import { inboxThreadRow } from "@legion/contracts";
 import { setLiveSessions } from "./agents";
 import { baseUrl, createIssue, createProject, listMyReplies, userHeaders } from "./api";
 import { holdRequests } from "./held-press";
-import { inboxList, inboxPane, inboxRow, readingView, selectRow } from "./inbox-pane";
+import { inboxList, inboxPane, inboxRow, paneScroller, readingView, selectRow } from "./inbox-pane";
 import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
 import { READING_PANE_WIDTH } from "./reading-pane";
@@ -233,6 +233,101 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
             : inboxRow(page, other);
           const target = count === 1 ? fallback : successor;
           await expectHandoff(page, target, label);
+        } finally {
+          await held.release();
+        }
+      });
+    }
+  }
+}
+
+for (const action of ["Dismiss", "Move to Inbox"] as const) {
+  for (const width of [READING_PANE_WIDTH, 1024] as const) {
+    const inReadingPane = width === READING_PANE_WIDTH;
+    const surface = inReadingPane ? "reading pane" : "reading view";
+    for (const position of ["next row", "previous row", "empty list"] as const) {
+      const label = `${action} using the e key in the ${surface} at ${width} px with ${position}`;
+      test(`${label} hands off focus`, async ({ page }) => {
+        await page.setViewportSize({ height: 900, width });
+        await setLiveSessions([THREAD_SESSION]);
+        await createProject({ key: "CORE", name: "Core" });
+        const issue = await createIssue({ project: "CORE", title: "Replay budget" });
+        const count = position === "empty list" ? 1 : 2;
+        const firstSubject = "How far back?";
+        const secondSubject = "Which mirror?";
+        const first = replyRowId(await seedCommentThread(issue.key, firstSubject, "One hour."));
+        const second =
+          count === 1
+            ? first
+            : replyRowId(await seedCommentThread(issue.key, secondSubject, "The first mirror."));
+        const restore = action === "Move to Inbox";
+        if (restore) await seedDismissedRows(count);
+        await page.goto(restore ? "/?show=dismissed" : "/");
+        const rows = inboxList(page).locator("[data-inbox-row]");
+        await expect(rows, `${label}: seeded rows are present`).toHaveCount(count);
+        const index = position === "previous row" ? 1 : 0;
+        const rowAtIndex = rows.nth(index);
+        const id = await settledState(`${label}: seeded thread at index ${index}`, [
+          [first, rowAtIndex.and(inboxRow(page, first))],
+          [second, rowAtIndex.and(inboxRow(page, second))],
+        ]);
+        const other = id === first ? second : first;
+        const row = inboxRow(page, id);
+        const scroller = paneScroller(page);
+        const subject = scroller.locator("[data-inbox-thread-subject]");
+        const view = readingView(page);
+
+        if (inReadingPane && index === 1) {
+          // The pane starts on the first row; focusing the second row does not select it.
+          await expect(rows.first(), `${label}: the pane starts on the first row`).toHaveAttribute(
+            "data-inbox-selected",
+            "true"
+          );
+          await page.keyboard.press("j");
+        }
+        await row.focus();
+        await expect(row, `${label}: the thread row has focus before Enter`).toBeFocused();
+        await page.keyboard.press("Enter");
+        if (inReadingPane) {
+          await expect(subject, `${label}: the pane shows the thread`).toHaveText(
+            id === first ? firstSubject : secondSubject
+          );
+          await page.keyboard.press("l");
+        } else {
+          await expect(view, `${label}: the view opens the thread`).toHaveAttribute(
+            "data-inbox-reading-row",
+            id
+          );
+        }
+        await expect(scroller, `${label}: ${surface} holds focus before e`).toBeFocused();
+        if (inReadingPane) await page.mouse.move(0, 0);
+
+        const held = await holdRequests(page, "POST", new RegExp(`${dismissPath}$`));
+        try {
+          await page.keyboard.press("e");
+          await expect
+            .poll(held.count, { message: `${label}: first press sends one request` })
+            .toBe(1);
+          await expect(row, `${label}: the thread leaves before the response`).toHaveCount(0);
+          if (count === 1) {
+            const fallback = page.getByRole("region", {
+              exact: true,
+              name: inReadingPane ? "Inbox items" : "Inbox",
+            });
+            await expectHandoff(page, fallback, label);
+          } else {
+            if (inReadingPane) {
+              await expect(subject, `${label}: the pane shows the surviving thread`).toHaveText(
+                other === first ? firstSubject : secondSubject
+              );
+            } else {
+              await expect(view, `${label}: the view opens the surviving thread`).toHaveAttribute(
+                "data-inbox-reading-row",
+                other
+              );
+            }
+            await expectHandoff(page, scroller, label);
+          }
         } finally {
           await held.release();
         }
