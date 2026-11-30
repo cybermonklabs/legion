@@ -221,3 +221,77 @@ test("the reading pane marks the quoted range of a comment on document text", as
     await alice.close();
   }
 });
+
+async function referenceBoxes(documentArticle: Locator, blockId: string, text: string) {
+  await expect(documentArticle.locator(`[data-block-id="${blockId}"]`)).toHaveText(text);
+  await expect(documentArticle.locator(`[data-block-references="${blockId}"]`)).toBeVisible();
+  return documentArticle.evaluate(async (article, id) => {
+    await document.fonts.ready;
+    const block = article.querySelector(`[data-block-id="${CSS.escape(id)}"]`);
+    const button = article.querySelector(`[data-block-references="${CSS.escape(id)}"]`);
+    if (block === null || button === null) throw new Error("The block or its button is missing.");
+
+    const badge = button.getBoundingClientRect();
+    const range = document.createRange();
+    // A quote mark can split a line into several text fragments. Read each fragment's box.
+    const textNodes = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    const textBoxes = [];
+    for (let node = textNodes.nextNode(); node !== null; node = textNodes.nextNode()) {
+      range.selectNodeContents(node);
+      textBoxes.push(...range.getClientRects());
+    }
+    const box = ({ x, y, width, height }: DOMRect) => ({ height, width, x, y });
+    const overlaps = textBoxes
+      .map((text) => ({
+        height: Math.min(text.bottom, badge.bottom) - Math.max(text.top, badge.top),
+        width: Math.min(text.right, badge.right) - Math.max(text.left, badge.left),
+      }))
+      .filter(({ height, width }) => height > 0 && width > 0);
+    return { badge: box(badge), overlaps, text: textBoxes.map(box) };
+  }, blockId);
+}
+
+test("block reference buttons cover no document text in the Inbox pane or on the Spec page", async ({
+  browser,
+}, testInfo) => {
+  const paragraph = `During a cold start, ${SPEC_QUOTE} before it takes a write. A short pause gives the reader time to inspect the checkpoint.`;
+  await createProject({ key: "MIRROR", name: "Mirror" });
+  const issue = await createIssue({
+    project: "MIRROR",
+    spec: `${paragraph}\n`,
+    title: "Replay checkpoint",
+  });
+  const root = await seedIssueThread(issue.key, SPEC_QUOTE, "Does the read wait for the pause?");
+  const blockId = root.anchor?.block_id;
+  if (blockId === null || blockId === undefined) {
+    throw new Error("The seeded comment has no block anchor.");
+  }
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await holdReadMarks(page);
+    await page.goto(`/?item=${encodeURIComponent(replyRowId(root.id))}`);
+    const paneDocument = inboxPane(page).getByRole("article", { exact: true, name: "Document" });
+    const paneBoxes = await referenceBoxes(paneDocument, blockId, paragraph);
+
+    await page.goto(`/issues/${issue.key}/spec`);
+    const specDocument = page.getByRole("article", { exact: true, name: "Document" });
+    const specBoxes = await referenceBoxes(specDocument, blockId, paragraph);
+
+    for (const [surface, boxes] of [
+      ["Inbox pane", paneBoxes],
+      ["Spec page", specBoxes],
+    ] as const) {
+      await testInfo.attach(`${surface} boxes`, {
+        body: JSON.stringify(boxes),
+        contentType: "application/json",
+      });
+      expect(boxes.text.length, `${surface}: text fragments measured`).toBeGreaterThan(0);
+      expect.soft(boxes.overlaps, `${surface}: Block references button overlaps text`).toEqual([]);
+    }
+  } finally {
+    await alice.close();
+  }
+});
