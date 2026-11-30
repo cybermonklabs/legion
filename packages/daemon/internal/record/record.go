@@ -1549,10 +1549,9 @@ type PullRequest struct {
 	//
 	// Who writes it: Engine.mergeForward, in the transaction that queues the merge_forward rows,
 	// and pullRequestSynchronized, which sets Landed on the first head that moves off
-	// MergeForward.Head and ReviewAsked when that landing asks the reviewer to read the merge. An
-	// ask that replaces the one the record holds - of a new head whose conflict was confirmed, or
-	// of the same head asked again on a phase entry - carries that ask's Earlier, and the ask
-	// itself, its head and the head that landed, once it landed.
+	// MergeForward.Head. An ask that replaces the one the record holds - of a new head whose
+	// conflict was confirmed, or of the same head asked again on a phase entry - carries that
+	// ask's Earlier, and the ask itself, its head and the head that landed, once it landed.
 	// What clears it: any transition into implementing, a move into awaiting_children, the issue
 	// leaving the workflow, and a new generation (Store.ClearGeneration), since it is an ask of the
 	// run before. That ends the stretch of work, Earlier with it.
@@ -1563,8 +1562,8 @@ type PullRequest struct {
 	// finishes undelivered once the record's ask no longer names the row's head; Engine.handoff,
 	// which refuses a completion at MergeForward.Head once the record's head has moved off it, or
 	// at the head of any merge forward of Earlier the record's head is not
-	// (HANDOFF_HEAD_MERGED_FORWARD); and the merger's start task, which waits for the reviewer's
-	// approval of the landed head when the reviewer was asked to read it.
+	// (HANDOFF_HEAD_MERGED_FORWARD); and the merger's start task, which names the landed head as
+	// the head to merge once the checks the repository requires pass.
 	//
 	// It is no part of a head run's judgement (Judgement), so a replay of the run and a move of
 	// the head leave it as it is (classify's replayRun, withJudgement and advance): the arrival of
@@ -1607,13 +1606,12 @@ type ConflictRead struct {
 // merger in merging (MergeForwardAsker, cybermonklabs/legion#4979); Asked reads it. Phase is the phase
 // the issue stood in when the daemon asked, and stays in. Why is the first of R0's reasons that
 // held (dispatch://INFRA-4374 R0, ConflictWhy). AskedAt is when the ask was written. Landed is the
-// first new head that arrived after the ask, "" until one does; ReviewAsked is whether that
-// landing asked the reviewer to read the merge, which it does when the reviewer step of the
-// issue's task already ran (workflow's mergeForwardLanded), and which the merger's task and its
-// landed message read. Earlier is every merge forward that landed before this ask in the same
-// stretch of work, oldest first: a later ask replaces the one the record holds, so when the head a
-// merge left conflicts in its turn and is merged forward again, Earlier is what still names the
-// head the first merge replaced (PullRequest.MergeForward says how long the stretch lasts).
+// first new head that arrived after the ask, "" until one does; a stored key `reviewAsked` is read
+// as nothing. Earlier is every merge forward that landed
+// before this ask in the same stretch of work, oldest first: a later ask replaces the one the
+// record holds, so when the head a merge left conflicts in its turn and is merged forward again,
+// Earlier is what still names the head the first merge replaced (PullRequest.MergeForward says how
+// long the stretch lasts).
 // Withdrawn is whether the implementer was told that the ask is no longer its work (workflow's
 // MergeForwardWithdrawn): the merge of the head is owed to nobody then until a role is asked
 // again. SentLaunch is the latest launch of the asked role's claim (intake.ClaimReady.Launch) a
@@ -1631,17 +1629,16 @@ type ConflictRead struct {
 // the jsonb takes Earlier, Role, Withdrawn and SentLaunch with no migration of their own, and
 // leaves each out while it is empty, and a release before them reads the jsonb without them.
 type MergeForward struct {
-	Head        string               `json:"head"`
-	Base        string               `json:"base"`
-	Role        claim.Role           `json:"role,omitempty"`
-	Phase       phase.Phase          `json:"phase"`
-	Why         ConflictWhy          `json:"why"`
-	AskedAt     time.Time            `json:"askedAt"`
-	Landed      string               `json:"landed,omitempty"`
-	ReviewAsked bool                 `json:"reviewAsked,omitempty"`
-	Earlier     []LandedMergeForward `json:"earlier,omitempty"`
-	Withdrawn   bool                 `json:"withdrawn,omitempty"`
-	SentLaunch  uint64               `json:"sentLaunch,omitempty"`
+	Head       string               `json:"head"`
+	Base       string               `json:"base"`
+	Role       claim.Role           `json:"role,omitempty"`
+	Phase      phase.Phase          `json:"phase"`
+	Why        ConflictWhy          `json:"why"`
+	AskedAt    time.Time            `json:"askedAt"`
+	Landed     string               `json:"landed,omitempty"`
+	Earlier    []LandedMergeForward `json:"earlier,omitempty"`
+	Withdrawn  bool                 `json:"withdrawn,omitempty"`
+	SentLaunch uint64               `json:"sentLaunch,omitempty"`
 }
 
 // Asked is the role the ask names: Role, or the implementer for an ask that names none, which a
@@ -3438,8 +3435,10 @@ type Store interface {
 	// left standing: every change to a gate of that issue writes the whole set again, and a
 	// pending row carries the set of the change before this one, which is the set Dispatch would
 	// be shown. The table holds one such row per issue (20261110235320_design_gates_publish), so
-	// a run of changes queues no second row, a row that already says this set is left as it is,
-	// and a replacement takes the row from a lane holding it, whose send carries the older set.
+	// a run of changes queues no second row, and a row that already says this set is left as it
+	// is. A replacement of a row a lane holds, whose send carries the older set, marks that lease
+	// queued again (queuedAgainMark): the lane keeps the row, and its finish frees the row to run
+	// again with the newer set rather than delete it.
 	EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish DesignGatesPublish, nextAt time.Time) error
 	// RoleHolders is the session of each claim of issue that holds its role
 	// (supervise.HoldsRole), by role, that the claim holds (claim_sessions holds every name of it
@@ -3518,8 +3517,10 @@ type Store interface {
 	// and newest stream sequence, and the newest records, at most newest, without their headers
 	// and payload (intake_failures.go).
 	OpenIntakeGiveUps(ctx context.Context, tx pgx.Tx, project string, newest int) (IntakeGiveUps, error)
-	// FinishOutbox deletes row id while leaseToken holds it; a stale lease's finish is a no-op, so
-	// a worker whose lease expired never removes the row its replacement now holds.
+	// FinishOutbox ends the run of row id that leaseToken holds: it deletes the row, or frees it to
+	// run again at once where an enqueue queued it again during the run (Postgres's finishLease). A
+	// stale lease's finish is a no-op, so a worker whose lease expired never removes or frees the
+	// row its replacement now holds.
 	FinishOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error
 	// FinishLeasedOutbox is FinishOutbox for a transaction that writes another effect with the
 	// finish: a stale lease is ErrOutboxLeaseLost, so the caller rolls that effect back rather than

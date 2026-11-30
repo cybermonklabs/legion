@@ -1981,10 +1981,8 @@ These arrive as messages on the Dispatch issue:
   holds.
 - **The merger merges nothing.** It merges nothing while the head conflicts with its base, which
   GitHub can neither merge nor start pull-request CI for: the merger merges the base forward itself
-  while the issue stays in `merging`. Where the task's reviewer step ran, the daemon asks the
-  reviewer to read that merge, and the merger merges the new head once the reviewer's approval of
-  it is on the pull request; where the task has no reviewer step, the merger goes on at the new
-  head. And it enqueues nothing on a merge-queue base whose
+  while the issue stays in `merging`, and it merges the new head once the checks the repository
+  requires pass, with no new review. And it enqueues nothing on a merge-queue base whose
   `squash_merge_commit_message` still joins the branch's commit messages, since the enqueue can
   carry no message of its own: it tells the architect, and only a person can change that
   repository setting to `PR_BODY` or `BLANK`. A merge GitHub refuses is the merger's to decide
@@ -2075,8 +2073,8 @@ forward replaced, the head an earlier merge forward replaced included, or that n
 a merge forward landed, is refused `HANDOFF_HEAD_MERGED_FORWARD` and moves nothing; the daemon
 keeps the refusal, so the same call again is answered `HANDOFF_ALREADY_RECORDED`, and the
 completion is made again at the new head. A completion of a phase the issue has already left is
-recorded as before. Where the task's reviewer step already ran, the reviewer is asked to read
-the merge and approve the new head. A red check sends nothing back from anywhere.
+recorded as before. A merge forward after the reviewer's approval asks no new review. A red check
+sends nothing back from anywhere.
 
 The pull request's state as the daemon sees it:
 
