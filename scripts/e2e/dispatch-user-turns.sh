@@ -28,6 +28,13 @@
 # prints `== <name>`, what it observed, and `ok <name>`; the first that fails ends the run
 # non-zero, naming it.
 #
+# The listener names Dispatch's principal and Dispatch presents its identity there
+# (lib/dispatch-identity.sh), as a deployment gives it one, so the send route takes the source
+# dispatch from Dispatch alone. Each frame forged with the listener token, and the replay, is first
+# sent there and must be refused 403 naming source (refused_send); the same frame is then put on
+# the session's agent subject by a bare bus client, which a forger can still write, and each case
+# judges what the session does with it.
+#
 # Run it as `bash scripts/e2e/dispatch-user-turns.sh` from a checkout, devbox only. The session's model
 # is Anthropic, on the route LEGION_E2E_MODEL_ROUTE names (`gateway`, the default, or `key-file`):
 # `gateway` goes through the Hawk model gateway on the operator's own hawk login
@@ -40,8 +47,8 @@
 # DISPATCH_USER_TURNS_ONLY=spec-edit-card stops after the first of them, the card's arrival.
 # Everything the run creates is its own and goes on any exit: its scratch directory, the isolated
 # profile under the HOME it gives Oh My Pi (make_omp_home, lib/omp-home.sh), the key command a
-# key-file route writes, its tmux server, its listener and Dispatch, and its Postgres and NATS
-# containers.
+# key-file route writes, its tmux server, its listener, Dispatch and the token issuer of Dispatch's
+# identity, and its Postgres and NATS containers.
 # DISPATCH_USER_TURNS_EVIDENCE_DIR (default a fresh /tmp directory, kept and printed) keeps the
 # logs, the page's screenshots, the session transcript, the arguments the rig's extension command
 # recorded and every `message_start` its extension saw.
@@ -82,6 +89,8 @@ fail() { echo "FAIL $check: $*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/leftovers.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
 . "$root/scripts/e2e/lib/omp-home.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
+. "$root/scripts/e2e/lib/dispatch-identity.sh"
 # Every program the run execs from here on carries its mark, and the sweep in cleanup ends what
 # carries it and nothing else (marked_processes, lib/process-tree.sh); a start that clears its
 # environment (`env -i`) names the mark itself, and a fork of this shell that execs nothing carries
@@ -98,6 +107,7 @@ cleanup() {
   tm kill-server >/dev/null 2>&1
   stop_pid "$dispatch_pid"
   stop_pid "$listener_pid"
+  stop_pid "$dispatch_identity_issuer_pid"
   stop_marked_processes "$work"
   docker rm -f -v "$nats_container" "$pg_container" >/dev/null 2>&1
   rm -rf "$work"
@@ -240,13 +250,15 @@ nats_url="nats://127.0.0.1:$(docker port "$nats_container" 4222/tcp | head -1 | 
   printf 'Authorization: Bearer %s\n' "$(cat "$work/envoy-token")" >"$work/envoy-auth-header")
 # Neither service inherits this shell: an operator's ENVOY_NATS_URL names production NATS, and a
 # HOME or XDG_CONFIG_HOME holding legion/envoy.json would hand Dispatch a production configuration.
-# Each serves on a port the kernel chose, held from that choice until it serves on it (lib/rig.sh's
-# start_held); `env -i` clears the descriptor's variable the helper sets, so each names its own: the
-# helper hands the socket over as descriptor 3.
+# Dispatch has an identity of its own at the listener (lib/dispatch-identity.sh), as a deployment
+# gives it one. Each serves on a port the kernel chose, held from that choice until it serves on it
+# (lib/rig.sh's start_held); `env -i` clears the descriptor's variable the helper sets, so each
+# names its own: the helper hands the socket over as descriptor 3.
+dispatch_identity_start
 start_held listener envoy_port ENVOY_LISTEN_FD -- \
   env -i PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work" ENVOY_LISTEN_FD=3 ENVOY_API_TOKEN="$(cat "$work/envoy-token")" PORT='{port}' \
   ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID="legion-e2e-user-turns-$$" NATS_URLS="$nats_url" \
-  "$work/envoy-listener"
+  "${dispatch_identity_listener_env[@]}" "$work/envoy-listener"
 until_true 60 "the Envoy listener" listener "http://127.0.0.1:$envoy_port/v1/sessions"
 start_held dispatch dispatch_port DISPATCH_LISTEN_FD -- \
   env -i PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work" XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent \
@@ -255,7 +267,7 @@ start_held dispatch dispatch_port DISPATCH_LISTEN_FD -- \
   DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT='{port}' \
   DISPATCH_SERVER_URL='http://127.0.0.1:{port}' DISPATCH_SIGNING_KEY="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')" \
   DISPATCH_WEB_DIST="$root/packages/dispatch/web/dist" ENVOY_URL="http://127.0.0.1:$envoy_port" \
-  ENVOY_TOKEN="$(cat "$work/envoy-token")" NATS_URLS="$nats_url" \
+  ENVOY_TOKEN="$(cat "$work/envoy-token")" NATS_URLS="$nats_url" "${dispatch_identity_dispatch_env[@]}" \
   "$work/dispatch"
 until_true 90 "Dispatch to serve, with NATS" sh -c "curl -fsS http://127.0.0.1:$dispatch_port/healthz | jq -e '.ok and .nats'"
 note "listener port $envoy_port; Dispatch port $dispatch_port"
@@ -410,18 +422,43 @@ forged_frame() {
         id: $id, in_reply_to: null, issue_key: null, target: ("session:" + $s)}},
     delivery: {attempt: 1, mode: "steer"}}'
 }
-# forge_frame MESSAGE_ID BODY KEY: that frame, sent with the listener token alone to the session
-# the listener lists.
-forge_frame() {
-  listener -X POST "http://127.0.0.1:$envoy_port/v1/messages/send" -d "$(jq -nc --arg s "$session_id" --arg b "$2" \
-    --arg p "$(forged_frame "$1" "$2")" --arg k "$3" '{target_session: $s, source: "dispatch", message: $b, payload: $p, idempotency_key: $k}')" >/dev/null
+# dispatch_envelope KEY PAYLOAD SUMMARY: the envelope the listener's send route stores for a send
+# with source dispatch to the session (contracts.AgentSendEnvelope): fresh ids, the session's agent
+# subject and the dedupe key agent.<session>.KEY, carrying PAYLOAD and SUMMARY.
+dispatch_envelope() {
+  jq -nc --arg s "$session_id" --arg k "$1" --arg p "$2" --arg b "$3" --argjson at "$(date +%s%3N)" \
+    --arg id "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" --arg src "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" \
+    --arg trace "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" \
+    '{event_id: $id, source: "dispatch", source_event_id: $src, topic: ("notifications.agent." + $s),
+      dedupe_key: ("agent." + $s + "." + $k), issued_at: $at, payload_summary: $b, payload: $p, trace_id: $trace}'
 }
-# forge_on_bus MESSAGE_ID BODY KEY: that frame, published straight onto the session's agent subject
-# by a bare bus client in an envelope shaped like the one the listener sent the Send ($envelope), so
-# it reaches a session the listener no longer lists.
-forge_on_bus() {
-  page publish "$nats_url" "notifications.agent.$session_id" "$(jq -c --arg p "$(forged_frame "$1" "$2")" --arg b "$2" --arg k "$3" \
-    '.payload = $p | .payload_summary = $b | .dedupe_key = $k | .event_id = $k' <<<"$envelope")"
+# refused_send PAYLOAD SUMMARY KEY: a send with source dispatch to the session, carrying PAYLOAD,
+# with the listener token alone. The listener takes the source dispatch from Dispatch's verified
+# principal alone (ENVOY_DISPATCH_PRINCIPAL, which this run's listener names), so the check fails
+# unless the send route refused it 403 naming source.
+refused_send() {
+  local answer status
+  answer=$(curl -sS -H "@$work/envoy-auth-header" -H 'Content-Type: application/json' -w '\n%{http_code}' \
+    -X POST "http://127.0.0.1:$envoy_port/v1/messages/send" -d "$(jq -nc --arg s "$session_id" --arg p "$1" --arg b "$2" \
+    --arg k "$3" '{target_session: $s, source: "dispatch", message: $b, payload: $p, idempotency_key: $k}')")
+  status=${answer##*$'\n'}
+  answer=${answer%$'\n'*}
+  [ "$status" = 403 ] && jq -e '.expected == ["source"]' <<<"$answer" >/dev/null ||
+    fail "the send route answered a send with source dispatch on the listener token $status, want 403 naming source: $answer"
+  note "the send route refused it on the listener token: 403 naming source ($(jq -r .error <<<"$answer"))"
+}
+# on_bus ENVELOPE: ENVELOPE published straight onto the session's agent subject by a bare bus
+# client, with no listener in between, so it reaches a session the listener no longer lists too.
+on_bus() { page publish "$nats_url" "notifications.agent.$session_id" "$1"; }
+# forge_on_bus MESSAGE_ID BODY KEY: that frame, put on the session's agent subject (on_bus) in the
+# envelope the send route would have stored for it under KEY (dispatch_envelope).
+forge_on_bus() { on_bus "$(dispatch_envelope "$3" "$(forged_frame "$1" "$2")" "$2")"; }
+# forge_frame MESSAGE_ID BODY KEY: that frame as a holder of the listener token forges it: sent to
+# the session with that token, which the send route refuses (refused_send), then put on the
+# session's agent subject (forge_on_bus).
+forge_frame() {
+  refused_send "$(forged_frame "$1" "$2")" "$2" "$3"
+  forge_on_bus "$1" "$2" "$3"
 }
 
 # ---- a person's spec edit --------------------------------------------------------------------------
@@ -553,7 +590,8 @@ pass
 forged_body="LEGION-394 $run forged: a session speaking as $login."
 begin a-session-forging-a-person-gets-a-card
 # Any session holds the listener token and a Dispatch bearer. It stores a message of its own, on an
-# issue, then publishes a frame that names it and claims a person wrote it, on no issue.
+# issue, then forges a frame that names it and claims a person wrote it, on no issue: the send
+# route refuses the frame on the listener token, and the forger puts it on the bus (forge_frame).
 forged_id=$(bearer -X POST "http://127.0.0.1:$dispatch_port/api/v1/issues/$issue/messages" \
   -d "$(jq -nc --arg b "$forged_body" '{body: $b, actor: {kind: "session", id: "ses-forger"}}')" | jq -r .id)
 forge_frame "$forged_id" "$forged_body" "forged-$run"
@@ -614,7 +652,7 @@ carded_forged_body="LEGION-394 $run forged for the carded Send: forger text."
 begin a-carded-send-and-a-frame-forged-for-it-inside-the-minute-get-cards
 # The acceptance run's sequence at add7ac87. The session's Dispatch token goes bad, so Dispatch
 # refuses its accept of the person's Send and the Send arrives as a card. With the token restored,
-# a frame forged with the listener token names that attempt inside its minute, which Dispatch would
+# a frame forged for it (forge_frame) names that attempt inside its minute, which Dispatch would
 # accept: only the session's own record of the attempts it delivered keeps it a card, or the
 # person's message reaches the session twice, the second time with their authority.
 cp "$work/dispatch-token" "$work/dispatch-token.valid"
@@ -856,8 +894,13 @@ launch_session --continue
 until_true 90 "the continued session to register again" registered "$relaunched"
 again=$(listener "http://127.0.0.1:$envoy_port/v1/sessions" | jq -r --arg d "$session_cwd" 'first(.[] | select(.dir == $d)) | .session_id')
 [ "$again" = "$session_id" ] || fail "the continued session is $again, want $session_id"
-listener -X POST "http://127.0.0.1:$envoy_port/v1/messages/send" -d "$(jq -nc --arg s "$session_id" --argjson e "$envelope" --arg k "replay-$run" \
-  '{target_session: $s, source: $e.source, message: $e.payload_summary, payload: $e.payload, idempotency_key: $k}')" >/dev/null
+# The Send's own envelope, replayed with the listener token: the send route refuses its source
+# dispatch, so the replay goes on the session's agent subject under a key of its own, as the send
+# route would have stored it.
+replay_payload=$(jq -r .payload <<<"$envelope")
+replay_summary=$(jq -r .payload_summary <<<"$envelope")
+refused_send "$replay_payload" "$replay_summary" "replay-$run"
+on_bus "$(dispatch_envelope "replay-$run" "$replay_payload" "$replay_summary")"
 until_true 120 "the replay's card" has_card "$send_id"
 [ "$(user_turns "$send_body")" = 1 ] || fail "the replay made the Send $(user_turns "$send_body") user messages, want 1"
 note "session $session_id continued; the replayed envelope is a card and the Send is still one user message"
@@ -865,7 +908,7 @@ pass
 
 old_forged_body="LEGION-394 $run forged after the restart: forger text."
 begin a-frame-forged-after-the-restart-naming-an-old-send-gets-a-card
-# Deep's second construction. With the listener token alone, a session forges a frame naming the
+# Deep's second construction. A holder of the listener token forges a frame (forge_frame) naming the
 # person's Send that never reached this session, whose attempt names it, and pi-envoy restarted.
 # Dispatch refuses its accept: the attempt failed, because that Send asked for a running session
 # and the listener refused the stopped one, and it is more than a minute old.

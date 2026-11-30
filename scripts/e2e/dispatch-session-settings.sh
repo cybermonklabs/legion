@@ -7,7 +7,11 @@
 # header, serves the SPA this checkout builds. One held-open Chromium page, signed in by that header,
 # reads and drives the header. Every value the page shows is compared with oracles that do not read
 # the page: the session's own RPC answers (get_state, get_available_models, the command output of
-# an `/effort` prompt), its session file, and Dispatch's stored messages.
+# an `/effort` prompt), its session file, and Dispatch's stored messages. The listener names
+# Dispatch's principal and Dispatch presents its identity there (lib/dispatch-identity.sh), as a
+# deployment gives it one, so the send route takes the source dispatch from Dispatch alone: the
+# check forged-switch-changes-nothing sends its forged frame with the listener token, requires the
+# 403 naming source, and puts the same frame on the session's agent subject with a bare bus client.
 #
 # This script is setup and cleanup only. The checks are lib/dispatch-session-settings.ts's: each
 # prints `== <name>`, what it observed and `ok <name>`, and the first that fails ends the run
@@ -16,6 +20,11 @@
 #
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     ANTHROPIC_API_KEY=… OPENAI_API_KEY=… bash scripts/e2e/dispatch-session-settings.sh
+#
+# or through a model gateway, with the gateway's key in the provider's key variable, as
+#
+#   LEGION_TEST_PG_DSN=… ANTHROPIC_API_KEY=<gateway key> SESSION_SETTINGS_ANTHROPIC_BASE_URL=<gateway> \
+#     SESSION_SETTINGS_MODELS="anthropic/<id> anthropic/<id>" bash scripts/e2e/dispatch-session-settings.sh
 #
 # Inputs, each refused when missing, naming it:
 #   LEGION_TEST_PG_DSN          a loopback PostgreSQL with pgvector, as child-adoption.sh takes it;
@@ -33,6 +42,13 @@
 #                               provider; taken out of the environment before the run starts
 #                               anything and given back to the driver alone, which passes them to
 #                               Oh My Pi and to nothing else; never printed
+#   SESSION_SETTINGS_ANTHROPIC_BASE_URL, SESSION_SETTINGS_OPENAI_BASE_URL   optional: each one set
+#                               is the baseUrl the run's models.yml gives its provider (anthropic,
+#                               openai), such as a model gateway's; an http:// or https:// URL of
+#                               letters, digits and :/._~- alone (model_base_url_refusal,
+#                               lib/model-endpoint.sh). Taken out of the environment with the keys
+#                               and never printed: the note says only whether each is set, and the
+#                               evidence's copy of models.yml names the input in place of its URL
 #   SESSION_SETTINGS_EVIDENCE_DIR   default a fresh directory under TMPDIR; kept and printed: the
 #                               transcript, every service's log, each Oh My Pi's stderr and log, the
 #                               session files, and one screenshot per check
@@ -58,6 +74,11 @@ done
 anthropic_key=${ANTHROPIC_API_KEY:-}
 openai_key=${OPENAI_API_KEY:-}
 unset ANTHROPIC_API_KEY OPENAI_API_KEY
+# The base URLs leave it too: Oh My Pi reads each from the run's models.yml alone, and no line of
+# the run prints one. (anthropic_base_url is lib/model-endpoint.sh's, Anthropic's own endpoint.)
+anthropic_url=${SESSION_SETTINGS_ANTHROPIC_BASE_URL:-}
+openai_url=${SESSION_SETTINGS_OPENAI_BASE_URL:-}
+unset SESSION_SETTINGS_ANTHROPIC_BASE_URL SESSION_SETTINGS_OPENAI_BASE_URL
 
 # The nats-server the run installs when the caller names none: the hub's v2.15.1, the version
 # packages/envoy/go.mod pins, as child-adoption.sh installs it. The Envoy listener refuses a
@@ -102,6 +123,8 @@ fail() { echo "FAIL $check: $*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/dispatch-identity.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
 . "$root/scripts/e2e/lib/omp-home.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/model-endpoint.sh
+. "$root/scripts/e2e/lib/model-endpoint.sh"
 
 # stop_omp PID ends one Oh My Pi the driver started, and only while it still carries the run's mark
 # (names_dir and run_marks, lib/process-tree.sh), so a pid the kernel gave to another process since
@@ -174,6 +197,12 @@ for model in "${models[@]}"; do
     openai) [ -n "$openai_key" ] || fail "OPENAI_API_KEY is required for $model (SESSION_SETTINGS_MODELS)" ;;
   esac
 done
+# Each base URL is refused naming its input and never quoting it (model_base_url_refusal), so what
+# models.yml gives the provider is one plain YAML scalar.
+refusal=${anthropic_url:+$(model_base_url_refusal "$anthropic_url")}
+[ -z "$refusal" ] || fail "SESSION_SETTINGS_ANTHROPIC_BASE_URL $refusal"
+refusal=${openai_url:+$(model_base_url_refusal "$openai_url")}
+[ -z "$refusal" ] || fail "SESSION_SETTINGS_OPENAI_BASE_URL $refusal"
 chromium=${SESSION_SETTINGS_CHROMIUM:-/usr/bin/chromium}
 [ -x "$chromium" ] || fail "SESSION_SETTINGS_CHROMIUM names $chromium, which is not an executable file; name the Chromium Playwright launches"
 nats_bin=${LEGION_E2E_NATS_BIN:-}
@@ -196,6 +225,10 @@ fi
 note "Oh My Pi $omp ($("$omp" --version 2>/dev/null | head -1)); nats-server $("$nats_bin" --version); Chromium $chromium"
 note "models ${models[0]} (the profile's default) and ${models[1]}; LEGION_TEST_PG_DSN set (not printed)"
 note "keys: ANTHROPIC_API_KEY ${#anthropic_key} chars, OPENAI_API_KEY ${#openai_key} chars (passed to Oh My Pi only)"
+anthropic_url_note='unset' openai_url_note='unset'
+[ -z "$anthropic_url" ] || anthropic_url_note='set'
+[ -z "$openai_url" ] || openai_url_note='set'
+note "base URLs: SESSION_SETTINGS_ANTHROPIC_BASE_URL $anthropic_url_note, SESSION_SETTINGS_OPENAI_BASE_URL $openai_url_note (a set one is its provider's baseUrl in models.yml; neither is printed)"
 
 # ---- builds ------------------------------------------------------------------------------------------
 (cd "$root" && bun install --frozen-lockfile >"$evidence/logs/bun-install.log" 2>&1) || fail "bun install failed; see $evidence/logs/bun-install.log"
@@ -287,7 +320,12 @@ ln -sfT "$natives" "$work/home/.omp/natives"
 # rig-broken answers nothing: its one model is the fallback check's, and retry.fallbackChains (the
 # key the fork's session/retry-fallback-chains.ts reads) sends a failed request on it to the first
 # model. Every role is the first model, so no side request (a title, a summary) reaches another.
-cat >"$work/agent/models.yml" <<EOF
+# models_yml ANTHROPIC OPENAI prints the profile's models.yml: rig-broken, and for each of ANTHROPIC
+# and OPENAI that is not empty, that provider's baseUrl, which overrides the provider's own
+# endpoint for its catalog models. The run writes it once with the base URLs and once, for the
+# evidence, with the inputs' names in their place, so no URL reaches the evidence.
+models_yml() {
+  cat <<EOF
 providers:
   rig-broken:
     baseUrl: http://127.0.0.1:$broken_port/v1
@@ -297,6 +335,10 @@ providers:
       - id: broken-model
         name: Rig broken model
 EOF
+  [ -z "$1" ] || printf '  anthropic:\n    baseUrl: %s\n' "$1"
+  [ -z "$2" ] || printf '  openai:\n    baseUrl: %s\n' "$2"
+}
+models_yml "$anthropic_url" "$openai_url" >"$work/agent/models.yml"
 {
   echo "defaultThinkingLevel: low"
   echo "modelRoles:"
@@ -308,7 +350,9 @@ EOF
   echo "    rig-broken/broken-model:"
   echo "      - ${models[0]}"
 } >"$work/agent/config.yml"
-cp "$work/agent/models.yml" "$work/agent/config.yml" "$evidence/logs/"
+models_yml "${anthropic_url:+SESSION_SETTINGS_ANTHROPIC_BASE_URL}" "${openai_url:+SESSION_SETTINGS_OPENAI_BASE_URL}" \
+  >"$evidence/logs/models.yml"
+cp "$work/agent/config.yml" "$evidence/logs/"
 
 jq -n --arg work "$work" --arg evidence "$evidence" --arg omp "$omp" --arg chromium "$chromium" \
   --arg dispatch "http://127.0.0.1:$dispatch_port" --arg envoy "http://127.0.0.1:$envoy_port" --arg nats "$nats_url" \

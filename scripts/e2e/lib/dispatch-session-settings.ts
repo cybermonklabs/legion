@@ -682,7 +682,12 @@ async function forgedSwitchChangesNothing({
   const users = userMessages(file).length;
   const forgedId = crypto.randomUUID();
   const run = forgedId.slice(0, 8);
-  await services.forgeDispatchFrame(S, forgedId, `/model ${forgedModel}`, `forged-${run}`);
+  const refusal = await services.forgeDispatchFrame(
+    S,
+    forgedId,
+    `/model ${forgedModel}`,
+    `forged-${run}`
+  );
   const sender = `rig-sender-${run}`;
   await services.registerClient(sender);
   await services.envoyMessage(sender, S, `/effort ${forgedLevel}`, `envoy-${run}`);
@@ -702,7 +707,10 @@ async function forgedSwitchChangesNothing({
     `if either were applied: the model would read ${forgedModel} (not ${before.model}) or the level ${forgedLevel} (not ${effortLevel(before.effort)})`
   );
   note(
-    `a frame forged with the listener token, a person-shaped steer naming message ${forgedId}, which Dispatch never stored, with body "/model ${forgedModel}": recorded as handled attempt ${forgedId} and delivered as a card`
+    `a frame forged with the listener token, a person-shaped steer naming message ${forgedId}, which Dispatch never stored, with body "/model ${forgedModel}": the send route refused it, 403 naming source (${refusal})`
+  );
+  note(
+    `the same frame, put on notifications.agent.${S} by a bare bus client: recorded as handled attempt ${forgedId} and delivered as a card`
   );
   note(
     `an Envoy message "/effort ${forgedLevel}" from the registered client ${sender}: delivered as a card`

@@ -2,8 +2,10 @@
 # Live acceptance for LEGION-208 task 4b.13b (PR sjawhar/legion#1333). It stands up the Stage 3 rig
 # (scratch Postgres, NATS, Envoy listener, native Dispatch, the subscribe-only GitHub bridge, the
 # branch plugin in an isolated OMP profile, the Go daemon built from ACCEPT_ROOT) exactly as
-# scripts/e2e/stage3-devbox-workflow.sh does, sourcing that checkout's lib/rig.sh and
-# lib/workflow.sh, and drives real agents through:
+# scripts/e2e/stage3-devbox-workflow.sh does, sourcing that checkout's lib/rig.sh,
+# lib/workflow.sh and lib/dispatch-identity.sh (the listener names Dispatch's principal, from
+# which it takes every send's source dispatch, and Dispatch presents its identity there), and
+# drives real agents through:
 #   - prompts.New rewriting a stale Go prompt part at boot and leaving identical ones untouched;
 #   - the refused root stop naming `legion claims close` only for a tree no workflow issue backs;
 #   - the phase reminder: a planner whose turn ends with its phase open is reminded, and the
@@ -124,6 +126,10 @@ soft() {
 . "$root/scripts/e2e/lib/workflow.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/operator-dispatch.sh
 . "$root/scripts/e2e/lib/operator-dispatch.sh"
+# Dispatch's identity at the listener, when ACCEPT_ROOT carries the lib; prerequisites refuses one
+# that does not.
+# shellcheck source=/dev/null
+[ ! -f "$root/scripts/e2e/lib/dispatch-identity.sh" ] || . "$root/scripts/e2e/lib/dispatch-identity.sh"
 # Nothing the run starts inherits the operator's production bearer (lib/operator-dispatch.sh).
 operator_dispatch_hold_token
 # The daemon's database is this run's own in the shared Postgres container, read with the host psql.
@@ -161,6 +167,7 @@ cleanup() {
   stop_pid "$daemon_pid"
   stop_pid "$dispatch_pid"
   stop_pid "$listener_pid"
+  stop_pid "${dispatch_identity_issuer_pid:-}"
   stop_pid "$bridge_pid"
   stop_pid "$nats_pid"
   stop_pid "$daemon_keeper_pid"
@@ -221,11 +228,12 @@ trap 'exit 143' TERM
 start_listener() {
   local token
   token=$(cat "$work/envoy-token")
-  # shellcheck disable=SC2154 # require_app_inputs sets it; this file sources its libs as source=/dev/null
+  # shellcheck disable=SC2154 # require_app_inputs and lib/dispatch-identity.sh set them; this file sources its libs as source=/dev/null
   ENVOY_API_TOKEN="$token" ENVOY_LISTEN_HOST=127.0.0.1 \
     ENVOY_MACHINE_ID="legion-accept4b13b-$$" NATS_URLS="nats://127.0.0.1:$port_nats" \
     start_held listener port_listener ENVOY_LISTEN_FD --env 'PORT={port}' -- \
-    env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" "$work/envoy-listener"
+    env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
+    "${dispatch_identity_listener_env[@]}" "$work/envoy-listener"
   await_start listener "$listener_pid" 60 "the Envoy listener to answer /v1/sessions" \
     curl -fsS -H "@$work/envoy-auth-header" "http://127.0.0.1:$port_listener/v1/sessions"
 }
@@ -240,6 +248,7 @@ start_dispatch() {
   # HOME and XDG_CONFIG_HOME are the scratch home, so the server reads no envoy.json of the
   # operator's: make_omp_home exports the operator's XDG_CONFIG_HOME. They are the server's alone,
   # set by its env, not the held-port helper's that runs it.
+  # shellcheck disable=SC2154 # lib/dispatch-identity.sh sets it; this file sources its libs as source=/dev/null
   DATABASE_URL="postgres://$pg_user:$pg_password@127.0.0.1:$port_pg/$dispatch_db?sslmode=disable" \
     DISPATCH_AGENT_TOKEN="$dispatch_token" ENVOY_TOKEN="$envoy_token" \
     DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 \
@@ -248,7 +257,8 @@ start_dispatch() {
     start_held dispatch port_dispatch DISPATCH_LISTEN_FD \
     --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
-    HOME="$work/dispatch-home" XDG_CONFIG_HOME="$work/dispatch-home/.config" "$work/envoy-dispatch"
+    HOME="$work/dispatch-home" XDG_CONFIG_HOME="$work/dispatch-home/.config" "${dispatch_identity_dispatch_env[@]}" \
+    "$work/envoy-dispatch"
   await_start dispatch "$dispatch_pid" 60 "the scratch Dispatch server" \
     curl -fsS "http://127.0.0.1:$port_dispatch/api/v1"
 }
@@ -645,6 +655,10 @@ read_app_logins
 # binaries must both provide.
 declare -F start_held >/dev/null || fail "ACCEPT_ROOT's scripts/e2e/lib/rig.sh ($root) predates start_held: point ACCEPT_ROOT at a checkout that has it"
 require_process_tree
+# The listener takes every send's source dispatch from Dispatch's principal alone, so Dispatch needs
+# the identity lib/dispatch-identity.sh gives it, which ACCEPT_ROOT must carry.
+declare -F dispatch_identity_start >/dev/null ||
+  fail "ACCEPT_ROOT's scripts/e2e/lib/dispatch-identity.sh ($root) is missing: point ACCEPT_ROOT at a checkout that has it"
 # The pane watcher reads an Oh My Pi's environment only once it is laid out (environ_laid_out),
 # which ACCEPT_ROOT's lib/process-tree.sh must provide: without it the watcher's call would fail for
 # every pane, and no pane would be checked.
@@ -708,6 +722,7 @@ start_process nats "$nats_bin" -js -a 127.0.0.1 -p -1 -sd "$work/nats-store"
 await_start nats "$nats_pid" 60 "NATS to be ready" grep -q 'Server is ready' "$evidence/logs/nats.log"
 port_nats=$(report_port "$evidence/logs/nats.log" 'Listening for client connections on [^ ]*:') ||
   fail "the nats-server logged no client port; see $evidence/logs/nats.log"
+dispatch_identity_start
 start_listener
 start_dispatch
 dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "4b.13b acceptance $project" '{key:$key,name:$name}')" >/dev/null
@@ -1277,6 +1292,7 @@ stop_pid "$daemon_keeper_pid"; daemon_keeper_pid=
 stop_dispatch() { stop_pid "$dispatch_pid"; dispatch_pid=; }
 stop_dispatch
 stop_pid "$listener_pid"; listener_pid=
+stop_pid "$dispatch_identity_issuer_pid"; dispatch_identity_issuer_pid=
 stop_pid "$bridge_pid"; bridge_pid=
 stop_pid "${instructor_pid:-}"; instructor_pid=
 TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" kill-server >/dev/null 2>&1 || true
