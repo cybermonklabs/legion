@@ -31,20 +31,23 @@ function sameList(left: readonly string[], right: readonly string[]): boolean {
 }
 
 /**
- * `dispatch fold`: fold the issue the call names into the carrier (`into`) and close it, keeping
- * every wait the folded issue held or was held by (dispatch://INFRA-6597/artifact/plan-md,
- * "Lifecycle cycles and folds"):
+ * `dispatch fold`: fold the issue the call names into the carrier (`into`) and close it
+ * (dispatch://INFRA-6597/artifact/plan-md, "Lifecycle cycles and folds"):
  *
- * 1. The carrier takes each issue the folded issue merges after, but the two issues themselves.
- * 2. Each issue that waits on the folded issue, through blocked_by or merge_after, waits on the
- *    carrier instead in the same list; its other links stay.
+ * 1. The carrier takes each issue the folded issue merges after (its `merge_after`), but the two
+ *    issues themselves. The folded issue's own `blocked_by` is not carried: each start
+ *    prerequisite it held is the architect's to give the carrier, or not.
+ * 2. Each open issue that waits on the folded issue, through blocked_by or merge_after, waits on
+ *    the carrier instead in the same list; its other links stay. A closed issue keeps its link:
+ *    closing deletes no link, a closed issue waits on nothing, and Dispatch refuses a link write
+ *    to it (409 ISSUE_CLOSED).
  * 3. Both issues are read again; the folded issue closes, with its reason, only when the carrier
- *    holds every order and no issue still waits on the folded issue.
+ *    holds every order and no open issue still waits on the folded issue.
  *
  * Each write is one PATCH carrying the sequence of the read it answers, and one Dispatch refuses
- * because the issue changed is read and sent again, at most FOLD_WRITE_ATTEMPTS times. Any other
- * refusal stops the fold with the folded issue open. The writes are separate PATCHes, not one
- * transaction, so a fold that stops says which writes landed.
+ * because the issue changed is read and sent again, FOLD_WRITE_ATTEMPTS attempts in all. Any
+ * other refusal stops the fold with the folded issue open. The writes are separate PATCHes, not
+ * one transaction, so a fold that stops says which writes landed.
  */
 export async function foldCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, issue } = context;
@@ -54,6 +57,8 @@ export async function foldCommand(context: CommandContext): Promise<DispatchTool
     throw new DispatchServiceError("FOLD_INPUT", 400, `${folded} cannot be folded into itself`);
   }
   const landed: string[] = [];
+  // The closed issues that still name the folded issue, each left as it stands.
+  const passedOver: string[] = [];
   const stopped = (error: unknown): never => {
     const account =
       landed.length === 0
@@ -69,14 +74,21 @@ export async function foldCommand(context: CommandContext): Promise<DispatchTool
     }
   };
   // One write of key's lists, built from a fresh read each attempt, sent with that read's
-  // sequence. A write that would change nothing sends nothing.
+  // sequence. A write that would change nothing sends nothing, and so does one to an issue the
+  // read finds closed where closed is "pass over", which counts it in passedOver.
   const write = async (
     key: string,
     next: (issue: IssueDetails) => Links,
-    what: string
+    what: string,
+    closed: "write" | "pass over" = "write"
   ): Promise<void> => {
     for (let attempt = 1; ; attempt++) {
       const current = await read(key);
+      // A closed issue waits on nothing, and Dispatch refuses a write of its links.
+      if (closed === "pass over" && (current.closed_at ?? null) !== null) {
+        passedOver.push(key);
+        return;
+      }
       const before = linksOf(current);
       const after = next(current);
       const body = {
@@ -128,15 +140,21 @@ export async function foldCommand(context: CommandContext): Promise<DispatchTool
           merge_after: retargeted(links.merge_after, folded, carrier, dependent),
         };
       },
-      `waits on ${carrier}`
+      `waits on ${carrier}`,
+      "pass over"
     );
   }
 
-  // The closing read: the carrier holds every order, and nothing waits on the folded issue.
+  // The closing read: the carrier holds every order, and no open issue waits on the folded one.
   const carrierAfter = linksOf(await read(carrier));
   const foldedAfter = await read(folded);
   const missing = orders.filter((key) => !carrierAfter.merge_after.includes(key));
-  const still = [...(foldedAfter.blocks ?? []), ...(foldedAfter.merge_before ?? [])];
+  const still: string[] = [];
+  for (const key of [
+    ...new Set([...(foldedAfter.blocks ?? []), ...(foldedAfter.merge_before ?? [])]),
+  ].sort()) {
+    if (((await read(key)).closed_at ?? null) === null) still.push(key);
+  }
   if (missing.length > 0 || still.length > 0) {
     stopped(
       new DispatchServiceError(
@@ -155,12 +173,14 @@ export async function foldCommand(context: CommandContext): Promise<DispatchTool
     ...context,
     args: { issue: folded, status: "done", reason: stringArg(args, "reason") },
   });
+  const moved = landed.length === 0 ? "; no link changed" : `: ${landed.join("; ")}`;
+  const kept =
+    passedOver.length === 0
+      ? ""
+      : `; ${passedOver.map((key) => `${key} is closed and keeps its link to ${folded}`).join("; ")}`;
   return {
     ...closed,
-    text: [
-      `${folded} folded into ${carrier}${landed.length === 0 ? "; no link changed" : `: ${landed.join("; ")}`}`,
-      closed.text,
-    ].join("\n"),
-    details: { ...closed.details, folded, into: carrier, moved: landed },
+    text: [`${folded} folded into ${carrier}${moved}${kept}`, closed.text].join("\n"),
+    details: { ...closed.details, folded, into: carrier, moved: landed, passedOver },
   };
 }

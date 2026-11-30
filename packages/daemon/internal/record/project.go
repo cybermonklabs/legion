@@ -93,7 +93,8 @@ const EndChildRule = "End a child with your own status write in Dispatch. " +
 	"Write done with a reason when the child's work is done, folded into another issue or no longer needed: " +
 	"dispatch issue-update --issue <KEY> --status done --reason '<why>'. " +
 	"For a fold, name the carrier in the reason: the issue that carries the work. " +
-	"End a fold with dispatch fold --issue <child> --into <carrier> --reason '<why>', not a plain done: it gives the carrier the child's merge_after targets, makes each issue that waits on the child through blocked_by or merge_after wait on the carrier in the same list, and closes the child only once both hold. " +
+	"End a fold with dispatch fold --issue <child> --into <carrier> --reason '<why>', not a plain done: it gives the carrier the child's merge_after targets, makes each open issue that waits on the child through blocked_by or merge_after wait on the carrier in the same list, and closes the child only once both hold. " +
+	"It does not carry the child's own blocked_by: give the carrier each start prerequisite of the child it still needs, with --blocked-by, before the fold. " +
 	"A plain done starts each issue that is blocked_by the child, and leaves each issue that merges after the child waiting for a merge that never comes. " +
 	"Before done on a running child, have its worker push the work that the carrier needs. " +
 	"Done ends the worker's turn and the pod at once, but keeps the agent and session of a retro it starts or finds running. " +

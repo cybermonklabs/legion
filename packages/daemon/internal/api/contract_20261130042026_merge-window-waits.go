@@ -15,7 +15,8 @@ import (
 // `{predecessor, reason}`, never null and empty for an unknown receipt, and `inheritedRank`
 // `{ranks, lentBy}` or null. The route reads them once per whole state, after its snapshot commits,
 // bounded to two seconds inside its own bound and released with its request (stateRoute,
-// mergeWaitsOf). A read that answered writes `mergeWaits`, `[]` for a project with no such issue,
+// mergeWaitsOf), and makes no read for a caller below this entry, who is served neither key.
+// A read that answered writes `mergeWaits`, `[]` for a project with no such issue,
 // and no `mergeWaitsUnread`; a read that did not — no Dispatch client, a read past its bound, or
 // Dispatch's refusal or failure — writes `mergeWaitsUnread`, why, and no `mergeWaits`, so a reader
 // never takes a read that failed for issues that wait on nothing. The observed view

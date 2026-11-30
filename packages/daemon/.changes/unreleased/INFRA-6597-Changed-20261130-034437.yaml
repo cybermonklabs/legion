@@ -1,7 +1,8 @@
 kind: Changed
 body: |-
     The architect's rules for ending a child, and the root and child architect prompts, tell a fold
-    to end with `dispatch fold`. A child that must only merge after a sibling still waits with
+    to end with `dispatch fold`, which carries the child's `merge_after` to the carrier but not its
+    own `blocked_by`. A child that must only merge after a sibling still waits with
     `--blocked-by`, and with `--merge-after` only where the repository's merge window enforces
     merge order; after one `409 MERGE_ORDER_UNAVAILABLE` the architect writes no other.
 time: 2026-11-30T03:44:37Z

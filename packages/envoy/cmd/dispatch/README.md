@@ -2672,6 +2672,7 @@ A post that changes an issue's receipt appends the quiet `issue.merge_wait_chang
 The maintenance sweep (`api.Background.RunMergeOrderAttention`) stores each due row once under that id: a targeted message to the nearest published architect of the dependent or an issue above it, else to the dependent's claim session, else an open ask on the dependent waiting on its assignee or its project's default assignee, which is what reaches a person's Inbox.
 A row no destination takes stays due with its tries and the reason, and a notice already stored under the id completes its row with nothing more.
 A row on a dependent that has closed ends with why and stores nothing, since that issue merges nothing more; a pass takes due rows by fewest tries and then oldest, so rows that keep failing never keep a newer one out of its pass.
+The tables' three foreign keys to `issues` take `SHARE ROW EXCLUSIVE` on `issues` for the migration's short transaction, so an issue write waits behind it while an issue read does not.
 
 Migrations `0095_user_threads` through `0099_user_threads_catch_up` build `user_threads`, the table behind the Inbox's Reply rows, which `20261105093500` through `20261105093503` give its dismissal mark and the two indexes the Inbox list and the Dismissed view read.
 `0095` creates the table, its partial index `user_threads_unread` and its `(thread_id)` index, the functions `user_threads_login`, `user_threads_record`, `user_threads_comment` and `user_threads_message`, and the trigger on `comments`;

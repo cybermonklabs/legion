@@ -1842,13 +1842,16 @@ export const dispatchToolSpecs = [
     description:
       "Fold an issue into the issue that carries its work (the carrier), then close it. First the " +
       "carrier takes each issue the folded issue merges after (merge_after), but the two issues " +
-      "themselves. Then each issue that waits on the folded issue waits on the carrier instead, " +
-      "in the same list: blocked_by stays blocked_by and merge_after stays merge_after, and every " +
-      "other link of that issue stays. Each write is one PATCH that carries the sequence of the " +
-      "read it answers (expected_sequence); a write refused because the issue changed is read and " +
-      "sent again. The fold then reads both issues again, and closes the folded issue with reason " +
-      "only when the carrier holds every order and no issue still waits on the folded issue. A " +
-      "refused write (a merge order the carrier's repository does not enforce, 409 " +
+      "themselves; the folded issue's own blocked_by is not carried, so give the carrier each " +
+      "start prerequisite it still needs before the fold. Then each open issue that waits on the " +
+      "folded issue waits on the carrier instead, in the same list: blocked_by stays blocked_by " +
+      "and merge_after stays merge_after, and every other link of that issue stays. A closed issue " +
+      "that still names the folded issue keeps its link, since it waits on nothing. Each write is " +
+      "one PATCH that carries the sequence of the read it answers (expected_sequence); a write " +
+      "refused because the issue changed is read and sent again, three attempts in all. The fold " +
+      "then reads both issues again, and closes the folded issue with reason only when the " +
+      "carrier holds every order and no open issue still waits on the folded issue. A refused " +
+      "write (a merge order the carrier's repository does not enforce, 409 " +
       "MERGE_ORDER_UNAVAILABLE, or a dependency cycle) stops the fold and leaves the folded issue " +
       "open. The writes are separate PATCHes, not one transaction: a fold that stops keeps the " +
       `writes before it, and the result names them. ${ISSUE_REFERENCE}`,

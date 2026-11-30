@@ -699,10 +699,11 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 // bands of the body's own keys do change the bytes, because every state carries
 // `admission.trees`, `wakesWaiting`, `claimsToRefresh`, the mark, `admission.held`,
 // `lowestPluginContract` for these claims, the repositories block, which the band of
-// repositoriesLiveContract writes in contract 152's shape whatever it names, `intakeGiveUps`, and
-// `mergeWaitsUnread`, which the route writes for a daemon with no Dispatch (mergeWaitsOf), all but
-// withoutRepositoryApps: this state serves no repository, so that band has no `apps` to take and
-// logs nothing.
+// repositoriesLiveContract writes in contract 152's shape whatever it names, and `intakeGiveUps`,
+// all but withoutRepositoryApps: this state serves no repository, so that band has no `apps` to
+// take and logs nothing. Nor does the band of the merge waits: the route reads no merge waits for
+// a caller below their entry (stateRoute), so it writes neither `mergeWaits` nor
+// `mergeWaitsUnread`, and the band finds nothing to take.
 func TestAnEmptyStateLogsNoDropOfAKeyItNeverCarried(t *testing.T) {
 	const below = supervise.PodUpdateContract - 1
 	claims := podClaims(below)
@@ -719,7 +720,6 @@ func TestAnEmptyStateLogsNoDropOfAKeyItNeverCarried(t *testing.T) {
 	served := state
 	served.LowestPluginContract = lowestPluginContract(claims)
 	served.Contract = &ContractView{Daemon: DaemonAPIVersion(), Caller: stripContract(below)}
-	served.MergeWaitsUnread = mergeWaitsNoClient
 	marshalled := func(body State) []byte {
 		t.Helper()
 		encoded, err := json.Marshal(body)

@@ -88,6 +88,13 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "The controller registration's watched workflows", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(watchedWorkflowsContract)"),
 	}},
+	// The merge-window-waits entry's row of the state route
+	// (contract_20261130042026_merge-window-waits.go), which makes no read of Dispatch's merge
+	// waits for a caller below the entry, whom the entry's band serves neither key; the Design's
+	// table predates the entry.
+	{row: "The whole state's read of the merge waits", compares: []comparisonSite{
+		comparedIn("internal/api/state_route.go", "server.stateRoute", "at.strip >= entryNumber(mergeWindowWaitsContract)"),
+	}},
 	{row: "A caller's recorded contract", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "recordedContractAtOrBelow", "n >= DaemonAPIVersion()"),
 		comparedIn("internal/api/shaping.go", "restoreContract", "n < ServingFloor"),

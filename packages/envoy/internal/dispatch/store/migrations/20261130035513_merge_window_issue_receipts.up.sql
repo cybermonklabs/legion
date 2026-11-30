@@ -44,7 +44,9 @@
 --                        takes due rows by fewest tries and then oldest, so rows that keep failing
 --                        never keep a newer row out of its pass.
 --
--- Two new tables: nothing existing is locked or rewritten. The census answers 0.
+-- Two new tables, so no existing row is rewritten, and the census answers 0. The three foreign keys
+-- to issues (key) take SHARE ROW EXCLUSIVE on issues for the migration's short transaction, as
+-- adding any foreign key does: an issue write waits behind it, and an issue read does not.
 create table merge_window_issue_receipts (
     repo text not null check (repo = lower(repo)),
     head_sha text not null,

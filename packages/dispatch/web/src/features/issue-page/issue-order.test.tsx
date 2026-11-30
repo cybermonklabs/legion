@@ -43,8 +43,11 @@ import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
  * An issue's merge order on its page (dispatch://INFRA-6597): the issues whose merge must
  * complete before its merge enters the merge queue (`merge_after`), which hold no start, apart
  * from the issues it waits on to start (`blocked_by`). Details draws and edits the order in a row
- * of its own, a child's row of the outline names it beside what the child waits on, and the
- * issue it names lists the issues that merge after it, in Details and in Referenced by.
+ * of its own, but only for an issue that holds one: until a merge window enforces merge order,
+ * Dispatch refuses every new order (409 MERGE_ORDER_UNAVAILABLE), so an issue with none is
+ * offered no control to write one. A child's row of the outline names the order beside what the
+ * child waits on, and the issue it names lists the issues that merge after it, in Details and in
+ * Referenced by.
  */
 
 const issue: IssueDetails = { ...marginIssue, last_seq: 250, status: "todo" };
@@ -191,36 +194,47 @@ test("Details draws the issues this one merges after in a row of their own, apar
   }
 });
 
-test("an issue that merges after none says None in its Merges after row, and Add reaches its control", async () => {
+test("an issue that merges after none draws no Merges after row, and Add offers none", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
   const { unmount } = renderDetails();
 
   try {
-    await screen.findByRole("button", { name: mergeAfterControlName("CORE-1", 0) });
-    expect(detailsRow(PROPERTY_LABELS.merge_after)).toHaveTextContent(CONTROL_LABELS.none);
-    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.add }));
-    await user.click(await screen.findByRole("menuitem", { name: PROPERTY_LABELS.merge_after }));
+    // Merges before is drawn for every issue, so its row says Details has drawn.
+    await waitFor(() => detailsRow(PROPERTY_LABELS.merge_before));
     expect(
-      await screen.findByLabelText("Issues CORE-1 merges after"),
-      "the add menu's Merges after reached no control"
-    ).toHaveFocus();
+      screen.queryByText(PROPERTY_LABELS.merge_after, {
+        exact: true,
+        selector: "[data-page-chrome]",
+      }),
+      "Details drew a Merges after row for an issue that holds no merge order"
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: mergeAfterControlName("CORE-1", 0) })).toBeNull();
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.add }));
+    const entries = (await screen.findAllByRole("menuitem")).map((entry) => entry.textContent);
+    expect(entries, "the add menu offers Merges after").not.toContain(PROPERTY_LABELS.merge_after);
   } finally {
     unmount();
     restore();
   }
 });
 
-test("the merge-after editor saves merge_after alone, and an empty box clears it", async () => {
+test("the merge-after editor of an issue that holds an order saves merge_after alone, and an empty box clears it", async () => {
   const user = userEvent.setup();
-  const { patchIssue, restore } = stubIssueApi({ ...issue, blocked_by: ["CORE-3"] });
+  const { patchIssue, restore } = stubIssueApi({
+    ...issue,
+    blocked_by: ["CORE-3"],
+    merge_after: ["CORE-4"],
+  });
   const { unmount } = renderDetails();
 
   try {
     await user.click(
-      await screen.findByRole("button", { name: mergeAfterControlName("CORE-1", 0) })
+      await screen.findByRole("button", { name: mergeAfterControlName("CORE-1", 1) })
     );
-    await user.click(await screen.findByLabelText("Issues CORE-1 merges after"));
+    const first = (await screen.findByLabelText("Issues CORE-1 merges after")) as HTMLInputElement;
+    expect(first.value).toBe("CORE-4");
+    await user.clear(first);
     await user.paste("CORE-5, core-6");
     await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_merge_after }));
     await waitFor(() =>
@@ -250,6 +264,15 @@ test("the merge-after editor saves merge_after alone, and an empty box clears it
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { merge_after: [] }, keyedAttempt)
     );
     expect(Object.keys(patchIssue.mock.calls.at(-1)?.[1] ?? {})).toEqual(["merge_after"]);
+    // With the order cleared the issue holds none, and the row goes with it.
+    await waitFor(() =>
+      expect(
+        screen.queryByText(PROPERTY_LABELS.merge_after, {
+          exact: true,
+          selector: "[data-page-chrome]",
+        })
+      ).toBeNull()
+    );
   } finally {
     unmount();
     restore();
@@ -426,8 +449,9 @@ test("an issue nothing merges after says None in Merges before", async () => {
   const { unmount } = renderDetails();
 
   try {
-    await screen.findByRole("button", { name: mergeAfterControlName("CORE-1", 0) });
-    expect(detailsRow(PROPERTY_LABELS.merge_before)).toHaveTextContent(CONTROL_LABELS.none);
+    await waitFor(() =>
+      expect(detailsRow(PROPERTY_LABELS.merge_before)).toHaveTextContent(CONTROL_LABELS.none)
+    );
     expect(linkedKeys(detailsRow(PROPERTY_LABELS.merge_before))).toEqual([]);
   } finally {
     unmount();

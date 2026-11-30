@@ -791,14 +791,19 @@ export function IssueMarginPanel({
         </Row>
         {/* The merge order, apart from the start: the issues this one merges after, with the
             control that edits them as Blocked by's edits its own, then the issues that merge after
-            it, as Blocks lists those that wait on it. */}
-        <IssueLinksRow
-          focusFallback={developmentHeading}
-          glyph={ARROW_DOWN_TO_BAR}
-          issue={issue}
-          kind="merge_after"
-          reading={readingDevelopment}
-        />
+            it, as Blocks lists those that wait on it. Merges after is drawn only for an issue that
+            holds an order, which it can still change and clear: until a merge window enforces
+            merge order, Dispatch refuses every new one (409 MERGE_ORDER_UNAVAILABLE), so an issue
+            with none is offered no control to write one. */}
+        {(issue.merge_after ?? []).length === 0 ? null : (
+          <IssueLinksRow
+            focusFallback={developmentHeading}
+            glyph={ARROW_DOWN_TO_BAR}
+            issue={issue}
+            kind="merge_after"
+            reading={readingDevelopment}
+          />
+        )}
         <MergesBeforeRow issue={issue} reading={readingDevelopment} />
         <Row glyph={HOUSE} label={PROPERTY_LABELS.repository} valueRef={repoValue}>
           <RepoControl

@@ -169,8 +169,14 @@ func (s *server) stateRoute(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.mergeWaitsOf(reading, &state)
-	s.writeAnswerFrom(w, r, AnswerState, http.StatusOK, state, claims)
+	// The caller is placed once, for the read and the writer both. A caller below the entry that
+	// added the merge waits is served the state without them (withoutMergeWindowWaits), so it
+	// waits on no read of Dispatch it would never see.
+	at := s.contractsFor(r, claims)
+	if at.strip >= entryNumber(mergeWindowWaitsContract) {
+		s.mergeWaitsOf(reading, &state)
+	}
+	s.writePlacedAnswer(w, r, AnswerState, http.StatusOK, state, at)
 }
 
 // mergeWaitsReader is the read of Dispatch the whole state shows the merge window's receipts from

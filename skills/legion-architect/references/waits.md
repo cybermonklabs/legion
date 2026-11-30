@@ -29,5 +29,7 @@ Dispatch refuses the whole write if the issue changed after your read.
 ## Folding a child
 
 End a fold with `dispatch fold --issue <child> --into <carrier> --reason '<why>'`, not a plain `done`.
-It gives the carrier the child's `merge_after` targets, makes each issue that waits on the child wait on the carrier in the same list, and closes the child only once both hold.
+It gives the carrier the child's `merge_after` targets, makes each open issue that waits on the child wait on the carrier in the same list, and closes the child only once both hold.
+It does not carry the child's own `blocked_by`: give the carrier each start prerequisite of the child it still needs, with `--blocked-by`, before the fold.
+A closed issue that still names the child keeps its link, since a closed issue waits on nothing.
 When it stops on a refusal, the child stays open: fix what the refusal names, then run it again.

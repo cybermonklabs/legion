@@ -14,9 +14,11 @@ import (
 // wait with --blocked-by and writes no other --merge-after. A listed order alone gets no link. The
 // root architect's part and the child architect's part each teach all of it; no line of either
 // teaches --merge-after without where it applies, and none turns a listed order into a
-// --blocked-by link. A fold ends with `dispatch fold`, which keeps both kinds of wait, in the part
-// every architect composes. The release check runs real architect turns on these parts; this test
-// holds the parts themselves.
+// --blocked-by link. A fold ends with `dispatch fold`, in the part every architect composes, which
+// says what the fold carries: the child's `merge_after` targets go to the carrier, each open issue
+// that waits on the child waits on the carrier instead, and the child's own `blocked_by` is not
+// carried. The release check runs real architect turns on these parts; this test holds the parts
+// themselves.
 func TestArchitectPartsRecordEachWaitByWhatItHolds(t *testing.T) {
 	for _, part := range []string{"architect-root.md", "architect.md"} {
 		t.Run(part, func(t *testing.T) {
@@ -52,8 +54,15 @@ func TestArchitectPartsRecordEachWaitByWhatItHolds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(common), "dispatch fold --issue") {
-		t.Errorf("go/architect-common.md does not end a fold with `dispatch fold`, which keeps the child's waits")
+	for _, says := range []struct{ what, text string }{
+		{"end a fold with `dispatch fold`", "dispatch fold --issue"},
+		{"say the fold gives the carrier the child's `merge_after` targets", "gives the carrier the child's `merge_after` targets"},
+		{"say the fold moves each open issue that waits on the child", "each open issue that waits on the child"},
+		{"say the fold does not carry the child's own `blocked_by`", "does not carry the child's own `blocked_by`"},
+	} {
+		if !strings.Contains(string(common), says.text) {
+			t.Errorf("go/architect-common.md does not %s: it has no %q", says.what, says.text)
+		}
 	}
 }
 

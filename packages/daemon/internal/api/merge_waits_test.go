@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -267,6 +268,47 @@ func TestOnlyTheWholeStateReadsTheMergeWaits(t *testing.T) {
 	}
 	if n := asked.Load(); n != 1 {
 		t.Fatalf("the whole state asked Dispatch %d times, want once", n)
+	}
+}
+
+// A caller below the entry that added the merge waits is served the state without them
+// (withoutMergeWindowWaits), so the route makes no read of Dispatch for it: a slow Dispatch would
+// hold that caller's answer for a read it never sees. A caller at the entry gets its one read.
+func TestACallerBelowTheMergeWaitsEntryMakesNoReadOfThem(t *testing.T) {
+	server, asked := mergeWaitsDispatch(t, answering(http.StatusOK, mergeWaitsAnswer))
+	handler := NewServer("127.0.0.1", 8437, mergeWaitsOptions(server.URL)).Handler
+	stateAt := func(contract int) map[string]json.RawMessage {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil)
+		request.Header.Set(pluginContractHeader, strconv.Itoa(contract))
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("GET /legion/v1/state at contract %d = %d %s, want 200", contract, recorder.Code, recorder.Body)
+		}
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode the state at contract %d: %v", contract, err)
+		}
+		return body
+	}
+
+	below := stateAt(entryNumber(mergeWindowWaitsContract) - 1)
+	for _, key := range []string{"mergeWaits", "mergeWaitsUnread"} {
+		if value, carried := below[key]; carried {
+			t.Fatalf("the state below the entry carries %s %s, want no such key", key, value)
+		}
+	}
+	if n := asked.Load(); n != 0 {
+		t.Fatalf("the state of a caller below the entry asked Dispatch %d times, want none", n)
+	}
+
+	at := stateAt(entryNumber(mergeWindowWaitsContract))
+	if _, carried := at["mergeWaits"]; !carried {
+		t.Fatalf("the state at the entry carries no mergeWaits: %v", at)
+	}
+	if n := asked.Load(); n != 1 {
+		t.Fatalf("the state at the entry asked Dispatch %d times in all, want once", n)
 	}
 }
 

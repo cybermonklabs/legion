@@ -5,8 +5,8 @@ package api
 // pod a caller that states none is in, the shape of every answer at every contract this daemon
 // serves, and the one writer each answer goes through. The table it reads is answers.go's, beside
 // it. server.go routes the requests, and the handlers, in server.go and in the files beside it,
-// call writeAnswer and writeAnswerFrom for every body they answer. state_route.go reads
-// lowestPluginContract for the number the state carries.
+// call writeAnswer, writeAnswerFrom or writePlacedAnswer for every body they answer.
+// state_route.go reads lowestPluginContract for the number the state carries.
 
 import (
 	"encoding/json"
@@ -2451,8 +2451,16 @@ func (s *server) placingClaims(r *http.Request) []supervise.Claim {
 // the record hand in the project's claims as the body being answered holds them, which each route
 // reads through the transaction it projected that body in, and writeAnswer hands in what
 // placingClaims reads for an answer placedByPod names, and none for any other. It places the
-// caller (contractsFor), shapes the body once (shapeAnswer), and writes to the log what that
-// shaping reported it took off (recordShaping) before it writes the body.
+// caller (contractsFor) and writes the body at that placement (writePlacedAnswer).
+func (s *server) writeAnswerFrom(w http.ResponseWriter, r *http.Request, id AnswerID, status int, body any, claims []supervise.Claim) {
+	s.writePlacedAnswer(w, r, id, status, body, s.contractsFor(r, claims))
+}
+
+// writePlacedAnswer writes body at the placement at, which contractsFor gave the caller of r: it
+// shapes the body once (shapeAnswer) and writes to the log what that shaping reported it took off
+// (recordShaping) before it writes the body. The whole state places its caller before it is
+// written, to leave out the read of the merge waits for a caller below their entry (stateRoute),
+// and hands that placement in, so the caller is placed, and any edge it is at logged, once.
 //
 // It is the one writer of a response body in this package: the encoding and the write are its
 // own, and no other function of the package writes a body, so a body written around it is one
@@ -2462,11 +2470,10 @@ func (s *server) placingClaims(r *http.Request) []supervise.Claim {
 // under — is told to answerWritten, so that the package's own census can hold each pair to the
 // table (daemon_contract_header_test.go). Nothing is told anything in a daemon: answerWritten is
 // nil there, and only a test of this package ever sets it.
-func (s *server) writeAnswerFrom(w http.ResponseWriter, r *http.Request, id AnswerID, status int, body any, claims []supervise.Claim) {
+func (s *server) writePlacedAnswer(w http.ResponseWriter, r *http.Request, id AnswerID, status int, body any, at placement) {
 	if answerWritten != nil {
 		answerWritten(r.Pattern, id)
 	}
-	at := s.contractsFor(r, claims)
 	shaped, took := shapeAnswer(id, body, at.restore, at.strip)
 	s.recordShaping(r, id, at, took)
 	encoded, err := json.Marshal(shaped)

@@ -7,12 +7,13 @@ import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
-// `dispatch fold` (dispatch://INFRA-6597): a fold keeps every wait the folded issue held or was
-// held by. The carrier takes the folded issue's merge orders, each issue that waits on the folded
-// issue waits on the carrier instead in the same list, unrelated links stay, a write the issue's
-// change refused is read and sent again, and a refused write leaves the folded issue open. One
-// fake Dispatch holds the issues, fences each PATCH on its sequence as the server does, and
-// answers each issue's inverse lists (blocks, merge_before) from the others.
+// `dispatch fold` (dispatch://INFRA-6597): the carrier takes the folded issue's merge orders
+// (its merge_after, never its own blocked_by), each open issue that waits on the folded issue
+// waits on the carrier instead in the same list, a closed one keeps its link, unrelated links
+// stay, a write the issue's change refused is read and sent again, and a refused write leaves the
+// folded issue open. One fake Dispatch holds the issues, fences each PATCH on its sequence and
+// refuses a link write to a closed issue as the server does, and answers each issue's inverse
+// lists (blocks, merge_before) from the others, closed issues among them.
 
 interface Held {
   blocked_by: string[];
@@ -100,6 +101,12 @@ const server = Bun.serve({
           { code: refusal.code, error: refusal.error },
           { status: refusal.status }
         );
+      }
+      if (
+        held.status === "done" &&
+        (Array.isArray(sent.blocked_by) || Array.isArray(sent.merge_after))
+      ) {
+        return Response.json({ code: "ISSUE_CLOSED", error: "issue is closed" }, { status: 409 });
       }
       if (sent.expected_sequence !== undefined && sent.expected_sequence !== held.last_seq) {
         return Response.json(
@@ -218,6 +225,30 @@ describe("dispatch fold", () => {
         (request) => request.method === "PATCH" && request.path === "/api/v1/issues/DSP-3"
       )
     ).toHaveLength(2);
+  });
+
+  test("a closed issue that still waits on the folded issue keeps its link, and the fold closes", async () => {
+    // DSP-11 was folded into DSP-2 earlier and closed, keeping `blocked_by: [DSP-2]`; DSP-12
+    // closed as no longer needed while it merged after DSP-2. Closing deletes no link, so both
+    // are in DSP-2's inverse lists, and Dispatch refuses a link write to either.
+    issues.set("DSP-11", { blocked_by: ["DSP-2"], merge_after: [], status: "done", last_seq: 50 });
+    issues.set("DSP-12", { blocked_by: [], merge_after: ["DSP-2"], status: "done", last_seq: 60 });
+    const { code, stdout } = await run(FOLD);
+    expect(code, stdout).toBe(0);
+    expect(issues.get("DSP-2")?.status).toBe("done");
+    expect(issues.get("DSP-11")).toMatchObject({ blocked_by: ["DSP-2"], last_seq: 50 });
+    expect(issues.get("DSP-12")).toMatchObject({ merge_after: ["DSP-2"], last_seq: 60 });
+    expect(
+      requests.filter(
+        (request) =>
+          request.method === "PATCH" &&
+          (request.path === "/api/v1/issues/DSP-11" || request.path === "/api/v1/issues/DSP-12")
+      )
+    ).toHaveLength(0);
+    // The open ones still move to the carrier.
+    expect(issues.get("DSP-3")).toMatchObject({ blocked_by: ["DSP-1", "DSP-8"] });
+    expect(issues.get("DSP-4")).toMatchObject({ merge_after: ["DSP-1", "DSP-9"] });
+    expect(stdout).toContain("DSP-11 is closed");
   });
 
   test("a refused merge order stops the fold and leaves the folded issue open", async () => {
