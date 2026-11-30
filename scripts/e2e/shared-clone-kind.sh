@@ -68,6 +68,8 @@ begin() { check=$1; check_started=$SECONDS; echo "== $check"; }
 note() { echo "   $*"; }
 pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
+# lines_in prints the count of the non-empty lines of its argument.
+lines_in() { printf '%s\n' "$1" | sed '/^$/d' | wc -l; }
 
 # cleanup tears the run down and prints its last line through lib/run-verdict.sh: PASS only for a
 # run that reached run_end, the script's last statement.
@@ -250,7 +252,6 @@ packed_lines() {
   log=$(kind_k -n legion logs "$pod" -c "$container") || fail "read pod $pod's $container log"
   awk -v prefix="launcher: packed the refs under refs/jj of the clone \"$clone\": " 'index($0, prefix) == 1' <<<"$log"
 }
-lines_in() { printf '%s\n' "$1" | sed '/^$/d' | wc -l; }
 
 loose=$(jj_loose) || fail "find the loose refs under $jj_refs in pod $pod"
 loose_count=$(lines_in "$loose")
@@ -410,6 +411,6 @@ master_objects=$(kind_k -n legion exec "$cache_sandbox" -c cache -- sh -c 'tmp=$
 missing=$(comm -23 <(printf '%s\n' "$index_objects" | sort -u) <(printf '%s\n' "$master_objects" | sort -u))
 [ -z "$missing" ] || fail "cache indexes name objects outside master: $(tr '\n' ' ' <<<"$missing")"
 note "cache /healthz defaultBranchOnly=$default_branch_only; refs: $cache_refs"
-note "cache indexes: $(printf '%s\n' "$index_objects" | sed '/^$/d' | wc -l) objects, all in master"
+note "cache indexes: $(lines_in "$index_objects") objects, all in master"
 pass
 run_end

@@ -7118,7 +7118,7 @@ reviewer, merger):
    On the issue's 9p volume each read of all refs reads one small file for each loose ref, and a push reads all refs three times: on 2026-11-15, 4,625 loose keep refs made a push take 14.5 to 20 s (dispatch://INFRA-3873).
    The pack runs after the pass has decided the locks, under the sweep's own lock, and only when the pass could list the clone's locks.
    The first pass packs when one or more refs under `refs/jj/` are loose.
-   A clock pass packs when 64 or more are loose, or when one or more are loose and the pack before did not end with exit 0.
+   A clock pass packs when 64 or more are loose, or when one or more are loose and either the pack before did not end with exit 0 or the layout check refused a first pass before it could pack.
    A lock file is not a loose ref, and a pass with nothing to pack starts no git.
    The command is `git --git-dir=<clone>/.git -c core.hooksPath=/dev/null -c core.fsmonitor=false pack-refs --include 'refs/jj/*'`, with `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`, run in the clone (`workspace.PackRefsCommand`).
    So no hook runs, git reads no global or system configuration, and the layout check of the sweep holds the clone again right before each start.
@@ -7134,7 +7134,7 @@ reviewer, merger):
    So, after a pack that a signal ended, the launcher takes `packed-refs.lock` and `packed-refs.new` as the pack's when the file was written no earlier than 2 s before the pack started, and `packed-refs` is as the launcher read it right before the start, or newer than the file.
    It also takes as the pack's each `.lock` file under `refs/jj/` written no earlier than 2 s before the start.
    It removes these files in the same pass, with the read of `/proc` and with no 15-minute guard: at the first pass at once, and at a clock pass after the second read 2 s later.
-   It cleans up after a pack that the container's stop ended in the same way, in at most 5 s.
+   After a pack that the container's stop ended, it uses the clock pass's rule, since roles can still run: it removes the files after the second read 2 s later, in at most 5 s.
    Every other `packed-refs.lock` stays for the 15-minute rule, and the next pass packs again.
    The sweep treats a `packed-refs.new` at the top of the clone's git directory as a lock (`workspace.GitLocksOf`).
    git writes the new `packed-refs` to that file, and a git killed with SIGKILL during that write leaves it there; after that, each later pack and each delete of a packed ref fails with `File exists`.

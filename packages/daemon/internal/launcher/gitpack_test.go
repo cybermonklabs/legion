@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -147,11 +148,6 @@ func packedLine(s *gitLockSweep, before, after int) string {
 	return fmt.Sprintf("launcher: packed the refs under refs/jj of the clone %q: %d loose before, %d after, in ", s.ws.Clone, before, after)
 }
 
-// shellWord is value as one single-quoted word of a shell.
-func shellWord(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
-}
-
 // standInGit writes a stand-in for the git the sweep packs with (gitLockSweep.git) and answers its
 // path: a bash script that runs body where the sweep runs its git, in the clone
 // (workspace.PackRefsCommand's dir), so body reaches the clone's git directory as .git. It is
@@ -171,7 +167,7 @@ func standInGit(t *testing.T, body string) string {
 func recordingGit(t *testing.T) (git, started string) {
 	t.Helper()
 	started = filepath.Join(t.TempDir(), "started")
-	return standInGit(t, "printf '%s\\n' \"$*\" >> "+shellWord(started)+"\n"), started
+	return standInGit(t, "printf '%s\\n' \"$*\" >> "+shellprefix.Literal(started)+"\n"), started
 }
 
 // requireNoStart fails the row when the recording stand-in was started.
@@ -191,7 +187,7 @@ const leftRef = "k0"
 // packed_refs_lock), packed-refs.new, and the lock of a ref under refs/jj; then ready, which says
 // all three are there. packed-refs itself it leaves as it was.
 func leaveFiles(ready string) string {
-	return ": > .git/packed-refs.lock\n: > .git/packed-refs.new\n: > .git/refs/jj/keep/" + leftRef + ".lock\n: > " + shellWord(ready) + "\n"
+	return ": > .git/packed-refs.lock\n: > .git/packed-refs.new\n: > .git/refs/jj/keep/" + leftRef + ".lock\n: > " + shellprefix.Literal(ready) + "\n"
 }
 
 // leftFiles is the three files leaveFiles leaves, by their paths in c.
@@ -443,7 +439,7 @@ func TestRefPack(t *testing.T) {
 	t.Run("part 4: a pack that ignores SIGTERM", func(t *testing.T) {
 		t.Parallel()
 		ignoresTerm := func(t *testing.T, term, ready string) string {
-			return standInGit(t, "trap 'printf \"%s\\n\" \"$EPOCHREALTIME\" > "+shellWord(term)+"' TERM\n"+leaveFiles(ready)+waitForever)
+			return standInGit(t, "trap 'printf \"%s\\n\" \"$EPOCHREALTIME\" > "+shellprefix.Literal(term)+"' TERM\n"+leaveFiles(ready)+waitForever)
 		}
 
 		t.Run("gets SIGKILL a second after its SIGTERM, and its files go", func(t *testing.T) {
@@ -651,7 +647,7 @@ func TestRefPackLeavesARolesPackedRefsLockAfterTheStoppedPackCommitted(t *testin
 	s := c.sweep(log, procRoot(t))
 	// Its commit (packed-refs.new renamed over packed-refs) and its unlock, then a wait to be
 	// stopped: the pack killed in its prune phase.
-	s.git = standInGit(t, ": > .git/packed-refs.lock\ncp .git/packed-refs .git/packed-refs.new\nmv -f .git/packed-refs.new .git/packed-refs\nrm -f .git/packed-refs.lock\n: > "+shellWord(ready)+"\n"+waitForever)
+	s.git = standInGit(t, ": > .git/packed-refs.lock\ncp .git/packed-refs .git/packed-refs.new\nmv -f .git/packed-refs.new .git/packed-refs\nrm -f .git/packed-refs.lock\n: > "+shellprefix.Literal(ready)+"\n"+waitForever)
 	bound := newStandInBound()
 	s.expire = bound.expire
 	p := startPass(t, s, context.Background(), false, bound)
@@ -720,7 +716,7 @@ func TestRefPackRemovesItsLockLeftBetweenItsCommitAndItsUnlock(t *testing.T) {
 	s := c.sweep(log, procRoot(t, os.Getpid()))
 	// The lock's mtime is set a second back, still after the pack's start less the sweep's
 	// margin, so packed-refs, written after it, is newer than it on any file clock.
-	s.git = standInGit(t, ": > .git/packed-refs.lock\ntouch -d \"@$((EPOCHSECONDS - 1))\" .git/packed-refs.lock\ncp .git/packed-refs .git/packed-refs.new\nmv -f .git/packed-refs.new .git/packed-refs\n: > "+shellWord(ready)+"\n"+waitForever)
+	s.git = standInGit(t, ": > .git/packed-refs.lock\ntouch -d \"@$((EPOCHSECONDS - 1))\" .git/packed-refs.lock\ncp .git/packed-refs .git/packed-refs.new\nmv -f .git/packed-refs.new .git/packed-refs\n: > "+shellprefix.Literal(ready)+"\n"+waitForever)
 	bound := newStandInBound()
 	s.expire = bound.expire
 	p := startPass(t, s, context.Background(), false, bound)
@@ -740,7 +736,7 @@ func TestRefPackLeavesALockOlderThanItsStartToTheGuard(t *testing.T) {
 	ready := filepath.Join(t.TempDir(), "ready")
 	log := &lockedBuffer{}
 	s := c.sweep(log, procRoot(t, os.Getpid()))
-	s.git = standInGit(t, ": > .git/packed-refs.new\n: > "+shellWord(ready)+"\n"+waitForever)
+	s.git = standInGit(t, ": > .git/packed-refs.new\n: > "+shellprefix.Literal(ready)+"\n"+waitForever)
 	bound := newStandInBound()
 	s.expire = bound.expire
 	p := startPass(t, s, context.Background(), false, bound)

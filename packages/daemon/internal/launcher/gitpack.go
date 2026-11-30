@@ -43,7 +43,7 @@ const gitPackThreshold = 64
 // volume would otherwise hold packed-refs.lock, and the sweep's mu, for as long as it hangs. It is
 // the first pass's own bound, 30 s: the slowest measured pack, 4,625 loose refs in 9.0 s, packs
 // about 15,000 in it, and the clock keeps the count near gitPackThreshold.
-const gitPackBound = 30 * time.Second
+const gitPackBound = gitLockFirstPassBound
 
 // gitPackMargin is how much older than the pack's start a file the pack left may look: file times
 // come from a coarse clock, which can date a file written just after the start a tick before it.
@@ -113,7 +113,8 @@ func (s *gitLockSweep) bounded(ctx context.Context, d time.Duration) (context.Co
 // that pack left (cleanUpAfter); an exit of 0 clears it.
 func (s *gitLockSweep) pack(ctx, bounded context.Context, kind gitPassKind) {
 	gitDir := filepath.Join(s.ws.Clone, ".git")
-	before := looseRefsUnder(filepath.Join(gitDir, "refs", "jj"))
+	jjRefs := filepath.Join(gitDir, "refs", "jj")
+	before := looseRefsUnder(jjRefs)
 	if before == 0 || kind == clockPass && before < gitPackThreshold && !s.packFailed {
 		return
 	}
@@ -172,7 +173,7 @@ func (s *gitLockSweep) pack(ctx, bounded context.Context, kind gitPassKind) {
 		failed("exited %d: %q", cmd.ProcessState.ExitCode(), tail)
 	default:
 		s.packFailed = false
-		after := looseRefsUnder(filepath.Join(gitDir, "refs", "jj"))
+		after := looseRefsUnder(jjRefs)
 		if after < before {
 			s.packSame = false
 			s.log("launcher: packed the refs under refs/jj of the clone %q: %d loose before, %d after, in %s", s.ws.Clone, before, after, took)

@@ -179,8 +179,9 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 // answer.
 func (g *Guard) pushRecords(ctx context.Context, req PushRequest, emit func(Record) error) error {
 	read := map[string]bool{}
-	// tips are the commits the held remotes' remote-tracking refs name (heldTips).
-	var tips []string
+	// tipLines are rev-list's standard-input lines ^<id> for the commits the held remotes'
+	// remote-tracking refs name (heldTips), built once for the push.
+	var tipLines string
 	heldRead := false
 	// from is what the refusal of a shallow push names to fetch from: the remote the push names,
 	// or for a push to a URL, that URL as the URL rule prints it (redact.URLCredentials): an
@@ -201,7 +202,7 @@ func (g *Guard) pushRecords(ctx context.Context, req PushRequest, emit func(Reco
 			if err != nil {
 				return err
 			}
-			if tips, err = g.heldTips(ctx, req.Dir, held); err != nil {
+			if tipLines, err = g.heldTips(ctx, req.Dir, held); err != nil {
 				return err
 			}
 			from = redact.URLCredentials(req.URL)
@@ -210,7 +211,7 @@ func (g *Guard) pushRecords(ctx context.Context, req PushRequest, emit func(Reco
 			}
 			heldRead = true
 		}
-		commits, err := g.commits(ctx, req.Dir, tips, from, update)
+		commits, err := g.commits(ctx, req.Dir, tipLines, from, update)
 		if err != nil {
 			return err
 		}
@@ -397,84 +398,80 @@ func filedByAnother(name string, files map[string][]string) bool {
 	return false
 }
 
-// heldTips are the commits the remote-tracking refs of the held remotes (heldRemotes) name, which
-// the destination is taken to hold (commits): each once, in the order git lists them. They are
-// read with one `git for-each-ref` for the push, one pattern refs/remotes/<name>/ for each held
-// remote, and with no git at all where no remote is held. For a pattern that ends in "/", git
-// reads only that directory of loose refs, and no other ref of the repository: a pod's clone
-// holds a loose ref under refs/jj/keep for each commit jj wrote, thousands of small files on a
-// slow mount, and the `--remotes=<name>` of rev-list that this read replaces read every one of
-// them to keep the refs under refs/remotes/<name>/ (dispatch://INFRA-3873). A symref there, such
-// as refs/remotes/origin/HEAD, names the commit of the ref it points at, as it did under
-// --remotes. A line that is no full object id is refused rather than handed on, since rev-list
-// would read it as a revision of some other kind.
-func (g *Guard) heldTips(ctx context.Context, dir string, held []string) ([]string, error) {
+// heldTips are the lines of rev-list's standard input (commits) for the commits the
+// remote-tracking refs of the held remotes (heldRemotes) name, which the destination is taken to
+// hold: a line ^<id> for each, once, in the order git lists them, and none where no remote is
+// held. They are read with one `git for-each-ref` for the push, one pattern refs/remotes/<name>/
+// for each held remote, and with no git at all where no remote is held. For a pattern that ends
+// in "/", git reads only that directory of loose refs, and no other ref of the repository: a
+// pod's clone holds a loose ref under refs/jj/keep for each commit jj wrote, thousands of small
+// files on a slow mount, and the `--remotes=<name>` of rev-list that this read replaces read
+// every one of them to keep the refs under refs/remotes/<name>/ (dispatch://INFRA-3873). A
+// symref there, such as refs/remotes/origin/HEAD, names the commit of the ref it points at, as it
+// did under --remotes. A line that is no full object id is refused rather than handed on, since
+// rev-list would read it as a revision of some other kind.
+func (g *Guard) heldTips(ctx context.Context, dir string, held []string) (string, error) {
 	if len(held) == 0 {
-		return nil, nil
+		return "", nil
 	}
-	args := make([]string, 0, 2+len(held))
-	args = append(args, "for-each-ref", "--format=%(objectname)")
-	for _, name := range held {
-		args = append(args, "refs/remotes/"+name+"/")
+	patterns := make([]string, len(held))
+	for i, name := range held {
+		patterns[i] = "refs/remotes/" + name + "/"
 	}
-	out, err := g.git(ctx, dir, args...)
+	out, err := g.git(ctx, dir, append([]string{"for-each-ref", "--format=%(objectname)"}, patterns...)...)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	var tips []string
+	var lines strings.Builder
 	seen := map[string]bool{}
 	for line := range strings.Lines(out) {
 		id := strings.TrimSuffix(line, "\n")
 		if !objectID(id) {
-			return nil, fmt.Errorf("git for-each-ref of %s printed %q, which is no full object id", strings.Join(args[2:], " "), id)
+			return "", fmt.Errorf("git for-each-ref of %s printed %q, which is no full object id", strings.Join(patterns, " "), id)
 		}
 		if !seen[id] {
 			seen[id] = true
-			tips = append(tips, id)
+			lines.WriteByte('^')
+			lines.WriteString(id)
+			lines.WriteByte('\n')
 		}
 	}
-	return tips, nil
+	return lines.String(), nil
 }
 
 // commits are the commits one update would add to the destination, oldest first: the commits
 // the local side has, less the ones the destination is taken to hold already. It holds every
-// commit tips reach: the commits the held remotes' remote-tracking refs name, read once for the
-// push from refs/remotes/<name>/ of each held remote (heldTips). A commit there was fetched from
-// the destination, so the push does not publish it. Where the destination has a commit at the
-// ref and the repository has it too, it also holds that commit and everything before it. The
-// remote-tracking refs count for a ref the destination has as much as for a new one. Without them,
-// a forward merge (the default branch merged onto an older tip of the branch) would read every
-// commit of the default branch since that tip, not only the merge and the branch's own commits.
+// commit tipLines reach: the commits the held remotes' remote-tracking refs name, read once for
+// the push from refs/remotes/<name>/ of each held remote and handed on as rev-list's lines
+// (heldTips). A commit there was fetched from the destination, so the push does not publish it.
+// Where the destination has a commit at the ref and the repository has it too, it also holds
+// that commit and everything before it. The remote-tracking refs count for a ref the destination
+// has as much as for a new one. Without them, a forward merge (the default branch merged onto an
+// older tip of the branch) would read every commit of the default branch since that tip, not only
+// the merge and the branch's own commits.
 //
 // rev-list is handed each commit the destination holds as a line ^<id> of its standard input
 // (--stdin), and lists no ref itself: a --not on the command line does not reach the revisions
-// --stdin reads, so each line carries its own ^.
+// --stdin reads, so each line carries its own ^. The line for the destination's commit at the
+// ref, where the repository has it, comes before tipLines.
 //
 // In a shallow repository the walk from a remote-tracking ref stops at a shallow commit, whose
 // parents the repository does not hold, so the destination's commits beneath it read as the
 // push's own: a scan of history the destination has published, refused over a commit it already
 // holds. A commit of the push with parents the repository does not hold is therefore refused
 // rather than read (shallowFloor).
-func (g *Guard) commits(ctx context.Context, dir string, tips []string, from string, update Update) ([]string, error) {
+func (g *Guard) commits(ctx context.Context, dir, tipLines, from string, update Update) ([]string, error) {
 	has, err := g.holds(ctx, dir, update.RemoteSHA)
 	if err != nil {
 		return nil, err
 	}
-	var held strings.Builder
-	not := func(commit string) {
-		held.WriteByte('^')
-		held.WriteString(commit)
-		held.WriteByte('\n')
-	}
+	held := tipLines
 	if has {
-		not(update.RemoteSHA)
-	}
-	for _, tip := range tips {
-		not(tip)
+		held = "^" + update.RemoteSHA + "\n" + tipLines
 	}
 	// --parents writes each commit's parents after it, as the repository holds them: none for a
 	// root commit, and none for a shallow one.
-	out, err := g.gitWith(ctx, dir, strings.NewReader(held.String()), nil, "rev-list", "--reverse", "--parents", "--stdin", update.LocalSHA)
+	out, err := g.gitWith(ctx, dir, strings.NewReader(held), nil, "rev-list", "--reverse", "--parents", "--stdin", update.LocalSHA)
 	if err != nil {
 		return nil, err
 	}
