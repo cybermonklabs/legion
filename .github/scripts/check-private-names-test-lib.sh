@@ -200,7 +200,10 @@ GREP
 # branch; `$work/compare-not-found` answers the comparison as GitHub answers one it cannot make,
 # null with a NOT_FOUND error at its path, on which gh fails; `$work/graphql-fails` holding N
 # fails the Nth GraphQL call and every one after it, as gh fails on an answer that carries an
-# error, so that each of retry_fetch's five attempts meets it; and `$work/graphql-rate-limited`
+# error, so that each of retry_fetch's five attempts meets it, and `$work/graphql-fails.<M>`,
+# where a case wrote one, holds the words gh writes on standard error for the Mth GraphQL call
+# that file fails, in place of its own, so a case can have the ladder's attempts answer apart and
+# see whose words a refusal names; and `$work/graphql-rate-limited`
 # holding `N SECONDS` answers the Nth GraphQL call, and every one after it until SECONDS have
 # passed since, as GraphQL answers a spent budget (HTTP 200, an error of type RATE_LIMITED, "API
 # rate limit already exceeded", gh failing on it), the budget back SECONDS after that Nth call,
@@ -220,7 +223,10 @@ GREP
 # whose message holds a newline, so that a whole line of gh's error reads as a 404's, as gh 2.98.0
 # printed them against a local server in round 53 of dispatch://INFRA-1545; and a file holding
 # `HTTP 204 No Content` a 2xx that is no 200, which gh 2.98.0 exited 0 on for a local server,
-# printing its status line first, in that round), one commit's files (`$work/commit.<sha>`, else a
+# printing its status line first, in that round; the Nth read of a tag is answered from
+# `$work/release.<tag>.read-<N>` in place of `$work/release.<tag>`, where a case wrote one, in the
+# same shapes, so a case can have the ladder's attempts answer apart), one commit's files
+# (`$work/commit.<sha>`, else a
 # refusal) and the pull request's files (`$work/pr-files`, one JSON list a page as `gh api
 # --paginate` prints them, else a refusal; read without --paginate, also a refusal). Any other call
 # is refused. A case rewrites those files, then calls run_pr_text, which runs the script and sets
@@ -242,7 +248,11 @@ if [ "$1 $2" = "api graphql" ]; then
   calls=$(grep -c '^graphql ' "$dir/calls")
   if [ -e "$dir/graphql-fails" ] && [ "$calls" -ge "$(< "$dir/graphql-fails")" ]; then
     echo '{"data": null, "errors": [{"message": "Something went wrong while executing your query."}]}'
-    echo 'gh: Something went wrong while executing your query.' >&2
+    if [ -e "$dir/graphql-fails.$calls" ]; then
+      cat "$dir/graphql-fails.$calls" >&2
+    else
+      echo 'gh: Something went wrong while executing your query.' >&2
+    fi
     exit 1
   fi
   if [ -e "$dir/graphql-rate-limited" ]; then
@@ -409,6 +419,9 @@ case "$1 $2" in
         graphql: {limit: 10000, remaining: $remaining, reset: $reset}}}' | jq -r "$4" ;;
   "api repos/example/repo/releases/tags/"*)
     file="$dir/release.${2#repos/example/repo/releases/tags/}"
+    # This read's number among the run's reads of that release: the call is logged above.
+    n=$(awk -v route="$2" '$1 == "api" && $2 == route { n++ } END { print n + 0 }' "$dir/calls")
+    [ ! -e "$file.read-$n" ] || file="$file.read-$n"
     include=false
     for arg in "$@"; do case $arg in -i | --include) include=true ;; esac; done
     # failed <status> <reason> <message>: gh 2.98.0's answer to an HTTP error, as measured against
@@ -486,8 +499,8 @@ write_pr_text() {
   jq '.pull_request' "$work/event.json" > "$work/pull"
   rm -f "$work"/comments.* "$work"/reviews.* "$work"/review-comments.* "$work/cutoff-commits" \
     "$work"/release.* "$work"/commit.* "$work/pr-files" "$work"/cut.* "$work/base-gone" \
-    "$work/compare-not-found" "$work/graphql-fails" "$work/compare-rest" "$work/graphql-rate-limited" \
-    "$work/rate-reset" "$work"/miscount.*
+    "$work/compare-not-found" "$work/graphql-fails" "$work"/graphql-fails.* "$work/compare-rest" \
+    "$work/graphql-rate-limited" "$work/rate-reset" "$work"/miscount.*
 }
 run_pr_text() {
   if [ $# -gt 0 ]; then write_pr_text "$@"; fi

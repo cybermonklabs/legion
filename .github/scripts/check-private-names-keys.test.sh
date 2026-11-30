@@ -285,6 +285,27 @@ check "a remote that lists no legion-v tag exits 2, not inactive" "$(is "$status
 check "says the remote lists none" "$(contains "$out" '^::error::UNKNOWN: the remote lists no legion-v tag')"
 check "and does not call the rule inactive" "$(is "$(contains "$out" 'issue-key rule is inactive')" false)"
 
+echo "case: a release's UNKNOWN names the last attempt's words"
+# retry_fetch keeps each attempt's words apart, and check-pr-text.sh's release read names gh's last
+# line in the attempt with the highest number, the last one the ladder made. Here the first four
+# reads of legion-v9.0.0 meet a server error, `gh: Server Error (HTTP 500)`, and the fifth a 504
+# whose last line is `retry later (HTTP 504)`, so an UNKNOWN that named an earlier attempt's words
+# would name the 500.
+write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
+marker_on_main
+echo 'HTTP 500' > "$work/release.legion-v9.0.0"
+echo 'HTTP 504 with a 404 line' > "$work/release.legion-v9.0.0.read-5"
+release legion-v9.1.0 2026-11-20T06:00:00Z
+key_run
+check "a release refused at each attempt exits 2" "$(is "$status" 2)"
+check "reads that release in one ladder, five attempts" \
+  "$(is "$(release_calls | grep -c -E '^legion-v9\.0\.0( |$)')" 5)"
+check "the earlier attempts' 500 reached the log" "$(contains "$out" '^gh: Server Error (HTTP 500)$')"
+check "the UNKNOWN names the fifth attempt's last line, its 504's" \
+  "$(contains "$out" '^::error::UNKNOWN: GitHub did not answer for the release of legion-v9\.0\.0 (retry later (HTTP 504)), so ')"
+check "and not an earlier attempt's 500" \
+  "$(is "$(contains "$out" '^::error::UNKNOWN: .*HTTP 500')" false)"
+
 echo "case: once a release carries the marker commit, a pull request opened before it is not read"
 write_pr_text "fix(dispatch): keep the $planted_key order" "Refs LEGION-7" "fix: keep the order"
 key_rule_on

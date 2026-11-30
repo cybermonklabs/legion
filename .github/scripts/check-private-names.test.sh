@@ -978,6 +978,24 @@ check "a pull request whose base branch GitHub answers none for is refused" "$(i
 check "names the commits it could not read" \
   "$(contains "$out" "^::error::GitHub's GraphQL API answered no page 1 of the commits from main to event-head-sha")"
 
+echo "case: a GraphQL read's refusal names the last attempt's words"
+# retry_fetch keeps each attempt's words apart, and check-pr-text.sh's graphql names the first line
+# of the attempt with the highest number, the last one the ladder made. Here the first four
+# attempts of the first PrText read meet a 502 and the fifth a 503, so a refusal that named an
+# earlier attempt's words would name the 502.
+clean_pr
+echo 1 > "$work/graphql-fails"
+for n in 1 2 3 4; do echo 'gh: Bad Gateway (HTTP 502)' > "$work/graphql-fails.$n"; done
+echo 'gh: Server Error (HTTP 503)' > "$work/graphql-fails.5"
+run_pr_text
+check "a read refused at each attempt is refused" "$(is "$status" 1)"
+check "asks that read in one ladder, five attempts" "$(is "$(grep -c '^graphql PrText ' "$work/calls")" 5)"
+check "the earlier attempts' 502 reached the log" "$(contains "$out" '^gh: Bad Gateway (HTTP 502)$')"
+check "the refusal names the fifth attempt's words, its 503" \
+  "$(contains "$out" "^::error::GitHub's GraphQL API did not answer the PrText read of #7 (gh: Server Error (HTTP 503)), so its text cannot be checked\$")"
+check "and not an earlier attempt's 502" \
+  "$(is "$(contains "$out" "^::error::GitHub's GraphQL API did not answer .*HTTP 502")" false)"
+
 echo "case: a spent GraphQL budget is waited out within the job's limit, and refused by name past it"
 # GraphQL answers a spent budget with HTTP 200 and an error of type RATE_LIMITED; gh fails on it.
 # Every read goes through retry_fetch's ladder inside gh-read.sh's gh_wait_reset: the ladder's five
