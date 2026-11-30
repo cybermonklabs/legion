@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestAnAskHitAtACutLinksItsBlockAsTheGraphStoodThen: the href of an ask hit names the ask's
@@ -34,6 +35,28 @@ func TestAnAskHitAtACutLinksItsBlockAsTheGraphStoodThen(t *testing.T) {
 		ask.State != "open" || ask.BlockArtifact == nil || ask.BlockArtifact.ID != w.spec {
 		t.Fatalf("indexed ask = %#v", ask)
 	}
+	// Alice's inbox holds the ask.
+	testwait.Until(t, `alice's inbox to list ask block "kept" on `+w.spec+` (the inbox's ask blocks)`, func() ([]string, bool) {
+		inbox := dispatchRequest(t, w.handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
+		if inbox.Code != http.StatusOK {
+			t.Fatalf("read alice's inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
+		}
+		var listed []string
+		for _, ask := range decodeBody[[]model.Ask](t, inbox) {
+			if ask.BlockID == nil {
+				continue
+			}
+			listed = append(listed, *ask.BlockID)
+			if *ask.BlockID != "kept" {
+				continue
+			}
+			if ask.Question != "Ship the astrolabe?" || ask.State != "open" || ask.BlockArtifact == nil || ask.BlockArtifact.ID != w.spec {
+				t.Fatalf("indexed ask = %#v", ask)
+			}
+			return listed, true
+		}
+		return listed, false
+	})
 	blockHref := "/issues/" + w.issue + "/spec#b-" + text.EncodeBlockID("kept")
 	cut := w.cut(t)
 	thenHit := (searchAnswer{SearchResponse: w.searchNow(t, keywords("astrolabe"))}).hit("ask", kept)

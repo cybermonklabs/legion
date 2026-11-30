@@ -777,6 +777,10 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 	world.writeAfterTheCut(t, rig.handler)
 	rig.settle(t)
 	fillTextVersionsPast(t, rig.database, cut)
+	// Every read at the cut below must run more than a second after the cut so openAsksWindow
+	// fails an age_seconds counted from statement_timestamp() rather than from the cut;
+	// asOfReachMargin (50 ms) no longer gives that second.
+	awaitDatabasePast(t, rig.database, cut.Time().Add(time.Second))
 	cutCaller := rig.cutCaller(t, cut)
 	t.Logf("the cut is %s; %d rows, %d callers and the token cut at the cut; the comment %s reserved for %s",
 		cut, len(asOfEqualityRows), len(callers), world.hidden, brokerTestPerson)
