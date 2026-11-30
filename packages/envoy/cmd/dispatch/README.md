@@ -5200,7 +5200,7 @@ The delete of a comment or an issue message whose text a run gave its model ends
 
 The short answer and its decision call stay in this server, each run bounded (`api/going_quick.go`).
 The answer is one request of one person, a loop of at most 4 model calls with its searches and reads between them.
-A run is its person's one question in flight, so a newer `POST` of the same credential ends the one before as its cancel does, its record marked cancelled;
+A run is its person's one question in flight, so a newer `POST` of the same credential ends the one before, its record marked cancelled and its ending `error` `ANSWER_SUPERSEDED` stored with the mark, so every reader of that run's stream on any pod reads its frames and that ending, and its stream ends at once;
 a server answers 32 runs at once, and the next waits for a free slot within its window, its decision call too, ending `ANSWER_DID_NOT_ARRIVE` where the window ends first;
 the window bounds the whole loop, all its calls together: 20 minutes, the time four model calls of a background run may take (`modelCallTime`, five minutes, `going/agent/levels.go`), which no card a person waits on meets, so it ends only a run whose model service holds a call open and that nobody stopped, and the person stops a run at any time; each call's stream is read up to 4 MiB, past which the run fails `ANSWER_FAILED`; and the answerer paces its calls to 25% of `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE`, the agent's runs taking the rest: each call is charged a quarter of the characters of its prompt, its tool definitions and the tool output so far before it is made, and the tokens it spent past that, its reasoning among them, as it ends, which the next calls wait out (`going/pacer.go`, the agent's pacer too).
 
@@ -5214,7 +5214,8 @@ The answer asks the model for a structured reply first: the answer and one block
 A service that refuses that request with a `400`, or a reply that does not fit it, is asked again for prose, with no block; after a `400`, this process asks for prose alone until it restarts.
 After the text frames come `block`, the one typed block the words asked for, which the server fills from its own read, and `roster`, `{age_ms, source}`, where the run read the roster.
 The answer only reads: a change is made only by a run's approved plan (below).
-`POST /api/v1/going/requests/{id}/cancel` stops a run its author typed past or closed: from then on the run stores no frame that does not end its stream, so the answer stops at its next delta on whichever pod is writing it.
+`POST /api/v1/going/requests/{id}/cancel` stops a run its author typed past or closed: it marks the run cancelled and stores its ending `error` `ANSWER_STOPPED` in one transaction, with the terminal write every ending makes, so every reader of the run's stream on any pod reads the frames the run stored and that ending, and its stream ends at once; a run that had already ended keeps its ending.
+From then on the run stores no frame that does not end its stream, so the answer stops at its next delta on whichever pod is writing it, and at once on the pod the cancel lands on, whose answer logs `going: the run was stopped` with the code at info.
 The command bar sends it at the keystroke that types past the run, and its panel keeps what it drew of that run, marked as the answer to the earlier words, until the answer to the new words has text of its own, finds none or fails; no frame of the cancelled run reaches the panel after the keystroke, and emptying the box or closing the bar clears it.
 
 A command-bar run changes nothing but through a plan its person approves (`api/going_plan.go`, `api/going_plan_run.go`).

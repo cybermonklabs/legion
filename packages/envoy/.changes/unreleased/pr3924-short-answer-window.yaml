@@ -15,3 +15,6 @@ body: |-
   waits for no run's window; the card says "Dispatch restarted while it answered. Ask again." The
   card's Stop, and Esc in the search box, stop an answer that is asked or streams: the run is
   cancelled on the server, and the card keeps what it drew and says "You stopped this answer."
+  A stop, and a newer question of the same person, each end the run's stream at once with a code
+  of its own, `ANSWER_STOPPED` or `ANSWER_SUPERSEDED`, stored as the run's ending, and the server
+  logs either as a stop rather than as a run that ran out of time.

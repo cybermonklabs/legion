@@ -327,8 +327,8 @@ func TestGoingRunWithNoDecisionModelOrAnUnreachableOneAnswersWithNoDecision(t *t
 // A cancelled run stops at its next frame, wherever its answer is being written: the model, which
 // streams slowly, sees its reply abandoned; nothing the answer writes after the cancel is stored;
 // a frame appended after it is refused. "this process" cancels through the route, which ends the
-// run here at once; "another process" marks the record alone, as a cancel landing on another pod
-// does, and the run's next frame write is what stops it.
+// run here at once; "another process" marks the record and stores its ending alone, as a cancel
+// landing on another pod does, and the run's next frame write is what stops it.
 func TestGoingCancelStopsARunAtItsNextFrame(t *testing.T) {
 	t.Parallel()
 	for _, where := range []string{"this process", "another process"} {
@@ -354,7 +354,7 @@ func TestGoingCancelStopsARunAtItsNextFrame(t *testing.T) {
 					t.Fatalf("cancel answered %+v, want the run and its moment", body)
 				}
 			default:
-				if _, err := rig.server.cancelGoingRun(context.Background(), id); err != nil {
+				if _, err := rig.server.cancelGoingRun(context.Background(), id, contracts.GoingErrorAnswerStopped); err != nil {
 					t.Fatalf("mark the run cancelled: %v", err)
 				}
 			}

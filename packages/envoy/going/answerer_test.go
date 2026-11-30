@@ -2038,7 +2038,8 @@ func TestRunTellsTheModelACallFailedInTheResultsOwnText(t *testing.T) {
 // model holds the call. The caller's deadline lies inside the run's own window
 // (contracts.GoingRunWindow), which the run puts on the context (Answerer.Run), so a run that
 // keeps it sends the call with exactly that deadline.
-// The test ends the context itself once the model holds the call, so no clock decides the verdict.
+// The test ends the deadline itself once the model holds the call (endableDeadline), so no clock
+// decides the verdict.
 func TestRunEndsWithTheDeadlineWhenTheModelNeverAnswers(t *testing.T) {
 	model := goingtest.NewModel(t, goingtest.Reply{Silent: true})
 	// The shared model loop sends its calls over http.DefaultTransport (agentloop's
@@ -2049,8 +2050,7 @@ func TestRunEndsWithTheDeadlineWhenTheModelNeverAnswers(t *testing.T) {
 	t.Cleanup(func() { http.DefaultTransport = transport.base })
 	answerer := testAnswerer(t, model, going.AnswererConfig{})
 	stream := &answerStream{}
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
+	ctx := newEndableDeadline(t, time.Now().Add(20*time.Second))
 	callerDeadline, _ := ctx.Deadline()
 
 	ran := make(chan error, 1)
@@ -2070,7 +2070,7 @@ func TestRunEndsWithTheDeadlineWhenTheModelNeverAnswers(t *testing.T) {
 			deadlines, unbounded, callerDeadline)
 	}
 
-	cancel()
+	ctx.end()
 	var err error
 	testwait.Eventually(t, "the run to end once its caller's context has", func() bool {
 		select {
@@ -2090,6 +2090,86 @@ func TestRunEndsWithTheDeadlineWhenTheModelNeverAnswers(t *testing.T) {
 		t.Errorf("model served %d calls, want the one the deadline ended: no fallback follows a deadline", got)
 	}
 }
+
+// TestRunEndsAStoppedRunWithItsStopsCode: a run whose caller cancels its context while the model
+// holds the call ends with the code the cancel's cause names (going.Stop), ANSWER_STOPPED where
+// the cause names none, and a run whose context passes its deadline ends with
+// ANSWER_DID_NOT_ARRIVE: only the deadline is the run running out of time. No model call follows
+// either ending.
+func TestRunEndsAStoppedRunWithItsStopsCode(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		// ending gives the run's context and ends it once the model holds the call.
+		ending func(t *testing.T) (context.Context, func())
+		want   string
+	}{
+		{name: "cancelled with a cause naming a newer question", want: contracts.GoingErrorAnswerSuperseded, ending: func(t *testing.T) (context.Context, func()) {
+			ctx, cancel := context.WithCancelCause(t.Context())
+			return ctx, func() { cancel(going.Stop{Code: contracts.GoingErrorAnswerSuperseded}) }
+		}},
+		{name: "cancelled with no cause", want: contracts.GoingErrorAnswerStopped, ending: func(t *testing.T) (context.Context, func()) {
+			ctx, cancel := context.WithCancelCause(t.Context())
+			return ctx, func() { cancel(nil) }
+		}},
+		{name: "past its deadline", want: contracts.GoingErrorAnswerDidNotArrive, ending: func(t *testing.T) (context.Context, func()) {
+			ctx := newEndableDeadline(t, time.Now().Add(20*time.Second))
+			return ctx, ctx.end
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			model := goingtest.NewModel(t, goingtest.Reply{Silent: true})
+			answerer := testAnswerer(t, model, going.AnswererConfig{})
+			stream := &answerStream{}
+			ctx, end := c.ending(t)
+			ran := make(chan error, 1)
+			go func() {
+				ran <- answerer.Run(ctx, testReads().request("who owns the broadcast order", stream), stream.emit)
+			}()
+			testwait.Eventually(t, "the model to take the run's call", func() bool { return model.Calls() == 1 })
+			end()
+			if err := testwait.Receive(t, "the run to end once its context has", ran); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if got := stream.code(t); got != c.want {
+				t.Errorf("error code = %s, want %s", got, c.want)
+			}
+			if got := model.Calls(); got != 1 {
+				t.Errorf("model served %d calls, want the one its ending stopped", got)
+			}
+		})
+	}
+}
+
+// endableDeadline is a context whose deadline its test ends: Deadline answers at, and once end is
+// called Done is closed and Err answers context.DeadlineExceeded, as a context past its deadline
+// does, with no clock deciding the moment. The test's end ends it too.
+type endableDeadline struct {
+	context.Context
+	at   time.Time
+	done chan struct{}
+	once sync.Once
+}
+
+func newEndableDeadline(t *testing.T, at time.Time) *endableDeadline {
+	d := &endableDeadline{Context: context.Background(), at: at, done: make(chan struct{})}
+	t.Cleanup(d.end)
+	return d
+}
+
+func (d *endableDeadline) Deadline() (time.Time, bool) { return d.at, true }
+
+func (d *endableDeadline) Done() <-chan struct{} { return d.done }
+
+func (d *endableDeadline) Err() error {
+	select {
+	case <-d.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+func (d *endableDeadline) end() { d.once.Do(func() { close(d.done) }) }
 
 // deadlineTransport records the deadline each model call's request is sent under, read where the
 // HTTP client sends it, after every bound the run and the client put on their caller's context.

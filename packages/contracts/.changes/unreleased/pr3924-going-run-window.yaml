@@ -5,4 +5,7 @@ body: |-
   background run may take, which no card a person waits on meets. `src/going.ts` also declares
   `GOING_ERROR_SERVER_RESTARTED` (`SERVER_RESTARTED`, written into Go as
   `contracts.GoingErrorServerRestarted`), the error code of a run that its server ended because
-  it shut down while the run answered.
+  it shut down while the run answered, and `GOING_ERROR_ANSWER_STOPPED` (`ANSWER_STOPPED`,
+  `contracts.GoingErrorAnswerStopped`) and `GOING_ERROR_ANSWER_SUPERSEDED` (`ANSWER_SUPERSEDED`,
+  `contracts.GoingErrorAnswerSuperseded`), the codes of a run its author stopped and of one a
+  newer question of the same person replaced.

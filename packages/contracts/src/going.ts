@@ -122,6 +122,19 @@ export const GOING_ERROR_ANSWER_WITHDRAWN_BY_RUN = "ANSWER_WITHDRAWN_BY_RUN";
  *  `contracts.GoingErrorServerRestarted`. */
 export const GOING_ERROR_SERVER_RESTARTED = "SERVER_RESTARTED";
 
+/** The error code of a run its author stopped (`POST /api/v1/going/requests/{id}/cancel`): the
+ *  server stores this frame as the run's ending with the cancel, then stops its answer, so a
+ *  reader on any pod reads the frames the run stored and then this ending, and its stream ends at
+ *  once. A run that had already ended keeps its own ending. Generated into Go as
+ *  `contracts.GoingErrorAnswerStopped`. */
+export const GOING_ERROR_ANSWER_STOPPED = "ANSWER_STOPPED";
+
+/** The error code of a run that a newer question of the same person replaced: the server stores
+ *  this frame as the run's ending as the newer question takes its place, then stops its answer,
+ *  so a reader on any pod reads the frames the run stored and then this ending, and its stream
+ *  ends at once. Generated into Go as `contracts.GoingErrorAnswerSuperseded`. */
+export const GOING_ERROR_ANSWER_SUPERSEDED = "ANSWER_SUPERSEDED";
+
 /** The name of the one tool the model is given: another search of Dispatch.
  *  Generated into Go as `contracts.GoingSearchTool`. */
 export const GOING_SEARCH_TOOL = "search_dispatch";

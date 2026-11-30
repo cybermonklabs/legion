@@ -338,10 +338,12 @@ func goingContextFrom(input *goingContextInput) (*goingContext, error) {
 // ended with the run could not store it.
 //
 // The run is bounded as going_quick.go says: it is its person's one question in flight until a
-// newer one of theirs takes its turn, which ends it as its author's cancel does; it asks a model
-// only in one of the server's slots, which it waits for within its window; its window is
-// goingQuickTime; and the server's shutdown ends it with SERVER_RESTARTED
-// (endGoingRunsAtShutdown).
+// newer one of theirs takes its turn, which ends it with ANSWER_SUPERSEDED as its author's cancel
+// ends it with ANSWER_STOPPED; it asks a model only in one of the server's slots, which it waits
+// for within its window; its window is goingQuickTime; and the server's shutdown ends it with
+// SERVER_RESTARTED (endGoingRunsAtShutdown). Each of the three stores the run's ending first and
+// then cancels the run with a cause naming that ending (going.Stop), so the answer stops at once
+// and logs the stop as a stop.
 //
 // Words the fast tier answers - an issue's key, or a hit's own title or name (goingNamedHit) -
 // are answered with that hit and ask no model at all: not the decider, not the answer (R2).
@@ -355,24 +357,26 @@ func (s *server) startGoingRun(ctx context.Context, request goingRequest, start 
 	defer endStoring()
 	// The run's own cancel, which a cancel landing on this process calls (cancelGoingRequest):
 	// the decision and the answer stop at once rather than at their next frame. The record's
-	// writes are on storing, so a cancelled run still keeps what it reached.
-	running, cancel := context.WithCancel(storing)
+	// writes are on storing, so a cancelled run still keeps what it reached. Its cause names the
+	// ending stored for the run (going.Stop).
+	running, cancel := context.WithCancelCause(storing)
 	s.goingCancels.Store(request.ID, cancel)
 	defer func() {
 		s.goingCancels.Delete(request.ID)
-		cancel()
+		cancel(nil)
 	}()
-	// A newer question of the run's person ends this run as a cancel does: its record marked
-	// cancelled, so it stores no further frame, and then its answer stopped, so a run that has
-	// stopped reads cancelled. The mark is made on a context of its own, since the run's own ends
-	// as it returns, with a connection mark of its own, since the run may hold one under its own.
+	// A newer question of the run's person ends this run: its record marked cancelled and its
+	// ending ANSWER_SUPERSEDED stored, so it stores no further frame and every reader's stream
+	// ends at once, and then its answer stopped. The write is made on a context of its own, since
+	// the run's own ends as it returns, with a connection mark of its own, since the run may hold
+	// one under its own.
 	defer s.quick.leave(turn)
 	superseded := context.AfterFunc(turn.ctx, func() {
-		defer cancel()
+		defer cancel(going.Stop{Code: contracts.GoingErrorAnswerSuperseded})
 		marking, done := context.WithTimeout(store.ForConcurrentWorker(context.WithoutCancel(storing)), goingStreamGrace)
 		defer done()
-		if _, err := s.cancelGoingRun(marking, request.ID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			slog.Warn("dispatch going: mark a run a newer question of its person ended", "request", request.ID, "error", err)
+		if _, err := s.cancelGoingRun(marking, request.ID, contracts.GoingErrorAnswerSuperseded); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			slog.Warn("dispatch going: end a run a newer question of its person ended", "request", request.ID, "error", err)
 		}
 	})
 	defer superseded()
@@ -428,14 +432,43 @@ type goingRunning struct {
 	running context.Context
 }
 
-// emit stores one frame of the run, ending it with a terminal frame.
+// emit stores one frame of the run, ending it with a terminal frame. A frame the record stores
+// none of because a stop stored the run's ending under its answer is refused with that stop
+// (stoppedUnder), so the answer logs the stop as the stop it is.
 func (g *goingRunning) emit(event going.Event) error {
 	if event.Terminal() {
 		_, err := g.s.endGoingRun(g.storing, g.request.ID, event)
 		return err
 	}
 	_, err := g.s.appendGoingEvent(g.storing, g.request.ID, event)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return g.stoppedUnder(err)
+	}
 	return err
+}
+
+// stoppedUnder is emit's error for a frame the record stored none of, refusal: where the run's
+// stored ending is a stop's - its author's cancel, a newer question of its person, or the
+// server's shutdown - refusal wrapped with that stop (going.Stop), which the answer reads on
+// whichever pod writes it, the cancel's own pod or another; otherwise refusal alone. It is
+// pgx.ErrNoRows either way, which goingRunStopped reads as a run whose ending was stored under it.
+func (g *goingRunning) stoppedUnder(refusal error) error {
+	stored, err := g.s.readGoingTerminalEvent(g.storing, g.request.ID)
+	if err != nil || stored.Event.Name != contracts.GoingEventError {
+		return refusal
+	}
+	data, _ := stored.Event.Data.(json.RawMessage)
+	var ending struct {
+		Code string `json:"code"`
+	}
+	if json.Unmarshal(data, &ending) != nil {
+		return refusal
+	}
+	switch ending.Code {
+	case contracts.GoingErrorAnswerStopped, contracts.GoingErrorAnswerSuperseded, contracts.GoingErrorServerRestarted:
+		return fmt.Errorf("%w: %w", refusal, going.Stop{Code: ending.Code})
+	}
+	return refusal
 }
 
 // fastTier answers words the fast tier answers (goingNamedHit) with no model call: the item frame
@@ -491,8 +524,8 @@ func (g *goingRunning) answer(ctx context.Context) error {
 // structured reply wrote and the roster frame.
 func (g *goingRunning) finish(ctx context.Context, reads *goingReadRun, outcome going.Outcome) error {
 	if g.running.Err() != nil {
-		// Cancelled under the answer on this process: the answer's ending is the cancel's, so the
-		// run stores no ending, as a cancel landing on another process leaves it.
+		// Stopped under the answer: whatever stopped it stored the run's ending first
+		// (cancelGoingRun, endGoingRunAtShutdown), so the run stores nothing more.
 		return g.running.Err()
 	}
 	if outcome.StructuredOutput != "" {
@@ -515,9 +548,10 @@ func (g *goingRunning) finish(ctx context.Context, reads *goingReadRun, outcome 
 
 // goingRunStopped says why a run's frames stopped short, where that is worth an operator's
 // reading: nil is a run that stored its ending, and pgx.ErrNoRows a frame the record stored none
-// of because a reader at the deadline or the sweep ended the run under the answer, or its author
-// cancelled it (going.go). Either way the run has the one ending every reader of it is written,
-// or none that whoever reads it past its ends_at writes, exactly as for a run whose pod died.
+// of because the run's ending was stored under the answer - by a reader at the deadline or the
+// sweep, by its author's cancel or a newer question of its person, or by the shutdown (going.go,
+// cancelGoingRun). Either way the run has the one ending every reader of it is written, or none
+// that whoever reads it past its ends_at writes, exactly as for a run whose pod died.
 func goingRunStopped(requestID string, err error) {
 	switch {
 	case err == nil, errors.Is(err, pgx.ErrNoRows), errors.Is(err, context.Canceled):
@@ -757,16 +791,19 @@ func (s *server) readCallersGoingRequest(w http.ResponseWriter, r *http.Request)
 // cancelGoingRequest cancels one run: POST /api/v1/going/requests/{id}/cancel. The
 // bar sends it on the first keystroke after a run began and when it closes, so a stale answer
 // stops rather than arriving later. Only the run's author may cancel it, and every other caller
-// is answered as the stream answers a stranger. The record marks the run cancelled, so whichever
-// process is answering it stores no further frame and its answer ends at its next delta; a run
-// this process is answering is ended at once besides. Cancelling a run that has already ended,
-// or one cancelled before, changes nothing and answers the first cancel's moment.
+// is answered as the stream answers a stranger. The record marks the run cancelled and stores its
+// ending, the error frame ANSWER_STOPPED (cancelGoingRun), so every reader of the run, on any pod,
+// reads the frames it stored and then that ending, and its stream ends at once; whichever process
+// is answering it stores no further frame and its answer ends at its next delta, and a run this
+// process is answering is stopped at once besides, with a cause naming that ending (going.Stop).
+// Cancelling a run that has already ended keeps its ending, and one cancelled before answers the
+// first cancel's moment.
 func (s *server) cancelGoingRequest(w http.ResponseWriter, r *http.Request) {
 	request, ok := s.readCallersGoingRequest(w, r)
 	if !ok {
 		return
 	}
-	cancelled, err := s.cancelGoingRun(r.Context(), request.ID)
+	cancelled, err := s.cancelGoingRun(r.Context(), request.ID, contracts.GoingErrorAnswerStopped)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// The sweep deleted the run between the read and the cancel: there is nothing left to
 		// stop, and nothing of it to read.
@@ -778,7 +815,7 @@ func (s *server) cancelGoingRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cancel, running := s.goingCancels.Load(request.ID); running {
-		cancel.(context.CancelFunc)()
+		cancel.(context.CancelCauseFunc)(going.Stop{Code: contracts.GoingErrorAnswerStopped})
 	}
 	WriteJSON(w, http.StatusOK, goingCancellation{ID: request.ID, CancelledAt: cancelled})
 }
@@ -789,14 +826,15 @@ func (s *server) cancelGoingRequest(w http.ResponseWriter, r *http.Request) {
 // (store.ForConcurrentWorker), so a slow database leaves no run to wait for the writes of the
 // runs before it. Each run is ended with the error frame contracts.GoingErrorServerRestarted,
 // stored by the terminal write every other ending makes (endGoingRun), and then its context is
-// cancelled, so its answer stops at once and stores nothing more: goingAppendEvent stores no frame
-// past a terminal one, and the run's own ending loses to the one stored. A reader of such a run,
-// on any pod, is written the frames the run stored before it and then that error frame, which
-// ends the stream, in place of the end the answer never reached; the record is not marked
-// cancelled, so no reader reads the run as its person's cancel. The writes share one
-// goingStreamGrace; a run whose frame cannot be stored in it is still cancelled, and then ends as
-// its cancel ends it. A run that takes its place after this call, from a POST the HTTP drain left
-// running, ends itself the same way (startGoingRun).
+// cancelled with a cause naming that ending (going.Stop), so its answer stops at once, logs the
+// stop as a stop and stores nothing more: goingAppendEvent stores no frame past a terminal one,
+// and the run's own ending loses to the one stored. A reader of such a run, on any pod, is
+// written the frames the run stored before it and then that error frame, which ends the stream,
+// in place of the end the answer never reached; the record is not marked cancelled, so no reader
+// reads the run as its person's cancel. The writes share one goingStreamGrace; a run whose frame
+// cannot be stored in it is still cancelled, and then ends as its cancel ends it. A run that
+// takes its place after this call, from a POST the HTTP drain left running, ends itself the same
+// way (startGoingRun).
 func (s *server) endGoingRunsAtShutdown() {
 	s.goingStopping.Store(true)
 	ending, done := context.WithTimeout(context.Background(), goingStreamGrace)
@@ -804,16 +842,17 @@ func (s *server) endGoingRunsAtShutdown() {
 	var ended sync.WaitGroup
 	s.goingCancels.Range(func(id, cancel any) bool {
 		ended.Go(func() {
-			s.endGoingRunAtShutdown(store.ForConcurrentWorker(ending), id.(string), cancel.(context.CancelFunc))
+			s.endGoingRunAtShutdown(store.ForConcurrentWorker(ending), id.(string), cancel.(context.CancelCauseFunc))
 		})
 		return true
 	})
 	ended.Wait()
 }
 
-// endGoingRunAtShutdown stores the run's SERVER_RESTARTED ending on ctx, then cancels the run.
-func (s *server) endGoingRunAtShutdown(ctx context.Context, requestID string, cancel context.CancelFunc) {
-	defer cancel()
+// endGoingRunAtShutdown stores the run's SERVER_RESTARTED ending on ctx, then cancels the run with
+// a cause naming it.
+func (s *server) endGoingRunAtShutdown(ctx context.Context, requestID string, cancel context.CancelCauseFunc) {
+	defer cancel(going.Stop{Code: contracts.GoingErrorServerRestarted})
 	if _, err := s.endGoingRun(ctx, requestID, going.Fault(contracts.GoingErrorServerRestarted)); err != nil {
 		slog.Warn("dispatch going: end a run the server's shutdown stops", "request", requestID, "error", err)
 	}

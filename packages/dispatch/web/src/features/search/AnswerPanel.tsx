@@ -1,6 +1,7 @@
 import {
   GOING_ERROR_ANSWER_DID_NOT_ARRIVE,
   GOING_ERROR_ANSWER_FAILED,
+  GOING_ERROR_ANSWER_SUPERSEDED,
   GOING_ERROR_ANSWER_WITHDRAWN,
   GOING_ERROR_NO_MODEL_CONFIGURED,
   GOING_ERROR_SERVER_RESTARTED,
@@ -52,7 +53,13 @@ const NO_REPLY_WORDS = "The model did not reply.";
  *  server that runs, so it offers no full answer. */
 const RESTARTED_WORDS = "Dispatch restarted while it answered. Ask again.";
 
-/** The note of an answer the person stopped, with the card's Stop or Esc in the box. */
+/** The sentence of a short answer a newer question of the same person replaced
+ *  (`GOING_ERROR_ANSWER_SUPERSEDED`): the newer question is the one being answered, so it offers
+ *  no full answer. */
+const SUPERSEDED_WORDS = "A newer question replaced this answer.";
+
+/** The note of an answer the person stopped, with the card's Stop, Esc in the box, or on another
+ *  page or tab (`GOING_ERROR_ANSWER_STOPPED`). */
 const STOPPED_WORDS = "You stopped this answer.";
 
 /**
@@ -60,11 +67,13 @@ const STOPPED_WORDS = "You stopped this answer.";
  * frame carries: why, in the sentence a run's same failure says (`endWords`), or in the card's own
  * where the model did not reply, then its one next step, the full answer. A code this page does
  * not know, one a later Dispatch added, is said in words too, never as the code. A Dispatch with
- * no answering model says the one sentence of state 13 and offers no step, as a run does, and an
- * answer its server ended as it shut down says to ask again.
+ * no answering model says the one sentence of state 13 and offers no step, as a run does; an
+ * answer its server ended as it shut down says to ask again, and one a newer question replaced
+ * says so, each with no step.
  */
 function errorText(code: string): string {
   if (code === GOING_ERROR_SERVER_RESTARTED) return RESTARTED_WORDS;
+  if (code === GOING_ERROR_ANSWER_SUPERSEDED) return SUPERSEDED_WORDS;
   if (code === GOING_ERROR_ANSWER_DID_NOT_ARRIVE) return `${NO_REPLY_WORDS} ${FULL_ANSWER_STEP}`;
   const reason = RUN_FAILURES[code];
   const words = reason === undefined ? undefined : endWords("failed", reason, "", "");

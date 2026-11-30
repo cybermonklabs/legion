@@ -1,4 +1,5 @@
 import {
+  GOING_ERROR_ANSWER_STOPPED,
   GOING_EVENT_BLOCK,
   GOING_EVENT_CHANGED,
   GOING_EVENT_CUT,
@@ -212,7 +213,12 @@ function withFrame(answer: GoingAnswer, frame: GoingEvent): GoingAnswer {
     case GOING_EVENT_END:
       return { ...answer, end: frame.data, state: "ended" };
     case GOING_EVENT_ERROR:
-      return { ...answer, error: frame.data.code, state: "failed" };
+      // The person stopped the answer elsewhere - on another page or tab, or on this page before
+      // a reload - so a reader that did not stop it settles it as the card's own stop does:
+      // stopped, keeping what it drew, and no failure.
+      return frame.data.code === GOING_ERROR_ANSWER_STOPPED
+        ? { ...answer, state: "stopped" }
+        : { ...answer, error: frame.data.code, state: "failed" };
   }
 }
 

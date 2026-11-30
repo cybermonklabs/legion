@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -17,13 +19,15 @@ import (
 
 // heldAnswerer is a model that answers no question until its test releases it, one question for
 // each release, or its run's context ends: it keeps the words of each question it was asked and of
-// each whose context ended under it, how many it holds now and the most it ever held at once.
+// each whose context ended under it, with the cause that context ended with, how many it holds now
+// and the most it ever held at once.
 type heldAnswerer struct {
 	release chan struct{}
 
 	mu      sync.Mutex
 	asked   []string
 	ended   []string
+	causes  []error
 	holding int
 	most    int
 }
@@ -55,6 +59,7 @@ func (h *heldAnswerer) Run(ctx context.Context, request going.Request, emit func
 	case <-ctx.Done():
 		h.mu.Lock()
 		h.ended = append(h.ended, request.Words)
+		h.causes = append(h.causes, context.Cause(ctx))
 		h.mu.Unlock()
 		return ctx.Err()
 	}
@@ -68,6 +73,14 @@ func (h *heldAnswerer) state() (asked, ended []string, holding, most int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return slices.Clone(h.asked), slices.Clone(h.ended), h.holding, h.most
+}
+
+// endedWith is the cause each context that ended under the model ended with, in the order of
+// state's ended.
+func (h *heldAnswerer) endedWith() []error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.causes)
 }
 
 // terminal waits for run's ending, bounded by the test binary's deadline (waitUntil), and answers
@@ -220,8 +233,8 @@ func TestTheShortAnswerAndJevAreBoundedInTheServer(t *testing.T) {
 // TestAShortAnswerInFlightAtShutdownEndsWithServerRestarted: the server's shutdown wait
 // (waitBackground, which cmd/dispatch's shutdown runs once the HTTP drain is over) ends a short
 // answer in flight rather than wait out its window: the run's stream ends with the error frame
-// SERVER_RESTARTED, the answer's context ends, and the wait returns. The record is not marked
-// cancelled, so no reader reads the run as its person's cancel.
+// SERVER_RESTARTED, the answer's context ends with a cause naming that ending, and the wait
+// returns. The record is not marked cancelled, so no reader reads the run as its person's cancel.
 func TestAShortAnswerInFlightAtShutdownEndsWithServerRestarted(t *testing.T) {
 	t.Parallel()
 	held := newHeldAnswerer()
@@ -248,9 +261,77 @@ func TestAShortAnswerInFlightAtShutdownEndsWithServerRestarted(t *testing.T) {
 	if _, ended, _, _ := held.state(); !slices.Equal(ended, []string{words}) {
 		t.Errorf("the answers whose context ended are %q, want the run's own", ended)
 	}
+	if causes := held.endedWith(); len(causes) != 1 || causes[0] != (going.Stop{Code: contracts.GoingErrorServerRestarted}) {
+		t.Errorf("the answer's context ended with %v, want the stop that names %s", causes, contracts.GoingErrorServerRestarted)
+	}
 	var cancelled bool
 	if err := database.Pool.QueryRow(context.Background(), `select cancelled_at is not null from going_requests where id = $1::uuid`, run).Scan(&cancelled); err != nil || cancelled {
 		t.Errorf("the run's record reads cancelled %t (%v), want it not cancelled: shutdown is no cancel of its person's", cancelled, err)
+	}
+}
+
+// TestAStoppedShortAnswerEndsItsStreamAtOnceWithItsOwnEnding: a short answer its author stops
+// with the cancel route while its model holds the call ends its stream with the error frame
+// ANSWER_STOPPED, and one a newer question of its person replaces with ANSWER_SUPERSEDED, each
+// within goingStreamGrace of the stop and not at its ends_at, which the server's default window
+// puts minutes away. A reader of the stream is written that ending and the stream ends; the
+// record reads cancelled, and the answer's context ends with a cause naming that ending.
+func TestAStoppedShortAnswerEndsItsStreamAtOnceWithItsOwnEnding(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name string
+		code string
+		stop func(t *testing.T, rig goingRoutesRig, run string)
+	}{
+		{name: "its author's cancel", code: contracts.GoingErrorAnswerStopped, stop: func(t *testing.T, rig goingRoutesRig, run string) {
+			if cancelled := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/going/requests/"+run+"/cancel", nil, "alice"); cancelled.Code != http.StatusOK {
+				t.Fatalf("cancel: status=%d body=%s", cancelled.Code, cancelled.Body.String())
+			}
+		}},
+		{name: "a newer question of its person", code: contracts.GoingErrorAnswerSuperseded, stop: func(t *testing.T, rig goingRoutesRig, _ string) {
+			askRun(t, rig, "alice", map[string]any{"words": "the words alice typed next"})
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			held := newHeldAnswerer()
+			rig := newGoingRoutesRig(t, held)
+			held.freeAfter(t)
+			const words = "the words alice typed"
+			run := askRun(t, rig, "alice", map[string]any{"words": words})
+			waitUntil(t, "the question to reach the model", func() bool { asked, _, _, _ := held.state(); return len(asked) == 1 })
+			if recorded, err := rig.server.readGoingRequest(context.Background(), run); err != nil || time.Until(recorded.EndsAt) < time.Minute {
+				t.Fatalf("the run's record ends at %v (%v), want minutes away: a wait for ends_at must not pass this row", recorded.EndsAt, err)
+			}
+			stopped := time.Now()
+			c.stop(t, rig, run)
+
+			// A reader that gives up at goingStreamGrace: a stream that waited for ends_at would
+			// end there with no ending written.
+			reading, done := context.WithTimeout(context.Background(), goingStreamGrace)
+			defer done()
+			request := httptest.NewRequestWithContext(reading, http.MethodGet, "/api/v1/going/requests/"+run+"/stream", nil)
+			request.Header.Set("X-Dispatch-User", "alice")
+			response := httptest.NewRecorder()
+			rig.handler.ServeHTTP(response, request)
+			took := time.Since(stopped)
+			ending := fmt.Sprintf("event: %s\ndata: {\"code\":\"%s\"}\n\n", contracts.GoingEventError, c.code)
+			if response.Code != http.StatusOK || !strings.HasSuffix(response.Body.String(), ending) {
+				t.Fatalf("the stream of the stopped run answered %d after %s:\n%s\nwant it to end with %q", response.Code, took, response.Body.String(), ending)
+			}
+			if took >= goingStreamGrace {
+				t.Errorf("the stream ended %s after the stop, want within %s", took, goingStreamGrace)
+			}
+			var cancelled bool
+			if err := rig.database.Pool.QueryRow(context.Background(), `select cancelled_at is not null from going_requests where id = $1::uuid`, run).Scan(&cancelled); err != nil || !cancelled {
+				t.Errorf("the run's record reads cancelled %t (%v), want it cancelled", cancelled, err)
+			}
+			waitUntil(t, "the answer's context to end", func() bool { _, ended, _, _ := held.state(); return slices.Contains(ended, words) })
+			_, ended, _, _ := held.state()
+			if cause := held.endedWith()[slices.Index(ended, words)]; cause != (going.Stop{Code: c.code}) {
+				t.Errorf("the answer's context ended with %v, want the stop that names %s", cause, c.code)
+			}
+		})
 	}
 }
 

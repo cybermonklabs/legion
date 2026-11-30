@@ -2,6 +2,8 @@ import { afterEach, beforeEach, expect, jest, type Mock, spyOn, test } from "bun
 import {
   GOING_ERROR_ANSWER_DID_NOT_ARRIVE,
   GOING_ERROR_ANSWER_FAILED,
+  GOING_ERROR_ANSWER_STOPPED,
+  GOING_ERROR_ANSWER_SUPERSEDED,
   GOING_ERROR_ANSWER_WITHDRAWN,
   GOING_ERROR_NO_MODEL_CONFIGURED,
   GOING_ERROR_SERVER_RESTARTED,
@@ -648,6 +650,73 @@ test("an answer its server ended as it shut down says Dispatch restarted and to 
     expect(card.textContent).not.toContain("You stopped this answer.");
     expect(card.textContent).not.toContain("Ask for the full answer.");
     expect(card.textContent).not.toContain(GOING_ERROR_SERVER_RESTARTED);
+    expect(within(card).queryByRole("button", { name: "Stop" })).toBeNull();
+  } finally {
+    bar.unmount();
+  }
+  expect(cancelGoingRequest).not.toHaveBeenCalled();
+});
+
+// A reader that did not stop the answer - a reload, another tab - reads the person's stop as the
+// stream's ending (`GOING_ERROR_ANSWER_STOPPED`): the card settles it as its own Stop does, keeping
+// the words that streamed, with the note and no alert, and this card cancels nothing.
+test("an answer whose stream ends with ANSWER_STOPPED settles as stopped, with the note and no alert", async () => {
+  await warmMarkdownRenderer();
+  const user = userOnFakeClock();
+  const bar = renderBar();
+  try {
+    await type(user, "astrolabe");
+    await tick(pauseRest);
+    await waitFor(() => expect(streams).toHaveLength(1));
+    send(
+      streams[0],
+      { data: { text: "The first answer" }, event: "text" },
+      { data: { code: GOING_ERROR_ANSWER_STOPPED }, event: "error" }
+    );
+    const card = screen.getByTestId("going-answer");
+    await waitFor(() => expect(card).toHaveAttribute("data-state", "stopped"));
+    expect(screen.getByTestId("going-answer-stopped")).toHaveTextContent(
+      "You stopped this answer."
+    );
+    expect(screen.getByTestId("going-answer-text").textContent).toBe("The first answer");
+    expect(screen.queryByTestId("going-answer-error")).toBeNull();
+    expect(within(card).queryByRole("alert")).toBeNull();
+    expect(within(card).queryByRole("button", { name: "Stop" })).toBeNull();
+    expect(card).toHaveAttribute("aria-busy", "false");
+    expect(card.textContent).not.toContain(GOING_ERROR_ANSWER_STOPPED);
+  } finally {
+    bar.unmount();
+  }
+  expect(cancelGoingRequest).not.toHaveBeenCalled();
+});
+
+// A newer question of the same person replaced the answer (`GOING_ERROR_ANSWER_SUPERSEDED`): the
+// card keeps the words that streamed and says so, with no full-answer step, since the newer
+// question is the one answered now, and says nothing of a stop.
+test("an answer whose stream ends with ANSWER_SUPERSEDED says a newer question replaced it, with no full-answer step", async () => {
+  await warmMarkdownRenderer();
+  const user = userOnFakeClock();
+  const bar = renderBar();
+  try {
+    await type(user, "astrolabe");
+    await tick(pauseRest);
+    await waitFor(() => expect(streams).toHaveLength(1));
+    send(
+      streams[0],
+      { data: { text: "The first answer" }, event: "text" },
+      { data: { code: GOING_ERROR_ANSWER_SUPERSEDED }, event: "error" }
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("going-answer-error").textContent).toBe(
+        "A newer question replaced this answer."
+      )
+    );
+    const card = screen.getByTestId("going-answer");
+    expect(card).toHaveAttribute("data-state", "failed");
+    expect(screen.getByTestId("going-answer-text").textContent).toBe("The first answer");
+    expect(card.textContent).not.toContain("Ask for the full answer.");
+    expect(card.textContent).not.toContain(GOING_ERROR_ANSWER_SUPERSEDED);
+    expect(screen.queryByTestId("going-answer-stopped")).toBeNull();
     expect(within(card).queryByRole("button", { name: "Stop" })).toBeNull();
   } finally {
     bar.unmount();

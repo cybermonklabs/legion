@@ -348,9 +348,19 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		charges:   make([]callCharge, 0, answerCallRoom),
 	}
 	// Each return below sets how the run ended; one that sets nothing hands back the stream
-	// writer's failure.
+	// writer's failure. A run that a stop ended says so, whichever return it took: its caller's
+	// cancel (faultCode, readFault), or a frame its writer refused because the run was stopped
+	// under it, which the writer's error names (Stop).
 	ended, code := endedWriterFailed, ""
-	defer func() { run.logSteps(ended, code) }()
+	defer func() {
+		if stop, stopped := errors.AsType[Stop](run.emitErr); stopped && run.stoppedWith == "" {
+			run.stopped(stop.Code)
+		}
+		if run.stoppedWith != "" {
+			ended, code = endedStopped, run.stoppedWith
+		}
+		run.logSteps(ended, code)
+	}()
 	// The run's window is measured from here, the moment it began: both of its answer calls
 	// share it, so a fallback to prose spends what the structured attempt left.
 	deadline := started.Add(contracts.GoingRunWindow)
@@ -506,12 +516,17 @@ func structuredOutputRefusal(detail string) bool {
 
 // faultCode is the error code a run's ending carries, or empty for a run that answered or spent
 // its call budget, which ends through the filter. Each ending the reader is told one code for is
-// said here, once, for an operator: the run's time running out, the service's refusal and
-// every other way a call failed. What is logged carries no credential and none of the question's
-// words: the detail of a time or provider fault names the call and what the service answered,
-// and the fault of a reply is logged without its detail, which quotes the model's own words.
+// said here, once, for an operator: the run stopped by its caller, the run's time running out,
+// the service's refusal and every other way a call failed. A context its caller cancelled is a
+// stop, logged at info with the code its cause names (stoppedCode); only the context past its
+// deadline, the quota past it and the run's own window (agentloop.FaultTime) are the run running
+// out of time. What is logged carries no credential and none of the question's words: the detail
+// of a time or provider fault names the call and what the service answered, and the fault of a
+// reply is logged without its detail, which quotes the model's own words.
 func (a *Answerer) faultCode(ctx context.Context, run *answerRun, result agentloop.Result, runErr error) string {
-	switch {
+	switch code, stopped := stoppedCode(ctx); {
+	case runErr != nil && stopped:
+		return run.stopped(code)
 	case runErr != nil && isDeadline(ctx, runErr):
 		slog.Warn("going: the run ran out of time with no answer", "error", runErr)
 		return contracts.GoingErrorAnswerDidNotArrive
@@ -620,6 +635,10 @@ type answerRun struct {
 	stop context.CancelFunc
 	// emitErr is the stream writer's failure, the one failure Run hands back to its caller.
 	emitErr error
+	// stoppedWith is the code of the stop that ended the run, which its log line names: its
+	// caller's cancel (stoppedCode), or a frame its writer refused for a stop (Stop); empty for a
+	// run nobody stopped. Run's own goroutine reads and writes it.
+	stoppedWith string
 
 	// started is when the run began, from which every step's times are counted. steps is each
 	// step of the run as it ended, which logSteps says, and mark the end of the last of them,
@@ -746,11 +765,12 @@ const (
 )
 
 // How a run ended, as its log line says it (logSteps): through the filter, on a fault, on a store
-// read that failed, or on the stream writer's failure, which Run hands back.
+// read that failed, on a stop, or on the stream writer's failure, which Run hands back.
 const (
 	endedAnswered     = "answered"
 	endedFault        = "fault"
 	endedReadFault    = "read fault"
+	endedStopped      = "stopped"
 	endedWriterFailed = "writer failed"
 )
 
@@ -1465,10 +1485,24 @@ func (r *answerRun) send(event Event) error {
 // readFault ends the run on a store read that failed: the reader is told one code, and the
 // read's own error is said here, where the run's time fault and the provider's refusal are
 // said, so an operator whose store refused a read of an answer reads why. It is the one place
-// that error is logged, and it carries no credential and none of the question's words.
+// that error is logged, and it carries no credential and none of the question's words. A read
+// that failed because the run's caller stopped it is logged as the stop it is (stoppedCode).
 func (r *answerRun) readFault(ctx context.Context, err error) error {
-	slog.Warn("going: a store read the answer needed failed", "error", err)
-	return r.send(Fault(readFaultCode(ctx, err)))
+	code := readFaultCode(ctx, err)
+	if _, stopped := stoppedCode(ctx); stopped {
+		r.stopped(code)
+	} else {
+		slog.Warn("going: a store read the answer needed failed", "error", err)
+	}
+	return r.send(Fault(code))
+}
+
+// stopped keeps code as the stop that ended the run, which its log line names (Run), logs it at
+// info and answers it.
+func (r *answerRun) stopped(code string) string {
+	r.stoppedWith = code
+	slog.Info("going: the run was stopped", "code", code)
+	return code
 }
 
 // search makes one search of the run and renders its hits for the model. Every hit found joins
@@ -1602,20 +1636,47 @@ func writeItem(out *strings.Builder, hit Hit, body string) {
 	out.WriteString("\n")
 }
 
-// readFaultCode names what a failed store read ends the run with: the run ran out of time, or the
-// store failed.
+// readFaultCode names what a failed store read ends the run with: the run was stopped, it ran out
+// of time, or the store failed.
 func readFaultCode(ctx context.Context, err error) string {
+	if code, stopped := stoppedCode(ctx); stopped {
+		return code
+	}
 	if isDeadline(ctx, err) {
 		return contracts.GoingErrorAnswerDidNotArrive
 	}
 	return contracts.GoingErrorAnswerFailed
 }
 
-// isDeadline reports whether err is this run running out of time: the context ended, or a call
-// could not be made inside the time the run had left. Both are one ending, so the caller needs no
-// second code for the quota.
+// isDeadline reports whether err is this run running out of time: its context passed its
+// deadline, or a call could not be made inside the time the run had left (ErrQuotaPastDeadline,
+// which wraps context.DeadlineExceeded). Both are one ending, so the caller needs no second code
+// for the quota. A context its caller cancelled is a stop (stoppedCode), not this.
 func isDeadline(ctx context.Context, err error) bool {
-	return ctx.Err() != nil ||
-		errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, context.Canceled)
+	return errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// Stop says why a caller stopped a run: Code is the error code of the ending the caller stored
+// for it, such as contracts.GoingErrorAnswerStopped, contracts.GoingErrorAnswerSuperseded or
+// contracts.GoingErrorServerRestarted. A caller cancels the run's context with it as the cause
+// (context.WithCancelCause), and a stream writer that refuses a frame because the run was
+// stopped under it hands back an error that wraps it; either way the run logs that code as a stop
+// (faultCode, Run) and ends with it.
+type Stop struct {
+	Code string
+}
+
+func (s Stop) Error() string { return "going: the run was stopped: " + s.Code }
+
+// stoppedCode is the code of a run whose context its caller cancelled, as against one past its
+// deadline: the code its cause names (Stop), or contracts.GoingErrorAnswerStopped where the cause
+// names none; false where the context was not cancelled.
+func stoppedCode(ctx context.Context) (string, bool) {
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		return "", false
+	}
+	if stop, named := errors.AsType[Stop](context.Cause(ctx)); named && stop.Code != "" {
+		return stop.Code, true
+	}
+	return contracts.GoingErrorAnswerStopped, true
 }

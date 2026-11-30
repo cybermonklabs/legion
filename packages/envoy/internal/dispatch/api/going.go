@@ -146,13 +146,19 @@ func (s *server) appendGoingEvent(ctx context.Context, requestID string, event g
 	return sequence, err
 }
 
-// cancelGoingRun marks the run cancelled and answers when it was, the first cancel's moment for a
-// run cancelled before; pgx.ErrNoRows for a run the record does not hold. From then on the run
-// takes no frame that does not end its stream (goingAppendEvent), whichever process answers it.
+// cancelGoingRun marks the run cancelled and stores its ending, the error frame of code: the
+// author's stop (contracts.GoingErrorAnswerStopped) or a newer question of its person
+// (contracts.GoingErrorAnswerSuperseded). It answers when the run was cancelled, the first
+// cancel's moment for a run cancelled before; pgx.ErrNoRows for a run the record does not hold.
+// The mark and the ending commit together, with the terminal write every ending makes
+// (endGoingRunOn), so a reader of the run on any pod reads its frames and then that ending, and
+// its stream ends at once; from then on the run takes no frame that does not end its stream
+// (goingAppendEvent), whichever process answers it. A run that had already ended keeps its own
+// ending, which the terminal write loses to.
 //
 // In a transaction of the shared pool, as recordGoingRequest's insert is, because the POST that
 // calls it is a keyed write whose commit step marks the Idempotency-Key with the write itself.
-func (s *server) cancelGoingRun(ctx context.Context, requestID string) (time.Time, error) {
+func (s *server) cancelGoingRun(ctx context.Context, requestID, code string) (time.Time, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return time.Time{}, err
@@ -164,6 +170,9 @@ func (s *server) cancelGoingRun(ctx context.Context, requestID string) (time.Tim
 		where id = $1::uuid
 		returning cancelled_at
 	`, requestID).Scan(&cancelled); err != nil {
+		return time.Time{}, err
+	}
+	if _, err := endGoingRunOn(ctx, tx, requestID, going.Fault(code)); err != nil {
 		return time.Time{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -215,6 +224,12 @@ const goingEndEvent = goingNextEvent + `
 // run. event must be terminal (going.Event.Terminal); anything else would end no run and is
 // refused here rather than stored as a frame no reader stops on.
 func (s *server) endGoingRun(ctx context.Context, requestID string, event going.Event) (goingEvent, error) {
+	return endGoingRunOn(ctx, s.deps.Store.Pool, requestID, event)
+}
+
+// endGoingRunOn is endGoingRun's terminal write on q, the pool or a transaction a write of the
+// run's record commits with (cancelGoingRun).
+func endGoingRunOn(ctx context.Context, q goingQuerier, requestID string, event going.Event) (goingEvent, error) {
 	if !event.Terminal() {
 		return goingEvent{}, fmt.Errorf("end going run %s: %s is not a terminal event", requestID, event.Name)
 	}
@@ -224,14 +239,14 @@ func (s *server) endGoingRun(ctx context.Context, requestID string, event going.
 	}
 	for range goingTerminalWrites {
 		var sequence int
-		err := s.deps.Store.Pool.QueryRow(ctx, goingEndEvent, requestID, event.Name, data).Scan(&sequence)
+		err := q.QueryRow(ctx, goingEndEvent, requestID, event.Name, data).Scan(&sequence)
 		if err == nil {
 			return goingEvent{Sequence: sequence, Event: event}, nil
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return goingEvent{}, err
 		}
-		stored, err := s.readGoingTerminalEvent(ctx, requestID)
+		stored, err := readGoingTerminalEventOn(ctx, q, requestID)
 		if err == nil {
 			return stored, nil
 		}
@@ -247,7 +262,12 @@ func (s *server) endGoingRun(ctx context.Context, requestID string, event going.
 // readGoingTerminalEvent is the one terminal frame a run stored, pgx.ErrNoRows while it has
 // stored none. The going_events_terminal index holds that there is at most one.
 func (s *server) readGoingTerminalEvent(ctx context.Context, requestID string) (goingEvent, error) {
-	return scanGoingEvent(s.deps.Store.Pool.QueryRow(ctx, `
+	return readGoingTerminalEventOn(ctx, s.deps.Store.Pool, requestID)
+}
+
+// readGoingTerminalEventOn is readGoingTerminalEvent's read on q, the pool or a transaction.
+func readGoingTerminalEventOn(ctx context.Context, q goingQuerier, requestID string) (goingEvent, error) {
+	return scanGoingEvent(q.QueryRow(ctx, `
 		select `+goingEventColumns+`
 		from going_events
 		where request_id = $1::uuid and name = any($2::text[])

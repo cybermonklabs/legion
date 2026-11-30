@@ -21,8 +21,9 @@ import (
 // (4) model calls, its searches and reads between them. Its bounds are:
 //
 //   - one in flight for each person: a newer question of the same credential ends the one before
-//     it, as its author's cancel does (cancelGoingRequest), so a keystroke cancels the answer to
-//     the words before it;
+//     it with ANSWER_SUPERSEDED, as its author's cancel ends it with ANSWER_STOPPED
+//     (cancelGoingRequest), so a keystroke stops the answer to the words before it and every
+//     reader of that answer's stream is told so at once;
 //   - goingQuickSlots at once in this server: the next waits for a free slot, within its window;
 //   - each model call's stream read through going's 4 MiB limit (answerStreamLimit), past which
 //     that call fails the answer, and Jev's answer through agentloop's own limit of a decision;
