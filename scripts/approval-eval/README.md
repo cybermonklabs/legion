@@ -230,8 +230,9 @@ For agent-run judgements, the served model id must match the requested model's c
 Direct gateway calls and never-decide classifier cache entries require the exact requested gateway model name, such as `anthropic/claude-opus-5-5`; its bare name does not match.
 A real fallback-model response is a recorded fault and is retried, never scored as the requested model. This check also applies to saved access-fault attempts and previously accepted cache entries; rejected cached answers retain their served id and fault in `rejected-answer-<attempt>.json`.
 An identical command reuses valid answers without another model call.
-Faults, malformed responses, invalid option selections and bad ledgers are recorded as attempts, not final answers; up to three attempts are made per invocation.
+Faults, malformed responses, invalid option selections and bad ledgers are recorded as judgement attempts, not final answers; up to three judgement attempts are made per invocation.
 Two out-of-packet-access attempts stop that judgement early.
+An unrecovered provider HTTP 429 is a transport refusal, not a judgement attempt. Its transcript and reset are saved in `rate-limit-<n>.jsonl` and `.json`; the runner waits until the announced reset, capped at fifteen minutes per cooldown. One invocation allows at most four cooldowns (at most one hour of scheduled waiting), then returns `Provider rate-limit cooldown limit exceeded`. A resumed invocation honours an outstanding saved cooldown before starting another worker. Out-of-packet access and wrong-served-model faults do not receive this exemption, and a rate limit that the worker already recovered from requires no extra wait.
 Resuming an exhausted fault continues its attempt numbering; a completed valid judgement is not re-asked.
 Before making a replacement call, the runner re-audits the latest saved access-fault attempt. If its transcript now passes and its served model, response, request-specific checks and required ledger are valid, it records a reusable answer without another model call. Original attempt records remain unchanged.
 A started call without saved output is unknown and must be recovered before resuming.

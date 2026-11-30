@@ -1,4 +1,4 @@
-import { listOf, recordOf, stringOf } from "./corpus-io";
+import { listOf, numberOf, recordOf, stringOf } from "./corpus-io";
 
 export interface AgentRequest {
   arm: "with-skill" | "no-skill";
@@ -18,6 +18,7 @@ export interface AgentAnswer {
   latencyMs: number;
   failure: string | null;
   transcript?: string;
+  rateLimit?: { resetAtMs: number };
 }
 
 export function answerOf(stdout: string): { text: string; model: string | null } {
@@ -45,6 +46,46 @@ export function answerOf(stdout: string): { text: string; model: string | null }
     }
   }
   return { text, model };
+}
+
+function terminalRateLimit(stdout: string): AgentAnswer["rateLimit"] {
+  let limited: AgentAnswer["rateLimit"];
+  for (const line of stdout.split("\n")) {
+    let event: Record<string, unknown> | null;
+    try {
+      event = recordOf(JSON.parse(line));
+    } catch {
+      continue;
+    }
+    const message = recordOf(event?.message);
+    if (message?.role === "assistant") {
+      if (message.stopReason === "error") {
+        const delay = numberOf(message.errorRetryAfterMs);
+        limited =
+          message.errorStatus === 429
+            ? {
+                resetAtMs:
+                  (numberOf(message.timestamp) ?? Date.now()) +
+                  (delay !== null && delay >= 0 ? delay : 1000),
+              }
+            : undefined;
+      } else if (
+        listOf(message.content).some((part) => {
+          const block = recordOf(part);
+          return block?.type === "text" && stringOf(block.text)?.trim();
+        })
+      )
+        limited = undefined;
+    }
+    if (event?.type === "auto_retry_end") {
+      if (event.success === true) limited = undefined;
+      else {
+        const resetAtMs = numberOf(event.resetAtMs);
+        if (limited && resetAtMs !== null && resetAtMs >= 0) limited = { resetAtMs };
+      }
+    }
+  }
+  return limited;
 }
 
 export async function askAgent(omp: string, request: AgentRequest): Promise<AgentAnswer> {
@@ -90,9 +131,11 @@ export async function askAgent(omp: string, request: AgentRequest): Promise<Agen
       child.exited,
     ]);
     const answer = answerOf(transcript);
+    const rateLimit = terminalRateLimit(transcript);
     return {
       ...answer,
       transcript,
+      ...(rateLimit ? { rateLimit } : {}),
       latencyMs: Date.now() - start,
       failure:
         code !== 0 || !answer.text

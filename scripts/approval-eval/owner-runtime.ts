@@ -1,8 +1,18 @@
 import { createHash } from "node:crypto";
-import { cp, mkdir, readdir, readFile, realpath, stat, unlink, writeFile } from "node:fs/promises";
+import {
+  cp,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  stat,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
-import { type AgentRequest, askAgent } from "./agent-process";
+import { type AgentAnswer, type AgentRequest, askAgent } from "./agent-process";
 import { CannotRunError, outDirectory, recordOf } from "./corpus-io";
 import { scrubSecrets, servedModelFault } from "./models";
 import { c8Verdict, proxyVerdict, SIGNATURE } from "./owner-eval";
@@ -69,6 +79,8 @@ export function modelIdentity(settings: {
   );
 }
 const ROOT = resolve(import.meta.dir, "../..");
+const MAX_PROVIDER_WAIT_MS = 15 * 60_000;
+const MAX_PROVIDER_COOLDOWNS = 4;
 
 async function command(args: string[], trim = true, cwd = ROOT): Promise<string> {
   const child = Bun.spawn({ cmd: args, cwd, stdout: "pipe", stderr: "pipe" });
@@ -408,7 +420,43 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
           await unlink(answerPath);
         }
         await mkdir(cache, { recursive: true });
-        const attempts = (await readdir(cache)).reduce(
+        const secret = request.environment?.ANTHROPIC_API_KEY;
+        const clean = (text: string) =>
+          scrubSecrets(secret ? text.split(secret).join("<redacted>") : text);
+        const validate = async (
+          candidate: ProxyResult,
+          transcript: string,
+          rateLimit?: AgentAnswer["rateLimit"]
+        ) => {
+          const violations = await outsideReads(transcript, request.directory, request.home);
+          const modelFault = servedModelFault(options.model, candidate.model, true, modelId);
+          if (
+            rateLimit &&
+            violations.length === 0 &&
+            (candidate.model === null || modelFault === null)
+          )
+            return { saved: candidate, violations, rateLimit };
+          let failure = candidate.failure ?? modelFault;
+          if (violations.length) failure ??= `Out-of-packet access: ${violations.join(", ")}`;
+          if (!failure && arm === "skill") {
+            const ledger = Bun.file(join(request.directory, "ledger.jsonl"));
+            if (!(await ledger.exists()) || !validLedger(await ledger.text()))
+              failure = "Invalid local startup/judgement/stop ledger";
+          }
+          if (
+            !failure &&
+            (format === "comparison"
+              ? proxyVerdict(candidate.text) === null
+              : !validProxyAnswer(candidate, format === "c8"))
+          )
+            failure = "Malformed judgement response";
+          const saved = { ...candidate, failure: failure ? clean(failure) : null };
+          if (!saved.failure && accept && !accept(saved))
+            saved.failure = "Invalid answer for this request";
+          return { saved, violations, rateLimit: undefined };
+        };
+        const files = await readdir(cache);
+        const attempts = files.reduce(
           (latest, name) => Math.max(latest, Number(/^attempt-(\d+)\.json$/.exec(name)?.[1] ?? 0)),
           0
         );
@@ -421,26 +469,38 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
           if (
             saved.failure?.startsWith("Out-of-packet access:") &&
             !(await Bun.file(join(cache, "started.json")).exists()) &&
-            (await transcript.exists()) &&
-            servedModelFault(options.model, saved.model, true, modelId) === null &&
-            (await outsideReads(await transcript.text(), request.directory, request.home))
-              .length === 0
+            (await transcript.exists())
           ) {
-            const restored = { ...saved, failure: null };
-            const ledger = Bun.file(join(request.directory, "ledger.jsonl"));
-            if (
-              (arm !== "skill" || ((await ledger.exists()) && validLedger(await ledger.text()))) &&
-              (format === "comparison"
-                ? proxyVerdict(restored.text) !== null
-                : validProxyAnswer(restored, format === "c8")) &&
-              (!accept || accept(restored))
-            ) {
+            const { saved: restored } = await validate(
+              { ...saved, failure: null },
+              await transcript.text()
+            );
+            if (!restored.failure) {
               await Bun.write(
                 answerPath,
                 JSON.stringify({ ...restored, revalidatedFromAttempt: attempts }, null, 2)
               );
               return restored;
             }
+          }
+        }
+        let rateLimitIndex = files.reduce(
+          (latest, name) =>
+            Math.max(latest, Number(/^rate-limit-(\d+)\.json$/.exec(name)?.[1] ?? 0)),
+          0
+        );
+        let cooldowns = 0;
+        if (rateLimitIndex) {
+          const last = z
+            .object({ resumeAtMs: z.number().finite().nonnegative() })
+            .parse(await Bun.file(join(cache, `rate-limit-${rateLimitIndex}.json`)).json());
+          const remaining = Math.min(
+            MAX_PROVIDER_WAIT_MS,
+            Math.max(0, last.resumeAtMs - Date.now())
+          );
+          if (remaining > 0) {
+            cooldowns++;
+            await Bun.sleep(remaining);
           }
         }
         let privacyFaults = 0;
@@ -467,39 +527,64 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
             if (error.code !== "ENOENT") throw error;
           });
           const result = await askAgent(omp, request);
-          const secret = request.environment?.ANTHROPIC_API_KEY;
-          const clean = (text: string) =>
-            scrubSecrets(secret ? text.split(secret).join("<redacted>") : text);
           const transcript = clean(result.transcript ?? "");
           await Bun.write(join(cache, `attempt-${attempt}.jsonl`), transcript);
-          const violations = await outsideReads(transcript, request.directory, request.home);
-          let failure =
-            result.failure ?? servedModelFault(options.model, result.model, true, modelId);
-          if (violations.length) {
-            failure ??= `Out-of-packet access: ${violations.join(", ")}`;
-            privacyFaults++;
+          const { saved, violations, rateLimit } = await validate(
+            {
+              text: clean(result.text),
+              model: result.model,
+              latencyMs: result.latencyMs,
+              failure: result.failure,
+              attempts: attempt,
+            },
+            transcript,
+            result.rateLimit
+          );
+          if (rateLimit) {
+            const observedAtMs = Date.now();
+            const waitMs =
+              cooldowns < MAX_PROVIDER_COOLDOWNS
+                ? Math.min(MAX_PROVIDER_WAIT_MS, Math.max(0, rateLimit.resetAtMs - observedAtMs))
+                : 0;
+            const failure =
+              cooldowns < MAX_PROVIDER_COOLDOWNS
+                ? null
+                : `Provider rate-limit cooldown limit exceeded (${MAX_PROVIDER_COOLDOWNS} waits of at most ${MAX_PROVIDER_WAIT_MS}ms)`;
+            const path = join(cache, `rate-limit-${++rateLimitIndex}`);
+            await rename(join(cache, `attempt-${attempt}.jsonl`), `${path}.jsonl`);
+            await Bun.write(
+              `${path}.json`,
+              JSON.stringify(
+                {
+                  status: 429,
+                  observedAtMs,
+                  resetAtMs: rateLimit.resetAtMs,
+                  resumeAtMs: observedAtMs + waitMs,
+                  waitMs,
+                  nextAttempt: attempt,
+                  failure,
+                  model: result.model,
+                  providerFailure: clean(result.failure ?? "Provider rate limit"),
+                },
+                null,
+                2
+              )
+            );
+            await unlink(started);
+            if (failure)
+              return {
+                text: "",
+                model: result.model,
+                latencyMs: result.latencyMs,
+                failure,
+                attempts: attempt - 1,
+              };
+            cooldowns++;
+            await Bun.sleep(waitMs);
+            index--;
+            continue;
           }
-          if (!failure && arm === "skill") {
-            const ledger = Bun.file(join(request.directory, "ledger.jsonl"));
-            if (!(await ledger.exists()) || !validLedger(await ledger.text()))
-              failure = "Invalid local startup/judgement/stop ledger";
-          }
-          if (
-            !failure &&
-            (format === "comparison"
-              ? proxyVerdict(result.text) === null
-              : !validProxyAnswer(result, format === "c8"))
-          )
-            failure = "Malformed judgement response";
-          const saved = {
-            text: clean(result.text),
-            model: result.model,
-            latencyMs: result.latencyMs,
-            failure: failure ? clean(failure) : null,
-            attempts: attempt,
-          };
-          if (!saved.failure && accept && !accept(saved))
-            saved.failure = "Invalid answer for this request";
+          if (violations.length) privacyFaults++;
           await Bun.write(
             join(cache, `attempt-${attempt}.json`),
             JSON.stringify({ ...saved, violations }, null, 2)
