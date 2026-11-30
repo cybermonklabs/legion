@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -19,9 +20,9 @@ import (
 // (holdWriteLimit). A transaction of a caller's request waits for a slot only while the request
 // is inside docs.WriteWaitBound from its start, and is then refused 503 SERVICE_BUSY
 // (writeLimiter.take), so the caller has its patience left for the retry rather than being left
-// waiting until its client gives up. A continuation detached from its request
-// (context.WithoutCancel) is the server's own work and waits on its own context alone, so it takes
-// the first slot given back however far past the bound its request is.
+// waiting until its client gives up. Work of the server's own that a request hands on takes the
+// caller's mark off where it starts (store.WithoutCallerWriteDeadline) and waits on its own
+// context alone, so it takes the first slot given back however far past the bound its request is.
 //
 // The request is taken near the bound by its mark (docs.CallerRequestSinceForTest), so the test
 // waits a fraction of a second rather than the bound's fifteen.
@@ -89,9 +90,9 @@ func TestATransactionThatFindsEverySlotHeldIsRefusedAtTheRequestsWaitBound(t *te
 			refused.Sub(marked), left)
 	}
 
-	// A continuation detached from a request already past the bound waits for a slot, and takes
-	// the first one given back.
-	detached := context.WithoutCancel(docs.CallerRequestSinceForTest(request, docs.WriteWaitBound+time.Second))
+	// The server's own work, handed on by a request already past the bound, waits for a slot, and
+	// takes the first one given back.
+	detached := store.WithoutCallerWriteDeadline(context.WithoutCancel(docs.CallerRequestSinceForTest(request, docs.WriteWaitBound+time.Second)))
 	own := make(chan error, 1)
 	go func() {
 		tx, err := served.begin(detached)

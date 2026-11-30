@@ -5097,6 +5097,7 @@ While it runs it renews its key's 60 s lease every 20 s, until its ten minutes a
 only a run whose process died is taken over, once its lease lapses.
 A write Dispatch takes longer to finish than its client waits still lands once, within one bound the run keeps:
 its document work, what the write does through the document service, and its waits for owners' locks and its project's document lock before that work still end 45 seconds after its request arrived (`docs.WriteRequestBound`), and a retry's 45 seconds after the retry arrived, since the run keeps its request's start.
+That bound is the caller's, so the work a run hands on as the server's own takes it off where that work starts (`store.WithoutCallerWriteDeadline`), and a broadcast's delivery, a question's answering run, the store of display trees and a close's ask sweep wait on bounds of their own alone, the sweep's transaction ending 45 seconds after it begins.
 A repeat while the first still runs is never spooled, so a retried upload is never written to disk while its first attempt runs:
 its body is read off the connection and discarded, hashed on the way, and once it has arrived the key is read again and judged by that digest.
 The first still running is `KEY_IN_FLIGHT`;
@@ -5273,6 +5274,7 @@ Each item below names a field of the line, then what it holds.
   A cancel that Dispatch made itself (a handler's own deadline or context) is still a `500` with its `msg="dispatch: API handler failed"` line, unless one of the server's own bounds on the call made it: the shutdown, a keyed run's ten minutes, or the 45 seconds a caller's write has from its request's arrival for the owners' locks and its project's document lock it waits for and its document work (`docs.WriteRequestBound`).
   Such a call is answered `503 DOC_SERVICE_UNAVAILABLE` and logged `503`, with one `WARN` line, `msg="dispatch: API call ended by a bound of the server's"`, whose `bound` names which: `the shutdown`, `the keyed run's limit` or `the whole-write bound`, and `the request's end` for a deadline's error on a request that its client also ended.
   A keyed write (`Idempotency-Key`, Keyed writes above) runs on whatever its client does, so its line keeps the status the write answered, but its waits for owners' locks and its project's document lock, and its document work, still end 45 seconds after its request arrived (`docs.WriteRequestBound`).
+  The waits and the document work an unkeyed write goes on with once its client has gone, such as the comment a status change writes last on the issue it names, end at the same 45 seconds: that work is still the caller's write.
 
 - `elapsed_ms`
 
@@ -8186,6 +8188,7 @@ Each item below names a status and code, then its meaning.
   A write (a request on any route but a `GET`) whose caller Dispatch resolves is refused at its entry, before its body is read or anything is opened, when no slot is free;
   a request whose caller does not resolve takes nothing and is answered its own refusal.
   A transaction a request opens while every slot is held, a write's or a `GET`'s whose handler opens one there, waits for one at most 15 seconds from the request's arrival (`docs.WriteWaitBound`), and is answered this code past that, unless a deadline of the handler's own ends the wait first, which the handler answers as its own (the reference closure's `503 REFERENCES_TIMEOUT`); a free slot is taken without a wait however long the request has run.
+  A caller's write waits under that bound wherever it runs, its work once its client has gone included, while the server's own work a request hands on, such as a broadcast's delivery or a close's ask sweep, waits for a slot on bounds of its own alone.
   A caller that closes its request while it waits is answered this code too, and its line reads `499`, as for any request its client closed.
   Refused at its entry, the request wrote nothing.
   Refused at one of its transactions, it keeps what its earlier transactions committed: a status change runs each step in a transaction of its own and lists the steps that committed in its refusal's `changed`.

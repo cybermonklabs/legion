@@ -93,9 +93,11 @@ func (l *writeLimiter) semaphore() *semaphore.Weighted {
 // its request while it waited reads 499, since accesslog.ClosedByClient finds the
 // context.Canceled it reads that by (TestACallerThatGivesUpWaitingForASlotIsLoggedAs499). A
 // handler that reads its own deadline in its error answers that deadline as its own: the
-// reference closure's REFERENCES_TIMEOUT (closureBoundHit) for a wait its bound ended. A write of
-// the server's own, which carries no caller's request, waits on its own context alone
-// (docs.BoundWriteWait).
+// reference closure's REFERENCES_TIMEOUT (closureBoundHit) for a wait its bound ended. A caller's
+// write keeps the mark wherever it runs, its request's context with the client's cancellation
+// taken off included, so its wait is bounded there too; a write of the server's own, which
+// carries no caller's mark or has taken it off (store.WithoutCallerWriteDeadline), waits on its
+// own context alone (docs.BoundWriteWait).
 func (l *writeLimiter) take(ctx context.Context) (func(), error) {
 	free := l.semaphore()
 	if !free.TryAcquire(1) {

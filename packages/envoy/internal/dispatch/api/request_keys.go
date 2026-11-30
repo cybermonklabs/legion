@@ -412,9 +412,12 @@ func readOnlyCredential(ctx context.Context) *model.Credential {
 // One bound of the request's own still holds the run: the owner locks and the project documents'
 // lock its write waits for and its document work, what Docs.Join runs, end at
 // docs.WriteRequestBound, 45 s after the request arrived, and a retry's 45 s after the retry
-// arrived. The run's context keeps the request's mark (docs.WithCallerRequest, which carries the
-// caller's write deadline, store.WithCallerWriteDeadline) and has a Done, its keyedHandlerLimit
-// deadline's, so the store and docs bound it as they bound any caller's write.
+// arrived. The run is the caller's write, so its context keeps the request's mark
+// (docs.WithCallerRequest, which carries the caller's write deadline,
+// store.WithCallerWriteDeadline), and the store and docs bound it as they bound any caller's write,
+// whatever its keyedHandlerLimit deadline. Work the run hands on as the server's own takes the mark
+// off where it starts (store.WithoutCallerWriteDeadline): a delivery (detachedFrom) and a close's
+// ask sweep (sweepClosedIssueAsksTx).
 func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	method, pattern := mounted.Method, mounted.Pattern
 	wildcards := patternWildcards(pattern)
@@ -1640,9 +1643,13 @@ func markRequestKeyCommitted(claim requestKeyClaim, running *atomic.Bool) store.
 // outlivingTheClient is the context for work a handler does before it answers that must finish
 // even if its client goes away. A keyed request already runs on such a context, with the keyed
 // run's bound (keyedRunLimit), and context.WithoutCancel would drop that bound, so it is used as
-// it is. An unkeyed request's context has the client's cancellation taken off, as before. Work
-// that runs after the handler returns still takes context.WithoutCancel: the keyed run's context
-// ends with the handler.
+// it is. An unkeyed request's context has the client's cancellation taken off, as before. Both
+// forms are the caller's write and keep its mark (docs.WithCallerRequest), so that work's waits
+// for owner locks and a write slot, and its document work, end at the caller's bounds from its
+// request's start (store.CallerWriteDeadline), whether or not its context has a Done. The
+// server's own work handed this context, the close's ask sweep, takes the mark off where it
+// starts (store.WithoutCallerWriteDeadline). Work that runs after the handler returns still takes
+// context.WithoutCancel: the keyed run's context ends with the handler.
 func outlivingTheClient(r *http.Request) context.Context {
 	if _, keyed := r.Context().Value(requestKeyClaimKey{}).(requestKeyClaim); keyed {
 		return r.Context()

@@ -89,23 +89,23 @@ func editRequest(t *testing.T, artifactID string) *http.Request {
 // editRoute is the route editRequest is sent to.
 const editRoute = "POST /api/v1/artifacts/{id}/edits"
 
-// editRouteServed is a mux serving served's edit route alone, its handler wrapped by wrap, so a
-// test serves the edit on a request context it marks itself where routeContext would mark it
-// begun now.
-func editRouteServed(t *testing.T, served *server, wrap func(http.HandlerFunc) http.HandlerFunc) *http.ServeMux {
+// routeServed is a mux serving served's route named route ("<method> <pattern>") alone, its
+// handler wrapped by wrap, so a test serves the route on a request context it marks itself where
+// routeContext would mark it begun now.
+func routeServed(t *testing.T, served *server, route string, wrap func(http.HandlerFunc) http.HandlerFunc) *http.ServeMux {
 	t.Helper()
-	edits := http.NewServeMux()
+	mux := http.NewServeMux()
 	mounted := false
-	for _, route := range served.routes() {
-		if route.Method+" "+route.Pattern == editRoute {
+	for _, row := range served.routes() {
+		if row.Method+" "+row.Pattern == route {
 			mounted = true
-			edits.HandleFunc(editRoute, wrap(route.Handler))
+			mux.HandleFunc(route, wrap(row.Handler))
 		}
 	}
 	if !mounted {
-		t.Fatalf("the server serves no %s", editRoute)
+		t.Fatalf("the server serves no %s", route)
 	}
-	return edits
+	return mux
 }
 
 // serveWhileCancelled serves request on a context the caller ends: it starts the request, waits
@@ -273,7 +273,7 @@ func TestAWriteTheWholeWriteBoundEndsWhileItsRequestIsLiveIsDocServiceUnavailabl
 	_, artifactID := seedCancelledWriteIssue(t, handler, served)
 	before := databaseFingerprint(t, database)
 
-	pastTheBound := editRouteServed(t, served, func(handler http.HandlerFunc) http.HandlerFunc {
+	pastTheBound := routeServed(t, served, editRoute, func(handler http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			marked := docs.CallerRequestSinceForTest(store.WithTransactionTracking(r.Context()), docs.WriteRequestBound)
 			compressAnswers(handler)(w, r.WithContext(marked))
@@ -319,7 +319,7 @@ func TestAWriteThatWaitsOnItsOwnersLockIsAnsweredAtTheWriteRequestBound(t *testi
 
 	// The edit route's handler inside compressAnswers, on the request's context as the test marks
 	// it, where routeContext would mark it begun now.
-	edits := editRouteServed(t, served, compressAnswers)
+	edits := routeServed(t, served, editRoute, compressAnswers)
 
 	holder, err := database.Pool.Begin(context.Background())
 	if err != nil {

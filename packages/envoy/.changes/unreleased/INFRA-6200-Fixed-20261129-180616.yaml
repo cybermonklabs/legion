@@ -15,6 +15,11 @@ body: |-
   and the transaction it waited or worked in commits nothing; either refusal is a `503`, so a
   caller is refused with time left in its `dispatch` call's minute to retry rather than left
   unanswered.
+  Those bounds hold the caller's write wherever it runs: a keyed write's run, and the work an
+  unkeyed write goes on with once its client has gone, such as a status change's last comment.
+  The server's own work waits on its own bounds alone, however far past the caller's bound its
+  request is: a broadcast's delivery, a question's answering run, the store of display trees, an
+  architecture sync, and a close's ask sweep, whose transaction ends 45 seconds after it begins.
   At most 48 of the shared pool's 64 connections carry those transactions at once, and only
   those hold one of the 48: a transaction opened on the pool directly holds none, and neither
   does one of a pass that runs on a server with a limit of its own, such as the ask repair or

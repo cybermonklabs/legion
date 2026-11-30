@@ -8,21 +8,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The two transactions of the server's own that write an issue's asks and documents on a context
-// Join puts no bound on (docs' boundCallerWrite) each end the server's bound on them after they
-// begin (issueAskWriteBound, docs.WriteRequestBound where the deployment runs): each issue's
-// transaction of the ask repair's pass (repairIssueAsksOf), and the close's sweep on the context
-// an unkeyed close detaches from its request (sweepClosedIssueAsks, outlivingTheClient). Each
-// waits here on the issue's owner lock, which a transaction of the test holds as another writer of
-// the issue would. Without the bound, nothing but the pass's own bound (none at all for this
-// pass), and nothing at all for the sweep, would end that wait, and each would keep its connection
-// and its slot of the write limit for as long as the lock was held.
+// The two transactions of the server's own that write an issue's asks and documents each end the
+// server's bound on them after they begin (issueAskWriteBound, docs.WriteRequestBound where the
+// deployment runs): each issue's transaction of the ask repair's pass (repairIssueAsksOf), which
+// carries no caller's mark, and the close's sweep, which takes the mark of the close it follows
+// off where it starts (store.WithoutCallerWriteDeadline, sweepClosedIssueAsksTx), here an unkeyed
+// close's on the context it keeps past its client (sweepClosedIssueAsks, outlivingTheClient). So
+// no caller's bound reaches either one's owner lock or Join (docs' boundCallerWrite). Each waits
+// here on the issue's owner lock, which a transaction of the test holds as another writer of the
+// issue would. Without the bound, nothing but the pass's own bound (none at all for this pass),
+// and nothing at all for the sweep, would end that wait, and each would keep its connection and
+// its slot of the write limit for as long as the lock was held.
 //
 // Each ends at the bound and rolls back: the closed issue's open ask is still open after it, and
 // the end is logged naming the issue, the repair's also in the error its pass answers. Once the
@@ -65,7 +68,7 @@ func TestAnAskRepairAndAClosesSweepWaitingOnTheIssuesLockEndAtTheWriteBound(t *t
 
 	// The close's sweep runs on the context an unkeyed close hands it: a row's request context
 	// (routeContext, which marks it as a live caller's request), detached from its client
-	// (outlivingTheClient), whose client has then gone away.
+	// (outlivingTheClient), whose client has then gone away. The sweep takes that mark off.
 	client, leave := context.WithCancel(context.Background())
 	var outliving context.Context
 	routeContext(func(_ http.ResponseWriter, r *http.Request) { outliving = outlivingTheClient(r) })(
@@ -120,4 +123,55 @@ func TestAnAskRepairAndAClosesSweepWaitingOnTheIssuesLockEndAtTheWriteBound(t *t
 		t.Fatalf("the next repair pass = %+v, want the closed issue's one open ask withdrawn", repair)
 	}
 	requireWithdrawn(t, f.handler, issue.Key, ask, closer)
+}
+
+// The close's ask sweep is the server's own work on a keyed close too: the keyed run it follows
+// keeps the caller's mark under a deadline of its own (keyedWrites), and the sweep takes the mark
+// off where it starts (store.WithoutCallerWriteDeadline, sweepClosedIssueAsksTx), so it waits on
+// its own bound alone, from its begin. It runs here on a keyed run's context built as the keyed
+// layer builds it, from a request whose write-request bound passed a second before. A sweep held
+// to that bound would fail at once, before it waited on anything, and AwaitOwnerLockWaiter would
+// get its answer first; this one waits on the issue's owner lock, which another writer's
+// transaction holds, and sweeps the closed issue once that transaction lets the lock go. Its own
+// bound is a minute (issueAskWriteLimit), past anything the test waits for.
+func TestACloseSweepUnderAKeyedRequestWaitsForAnOwnerLockPastTheCallersBound(t *testing.T) {
+	t.Parallel()
+	f := newRepairFixture(t)
+	served := &server{deps: f.deps, issueAskWriteLimit: time.Minute}
+	issue := createInteractionIssue(t, f.handler, "TEST", "Swept past its caller's bound", "Context\n")
+	awaitSettled(t, f.database, issue.PrimaryArtifactID)
+	closer := repairActor("session-closer")
+	closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now().Add(-time.Hour))
+
+	ctx := store.WithTransactionTracking(context.Background())
+	holder, err := f.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the issue's owner lock: %v", err)
+	}
+	defer holder.Rollback(context.Background())
+	if err := store.LockOwner(ctx, holder, store.IssueOwner(issue.Key)); err != nil {
+		t.Fatalf("hold the issue's owner lock: %v", err)
+	}
+
+	request, endRequest := context.WithCancel(context.Background())
+	defer endRequest()
+	caller := docs.CallerRequestSinceForTest(store.WithTransactionTracking(request), docs.WriteRequestBound+time.Second)
+	if !docs.WriteRequestBoundPassed(caller) {
+		t.Fatal("the caller's request has not spent its write-request bound, so the sweep below tests nothing")
+	}
+	run, stop := context.WithTimeout(context.WithoutCancel(caller), time.Hour)
+	defer stop()
+	swept := make(chan error, 1)
+	go func() {
+		swept <- served.sweepClosedIssueAsksTx(run, issue.Key, nil, model.Actor{Kind: "user", ID: "alice"})
+	}()
+	if early, answered, _ := storetest.AwaitOwnerLockWaiter(t, f.database, "the keyed close's sweep", swept); answered {
+		t.Fatalf("the keyed close's sweep answered %v before it waited on the issue's owner lock: the caller's bound, which had passed, ended it", early)
+	}
+	if err := holder.Rollback(context.Background()); err != nil {
+		t.Fatalf("let go of the issue's owner lock: %v", err)
+	}
+	if err := testwait.Receive(t, "the keyed close's sweep once the issue's owner lock is free", swept); err != nil {
+		t.Fatalf("the keyed close's sweep, once the issue's owner lock was free, answered %v, want the closed issue swept", err)
+	}
 }

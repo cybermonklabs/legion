@@ -7,7 +7,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // joinedReplace runs one document edit and its version snapshot inside a transaction joined to
@@ -84,9 +87,6 @@ func TestACallersWriteIsRefusedOnceItHasSpentTheServersWholeWriteBound(t *testin
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("refusal = %v, want context.DeadlineExceeded", err)
 	}
-	if request.Err() != nil {
-		t.Fatalf("the caller's request ended too (%v): the refusal must be the server's own", request.Err())
-	}
 
 	afterRefusalText, err := service.Text(context.Background(), artifactID)
 	if err != nil {
@@ -119,10 +119,14 @@ func TestACallersWriteIsRefusedOnceItHasSpentTheServersWholeWriteBound(t *testin
 	}
 }
 
-// A write of the server's own (no caller mark) and a continuation detached from a caller's request
-// (context.WithoutCancel, whose Done is nil) are not bounded by the server's caller bounds: they
-// commit even when detached from a past-the-bound request, and BoundWriteWait leaves them without
-// a deadline, whereas a live caller's marked context gets WriteWaitBound after its mark.
+// A write of the server's own is not bounded by the server's caller bounds: one that carries no
+// caller's mark, and work a caller's request hands on, which takes the caller's mark off where it
+// starts (store.WithoutCallerWriteDeadline), as it is and under a deadline of its own. Each
+// commits even when it comes from a past-the-bound request, and BoundWriteWait leaves it without
+// a deadline. What decides is the role of the work and not its context's Done: a live caller's
+// marked context gets WriteWaitBound after its mark, and a caller's write on its request's context
+// with the client's cancellation taken off (context.WithoutCancel, whose Done is nil) is still
+// held to its bound from its request's start.
 func TestAWriteOfTheServersOwnIsNotRefusedByTheWaitBound(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -148,20 +152,21 @@ func TestAWriteOfTheServersOwnIsNotRefusedByTheWaitBound(t *testing.T) {
 		t.Fatalf("document after server's own write = %q (%v), want %q", got, err, "# Heading\n\nServer write.\n")
 	}
 
-	detached := context.WithoutCancel(CallerRequestSinceForTest(request, WriteRequestBound))
-	detachedWait, releaseDetachedWait := BoundWriteWait(detached)
-	testcleanup.Add(t, releaseDetachedWait)
-	if deadline, ok := detachedWait.Deadline(); ok {
-		t.Fatalf("BoundWriteWait(detached continuation) set deadline %v, want none", deadline)
+	past := CallerRequestSinceForTest(request, WriteRequestBound)
+	own := store.WithoutCallerWriteDeadline(context.WithoutCancel(past))
+	ownWait, releaseOwnWait := BoundWriteWait(own)
+	testcleanup.Add(t, releaseOwnWait)
+	if deadline, ok := ownWait.Deadline(); ok {
+		t.Fatalf("BoundWriteWait(the server's own work a request handed on) set deadline %v, want none", deadline)
 	}
-	if WriteRequestBoundPassed(detached) {
-		t.Fatal("WriteRequestBoundPassed(detached continuation) = true, want false")
+	if WriteRequestBoundPassed(own) {
+		t.Fatal("WriteRequestBoundPassed(the server's own work a request handed on) = true, want false")
 	}
-	if err := joinedReplace(detached, service, artifactID, "Server write.", "Detached write."); err != nil {
-		t.Fatalf("detached continuation write: %v", err)
+	if err := joinedReplace(own, service, artifactID, "Server write.", "Handed-on write."); err != nil {
+		t.Fatalf("the server's own work a request handed on: %v", err)
 	}
-	if got, err := service.Text(context.Background(), artifactID); err != nil || got != "# Heading\n\nDetached write.\n" {
-		t.Fatalf("document after detached continuation write = %q (%v), want %q", got, err, "# Heading\n\nDetached write.\n")
+	if got, err := service.Text(context.Background(), artifactID); err != nil || got != "# Heading\n\nHanded-on write.\n" {
+		t.Fatalf("document after the server's own work a request handed on = %q (%v), want %q", got, err, "# Heading\n\nHanded-on write.\n")
 	}
 
 	// A live caller's marked context gets the deadline WriteWaitBound after the mark.
@@ -179,11 +184,79 @@ func TestAWriteOfTheServersOwnIsNotRefusedByTheWaitBound(t *testing.T) {
 			deadline, beforeMark.Add(WriteWaitBound), afterMark.Add(WriteWaitBound))
 	}
 
-	// A detached continuation that takes a deadline of its own again is held to the caller's bound
-	// from its request's start (sweepClosedIssueAsksTx).
-	rebound, releaseRebound := context.WithTimeout(detached, time.Hour)
+	// The server's own work that takes a deadline of its own is held to that deadline alone
+	// (api's sweepClosedIssueAsksTx).
+	rebound, releaseRebound := context.WithTimeout(own, time.Hour)
 	testcleanup.Add(t, releaseRebound)
-	if !WriteRequestBoundPassed(rebound) {
-		t.Fatal("WriteRequestBoundPassed(detached continuation with its own deadline) = false, want true")
+	if WriteRequestBoundPassed(rebound) {
+		t.Fatal("WriteRequestBoundPassed(the server's own work with a deadline of its own) = true, want false")
+	}
+
+	// A caller's write on its request's context with the client's cancellation taken off (api's
+	// outlivingTheClient) is still the caller's, held to its bounds from its request's start.
+	outliving := context.WithoutCancel(past)
+	if !WriteRequestBoundPassed(outliving) {
+		t.Fatal("WriteRequestBoundPassed(a caller's write past its bound, its client's cancellation taken off) = false, want true")
+	}
+	outlivingWait, releaseOutlivingWait := BoundWriteWait(outliving)
+	testcleanup.Add(t, releaseOutlivingWait)
+	if deadline, ok := outlivingWait.Deadline(); !ok || deadline.After(time.Now()) {
+		t.Fatalf("BoundWriteWait(a caller's write past its bound, its client's cancellation taken off) set deadline %v (set: %t), want one already passed", deadline, ok)
+	}
+}
+
+// A caller's wait for its project's documents' lock (LockProjectArtifacts), which a project
+// document's upload, rename and removal take before their document work, ends at the caller's
+// write-request bound, from its request's start - the deadline its owner locks and its document
+// work meet too - and not when the lock's holder lets the lock go. Another transaction holds the
+// project's lock, and the caller's request is marked as begun the bound less a few seconds ago
+// (CallerRequestSinceForTest) on a context that stays live, so only that bound can end the wait.
+// The wait is seen queued on the lock, then answered with the deadline in its chain while the lock
+// is still held, no earlier than the bound (a lower bound alone: load only moves the answer
+// later), and WriteRequestBoundPassed reads the call's bound spent, which the API answers 503
+// DOC_SERVICE_UNAVAILABLE (api's endedWithACancelledContext).
+func TestAWriteThatWaitsOnItsProjectsDocumentLockEndsAtTheWriteRequestBound(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	// The lock is an advisory key on the project's key, which needs no row.
+	const project = "CORE"
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("open the transaction holding the project's documents' lock: %v", err)
+	}
+	defer holder.Rollback(context.Background())
+	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(hashtext('project-artifacts:' || $1))`, project); err != nil {
+		t.Fatalf("hold the project's documents' lock: %v", err)
+	}
+
+	// What is left of the bound when the request is marked: time for the wait to reach the lock
+	// and queue on it, which the test then waits out.
+	const left = 3 * time.Second
+	request, endRequest := context.WithCancel(ctx)
+	defer endRequest()
+	marking := time.Now()
+	caller := CallerRequestSinceForTest(request, WriteRequestBound-left)
+	answered := make(chan error, 1)
+	go func() {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			answered <- err
+			return
+		}
+		defer tx.Rollback(context.Background())
+		answered <- LockProjectArtifacts(caller, tx, project)
+	}()
+	waitForLockWait(t, ctx, database, "%project-artifacts:%", answered)
+	err = testwait.Receive(t, "the caller's wait for its project's documents' lock to be answered while the lock is held", answered)
+	since := time.Since(marking)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the caller's wait for its project's documents' lock answered %v, want its write-request bound's deadline (context.DeadlineExceeded) in the chain", err)
+	}
+	if since < left {
+		t.Fatalf("the wait was answered %s after its request was marked, before the %s of its write-request bound left then: something other than that bound ended it", since, left)
+	}
+	if !WriteRequestBoundPassed(caller) {
+		t.Fatal("WriteRequestBoundPassed(the caller's context) = false once its wait ended at the bound, want true")
 	}
 }

@@ -959,13 +959,15 @@ func (b *backgroundWork) done() {
 
 // detachedFrom is ctx for work a request hands to the server's background work (goDetached),
 // which runs on past the request: the request's values without its cancellation
-// (context.WithoutCancel), and without its access-log line (accesslog.Detached), so the work's
-// statements and waits for a connection add nothing to the request's db_ms, db_calls and
-// db_wait_ms, whether they run before its line is written or after. None of that work notes a
-// caller or a search on the line (accesslog.Note, accesslog.NoteSearch), so the mask takes
-// nothing else from it.
+// (context.WithoutCancel), without its caller's write deadline (store.WithoutCallerWriteDeadline)
+// and without its access-log line (accesslog.Detached). Such work is the server's own, so its
+// waits for an owner's lock, a write slot and its document work are on its own context alone, and
+// the caller's bound ends none of them. Its statements and waits for a connection add nothing to
+// the request's db_ms, db_calls and db_wait_ms, whether they run before its line is written or
+// after. None of that work notes a caller or a search on the line (accesslog.Note,
+// accesslog.NoteSearch), so the mask takes nothing else from it.
 func detachedFrom(ctx context.Context) context.Context {
-	return accesslog.Detached(context.WithoutCancel(ctx))
+	return accesslog.Detached(store.WithoutCallerWriteDeadline(context.WithoutCancel(ctx)))
 }
 
 // goDetached runs work on a goroutine of its own, counted until it returns.
@@ -1313,10 +1315,12 @@ func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 // writeLimiter.take), and the owner locks and the project documents' lock it waits for and the
 // document operations it runs on Join's context (store.WithCallerWriteDeadline, which the mark
 // carries, docs.LockProjectArtifacts and docs' Service.Join; docs.WriteRequestBound), each
-// measured from it. Every row passes through here, which is why the
-// mark is put here rather than in each write's handler. A request whose work a handler detaches
-// to outlive it keeps the mark and loses its cancellation, and is the server's own work from then
-// on (docs.BoundWriteWait), until it takes a deadline of its own again, as the close's sweep does
+// measured from it. Every row passes through here, which is why the mark is put here rather than
+// in each write's handler. The caller's write keeps the mark wherever it runs: on the request's
+// context with the client's cancellation taken off, as an unkeyed write's work that must outlive
+// its client does (outlivingTheClient), and in a keyed run under its own limit (keyedWrites). The
+// server's own work takes it off where it starts (store.WithoutCallerWriteDeadline): the work a
+// request hands to the background (detachedFrom) and the close's ask sweep
 // (sweepClosedIssueAsksTx).
 func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

@@ -80,8 +80,8 @@ func createEvictedDocument(t *testing.T, handler http.Handler, documentService *
 
 // serveRebuild asks the rebuild route, as alice, to rebuild artifactID from its latest version,
 // and answers what the route answered. The request carries a context that ends, as a caller's
-// does (t.Context()): the server's bounds on a caller's write are put only on such a context
-// (docs' boundCallerWrite).
+// does (t.Context()); the server's bounds on a caller's write are read off the mark the route's
+// chain puts on it (routeContext, docs' boundCallerWrite), not off that context's Done.
 func serveRebuild(t *testing.T, handler http.Handler, artifactID string) *httptest.ResponseRecorder {
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/artifacts/"+artifactID+"/rebuild", strings.NewReader("{}"))
 	request.Header.Set("Content-Type", "application/json")
@@ -100,10 +100,9 @@ func serveRebuild(t *testing.T, handler http.Handler, artifactID string) *httpte
 // when the rebuild was asked for. Handed a context without that mark, the rebuild runs under no
 // deadline at all.
 //
-// The request carries a context that ends, as a caller's does: Join bounds only a caller's
-// request, and a context with no Done channel reads as the server's own work (docs'
-// boundCallerWrite). The document is an ordinary one, so the rebuild the route asks for is refused
-// 409 DOCUMENT_LOADS once its deadline has been read.
+// The bound is read off the mark the route's chain puts on the request (docs' boundCallerWrite).
+// The document is an ordinary one, so the rebuild the route asks for is refused 409
+// DOCUMENT_LOADS once its deadline has been read.
 func TestTheRebuildRouteRunsItsRebuildUnderTheWholeWriteBound(t *testing.T) {
 	t.Parallel()
 	handler, _, watch, artifact := newRebuildWatchServer(t)

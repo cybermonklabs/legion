@@ -9,13 +9,14 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// dispatch://INFRA-6200, spec v4 R2: the server's own work waits for an owner lock on its own
-// context alone. A continuation the API detaches from a caller's request (context.WithoutCancel)
-// keeps the request's values, its write deadline among them (WithCallerWriteDeadline), so a bound
-// read from that mark alone would hold the server's own work to the caller's deadline. Each row
-// detaches from a caller whose write deadline has already passed - as it is, and with a deadline
-// of its own an hour later - and its owner lock must wait while another transaction holds the
-// lock, and take it once that transaction lets it go, rather than fail at the caller's deadline.
+// The server's own work waits for an owner lock on its own context alone. A continuation the API
+// detaches from a caller's request (context.WithoutCancel) keeps the request's values, its write
+// deadline among them (WithCallerWriteDeadline), so the server's own work takes that mark off
+// where it starts (WithoutCallerWriteDeadline); a bound read from the mark would otherwise hold it
+// to the caller's deadline. Each row detaches from a caller whose write deadline has already
+// passed and takes the mark off through the helper - as it is, and with a deadline of its own an
+// hour later - and its owner lock must wait while another transaction holds the lock, and take it
+// once that transaction lets it go, rather than fail at the caller's deadline.
 func TestTheServersOwnDetachedWorkWaitsForAnOwnerLockPastTheCallersBound(t *testing.T) {
 	t.Parallel()
 	s, owners := openFleetStore(t)
@@ -31,10 +32,10 @@ func TestTheServersOwnDetachedWorkWaitsForAnOwnerLockPastTheCallersBound(t *test
 		work  func() (context.Context, context.CancelFunc)
 	}{
 		{"a continuation detached from the request", owners.issueA, func() (context.Context, context.CancelFunc) {
-			return context.WithoutCancel(caller), func() {}
+			return WithoutCallerWriteDeadline(context.WithoutCancel(caller)), func() {}
 		}},
 		{"a detached continuation with a deadline of its own past the caller's", owners.issueB, func() (context.Context, context.CancelFunc) {
-			return context.WithDeadline(context.WithoutCancel(caller), time.Now().Add(time.Hour))
+			return context.WithDeadline(WithoutCallerWriteDeadline(context.WithoutCancel(caller)), time.Now().Add(time.Hour))
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

@@ -207,7 +207,8 @@ func (i *Importer) flight(ctx context.Context, project, repo string) (*syncFligh
 	defer i.running.done()
 	// The starter is one of several callers and may leave before the others,
 	// so its cancellation is dropped: one hang-up fails nobody else's sync.
-	detached := context.WithoutCancel(ctx)
+	// The flight is the server's own work for every caller, so the starter's write bound goes too.
+	detached := store.WithoutCallerWriteDeadline(context.WithoutCancel(ctx))
 	// A sync opens its own transactions on the shared pool, so it is marked like an API
 	// request: a read it makes while one is open must come from that transaction, never from a
 	// second connection (store.ErrNestedAcquire). The mark has to be the flight's own, because

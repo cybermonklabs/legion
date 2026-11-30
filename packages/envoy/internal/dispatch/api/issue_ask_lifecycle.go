@@ -43,9 +43,12 @@ func withdrawnReason(issueKey string) string {
 //
 // ctx must not end when the client goes away (outlivingTheClient): a settlement runs to its end
 // whether or not the client waits for the close, as the settlement it stands in for would. On a
-// keyed request it still ends at the keyed run's bound (keyedRunLimit). issueSettleBudget
-// (docs.SettleIssueDocuments) bounds only the waits for the rooms' durable appends and whether a
-// retry starts, not a settlement already running.
+// keyed request it still ends at the keyed run's bound (keyedRunLimit). The close waits for it
+// before it answers, so it is the caller's write and keeps the caller's mark: its owner locks and
+// its document work end at the caller's write-request bound (docs.WriteRequestBound), on an
+// unkeyed close's context with the client's cancellation taken off as on a keyed run's.
+// issueSettleBudget (docs.SettleIssueDocuments) bounds only the waits for the rooms' durable
+// appends and whether a retry starts, not a settlement already running.
 func (s *server) settleIssueBeforeClose(ctx context.Context, issueKey string) {
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return
@@ -327,19 +330,18 @@ func (s *server) recordRestoredAsksTx(ctx context.Context, ledger *docs.Ledger, 
 //
 // ctx must not end when the client goes away (outlivingTheClient), and no transaction is open.
 //
-// The sweep's transaction ends no later than docs.WriteRequestBound after it begins
-// (sweepClosedIssueAsksTx, issueAskWriteBound), whatever ctx allows. On an unkeyed close ctx is
-// the request's context with its cancellation taken off, which has no Done, so neither the store's
-// owner lock nor Join alone puts a bound on it (store.CallerWriteDeadline, docs'
-// boundCallerWrite), and a transaction waiting for the issue's owner lock or a document's lock
-// would hold its connection and its slot of the write limit (apiWriteLimit) for as long as the
-// holder kept it. ctx keeps its request's mark (docs.WithCallerRequest), so with the deadline's
-// Done the sweep is held to a caller's bounds too, measured from the request's start: its owner
-// lock and its document work to docs.WriteRequestBound (the store's owner lock, Join) and its wait
-// for a slot of the write limit to docs.WriteWaitBound (writeLimiter.take), as a keyed close's
-// sweep, on the keyed run's context, is. A sweep a bound ends rolls back and is logged so, naming
-// the issue; the ask repair's pass sweeps the issue while one of its documents owes a settlement
-// (above).
+// The sweep is the server's own work: it runs once the close has committed, for whoever reads the
+// issue's documents next, and never fails the close, whose answer it leaves as it is. So it takes
+// the caller's mark off where it starts (store.WithoutCallerWriteDeadline, in
+// sweepClosedIssueAsksTx), on an unkeyed close's context and on a keyed run's alike, and no
+// caller's bound ends its waits: not docs.WriteRequestBound on its owner lock and its document
+// work (the store's owner lock, Join), and not docs.WriteWaitBound on its wait for a slot of the
+// write limit (writeLimiter.take). Its transaction ends no later than docs.WriteRequestBound after
+// it begins instead (issueAskWriteBound), whatever the caller's bound, so a sweep waiting on the
+// issue's owner lock or a document's lock holds its connection and its slot of the write limit
+// (apiWriteLimit) no longer than that; on a keyed close the keyed run's own limit can end it
+// sooner. A sweep a bound ends rolls back and is logged so, naming the issue; the ask repair's
+// pass sweeps the issue while one of its documents owes a settlement (above).
 func (s *server) sweepClosedIssueAsks(ctx context.Context, issueKey string, withdrawn []model.Ask, actor model.Actor) {
 	if err := s.sweepClosedIssueAsksTx(ctx, issueKey, withdrawn, actor); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
@@ -350,8 +352,9 @@ func (s *server) sweepClosedIssueAsks(ctx context.Context, issueKey string, with
 }
 
 func (s *server) sweepClosedIssueAsksTx(ctx context.Context, issueKey string, withdrawn []model.Ask, actor model.Actor) error {
-	// The deadline from the transaction's begin (sweepClosedIssueAsks says why).
-	ctx, cancel := context.WithTimeout(ctx, s.issueAskWriteBound())
+	// The server's own work, with a deadline from the transaction's begin (sweepClosedIssueAsks
+	// says why).
+	ctx, cancel := context.WithTimeout(store.WithoutCallerWriteDeadline(ctx), s.issueAskWriteBound())
 	defer cancel()
 	tx, err := s.begin(ctx)
 	if err != nil {

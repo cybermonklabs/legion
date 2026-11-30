@@ -35,8 +35,8 @@ import (
 func TestASecondTransactionTakesAFreeSlotPastTheRequestsWaitBound(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})
-	// A live caller's request has a Done channel; a context with none reads as the server's own
-	// work, which the bound leaves alone (docs.BoundWriteWait).
+	// A caller's request, marked as routeContext marks it: the mark is what the bound is measured
+	// from (docs.BoundWriteWait).
 	request, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ctx := docs.WithCallerRequest(request)

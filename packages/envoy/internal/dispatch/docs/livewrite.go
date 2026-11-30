@@ -1097,13 +1097,16 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 // is WriteRequestBound (below).
 //
 // A write the server makes of its own is not bounded here: a settlement's publish, a repair, a
-// backfill, and the continuation a handler detaches from its request
-// (context.WithoutCancel, whose Done is nil) have no caller to answer 503 to and nothing to resend
-// them, so they wait until their own context ends. BoundWriteWait tells the two apart by the mark
-// the API puts on a live caller's request and the Done beside it, not by the write's kind: a
-// continuation that keeps the mark and takes a deadline of its own again is held to the caller's
-// bound once more, from its request's start - the close's sweep, whose transaction ends no later
-// than WriteRequestBound after it begins (api's sweepClosedIssueAsksTx).
+// backfill, and the work a request hands on to run after its answer or for other callers as well
+// (api's detachedFrom, the close's ask sweep) have no caller to answer 503 to and nothing to
+// resend them, so they wait until their own context ends. BoundWriteWait tells the two apart by
+// the role of the work, which the mark the API puts on a caller's request carries, and not by the
+// shape of its context: a caller's write keeps the mark wherever it runs - on its request's
+// context, on that context with the client's cancellation taken off (context.WithoutCancel), or
+// under a deadline of its own - and is bounded from its request's start, and the server's own
+// work takes the mark off where it starts (store.WithoutCallerWriteDeadline), so a deadline it
+// takes of its own is its only bound: the close's sweep, whose transaction ends no later than
+// WriteRequestBound after it begins, whatever the caller's bound (api's sweepClosedIssueAsksTx).
 const WriteWaitBound = 15 * time.Second
 
 // WithCallerRequest marks ctx as the context of an HTTP caller's request, beginning now, so that
@@ -1128,10 +1131,9 @@ func markCallerRequest(ctx context.Context, began time.Time) context.Context {
 }
 
 // BoundWriteWait is ctx with the server's bound on what a caller's write may spend waiting at the
-// API's write limiter (api's writeLimiter.take), and a context left as it is for every other
-// caller: a write of the server's own, and a continuation detached from its request, which keeps
-// the mark but loses its cancellation (ctx.Done() is nil) and is the server's work from then on,
-// until a deadline of its own gives it a Done again (above).
+// API's write limiter (api's writeLimiter.take), for every context that carries a caller's mark,
+// with a Done or without one, and ctx as it is for the server's own work, which carries no mark or
+// has taken it off (store.WithoutCallerWriteDeadline, above).
 func BoundWriteWait(ctx context.Context) (context.Context, context.CancelFunc) {
 	return boundCallerWrite(ctx, WriteWaitBound)
 }
@@ -1167,19 +1169,20 @@ func BoundWriteWait(ctx context.Context) (context.Context, context.CancelFunc) {
 const WriteRequestBound = 45 * time.Second
 
 // boundWriteRequest is ctx with WriteRequestBound on a caller's document operations, taken from
-// when the request began, and every other caller's context as it is. Service.Join puts it on the
-// context a request's document operations run with, which is the one door they come through, and
-// LockProjectArtifacts on its wait for the project documents' lock; the owner locks the write
+// when the request began, and the server's own work's context as it is. Service.Join puts it on
+// the context a request's document operations run with, which is the one door they come through,
+// and LockProjectArtifacts on its wait for the project documents' lock; the owner locks the write
 // takes before Join meet the same deadline at the store's one door for them (markCallerRequest,
 // store.CallerWriteDeadline).
 func boundWriteRequest(ctx context.Context) (context.Context, context.CancelFunc) {
 	return boundCallerWrite(ctx, WriteRequestBound)
 }
 
-// boundCallerWrite is ctx with a deadline bound from when the caller's request began, for a
-// context that carries a caller's mark and a Done: a write of the server's own, and a
-// continuation detached from its request, keep the context they have, and a continuation that
-// takes a deadline of its own again is held to the bound from its request's start (above).
+// boundCallerWrite is ctx with a deadline bound from when the caller's request began, for every
+// context that carries a caller's mark (store.CallerWriteDeadline): a caller's write on its
+// request's context with the client's cancellation taken off has no Done and is bounded all the
+// same, context.WithDeadline giving it one. The server's own work, which carries no mark or has
+// taken it off (store.WithoutCallerWriteDeadline), keeps the context it has (above).
 func boundCallerWrite(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
 	deadline, bounded := callerWriteDeadline(ctx, bound)
 	if !bounded {
@@ -1202,7 +1205,8 @@ func callerWriteDeadline(ctx context.Context, bound time.Duration) (time.Time, b
 // LockProjectArtifacts on its wait for the project documents' lock and the store on the owner
 // locks its write waits for (markCallerRequest): an operation or a lock of that call that the
 // bound ended was ended by the server's own bound, which the API answers 503 (api's
-// writeHandlerError). A context none of them puts a bound on has none to spend.
+// writeHandlerError). A context of the server's own work, which carries no caller's mark or has
+// taken it off (store.WithoutCallerWriteDeadline), has no bound to spend.
 func WriteRequestBoundPassed(ctx context.Context) bool {
 	deadline, bounded := callerWriteDeadline(ctx, WriteRequestBound)
 	return bounded && !time.Now().Before(deadline)
