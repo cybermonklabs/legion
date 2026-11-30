@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -152,6 +153,9 @@ func TestCommitOnBranchReadsAComparisonWhoseFirstPagePassesTheLimit(t *testing.T
 	// Three hundred files whose patches are 4 KiB each put page 1 over the client's 1 MiB limit.
 	file := `{"patch":"` + strings.Repeat("x", 4096) + `"},`
 	files := strings.TrimSuffix(strings.Repeat(file, 300), ",")
+	if len(files) <= responseLimit {
+		t.Fatalf("the first page's files are %d bytes, want more than the client's limit of %d", len(files), responseLimit)
+	}
 
 	for _, base := range []struct {
 		name string
@@ -191,7 +195,7 @@ func TestCommitOnBranchReadsAComparisonWhoseFirstPagePassesTheLimit(t *testing.T
 				want := []string{"GET /repos/legion/arch/compare/" + base.ref + "..." + mainCommit + "?per_page=1&page=2"}
 				mu.Lock()
 				defer mu.Unlock()
-				if !reflect.DeepEqual(asked, want) {
+				if !slices.Equal(asked, want) {
 					t.Errorf("GitHub saw %q; want %q", asked, want)
 				}
 			})
