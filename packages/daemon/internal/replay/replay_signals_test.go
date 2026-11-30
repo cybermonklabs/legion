@@ -333,13 +333,13 @@ func pausedKillsWindow(t *testing.T) Window {
 	return b.build()
 }
 
-// No writer of a paused project writes its deadline, and the resume's own pass computes it again
-// (spec R11; admit's commitDeadline states the rule). On pausedKillsWindow under signals with a
-// limit of 2 kills, the pause spans two crossings: unpaused, 10:00's kill would set the deadline
-// for 10:50, when 09:50's leaves the hour, which would fire, and 10:55's would set it for 11:00,
-// when 10:00's leaves it. Paused, nothing sets, moves or fires a deadline. The resume's pass at
-// 11:10 reads 2 kills, 10:55's and 11:05's, and sets it for 11:55, when 10:55's leaves the hour,
-// and there it fires.
+// While the project is paused the replay computes no deadline, and the resume's pass sets it
+// (spec R11; recomputeDeadline; admit's commitDeadline states the rule). On pausedKillsWindow
+// under signals with a limit of 2 kills, the pause spans two crossings: unpaused, 10:00's kill
+// would set the deadline for 10:50, when 09:50's leaves the hour, which would fire, and 10:55's
+// would set it for 11:00, when 10:00's leaves it. Paused, nothing sets, moves or fires a deadline.
+// The resume's pass at 11:10 reads 2 kills, 10:55's and 11:05's, and sets it for 11:55, when
+// 10:55's leaves the hour, and there it fires.
 func TestAPausedProjectKeepsNoDeadlineAndItsResumeSetsIt(t *testing.T) {
 	t.Parallel()
 	result := signalRun(t, pausedKillsWindow(t), "signals", map[string]float64{SignalKills: 2}, 0)
@@ -388,8 +388,8 @@ func TestTheReplaysTicksAreTickPasses(t *testing.T) {
 // leave the deadline as it stands (spec R11, S4), as the daemon's do: the tick and the fact by the
 // one rule signals.KeepsDue, as commitDeadline keeps it, and the turn's end, of an issue that holds
 // no slot, by computing nothing. Each runs before the deadline's own item at one instant
-// (itemQueue), and none of them starts an issue below P0, a tick's pass holding each such start
-// under signals, and a turn's end and a fact that runs no pass starting nothing. On
+// (itemQueue), and none of them starts an issue below P0 that takes a slot, a tick's pass holding
+// each such start under signals, and a turn's end and a fact that runs no pass starting nothing. On
 // signal-crosses-with-no-event under signals with a limit of 2 kills, the 10:31 tick sets the
 // deadline for 10:40, when 09:40's kill leaves the hour, and it still fires at 10:40 and gives
 // ACME-3 its slot at the deadline's pass: with a tick added at 10:40; with a turn's end of ACME-1's
@@ -482,14 +482,14 @@ func tickFreedBuilder(t *testing.T, kills ...time.Time) *windowBuilder {
 // states the rule). On tickFreedBuilder's window with a kill at 10:05 and ACME-2's turn ending at
 // 10:30, under signals with a limit of 2 kills: the 10:01 tick's pass reads 1 kill, 09:30's, under
 // the limit, takes back ACME-1's slot, which its link to ACME-5 holds, and holds the start of
-// ACME-3, below P0, as a tick holds every such start. The kill at 10:05 brings the kills to 2, which
-// holds, and sets the deadline for 10:30, when 09:30's leaves the hour. A turn's end comes before
-// the deadline's own item at one instant (itemQueue), and ACME-2's at 10:30 reads 1 kill again, as
-// the tick's pass took it, and the idle share at 0 as that pass did, ACME-2 idle for no time yet:
-// it moves no series, so it runs no pass, and the deadline fires at 10:30 and gives ACME-3 the slot
-// at the deadline's pass. Taken for a writer that may start an issue below P0 that takes a slot,
-// the edge drops the deadline, since computed again at 10:30 the crossing has passed, and ACME-3
-// waits for an event that never comes.
+// ACME-3, below P0, as a tick holds every start below P0 that takes a slot. The kill at 10:05
+// brings the kills to 2, which holds, and sets the deadline for 10:30, when 09:30's leaves the
+// hour. A turn's end comes before the deadline's own item at one instant (itemQueue), and ACME-2's
+// at 10:30 reads 1 kill again, as the tick's pass took it, and the idle share at 0 as that pass
+// did, ACME-2 idle for no time yet: it moves no series, so it runs no pass, and the deadline fires
+// at 10:30 and gives ACME-3 the slot at the deadline's pass. Taken for a writer that may start an
+// issue below P0 that takes a slot, the edge drops the deadline, since computed again at 10:30 the
+// crossing has passed, and ACME-3 waits for an event that never comes.
 func TestASlotHoldersTurnEndThatMovesNoSeriesAtADeadlinesInstantLeavesItsPass(t *testing.T) {
 	t.Parallel()
 	b := tickFreedBuilder(t, clock(10, 5))
@@ -573,10 +573,10 @@ func givesOf(result RunResult, issue string) []SlotPass {
 // which its one kill never reaches, no limit on the idle share and d half an hour: the idle share
 // is 1/2 at the window's start and at the gate of the 10:01 tick's pass, ACME-1 at work and ACME-2
 // idle. The tick takes back ACME-1's slot, which its link to ACME-5 holds, and holds the start of
-// ACME-3, below P0, as a tick holds every such start, so the slot stays free. ACME-2's turn start
-// at 10:10 brings the idle share to 0, a move of more than its step against the tick's 1/2: the
-// daemon runs an event's pass there, which gives ACME-3 the free slot at 10:10. The replay must
-// too, though the idle share has no limit.
+// ACME-3, below P0, as a tick holds every start below P0 that takes a slot, so the slot stays
+// free. ACME-2's turn start at 10:10 brings the idle share to 0, a move of more than its step
+// against the tick's 1/2: the daemon runs an event's pass there, which gives ACME-3 the free slot
+// at 10:10. The replay must too, though the idle share has no limit.
 func TestAHoldersTurnStartThatMovesASeriesWithNoLimitStartsTheRootAtThatEdge(t *testing.T) {
 	t.Parallel()
 	b := tickFreedBuilder(t)

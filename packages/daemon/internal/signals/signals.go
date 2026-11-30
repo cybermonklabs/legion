@@ -16,7 +16,6 @@ package signals
 
 import (
 	"cmp"
-	"maps"
 	"math"
 	"slices"
 	"sort"
@@ -90,7 +89,7 @@ func FirstChange(at time.Time, moments []time.Time, binds func(time.Time) bool) 
 
 // KeepsDue says whether a writer of a project's deadline at at leaves the committed deadline, due
 // at due (set false for none), as it stands, startsBelowP0 saying whether the writer may start an
-// issue below P0 (StartsBelowP0). admit's commitDeadline states the rule.
+// issue below P0 that takes a slot (StartsBelowP0). admit's commitDeadline states the rule.
 func KeepsDue(due time.Time, set bool, at time.Time, startsBelowP0 bool) bool {
 	return set && !at.Before(due) && !startsBelowP0
 }
@@ -98,17 +97,12 @@ func KeepsDue(due time.Time, set bool, at time.Time, startsBelowP0 bool) bool {
 // steps is the step of each series' value, by its name of Names() (S6 of the tool's spec).
 var steps = map[string]float64{Idle: 0.05, Queue: 0.25, Provider: 0.10, Kills: 5, Approvals: 5}
 
-// Steps is the step of each series' value, by its name of Names() (S6 of the tool's spec): 0.05 of
-// the idle share, 0.25 hours of the merge queue's wait, 0.10 of the provider's headroom, and 5 of
-// the kills and of the approvals. A value moves where it moves by at least its step (ValueMoved).
-func Steps() map[string]float64 { return maps.Clone(steps) }
-
 // ValueMoved says whether value, the value of the series name now, moved against last, the value
 // it is compared with (nil for none): where there is none, where one of the two is recorded and
-// the other not, or where it moved by at least the series' step (Steps), a difference equal to the
+// the other not, or where it moved by at least the series' step (steps), a difference equal to the
 // step included. A float's difference of a step is read with a margin of a billionth of the step,
 // so a share of 0.35 against 0.30, whose difference a float holds as just under 0.05, moves by the
-// step it reads as. admit writes a series' value in the record of changes where it moved so.
+// step it reads as.
 func ValueMoved(name string, value Value, last *Value) bool {
 	switch {
 	case last == nil, value.Recorded != last.Recorded:

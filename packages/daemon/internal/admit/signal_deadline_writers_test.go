@@ -70,8 +70,8 @@ func (lt *liveTest) passesFrom(from int) []signals.PassKind {
 
 // deadlineWriters is one row for each writer of the signal deadline (commitDeadline): each pass
 // promoteHolds runs, by the function that calls it and the kind it names, and each fact that
-// runs signalFactMoved, by the input it names. Only a pass that may start an issue below P0
-// replaces a deadline that is due (commitDeadline's startsBelowP0).
+// runs signalFactMoved, by the input it names. Only a pass that may start an issue below P0 that
+// takes a slot replaces a deadline that is due (commitDeadline's startsBelowP0).
 func deadlineWriters() []deadlineWriter {
 	tick := func(t *testing.T, pool *pgxpool.Pool, run *writerRun) {
 		t.Helper()
@@ -86,7 +86,7 @@ func deadlineWriters() []deadlineWriter {
 	event := writerSite{"promoteHolds", "promote", "signals.PassEvent"}
 	return []deadlineWriter{
 		{name: "a tick's pass with the rule on", site: writerSite{"promoteHolds", "applyFact", "signals.PassTick"}, keeps: true,
-			why:   "signals.Decide holds every start below P0 at a tick (signals.HeldByTick, record.PassedTick), so the pass the crossing is owed is the firing's",
+			why:   "signals.Decide holds every start below P0 that takes a slot at a tick (signals.HeldByTick, record.PassedTick), so the pass the crossing is owed is the firing's",
 			write: tick},
 		{name: "a report of model requests that moves no series", site: writerSite{"signalFactMoved", "keepSignalFacts", "signals.Provider"}, keeps: true,
 			why:     "it runs no pass, so it starts nothing; the tick's pass before it recorded the series past the crossing, so nothing moved",
@@ -105,17 +105,17 @@ func deadlineWriters() []deadlineWriter {
 				applyThrough(t, pool, run.lt.admission, "supervise", "turn-start", run.edge)
 			}},
 		{name: "the deadline's own pass", site: writerSite{"promoteHolds", "applyFact", "signals.PassDeadline"},
-			why:   "the firing's pass starts below P0 (signals.Decide decides a deadline's pass by the signals), and is the pass the crossing is owed",
+			why:   "the firing's pass may start an issue below P0 that takes a slot (signals.Decide decides a deadline's pass by the signals), and is the pass the crossing is owed",
 			write: fire("fire-at-the-deadline")},
 		{name: "a setting change's pass", site: event,
-			why: "an event's pass starts below P0 by the signals, as the firing's would",
+			why: "an event's pass may start an issue below P0 that takes a slot, by the signals, as the firing's may",
 			write: func(t *testing.T, pool *pgxpool.Pool, run *writerRun) {
 				run.lt.settings.set(on(map[string]float64{signals.Kills: 1, signals.Queue: 2}))
 				applyThrough(t, pool, run.lt.admission, "api", "setting-queue-limit", intake.SignalSettingChanged{Change: settingChange(signals.Queue, new(2.0),
 					store.PauseActor{Kind: store.PauseByOperator}, run.due.Due, "the owner set the merge queue's limit at 2 hours")})
 			}},
 		{name: "the resume's pass after a firing spent while paused", site: event,
-			why: "the firing's pass returned at the pause and wrote nothing, and the resume's pass, an event's, starts below P0 by the signals",
+			why: "the firing's pass returned at the pause and wrote nothing, and the resume's pass, an event's, may start an issue below P0 that takes a slot, by the signals",
 			arrange: func(t *testing.T, pool *pgxpool.Pool, run *writerRun) {
 				t.Helper()
 				pause := pauseProject(t, pool, acmeProject, run.due.Due.Add(-time.Minute))
@@ -136,12 +136,12 @@ func deadlineWriters() []deadlineWriter {
 				run.lt.resume(t, pool, "resume-after-the-pause")
 			}},
 		{name: "a queue event's pass", site: event,
-			why: "an event's pass starts below P0 by the signals, as the firing's would",
+			why: "an event's pass may start an issue below P0 that takes a slot, by the signals, as the firing's may",
 			write: func(t *testing.T, pool *pgxpool.Pool, run *writerRun) {
 				run.lt.queued(t, pool, 7, run.due.Due.Add(-30*time.Minute), run.due.Due.Add(-10*time.Minute))
 			}},
 		{name: "the boot's pass", site: event,
-			why: "a daemon that boots again at or past the deadline runs its boot's pass, an event's, which starts below P0 by the signals",
+			why: "a daemon that boots again at or past the deadline runs its boot's pass, an event's, which may start an issue below P0 that takes a slot, by the signals",
 			write: func(t *testing.T, pool *pgxpool.Pool, run *writerRun) {
 				restarted := newLiveTest(t, 2, nil, on(map[string]float64{signals.Kills: 1}))
 				restarted.at(run.due.Due)
@@ -149,7 +149,7 @@ func deadlineWriters() []deadlineWriter {
 				run.lt = restarted
 			}},
 		{name: "the Dispatch consumer's position's pass", site: writerSite{"promoteHolds", "release", "signals.PassEvent"},
-			why: "the release runs an event's pass whatever it releases, which starts below P0 by the signals",
+			why: "the release runs an event's pass whatever it releases, which may start an issue below P0 that takes a slot, by the signals",
 			write: func(t *testing.T, pool *pgxpool.Pool, run *writerRun) {
 				applyThrough(t, pool, run.lt.admission, "dispatch", "position", intake.DispatchConsumerPosition{AckFloorStream: 1, Idle: true})
 			}},
@@ -302,14 +302,14 @@ func moduleWritesOfTheDeadline(t *testing.T) {
 
 // S5: each writer of the project's one signal deadline either leaves a committed deadline that is
 // due as it stands, at its moment and under its fence, so its firing still runs its pass, or runs
-// the crossing's start itself: only a pass that may start an issue below P0 replaces it
-// (commitDeadline's startsBelowP0). Each row commits the deadline T of a kill that holds
-// a root below P0 with a slot free, sets the clock at or past T, applies its writer and then T's
-// firing, and the root has started. A row that keeps finds T committed after its writer, and T's
-// firing runs its pass, which starts the root; a row that replaces finds the root started by its
-// writer's own pass and T no longer committed, so T's firing is stale and runs no pass. It fails
-// where a call in admission's source that writes the deadline has no row, naming the call, and
-// where a package of the daemon module other than admission writes the deadline's row
+// the crossing's start itself: only a pass that may start an issue below P0 that takes a slot
+// replaces it (commitDeadline's startsBelowP0). Each row commits the deadline T of a kill that
+// holds a root below P0 with a slot free, sets the clock at or past T, applies its writer and then
+// T's firing, and the root has started. A row that keeps finds T committed after its writer, and
+// T's firing runs its pass, which starts the root; a row that replaces finds the root started by
+// its writer's own pass and T no longer committed, so T's firing is stale and runs no pass. It
+// fails where a call in admission's source that writes the deadline has no row, naming the call,
+// and where a package of the daemon module other than admission writes the deadline's row
 // (moduleWritesOfTheDeadline).
 func TestSignalDeadlineWriterInventory(t *testing.T) {
 	rows := deadlineWriters()

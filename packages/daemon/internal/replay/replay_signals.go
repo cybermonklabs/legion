@@ -24,12 +24,11 @@ import (
 // where the series-moved pass rule says one of the five moved against what the replay keeps of it
 // (holderTurnEdge; signals.SeriesMoved states the rule), as the daemon's does. After every
 // pass, at each moment a modelled signal's input changes with no pass, and at each slot holder's
-// turn start or end that runs none, the run computes the project's one deadline while the project
-// is not paused (recomputeDeadline), by the daemon's rule (signals.KeepsDue; admit's commitDeadline
-// states it): the earliest crossing of the signals with a limit, and under the back-off the
-// allowance's next rise. It keeps one intake.SignalDeadline item at that moment, and each fire
-// runs a deadline's pass. The daemon's timer lives in its memory. So no deadline fires while the
-// daemon is down, a boot drops the one that stands, and the boot's first pass computes it again.
+// turn start or end that runs none, the run computes the project's one deadline
+// (recomputeDeadline; admit's commitDeadline states the rules of the deadline and the pause). It
+// keeps one intake.SignalDeadline item at that moment, and each fire runs a deadline's pass. The
+// daemon's timer lives in its memory. So no deadline fires while the daemon is down, a boot drops
+// the one that stands, and the boot's first pass computes it again.
 
 // SlotPass is one slot a pass gave out or took back, as run.json's slotPasses gives it: the
 // issue, the pass's moment, take or give, and the kind of the fact whose pass it is.
@@ -373,12 +372,11 @@ func (d *driver) waitingApprovals(at time.Time) int {
 }
 
 // recomputeDeadline computes the project's deadline at the clock's instant, under a rule that
-// admits by signals, once a pass of the daemon process now running has armed its timer, and while
-// the project is not paused: no writer of a paused project writes the deadline, and the resume's
-// own pass computes it again (driver.resume; admit's commitDeadline states the rule). It is the
-// earliest crossing (signals.Earliest) of each signal with a limit in force, and under the
-// back-off the allowance's next rise (signals.NextRise). startsBelowP0 says whether its writer may
-// start an issue below P0: what the pass observer saw of the pass a fact ran (apply, observePass),
+// admits by signals, once a pass of the daemon process now running has armed its timer. While the
+// project is paused it computes nothing (admit's commitDeadline states the pause's rule). It is
+// the earliest crossing (signals.Earliest) of each signal with a limit in force, and under the
+// back-off the allowance's next rise (signals.NextRise). startsBelowP0 is the
+// signals.StartsBelowP0 of the pass a fact ran, as the pass observer saw it (apply, observePass),
 // and false for a writer that runs no pass (a fact that ran none, scheduleInput's item, a slot
 // holder's turn edge that runs none: holderTurnEdge). It leaves the deadline that stands where
 // signals.KeepsDue says so, and otherwise sets, moves or drops it, the run recording each change.

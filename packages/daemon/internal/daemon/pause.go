@@ -549,12 +549,11 @@ func (p *projectPause) resumeOwedSpawn(token claim.Token, pause int64) {
 // on it. It is not the controller's tick, which would also queue the controller a tick notice:
 // the resume wakes nobody by itself. The first try runs in the resume's own call, on ctx. A
 // failed try is tried again on the boot's backoff (retryUntilApplied), each failure logged as
-// retrying, until it lands or the daemon stops: what the pause left due waits for the next event's
-// pass, and no event is sure to come (admit's commitDeadline states the pause's rule). The retries
-// run on a goroutine of their own, on the daemon's context with a hold mark of its own
-// (store.ForConcurrentWorker), as the daemon's other retries of a fact do, so they never hold the
-// answer to the person who resumed. The event id names the pause, so a try whose commit's answer
-// was lost applies nothing a second time.
+// retrying, until it lands or the daemon stops (admit's commitDeadline states why it must land).
+// The retries run on a goroutine of their own, on the daemon's context with a hold mark of its
+// own (store.ForConcurrentWorker), as the daemon's other retries of a fact do, so they never hold
+// the answer to the person who resumed. The event id names the pause, so a try whose commit's
+// answer was lost applies nothing a second time.
 func (p *projectPause) applyResumePass(ctx context.Context, ended store.Pause) {
 	w := p.workflow
 	eventID := fmt.Sprintf("project-resumed:%s:%d", p.project, ended.ID)

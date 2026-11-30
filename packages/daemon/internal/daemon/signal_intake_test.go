@@ -118,6 +118,13 @@ func (r *signalRig) at(now time.Time) {
 	r.clock = func() time.Time { return now }
 }
 
+// wallClock sets admission's clock to the wall clock.
+func (r *signalRig) wallClock() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.clock = time.Now
+}
+
 // passCount is how many passes committed.
 func (r *signalRig) passCount() int {
 	r.mu.Lock()
@@ -661,9 +668,7 @@ func TestDaemonSignalDeadlineLive(t *testing.T) {
 	t.Parallel()
 	r := newSignalRig(t, map[string]float64{signals.Kills: 1})
 	r.boot(time.Now().Add(-7*time.Hour), time.Now())
-	r.mu.Lock()
-	r.clock = time.Now
-	r.mu.Unlock()
+	r.wallClock()
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -732,11 +737,11 @@ func (s *failsFirstDeadlineRead) SignalDeadline(ctx context.Context, tx pgx.Tx, 
 func TestADaemonWhoseBootReadOfTheDeadlineFailedStillFiresIt(t *testing.T) {
 	t.Parallel()
 	r := newSignalRig(t, map[string]float64{signals.Kills: 1})
-	r.boot(time.Now().Add(-7*time.Hour), time.Now())
-	r.mu.Lock()
-	r.clock = time.Now
-	r.mu.Unlock()
+	// The first daemon's clock stands at the kill's own moment while it applies the kill, so the
+	// kill's pass commits the deadline of the moment the kill leaves its hour however late that
+	// pass runs.
 	killAt := time.Now().Add(-signals.KillSpan + 3*time.Second)
+	r.boot(time.Now().Add(-7*time.Hour), killAt)
 	if err := r.kills.killed(context.Background(), memoryGuardIssue, hostToken(t, memoryGuardIssue, claim.RoleTester), "pod-1",
 		shimwire.LauncherMemoryKill{Guard: "guard-1", Sequence: 1, PID: 4242, Executable: "python3", LimitBytes: 4 << 30,
 			At: killAt}); err != nil {
@@ -767,15 +772,11 @@ func TestADaemonWhoseBootReadOfTheDeadlineFailedStillFiresIt(t *testing.T) {
 		testwait.Receive(t, "the second daemon's signal deadline runtime to end at its stop", done)
 	}()
 	testwait.Receive(t, "the second daemon's boot read of the signal deadline", reads.first)
-	if _, err := intake.ApplyFact(context.Background(), r.pool, "daemon", "boot-again", intake.DaemonBooted{Boot: 2}, second.w.handlers...); err != nil {
-		t.Fatalf("apply the second daemon's boot: %v", err)
-	}
+	second.apply("daemon", "boot-again", intake.DaemonBooted{Boot: 2})
 	if got := r.committed(); got != committed {
 		t.Fatalf("after the second boot's pass the committed deadline is %+v, want %+v as it stood", got, committed)
 	}
-	second.mu.Lock()
-	second.clock = time.Now
-	second.mu.Unlock()
+	second.wallClock()
 	testwait.WithinPolling(t, time.Until(committed.Due)+10*time.Second, 50*time.Millisecond,
 		fmt.Sprintf("the deadline's pass at the committed deadline %s, after a boot whose read of it failed once", committed.Due.Format(time.RFC3339)),
 		func() bool {

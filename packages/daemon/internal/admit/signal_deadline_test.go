@@ -257,14 +257,7 @@ func TestSignalDeadline(t *testing.T) {
 	// is armed, and nothing fires on a period.
 	t.Run("fire", func(t *testing.T) {
 		pool := migratedPool(t)
-		lt := newLiveTest(t, 2, nil, on(map[string]float64{signals.Kills: 1}))
-		lt.boot(t, pool, fixedNow.Add(-7*time.Hour), "acme-owner@example.invalid")
-		acmeQueuedRoot(t, pool, gateQueued, "b")
-		lt.kill(t, pool, 1, clockAt(11, 25, 0))
-		if got := openedWord(t, pool, gateQueued); got != "the trees open of [ACME-301] are []" {
-			t.Fatalf("after the kill's pass: %s, want the root held by the kills at their limit", got)
-		}
-		committed := committedDeadline(t, pool)
+		lt, committed := killDeadlineTest(t, pool, "")
 		passes := lt.passCount()
 		lt.at(committed.Due)
 		applyThrough(t, pool, lt.admission, "signals", "fire", intake.SignalDeadline{At: committed.Due, Fence: committed.Fence})
@@ -381,13 +374,7 @@ func TestSignalReportPredicate(t *testing.T) {
 	// root they held.
 	t.Run("after-crossing", func(t *testing.T) {
 		pool := migratedPool(t)
-		lt := newLiveTest(t, 2, nil, on(map[string]float64{signals.Kills: 1}))
-		lt.boot(t, pool, fixedNow.Add(-7*time.Hour), "acme-owner@example.invalid")
-		acmeQueuedRoot(t, pool, gateQueued, "b")
-		lt.kill(t, pool, 1, clockAt(11, 25, 0))
-		if got := openedWord(t, pool, gateQueued); got != "the trees open of [ACME-301] are []" {
-			t.Fatalf("after the kill's pass: %s, want the root held", got)
-		}
+		lt, _ := killDeadlineTest(t, pool, "")
 		passes := lt.passCount()
 		lt.at(clockAt(12, 25, 5))
 		lt.request(t, pool, "r1", clockAt(12, 25, 0), 10)
@@ -609,7 +596,7 @@ func TestATicksPassBeforeADueDeadlinesFiringLeavesTheFiringItsPass(t *testing.T)
 	lt.at(committed.Due)
 	tickThrough(t, pool, lt.admission, "tick-at-the-deadline")
 	if got := openedWord(t, pool, gateQueued); got != "the trees open of [ACME-301] are []" {
-		t.Errorf("after the tick's pass at the deadline's moment: %s, want the root still waiting: the tick starts no issue below P0", got)
+		t.Errorf("after the tick's pass at the deadline's moment: %s, want the root still waiting: the tick starts no issue below P0 that takes a slot", got)
 	}
 	passes := lt.passCount()
 	applyThrough(t, pool, lt.admission, "signals", "fire-after-the-tick", intake.SignalDeadline{At: committed.Due, Fence: committed.Fence})
@@ -635,7 +622,7 @@ func TestAReportBetweenATicksPassAndADueDeadlinesFiringLeavesTheRootToStart(t *t
 	lt.at(committed.Due)
 	tickThrough(t, pool, lt.admission, "tick-at-the-deadline")
 	if got := openedWord(t, pool, gateQueued); got != "the trees open of [ACME-301] are []" {
-		t.Errorf("after the tick's pass at the deadline's moment: %s, want the root still waiting: the tick starts no issue below P0", got)
+		t.Errorf("after the tick's pass at the deadline's moment: %s, want the root still waiting: the tick starts no issue below P0 that takes a slot", got)
 	}
 	lt.at(committed.Due.Add(5 * time.Second))
 	lt.request(t, pool, "r1", committed.Due.Add(time.Second), 10)

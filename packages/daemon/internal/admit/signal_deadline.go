@@ -251,8 +251,8 @@ func (a *Admission) signalFactMoved(ctx context.Context, tx pgx.Tx, input string
 // changes of what the pass computed from the reading its gate read (writeSignalChanges), and the
 // reading of the inputs as the pass left them, its grants and releases among them, at the moment
 // its gate read the signals (gate.snapshot.At; a reading of that moment alone where the gate does
-// not decide by signals), which it hands to commitDeadline with startsBelowP0, whether the pass may
-// start an issue below P0 (promoteHolds); commitDeadline states what it writes.
+// not decide by signals), which it hands to commitDeadline with startsBelowP0, the pass's
+// signals.StartsBelowP0 (promoteHolds); commitDeadline states what it writes.
 func (a *Admission) afterSignalPass(ctx context.Context, tx pgx.Tx, gate passGate, startsBelowP0 bool, moves *passMoves) error {
 	a.logSignalHolds(ctx, gate, moves)
 	if a.live == nil {

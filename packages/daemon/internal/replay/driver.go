@@ -589,11 +589,11 @@ func (r replayRepositories) ResolveRepository(resolved string) (workflow.Resolut
 
 // apply applies fact as source's eventID through the chain, on the simulated clock, reads what the
 // daemon's lines say it did, and then computes the project's deadline again (recomputeDeadline),
-// which the pass arms once the daemon process now running has served one. Its writer may start an
-// issue below P0 where the pass observer saw the fact's pass may (observePass), and is a writer
-// that runs no pass where the fact ran none, as a sweep, a linger's deadline and a fact that wrote
-// nothing run none (admit's commitDeadline states the rule). The deadline's own item takes the
-// deadline down before its fact.
+// which the pass arms once the daemon process now running has served one. It hands
+// recomputeDeadline the signals.StartsBelowP0 of the fact's pass as the pass observer saw it
+// (observePass), and false where the fact ran none, as a sweep, a linger's deadline and a fact
+// that wrote nothing run none (admit's commitDeadline states the rule). The deadline's own item
+// takes the deadline down before its fact.
 func (d *driver) apply(source, eventID string, fact intake.Fact) (intake.Result, error) {
 	began := time.Now()
 	d.released = false

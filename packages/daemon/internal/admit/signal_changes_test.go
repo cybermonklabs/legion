@@ -21,17 +21,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
-// changeSeries is one series of the writer's table (signals.Steps) as these tests drive it: S6's
-// step of it, and four values a float reads exactly as the test writes them: base, the value last
-// written; atStep, base moved by exactly the step, whose difference from base a float holds just
-// under the step; below, a move of less than the step; and downBelow, atStep moved back by less
-// than the step.
+// changeSeries is one series of signals.Names() as these tests drive it: S6's step of it, and
+// four values a float reads exactly as the test writes them: base, the value last written;
+// atStep, base moved by exactly the step, whose difference from base a float holds just under the
+// step; below, a move of less than the step; and downBelow, atStep moved back by less than the
+// step.
 type changeSeries struct {
 	step, base, atStep, below, downBelow float64
 }
 
 // changeRows is one row for each series of signals.Names(), which TestSignalChangeInventory
-// holds to the writer's table.
+// holds to signals.Names().
 var changeRows = map[string]changeSeries{
 	signals.Idle:      {step: 0.05, base: 0.30, atStep: 0.35, below: 0.34, downBelow: 0.31},
 	signals.Queue:     {step: 0.25, base: 0.10, atStep: 0.35, below: 0.34, downBelow: 0.11},
@@ -40,24 +40,18 @@ var changeRows = map[string]changeSeries{
 	signals.Approvals: {step: 5, base: 3, atStep: 8, below: 7, downBelow: 4},
 }
 
-// Every series of signals.Names() is a row of the writer's table at S6's step (idle 0.05, queue
-// 0.25 hours, the provider's headroom 0.10, the kills and the approvals 5), and a row of
-// changeRows, which every row of TestSignalChanges runs over: a series with no row fails here, and
-// so does a row of the writer's of a series the live daemon does not compute.
+// Every series of signals.Names() is a row of changeRows, which every row of TestSignalChanges
+// runs over: a series with no row fails here, and so does a row of a series the live daemon does
+// not compute. A row whose step is not its series' fails TestSignalChanges, through
+// signals.ValueMoved, and signals' own test holds each series' step to S6.
 func TestSignalChangeInventory(t *testing.T) {
-	steps := signals.Steps()
 	for _, name := range signals.Names() {
-		row, held := changeRows[name]
-		if !held {
+		if _, held := changeRows[name]; !held {
 			t.Errorf("the series %s has no row of changeRows", name)
-			continue
-		}
-		if got, set := steps[name]; !set || got != row.step {
-			t.Errorf("the writer's step of %s is %v (set %t), want S6's %v", name, got, set, row.step)
 		}
 	}
-	if len(steps) != len(signals.Names()) || len(changeRows) != len(signals.Names()) {
-		t.Errorf("the writer's table holds %d series and changeRows %d, want the %d of signals.Names()", len(steps), len(changeRows), len(signals.Names()))
+	if len(changeRows) != len(signals.Names()) {
+		t.Errorf("changeRows holds %d series, want the %d of signals.Names()", len(changeRows), len(signals.Names()))
 	}
 }
 
@@ -151,7 +145,7 @@ func holdsWord(name string, holds bool) string {
 }
 
 // The entries one pass writes (passChanges, S6 and the paragraphs after it), plan section 5's
-// table, each row over every series of the writer's table.
+// table, each row over every series of signals.Names() (changeRows).
 func TestSignalChanges(t *testing.T) {
 	limit := func(value float64) *float64 { return &value }
 	pass := func(newest map[string]store.SeriesEntries, moved bool, on bool, series ...SeriesReading) []string {

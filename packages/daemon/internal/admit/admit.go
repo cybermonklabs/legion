@@ -630,7 +630,7 @@ func (a *Admission) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		// A signal's deadline (intake.SignalDeadline) is the timer fact whose pass admits below P0
 		// once a signal crosses back under its limit: it runs its pass whatever it wrote, as a
 		// deadline's pass (signals.PassDeadline), which the pass rule's promote would run as an
-		// event's, its gate read no earlier than the deadline's moment (gateFor).
+		// event's, with the deadline's moment for its gate (commitDeadline states the rule).
 		if deadline, ok := fact.(intake.SignalDeadline); ok {
 			_, returned, err := a.promoteHolds(ctx, tx, true, signals.PassDeadline, deadline.At)
 			return returned, nil, err
@@ -2801,8 +2801,8 @@ func (a *Admission) promote(ctx context.Context, tx pgx.Tx) (int, []string, erro
 // without this, the pass's own membership check would hold every one of them back in the very
 // call that released them. A queued root a live tree took in (adoptQueuedRoots) leaves the line
 // before anything else reads it. kind is the kind of the pass, and firing, zero for every pass but
-// a deadline's, the moment of the deadline whose firing runs it: its gate reads the signals no
-// earlier than that (gateFor).
+// a deadline's, the moment of the deadline whose firing runs it, which promoteHolds hands to its
+// gate (gateFor; commitDeadline states the rule).
 //
 // It makes one read of each kind for the whole pass and shares it: one read of the project's
 // pause, which also gives the floor the pass's stall readings count from (readStallFloor), one
