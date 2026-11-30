@@ -13,7 +13,7 @@ import signal
 import subprocess
 import sys
 import tempfile
-from threading import Event, Thread
+from threading import Barrier, Event, Thread
 from time import monotonic
 from types import SimpleNamespace
 import unittest
@@ -866,9 +866,11 @@ class SearchRunTest(unittest.TestCase):
 
     def test_fault_parallelism_accounts_for_running_tlc_workers(self):
         prop = {'kind': 'hold', 'name': 'first'}
-        model = {'id': 'example', 'dir': 'example', 'quint': {'main': 'example.qnt', 'module': 'example'},
+        model = {'id': 'example', 'kind': 'quint', 'dir': 'example',
+                 'quint': {'main': 'example.qnt', 'module': 'example'},
                  'faults': [{'name': str(i), 'violates': 'first'} for i in range(8)]}
         depth = {'exhaustive': {'workers': 3, 'heap': '1G'}, 'simulate': {'seed': '0', 'samples': 1, 'steps': 1}}
+        model['depths'] = {'ci': depth}
         with tempfile.TemporaryDirectory() as scratch:
             work = Path(scratch)
             for java, stages, jobs, limit in ((True, models.SEARCH_STAGES, 8, 2),
@@ -877,11 +879,50 @@ class SearchRunTest(unittest.TestCase):
                                              (True, ('simulate',), 8, 8)):
                 with (self.subTest(java=java, stages=stages, jobs=jobs),
                       patch.object(models, 'ThreadPoolExecutor') as pool,
+                      patch.object(models.Runner, 'tree', return_value=nullcontext(work)),
                       patch.object(models, 'capture', return_value=models.Output(QuintVerdictTest.tlc_ok)),
                       redirect_stdout(io.StringIO())):
                     runner = models.Runner(work, work, self.tools, SimpleNamespace(depth='ci', jobs=jobs), java=java)
-                    runner.quint(model, [prop], stages, depth, work)
+                    runner.model(model, [prop], stages)
                     pool.assert_called_once_with(max_workers=limit)
+
+    def test_concurrent_tlc_faults_get_distinct_apalache_endpoints(self):
+        props = [{'kind': 'hold', 'name': 'mutex'}, {'kind': 'witness', 'name': 'reached'}]
+        model = {'id': 'example', 'kind': 'quint', 'dir': 'example',
+                 'quint': {'main': 'example.qnt', 'module': 'example'},
+                 'faults': [{'name': name, 'violates': 'mutex'} for name in ('first', 'second')],
+                 'depths': {'ci': {'exhaustive': {'workers': 1, 'heap': '1G'}}}}
+        both_running = Barrier(2)
+        endpoints = {}
+        with tempfile.TemporaryDirectory() as scratch:
+            work = Path(scratch)
+            runner = models.Runner(work, work, self.tools, SimpleNamespace(depth='ci', jobs=2), java=True)
+
+            def tree(model, *, fault=None):
+                return nullcontext(work if fault is None else work / fault['name'])
+
+            def checker(argv, cwd, env, **kwargs):
+                endpoint, = [arg for arg in argv if arg.startswith('--server-endpoint=')]
+                self.assertRegex(endpoint, r'^--server-endpoint=localhost:[1-9][0-9]*$')
+                if cwd.parent == work:
+                    if '--observation=reached' in argv:
+                        endpoints['witness'] = endpoint
+                        return models.Output('Error: Invariant q_noObservation0 is violated.\n'
+                                             '[observed] Observed reached (1ms).\n', 1)
+                    self.assertIn('--invariants', argv)
+                    endpoints['hold'] = endpoint
+                    return models.Output(QuintVerdictTest.tlc_ok)
+                endpoints[cwd.parent.name] = endpoint
+                both_running.wait(timeout=5)
+                return models.Output(QuintVerdictTest.tlc_bad, 1)
+
+            with (patch.object(runner, 'tree', side_effect=tree),
+                  patch.object(models, 'capture', side_effect=checker), redirect_stdout(io.StringIO())):
+                runner.model(model, props, ['exhaustive'])
+        self.assertEqual(set(endpoints), {'hold', 'witness', 'first', 'second'})
+        self.assertNotEqual(endpoints['first'], endpoints['second'])
+        self.assertEqual([(row.fault, row.verdict.status) for row in runner.results],
+                         [('', 'PASS'), ('', 'PASS'), ('first', 'PASS'), ('second', 'PASS')])
 
     def test_selected_simulation_absent_at_depth_is_noresult(self):
         prop = {'kind': 'hold', 'name': 'mutex'}
@@ -1007,6 +1048,27 @@ class NativeVerdictTest(unittest.TestCase):
         text = '\n'.join(map(json.dumps, [events[0], events[-1]]))
         result, _ = models.go_verdict(models.Output(text, 1), {'TestComparison'}, events[0]['Package'])
         self.assertEqual(result.status, 'NORESULT')
+
+    def test_only_a_selected_fuzz_targets_panic_is_a_failure(self):
+        name = 'FuzzComparison'
+        for fuzz, owner, trace, want in (
+            (True, name, '    panic: bad input\n', 'FAIL'),
+            (False, name, '    panic: bad input\n', 'NORESULT'),
+            (True, None, 'panic: package did not complete\n', 'NORESULT'),
+            (True, 'FuzzUnselected', 'panic: bad input\n', 'NORESULT'),
+            (True, name, '    panic: read from model: EOF\n', 'NORESULT'),
+        ):
+            with self.subTest(fuzz=fuzz, owner=owner, trace=trace):
+                events = go_events('fail', name=name)
+                package = events[0]['Package']
+                event = dict(Package=package, Action='output', Output=trace)
+                if owner is not None:
+                    event['Test'] = owner
+                events.insert(3, event)
+                output = models.Output('\n'.join(map(json.dumps, events)), 1)
+                verdict, _ = models.go_verdict(output, {name}, package, fuzz=fuzz)
+                self.assertEqual(verdict.status, want)
+                self.assertEqual(verdict.counterexample, want == 'FAIL')
 
     def test_capture_measures_started_processes(self):
         with patch.object(models.time, 'monotonic', side_effect=[5.0, 6.25]):
@@ -1165,7 +1227,8 @@ class LeanRunTest(unittest.TestCase):
         (directory / 'axioms.sh').touch()
         self.lean = {
             'id': 'airlock', 'kind': 'lean', 'dir': 'lean', 'code': [], 'inputs': [], 'faults': [],
-            'lean': {'exe': 'airlock-model', 'proofs': 'Proofs.lean', 'axioms_script': 'lean/axioms.sh'},
+            'lean': {'exe': 'airlock-model', 'proofs': 'Proofs.lean', 'axioms_script': 'lean/axioms.sh',
+                     'exe_env': 'MODEL_EXE'},
             'properties': [{'name': name, 'kind': 'hold', 'theorem': f'Airlock.{name}'} for name in ('T1', 'T2')],
         }
         self.quint = {
@@ -1282,7 +1345,6 @@ class LeanRunTest(unittest.TestCase):
         self.lean.update(go_tests=[test], properties=[prop], faults=[fault],
                          depths={'ci': {'fuzz': '3s', 'seeds': ['0x1', '42'], 'cases': 7}},
                          inputs=[{'use': 'go-test-data', 'depth': 'ci', 'path': 'lean/input'}])
-        self.lean['lean']['exe_env'] = 'MODEL_EXE'
         (self.root / 'lean/go.mod').write_text('go 1.27.3\n')
         (self.root / 'lean/input').touch()
         cache_dir = Path(self.scratch.name) / 'cache'
@@ -1334,6 +1396,88 @@ class LeanRunTest(unittest.TestCase):
             self.assertEqual([e for e in report if e['Package'] == 'example.com/checks'], events)
             self.assertEqual('All selected checks passed.' in lines, status == 0)
 
+    def test_fuzz_stage_skips_plain_go_property(self):
+        fuzz = {'name': 'fuzz', 'module': 'lean', 'package': '.', 'run': '^FuzzComparison$', 'fuzz': 'FuzzComparison'}
+        plain = {'name': 'plain', 'module': 'lean', 'package': '.', 'run': '^TestComparison$'}
+        self.lean.update(go_tests=[fuzz, plain], depths={'ci': {'fuzz': '3s'}, 'deep': {'fuzz': '3s'}},
+                         properties=[{'name': test['name'], 'kind': 'hold', 'go_test': test['name']}
+                                     for test in (fuzz, plain)])
+        (self.root / 'lean/go.mod').write_text('go 1.27.3\n')
+
+        def checker(argv, cwd, env, **kwargs):
+            if argv == ['lake', 'build']:
+                return self.lake_output(argv, cwd, env, **kwargs)
+            if argv[:2] == ['go', 'list']:
+                return models.Output('example.com/checks\n')
+            if argv == ['go', 'env', 'GOCACHE']:
+                return models.Output(str(Path(self.scratch.name) / 'cache') + '\n')
+            self.assertEqual(argv[:2], ['go', 'test'])
+            name = argv[argv.index('-run') + 1][1:-1]
+            self.assertFalse(name == 'TestComparison' and '-fuzz' in argv)
+            return models.Output('\n'.join(map(json.dumps, go_events(name=name))))
+
+        args = ['run', 'airlock', '--depth', 'ci']
+        for stage, go_rows in (([], ['PASS airlock fuzz go-tests', 'PASS airlock plain go-tests']),
+                               (['--stage', 'fuzz'], [])):
+            with (self.subTest(stage=stage), patch.object(models, 'install_lake'),
+                  patch.object(models, 'go_test_packages', return_value={}),
+                  patch.object(models, 'capture', side_effect=checker), redirect_stdout(io.StringIO()) as stdout):
+                self.assertEqual(self.run_models([*args, *stage]), 0)
+                rows = [line.split(': ', 1)[0] for line in stdout.getvalue().splitlines()
+                        if line.startswith(('PASS ', 'FAIL ', 'NORESULT '))]
+                self.assertEqual([row for row in rows if row.endswith(('go-tests', 'fuzz'))],
+                                 [*go_rows, 'PASS airlock fuzz fuzz'])
+                self.assertNotIn('NORESULT', stdout.getvalue())
+
+    def test_fuzz_copies_new_inputs_before_removing_the_scratch_tree(self):
+        target = 'FuzzComparison'
+        test = {'name': 'comparison', 'module': 'lean', 'package': 'checks', 'run': f'^{target}$', 'fuzz': target}
+        self.lean.update(go_tests=[test], depths={'ci': {'fuzz': '3s'}},
+                         properties=[{'name': 'agrees', 'kind': 'hold', 'go_test': test['name']}])
+        (self.root / 'lean/go.mod').write_text('go 1.27.3\n')
+        relative = Path('checks/testdata/fuzz') / target
+        source = self.root / 'lean' / relative
+        source.mkdir(parents=True)
+        (source / 'seed').write_bytes(b'seed')
+        inputs = {'first': b'go test fuzz v1\nstring("first")\n', 'second': b'go test fuzz v1\nstring("second")\n'}
+        events = go_events('fail', name=target)
+        checked = []
+
+        def checker(argv, cwd, env, **kwargs):
+            if argv == ['lake', 'build']:
+                return self.lake_output(argv, cwd, env, **kwargs)
+            if argv[:2] == ['go', 'list']:
+                return models.Output('example.com/checks\n')
+            if argv == ['go', 'env', 'GOCACHE']:
+                return models.Output(str(Path(self.scratch.name) / 'cache') + '\n')
+            self.assertIn('-fuzz', argv)
+            self.assertEqual(argv[-1], './checks')
+            corpus = cwd / relative
+            self.assertEqual((corpus / 'seed').read_bytes(), b'seed')
+            for name, contents in inputs.items():
+                (corpus / name).write_bytes(contents)
+            checked.append(corpus)
+            return models.Output('\n'.join(map(json.dumps, events)), 1)
+
+        tmp = Path(self.scratch.name) / 'tmp'
+        tmp.mkdir()
+        args = ['run', 'airlock', '--depth', 'ci', '--stage', 'fuzz']
+        for report in (self.report, None):
+            with (self.subTest(report=report), patch.object(tempfile, 'tempdir', str(tmp)),
+                  patch.object(models, 'install_lake'), patch.object(models, 'go_test_packages', return_value={}),
+                  patch.object(models, 'capture', side_effect=checker), redirect_stdout(io.StringIO()) as stdout):
+                options = ['--report', str(report)] if report else []
+                self.assertEqual(self.run_models([*args, *options]), 1)
+                self.assertFalse(checked[-1].exists())
+                line, = [line for line in stdout.getvalue().splitlines() if line.startswith('FAIL airlock agrees fuzz:')]
+                parent = report.parent if report else tmp
+                saved, = parent.glob('legion-models-fuzz-*')
+                self.assertEqual({path.name: path.read_bytes() for path in saved.iterdir()}, inputs)
+                for name in inputs:
+                    self.assertIn(f'failing fuzz input: {saved / name}', line)
+                    if report:
+                        self.assertIn(f'failing fuzz input: {saved / name}', report.read_text())
+
     def test_success_exit_with_proof_error_does_not_catch_lean_fault(self):
         proofs = self.root / 'lean/Proofs.lean'
         proofs.write_text('theorem T1 : True := by\n  trivial\n')
@@ -1384,6 +1528,7 @@ class RunnerTest(unittest.TestCase):
         self.model = {'id': 'fixture', 'kind': 'quint', 'dir': 'model', 'code': ['source/logic.go'],
                       'inputs': [{'use': 'go-test-data', 'depth': 'ci', 'path': 'fixed/data.json'}],
                       'faults': [], 'go_tests': [self.test], 'properties': [self.prop]}
+        self.model['depths'] = {'ci': {}, 'deep': {}}
         for name in ('model/model.qnt', 'model/README.md', 'source/logic.go', 'fixed/data.json', 'mod/go.mod', 'mod/go.sum',
                      'mod/checks/main_test.go', 'mod/checks/testdata/case', 'mod/library/dep.go',
                      'mod/library/embed/file.txt', 'mod/unrelated/unused.go', models.TOOL_ROWS):
@@ -1472,6 +1617,11 @@ class RunnerTest(unittest.TestCase):
                 self.assertEqual(capture.call_count, 2)
                 for call in capture.call_args_list:
                     self.assertEqual(tuple(call.args[2].get(key) for key in env_inputs), (seeds, cases))
+
+    def test_go_inputs_requires_the_selected_depth(self):
+        del self.model['depths']['ci']
+        with self.assertRaises(KeyError):
+            self.runner.go_inputs(self.model)
 
     def test_go_faults_rebuild_only_with_a_model_patch_and_do_not_keep_go_events(self):
         self.test.update(run='^TestComparison$', fuzz='FuzzComparison')

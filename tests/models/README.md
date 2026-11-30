@@ -137,6 +137,8 @@ A successful `build` alone does not decide a theorem because Lean can build a pr
 The `axioms` stage checks for `sorryAx` and other unapproved axioms before a theorem can pass.
 Go tests use the entry's build tags when resolving packages, listing tests and running them.
 The `fuzz` stage reports the saved corpus for each target in Go's build cache.
+If fuzzing finds a failing input, the result gives the path to a copy outside the scratch tree.
+The runner saves the copy next to `--report`, or under the system temporary directory without a report.
 
 ### Quint search
 
@@ -164,6 +166,7 @@ A witness fault needs TLC to establish that no reachable state satisfies the wit
 
 Faults run concurrently. `--jobs N` limits the number running at once and defaults to the machine's CPU count.
 When a Quint model runs TLC, the fault limit is `--jobs` divided by the number of TLC workers, rounded down to at least one.
+Each TLC run gets its own local port for the Apalache server that Quint starts.
 Use `--jobs 1` to run them in sequence.
 The command, report and summary list fault verdicts in manifest order.
 

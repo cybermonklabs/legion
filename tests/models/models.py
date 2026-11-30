@@ -15,6 +15,7 @@ import re
 import secrets
 import shutil
 import signal
+import socket
 import subprocess
 import stat
 import sys
@@ -51,6 +52,32 @@ DEEP_JOB_TIMEOUT_MINUTES = 350
 _CHECKER_GROUPS = set()
 _CHECKER_LOCK = threading.Lock()
 _CHECKER_INTERRUPTED = threading.Event()
+
+_TLC_PORTS = set()
+_TLC_PORT_LOCK = threading.Lock()
+
+
+@contextmanager
+def tlc_endpoint():
+    # Quint starts its own Apalache server. Close the probe before Quint binds,
+    # but keep the port assigned to this run until the checker exits.
+    dualstack = socket.has_dualstack_ipv6()
+    family, host = (socket.AF_INET6, '::') if dualstack else (socket.AF_INET, '0.0.0.0')
+    with _TLC_PORT_LOCK:
+        while True:
+            with socket.socket(family, socket.SOCK_STREAM) as probe:
+                if dualstack:
+                    probe.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+                probe.bind((host, 0))
+                port = probe.getsockname()[1]
+                if port not in _TLC_PORTS:
+                    _TLC_PORTS.add(port)
+                    break
+    try:
+        yield f'--server-endpoint=localhost:{port}'
+    finally:
+        with _TLC_PORT_LOCK:
+            _TLC_PORTS.remove(port)
 
 
 class UsageError(ValueError):
@@ -801,7 +828,7 @@ def axioms_verdict(output, theorem):
     return Verdict('PASS', f"{theorem} axioms: {', '.join(sorted(axioms)) or 'none'}")
 
 
-def go_verdict(output, expected, import_path):
+def go_verdict(output, expected, import_path, *, fuzz=False):
     """Read top-level end events and their frames, not a build failure or a test's own text."""
     raw_events, events = [], []
     malformed = False
@@ -817,11 +844,11 @@ def go_verdict(output, expected, import_path):
             continue
         raw_events.append(line)
         events.append(event)
-    result = _go_verdict(output, events, expected, import_path, malformed)
+    result = _go_verdict(output, events, expected, import_path, malformed, fuzz=fuzz)
     return result, raw_events
 
 
-def _go_verdict(output, events, expected, import_path, malformed):
+def _go_verdict(output, events, expected, import_path, malformed, *, fuzz):
     if output.incomplete() or malformed:
         return noresult(output, 'Go did not complete a readable test run')
     if not expected:
@@ -846,8 +873,14 @@ def _go_verdict(output, events, expected, import_path, malformed):
             failed.append(name)
     if failed and events[-1]['Action'] == 'fail':
         trace = ''.join(e.get('Output', '') for e in events) + output.stderr
-        if re.search(r'model replay unavailable:|start lean model |write to model:|read from model:|model could not parse case |panic:|fatal error:', trace):
+        if re.search(r'model replay unavailable:|start lean model |write to model:|read from model:|'
+                     r'model could not parse case |fatal error:', trace):
             return Verdict('NORESULT', 'the comparison did not complete cleanly', trace)
+        if 'panic:' in trace:
+            target_panic = fuzz and any(
+                e.get('Test') in failed and re.search(r'(?m)^[ \t]*panic:', e.get('Output', '')) for e in events)
+            if not target_panic:
+                return Verdict('NORESULT', 'the comparison did not complete cleanly', trace)
         children = {e['Test'] for e in events if e['Action'] == 'fail' and
                     any(e.get('Test', '').startswith(name + '/') for name in failed)}
         return Verdict('FAIL', f'Go tests failed: {", ".join(sorted(children or failed))}', trace, True)
@@ -1148,6 +1181,10 @@ def go_run_pattern(test, fuzztime):
     return f"^{test['fuzz']}$" if fuzztime is not None else test['run']
 
 
+def fuzz_applies(test, fuzztime):
+    return fuzztime is not None and 'fuzz' in test
+
+
 def fuzz_corpus(output, import_path, target):
     cache_dir = Path(output.text.strip())
     if output.incomplete() or output.code != 0 or not cache_dir.is_absolute():
@@ -1156,6 +1193,24 @@ def fuzz_corpus(output, import_path, target):
     entries = [path.stat().st_size for path in directory.iterdir() if path.is_file()] if directory.is_dir() else []
     print(f'Go fuzz corpus: {directory} ({len(entries)} entries, {sum(entries)} bytes)', flush=True)
     return None
+
+
+def fuzz_inputs(directory):
+    return {p for p in directory.iterdir() if p.is_file() and not p.is_symlink()} if directory.is_dir() else set()
+
+
+def save_fuzz_inputs(verdict, inputs, report):
+    if not inputs:
+        return
+    try:
+        parent = report.parent.resolve() if report is not None else None
+        destination = Path(tempfile.mkdtemp(prefix='legion-models-fuzz-', dir=parent))
+        for path in sorted(inputs):
+            saved = destination / path.name
+            shutil.copyfile(path, saved)
+            verdict.detail += f'; failing fuzz input: {saved}'
+    except OSError as err:
+        verdict.detail += f'; could not save failing fuzz inputs: {one_line(err)}'
 
 
 def record_result(results, model, prop, check, verdict, backend, bounds='none', seed='none', *, elapsed=None):
@@ -1173,9 +1228,9 @@ def emit_result(results, row):
         print(verdict.trace.rstrip(), flush=True)
 
 
-def record_missing(results, model, props, stages, start):
+def record_missing(results, model, props, stages, start, *, fuzztime):
     ran = {(row.property, row.check) for row in results[start:] if not row.fault}
-    fuzz_tests = {test['name'] for test in model.get('go_tests', ()) if 'fuzz' in test}
+    fuzz_tests = {test['name'] for test in model.get('go_tests', ()) if fuzz_applies(test, fuzztime)}
     for prop in props:
         deciding = deciding_stages(prop)
         if deciding[-1] == 'exhaustive' and any((prop['name'], stage) in ran for stage in SEARCH_STAGES):
@@ -1234,8 +1289,12 @@ class QuintSearch:
             seed = self.runner.simulation_seed(self.bounds)
             opts = [*opts, f'--seed={seed}']
         cwd = tree / self.model['dir']
-        output = capture([self.runner.tools['QUINT'], *opts, '--verbosity=3', str(cwd / self.file),
-                          '--main', self.module, *flags], cwd, self.runner.env, timeout=timeout)
+        with tlc_endpoint() if self.tlc else nullcontext() as endpoint:
+            if endpoint is not None:
+                opts = [*opts, endpoint]
+            output = capture([self.runner.tools['QUINT'], *opts, '--verbosity=3', str(cwd / self.file),
+                              '--main', self.module, *flags],
+                             cwd, self.runner.env, timeout=timeout)
         if not fault:
             self.runner.time_check(self.model, self.stage, output.elapsed, f'{kind} {self.limits}')
         return output, seed
@@ -1580,7 +1639,7 @@ class Runner:
         seeds, cases = self.go_inputs(model)
         for test in model.get('go_tests', []):
             targeted = [p for p in props if p.get('go_test') == test['name']]
-            if not targeted or (fuzztime is not None and 'fuzz' not in test):
+            if not targeted or (stage == 'fuzz' and not fuzz_applies(test, fuzztime)):
                 continue
             pattern = go_run_pattern(test, fuzztime)
             bounds = f'run={pattern}' + (f' cases={cases}' if cases is not None else '')
@@ -1667,12 +1726,16 @@ class Runner:
                 return problem, [], elapsed_seconds(*outputs)
             argv += ['-fuzz', pattern, '-fuzztime', fuzztime, '-timeout=0']
             timeout += duration_nanoseconds(fuzztime) / NS_PER_SECOND
+            corpus = mod / test['package'] / 'testdata/fuzz' / test['fuzz']
+            original = fuzz_inputs(corpus)
         output = capture([*argv, package], mod, env, timeout=timeout, split_stderr=True)
-        verdict, events = go_verdict(output, expected, import_path)
+        verdict, events = go_verdict(output, expected, import_path, fuzz=fuzztime is not None)
+        if fuzztime is not None and verdict.status != 'PASS':
+            save_fuzz_inputs(verdict, fuzz_inputs(corpus) - original, self.args.report)
         return verdict, events, elapsed_seconds(*outputs, output)
 
     def go_inputs(self, model):
-        depth = model.get('depths', {}).get(self.depth, {})
+        depth = model['depths'][self.depth]
         seeds = ','.join(str(seed_value(seed)) for seed in depth.get('seeds', ()))
         return seeds, depth.get('cases')
 
@@ -1689,15 +1752,16 @@ class Runner:
 
     def model(self, model, props, stages, tools_error=None):
         start = len(self.results)
-        go_prop = any('go_test' in p for p in props)
-        go = 'go-tests' in stages and go_prop
+        go_tests = {p['go_test'] for p in props if 'go_test' in p}
+        go = 'go-tests' in stages and bool(go_tests)
         fuzztime = None
-        if model['kind'] == 'lean' and 'fuzz' in stages and go_prop:
+        if model['kind'] == 'lean' and 'fuzz' in stages and go_tests:
             fuzztime = run_depth(model, self.args).get('fuzz')
+        fuzz = any(fuzz_applies(test, fuzztime) and test['name'] in go_tests for test in model.get('go_tests', ()))
         axioms = 'axioms' in stages and any('theorem' in p for p in props)
         check, backend = 'setup', PIPELINE_BACKEND
         try:
-            if tools_error is not None and model['kind'] == 'quint':
+            if tools_error is not None:
                 check, backend = 'tools', 'ci-tools manifest'
                 raise tools_error
             tasks = {}
@@ -1709,12 +1773,12 @@ class Runner:
                 if set(SEARCH_STAGES).intersection(stages) and any('go_test' not in p for p in props):
                     with self.tree(model) as tree:
                         tlc_workers = self.quint(model, props, stages, depth, tree, tasks=tasks)
-            lean = model['kind'] == 'lean' and ('build' in stages or axioms or go or fuzztime is not None)
+            lean = model['kind'] == 'lean' and ('build' in stages or axioms or go or fuzz)
             with self.tree(model, lean=True, axioms=axioms) if lean else nullcontext(None) as tree:
                 exe = self.lean(model, props, stages, tree, tasks) if lean else None
                 if go:
                     self.go_tests(model, props, exe, tree, tasks)
-                if fuzztime is not None:
+                if fuzz:
                     self.go_tests(model, props, exe, tree, tasks, fuzztime=fuzztime)
                 self.run_faults(model, tasks, tlc_workers=tlc_workers)
         except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as err:
@@ -1722,7 +1786,7 @@ class Runner:
         if len(self.results) == start:
             self.record(model, None, 'selection', Verdict('NORESULT', 'no selected check ran at this depth'),
                         PIPELINE_BACKEND)
-        record_missing(self.results, model, props, stages, start)
+        record_missing(self.results, model, props, stages, start, fuzztime=fuzztime)
 
 
 def tools_dir():
