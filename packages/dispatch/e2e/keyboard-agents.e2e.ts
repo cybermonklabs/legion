@@ -1,3 +1,4 @@
+import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import {
   agentRow,
   issueListOf,
@@ -16,15 +17,89 @@ import {
 import { createMessage } from "./api";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import { onBody } from "./keyboard-issue";
+import { frontLiveView } from "./live-views";
 import { refPicker } from "./ref-picker";
-import { holdPosts, pasteFile, refusePosts, WRITE_REFUSED_TEXT } from "./sends";
-import { expect, test } from "./test";
+import { holdPosts, navigateInApp, pasteFile, refusePosts, WRITE_REFUSED_TEXT } from "./sends";
+import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
 /** How often the page of a row that ends a session under the reader reads the agent list
  *  (`pollAgentListEvery`): the page sees the session's end at its next read, rather than at the
  *  shell's 15 s one. */
 const ROW_POLL_MS = 500;
+
+/** What the Planner's live view sends in the rows that need a send of the session's in the
+ *  Planner's row that the row's own composer did not make. */
+const LIVE_VIEW_SEND = "Status of the release notes, please";
+
+/** The Planner's live-view send that `lateLiveViewSend` holds out, and the sends behind it. */
+interface LateLiveViewSend {
+  /** Lets the live view's send through to Dispatch, which takes its next attempt, a second on. */
+  readonly admit: () => void;
+  /** How many of the session's other sends have reached the route, where each is held. */
+  readonly held: () => number;
+  /** Lets every held send through to Dispatch. */
+  readonly release: () => void;
+}
+
+/**
+ * Sends `LIVE_VIEW_SEND` from the Planner's live view, leaves it late, and goes back to the Agents
+ * page within the app, so the send stays the page's: the Planner's row, once open, draws it as a
+ * turn of its own with its own Stop trying, as it draws every message to the session that its own
+ * composer did not send. Dispatch answers that send as one its database is too busy to take,
+ * `503 DATABASE_BUSY` with `Retry-After: 1`, until `admit`, so the page tries it again each second
+ * under its key, and it is still being tried as the page's clock jumps past `SEND_DEADLINE_MS`.
+ * Every other send to the session waits behind it, and is held at the route until `release`. The
+ * page's clock is installed here, before the page's first load.
+ */
+async function lateLiveViewSend(page: Page): Promise<LateLiveViewSend> {
+  let refusing = true;
+  let refused = 0;
+  let held = 0;
+  const { promise: released, resolve: release } = Promise.withResolvers<void>();
+  await page.route(`**/api/v1/agents/${plannerSession.session_id}/messages`, async (route) => {
+    const request = route.request();
+    if (request.method() !== "POST") return route.fallback();
+    if (request.postDataJSON()?.body !== LIVE_VIEW_SEND) {
+      held += 1;
+      await released;
+      return route.fallback();
+    }
+    if (!refusing) return route.fallback();
+    refused += 1;
+    return route.fulfill({
+      headers: { "Retry-After": "1" },
+      json: { code: "DATABASE_BUSY", error: "the database is too busy to take this request" },
+      status: 503,
+    });
+  });
+  await page.clock.install();
+  await page.goto(`/agents/${plannerSession.session_id}/live`);
+  const view = frontLiveView(page);
+  const field = view.getByTestId("agent-composer").locator("textarea");
+  await field.fill(LIVE_VIEW_SEND);
+  await field.press("Enter");
+  await expect
+    .poll(() => refused, "the live view's send never reached the route")
+    .toBeGreaterThan(0);
+  await page.clock.fastForward(SEND_DEADLINE_MS + 1);
+  await expect(
+    view.getByTestId("agent-send-held").getByRole("button", { exact: true, name: "Stop trying" }),
+    "the live view's send is not late past its deadline"
+  ).toBeVisible();
+  // The focus leaves the live view's field, so the keys a row presses next reach the Agents page
+  // and not a field of the live view, which the page may keep mounted behind it.
+  await field.blur();
+  await navigateInApp(page, "/agents");
+  await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
+  return {
+    admit: () => {
+      refusing = false;
+    },
+    held: () => held,
+    release,
+  };
+}
 
 test.describe("agents page", () => {
   // @pr: The Agents page's keyboard surface: j/k over the rows, Enter into the composer, i into the issue picker, x to select and Shift+P to pin.
@@ -266,6 +341,67 @@ test.describe("agents page", () => {
       await expect(reviewer).toHaveCount(0);
       await expect
         .poll(() => onBody(page), "the Reviewer's row went and the focus did not fall to the body")
+        .toBe(true);
+      const offsets = await scrollOffsets(page);
+      const before = await offsets();
+
+      release();
+      // The issues have landed, which is when the list decides whether to take the focus.
+      await expect(issueOption(planner, "CORE-1")).toBeVisible();
+      await expectStillOnBody(page, offsets, before, "the Issue list answered");
+      await expect(issueSearchIn(planner)).toHaveCount(1);
+      await expect(issueSearchIn(planner)).not.toBeFocused();
+    } finally {
+      await context.close();
+    }
+  });
+
+  // The Issue list's open watches the places it leaves the focus in - the row itself, the toggle
+  // and the list - and not every control the row draws, which holds the session's other sends with
+  // controls of their own. Here a send of the session's from its live view is out past its
+  // deadline, so the Planner's row draws it with its own Stop trying, and the reader moves to that
+  // Stop trying while the list is loading. The send then lands by itself and its turn leaves, which
+  // drops the focus to the body, where the list answering leaves it, scrolling nothing. An open
+  // that took every control of the row for its own place would pull the reader into its text box.
+  // SLOW(>=2s): the live view's load and its send's refused attempts before the Agents page's, and
+  // the attempt after `admit`, which the page makes a second after the last refusal
+  // (`Retry-After: 1`) on its own clock, running at the wall clock's pace around the jump.
+  test("an issue list that answers after another send's turn took away the control the reader moved to leaves the focus on the body", async ({
+    browser,
+  }) => {
+    await seedAgents();
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      const sends = await lateLiveViewSend(page);
+      const { promise: held, resolve: release } = Promise.withResolvers<void>();
+      await page.route("**/api/v1/issues?*", async (route) => {
+        await held;
+        return route.fallback();
+      });
+      const planner = agentRow(page, plannerSession.session_id);
+      await expect(planner).toBeVisible();
+
+      await page.keyboard.press("j");
+      await expect(planner).toBeFocused();
+      await page.keyboard.press("i");
+      await expect(planner.getByRole("button", { name: "Choose issue" })).toHaveAttribute(
+        "aria-expanded",
+        "true"
+      );
+      await expect(planner).toBeFocused();
+      const other = planner.getByTestId("agent-send-held");
+      const stop = other.getByRole("button", { exact: true, name: "Stop trying" });
+      await expect(stop, "the row draws no Stop trying for the live view's send").toBeVisible();
+
+      // While the list is loading the reader moves to that Stop trying, and the live view's send
+      // then lands by itself.
+      await stop.focus();
+      await expect(stop).toBeFocused();
+      sends.admit();
+      await expect(other, "the live view's send did not land and leave the row").toHaveCount(0);
+      await expect
+        .poll(() => onBody(page), "the send's turn went and the focus did not fall to the body")
         .toBe(true);
       const offsets = await scrollOffsets(page);
       const before = await offsets();
@@ -951,6 +1087,69 @@ test.describe("agents page", () => {
       // The composer clears only once the server has taken the message.
       await expect(composer).toHaveValue("");
       await expectStillOnBody(page, offsets, before, "the send landed");
+      await expect(composer).not.toBeFocused();
+    } finally {
+      await context.close();
+    }
+  });
+
+  // A send's watch is of its own composer's form, not of the whole box the composer stands in,
+  // which draws the session's other sends too, each with controls of its own. Here a send of the
+  // session's from its live view is out past its deadline, so the Planner's row draws it with its
+  // own Stop trying; the reader sends from the row's composer, a send that waits behind it, and
+  // moves to that Stop trying. The live view's send then lands by itself and its turn leaves, which
+  // drops the focus to the body, and the row's own send landing after it leaves the focus there,
+  // scrolling nothing. A send that watched the whole box would put the focus back in the composer.
+  // SLOW(>=2s): the live view's load and its send's refused attempts before the Agents page's, and
+  // the attempt after `admit`, which the page makes a second after the last refusal
+  // (`Retry-After: 1`) on its own clock, running at the wall clock's pace around the jump.
+  test("a send that lands after another send's turn took away the control the reader moved to leaves the focus on the body", async ({
+    browser,
+  }) => {
+    await seedAgents();
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      const sends = await lateLiveViewSend(page);
+      const planner = agentRow(page, plannerSession.session_id);
+      await expect(planner).toBeVisible();
+
+      await page.keyboard.press("j");
+      await expect(planner).toBeFocused();
+      await page.keyboard.press("Enter");
+      const composer = planner.getByRole("textbox", { name: "Comment" });
+      await expect(composer).toBeFocused();
+      const other = planner.getByTestId("agent-send-held");
+      const stop = other.getByRole("button", { exact: true, name: "Stop trying" });
+      await expect(stop, "the row draws no Stop trying for the live view's send").toBeVisible();
+
+      // The row's send waits behind the live view's, its fieldset held, and the focus stays in the
+      // field it went from.
+      await page.keyboard.type("Ship it");
+      await page.keyboard.press("Control+Enter");
+      await expect(composer.locator("xpath=ancestor::fieldset[1]")).toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
+      await expect(composer).toBeFocused();
+
+      // While it waits the reader moves to the live view's send's Stop trying, and that send then
+      // lands by itself, which lets the row's send go out.
+      await stop.focus();
+      await expect(stop).toBeFocused();
+      sends.admit();
+      await expect(other, "the live view's send did not land and leave the row").toHaveCount(0);
+      await expect
+        .poll(() => onBody(page), "the send's turn went and the focus did not fall to the body")
+        .toBe(true);
+      await expect.poll(sends.held, "the row's send did not go out behind the live view's").toBe(1);
+      const offsets = await scrollOffsets(page);
+      const before = await offsets();
+
+      sends.release();
+      // The composer clears only once the server has taken the message.
+      await expect(composer).toHaveValue("");
+      await expectStillOnBody(page, offsets, before, "the row's send landed");
       await expect(composer).not.toBeFocused();
     } finally {
       await context.close();
