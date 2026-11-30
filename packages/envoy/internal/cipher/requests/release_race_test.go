@@ -215,7 +215,20 @@ func TestAReleaseInFlightLeavesItsPodToTakeItsClaimsHandOver(t *testing.T) {
 					release, err := m.Values(ctx, bGrant, b, ReleaseCall{})
 					released <- answer{len(release.Values), err}
 				}()
-				storetest.AwaitLockWaiters(t, m.Store.Pool, writer, 1)
+				// A release that answers without waiting is a release that took no lock on the row,
+				// and this fails at once rather than waiting for a waiter that never comes.
+				pid := writer.Conn().PgConn().PID()
+				var early answer
+				if waiting := testwait.Until(t, "pod B's release to wait behind its grant's writer, or answer", func() (bool, bool) {
+					select {
+					case early = <-released:
+						return false, true
+					default:
+					}
+					return true, len(storetest.LockWaitersBehind(t, m.Store.Pool, pid)) > 0
+				}); !waiting {
+					t.Fatalf("pod B's release answered %d values, %v while its grant's writer held the row; want it to wait in its last check", early.values, early.err)
+				}
 			}
 			ended, err := (&enroll.Service{Store: m.Store}).EndLapsed(ctx)
 			if err != nil || len(ended) != 1 || ended[0].ID != a || ended[0].Dormant || ended[0].HandedTo != b {

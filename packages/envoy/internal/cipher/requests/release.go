@@ -429,15 +429,16 @@ func releasedNames(read []releasedName) []string {
 // every end of the enrollment holding it takes the row (enroll's endEnrollment). Only then does a
 // statement of its own read that the grant is unrevoked, unexpired and still held by the
 // enrollment checkRelease read, and that the enrollment is unrevoked and its lease live
-// (enrollment_lease_live). So a revoke, an end of the enrollment, a lapsed lease or an adoption
-// that committed during the reads, or that commits while the lock is waited on, answers
-// ErrGrantNotLive and writes no row, and the caller gives back what it minted; one that comes
-// after the lock waits for this commit. The grant's expiry is compared with clock_timestamp(), the
-// statement's own moment, not now(), the transaction's start, so a grant that expires while the
-// lock is waited on is not released either. It locks no enrollment row: an end of a claim's pod
-// hands what it held to a live pod of the claim that no other transaction holds (enroll's
-// handOver), and a pod in the middle of a release must stay one it can hand to. The line follows
-// the commit, so a release whose row or commit failed logs nothing.
+// (enrollment_lease_live). So a revoke, an end of the enrollment or an adoption that committed
+// during the reads, or that commits while the lock is waited on, and a lease that lapsed during the
+// reads, answers ErrGrantNotLive and writes no row, and the caller gives back what it minted; a
+// writer that comes after the lock waits for this commit. enrollment_lease_live measures the lease
+// from now(), the transaction's start, so a lease that lapses only during the lock wait is not
+// caught. The grant's expiry is compared with clock_timestamp(), the statement's own moment, so a
+// grant that expires while the lock is waited on is not released. It locks no enrollment row: an
+// end of a claim's pod hands what it held to a live pod of the claim that no other transaction
+// holds (enroll's handOver), and a pod in the middle of a release must stay one it can hand to.
+// The line follows the commit, so a release whose row or commit failed logs nothing.
 func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse) error {
 	fields := use.recorded(checked.reason)
 	detail := make(auditDetail, len(fields))
