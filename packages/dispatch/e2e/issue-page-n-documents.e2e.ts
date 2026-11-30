@@ -66,6 +66,7 @@ import {
   userHeaders,
   withOpenedAsk,
 } from "./api";
+import { DOCUMENT_OPENINGS, type OpeningWay } from "./document-openings";
 import { nextFrames } from "./frames";
 import {
   type BaselineSeed,
@@ -147,7 +148,6 @@ import {
   type AddressSeed,
   assertNoSidewaysScroll,
   chromeTexts,
-  DOCUMENT_OPENINGS,
   dashboardView,
   documentLink,
   documentRow,
@@ -3738,8 +3738,9 @@ test("every way a document opens but a chip's makes Documents the active control
       await naming.getByRole("button", { name: /^Save/u }).click();
     };
     // Each way of INV-10 taken as the reader takes it, answering the address Escape on
-    // Documents' list returns to.
-    const takes: Readonly<Record<number, () => Promise<string>>> = {
+    // Documents' list returns to: one for each way of the shared list, by its number, which the
+    // typecheck holds to that list (`OpeningWay`).
+    const takes: Readonly<Record<OpeningWay, () => Promise<string>>> = {
       1: async () => {
         await underSpec();
         await openDocuments(page);
@@ -3876,9 +3877,10 @@ test("every way a document opens but a chip's makes Documents the active control
         return `${spec}?v=1`;
       },
     };
-    for (const { back, name, way } of DOCUMENT_OPENINGS) {
+    for (const opening of DOCUMENT_OPENINGS) {
+      const { back, name, way } = opening;
       const where = `INV-10's (${way}), ${name}, at ${size.width} px`;
-      if (back === "chip") {
+      if (opening.back === "chip") {
         await underSpec();
         const chip = statement.locator(`a[data-row-chip][href="${notes}"]`);
         await chip.click();
@@ -3898,9 +3900,7 @@ test("every way a document opens but a chip's makes Documents the active control
         await expect(chip, `${where}: Escape leaves the focus off the chip`).toBeFocused();
         continue;
       }
-      const take = takes[way];
-      if (take === undefined) throw new Error(`the row takes no way numbered ${way}`);
-      const taken = await take();
+      const taken = await takes[opening.way]();
       await expect(
         openedArtifact(page),
         `${where} opens no document in place of the outline`

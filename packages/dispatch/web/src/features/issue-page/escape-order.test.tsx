@@ -12,7 +12,11 @@ import {
   useState,
 } from "react";
 import { Link, MemoryRouter, useLocation, useNavigate, useNavigationType } from "react-router-dom";
-
+import {
+  DOCUMENT_OPENINGS,
+  type OpeningBack,
+  type OpeningWay,
+} from "../../../../e2e/document-openings";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { nextFrame } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -193,20 +197,22 @@ function PaintProbe(): null {
  *  references" opens the notes. */
 const PLAN_ADDRESS = buildIssuePath({ key: KEY, kind: "artifact", slug: PLAN_DOCUMENT.slug });
 
-/** INV-10's ways of opening a document whose link stands in Details (`DOCUMENT_OPENINGS` in
- *  `e2e/issue-page-n-documents.ts`), by the number the list gives each and the name the case
- *  presses its link by: part M's "What references this row" (3), part H's files (4), the
- *  history's file link (5), a comment card's "View original text" (6), the Legion block's
- *  "Waits on a person" (8) and the history's line of a document made or renamed (12). Each is a
- *  link to the document drawn in place, as its own part draws it. */
-const IN_DETAILS = {
+/** The ways of INV-10 whose link stands in Details (`DOCUMENT_OPENINGS`), by their number. */
+type DetailsWay = Extract<(typeof DOCUMENT_OPENINGS)[number], { readonly inDetails: true }>["way"];
+
+/** The name the case presses each of INV-10's ways whose link stands in Details by: part M's
+ *  "What references this row" (3), part H's files (4), the history's file link (5), a comment
+ *  card's "View original text" (6), the Legion block's "Waits on a person" (8) and the history's
+ *  line of a document made or renamed (12). Each is a link to the document drawn in place, as
+ *  its own part draws it; the typecheck holds the names to the list's ways. */
+const IN_DETAILS: Readonly<Record<DetailsWay, string>> = {
   3: "The notes, in what references this row",
   4: "The notes, in Details' files",
   5: "The notes, in the history's file link",
   6: "The notes' original text, in a comment card",
   8: "The notes, the gate a Legion wait names",
   12: "The notes, in the history's line of a document made",
-} as const;
+};
 
 /** The plan, in Details' "What references this row", which (7) opens first. */
 const PLAN_IN_DETAILS = "The plan, in what references this row";
@@ -757,31 +763,45 @@ async function openFromDetails(user: UserEvent): Promise<void> {
   await screen.findByRole("heading", { name: NOTES.name });
 }
 
-/** One of INV-10's ways of opening a document in place of the outline as the case takes it: the
- *  number `DOCUMENT_OPENINGS` gives it, the address the page is loaded at, how the reader opens
- *  the document there, the address and the name of what it opens, and the address the way was
- *  taken at, where Escape on Documents' list returns, with the control that is on there. */
-interface Opening {
-  readonly back: string;
+/** How the case takes one of INV-10's ways (`DOCUMENT_OPENINGS` of `e2e/document-openings.ts`):
+ *  the address the page is loaded at, how the reader opens the document there, the address and
+ *  the name of what it opens, and the address the way was taken at, where Escape on Documents'
+ *  list returns. */
+interface Take {
+  readonly at: string;
   readonly from: string;
   readonly name: string;
-  readonly on: string;
   readonly open: (user: UserEvent) => Promise<void>;
   readonly opens: string;
-  readonly way: number;
 }
 
 /** The notes' version 1, which (9) and (11) open. */
 const NOTES_AT_ONE = `${NOTES_ADDRESS}?v=1`;
 
-/** INV-10's ways (1) to (13), every way but a chip's. */
-const OPENINGS: readonly Opening[] = [
-  // A row of Documents' list, the list opened by pressing Documents under the Spec view.
-  {
-    back: SPEC_VIEW,
+/** The spec's own address, which draws it as a document. */
+const SPEC_DOCUMENT = buildIssuePath({ key: KEY, kind: "artifact", slug: SPEC_SLUG });
+
+/** A way whose link stands in Details, pressed over the Spec view. */
+function overSpec(way: DetailsWay): Take {
+  return {
+    at: SPEC_VIEW,
     from: SPEC_VIEW,
     name: NOTES.name,
-    on: PRESET_NAMES.spec,
+    open: async (user) => {
+      await user.click(await screen.findByRole("link", { name: IN_DETAILS[way] }));
+    },
+    opens: NOTES_ADDRESS,
+  };
+}
+
+/** How the case takes each of INV-10's ways but a chip's, by its number in the shared list: the
+ *  typecheck holds it to one take for each such way of that list and for no other. */
+const TAKES: Readonly<Record<OpeningWay, Take>> = {
+  // A row of Documents' list, the list opened by pressing Documents under the Spec view.
+  1: {
+    at: SPEC_VIEW,
+    from: SPEC_VIEW,
+    name: NOTES.name,
     open: async (user) => {
       await user.click(screen.getByRole("button", { name: PRESET_NAMES.documents }));
       await waitFor(() => expect(address()).toBe(DOCUMENTS));
@@ -790,68 +810,62 @@ const OPENINGS: readonly Opening[] = [
       await user.click(notes);
     },
     opens: NOTES_ADDRESS,
-    way: 1,
   },
   // A cold load of the document's address.
-  {
-    back: CONVERSATION,
+  2: {
+    at: CONVERSATION,
     from: NOTES_ADDRESS,
     name: NOTES.name,
-    on: PRESET_NAMES.conversation,
     open: async () => {},
     opens: NOTES_ADDRESS,
-    way: 2,
   },
-  // Each link in Details, pressed over the Spec view.
-  ...([3, 4, 5, 6, 8, 12] as const).map(
-    (way): Opening => ({
-      back: SPEC_VIEW,
-      from: SPEC_VIEW,
-      name: NOTES.name,
-      on: PRESET_NAMES.spec,
-      open: async (user) => {
-        await user.click(await screen.findByRole("link", { name: IN_DETAILS[way] }));
-      },
-      opens: NOTES_ADDRESS,
-      way,
-    })
-  ),
+  3: overSpec(3),
+  4: overSpec(4),
+  5: overSpec(5),
+  // A comment card stands in Details beside the document its comment quotes: the spec, opened
+  // as a document, whose address the way was taken at.
+  6: {
+    at: SPEC_DOCUMENT,
+    from: SPEC_DOCUMENT,
+    name: NOTES.name,
+    open: async (user) => {
+      await screen.findByRole("heading", { name: SPEC_SLUG });
+      await user.click(await screen.findByRole("link", { name: IN_DETAILS[6] }));
+    },
+    opens: NOTES_ADDRESS,
+  },
   // The plan's "what it references", the plan opened from Details over the Spec view: the way
   // was taken at the plan.
-  {
-    back: PLAN_ADDRESS,
+  7: {
+    at: PLAN_ADDRESS,
     from: SPEC_VIEW,
     name: NOTES.name,
-    on: PRESET_NAMES.documents,
     open: async (user) => {
       await user.click(await screen.findByRole("link", { name: PLAN_IN_DETAILS }));
       await screen.findByRole("heading", { name: PLAN_DOCUMENT.name });
       await user.click(screen.getByRole("link", { name: IN_THE_PLAN }));
     },
     opens: NOTES_ADDRESS,
-    way: 7,
   },
+  8: overSpec(8),
   // A version picked in the version control of the notes, opened from Details over the Spec
   // view.
-  {
-    back: SPEC_VIEW,
+  9: {
+    at: SPEC_VIEW,
     from: SPEC_VIEW,
     name: NOTES.name,
-    on: PRESET_NAMES.spec,
     open: async (user) => {
       await openFromDetails(user);
       await pickNotesVersion(user);
     },
     opens: NOTES_AT_ONE,
-    way: 9,
   },
   // A version named in the notes' own editor, which opens it, the notes opened from Details
   // over the Spec view.
-  {
-    back: SPEC_VIEW,
+  10: {
+    at: SPEC_VIEW,
     from: SPEC_VIEW,
     name: NOTES.name,
-    on: PRESET_NAMES.spec,
     open: async (user) => {
       restoreReads.push(
         spyOn(api, "createArtifactVersion").mockResolvedValue({ ...NOTES_VERSION, number: 2 })
@@ -870,61 +884,86 @@ const OPENINGS: readonly Opening[] = [
       await user.click(within(dialog).getByRole("button", { name: "Save" }));
     },
     opens: `${NOTES_ADDRESS}?v=2`,
-    way: 10,
   },
   // A version picked in the document a row of the Spec view is edited in.
-  {
-    back: SPEC_VIEW,
+  11: {
+    at: SPEC_VIEW,
     from: SPEC_VIEW,
     name: NOTES.name,
-    on: PRESET_NAMES.spec,
     open: async (user) => {
       await user.click(screen.getByRole("button", { name: EDITED_PICK }));
     },
     opens: NOTES_AT_ONE,
-    way: 11,
   },
+  12: overSpec(12),
   // The comparison of the Spec view's version control, at a pinned version.
-  {
-    back: `${SPEC_VIEW}?v=1`,
+  13: {
+    at: `${SPEC_VIEW}?v=1`,
     from: `${SPEC_VIEW}?v=1`,
     name: SPEC_SLUG,
-    on: PRESET_NAMES.spec,
     open: async (user) => {
       const control = await openVersionPanel(user);
       await user.click(
         within(control).getByRole("button", { name: CONTROL_LABELS.diff_vs_current })
       );
     },
-    opens: `${buildIssuePath({ key: KEY, kind: "artifact", slug: SPEC_SLUG })}?v=1`,
-    way: 13,
+    opens: `${SPEC_DOCUMENT}?v=1`,
   },
-];
-
-/** What each of INV-10's ways (1) to (13) is, as the case names its row. */
-const TAKEN: Readonly<Record<number, string>> = {
-  1: "a row of Documents' list",
-  2: "a cold load of the document's address",
-  3: "Details' What references this row",
-  4: "Details' files",
-  5: "the history's file link",
-  6: "a comment card's View original text",
-  7: "an opened document's what it references",
-  8: "the Legion block's Waits on a person",
-  9: "a version picked in an opened document's version control",
-  10: "a version named in an opened document's editor",
-  11: "a version picked in a view's edited document",
-  12: "the history's line of a document made or renamed",
-  13: "the comparison of a view's version control",
 };
 
-// Part N's R1, R2 and R4 (spec version 112) over INV-10, one row per way: a document opened by
-// any way but a chip's is Documents', so Documents is the control on beside it and no Filter is
-// drawn; Escape closes it to Documents' list, and Escape on the list returns to the address the
-// way was taken at - the Spec view for each way taken there, Conversation after a cold load, and
-// the plan for the plan's "what it references".
-for (const { back, from, name, on, open, opens, way } of OPENINGS) {
-  test(`Escape from a document opened by any way but a chip's goes to Documents' list, and Escape on the list returns to the address it was opened from: INV-10's (${way}), ${TAKEN[way]}`, async () => {
+/** The control on where a way of the list was taken (`OpeningBack`): the view the case takes it
+ *  under, Spec; Conversation, after a cold load; Documents, beside the document its link stood
+ *  in. */
+const ON_AT: Readonly<Record<Exclude<OpeningBack, "chip">, string>> = {
+  conversation: PRESET_NAMES.conversation,
+  document: PRESET_NAMES.documents,
+  view: PRESET_NAMES.spec,
+};
+
+// Part N's R1, R2 and R4 (spec version 112) over INV-10, one row per way of the shared list,
+// named by it: a document opened by any way but a chip's is Documents', so Documents is the
+// control on beside it and no Filter is drawn; Escape closes it to Documents' list, and Escape on
+// the list returns to the address the way was taken at - the Spec view for each way taken there,
+// Conversation after a cold load, and the document the link stood in for a comment card's and
+// the plan's. A chip's document keeps the control that was on and draws its Filter, and Escape
+// returns to the chip's row with the focus on the chip.
+for (const opening of DOCUMENT_OPENINGS) {
+  const title = `INV-10's (${opening.way}), ${opening.name}`;
+  if (opening.back === "chip") {
+    test(`A document a chip opened keeps the control that was on, and Escape returns to the chip's row: ${title}`, async () => {
+      chipInHeadB();
+      const user = userEvent.setup();
+      const pressedAt = `/issues/${KEY}/conversation?comment=head-b`;
+      const view = drawPage(pressedAt);
+      try {
+        await user.click(await chipOf(view));
+        await waitFor(() => expect(address()).toBe(NOTES_ADDRESS));
+        await screen.findByRole("heading", { name: NOTES.name });
+        expectOn(
+          PRESET_NAMES.conversation,
+          "the chip's document turned the control that was on off"
+        );
+        expect(
+          document.querySelector(`[${WORDS_FILTER_ATTRIBUTE}]`),
+          "no Filter is drawn beside the chip's document"
+        ).not.toBeNull();
+        await focusOpenedDocument();
+        await escapeTo(user, pressedAt, "Escape does not return to the chip's row");
+        await waitFor(() =>
+          expect(
+            (document.activeElement as HTMLElement | null)?.matches(NOTES_CHIP),
+            "the focus is not on the chip"
+          ).toBe(true)
+        );
+      } finally {
+        view.unmount();
+      }
+    });
+    continue;
+  }
+  const { at, from, name, open, opens } = TAKES[opening.way];
+  const on = ON_AT[opening.back];
+  test(`Escape from a document opened by any way but a chip's goes to Documents' list, and Escape on the list returns to the address it was opened from: ${title}`, async () => {
     const user = userEvent.setup();
     const view = drawPage(from, { ways: true });
     try {
@@ -941,7 +980,7 @@ for (const { back, from, name, on, open, opens, way } of OPENINGS) {
       await listLinks();
       await user.keyboard("{Escape}");
       await waitFor(() =>
-        expect(address(), "Escape on the list does not return where the way was taken").toBe(back)
+        expect(address(), "Escape on the list does not return where the way was taken").toBe(at)
       );
       expectOn(on, `${on} is not the control on where the way was taken`);
     } finally {
@@ -1004,6 +1043,45 @@ test("Escape from a version picked in a document a chip opened returns to the ch
       expect(active?.matches(NOTES_CHIP), "the focus is not on the chip").toBe(true);
       expect(active?.closest(nodeRowSelectorOf("head-b"))).not.toBeNull();
     });
+  } finally {
+    view.unmount();
+  }
+});
+
+// Part N's R1 and R4: words typed in Filter beside a document a chip opened write the address in
+// place, a later location of the same document, which is the chip's document still
+// (`view-row-tools.tsx`' `useWriteWords` carries the chip's record to it): the control that was
+// on stays on, the box stays drawn with the words typed, and Escape returns to the chip's row.
+test("words typed in Filter beside a document a chip opened keep it the chip's: Documents stays off, the box keeps the words, and Escape returns to the chip's row", async () => {
+  chipInHeadB();
+  const user = userEvent.setup();
+  const pressedAt = `/issues/${KEY}/conversation?comment=head-b`;
+  const view = drawPage(pressedAt);
+  try {
+    await user.click(await chipOf(view));
+    await waitFor(() => expect(address()).toBe(NOTES_ADDRESS));
+    await screen.findByRole("heading", { name: NOTES.name });
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.filter }));
+    await waitFor(() => expect(box()).toHaveFocus());
+    await user.type(box(), WORDS);
+    await waitFor(() => expect(address()).toBe(`${NOTES_ADDRESS}?q=${WORDS}`));
+    expectOn(
+      PRESET_NAMES.conversation,
+      "the words typed turned the chip's document into Documents'"
+    );
+    expect(
+      screen.getByRole("button", { name: PRESET_NAMES.documents }),
+      "the words typed turned Documents on"
+    ).toHaveAttribute("aria-pressed", "false");
+    expect(box(), "the box does not keep the words typed").toHaveValue(WORDS);
+    await focusOpenedDocument();
+    await escapeTo(user, pressedAt, "Escape after the words does not return to the chip's row");
+    await waitFor(() =>
+      expect(
+        (document.activeElement as HTMLElement | null)?.matches(NOTES_CHIP),
+        "the focus is not on the chip"
+      ).toBe(true)
+    );
   } finally {
     view.unmount();
   }
