@@ -100,7 +100,7 @@ func claimCycleRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 // checkResultRefusals are the refusals a result's record and its dry run both answer before the
-// record writes (readResultRequest, checkResultInput.refusal), with more, the route's own, after them,
+// record writes (readResultRequest, checkResultInput.refusalFor), with more, the route's own, after them,
 // and those of a document the document service could not serve, since both read the check's
 // attributes out of the live document (resolveCheck, checkBlockAttributes).
 func checkResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
@@ -1053,7 +1053,9 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 // listIssueChecksV2 answers GET /api/v2/issues/{key}/checks: one page of the checks GET
 // /api/v1/issues/{key}/results reads (readIssueChecks), each check that compared with nothing for
 // want of anything to compare with naming which of the cases stopped it
-// (comparedNothingV2), and no result answering /api/v1's compatibility currency.
+// (comparedNothingV2), no result answering /api/v1's compatibility currency, and every result of a
+// check CI proves in results, the CI job's beside the derived ones, where /api/v1 moves the job's
+// to recorded_results (keepFieldsOlderCommandsRead).
 func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -1073,8 +1075,10 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// Each check's tree is filled in the row the read registered it in, so the rows are copied
-	// into the page's shape only once it is.
+	// Each result's observed text is registered for its tree once the read has replaced every
+	// check's results (registerObservedTrees), and each tree is filled in the row it was
+	// registered in, so the rows are copied into the page's shape only once it is.
+	registerObservedTrees(trees, read.Checks)
 	trees.resolve()
 	checks := make([]checkV2, len(read.Checks))
 	for index, check := range read.Checks {
@@ -1107,7 +1111,7 @@ func (s *server) recordIssueResultV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.recordCheckResultFrom(w, r, v2Body[checkResultInput](r))
+	s.recordCheckResultFrom(w, r, v2Body[checkResultInput](r), v2BodyBytes(r))
 }
 
 // dryRunIssueResultV2 answers POST /api/v2/issues/{key}/results/dry-run: the dry run POST
@@ -1116,7 +1120,7 @@ func (s *server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.dryRunCheckResultFrom(w, r, v2Body[checkResultInput](r))
+	s.dryRunCheckResultFrom(w, r, v2Body[checkResultInput](r), v2BodyBytes(r))
 }
 
 // listIssueSubscribersV2 answers GET /api/v2/issues/{key}/subscribers: one page of the sessions GET

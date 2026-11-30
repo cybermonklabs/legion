@@ -1,8 +1,6 @@
 // results_head_rule_rig_test.go is the Dispatch the tests of the head rule of a `before_merge`
 // check build (newHeadRuleRig): an issue of a repository whose Verification document holds one
-// check, k1, read through a GitHub that holds every commit. The tests hold the route's answer as
-// cybermonklabs/legion#4230 writes it, and the rig is made of helpers its earlier rounds hold too,
-// so each test builds at a commit before the rule and fails there on its own assertion.
+// check, k1, read through a GitHub that holds every commit.
 package api
 
 import (
@@ -12,14 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const (
-	// ciJobRepository is the repository of the rig's issue, the project's default repository.
-	ciJobRepository = "example-org/example-repo"
-	// ciJobCommit and ciJobHead are two commits of that repository, each the head of a pull
-	// request of the issue where a test writes one there.
-	ciJobCommit = "0123456789abcdef0123456789abcdef01234567"
-	ciJobHead   = "fedcba9876543210fedcba9876543210fedcba98"
-)
+// The rig's repository and the two commits of it that a test writes a pull request's head at are
+// ciJobRepository, ciJobCommit and ciJobHead, which ci_job_results_test.go declares for the CI
+// job's rig: one issue's repository and commits serve both rigs, and a test of either reads the
+// same three names.
 
 // headRuleVerification is the Verification document of the rig's issue: k1, a `before_merge`
 // check that no CI job proves.

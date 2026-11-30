@@ -158,13 +158,22 @@ func holdRole(t *testing.T, handler http.Handler, issue, role, session string) {
 	}
 }
 
+// readResults is issue's results read, as a person reads it, with each result a check CI proves
+// answers in recorded_results (keepFieldsOlderCommandsRead) put back into its results, newest
+// first, beside its derived ones: one list per check, as the server holds it.
 func readResults(t *testing.T, handler http.Handler, issue string) issueResults {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the results of %s: status=%d body=%s", issue, response.Code, response.Body.String())
 	}
-	return decodeBody[issueResults](t, response)
+	read := decodeBody[issueResults](t, response)
+	for index := range read.Checks {
+		check := &read.Checks[index]
+		check.Results = newestResultsFirst(append(check.Results, check.RecordedResults...))
+		check.RecordedResults = nil
+	}
+	return read
 }
 
 // checkOf is the check of the read with that block id.

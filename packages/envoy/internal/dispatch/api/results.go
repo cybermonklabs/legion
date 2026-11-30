@@ -14,7 +14,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/text/unicode/norm"
 
@@ -22,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -30,12 +30,15 @@ import (
 // results.go records and reads the results of an issue's checks. A check is a `check` block of
 // a Verification document, and a result says one run of it passed or failed, at one commit.
 // The record route takes a result for a check of the recording issue or of any issue above it
-// (refs.IssueAncestors) and appends `result.recorded` on the check's own issue. The read route
-// lists the checks of one issue's Verification document with every result recorded against
-// each, from any issue, newest first, and says what each check compared those results with: a
-// `before_merge` check is compared with the pull request heads of the check's own issue, so a
-// child's pull request answers for nothing against its parent's check. The comparison itself
-// is answered in results_comparison.go.
+// (refs.IssueAncestors) and appends `result.recorded` on the check's own issue: a role's result,
+// or, for a check CI proves, the result of the CI job its `ci_check` names, recorded with that
+// job's own results token (refuseResultOfAnotherRecorder). The read route lists the checks of
+// one issue's Verification document with every result recorded against each, from any issue,
+// newest first, and says what each check compared those results with: a `before_merge` check is
+// compared with the pull request heads of the check's own issue, so a child's pull request
+// answers for nothing against its parent's check. Who may record which result, and the row each
+// recorder's result becomes, is results_recorder.go's; the two tables the rows live in are
+// results_rows.go's; the comparison itself is answered in results_comparison.go.
 
 // checkResultRole bounds the role a request may still name: a word of a-z and -. The role is never
 // stored (resultRoleOf), and the answer echoes it (answerRole), so a role outside this bound is
@@ -58,12 +61,15 @@ const (
 const checkResultReadingRunes = 80
 
 // checkBlockRef is where one `check` block a result names lives: the issue whose Verification
-// document holds it, that document, and the block within it. The resolve settles it and nothing
-// moves it: a result is recorded against this block or against none.
+// document holds it, that document, and the block within it, with the block's canonical
+// reference, as the results read's ref of the check is written (text.FormatBlockRef): the check a
+// CI job's statement names. The resolve settles it and nothing moves it: a result is recorded
+// against this block or against none.
 type checkBlockRef struct {
 	IssueKey   string
 	ArtifactID string
 	BlockID    string
+	Ref        string
 }
 
 // indexedCheck is what document_blocks holds for one check block: the document version its
@@ -75,14 +81,16 @@ type indexedCheck struct {
 }
 
 // checkResolution is one reading of a check block: the attributes the write judges (its `when`,
-// run, negative control and ci_check) as one read of the live document found them, carried with
-// the indexed version and digest they were read against. They travel as one value because the
-// attributes in hand are the block's only while the index still holds that pair for the block,
-// which the write half re-reads under its locks and compares (recordResultUnderOwnerLocks): a
-// resolution the locks contradict is thrown away whole and made again, never patched in place.
+// run, negative control and ci_check) and the surface a CI job's row takes, as one read of the
+// live document found them, carried with the indexed version and digest they were read against.
+// They travel as one value because the attributes in hand are the block's only while the index
+// still holds that pair for the block, which the write half re-reads under its locks and compares
+// (recordResultUnderOwnerLocks): a resolution the locks contradict is thrown away whole and made
+// again, never patched in place.
 type checkResolution struct {
 	indexedCheck
 	Attributes docs.CheckAttributes
+	Surface    string
 }
 
 // resolvedCheck is one `check` block a result names, as a resolve found it: where it lives, and
@@ -93,11 +101,12 @@ type resolvedCheck struct {
 }
 
 // checkResultInput is the body POST /api/v1/issues/{key}/results and POST
-// /api/v2/issues/{key}/results take. Role is optional and never stored: the stored role is the one
-// the recording session holds on {key}, taken only from a credential that proves the session while
-// the project records proven sessions (resultRoleOf), and a named role only earns the answer's
-// notice, the count and the log line (answerRole). A later release refuses a body that names it
-// (dispatch://INFRA-3994).
+// /api/v2/issues/{key}/results take from a role. A CI job's results token, which only /api/v1
+// serves, sends the four members of ciJobResultInput alone (refusalFor). Role is optional and
+// never stored: the stored role is the one the recording session holds on {key}, taken only from a
+// credential that proves the session while the project records proven sessions (resultRoleOf),
+// and a named role only earns the answer's notice, the count and the log line (answerRole). A
+// later release refuses a body that names it (dispatch://INFRA-3994).
 type checkResultInput struct {
 	Actor           *model.Actor `json:"actor"`
 	Check           string       `json:"check" required:"true"`
@@ -134,8 +143,8 @@ type checkResultDryRun struct {
 // resultRequest is a result's body as the record and its dry run have judged it before anything
 // is written (readResultRequest): the input and its actor, the issue it is recorded on, the check
 // it names, the one repository the check's issue resolves to, the linked repository the commit is
-// taken to be of (refuseUnknownCommit, nil where it is taken to be repo's), and the rule the
-// pull-request body line keeps words by.
+// taken to be of (refuseUnknownCommit, nil where it is taken to be repo's), the rule the
+// pull-request body line keeps words by, and who records the result.
 type resultRequest struct {
 	issueKey         string
 	input            checkResultInput
@@ -144,6 +153,7 @@ type resultRequest struct {
 	repo             *string
 	linkedCommitRepo *string
 	words            lineWords
+	recorder         resultRecorder
 }
 
 // POST /api/v1/issues/{key}/results  (any authenticated actor)
@@ -153,19 +163,27 @@ type resultRequest struct {
 // issue. Such a result is no proof of the check, since it stands at a basis only at a head of
 // a pull request of the check's own issue (comparisonReader). The answer carries the stored
 // row and the pull-request body line it implies, so every writer writes one grammar.
+//
+// A CI job's results token (model.Credential.ResultsOnly) records here the result of a check CI
+// proves whose ci_check names the token's check run, and no other; every other caller records a
+// role's result, and none of a check CI proves (refuseResultOfAnotherRecorder).
 func (s *server) recordCheckResult(w http.ResponseWriter, r *http.Request) {
 	var input checkResultInput
-	if err := decodeJSON(r, &input); err != nil {
+	body, err := decodeJSONBody(r, &input)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.recordCheckResultFrom(w, r, input)
+	s.recordCheckResultFrom(w, r, input, body)
 }
 
 // recordCheckResultFrom is the record both versions of POST results make of the body each has
-// read.
-func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, input checkResultInput) {
-	request, ok := s.readResultRequest(w, r, input)
+// read: input, and body, the bytes it was decoded from, which the body of a CI job's result is
+// judged by (refusalFor). /api/v1 (recordCheckResult) decodes them itself (decodeJSONBody), and
+// /api/v2 (recordIssueResultV2) takes them from its decoder (v2Body, v2BodyBytes); from here on
+// the two record alike.
+func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, input checkResultInput, body []byte) {
+	request, ok := s.readResultRequest(w, r, input, body)
 	if !ok {
 		return
 	}
@@ -181,7 +199,7 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	// holds for it have not moved since, which the locked half re-reads and judges; the one
 	// re-read a moved pair needs runs there too, with every lock given back.
 	written, err := s.recordResultWithFreshWords(
-		r.Context(), request.issueKey, request.check, request.input, request.linkedCommitRepo, request.actor)
+		r.Context(), request.issueKey, request.check, request.input, request.linkedCommitRepo, request.actor, request.recorder)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -313,17 +331,19 @@ func resultRoleOf(ctx context.Context, q queryer, issueKey string, actor model.A
 // know and record the result.
 func (s *server) dryRunCheckResult(w http.ResponseWriter, r *http.Request) {
 	var input checkResultInput
-	if err := decodeJSON(r, &input); err != nil {
+	body, err := decodeJSONBody(r, &input)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.dryRunCheckResultFrom(w, r, input)
+	s.dryRunCheckResultFrom(w, r, input, body)
 }
 
-// dryRunCheckResultFrom is the dry run both versions of POST results/dry-run make of the body each
-// has read.
-func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, input checkResultInput) {
-	request, ok := s.readResultRequest(w, r, input)
+// dryRunCheckResultFrom is the dry run both versions of POST results/dry-run make of the body
+// each has read, read apart as recordCheckResultFrom's is: /api/v1 (dryRunCheckResult) through
+// decodeJSONBody, and /api/v2 (dryRunIssueResultV2) from its decoder.
+func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, input checkResultInput, body []byte) {
+	request, ok := s.readResultRequest(w, r, input, body)
 	if !ok {
 		return
 	}
@@ -345,20 +365,30 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	}, request.words)})
 }
 
-// readResultRequest judges a result's body, as the route's version decoded it, as far as the
-// record goes before it opens its transaction, for the record and its dry run alike. A refusal is
-// written to w and answers false.
-func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input checkResultInput) (resultRequest, bool) {
+// readResultRequest judges a result's body, input as the route's version decoded it and body the
+// bytes it was decoded from, as far as the record goes before it opens its transaction, for the
+// record and its dry run alike. A refusal is written to w and answers false.
+func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input checkResultInput, body []byte) (resultRequest, bool) {
 	refused := func(err error) (resultRequest, bool) {
 		s.writeHandlerError(w, r, err)
 		return resultRequest{}, false
 	}
+	// The credential decides which body the route takes, so it is read before the actor: a CI
+	// job's body that names an actor is refused for naming it, as each other field of a role's
+	// result is, rather than for the session it names. The caller is decided once a request
+	// (optionalActor), so requireActor below presents nothing again.
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return resultRequest{}, false
+	}
+	credential := caller.Credential
+	if err := input.refusalFor(credential, body); err != nil {
+		return refused(err)
+	}
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return resultRequest{}, false
-	}
-	if err := input.refusal(); err != nil {
-		return refused(err)
 	}
 	issueKey := r.PathValue("key")
 	pool, err := s.readyPool()
@@ -388,10 +418,29 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	if err := refuseUncoveredCheck(r.Context(), pool, callerProject, check.IssueKey, input.Check); err != nil {
 		return refused(err)
 	}
-	// A check CI proves takes no result from a role, refused here, before refuseUnknownCommit,
-	// so no GitHub read is spent on it.
-	if err := refuseCheckProvedByCI(r.Context(), pool, check); err != nil {
+	// A CI job's check run, read once and before the transaction opens for the reason the check
+	// is resolved there: it is a GitHub round trip, though the process keeps its answer, since a
+	// check run never changes its name or its commit (specCheckRun). Both refusals below read
+	// it, and the job's statement takes its name. The run's attempt and its principal are the
+	// token's run's own, read whole by the verifier (model.Credential.CI, oauthwire.ParseCIRun).
+	// Every other credential reads none.
+	recorder := resultRecorder{credential: credential}
+	if credential != nil && credential.ResultsOnly {
+		read, err := s.ciJobCheckRun(r.Context(), *credential.CI)
+		if err != nil {
+			return refused(err)
+		}
+		recorder.run = &read
+	}
+	// Refused here, before refuseUnknownCommit: a role's result for a check CI proves spends no
+	// GitHub read at all.
+	if err := s.refuseResultOfAnotherRecorder(r.Context(), pool, check, credential, recorder.run); err != nil {
 		return refused(err)
+	}
+	if credential != nil && credential.ResultsOnly {
+		if err := s.refuseBranchOfAnotherIssue(r.Context(), pool, issueKey, credential.CI.Repository, pushedBranch(*credential.CI)); err != nil {
+			return refused(err)
+		}
 	}
 
 	// The one repository the check's issue resolves to, read once for the refusal below of a
@@ -457,8 +506,17 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	}
 	return resultRequest{
 		issueKey: issueKey, input: input, actor: actor, check: check,
-		repo: checkRepo, linkedCommitRepo: linkedCommitRepo, words: words,
+		repo: checkRepo, linkedCommitRepo: linkedCommitRepo, words: words, recorder: recorder,
 	}, true
+}
+
+// resultRecorder is who records a result, as the route read it before its transaction opened:
+// the request's credential, and for a CI job's results token the check run its token names
+// (ciJobCheckRun). The run's attempt and principal are the credential's run's own
+// (model.Credential.CI). run is nil for every other credential, a role's.
+type resultRecorder struct {
+	credential *model.Credential
+	run        *githubapp.CheckRun
 }
 
 // refuseUncoveredCheck asks, for a result on a check of the issue checkIssue, whether the
@@ -533,10 +591,11 @@ type recordedCheckResult struct {
 //
 // linkedCommitRepo is what the row keeps as commit_repo (recordCheckResult): the linked
 // repository refuseUnknownCommit answered, or nil. A redo writes the same one, since it is the
-// commit's answer and no rewording of the check moves it.
+// commit's answer and no rewording of the check moves it. recorder is who records the result,
+// which a redo keeps too: the credential and its check run are the request's.
 func (s *server) recordResultWithFreshWords(
 	ctx context.Context, issueKey string, check resolvedCheck, input checkResultInput,
-	linkedCommitRepo *string, actor model.Actor,
+	linkedCommitRepo *string, actor model.Actor, recorder resultRecorder,
 ) (recordedCheckResult, error) {
 	refusal := errorf(apicode.CheckContended,
 		"check %s was reworded at each of %d attempts while this request waited to lock its issues, so nothing was recorded: read the check and retry",
@@ -554,15 +613,15 @@ func (s *server) recordResultWithFreshWords(
 				resolved = true
 				return check.checkResolution, nil
 			}
-			attributes, err := s.checkBlockAttributes(ctx, check.ArtifactID, check.BlockID)
+			attributes, surface, err := s.checkBlockAttributes(ctx, check.ArtifactID, check.BlockID)
 			if err != nil {
 				return checkResolution{}, err
 			}
-			return checkResolution{indexedCheck: locked, Attributes: attributes}, nil
+			return checkResolution{indexedCheck: locked, Attributes: attributes, Surface: surface}, nil
 		},
 		func(ctx context.Context, resolution checkResolution) (recordedCheckResult, error) {
 			written, found, err := s.recordResultUnderOwnerLocks(
-				ctx, issueKey, check.checkBlockRef, resolution, input, linkedCommitRepo, actor)
+				ctx, issueKey, check.checkBlockRef, resolution, input, linkedCommitRepo, actor, recorder)
 			locked = found
 			return written, err
 		},
@@ -579,7 +638,7 @@ func (s *server) recordResultWithFreshWords(
 // digest the locks found come back beside it, for the redo to read the words of.
 func (s *server) recordResultUnderOwnerLocks(
 	ctx context.Context, issueKey string, check checkBlockRef, resolved checkResolution,
-	input checkResultInput, linkedCommitRepo *string, actor model.Actor,
+	input checkResultInput, linkedCommitRepo *string, actor model.Actor, recorder resultRecorder,
 ) (recordedCheckResult, indexedCheck, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -613,11 +672,13 @@ func (s *server) recordResultUnderOwnerLocks(
 	if indexed != resolved.indexedCheck {
 		return recordedCheckResult{}, indexed, errStaleResolution
 	}
-	// Asked again under the locks: a document write can have given the block a ci_check since the
-	// resolve, and a result recorded since takes the block back from CI. Both are read in this
-	// transaction, so whichever of a racing result and a racing ci_check commits, every reader
-	// reads the block as one kind of check.
-	if err := refuseCheckProvedByCI(ctx, tx, resolvedCheck{checkBlockRef: check, checkResolution: resolved}); err != nil {
+	// Asked again under the locks, of the resolution those confirm: a document write can have
+	// given the block a ci_check, or named another job in it, since the resolve, and a role's
+	// result recorded since takes the block back from CI. Both are read in this transaction, so
+	// whichever of a racing result and a racing ci_check commits, every reader reads the block as
+	// one kind of check.
+	judged := resolvedCheck{checkBlockRef: check, checkResolution: resolved}
+	if err := s.refuseResultOfAnotherRecorder(ctx, tx, judged, recorder.credential, recorder.run); err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
 	// A closed issue takes a result only for a check that runs after the merge or on the default
@@ -631,25 +692,35 @@ func (s *server) recordResultUnderOwnerLocks(
 	if err := s.refuseResultScreenshots(ctx, tx, issueKey, check.IssueKey, input.Screenshots); err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
-	// The stored role is the one the session holds on the recording issue, taken only from a
-	// credential that proves the session while the issue's project records proven sessions. It is
-	// read under the issue's owner lock in the transaction that writes the row, so a read error
-	// stores nothing and no publication of the set lands between the read and the write.
-	role, err := resultRoleOf(ctx, tx, issueKey, actor)
-	if err != nil {
-		return recordedCheckResult{}, indexedCheck{}, err
+
+	var result model.CheckResult
+	var role resultRole
+	insert := insertCheckResult
+	if recorder.run != nil {
+		// The job's result and its event name the run alone: the person its results token
+		// carries is the broker's result entry, who ran no test (ciJobActor).
+		actor = ciJobActor(actor)
+		if actor.Project == nil {
+			// brokerTokenActor names the project of every token that names one, and a results
+			// token names one project, so this is Dispatch's own fault.
+			return recordedCheckResult{}, indexedCheck{}, errors.New("a results token's actor names no project")
+		}
+		result = ciJobCheckResult(input, judged, actor, *recorder.run, *recorder.credential.CI, issueKey)
+		insert = insertCIJobCheckResult
+		// The job's row holds ci, the producer its token proved, and no role a session holds.
+		role = resultRole{role: result.Role}
+	} else {
+		// The stored role is the one the session holds on the recording issue, taken only from a
+		// credential that proves the session while the issue's project records proven sessions.
+		// It is read under the issue's owner lock in the transaction that writes the row, so a
+		// read error stores nothing and no publication of the set lands between the read and the
+		// write.
+		if role, err = resultRoleOf(ctx, tx, issueKey, actor); err != nil {
+			return recordedCheckResult{}, indexedCheck{}, err
+		}
+		result = roleCheckResult(input, judged, actor, issueKey, role.role)
 	}
-	result := model.CheckResult{
-		ID: uuid.NewString(), IssueKey: issueKey, CheckIssueKey: check.IssueKey,
-		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID,
-		CheckVersion: resolved.Version, CheckSHA256: resolved.SHA256,
-		CheckSubject: resolved.Attributes.Subject, CheckProgram: resolved.Attributes.Program,
-		Role: role.role, Surface: input.Surface, Run: input.Run, Observed: input.Observed,
-		CommitSHA: input.Commit, CommitRepo: linkedCommitRepo, NegativeControl: input.NegativeControl,
-		Failed: input.Failed, Skipped: input.Skipped, Excluded: input.Excluded,
-		Verdict: input.Verdict, Screenshots: nonNilStrings(input.Screenshots),
-		Session: sessionOf(actor), Actor: actor,
-	}
+	result.CommitRepo = linkedCommitRepo
 	event, err := s.appendEvent(ctx, tx, issueOwner(check.IssueKey).event("result.recorded", actor, model.CheckResultEventPayload{
 		ResultID: result.ID, Issue: issueKey, CheckIssue: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID, CheckVersion: resolved.Version,
@@ -660,18 +731,13 @@ func (s *server) recordResultUnderOwnerLocks(
 	}
 	seq := int64(event.Seq)
 	result.EventSeq = &seq
-	if err := insertCheckResult(ctx, tx, &result); err != nil {
+	if err := insert(ctx, tx, &result); err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
-	return recordedCheckResult{
-		result: result,
-		event:  event,
-		check:  resolvedCheck{checkBlockRef: check, checkResolution: resolved},
-		role:   role,
-	}, indexed, nil
+	return recordedCheckResult{result: result, event: event, check: judged, role: role}, indexed, nil
 }
 
 // issueCheckResults is the body GET /api/v1/issues/{key}/results answers, and the read GET
@@ -692,10 +758,11 @@ type issueCheckResults struct {
 // and no error.
 //
 // A check CI proves carries `ci` too, read from GitHub at each open pull request head, or where
-// none is open at the final head of the merged one that merged last, and its results are the one
+// none is open at the final head of the merged one that merged last. Its results are the one
 // derived from the run its `ci_check` names at each head (deriveCIResults), each judged as a
-// recorded result is. A reader of one result of such a check finds the derived one by its id
-// (ci-run:<check run id>).
+// recorded result is, and its recorded_results each result a run of its CI job recorded (role
+// ci, branch set), newest first (keepFieldsOlderCommandsRead). A reader of one result of such a
+// check finds the derived one by its id (ci-run:<check run id>).
 //
 // ?at=<commit> replaces what every check is compared with by the one commit the reader names.
 // The only read of GitHub it leaves is the check runs of a check CI proves, read at each open pull
@@ -730,7 +797,14 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, atCut := asof.CutFrom(r.Context()); !atCut {
 		answerCompatibilityCurrency(body.Checks, at)
+		keepFieldsOlderCommandsRead(body.Checks)
 	}
+	// Each result's observed text is registered for its tree only here, once no check's results
+	// are copied any more: what is registered is a pointer into the row, and
+	// keepFieldsOlderCommandsRead copies the results of a check CI proves into new slices, results
+	// and recorded_results, so a tree registered before it would hold a pointer into the old row,
+	// which the answer no longer carries.
+	registerObservedTrees(trees, body.Checks)
 	trees.resolve()
 	WriteJSON(w, http.StatusOK, body)
 }
@@ -740,10 +814,13 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 // the read answer them, and the reader that compared them, which GET /api/v2/issues/{key}/checks
 // asks which kind of nothing a check that compared with nothing met (comparisonReader.repositoryOf).
 // An issue with no Verification document answers no check and a nil reader. trees is the
-// request's own reader of the checks' trees, nil for a caller that asked for none (checkBlocksIn);
-// the caller resolves it. At a cut it reads the checks of the Verification document's version
-// then (checkBlocksAtTheCut), reads nothing from GitHub, derives nothing and compares nothing,
-// and answers a nil reader (results_as_of.go).
+// request's own reader of the checks' trees, nil for a caller that asked for none (checkBlocksIn).
+// It registers the tree of no result's observed text, and a caller must call
+// registerObservedTrees itself once its own shaping is done, then resolve: what a registration
+// holds is a pointer into a result's row, so one made before a shaping that copies the rows
+// would hold a pointer into a row the answer no longer carries. At a cut it reads the checks of
+// the Verification document's version then (checkBlocksAtTheCut), reads nothing from GitHub,
+// derives nothing and compares nothing, and answers a nil reader (results_as_of.go).
 func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees *displayTreeReader) (issueCheckResults, *comparisonReader, error) {
 	artifact, held, err := s.verificationDocument(ctx, s.deps.Store.Pool, issueKey, "")
 	if err != nil {
@@ -796,13 +873,6 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 		}
 		reader.headCI = headCI
 	}
-	// Each result's observed text is registered for its tree once no check's results are replaced
-	// any more (deriveCIResults), since what is registered is a pointer into the row.
-	for index := range checks {
-		for result := range checks[index].Results {
-			trees.text(&checks[index].Results[result].ObservedTree, checks[index].Results[result].Observed)
-		}
-	}
 	if atCut {
 		checksAtTheCut(ctx, checks)
 	} else {
@@ -814,37 +884,43 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 	return body, reader, nil
 }
 
-// refusal is every refusal a result's own fields earn, before anything is read. The three counts
-// are each a non-negative number check_results keeps in an integer column, so a count past that
-// column (fitsIntegerColumn) is refused here, before the query that would fail to encode it.
-func (input checkResultInput) refusal() error {
-	if strings.TrimSpace(input.Check) == "" {
-		return errorf(apicode.ResultInput, "check names the check block the result proves")
-	}
-	if input.Role != "" && !checkResultRole.MatchString(input.Role) {
-		return errorf(apicode.ResultInput,
-			"role is optional, and Dispatch records the role that the session holds, not this one. A role this call names is at most 32 characters of a-z and -")
-	}
-	if input.Verdict != "pass" && input.Verdict != "fail" {
-		return errorf(apicode.ResultInput, "verdict is pass or fail")
-	}
-	if !resultCommitSHA.MatchString(input.Commit) {
-		return errorf(apicode.ResultInput, "commit is the 40-character lowercase hex commit the check ran at")
-	}
-	for _, count := range []struct {
-		name  string
-		cases int
-	}{{"failed", input.Failed}, {"skipped", input.Skipped}, {"excluded", input.Excluded}} {
-		if count.cases < 0 || !fitsIntegerColumn(count.cases) {
-			return errorf(apicode.ResultInput, "%s counts cases, from 0 to %d", count.name, maxIntegerColumn)
+// registerObservedTrees registers with trees the tree of the observed text of each result of
+// checks, in its results and in its recorded_results, for the caller to resolve. What it
+// registers is a pointer into each result's row (displayTreeReader.text), so a caller calls it
+// once the rows stand where its answer carries them: after readIssueChecks, whose deriveCIResults
+// replaces a check's results, and after any shaping of its own that copies them into new lists.
+func registerObservedTrees(trees *displayTreeReader, checks []model.CheckBlock) {
+	for index := range checks {
+		for result := range checks[index].Results {
+			trees.text(&checks[index].Results[result].ObservedTree, checks[index].Results[result].Observed)
+		}
+		for result := range checks[index].RecordedResults {
+			trees.text(&checks[index].RecordedResults[result].ObservedTree, checks[index].RecordedResults[result].Observed)
 		}
 	}
-	if input.Verdict == "pass" && (input.Failed > 0 || input.Skipped > 0 || input.Excluded > 0) {
-		return errorf(apicode.ResultContradicts,
-			"a pass counts no failed, skipped or excluded case; this one counts %d failed, %d skipped and %d excluded",
-			input.Failed, input.Skipped, input.Excluded)
+}
+
+// keepFieldsOlderCommandsRead moves every result of a check CI proves but its derived ones out of
+// results into recorded_results, so that results keeps the meaning a dispatch command that reads
+// no recorded_results reads it with: that command reads results[0] of such a check as the derived
+// one. It runs last: every answer, pass_stands among them, and the compatibility currency are made
+// from the whole list first.
+func keepFieldsOlderCommandsRead(checks []model.CheckBlock) {
+	for index := range checks {
+		check := &checks[index]
+		if check.CI == nil {
+			continue
+		}
+		results := make([]model.CheckResult, 0, len(check.Results))
+		for _, result := range check.Results {
+			if !strings.HasPrefix(result.ID, ciResultIDPrefix) {
+				check.RecordedResults = append(check.RecordedResults, result)
+				continue
+			}
+			results = append(results, result)
+		}
+		check.Results = results
 	}
-	return nil
 }
 
 // issuesOpenForResult answers whether the recording issue and the check's issue are open, in
@@ -965,49 +1041,40 @@ func indexedCheckBlock(ctx context.Context, q queryer, check checkBlockRef, name
 	return indexed, nil
 }
 
-// checkBlockAttributes reads the attributes of one check block out of the live document. The
-// index holds a block's type and digest but not its attributes, so the document itself is the one
-// place they are written.
-func (s *server) checkBlockAttributes(ctx context.Context, artifactID, blockID string) (docs.CheckAttributes, error) {
+// checkBlockAttributes reads the attributes of one check block out of the live document, and the
+// block's surface, which a CI job's row takes. The index holds a block's type and digest but not
+// its attributes, so the document itself is the one place they are written.
+func (s *server) checkBlockAttributes(ctx context.Context, artifactID, blockID string) (docs.CheckAttributes, string, error) {
 	// The index holds the block, so the live document has it too unless a write landed between
 	// the two reads; such a block carries the schema's defaults alone, `when` before_merge.
-	attributes := docs.CheckAttributes{When: docs.CheckWhenBeforeMerge}
+	attributes, surface := docs.CheckAttributes{When: docs.CheckWhenBeforeMerge}, ""
 	err := s.typedBlocksIn(ctx, artifactID, "check", false, func(node *pmdoc.Node, id string, _ typedBlockTree) {
 		if id == blockID {
-			attributes = docs.CheckAttributesOf(node)
+			attributes, surface = docs.CheckAttributesOf(node), docs.CheckBlockOf(node).Surface
 		}
 	})
 	if err != nil {
-		return docs.CheckAttributes{}, err
+		return docs.CheckAttributes{}, "", err
 	}
-	return attributes, nil
+	return attributes, surface, nil
 }
 
 // validCICheck reports whether check, a block the results read loaded with its results, is one
 // CI proves: it carries ci_check and keeps the four rules of such a check, the three of
-// docs.CICheckRule and that no result is recorded against it, which holdsRecordedResult answers
-// from the rows the read loaded. Only such a check is CI's to the results routes; any other is
-// an ordinary check, whatever its ci_check says.
-func validCICheck(check model.CheckBlock, holdsRecordedResult bool) bool {
+// docs.CICheckRule and that no result a role recorded stands against it, which roleRecorded
+// answers from the rows the read loaded (holdsRoleResult). Only such a check is CI's to the
+// results routes; any other is an ordinary check, whatever its ci_check says.
+func validCICheck(check model.CheckBlock, roleRecorded bool) bool {
 	attributes := docs.CheckAttributesOfBlock(check)
-	return docs.CarriesCICheck(attributes) && docs.CICheckRule(attributes) == "" && !holdsRecordedResult
+	return docs.CarriesCICheck(attributes) && docs.CICheckRule(attributes) == "" && !roleRecorded
 }
 
-// refuseCheckProvedByCI refuses a result against a check CI proves (docs.CICheckRuleIn): 409
-// CHECK_PROVED_BY_CI, naming the block and the check run that answers for it. Whether a result
-// is recorded against the block is read through q, the pool before the transaction opens and the
-// transaction itself under the locks, and only for a check that would otherwise be CI's.
-func refuseCheckProvedByCI(ctx context.Context, q queryer, check resolvedCheck) error {
-	if !docs.CarriesCICheck(check.Attributes) {
-		return nil
-	}
-	rule, err := docs.CICheckRuleIn(ctx, q, check.ArtifactID, check.BlockID, check.Attributes)
-	if err != nil || rule != "" {
-		return err
-	}
-	return errorf(apicode.CheckProvedByCI,
-		"check %s is proved by CI run %q: dispatch results reads its result from that run, and no role records one",
-		check.BlockID, check.Attributes.CICheck)
+// holdsRoleResult reports whether results, the rows the results read loaded for one check, hold
+// one a role recorded: a row of check_results, which names no branch, where every row of
+// ci_check_results names the branch its job's run pushed. A CI job's result leaves its check one
+// CI proves, as the fourth rule reads check_results alone (docs.CICheckRuleIn).
+func holdsRoleResult(results []model.CheckResult) bool {
+	return slices.ContainsFunc(results, func(result model.CheckResult) bool { return result.Branch == "" })
 }
 
 // checkBlocksIn is every `check` block of one document, in document order, with its attributes

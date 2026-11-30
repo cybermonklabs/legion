@@ -746,6 +746,20 @@ var (
 	FilesUnreadable    = v1Only("FILES_UNREADABLE", http.StatusServiceUnavailable)
 	WorkflowUnreadable = v1Only("WORKFLOW_UNREADABLE", http.StatusServiceUnavailable)
 
+	// The refusals of a CI job's results token on POST /api/v1/issues/{key}/results that the
+	// project's results route does not share (results_recorder.go). No /api/v2 route serves a
+	// results token (refuseLimitedToken), so only /api/v1 answers them, as it answers the
+	// project's route's codes above that this route shares.
+	//
+	// RefNotABranch refuses a token whose run is of a ref that names no branch.
+	RefNotABranch = v1Only("REF_NOT_A_BRANCH", http.StatusForbidden)
+	// RepositoryNotTheIssues refuses a token whose run is of another repository than the one the
+	// check's issue resolves to.
+	RepositoryNotTheIssues = v1Only("REPOSITORY_NOT_THE_ISSUES", http.StatusForbidden)
+	// BranchNotTheIssues refuses a token whose run pushed a branch that is no branch of the issue's
+	// change (refuseBranchOfAnotherIssue).
+	BranchNotTheIssues = v1Only("BRANCH_NOT_THE_ISSUES", http.StatusForbidden)
+
 	// The refusals of PUT and DELETE /api/v1/comments/{id}/followers/{session_id}, a session's
 	// follow or leave of a comment thread (thread_followers.go): routes a merge on main added
 	// after /api/v2's freeze, which await their /api/v2 routes

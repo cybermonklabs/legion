@@ -10,10 +10,8 @@ package api
 import (
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -76,37 +74,6 @@ func subjectAt(t *testing.T, stands wirePassStands, commit string) wirePassSubje
 	}
 	t.Fatalf("pass_stands %+v names no subject at %s", stands, commit)
 	return wirePassSubject{}
-}
-
-// jobResult is one result as the wire carries it, read apart from the server's own type, so
-// each test reads the names a client reads.
-type jobResult struct {
-	ID              string      `json:"id"`
-	IssueKey        string      `json:"issue_key"`
-	CheckIssueKey   string      `json:"check_issue_key"`
-	CheckBlockID    string      `json:"check_block_id"`
-	Role            string      `json:"role"`
-	Run             string      `json:"run"`
-	Surface         string      `json:"surface"`
-	NegativeControl string      `json:"negative_control"`
-	Branch          string      `json:"branch"`
-	Session         string      `json:"session"`
-	Actor           model.Actor `json:"actor"`
-	CommitSHA       string      `json:"commit_sha"`
-	Verdict         string      `json:"verdict"`
-	Observed        string      `json:"observed"`
-	CreatedAt       time.Time   `json:"created_at"`
-}
-
-// jobRecorded decodes a 201 answer of the record route, failing the test on any other.
-func jobRecorded(t *testing.T, what string, response *httptest.ResponseRecorder) jobResult {
-	t.Helper()
-	if response.Code != http.StatusCreated {
-		t.Fatalf("%s: status=%d body=%s, want 201", what, response.Code, response.Body.String())
-	}
-	return decodeBody[struct {
-		Result jobResult `json:"result"`
-	}](t, response).Result
 }
 
 // passStandsFrom fails the test unless the check's pass_stands is answer, from roles.

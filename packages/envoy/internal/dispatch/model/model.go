@@ -171,10 +171,11 @@ type Credential struct {
 	// access.CredentialCovers': for a full member's credential, and one that names no person, only
 	// which private projects it reaches; for a restricted member's, every project it reaches.
 	Projects []string
-	// ResultsOnly is a broker-issued token that writes only the results of its project's spec
-	// checks (ciphertoken.ScopeResults): one the secrets broker minted from a result entry for one
-	// CI run, naming a person, one project and the run. The person stays inside the server: a
-	// result, an answer and the access log name the run (SpecCheckRecorder). Dispatch serves it on
+	// ResultsOnly is a broker-issued token that writes only the results of its CI run, of its
+	// project's spec checks and of each check CI proves whose ci_check names its check run
+	// (ciphertoken.ScopeResults): one the secrets broker minted from a result entry for one CI
+	// run, naming a person, one project and the run. The person stays inside the server: a
+	// result, an answer and the access log name the run (ResultRecorder). Dispatch serves it on
 	// the routes whose declaration states ResultsScope (api's routeDecl.ResultsScope) alone and
 	// answers it 403 RESULTS_ONLY_TOKEN on every other (refuseLimitedToken), before anything else
 	// the route does. False for every other credential.
@@ -2019,8 +2020,9 @@ type ResultCommitStands struct {
 }
 
 // CheckResultRetracted is the retraction one result carries on a read of the results
-// (check_result_retractions): why the result is wrong, who said so and when. The result itself
-// is neither updated nor deleted, so a reader sees both records.
+// (check_result_retractions for a role's result, ci_check_result_retractions for a CI job's):
+// why the result is wrong, who said so and when. The result itself is neither updated nor
+// deleted, so a reader sees both records.
 type CheckResultRetracted struct {
 	Reason    string    `json:"reason"`
 	Actor     Actor     `json:"actor"`
@@ -2037,58 +2039,67 @@ const SpecCheckResultKindRun = "run"
 // the read orders by it. Nothing updates a stored result: another run, attempt or leg is another
 // one.
 type SpecCheckResult struct {
-	ID          string               `json:"id"`
-	Seq         int64                `json:"seq"`
-	Kind        string               `json:"kind"`
-	Attestation SpecCheckAttestation `json:"attestation"`
+	ID          string            `json:"id"`
+	Seq         int64             `json:"seq"`
+	Kind        string            `json:"kind"`
+	Attestation ResultAttestation `json:"attestation"`
 }
 
-// SpecCheckAttestation is an in-toto Statement v1 (https://in-toto.io/Statement/v1): the subject
-// it read, a commit of a repository, and the predicate of a spec check's result.
-type SpecCheckAttestation struct {
+// ResultAttestation is an in-toto Statement v1 (https://in-toto.io/Statement/v1) of one result a
+// CI job wrote: the subject it read, a commit of a repository, and the predicate of the result.
+// Both results routes store one (SpecCheckResult.Attestation, CheckResult.Attestation), built by
+// one builder; its PredicateType says which kind of check the predicate names.
+type ResultAttestation struct {
 	Type          string               `json:"_type"`
 	Subject       []AttestationSubject `json:"subject"`
 	PredicateType string               `json:"predicateType"`
-	Predicate     SpecCheckPredicate   `json:"predicate"`
+	Predicate     ResultPredicate      `json:"predicate"`
 }
 
 // AttestationSubject is one subject of an in-toto statement: its name and its digests by
-// algorithm. A spec check result's one subject is git+https://github.com/<repository> with the
+// algorithm. The one subject of a CI job's result is git+https://github.com/<repository> with the
 // digest gitCommit, the commit the job tested.
 type AttestationSubject struct {
 	Name   string            `json:"name"`
 	Digest map[string]string `json:"digest"`
 }
 
-// SpecCheckPredicate is what a spec check's result says. Dispatch writes every field from the
-// results token, from GitHub and from the spec files at the commit, except Verdict and Observed,
-// which the job wrote: Check and ProcedureDigest are the check as the files hold it, Test its test
-// part, Job and Leg the name of the run's check run cut at its last " (", Run the run the token
-// was minted for, and Recorder the run's session and principal the token proved.
-type SpecCheckPredicate struct {
-	Project         string            `json:"project"`
-	Check           string            `json:"check"`
-	ProcedureDigest string            `json:"procedure_digest"`
-	Test            SpecCheckTest     `json:"test"`
-	Verdict         string            `json:"verdict"`
-	Observed        string            `json:"observed"`
-	Job             string            `json:"job"`
-	Leg             string            `json:"leg"`
-	Run             SpecCheckRun      `json:"run"`
-	Recorder        SpecCheckRecorder `json:"recorder"`
-	RecordedAt      time.Time         `json:"recorded_at"`
+// ResultPredicate is what a CI job's result says. Dispatch writes every field from the results
+// token, from GitHub and from the check, except Verdict and Observed, which the job wrote: Check
+// and ProcedureDigest are the check and the digest of its procedure, as the predicate type
+// defines them; Test is its test part; Job and Leg are the job that made the run's check run and
+// the leg of it, which each route decides for itself: the issue route takes the check run's whole
+// name as Job and names no leg, since it reads no workflow file and a name ending in parentheses
+// proves none on its own (ciJobCheckResult, legOf), and the spec route takes the check's job and
+// the leg those parentheses hold only where the run's workflow file makes that job a matrix job,
+// and else the check run's whole name with no leg (recordSpecCheckResult, workflowJobs.whyNotALeg);
+// Run is the run the token was minted for; and Recorder is the run's session and principal, which
+// the token proved.
+type ResultPredicate struct {
+	Project         string         `json:"project"`
+	Check           string         `json:"check"`
+	ProcedureDigest string         `json:"procedure_digest"`
+	Test            ResultTest     `json:"test"`
+	Verdict         string         `json:"verdict"`
+	Observed        string         `json:"observed"`
+	Job             string         `json:"job"`
+	Leg             string         `json:"leg"`
+	Run             ResultRun      `json:"run"`
+	Recorder        ResultRecorder `json:"recorder"`
+	RecordedAt      time.Time      `json:"recorded_at"`
 }
 
-// SpecCheckTest is the test part of a check: the runner and the selector that pick one test, and
-// the job whose reports alone count for the check.
-type SpecCheckTest struct {
+// ResultTest is the test part of a check: the runner and the selector that pick one test, and
+// the job whose reports alone count for it. A check block that its ci_check proves names the job
+// alone.
+type ResultTest struct {
 	Runner   string `json:"runner"`
 	Selector string `json:"selector"`
 	Job      string `json:"job"`
 }
 
-// SpecCheckRun is the GitHub Actions run a result was written in, as its token names it.
-type SpecCheckRun struct {
+// ResultRun is the GitHub Actions run a result was written in, as its token names it.
+type ResultRun struct {
 	Repository        string `json:"repository"`
 	WorkflowRef       string `json:"workflow_ref"`
 	Ref               string `json:"ref"`
@@ -2099,16 +2110,17 @@ type SpecCheckRun struct {
 	RunnerEnvironment string `json:"runner_environment"`
 }
 
-// SpecCheckRecorder is who wrote a result, as its token proved it: the session of the run's
+// ResultRecorder is who wrote a result, as its token proved it: the session of the run's
 // workflow and the broker's principal of it. It names no person: the airlock authenticated a run,
 // and the person a result entry names is the broker's configuration, who ran no test.
-type SpecCheckRecorder struct {
+type ResultRecorder struct {
 	Session   string `json:"session"`
 	Principal string `json:"principal"`
 }
 
 // CheckResult is one result recorded against a `check` block of an issue's Verification
-// document (check_results). IssueKey is the issue it was recorded on, which may be a descendant
+// document (check_results for a role's, ci_check_results for a CI job's). IssueKey is the issue
+// it was recorded on, which may be a descendant
 // of CheckIssueKey, the issue whose Verification document holds the check. CheckVersion and
 // CheckSHA256 are the block's changed_version and text_sha256 when the result was recorded, so
 // a read can tell a result whose check has been reworded since: one whose check's digest and
@@ -2145,6 +2157,16 @@ type CheckResult struct {
 	Actor           Actor     `json:"actor"`
 	CreatedAt       time.Time `json:"created_at"`
 	EventSeq        *int64    `json:"event_seq,omitempty"`
+	// Branch is the branch whose push the CI job that recorded this result ran on: the ref of its
+	// results token without refs/heads/. It is set on a result a CI job recorded and on no other,
+	// and left out of the JSON wherever it is empty: a role's result and a derived result carry
+	// none.
+	Branch string `json:"branch,omitempty"`
+	// Attestation is the in-toto statement of the run of the CI job that recorded this result,
+	// under the predicate type check-block-result/v1, built by the builder both results routes
+	// use. It is set on a result a CI job recorded and on no other, and left out of the JSON
+	// wherever it is nil: a role's result and a derived result carry none.
+	Attestation *ResultAttestation `json:"attestation,omitempty"`
 	// NotCounted is why this result counts for nothing, where it does. No surface counts such a
 	// result as evidence, a reader prints it after "It counts for nothing: ", and it is left out of
 	// the JSON on every result that counts.
@@ -2185,9 +2207,10 @@ type CheckResult struct {
 }
 
 // CheckResultRetraction is the record that says one stored result is wrong
-// (check_result_retractions). It names the result and keeps the reason and the actor. The
-// result itself is neither updated nor deleted, so a reader sees both records. One result
-// takes one retraction, which the table's key holds.
+// (check_result_retractions for a role's result, ci_check_result_retractions for a CI job's). It
+// names the result and keeps the reason and the actor. The result itself is neither updated nor
+// deleted, so a reader sees both records. One result takes one retraction, which the table's key
+// holds.
 type CheckResultRetraction struct {
 	ResultID  string    `json:"result_id"`
 	Reason    string    `json:"reason"`
@@ -2203,7 +2226,10 @@ type CheckResultRetraction struct {
 // stored, spaces included. A blank value is served as stored, not as "", so CICheck is "" only
 // where the block stores no `ci_check` or an empty one. CI is what Dispatch read of the run that
 // `ci_check` names, set only for a check CI proves, and CI.Run is that run's name. Such a check's
-// one result is the one derived from that run. Text is the block's words with each link's text
+// Results holds the results derived from that run (id `ci-run:<check run id>`) alone, as a
+// dispatch command that reads no RecordedResults reads them, and RecordedResults every result a
+// run of its CI job recorded against it (role `ci`, Branch set), newest first. Text is the
+// block's words with each link's text
 // and no link target: every word that writes a URL with a scheme is dropped, and each dispatch://
 // address stays as written; TextTree is the block's own
 // content whole, links and references kept, as the reader is shown it, present only for a
@@ -2231,6 +2257,10 @@ type CheckBlock struct {
 	Version         int           `json:"version"`
 	SHA256          string        `json:"sha256"`
 	Results         []CheckResult `json:"results"`
+	// RecordedResults is, for a check CI proves, every result recorded against it, newest first,
+	// which Results does not hold (Results holds its derived results alone). Left out for any other
+	// check, whose Results holds every result.
+	RecordedResults []CheckResult `json:"recorded_results,omitempty"`
 	// ComparedWith is every commit and branch this check's results are compared with, in the
 	// order they are asked about, and ComparedNothing is why there are none where it is empty
 	// (ReasonNoPullRequestOrBranch, ReasonRepositoryUnreadable, ReasonReadFailed,
@@ -2243,8 +2273,10 @@ type CheckBlock struct {
 // CIStatePass, CIStateFail, CIStateNoResult and CIStateUnread are what the read of a check CI
 // proves answered (CheckCI.State): the named run passed, it failed, nothing the read found proves
 // the check either way, or a read that decides it did not answer: GitHub's, or Dispatch's own read
-// of when each merged pull request of an issue with none open merged, where it cannot tell which
-// of them is the newest (the case read_failed). Only a pass and a fail carry a result.
+// of the repository the issue resolves to, where the check's CI job recorded a result at the head
+// that names none, or of when each merged pull request of an issue with none open merged, where
+// it cannot tell which of them is the newest (the case read_failed). Only a pass and a fail carry
+// a result.
 const (
 	CIStatePass     = "pass"
 	CIStateFail     = "fail"

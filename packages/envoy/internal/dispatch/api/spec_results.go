@@ -3,12 +3,13 @@ package api
 // spec_results.go is the route a CI job writes the result of a check of the spec files with,
 // POST /api/v1/projects/{key}/results, and the read beside it (R12 of the spec). The job holds a
 // results token the secrets broker minted for its run (ciphertoken.Caller.ResultsOnly), and this
-// route is the one route that token reaches (routeDecl.ResultsScope). Dispatch takes who wrote the
-// result and what it is for from that token, from GitHub and from the spec files at the run's
-// commit; the body says only what the job observed. The recorder of a result is the run, and no
-// person: the broker's result entry names a person, whom nobody authenticated for this write and
-// who ran no test, so that person stays inside the server. Each result is a new row of
-// spec_check_results, which nothing updates or deletes.
+// route is one of the two routes that token reaches (routeDecl.ResultsScope), beside
+// POST /api/v1/issues/{key}/results. Dispatch takes who wrote the result and what it is for from
+// that token, from GitHub and from the spec files at the run's commit; the body says only what
+// the job observed. The recorder of a result is the run, and no person: the broker's result entry
+// names a person, whom nobody authenticated for this write and who ran no test, so that person
+// stays inside the server. Each result is a new row of spec_check_results, which nothing updates
+// or deletes.
 
 import (
 	"context"
@@ -37,12 +38,6 @@ import (
 
 // specDir is the directory of a repository that holds its spec files.
 const specDir = ".dispatch/spec"
-
-// The in-toto statement a result is stored as: its own type, and the type of its predicate.
-const (
-	inTotoStatementType          = "https://in-toto.io/Statement/v1"
-	specCheckResultPredicateType = "https://github.com/cybermonklabs/legion/attestations/spec-check-result/v1"
-)
 
 // specCheckResultInput is the body POST /api/v1/projects/{key}/results takes: what the job ran
 // and what it observed, and nothing about who the job is. Every other member is refused by name.
@@ -169,9 +164,7 @@ func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.Commit != run.SHA {
-		writeError(w, r, apicode.CommitNotTheRuns, fmt.Sprintf(
-			"the result is for commit %s, and this token's run tested commit %s: a job writes results only for the commit that it tested",
-			input.Commit, run.SHA))
+		s.writeHandlerError(w, r, commitNotTheRuns(input.Commit, run.SHA))
 		return
 	}
 	// The run was read whole once, by the verifier (ciphertoken.Caller.CI, oauthwire.ParseCIRun):
@@ -199,9 +192,7 @@ func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if checkRun.HeadSHA != run.SHA {
-		writeError(w, r, apicode.CheckRunNotTheRuns, fmt.Sprintf(
-			"GitHub names commit %s for check run %d, and this token's run tested commit %s: the check run is no job of this run",
-			checkRun.HeadSHA, run.CheckRun, run.SHA))
+		s.writeHandlerError(w, r, checkRunNotTheRuns(checkRun.HeadSHA, run.CheckRun, run.SHA))
 		return
 	}
 	files, err := s.specFilesAt(ctx, reader, run.Repository, run.SHA)
@@ -232,10 +223,13 @@ func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 	}
 
 	row := specCheckRow{
-		project: project, check: input.Check, procedureDigest: check.Digest, job: job, leg: leg,
-		run: run, verdict: input.Verdict, observed: cutObserved(input.Observed),
-		session: actor.Credential.Session,
-		test:    model.SpecCheckTest{Runner: check.Runner, Selector: check.Selector, Job: check.Job},
+		result: attestedResult{
+			predicateType: specCheckResultPredicateType, project: project, check: input.Check,
+			procedureDigest: check.Digest,
+			test:            model.ResultTest{Runner: check.Runner, Selector: check.Selector, Job: check.Job},
+			verdict:         input.Verdict, observed: cutObserved(input.Observed), job: job, leg: leg,
+			run: run, session: actor.Credential.Session,
+		},
 	}
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -278,6 +272,22 @@ func validSpecCheckResultInput(input specCheckResultInput, body []byte) error {
 		return errorf(apicode.ResultInput, "verdict is pass, fail or could_not_run")
 	}
 	return nil
+}
+
+// commitNotTheRuns refuses a result for commit, another commit than tested, the commit the run of
+// the results token tested. Both results routes answer it.
+func commitNotTheRuns(commit, tested string) *apiError {
+	return errorf(apicode.CommitNotTheRuns,
+		"the result is for commit %s, and this token's run tested commit %s: a job writes results only for the commit that it tested",
+		commit, tested)
+}
+
+// checkRunNotTheRuns refuses a results token whose check run, checkRun, GitHub names at named,
+// another commit than tested, the commit its run tested. Both results routes answer it.
+func checkRunNotTheRuns(named string, checkRun int64, tested string) *apiError {
+	return errorf(apicode.CheckRunNotTheRuns,
+		"GitHub names commit %s for check run %d, and this token's run tested commit %s: the check run is no job of this run",
+		named, checkRun, tested)
 }
 
 // isProjectsDefaultRepository answers whether repository, the repository GitHub names a run by,
@@ -669,12 +679,12 @@ func yamlValue(node *yaml.Node) *yaml.Node {
 	return node
 }
 
-// cutObserved is what a result keeps of what a job observed: the text whole when it is
-// contracts.SpecCheckObservedMax runes or fewer, else its first contracts.SpecCheckObservedStart
-// runes, contracts.SpecCheckObservedCutNote and its last contracts.SpecCheckObservedEnd runes,
-// that many runes in all, so the stored text keeps the test's name at its start and why it failed
-// at its end, and says that the middle was cut. `dispatch result --project` cuts by the same rule
-// before it sends the text.
+// cutObserved is what a result keeps of what a job observed, on both results routes: the text
+// whole when it is contracts.SpecCheckObservedMax runes or fewer, else its first
+// contracts.SpecCheckObservedStart runes, contracts.SpecCheckObservedCutNote and its last
+// contracts.SpecCheckObservedEnd runes, that many runes in all, so the stored text keeps the
+// test's name at its start and why it failed at its end, and says that the middle was cut.
+// `dispatch result --project` cuts by the same rule before it sends the text.
 func cutObserved(text string) string {
 	runes := utf8.RuneCountInString(text)
 	if runes <= contracts.SpecCheckObservedMax {
@@ -697,49 +707,25 @@ func runeOffset(text string, n int) int {
 	return len(text)
 }
 
-// specCheckRow is one row of spec_check_results before it is written: what the request and the
-// spec files gave, and its token's run read whole (oauthwire.Run), from which the row's
-// repository, commit, check run, run and attempt columns and the attestation's subject, run and
-// recorder are all derived. The attestation the row stores is built from it alone
-// (insertSpecCheckResult).
+// specCheckRow is one row of spec_check_results before it is written: the result whose statement
+// it stores (attestedResult.statement), built from what the request and the spec files gave and
+// from its token's run read whole (oauthwire.Run). Every column is read from that statement but
+// the check run and the workflow run, the run's own numbers (oauthwire.Run.CheckRun, ID), so no
+// column can say another thing than the statement.
 type specCheckRow struct {
-	project, check, procedureDigest, job, leg string
-	run                                       oauthwire.Run
-	verdict, observed, session                string
-	test                                      model.SpecCheckTest
+	result attestedResult
 }
 
-// insertSpecCheckResult is the one writer of spec_check_results: it appends row with the in-toto
-// statement of it, whose recorded_at is the row's own (the transaction's now(), written in UTC
-// with a Z so every reader decodes one instant the same way), and answers the row as the read
-// answers it. Nothing updates or deletes a row.
+// insertSpecCheckResult is the one writer of spec_check_results: it appends row with its
+// statement, whose recorded_at is the row's own (stampedAttestation), and answers the row as the
+// read answers it. Nothing updates or deletes a row.
 func insertSpecCheckResult(ctx context.Context, q queryer, row specCheckRow) (model.SpecCheckResult, error) {
-	run := row.run
-	statement := model.SpecCheckAttestation{
-		Type: inTotoStatementType,
-		Subject: []model.AttestationSubject{{
-			Name: "git+https://github.com/" + run.Repository, Digest: map[string]string{"gitCommit": run.SHA},
-		}},
-		PredicateType: specCheckResultPredicateType,
-		Predicate: model.SpecCheckPredicate{
-			Project: row.project, Check: row.check, ProcedureDigest: row.procedureDigest, Test: row.test,
-			Verdict: row.verdict, Observed: row.observed, Job: row.job, Leg: row.leg,
-			Run: model.SpecCheckRun{
-				Repository: run.Repository, WorkflowRef: run.WorkflowRef, Ref: run.Ref, EventName: run.EventName,
-				RunID: strconv.FormatInt(run.ID, 10), Attempt: int(run.Attempt), CheckRunID: strconv.FormatInt(run.CheckRun, 10),
-				RunnerEnvironment: run.RunnerEnvironment,
-			},
-			// The principal is the broker's own spelling of the run's workflow (oauthwire.ResultPrincipal),
-			// so the identity on a result is the one the broker authenticated.
-			Recorder: model.SpecCheckRecorder{
-				Session: row.session, Principal: oauthwire.ResultPrincipal(run.Repository, run.Workflow),
-			},
-		},
-	}
+	statement := row.result.statement()
 	encoded, err := json.Marshal(statement)
 	if err != nil {
 		return model.SpecCheckResult{}, fmt.Errorf("encode a spec check result: %w", err)
 	}
+	predicate := statement.Predicate
 	var (
 		result model.SpecCheckResult
 		stored []byte
@@ -747,12 +733,11 @@ func insertSpecCheckResult(ctx context.Context, q queryer, row specCheckRow) (mo
 	if err := q.QueryRow(ctx, `
 		insert into spec_check_results (project_key, repository, check_id, commit_sha, procedure_digest, job, leg,
 			check_run_id, run_id, attempt, verdict, attestation, session)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
-			jsonb_set($12::jsonb, '{predicate,recorded_at}',
-				to_jsonb(to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'))), $13)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, `+stampedAttestation("$12")+`, $13)
 		returning id::text, seq, attestation`,
-		row.project, run.Repository, row.check, run.SHA, row.procedureDigest, row.job, row.leg,
-		run.CheckRun, run.ID, run.Attempt, row.verdict, encoded, row.session,
+		predicate.Project, predicate.Run.Repository, predicate.Check, statement.Subject[0].Digest["gitCommit"],
+		predicate.ProcedureDigest, predicate.Job, predicate.Leg, row.result.run.CheckRun, row.result.run.ID,
+		predicate.Run.Attempt, predicate.Verdict, encoded, predicate.Recorder.Session,
 	).Scan(&result.ID, &result.Seq, &stored); err != nil {
 		return model.SpecCheckResult{}, fmt.Errorf("insert a spec check result: %w", err)
 	}

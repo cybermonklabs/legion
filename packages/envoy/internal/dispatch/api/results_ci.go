@@ -20,12 +20,17 @@ import (
 )
 
 // results_ci.go answers a check CI proves (validCICheck) on the read of an issue's results. No
-// role records a result for such a check (refuseCheckProvedByCI), and nothing is stored for it
-// either: each read takes the head of each open pull request of the issue
-// (delivery.Attributor.HeadsAttributedTo), or where none is open the merged one that merged last
-// (delivery.NewestPullRequestHead), reads each such commit's check runs from GitHub once, in the
-// repository of that pull request's own row, and derives a result at each from the run its
-// `ci_check` names. The derived results go through the same comparisonReader a recorded result
+// role records a result for such a check (refuseResultOfAnotherRecorder), and nothing is stored
+// of the run its `ci_check` names: each read takes the head of each open pull request of the
+// issue (delivery.Attributor.HeadsAttributedTo), or where none is open the merged one that merged
+// last (delivery.NewestPullRequestHead), reads each such commit's check runs from GitHub once, in
+// the repository of that pull request's own row, and derives a result at each from the run its
+// `ci_check` names. A check CI proves holds those derived results beside each result a run of its
+// CI job recorded through the job's results token (ci_check_results: role ci, Branch set), newest
+// first. The run's conclusion is the whole job's, and a whole job's result decides no check: at a
+// head where the job recorded a result of its own for a check, the run derives that check no
+// result there (jobResultHeads), so a failing test of another check of the job leaves this one as
+// the job recorded it. The derived results go through the same comparisonReader a recorded result
 // does, so one rule judges where both kinds stand.
 
 // ciReadDeadline bounds the whole read of the check runs of every head of one results read, the
@@ -116,7 +121,7 @@ type ciRun struct {
 }
 
 // deriveCIResults answers every check CI proves among checks (validCICheck, its block and whether
-// it holds a recorded result): its `ci` member, the read of the newest head, and, at each head
+// it holds a role's result): its `ci` member, the read of the newest head, and, at each head
 // where the run that decides it passed or failed, the result derived from that run, merged into
 // the results the read loaded for it, newest first (newestResultsFirst). The heads are the head
 // of each open pull request of the issue (ciHeadsOf), each read in the repository of its own row,
@@ -127,9 +132,10 @@ type ciRun struct {
 // head's repository and commit (ciHeadKey), which the comparison gives each subject
 // (comparison.ci): two repositories at one commit each read their own runs there, and each
 // derives a result of its own, so a fail in one is never hidden by a pass in the other (R8). At a
-// head where the check's CI job recorded a result of its own for the check, the run would derive
-// the check none (jobAtHead, ciCaseJobRecorded); no row this build reads is such a result, so
-// jobs is nil and every head reads jobAtHeadNone. A head whose read did not end within the one
+// head where the check's CI job recorded a result of its own for the check, the run derives the
+// check none (jobResultHeads, ciCaseJobRecorded); where the read of the repository that says
+// whether such a result is of the head's did not answer, the head is unread for the check
+// (ciCaseReadFailed) and the run derives it none either. A head whose read did not end within the one
 // ciReadDeadline of the whole read is unread there alone (readCIHeads). An issue holding no check
 // CI proves asks nothing of the database or of GitHub. issueKey is the route's issue, whose
 // Verification document holds the checks and whose pull request heads they are read at. Only a
@@ -139,7 +145,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	var proved []provedCI
 	names := map[string]struct{}{}
 	for index := range checks {
-		if validCICheck(checks[index], len(checks[index].Results) > 0) {
+		if validCICheck(checks[index], holdsRoleResult(checks[index].Results)) {
 			name := docs.CheckAttributesOfBlock(checks[index]).CICheck
 			proved = append(proved, provedCI{check: &checks[index], name: name})
 			names[name] = struct{}{}
@@ -173,7 +179,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		return nil, nil
 	}
 	reads := s.readCIHeads(ctx, heads, names)
-	var jobs map[string]map[ciHeadKey]jobAtHead
+	jobs := s.jobResultHeads(ctx, issueKey, proved, heads)
 	answers := make(map[string]map[ciHeadKey]*model.CheckCI, len(proved))
 	for _, p := range proved {
 		atHead := make(map[ciHeadKey]*model.CheckCI, len(heads))
@@ -217,10 +223,9 @@ func ciHeadKeyOf(repo, commit string) ciHeadKey {
 	return ciHeadKey{repo: repo, commit: commit}
 }
 
-// jobAtHead is what the check's CI job recorded at one head, in rising order: of two readings at
-// one head the higher stands, so a result that is of the head's repository decides the head
-// whatever another result's unresolved repository would have said. No row this build reads is a
-// CI job's result, so every head reads jobAtHeadNone (deriveCIResults).
+// jobAtHead is what jobResultHeads reads of a check's CI job at one head, in rising order: of two
+// readings at one head the higher stands, so a result that is of the head's repository decides the
+// head whatever another result's unresolved repository would have said.
 type jobAtHead int
 
 const (
@@ -233,6 +238,59 @@ const (
 	// jobAtHeadRecorded: the job recorded a result there that counts, of the head's repository.
 	jobAtHeadRecorded
 )
+
+// jobResultHeads is, for each check of proved by block id, what the check's CI job recorded at
+// each head: a result of its own that counts (jobAtHeadRecorded) is one a run of the job the
+// check's ci_check names recorded (role ci, Branch set, Run that job's check run), retracted by
+// nobody, under the check's words now, at the head's commit, and of the head's repository. A job's
+// result names its repository only where it is another than the issue's (CommitRepo), so the
+// issue's repository is resolved, once, and only where such a result is at the commit of a head.
+// An issue that resolves to no repository holds no head of its own, so no head takes such a
+// result in place of its run's conclusion, and both stand there. A resolve that did not answer, a
+// failed read of Dispatch's own database (checkIssueRepository), says neither: each head such a
+// result is at is unresolved (jobAtHeadUnresolved), unless a result that names its repository is
+// recorded there.
+func (s *server) jobResultHeads(ctx context.Context, issueKey string, proved []provedCI, heads []delivery.NewestHead) map[string]map[ciHeadKey]jobAtHead {
+	var issueRepo *string
+	resolved, answered := false, false
+	at := map[string]map[ciHeadKey]jobAtHead{}
+	mark := func(block string, head delivery.NewestHead, job jobAtHead) {
+		key := ciHeadKeyOf(head.Repo, head.HeadSHA)
+		if at[block] == nil {
+			at[block] = map[ciHeadKey]jobAtHead{}
+		}
+		at[block][key] = max(at[block][key], job)
+	}
+	for _, p := range proved {
+		for _, result := range p.check.Results {
+			if result.Branch == "" || result.Run != p.name || result.NotCounted != "" || result.Retracted != nil || result.CheckSHA256 != p.check.SHA256 {
+				continue
+			}
+			for _, head := range heads {
+				if head.HeadSHA != result.CommitSHA {
+					continue
+				}
+				repo := result.CommitRepo
+				if repo == nil {
+					if !resolved {
+						issueRepo, answered = s.checkIssueRepository(ctx, s.deps.Store.Pool, issueKey)
+						resolved = true
+					}
+					if !answered {
+						mark(p.check.BlockID, head, jobAtHeadUnresolved)
+						continue
+					}
+					repo = issueRepo
+				}
+				if repo == nil || !strings.EqualFold(*repo, head.Repo) {
+					continue
+				}
+				mark(p.check.BlockID, head, jobAtHeadRecorded)
+			}
+		}
+	}
+	return at
+}
 
 // ciHeadsOf is the heads a check CI proves is read at: the head of each open pull request of
 // issueKey (delivery.Attributor.HeadsAttributedTo), each in its own row's repository and each

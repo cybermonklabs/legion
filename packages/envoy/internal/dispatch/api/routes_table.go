@@ -317,11 +317,14 @@ type routeDecl struct {
 	// project and the run (model.Credential.ResultsOnly). Every route that does not state
 	// ResultsScope, and GET /ws/live beside them, answers such a token 403 RESULTS_ONLY_TOKEN
 	// before anything else the route does (refuseLimitedToken), so a route added later stays
-	// closed to it until its file states it. It is no value of OAuthScopes: a scope there is one
-	// the caller must hold, and no person holds results, so ResultsScope says what a credential
-	// that holds results alone may still call rather than what a route requires; for the same
-	// reason the route index (GET /api/v1), the OpenAPI document and the reference generated from
-	// it do not carry it.
+	// closed to it until its file states it. The two routes that state it are where a CI job
+	// records a result: POST /api/v1/projects/{key}/results, of a check of the spec files, and
+	// POST /api/v1/issues/{key}/results, of a check CI proves whose ci_check names its check run
+	// (refuseResultOfAnotherRecorder). It is no value of OAuthScopes: a scope there is one the
+	// caller must hold, and no person holds results, so the field says what a credential that
+	// holds results alone may still call rather than what a route requires. For the same reason
+	// the route index (GET /api/v1), the OpenAPI document and the reference generated from it do
+	// not carry it.
 	ResultsScope bool
 
 	// ApproveOnly is a route an approve-only token may call: the token the secrets broker mints

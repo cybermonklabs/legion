@@ -474,15 +474,15 @@ func TestAJobsResultIsStoredAsAnAttestationOfItsRun(t *testing.T) {
 		t.Fatalf("the subject is %+v, want the repository at the token's commit", statement.Subject)
 	}
 	predicate := statement.Predicate
-	want := model.SpecCheckPredicate{
+	want := model.ResultPredicate{
 		Project: specResultsProject, Check: probeCheck, ProcedureDigest: specCheckDigest(t, probeCheck),
-		Test:    model.SpecCheckTest{Runner: "go", Selector: "example.com/m/p TestP", Job: "go-checks"},
+		Test:    model.ResultTest{Runner: "go", Selector: "example.com/m/p TestP", Job: "go-checks"},
 		Verdict: "pass", Observed: "ok  \texample.com/m/p\t0.01s", Job: "go-checks", Leg: "",
-		Run: model.SpecCheckRun{
+		Run: model.ResultRun{
 			Repository: specResultsRepository, WorkflowRef: specResultsRepository + "/.github/workflows/ci-results.yaml@refs/heads/topic",
 			Ref: "refs/heads/topic", EventName: "push", RunID: "7", Attempt: 1, CheckRunID: "97", RunnerEnvironment: "github-hosted",
 		},
-		Recorder: model.SpecCheckRecorder{
+		Recorder: model.ResultRecorder{
 			Session:   "ci-results:" + specResultsRepository + "/.github/workflows/ci-results.yaml",
 			Principal: "workflow-results:" + specResultsRepository + "/.github/workflows/ci-results.yaml",
 		},
@@ -563,7 +563,7 @@ func TestTheRecorderIsThePrincipalTheBrokerAuthenticated(t *testing.T) {
 				answer.CI.WorkflowRef, answer.CI.Ref = workflow+"@"+row.ref, row.ref
 			})
 			result := stored201(t, rig.post(t, specResultsProject, token, passOf(probeCheck)))
-			want := model.SpecCheckRecorder{Session: "ci-results:" + workflow, Principal: "workflow-results:" + workflow}
+			want := model.ResultRecorder{Session: "ci-results:" + workflow, Principal: "workflow-results:" + workflow}
 			if got := result.Attestation.Predicate.Recorder; got != want {
 				t.Fatalf("the recorder is %+v, want %+v", got, want)
 			}
@@ -1251,8 +1251,11 @@ func TestTheReadIsInRecordOrderNewestFirst(t *testing.T) {
 	}
 	for range 2 {
 		row := specCheckRow{
-			project: specResultsProject, check: probeCheck, procedureDigest: specCheckDigest(t, probeCheck),
-			job: "go-checks", run: run, verdict: "pass", session: "ci-results:" + specResultsRepository + "/" + workflow,
+			result: attestedResult{
+				predicateType: specCheckResultPredicateType, project: specResultsProject, check: probeCheck,
+				procedureDigest: specCheckDigest(t, probeCheck), verdict: "pass", job: "go-checks",
+				run: run, session: "ci-results:" + specResultsRepository + "/" + workflow,
+			},
 		}
 		stored, err := insertSpecCheckResult(ctx, tx, row)
 		if err != nil {

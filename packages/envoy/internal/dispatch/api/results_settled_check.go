@@ -69,18 +69,26 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 	if err != nil {
 		return resolvedCheck{}, fmt.Errorf("resolve check %q of %s: %w", value, issueKey, err)
 	}
-	// matchedCheck is one check the value matches, with its document's slug, which its reference
-	// names, and its issue's project and whether that project is private.
+	// matchedCheck is one check the value matches, its reference spelled with its document's
+	// slug (checkBlockRef.Ref), and its issue's project and whether that project is private.
 	type matchedCheck struct {
-		check         resolvedCheck
-		slug, project string
-		private       bool
+		check   resolvedCheck
+		project string
+		private bool
 	}
 	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (matchedCheck, error) {
 		match := matchedCheck{check: resolvedCheck{checkBlockRef: checkBlockRef{BlockID: blockID}}}
-		err := row.Scan(&match.check.IssueKey, &match.slug, &match.check.ArtifactID, &match.check.Version, &match.check.SHA256,
-			&match.project, &match.private)
-		return match, err
+		var slug string
+		if err := row.Scan(&match.check.IssueKey, &slug, &match.check.ArtifactID, &match.check.Version, &match.check.SHA256,
+			&match.project, &match.private); err != nil {
+			return match, err
+		}
+		if reference, ok := text.FormatBlockRef(text.Ref{
+			Kind: "block", IssueKey: match.check.IssueKey, ID: slug, Block: blockID,
+		}); ok {
+			match.check.Ref = reference
+		}
+		return match, nil
 	})
 	if err != nil {
 		return resolvedCheck{}, fmt.Errorf("resolve check %q of %s: %w", value, issueKey, err)
@@ -96,10 +104,8 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 		var references []string
 		for index, match := range found {
 			issues[index] = match.check.IssueKey
-			if reference, ok := text.FormatBlockRef(text.Ref{
-				Kind: "block", IssueKey: match.check.IssueKey, ID: match.slug, Block: blockID,
-			}); ok {
-				references = append(references, reference)
+			if match.check.Ref != "" {
+				references = append(references, match.check.Ref)
 			}
 		}
 		return resolvedCheck{}, errorf(apicode.CheckAmbiguous,
@@ -107,7 +113,7 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 			blockID, strings.Join(issues, " and "), strings.Join(references, " or "))
 	}
 	check := found[0].check
-	if check.Attributes, err = s.checkBlockAttributes(ctx, check.ArtifactID, check.BlockID); err != nil {
+	if check.Attributes, check.Surface, err = s.checkBlockAttributes(ctx, check.ArtifactID, check.BlockID); err != nil {
 		return resolvedCheck{}, err
 	}
 	return check, nil
