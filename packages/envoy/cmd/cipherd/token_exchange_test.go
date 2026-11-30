@@ -99,9 +99,10 @@ const (
 	thirdPodUID  = "pod-uid-3"
 	// longAccessSeconds is the access-token lifetime of the run every step but the renewal drives,
 	// long enough that a token minted at its start is still live at its end; shortAccessSeconds is
-	// the few seconds the renewal run is started with, so that proof waits seconds, not minutes.
+	// the lifetime the renewal run is started with, BROKER_ACCESS_TOKEN_SECONDS' minimum of one
+	// second, so that proof waits a second, not minutes.
 	longAccessSeconds  = 900
-	shortAccessSeconds = 2
+	shortAccessSeconds = 1
 	// The two fleets the Google half of this test drives, each a placeholder: pinnedFleet's
 	// account is held to one Compute Engine project and one instance-name pattern and is given a
 	// person and a project, so its machines write as that person; poolFleet's is pinned to
@@ -297,8 +298,9 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 
 		// The first token lapses at this broker's own access-token lifetime, which it was
 		// started with: the row waits for the introspection that says so. Each introspection
-		// spends the listed caller's address bucket, so it is asked every tenth of a second.
-		testwait.UntilPolling(t, 100*time.Millisecond, "the first access token to lapse", func() (map[string]any, bool) {
+		// spends the listed caller's address bucket: at testwait's pace the wait sends about a
+		// hundred in the token's second, inside DefaultAccountLimit's burst of 200.
+		testwait.Until(t, "the first access token to lapse", func() (map[string]any, bool) {
 			status, body := renewal.introspect(t, first, apiToken)
 			if status != http.StatusOK {
 				t.Fatalf("introspection of the first token = %d %v, want 200", status, body)

@@ -519,23 +519,30 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 	})
 
 	t.Run("A2: a session past its expiry decides nothing and signs in again", func(t *testing.T) {
-		// A second process on the same database and public URL, whose sessions last two seconds.
-		short := f.start(t, databaseURL, public.URL, append(f.signInEnv(), "BROKER_SIGNIN_SESSION_SECONDS=2")...)
+		// A second process on the same database and public URL, whose sessions last one second.
+		short := f.start(t, databaseURL, public.URL, append(f.signInEnv(), "BROKER_SIGNIN_SESSION_SECONDS=1")...)
 		public.route(t, short)
 		defer public.route(t, broker)
 		b := newBrowser(t)
 		b.SignIn(t, recordB, ciphertest.Person(ada))
+		// The cookie is read at once: its MaxAge is the session's one second, so a second after
+		// the sign-in the browser's jar holds it no more and Cookie answers "", and a replay of
+		// that would pass with no session at all.
+		old := &http.Cookie{Name: sessionCookieName, Value: b.Cookie(t, sessionCookieName)}
+		if old.Value == "" {
+			t.Fatalf("the sign-in's session cookie for %s was gone before the test read it", recordB)
+		}
 		form := ciphertest.DecisionForm(t, b.Page(t, recordB).Body, recordB)
 		if form == nil {
 			t.Fatalf("ada's page for %s on the short-session broker offers no decision", recordB)
 		}
-		old := &http.Cookie{Name: sessionCookieName, Value: b.Cookie(t, sessionCookieName)}
-		// The session's two-second absolute expiry is this broker's own setting, in a process of
+		// The session's one-second absolute expiry is this broker's own setting, in a process of
 		// its own, so what the row waits for is the first read that shows the session gone — a
 		// GET answered with the sign-in redirect — rather than a span of its own. Each read is a
-		// page the address's bucket pays for, so it is asked every tenth of a second.
+		// page the address's bucket pays for: at testwait's pace a second of reads is about a
+		// hundred, inside DefaultAccountLimit's burst of 200.
 		expired := newBrowser(t)
-		testwait.UntilPolling(t, 100*time.Millisecond, "the short-session broker's session to pass its expiry", func() (string, bool) {
+		testwait.Until(t, "the short-session broker's session to pass its expiry", func() (string, bool) {
 			res := expired.Get(t, "/approve/"+recordB, old)
 			return fmt.Sprintf("%d to %q", res.Status, res.Header.Get("Location")), res.Status == http.StatusFound
 		})
