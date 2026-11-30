@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from statistics import mean
 
 from quality_run import MODES, standing_request
-from quality_score import TOP, boot_ci, prepare_rankings, score_runs
+from quality_score import TOP, boot_ci, format_failed_counts, prepare_rankings, score_runs
 from quality_set import item_key
 
 BASELINE_CUT = datetime(2026, 11, 23, 20, 57, tzinfo=timezone.utc)
@@ -91,6 +91,15 @@ def _ndcg(ids, baseline, later, measure, seed):
             f"paired difference {_difference(pairs, seed)}")
 
 
+def _print_failed_queries(label, failed_queries):
+    for qid, requests in failed_queries.items():
+        attempts = "; ".join(
+            f"try {number}: " + (request.get("error") or f"HTTP {request['status']}")
+            for number, request in enumerate(requests, 1)
+        )
+        print(f"  {label} failed query {qid}: {attempts}")
+
+
 def report_outcome(query_set, version_one, runs, judge_id, grades, *, removed_owners, remove_items, owner_of, seed):
     options = dict(removed_owners=removed_owners, remove_items=remove_items, owner_of=owner_of)
     rankings = prepare_rankings(query_set, runs, **options)
@@ -111,8 +120,11 @@ def report_outcome(query_set, version_one, runs, judge_id, grades, *, removed_ow
     print(f"Baseline full_rerun used: {', '.join(reruns) or 'none'}")
     print(f"Set version {query_set.version}, bootstrap seed {seed}, 2000 resamples, 95% paired intervals")
     for mode in MODES:
-        before, after = (scored[label].per_query for label in (baseline_label(mode), later_label(mode)))
+        sides = {"baseline": scored[baseline_label(mode)], "later": scored[later_label(mode)]}
+        before, after = (side.per_query for side in sides.values())
         print(f"Mode: {mode}")
+        for label, side in sides.items():
+            _print_failed_queries(label, side.failed_queries)
         for part in "abc":
             rows = [query for query in query_set.queries if query.part == part]
             if not rows:
@@ -120,10 +132,12 @@ def report_outcome(query_set, version_one, runs, judge_id, grades, *, removed_ow
             for half, subset in (("whole", rows), ("held-out", [query for query in rows if query.held_out])):
                 ids = [query.id for query in subset]
                 miss_ids = [qid for qid in ids if part != "a" or qid in eligible]
+                failed = format_failed_counts((label, sum(qid in side.failed_queries for qid in ids))
+                                              for label, side in sides.items())
                 print(f"Part ({part}) {half}:")
-                print("  " + _misses(miss_ids, before, after, part == "a", seed))
+                print(f"  {_misses(miss_ids, before, after, part == 'a', seed)}; {failed}")
                 for measure in ("nDCG@10", "nDCG@10 (stored)"):
-                    print("  " + _ndcg(ids, before, after, measure, seed))
+                    print(f"  {_ndcg(ids, before, after, measure, seed)}; {failed}")
 
     bar = rankings.ranked[later_label("full")].get(REFERENCE_BAR_QUESTION_ID, [])
     grade = grades.get((REFERENCE_BAR_QUESTION_ID, bar[0][0]), None) if bar else "no result"

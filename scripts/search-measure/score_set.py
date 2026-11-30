@@ -24,8 +24,8 @@ from quality_judge import (add_judge_arguments, check_judge_family, grade_runs, 
                            read_known_grades, sample_grades)
 from quality_outcome import baseline_label, date_exclusions, later_label, report_outcome
 from quality_run import MODES, RunRefused, read_baseline_answers, read_saved_run, run_set, standing_request
-from quality_score import (TOP, ScoreRefused, UngradedItems, merge_candidate, paired_differences, prepare_rankings,
-                           score_runs)
+from quality_score import (TOP, ScoreRefused, UngradedItems, failure_summary, format_failed_counts, group_failure_counts,
+                           merge_candidate, paired_differences, prepare_rankings, score_runs)
 from quality_set import CLASSES, REFERENCE_SET_ISSUE, SetRefused, item_key, read_set
 
 
@@ -99,8 +99,21 @@ def _item_reads(client, args):
     return ItemReads(client, cache, read_seeded_items(args.items) if args.items else None)
 
 
+def _ranked_candidates(query_set, groups, items, removed_owners, remove_items):
+    candidates = {}
+    for group in groups:
+        prepared = prepare_rankings(query_set, group, removed_owners=removed_owners,
+                                    remove_items=remove_items, owner_of=items.owner)
+        for pair, hit in prepared.candidates().items():
+            merge_candidate(candidates, pair, hit)
+    return candidates
+
+
 def _grade_runs(args, query_set, artifacts, items, runs, *, removed_owners=(), remove_items=(), groups=None):
     path = getattr(args, "judgments", None)
+    extra = path.read_bytes() if path else b""
+    if groups is None:
+        groups = (runs,)
     if args.no_judge:
         set_model = query_set.meta["judge_model"]
         model = args.judge_model or set_model
@@ -108,14 +121,14 @@ def _grade_runs(args, query_set, artifacts, items, runs, *, removed_owners=(), r
             check_judge_family(model, args.model_under_test)
         if artifacts is None and model != set_model:
             raise ScoreRefused("--no-judge with a local set requires the set's judge")
-        return read_known_grades(query_set, artifacts, model, path.read_bytes() if path else b"")
+        judged = read_known_grades(query_set, artifacts, model, extra)
+        if not judged.refused:
+            return judged
+        candidates = _ranked_candidates(query_set, groups, items, removed_owners, remove_items)
+        return replace(judged, refused={pair: reason for pair, reason in judged.refused.items()
+                                        if pair[1:] in candidates})
     _attach_context(query_set, getattr(args, "context_file", None), artifacts, artifacts.issue)
-    candidates = {}
-    for group in groups if groups is not None else (runs,):
-        prepared = prepare_rankings(query_set, group, removed_owners=removed_owners,
-                                    remove_items=remove_items, owner_of=items.owner)
-        for pair, hit in prepared.candidates().items():
-            merge_candidate(candidates, pair, hit)
+    candidates = _ranked_candidates(query_set, groups, items, removed_owners, remove_items)
     if args.judge_model and args.judge_model != query_set.meta["judge_model"]:
         # A different judge also grades the raw baseline top tens. For date-filtered
         # later runs, only the results that make it into the scored ranks are needed.
@@ -131,10 +144,10 @@ def _grade_runs(args, query_set, artifacts, items, runs, *, removed_owners=(), r
     return grade_runs(query_set, artifacts, items, candidates, model=args.judge_model,
                       models_under_test=args.model_under_test, gateway_url=args.gateway_url,
                       gateway_key_env=args.gateway_key_env, workers=args.judge_workers,
-                      extra_judgments=path.read_bytes() if path else b"")
+                      extra_judgments=extra)
 
 
-def _print_measures(groups):
+def _print_measures(groups, failure_counts):
     for (part, query_class, half), estimates in groups.items():
         group = f"Part ({part})" + (f" {query_class}" if query_class else "")
         measures = []
@@ -142,7 +155,8 @@ def _print_measures(groups):
             interval = ("n/a" if value.mean is None
                         else f"{value.mean:.3f} [{value.lo:.3f}, {value.hi:.3f}]")
             measures.append(f"{name} {interval} (n={value.n})")
-        print(f"{group} {half}: " + "; ".join(measures))
+        failed = format_failed_counts((label, counts[part, query_class, half]) for label, counts in failure_counts)
+        print(f"{group} {half}: " + "; ".join([*measures, failed]))
 
 
 def _score(args):
@@ -193,18 +207,22 @@ def _score(args):
             missing.update(error.pairs)
     if missing:
         raise UngradedItems(missing)
-    judged.report()
+    judged.report(query_set)
     print(f"Set version {query_set.version}, bootstrap seed {args.seed}, 2000 resamples, 95% intervals")
+    failure_counts = {label: group_failure_counts(query_set, side.failed_queries) for label, side in scored.items()}
     for label in runs:
         side = scored[label]
         print(f"{label}: degraded {side.degraded}, failed {side.failed}")
+        failures = failure_summary(query_set, side.failed_queries)
+        print(f"  Failed queries, tuning: {', '.join(failures['tuning']) or 'none'}")
+        print(f"  Failed queries, held-out: {failures['held_out']}")
         for field, (relevant, total) in side.agreement.items():
             print(f"{field.capitalize()} items graded 2 or 3: {relevant} of {total} graded")
-        _print_measures(side.summarize(query_set))
+        _print_measures(side.summarize(query_set), [("", failure_counts[label])])
     if args.compare:
         a, b = args.compare
         print(f"Paired difference: {b} minus {a}")
-        _print_measures(paired_differences(query_set, scored[a], scored[b]))
+        _print_measures(paired_differences(query_set, scored[a], scored[b]), [(a, failure_counts[a]), (b, failure_counts[b])])
     if items.owner_unknown:
         print(f"Items kept because no read gave their owner: {len(items.owner_unknown)}")
         for key in sorted(items.owner_unknown):
@@ -257,7 +275,7 @@ def _report_outcome(args, query_set, later, artifacts, client, scratch):
                            removed_owners=removed_owners, remove_items=remove_items, groups=groups)
     report_outcome(query_set, version_one, runs, computed.judge_id, computed.grades, removed_owners=removed_owners,
                    remove_items=remove_items, owner_of=items.owner, seed=args.seed)
-    computed.report()
+    computed.report(query_set, production=True)
     print(f"Post-baseline items removed from later answers: {len(late)}")
     if unknown:
         print(f"Later items kept because Dispatch gave no creation time: {len(unknown)}")
@@ -415,7 +433,7 @@ def _gate(args):
     }
     target = args.record_issue if args.dry_run else args.issue
     save_record(client, target, record, token=token, omit_env=args.gateway_key_env)
-    judged.report()
+    judged.report(query_set)
     print(f"Set version {query_set.version}, bootstrap seed {args.seed}, 2000 resamples, 95% intervals")
     print_aims(first, count)
     if named != first:

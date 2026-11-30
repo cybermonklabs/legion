@@ -42,11 +42,41 @@ class ScoredSide:
     per_query: dict
     first_relevant_rank: dict
     degraded: int
-    failed: int
+    failed_queries: dict
     agreement: dict
+
+    @property
+    def failed(self):
+        return len(self.failed_queries)
 
     def summarize(self, query_set):
         return _summarize(query_set, self.per_query, self.seed)
+
+
+def failure_summary(query_set, failed_queries):
+    tuning, held_out = [], 0
+    for query in query_set.queries:
+        if query.id in failed_queries:
+            if query.held_out:
+                held_out += 1
+            else:
+                tuning.append(query.id)
+    return {"tuning": tuning, "held_out": held_out}
+
+
+def group_failure_counts(query_set, failed_queries):
+    counts = Counter()
+    for query in query_set.queries:
+        if query.id in failed_queries:
+            for query_class in (None, query.query_class):
+                counts[query.part, query_class, "whole"] += 1
+                half = "held-out" if query.held_out else "tuning"
+                counts[query.part, query_class, half] += 1
+    return counts
+
+
+def format_failed_counts(counts):
+    return ", ".join(f"{label + ' ' if label else ''}failed {count}" for label, count in counts)
 
 
 def weighted_kappa(a, b):
@@ -196,12 +226,13 @@ def score_runs(query_set, runs, judge_id, judgments, *, removed_owners=(), remov
 
     scored = {}
     for label, run in runs.items():
-        per_query, ranks = {}, {}
-        degraded = failed = 0
+        per_query, ranks, failed_queries = {}, {}, {}
+        degraded = 0
         for qid in queries:
             line = lines[label].get(qid)
             request = standing_request(line) if line else None
-            failed += request is None
+            if line is not None and request is None:
+                failed_queries[qid] = line["requests"]
             degraded += run.mode == "full" and request is not None and bool(request.get("degraded"))
             keys = [key for key, _ in ranked[label][qid] if key in pools[qid]]
             grades = [pools[qid][key] for key in keys]
@@ -216,12 +247,12 @@ def score_runs(query_set, runs, judge_id, judgments, *, removed_owners=(), remov
                 # Keep rank positions, crediting only items in the stored pool.
                 "nDCG@10 (stored)": _ndcg([stored[qid].get(key, 0) for key in keys], stored[qid]),
             }
-        scored[label] = ScoredSide(judge_id, seed, per_query, ranks, degraded, failed, agreement)
+        scored[label] = ScoredSide(judge_id, seed, per_query, ranks, degraded, failed_queries, agreement)
     return scored
 
 
-def paired_differences(query_set, a, b, *, seed=None, measures=MEASURES, halves=HALVES):
-    """Summarize b minus a on queries with both measures defined."""
+def paired_differences(query_set, a, b, *, seed=None, measures=MEASURES, halves=HALVES, exclude_queries=()):
+    """Summarize b minus a on included queries with both measures defined."""
     if a.judge_id != b.judge_id:
         raise ScoreRefused(f"cannot compare judges {a.judge_id} and {b.judge_id}")
     if seed is None:
@@ -230,7 +261,7 @@ def paired_differences(query_set, a, b, *, seed=None, measures=MEASURES, halves=
         seed = a.seed
     differences = {}
     for qid, left in a.per_query.items():
-        if qid not in b.per_query:
+        if qid in exclude_queries or qid not in b.per_query:
             continue
         right = b.per_query[qid]
         differences[qid] = {name: right[name] - left[name]

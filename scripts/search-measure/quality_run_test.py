@@ -152,14 +152,13 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(self.server.requests, [])
         self.assertFalse(self.out.exists())
 
-    def test_transport_then_http_error_leaves_no_results(self):
+    def test_transport_then_http_error_stops_the_run(self):
         write_rows(self.set_path, self.meta, self.a)
         self.server.answers = [(None, None), (429, {"error": "find a parcel"})]
-        run = run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out, retry_wait_s=0)
-        self.assertEqual([row["status"] for row in run.lines[0]["requests"]], [None, 429])
-        self.assertEqual([row["error"] for row in run.lines[0]["requests"]],
-                         ["RemoteDisconnected", "HTTPError 429"])
-        self.assertEqual(run.lines[0]["results"], [])
+        with self.assertRaisesRegex(RunRefused, r"^query Q1: last try HTTPError 429$"):
+            run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out, retry_wait_s=0)
+        self.assertEqual(len(self.server.requests), 2)
+        self.assertFalse(self.out.exists())
 
     def test_a_last_try_that_is_not_a_5xx_stops_the_run_and_names_the_query(self):
         # SC2 of INFRA-6680's spec v11: only a 5xx answer counts as a failed search. A 4xx answer,
@@ -177,6 +176,14 @@ class RunnerTest(unittest.TestCase):
                 self.assertNotIn("a box", str(stopped.exception))
                 self.assertEqual([row[2]["q"] for row in self.server.requests],
                                  [["find a parcel"], ["a box"], ["a box"]], "the run went on past the stop")
+
+    def test_last_try_transport_error_names_the_query_and_leaves_no_run(self):
+        write_rows(self.set_path, self.meta, self.a, self.b)
+        self.server.answers = [(200, {"results": []}), (503, {}), (None, None)]
+        with self.assertRaisesRegex(RunRefused, r"^query Q2: last try RemoteDisconnected$"):
+            run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out, retry_wait_s=0)
+        self.assertEqual(len(self.server.requests), 3)
+        self.assertFalse(self.out.exists())
 
     def test_a_query_that_answered_5xx_on_both_tries_is_kept_and_the_run_goes_on(self):
         # The boundary of the rule above: a 5xx on both tries is a failed search, scored as an empty

@@ -191,6 +191,25 @@ class GateCommandTest(unittest.TestCase):
         self.assertTrue(any("fail" in line for line in verdicts), verdicts)
         self.assertRegex(full, r"failed\D{0,40}\b20\b|\b20\b\D{0,40}failed", "main's count of failed queries")
 
+    def test_failed_queries_name_only_tuning_and_record_both_readings(self):
+        held = self.held[0]
+        path = self.root / "main-full-failed.jsonl.gz"
+        write_saved_run(path, {"mode": "full", "set_version": 2}, [
+            answer(qid, requests=[request(503), request(503)]) if qid in (held, self.tuning)
+            else answer(qid, ITEM) for qid in self.ids
+        ])
+        out, _ = self.gate(options=self.options | {"--main-full": str(path)})
+        self.assertNotIn(held, out)
+        self.assertIn(f"main failed queries, tuning: {self.tuning}", out)
+        self.assertIn("main failed queries, held-out: 1", out)
+        self.assertEqual(out.splitlines()[-1], "Gate verdict: pass")
+        record, = self.client.history(CHANGE, GATE_RECORD)
+        self.assertNotIn(held, json.dumps(record))
+        full = record["numbers"]["modes"]["full"]
+        self.assertEqual(full["failed_queries"]["main"], {"tuning": [self.tuning], "held_out": 1})
+        self.assertEqual(full["readings"]["failed_as_misses"]["agents"]["n"], 100)
+        self.assertEqual(full["readings"]["failed_left_out"]["agents"]["n"], 99)
+
     def test_missing_gate_mode_is_named_and_only_paired_modes_count_for_a_dry_run(self):
         for flag, reason in (("--main-full", "main's full-search run"),
                              ("--main-keywords", "main's keyword-only run"),

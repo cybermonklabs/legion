@@ -165,10 +165,11 @@ def _read_judgments(data, model, prompt_hash=None, *, label="judgments"):
     agreed_hash = prompt_hash
     for number, row in _jsonl(data, label):
         qid, key, grade = row.get("query"), row.get("item"), row.get("grade")
+        reasons = [row[name] for name in ("unjudged", "refused") if name in row]
         if (not isinstance(qid, str) or not qid or not isinstance(key, str) or not key
                 or not isinstance(row.get("at"), str) or "grade" not in row
-                or (grade is None and not isinstance(row.get("unjudged"), str))
-                or (grade is not None and (type(grade) is not int or not 0 <= grade <= 3))):
+                or (grade is None and (len(reasons) != 1 or not isinstance(reasons[0], str)))
+                or (grade is not None and (reasons or type(grade) is not int or not 0 <= grade <= 3))):
             raise ScoreRefused(f"{label} line {number}: invalid judgment")
         current_hash = row.get("prompt")
         if prompt_hash is None:
@@ -184,8 +185,27 @@ def _read_judgments(data, model, prompt_hash=None, *, label="judgments"):
     return judgments
 
 
-def _score_answer(response):
-    content = response["choices"][0]["message"]["content"]
+def _answered(row):
+    return row["grade"] is not None or "refused" in row
+
+
+def _merge_judgments(local, saved):
+    # Prefer the saved judgment unless only the local row answers the pair.
+    return local | {pair: row for pair, row in saved.items()
+                    if _answered(row) or pair not in local or not _answered(local[pair])}
+
+
+def _judgment_grades(rows, stored):
+    return {pair: 0 if "refused" in row else row["grade"] for pair, row in rows.items()} | stored
+
+
+def _pair_reasons(rows, pairs, stored, model, field):
+    return {(model, *pair): rows[pair][field] for pair in pairs
+            if pair not in stored and pair in rows and field in rows[pair]}
+
+
+def _score_answer(choice):
+    content = choice["message"]["content"]
     if not isinstance(content, str):
         raise ValueError("expected text")
     decoder = json.JSONDecoder()
@@ -227,7 +247,10 @@ def _gateway_grade(judge, user, gateway_url, key_env):
         calls += 1
         try:
             with opener.open(request, timeout=120) as response:
-                return _score_answer(json.load(response)), None, calls
+                answer = json.load(response)["choices"][0]
+                if isinstance(answer, dict) and answer.get("finish_reason") == "content_filter":
+                    return {"grade": None, "refused": "finish_reason content_filter"}, calls
+                return {"grade": _score_answer(answer)}, calls
         except HTTPError as error:
             status = error.code
             error.close()
@@ -239,7 +262,7 @@ def _gateway_grade(judge, user, gateway_url, key_env):
         except (ValueError, TypeError, IndexError, KeyError, RecursionError):
             # The prompt's own rule: a malformed answer is retried once, then recorded unjudged.
             if retried_malformed:
-                return None, "malformed answer", calls
+                return {"grade": None, "unjudged": "malformed answer"}, calls
             retried_malformed = True
             continue
         # A throttle, a server error or a transport error is the gateway's state, not a judgment:
@@ -257,13 +280,23 @@ class JudgingResult:
     grades: dict
     calls: int
     unjudged: dict
+    refused: dict
     second_model: str | None = None
     agreement: str = ""
 
-    def report(self):
-        print(f"Judge {self.judge_id}: {self.calls} judge calls; {len(self.unjudged)} unjudged pairs")
+    def report(self, query_set, *, production=False):
+        queries = {query.id: query for query in query_set.queries}
+        refused = {pair: reason for pair, reason in self.refused.items() if pair[1] in queries}
+        print(f"Judge {self.judge_id}: {self.calls} judge calls; "
+              f"{len(self.unjudged)} unjudged pairs; {len(refused)} refused pairs")
         for (model, qid, key), reason in sorted(self.unjudged.items()):
             print(f"  {model} {qid} {key}: {reason}")
+        if not production:
+            held_out = sum(queries[qid].held_out for _, qid, _ in refused)
+            print(f"  refused pairs, held-out: {held_out}")
+        for (model, qid, key), reason in sorted(refused.items()):
+            if production or not queries[qid].held_out:
+                print(f"  {model} {qid} {key}: {reason}")
         if self.second_model:
             print(f"second judge {self.second_model}: {self.agreement}")
 
@@ -272,27 +305,21 @@ def _grade(judge, artifacts, items, queries, candidates, stored, gateway_url, ke
     data, token = artifacts.read_judgments(judge.filename)
     judgments = _read_judgments(data, judge.model, judge.prompt.hash, label=judge.filename)
     local = _read_judgments(extra, judge.model, judge.prompt.hash, label=judge.filename)
-    # A pair recorded unjudged holds no grade, so a later run asks for it again: the cause can be
-    # the call's and not the pair's (a budget the answer outran).
-    def graded(rows, pair):
-        return pair in rows and rows[pair]["grade"] is not None
-
-    missing = [pair for pair in candidates
-               if pair not in stored and not graded(judgments, pair) and not graded(local, pair)]
+    rows = _merge_judgments(local, judgments)
+    # A later run retries an unjudged pair, but not a grade or a model refusal.
+    missing = [pair for pair in candidates if pair not in stored and (pair not in rows or not _answered(rows[pair]))]
 
     def grade(pair):
         qid, key = pair
         hit = candidates[pair] or {}
         text = items.text(key, block_id=hit.get("block_id"), snippet=hit.get("snippet"))
         if text is None:
-            score, reason, calls = None, "item unavailable", 0
+            verdict, calls = {"grade": None, "unjudged": "item unavailable"}, 0
         else:
             prompt = judge.prompt.fill(queries[qid], text)
-            score, reason, calls = _gateway_grade(judge, prompt, gateway_url, key_env)
-        row = {"query": qid, "item": key, "grade": score, "model": judge.model,
+            verdict, calls = _gateway_grade(judge, prompt, gateway_url, key_env)
+        row = {"query": qid, "item": key, **verdict, "model": judge.model,
                "prompt": judge.prompt.hash, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
-        if reason is not None:
-            row["unjudged"] = reason
         return pair, row, calls
 
     calls = 0
@@ -331,10 +358,11 @@ def _grade(judge, artifacts, items, queries, candidates, stored, gateway_url, ke
         if isinstance(failure, GatewayUnavailable):
             raise ScoreRefused(f"{failure}; {graded} grades written to {judge.filename}") from None
         raise failure
-    rows = local | judgments
-    grades = {pair: row["grade"] for pair, row in rows.items()} | stored
-    unjudged = {(judge.model, *pair): rows[pair]["unjudged"] for pair in candidates if grades[pair] is None}
-    return grades, calls, unjudged
+    rows = _merge_judgments(local, judgments)
+    grades = _judgment_grades(rows, stored)
+    unjudged = _pair_reasons(rows, candidates, stored, judge.model, "unjudged")
+    refused = _pair_reasons(rows, candidates, stored, judge.model, "refused")
+    return grades, calls, unjudged, refused
 
 
 def read_known_grades(query_set, artifacts, model, extra):
@@ -346,16 +374,17 @@ def read_known_grades(query_set, artifacts, model, extra):
     else:
         judge = Judge(model, load_prompt(query_set, artifacts))
         data, _ = artifacts.read_judgments(judge.filename)
-        rows = (_read_judgments(extra, model, judge.prompt.hash, label=judge.filename)
-                | _read_judgments(data, model, judge.prompt.hash, label=judge.filename))
+        rows = _merge_judgments(_read_judgments(extra, model, judge.prompt.hash, label=judge.filename),
+                                _read_judgments(data, model, judge.prompt.hash, label=judge.filename))
         judge_id = judge.id
     original = pool_grades(query_set) if model == query_set.meta["judge_model"] else {}
-    grades = {pair: row["grade"] for pair, row in rows.items()} | original
-    unjudged = {(model, *pair): row["unjudged"] for pair, row in rows.items() if grades[pair] is None}
+    grades = _judgment_grades(rows, original)
+    unjudged = _pair_reasons(rows, rows, original, model, "unjudged")
+    refused = _pair_reasons(rows, rows, original, model, "refused")
     if artifacts is not None and model == query_set.meta["judge_model"]:
         second_model, sample = sample_grades(artifacts.read_sample(query_set))
-        return JudgingResult(judge_id, grades, 0, unjudged, second_model, kappa_text(original, sample))
-    return JudgingResult(judge_id, grades, 0, unjudged)
+        return JudgingResult(judge_id, grades, 0, unjudged, refused, second_model, kappa_text(original, sample))
+    return JudgingResult(judge_id, grades, 0, unjudged, refused)
 
 
 def grade_runs(query_set, artifacts, items, candidates, *, model=None, models_under_test=(),
@@ -380,19 +409,20 @@ def grade_runs(query_set, artifacts, items, candidates, *, model=None, models_un
     queries = {query.id: query for query in query_set.queries}
     if not use_stored:
         candidates = dict.fromkeys(original) | candidates
-    grades, calls, unjudged = _grade(judge, artifacts, items, queries, candidates,
-                                     original if use_stored else {}, gateway_url, gateway_key_env, workers,
-                                     extra=extra_judgments)
+    grades, calls, unjudged, refused = _grade(judge, artifacts, items, queries, candidates,
+                                             original if use_stored else {}, gateway_url, gateway_key_env, workers,
+                                             extra=extra_judgments)
     if not sample:
         pairs = sorted(original)
         if len(pairs) > 200:
             pairs = random.Random(4896).sample(pairs, 200)
         candidates = {pair: candidates.get(pair) for pair in pairs}
-        sample, count, failures = _grade(Judge(second_model, prompt), artifacts, items, queries, candidates,
-                                         {}, gateway_url, gateway_key_env, workers)
+        sample, count, failures, refusals = _grade(Judge(second_model, prompt), artifacts, items, queries,
+                                                   candidates, {}, gateway_url, gateway_key_env, workers)
         sample = {pair: sample[pair] for pair in pairs}
         calls += count
         unjudged.update(failures)
+        refused.update(refusals)
     # A stored sample may name a pair not in the current set's pools.
     agreement = kappa_text({pair: grades.get(pair) for pair in original}, sample)
-    return JudgingResult(judge.id, grades, calls, unjudged, second_model, agreement)
+    return JudgingResult(judge.id, grades, calls, unjudged, refused, second_model, agreement)

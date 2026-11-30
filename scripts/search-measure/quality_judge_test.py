@@ -144,6 +144,9 @@ class JudgeTest(unittest.TestCase):
                 if status != 200:
                     self.respond(status, {"error": content})
                 else:
+                    if isinstance(content, dict):
+                        self.respond(200, {"choices": [content]})
+                        return
                     self.respond(200, {"choices": [{"message": {"content": content}}]})
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -337,6 +340,40 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual((row["item"], row["grade"]), (EXTRA_A, 2))
         self.assertNotIn("unjudged", row)
 
+    def test_content_filter_keeps_grade_zero_in_rank_and_is_not_asked_again(self):
+        # Refuse both halves. Even a parseable grade cannot override content_filter.
+        def reply(payload):
+            content = "" if "Issue ACME-2 " in payload["messages"][1]["content"] else '{"score": 3}'
+            return {"finish_reason": "content_filter", "message": {"content": content}}
+
+        self.reply = reply
+        path = self.directory / "held-run.gz"
+        write_saved_run(path, {"mode": "full", "set_version": 1}, [answer("A001", EXTRA_B, ITEM)])
+        options = ["--run", f"held={path}"]
+        line = answer("A003", EXTRA_A, ITEM)
+        out, _ = self.score(*options, line=line)
+        self.assertEqual(len(self.calls), 2)
+        self.assertIn("2 refused pairs", out)
+        self.assertIn("refused pairs, held-out: 1", out)
+        self.assertIn(f"A003 {EXTRA_A}: finish_reason content_filter", out)
+        self.assertNotIn(f"A001 {EXTRA_B}", out)
+        self.assertIn("success@1 0.000", out)
+        self.assertIn("MRR@10 0.500", out)
+        self.assertIn("nDCG@10 0.631", out)
+        expected = {("A003", EXTRA_A), ("A001", EXTRA_B)}
+        rows = list(map(json.loads, self.artifact(SET_MODEL).read_bytes().splitlines()))
+        self.assertEqual({(row["query"], row["item"]) for row in rows}, expected)
+        for row in rows:
+            self.assertEqual(set(row), {"query", "item", "grade", "refused", "model", "prompt", "at"})
+            self.assertIsNone(row["grade"])
+            self.assertEqual(row["refused"], "finish_reason content_filter")
+        self.calls.clear()
+        out, _ = self.score(*options, line=line)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(len(self.written()), 1)
+        self.assertIn("2 refused pairs", out)
+        self.assertIn("MRR@10 0.500", out)
+
     def test_local_extra_grade_does_not_switch_default_judging_off(self):
         local = self.directory / "local.jsonl"
         local.write_bytes(json_lines({"query": "A001", "item": EXTRA_A, "grade": 1,
@@ -377,6 +414,25 @@ class JudgeTest(unittest.TestCase):
         out, _ = self.local_score("--judgments", path, line=answer("A001", EXTRA_A, ITEM))
         self.assertIn("0 judge calls; 1 unjudged pairs", out)
         self.assertIn(f"{SET_MODEL} A001 {EXTRA_A}: item unavailable", out)
+
+    def test_offline_refusal_requires_one_string_reason_and_is_scored_as_zero(self):
+        line = answer("A001", EXTRA_A, ITEM)
+        valid = {"item": EXTRA_A, "grade": None, "refused": "finish_reason content_filter"}
+        path = self.write_local_judgments(valid)
+        out, _ = self.local_score("--judgments", path, line=line)
+        self.assertIn("1 refused pairs", out)
+        self.assertIn("refused pairs, held-out: 1", out)
+        self.assertNotIn(f"A001 {EXTRA_A}", out)
+        held_out = next(row for row in out.splitlines() if row.startswith("Part (a) held-out:"))
+        self.assertIn("MRR@10 0.167", held_out)  # Rank 2 on one of the three held-out queries.
+        out, _ = self.local_score("--judgments", path, line=answer("A001", ITEM))
+        self.assertIn("0 refused pairs", out)
+        for overrides in ({"refused": 1}, {"unjudged": "malformed answer"}, {"grade": 2}):
+            with self.subTest(overrides=overrides):
+                path = self.write_local_judgments(valid | overrides)
+                _, err = self.local_score("--judgments", path, expected=1, line=line)
+                self.assertIn("judgments line 1: invalid judgment", err)
+        self.assertEqual(self.calls, [])
 
     def test_local_set_can_name_its_own_judge_without_artifacts(self):
         out, _ = self.local_score("--judge-model", SET_MODEL, line=answer("A001", ITEM))
@@ -610,20 +666,22 @@ class GatewayDownTest(unittest.TestCase):
         self.assertEqual(sum(EXTRA_B in user for user in self.users), 3)
 
         self.down, self.users = False, []
-        grades, calls, unjudged = self.grade()
+        grades, calls, unjudged, refused = self.grade()
         self.assertEqual(calls, 1)
         self.assertEqual([EXTRA_B in user for user in self.users], [True])
         self.assertEqual((grades["A001", EXTRA_A], grades["A001", EXTRA_B], unjudged), (2, 2, {}))
+        self.assertEqual(refused, {})
 
     def test_truncated_gateway_answer_is_waited_out_and_graded(self):
         self.down, self.truncate_once = False, True
         with unittest.mock.patch.object(quality_judge, "_GATEWAY_WAITS", (0.125,)), \
                 unittest.mock.patch.object(quality_judge.time, "sleep") as wait:
-            grades, calls, unjudged = self.grade()
+            grades, calls, unjudged, refused = self.grade()
         wait.assert_called_once_with(0.125)
         self.assertEqual(calls, 3)
         self.assertEqual(grades, {("A001", EXTRA_A): 2, ("A001", EXTRA_B): 2})
         self.assertEqual(unjudged, {})
+        self.assertEqual(refused, {})
 
 
 

@@ -188,7 +188,7 @@ class OutcomeTest(unittest.TestCase):
             called.add((judge.model, prompt))
             irrelevant = "Parcel A02" in prompt or ("Parcel A03" in prompt and "Issue ACME-1 " in prompt)
             score = 1 if irrelevant else 2
-            return score, None, 1
+            return {"grade": score}, 1
 
         with patch("quality_judge._gateway_grade", side_effect=grade), patch("quality_judge.write_artifact"):
             out = self.outcome(self.clean, "--judge-model", OTHER_MODEL, "--judge-workers", "1", judge=True)

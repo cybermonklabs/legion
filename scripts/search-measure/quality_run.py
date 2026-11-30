@@ -239,6 +239,10 @@ def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, comm
             requests.append(request)
             if request["status"] == 200:
                 break
+        status = request["status"]
+        if status != 200 and not (status is not None and 500 <= status < 600):
+            failure = request["error"] or f"HTTP status {status}"
+            raise RunRefused(f"query {qid}: last try {failure}")
         lines.append({"id": qid, "requests": requests, "results": results})
         if len(lines) % 25 == 0 or len(lines) == len(queries):
             # A production run lasts hours and writes its file only at the end: say how far it is,
