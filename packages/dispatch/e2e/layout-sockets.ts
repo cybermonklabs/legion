@@ -12,9 +12,9 @@
  *    its awareness) change no frame the server answered with that the page reads.
  *  - `/ws/live`: each subscription's own frames, listed under its view in the order the page
  *    subscribed. On replay the n-th subscription to a view is answered with the n-th recorded
- *    one's frames. A subscription carries an id the page picks (`sub`), so a replayed frame takes
- *    the id of the page's own subscription to that view, and a heartbeat is answered as the server
- *    answers it.
+ *    one's frames, but an `event` frame of the event feed (`isFeedEvent`, below). A
+ *    subscription carries an id the page picks (`sub`), so a replayed frame takes the id of the
+ *    page's own subscription to that view, and a heartbeat is answered as the server answers it.
  *
  *  Registered on the page before its first load and after the stub fixture's own `/ws/live`
  *  answer, which it replaces for these rows: Playwright reads the last route registered first
@@ -134,8 +134,7 @@ async function replay(page: Page, testInfo: TestInfo): Promise<void> {
   // The n-th subscription the page makes to a view, over every load of the row, is answered with
   // the frames the n-th recorded subscription to it got, and one past the last with the last's:
   // a subscription is sent the events after the head its page resumed from, so the frames of
-  // another load's subscription would deliver an event this page's answers already hold, or one
-  // its recording never answered the refresh of.
+  // another load's subscription are not this one's.
   const subscriptions = new Map<string, number>();
   await page.routeWebSocket(LIVE, (socket: WebSocketRoute) => {
     socket.onMessage((message) => {
@@ -151,10 +150,26 @@ async function replay(page: Page, testInfo: TestInfo): Promise<void> {
       const index = subscriptions.get(view) ?? 0;
       subscriptions.set(view, index + 1);
       for (const frame of made[Math.min(index, made.length - 1)] ?? []) {
-        socket.send(JSON.stringify({ ...(JSON.parse(frame) as LiveClientFrame), sub: sent.sub }));
+        const recordedFrame = JSON.parse(frame) as LiveClientFrame;
+        if (isFeedEvent(view, recordedFrame)) continue;
+        socket.send(JSON.stringify({ ...recordedFrame, sub: sent.sub }));
       }
     });
   });
+}
+
+/** Whether `frame`, recorded for `view`, is an event the event feed delivered: one the replay does
+ *  not send. Such an event reaches a layout row's load by the server's own timing, never by the
+ *  row - the edit notice the seed's last edit sends 30 s later (`edit_notices.go`,
+ *  `defaultEditNoticeQuiet`), or the echo of the page's own read mark - and the page answers it
+ *  with a refresh of what the event touches (`web/src/api/event-refresh.ts`). In the recording
+ *  run that refresh can still be in flight when the row moves to its next load, so the HAR may
+ *  not hold it, and the replay would abort it (`notFound: "abort"`) and draw the read's failure
+ *  in place of the page the row measures. The page a layout row measures is the answer of its
+ *  own reads, which the HAR holds; the feed's `events_start` frame, which opens the feed at its
+ *  head, is still sent. */
+function isFeedEvent(view: string, frame: LiveClientFrame): boolean {
+  return view === viewKey({ kind: "events" }) && frame.type === "event";
 }
 
 /** Routes the page's document and live sockets for one stubbed layout row: recorded against the
