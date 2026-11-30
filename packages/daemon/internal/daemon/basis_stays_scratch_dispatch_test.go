@@ -1149,40 +1149,38 @@ func (r *personHandoverRig) reopenedOnPending(run basisRun, standing phase.Phase
 	testwait.Eventually(t, "the daemon to post on "+run.root.Key+" the second basis opening", func() bool { return len(r.basisMessages(run.root.Key)) == 2 })
 }
 
-// basisChangesTold is what a person's changes request on the version run's root's step stands
-// open on reads (R3's one act passed on): the step stays open on that basis, the root's architect
-// gets one basis-changes-requested notice on P's document and that version, naming the person and
-// Dispatch's mark of the review (whose reason is the person's, reason here), the daemon records
-// that it told the review to the root (basis-changes-told), and the architect that owns P gets the
-// same review wherever the daemon records P in a live tree (told). The notices keyed by P are read
-// as they were written (writtenNotices), whatever the outbox did with their rows since.
-func (r *personHandoverRig) basisChangesTold(run basisRun, reason string, told bool) {
+// basisChangesTold is what asked, a person's changes request on the version run's root's step
+// stands open on, as Dispatch answered the request (requestChanges) or lists the review (reviews),
+// reads (R3's one act passed on): the step stays open on that basis; the root's architect gets one
+// basis-changes-requested notice on P's document and that version, naming the person, the
+// document reviewed and that review by Dispatch's time of it, which the review's event carries as
+// well; the daemon records that it told that review to the root (basis-changes-told, under the
+// review's place as workflow's reviewPlace writes it); and the architect that owns P gets the same
+// review wherever the daemon records P in a live tree (told). The notices keyed by P are read as
+// they were written (writtenNotices), whatever the outbox did with their rows since.
+func (r *personHandoverRig) basisChangesTold(run basisRun, asked scratchReview, told bool) {
 	t := r.t
 	t.Helper()
+	if asked.State != "changes_requested" || asked.Actor != (scratchActor{Kind: "user", ID: "smoke"}) || asked.Version != run.basisVersion || asked.CreatedAt.IsZero() {
+		t.Fatalf("the review %+v is no changes request by user:smoke on version %d of %s's primary document with Dispatch's time of it", asked, run.basisVersion, run.parent.Key)
+	}
 	testwait.Eventually(t, "the daemon to tell the architect of "+run.root.Key+" the changes request on its basis", func() bool {
 		return len(r.notices(run.root.Key, "basis-changes-requested")) > 0
 	})
 	notices := r.notices(run.root.Key, "basis-changes-requested")
 	if len(notices) != 1 || notices[0].Ref != "dispatch://"+run.parent.Key+"/spec" || notices[0].Version != run.basisVersion || notices[0].Actor != "user:smoke" ||
-		notices[0].Artifact != run.parent.PrimaryArtifactID || notices[0].Review.Seq == 0 && notices[0].Review.At.IsZero() {
-		t.Fatalf("the basis-changes-requested notices of %s = %+v, want one on version %d of dispatch://%s/spec by user:smoke, naming the review", run.root.Key, notices,
-			run.basisVersion, run.parent.Key)
+		notices[0].Artifact != run.parent.PrimaryArtifactID || !notices[0].Review.At.Equal(asked.CreatedAt) {
+		t.Fatalf("the basis-changes-requested notices of %s = %+v, want one on version %d of dispatch://%s/spec by user:smoke, naming the review Dispatch recorded at %s",
+			run.root.Key, notices, run.basisVersion, run.parent.Key, asked.CreatedAt.Format(time.RFC3339Nano))
 	}
 	// The mark names the review by its place in P's event log as workflow's reviewPlace writes
-	// it: Dispatch's time of the review, or its sequence where no time came with it.
-	review := notices[0].Review
-	place := fmt.Sprint(review.At.UnixNano())
-	if review.At.IsZero() {
-		place = fmt.Sprintf("s%d", review.Seq)
-	}
-	mark := fmt.Sprintf("%s:%d:%s:%s:%d:%s", run.root.Key, r.record(run.root.Key).Generation, record.DesignStepSpec, run.parent.PrimaryArtifactID, run.basisVersion, place)
-	var marked bool
-	if err := r.pool.QueryRow(t.Context(), `select exists (select 1 from processed_events where source = 'basis-changes-told' and event_id = $1)`, mark).Scan(&marked); err != nil {
-		t.Fatalf("read whether the daemon told %s the changes request: %v", run.root.Key, err)
-	}
-	if !marked {
+	// it: Dispatch's time of the review.
+	mark := fmt.Sprintf("%s:%d:%s:%s:%d:%d", run.root.Key, r.record(run.root.Key).Generation, record.DesignStepSpec, run.parent.PrimaryArtifactID, run.basisVersion,
+		asked.CreatedAt.UnixNano())
+	if !r.processed("basis-changes-told", mark) {
 		t.Fatalf("the daemon recorded no telling %s of the changes request on version %d of %s to %s", mark, run.basisVersion, run.parent.Key, run.root.Key)
 	}
+	review := notices[0].Review
 	owner := writtenNotices(t, r.pool, run.parent.Key, "basis-changes-requested")
 	if got := slices.ContainsFunc(owner, func(n record.Notice) bool {
 		return n.Review.Seq == review.Seq && n.Review.At.Equal(review.At) && n.Artifact == run.parent.PrimaryArtifactID && n.Version == run.basisVersion && n.Actor == "user:smoke"
@@ -1193,8 +1191,8 @@ func (r *personHandoverRig) basisChangesTold(run basisRun, reason string, told b
 		step := stepOf(s, run.root.Key)
 		return step.Status == api.GatedStepOpenOnBasis && step.Basis != nil && step.Basis.Version == run.basisVersion
 	})
-	t.Logf("the changes request %q on version %d of %s was passed on to %s's architect and, told to its owner: %t; the step stays open", reason, run.basisVersion,
-		run.parent.Key, run.root.Key, told)
+	t.Logf("the changes request Dispatch recorded at %s on version %d of %s was passed on to %s's architect and, told to its owner: %t; the step stays open",
+		asked.CreatedAt.Format(time.RFC3339Nano), run.basisVersion, run.parent.Key, run.root.Key, told)
 }
 
 // k11 (dispatch://INFRA-3320, R1, R2, R3 and R4). A root can wait on its ancestor's new version as
@@ -1507,9 +1505,9 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 		r.approve(header.parent.PrimaryArtifactID)
 		r.openedOnBasis(header.root, header.parent, 1, header.basisVersion)
 		r.dispatchRowsDone(header.root.Key)
-		r.requestChanges(header.parent.PrimaryArtifactID, "Split p4 into two.")
+		asked := r.requestChanges(header.parent.PrimaryArtifactID, "Split p4 into two.")
 		r.quiet(header.parent.Key)
-		r.basisChangesTold(header.basisRun, "Split p4 into two.", tc.place.recorded())
+		r.basisChangesTold(header.basisRun, asked, tc.place.recorded())
 	}
 
 	// From P approved at v3: a changes request on v3 inside the registration's window.
@@ -1523,7 +1521,7 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	case <-time.After(time.Minute):
 		t.Fatal("the registration was never held after its Dispatch reads")
 	}
-	r.requestChanges(inside.parent.PrimaryArtifactID, "Name p2's owner.")
+	asked := r.requestChanges(inside.parent.PrimaryArtifactID, "Name p2's owner.")
 	r.applied(r.newestEvent(inside.parent.Key, "artifact.changes_requested", nil))
 	if told := r.notices(inside.root.Key, "basis-changes-requested"); len(told) != 0 || len(r.gates(inside.root.Key)) != 0 {
 		t.Fatalf("while the registration of %s is held, it holds gates %+v and basis-changes-requested notices %+v, want neither: the live event found no step",
@@ -1539,7 +1537,7 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 		t.Fatal("the released registration never answered")
 	}
 	r.openedOnBasis(inside.root, inside.parent, 1, inside.basisVersion)
-	r.basisChangesTold(inside.basisRun, "Name p2's owner.", true)
+	r.basisChangesTold(inside.basisRun, asked, true)
 
 	// From P approved at v3 and R open on v3: the changes request through a later request that
 	// names v3 beside P's Verification document.
@@ -1553,7 +1551,13 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	dispatchCall(t, r.baseURL, http.MethodPost, "/api/v1/asks/"+request+"/answer",
 		map[string]any{"selected": []string{"Request changes"}, "text": "The checks miss p3.", "expected_edited_at": nil}, nil)
 	r.quiet(later.parent.Key)
-	r.basisChangesTold(later.basisRun, "The checks miss p3.", true)
+	// The answer names no review, so the person's review is the newest Dispatch lists on P's
+	// primary document.
+	reviews := r.reviews(later.parent.PrimaryArtifactID)
+	if len(reviews) == 0 {
+		t.Fatalf("Dispatch lists no review of %s's primary document after the person's answer", later.parent.Key)
+	}
+	r.basisChangesTold(later.basisRun, reviews[0], true)
 
 	// register_gate on v4 as a pending basis while v4 holds a changes request, and while no
 	// request is open.

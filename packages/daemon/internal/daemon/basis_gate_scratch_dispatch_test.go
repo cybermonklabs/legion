@@ -175,39 +175,12 @@ func (r *personHandoverRig) outboxCount(key string, kind record.OutboxKind) int 
 	return count
 }
 
-// allWrittenNotices is every notice of any kind written for key since recordOutboxWrites, oldest
-// first, as each was written, whatever became of its row since (writtenNotices).
-func (r *personHandoverRig) allWrittenNotices(key string) []record.Notice {
-	r.t.Helper()
-	rows, err := r.pool.Query(r.t.Context(), `select payload from outbox_written where kind = $1 and issue = $2 order by id`,
-		string(record.OutboxKindNotice), key)
-	if err != nil {
-		r.t.Fatalf("read the notices of %s: %v", key, err)
-	}
-	defer rows.Close()
-	var notices []record.Notice
-	for rows.Next() {
-		var payload []byte
-		if err := rows.Scan(&payload); err != nil {
-			r.t.Fatalf("scan a notice of %s: %v", key, err)
-		}
-		var notice record.Notice
-		if err := json.Unmarshal(payload, &notice); err != nil {
-			r.t.Fatalf("decode a notice of %s: %v", key, err)
-		}
-		notices = append(notices, notice)
-	}
-	if err := rows.Err(); err != nil {
-		r.t.Fatalf("read the notices of %s: %v", key, err)
-	}
-	return notices
-}
-
-// openOnBasisRow fails unless root's spec row stands open on parent's approval of basisVersion at
-// root's own version rootVersion, on root's own document, with no person's approval of that
-// version: the record the design-approved notice of the opening and the message on root are
-// written from (workflow's tellOpened, basisOpenedMessage). It answers the row.
-func (r *personHandoverRig) openOnBasisRow(root, parent scratchIssue, rootVersion, basisVersion int) record.DesignGate {
+// openOnBasisRow fails unless root's spec row stands open at root's own version rootVersion, on
+// root's own document, on version basisVersion of parent's primary document, the latest version of
+// it the person's approval stands for (record.GateBasis.Version, which names no version a person
+// approved), with no person's approval of rootVersion: the record the design-approved notice of the
+// opening and the message on root are written from (workflow's tellOpened, basisOpenedMessage).
+func (r *personHandoverRig) openOnBasisRow(root, parent scratchIssue, rootVersion, basisVersion int) {
 	t := r.t
 	t.Helper()
 	gate := r.gates(root.Key)[record.DesignStepSpec]
@@ -217,7 +190,6 @@ func (r *personHandoverRig) openOnBasisRow(root, parent scratchIssue, rootVersio
 		t.Fatalf("the spec row of %s = %+v (basis %+v, a person's approval %+v), want it open at its version %d on version %d of %s's primary document, with no person's approval of version %d",
 			root.Key, gate, gate.Basis, person, rootVersion, basisVersion, parent.Key, rootVersion)
 	}
-	return gate
 }
 
 // basisMessages is every message on key whose first line is basisOpenedLine.
@@ -260,29 +232,28 @@ func (r *personHandoverRig) latestCatchUp(key string) record.Notice {
 	return caught[len(caught)-1]
 }
 
-// restingTold says whether the daemon recorded that it told the architect of ancestor event of
-// root's rest on ancestor's approval ("opened", "closed", "pending:<ask>", "ended:<ask>"): the
-// mark workflow's tellRestingRoot writes in the resting-root notice's own transaction, once for
-// each root, generation, ancestor and event (processed_events, source resting-root-told). It is
-// the structured record of what that notice tells.
+// restingMark is the id of the mark workflow's tellRestingRoot writes that it told the architect
+// of ancestor event of root's rest on ancestor's approval ("opened", "closed", "pending:<ask>",
+// "ended:<ask>"), in the resting-root notice's own transaction, once for each root, generation,
+// ancestor and event (processed_events, source resting-root-told).
+func (r *personHandoverRig) restingMark(root, ancestor, event string) string {
+	r.t.Helper()
+	return fmt.Sprintf("%s:%d:%s:%s", root, r.record(root).Generation, ancestor, event)
+}
+
+// restingTold says whether the daemon holds that mark (restingMark): the structured record of what
+// that notice tells.
 func (r *personHandoverRig) restingTold(root, ancestor, event string) bool {
-	t := r.t
-	t.Helper()
-	id := fmt.Sprintf("%s:%d:%s:%s", root, r.record(root).Generation, ancestor, event)
-	var told bool
-	if err := r.pool.QueryRow(t.Context(), `select exists (select 1 from processed_events where source = 'resting-root-told' and event_id = $1)`, id).Scan(&told); err != nil {
-		t.Fatalf("read whether the daemon told the architect of %s %s: %v", ancestor, id, err)
-	}
-	return told
+	r.t.Helper()
+	return r.processed("resting-root-told", r.restingMark(root, ancestor, event))
 }
 
 // toldResting fails unless the daemon recorded that it told the architect of ancestor event of
 // root's rest on ancestor's approval (restingTold).
 func (r *personHandoverRig) toldResting(root, ancestor, event string) {
-	t := r.t
-	t.Helper()
-	if !r.restingTold(root, ancestor, event) {
-		t.Fatalf("the daemon recorded no resting-root notice %s:%d:%s:%s to the architect of %s", root, r.record(root).Generation, ancestor, event, ancestor)
+	r.t.Helper()
+	if id := r.restingMark(root, ancestor, event); !r.processed("resting-root-told", id) {
+		r.t.Fatalf("the daemon recorded no resting-root notice %s to the architect of %s", id, ancestor)
 	}
 }
 
@@ -303,8 +274,9 @@ func catchUpGate(t *testing.T, notice record.Notice) record.CatchUpGate {
 
 // reparentToldLine is the message of the daemon's log line that records what the re-parent seed's
 // read told a re-parented root and its new parent's architect (workflow's reparentRead), with the
-// root (issue), the parent and the version of the parent's document whose approval opens R1's
-// path there (basis_version, 0 where the path is not open).
+// root (issue), the parent and the version of the parent's document that opens R1's path there,
+// the latest one, which a person's approval stands for (basis_version, 0 where the path is not
+// open).
 const reparentToldLine = "workflow: a re-parented root that ran is told it stays its own tree"
 
 // linkUnder sets parent as root's Dispatch parent, as the person does at the dashboard. Where the
@@ -314,13 +286,14 @@ const reparentToldLine = "workflow: a re-parented root that ran is told it stays
 // records, once root's record names parent as the parent it was told under
 // (record.Issue.ToldParent, workflow's tellReparented and reparentRead); and the message is then
 // posted on root. That read decides whether the words name R1's path, the view on parent: they do
-// where it found a version of parent's document whose approval opens the path (the outbox's
-// reparentBasisVersion, the latest version a person approved), which the log line records as
-// basis_version, so linkUnder requires that version to be approved, the version the caller says
-// the person approved last. Where it records parent in none, it waits only for the daemon to
-// apply the link: that the link told nobody is read once root's step has opened
+// where it found a version of parent's document that opens the path (the outbox's
+// reparentBasisVersion: the latest version, where a person's approval stands for it, whatever
+// version that person approved), which the log line records as basis_version, so linkUnder
+// requires that version to be basisVersion, the latest version of parent's document that the
+// caller says the person's approval stands for. Where it records parent in none, it waits only for
+// the daemon to apply the link: that the link told nobody is read once root's step has opened
 // (untoldAtTheLink).
-func (r *personHandoverRig) linkUnder(root, parent scratchIssue, live bool, approved int) {
+func (r *personHandoverRig) linkUnder(root, parent scratchIssue, live bool, basisVersion int) {
 	t := r.t
 	t.Helper()
 	posted := len(r.messages(root.Key))
@@ -337,11 +310,11 @@ func (r *personHandoverRig) linkUnder(root, parent scratchIssue, live bool, appr
 		t.Fatalf("%s's record names %q as the parent it was told under, want %s", root.Key, told, parent.Key)
 	}
 	lines := slices.DeleteFunc(loggedMessages(t, r.logs.String(), reparentToldLine), func(line map[string]any) bool { return !told(line) })
-	if version, _ := lines[len(lines)-1]["basis_version"].(float64); int(version) != approved {
-		t.Fatalf("the re-parent read of %s under %s found version %v of %s's document as the one that opens R1's path, want %d, the person's latest approval: %v",
-			root.Key, parent.Key, lines[len(lines)-1]["basis_version"], parent.Key, approved, lines)
+	if version, _ := lines[len(lines)-1]["basis_version"].(float64); int(version) != basisVersion {
+		t.Fatalf("the re-parent read of %s under %s found version %v of %s's document as the one that opens R1's path, want %d, the latest version the person's approval stands for: %v",
+			root.Key, parent.Key, lines[len(lines)-1]["basis_version"], parent.Key, basisVersion, lines)
 	}
-	t.Logf("%s, set under %s, was told it stays its own tree and can be a view on its version %d, and so was the architect of %s", root.Key, parent.Key, approved, parent.Key)
+	t.Logf("%s, set under %s, was told it stays its own tree and can be a view on its version %d, and so was the architect of %s", root.Key, parent.Key, basisVersion, parent.Key)
 }
 
 // untoldAtTheLink fails unless the link of root under parent, whose tree is not live, told nobody:
@@ -389,7 +362,7 @@ func (r *personHandoverRig) openedOnBasis(root, parent scratchIssue, rootVersion
 	if step.ApprovedVersion == nil || *step.ApprovedVersion != rootVersion || step.CurrentVersion != rootVersion || step.Basis == nil ||
 		step.Basis.Issue != parent.Key || step.Basis.ArtifactID != parent.PrimaryArtifactID || step.Basis.Version != basisVersion ||
 		step.Basis.Approver != "user:smoke" || step.Basis.ApprovedAt == nil {
-		t.Fatalf("the spec step of %s = %+v (basis %+v), want open on version %d of %s's primary document, approved by user:smoke, at its own version %d\nstate %s",
+		t.Fatalf("the spec step of %s = %+v (basis %+v), want open on version %d of %s's primary document, which user:smoke's approval stands for, at its own version %d\nstate %s",
 			root.Key, step, step.Basis, basisVersion, parent.Key, rootVersion, body)
 	}
 	if gate := state.Issues[root.Key].DesignGate; gate == nil || gate.ApprovedVersion == nil || *gate.ApprovedVersion != rootVersion {
@@ -400,7 +373,7 @@ func (r *personHandoverRig) openedOnBasis(root, parent scratchIssue, rootVersion
 		t.Fatalf("design-approved notices of %s = %+v, want one", root.Key, approved)
 	}
 	if notice := approved[0]; notice.Version != basisVersion || notice.Actor != "user:smoke" || notice.Ref != "dispatch://"+parent.Key+"/spec" {
-		t.Fatalf("the design-approved notice of %s = %+v, want version %d of dispatch://%s/spec approved by user:smoke as its basis",
+		t.Fatalf("the design-approved notice of %s = %+v, want version %d of dispatch://%s/spec, which user:smoke's approval stands for, as its basis",
 			root.Key, notice, basisVersion, parent.Key)
 	}
 	r.openOnBasisRow(root, parent, rootVersion, basisVersion)
@@ -541,19 +514,20 @@ func (r *personHandoverRig) readAncestorOpening(c ancestorOpening) {
 // written for root or for parent refers to root's own document, the reference of every notice
 // that tells a decision on it; no role message was written for root, the one holder of root's
 // tree in these cases, since the first registration of a step moves no standing gate
-// (classify.StandingGate); root's spec row records no person's approval of the version it stands
-// open at (openOnBasisRow, which openedOnBasis read); and, where a person approved an older
-// version ownApproval, the state serves it as the approval of no step and no notice written for
-// root carries its version. The notices and the message on root are written from these records,
-// so the proof reads them and not their words.
-// The notices are read as they were written (allWrittenNotices), whatever the outbox did with
+// (classify.StandingGate); and, where a person approved an older version ownApproval, the state
+// serves it as the approval of no step and no notice written for root carries its version. It
+// reads no spec row: that root's row records no person's approval of the version it stands open
+// at is a precondition openedOnBasis already met (openOnBasisRow). The notices and the message on
+// root are written from these records, so the proof reads them and not their words. The notices
+// of each issue are read once, as they were written (writtenNotices), whatever the outbox did with
 // their rows since.
 func (r *personHandoverRig) approvedByNobody(root, parent scratchIssue, ownApproval int, state api.State) {
 	t := r.t
 	t.Helper()
 	own := "dispatch://" + root.Key + "/spec"
+	notices := map[string][]record.Notice{root.Key: writtenNotices(t, r.pool, root.Key, ""), parent.Key: writtenNotices(t, r.pool, parent.Key, "")}
 	for _, key := range []string{root.Key, parent.Key} {
-		for _, notice := range r.allWrittenNotices(key) {
+		for _, notice := range notices[key] {
 			if notice.Ref == own {
 				t.Fatalf("a %s notice written for %s refers to %s's own document: %+v", notice.Kind, key, root.Key, notice)
 			}
@@ -579,7 +553,7 @@ func (r *personHandoverRig) approvedByNobody(root, parent scratchIssue, ownAppro
 			t.Fatalf("the state serves version %d, the person's approval of %s, as the approval of a step: %+v", ownApproval, root.Key, issue)
 		}
 	}
-	for _, notice := range r.allWrittenNotices(root.Key) {
+	for _, notice := range notices[root.Key] {
 		if notice.Version == ownApproval {
 			t.Fatalf("a %s notice written for %s carries version %d, the person's earlier approval: %+v", notice.Kind, root.Key, ownApproval, notice)
 		}
@@ -1143,8 +1117,9 @@ func TestBasisGateRefusals(t *testing.T) {
 	// The step closed at R's later versions and this registration opened it again, which moves the
 	// tree's standing gate: R's architect, the one holder of R's tree, is told the opening, by a
 	// role message or by the task that carries the news a holder is owed (openingTold). What it is
-	// told is written from R's spec row (gateOpenedMessage), which stands open on P's approval of
-	// pv at R's version rv with no person's approval of rv (openOnBasisRow).
+	// told is written from R's spec row (gateOpenedMessage), which stands open at R's version rv on
+	// version pv of P's document, which the person's approval stands for, with no person's approval
+	// of rv (openOnBasisRow).
 	if row := r.toldRow(root.Key, root.Key, record.AudienceArchitect); !r.openingTold(mark) {
 		t.Fatalf("the architect of %s was told no opening since the registration: told row %+v, mark %+v, role messages written %d",
 			root.Key, row, mark, outboxWrites(t, r.pool, root.Key, record.OutboxKindRoleMessage))
