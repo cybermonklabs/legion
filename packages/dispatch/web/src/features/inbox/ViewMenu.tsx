@@ -20,6 +20,7 @@ import {
 } from "../refs/routes";
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, type ThreadOrder } from "../threads/thread-order";
 import { DIMENSION_LABELS } from "./grouping";
+import { ViewMenuBaseUi } from "./ViewMenuBaseUi";
 
 /** How the list may be ordered, as the menu names each choice. */
 const SORT_LABELS: Record<InboxSort, string> = { ...DIMENSION_LABELS, newest: "Newest first" };
@@ -106,7 +107,7 @@ export interface ViewMenuProps {
  * The first three are the list's, so they ride in the address and a link carries them; the
  * thread order is the reader's own and is kept for their browser (`threads/thread-order.ts`).
  */
-export function ViewMenu({
+function ViewMenuToday({
   group,
   onGroupChange,
   onOpenChange,
@@ -219,3 +220,8 @@ export function ViewMenu({
     </div>
   );
 }
+
+/** Today's menu, or with `VITE_VIEW_MENU=base-ui` at build time the spike on Base UI's Menu
+ *  (`ViewMenuBaseUi.tsx`): one commit builds both, so their bundles can be compared. */
+export const ViewMenu =
+  import.meta.env.VITE_VIEW_MENU === "base-ui" ? ViewMenuBaseUi : ViewMenuToday;
