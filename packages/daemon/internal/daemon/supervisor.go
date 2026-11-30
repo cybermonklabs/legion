@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -54,10 +55,13 @@ type supervisor struct {
 	machines map[claim.Token]*member
 	stopped  bool
 	feeding  sync.WaitGroup
-	// all is every machine, in the order they were added. Machines are never removed: add, under
-	// mu, replaces the slice with a longer copy, and the stop's log lines read it without mu, which
-	// Create holds through a store write.
-	all atomic.Pointer[[]*supervise.Machine]
+	// all is every machine, in the order they were added, and byToken is each of them by its
+	// claim's token. Machines are never removed: add, under mu, replaces each with a copy that holds
+	// the new machine too, and the readers that must not wait on mu, which Create holds through a
+	// store write, read them without it: the stop's log lines read all, and supervisedMachine reads
+	// byToken.
+	all     atomic.Pointer[[]*supervise.Machine]
+	byToken atomic.Pointer[map[claim.Token]*supervise.Machine]
 }
 
 // member is one claim's machine, the queue its events wait in, and the issue the claim is of.
@@ -326,6 +330,14 @@ func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 	s.machines[token] = &member{machine: m, inbox: queue, issue: m.Claim().Issue}
 	all := append(slices.Clip(s.supervised()), m)
 	s.all.Store(&all)
+	var byToken map[claim.Token]*supervise.Machine
+	if held := s.byToken.Load(); held != nil {
+		byToken = maps.Clone(*held)
+	} else {
+		byToken = make(map[claim.Token]*supervise.Machine, 1)
+	}
+	byToken[token] = m
+	s.byToken.Store(&byToken)
 	s.feeding.Add(1)
 	// One claim's events are handled one at a time on this goroutine, beside every other
 	// machine's, and each decision writes the claim through the store, so the machine works under
@@ -521,19 +533,21 @@ func (s *supervisor) supervised() []*supervise.Machine {
 	return nil
 }
 
-// supervisedMachine is the claim's machine read without mu, from the lock-free list of machines
-// (supervised), for a reader inside a fact's transaction: Create holds mu across the store's
-// AdmitClaim, which waits on the fact lock (intake.SerializeFacts), so a reader holding that lock
-// and waiting on mu would wait on a Create that waits on it, which nothing in PostgreSQL can see
-// or break. A machine's published claim names it without its lock either (Machine.Published),
-// and is shared rather than copied, since this reads its token alone.
+// supervisedMachine is the claim's machine, read without mu from the machines by token (byToken),
+// for the readers that must not wait on a Create: every read of a claim through the outbox's
+// supervisedClaim, and the engine's reads of a step's agent and of its agents' totals (stepAgent,
+// readTotals). Create holds mu across the store's AdmitClaim, which waits on the fact lock
+// (intake.SerializeFacts), so a reader holding that lock and waiting on mu would wait on a Create
+// that waits on it, which nothing in PostgreSQL can see or break. A reader outside a fact's
+// transaction would wait out the Create's store write. A claim whose Create has not added its
+// machine yet is not found, as it was not found before that Create began.
 func (s *supervisor) supervisedMachine(token claim.Token) (*supervise.Machine, bool) {
-	for _, machine := range s.supervised() {
-		if machine.Published().Token == token {
-			return machine, true
-		}
+	held := s.byToken.Load()
+	if held == nil {
+		return nil, false
 	}
-	return nil, false
+	machine, ok := (*held)[token]
+	return machine, ok
 }
 
 // halt feeds no machine another event, and waits for nothing.

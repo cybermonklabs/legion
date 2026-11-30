@@ -775,3 +775,35 @@ func TestAPhaseTaskWaitsForASendInFlightOnAnotherClaimOfItsIssue(t *testing.T) {
 		t.Fatalf("adoptions = %+v, want one more, for the tester's App", made)
 	}
 }
+
+// supervisedMachine finds a claim's machine by its token without the supervisor's lock, from the
+// map that add replaces with a copy holding each new machine. After each Create, every claim
+// created so far, the ones before it and the one it added, is found as the machine Machine finds,
+// and a claim the daemon does not supervise is found nowhere. A copy that dropped an earlier
+// machine, or missed the new one, fails here.
+func TestSupervisedMachineFindsEachClaimAddedBeforeOrAfterAnother(t *testing.T) {
+	t.Parallel()
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	unsupervised := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
+	if machine, found := sup.supervisedMachine(unsupervised); found {
+		t.Fatalf("with no claim supervised, supervisedMachine(%s) = %p, want none", unsupervised, machine)
+	}
+	var added []claim.Token
+	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester} {
+		token := mustClaimToken(t, "LEGION-208", role)
+		if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+			Issue: "LEGION-208", Role: role, State: supervise.StateQueued}, ""); err != nil {
+			t.Fatalf("create %s: %v", token, err)
+		}
+		added = append(added, token)
+		for _, each := range added {
+			want, _ := sup.Machine(each)
+			if got, found := sup.supervisedMachine(each); !found || got != want {
+				t.Errorf("after %d claims, supervisedMachine(%s) = (%p, %t), want (%p, true), the machine Machine finds", len(added), each, got, found, want)
+			}
+		}
+		if machine, found := sup.supervisedMachine(unsupervised); found {
+			t.Errorf("after %d claims, supervisedMachine(%s) = %p, want none: the daemon does not supervise it", len(added), unsupervised, machine)
+		}
+	}
+}

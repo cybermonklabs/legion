@@ -326,12 +326,13 @@ func claimEnded(state supervise.ClaimState) bool {
 // supervisedClaim is token's claim as this daemon supervises it, or the zero view, whose state is
 // "", when it does not supervise it. It is the machine's View, which never waits on a decision in
 // flight: the outbox runs one row at a time, and an architect's relaunch can hold its machine for
-// minutes while the runtime waits out its pods. Nor does it wait on a supervisor.Create: it finds
-// the machine without the supervisor's lock (supervisor.supervisedMachine), since the end of a
-// conflict notice (conflictRoleMessage) and of a merge-forward ask (endMergeForwardAsk) read it
-// under the fact lock (intake.SerializeFacts), and Create holds the supervisor's lock while its
-// admission waits on the fact lock. A claim whose Create has not added its machine yet reads as
-// one the daemon does not supervise, as it read before that Create began.
+// minutes while the runtime waits out its pods. It finds the machine without the supervisor's lock
+// (supervisor.supervisedMachine), so it never waits on a supervisor.Create either, which holds that
+// lock while its admission waits on the fact lock (intake.SerializeFacts). Two of its readers hold
+// the fact lock, and would wait on such a Create until PostgreSQL ended their transaction: the end
+// of a conflict notice (conflictRoleMessage) and the end of a merge-forward ask
+// (endMergeForwardAsk). Its other readers hold no fact lock, and would wait out the Create's store
+// write.
 func (r *outbox) supervisedClaim(token claim.Token) supervise.ClaimView {
 	machine, ok := r.supervisor.supervisedMachine(token)
 	if !ok {
