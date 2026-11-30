@@ -2,14 +2,48 @@
  *  `web/src/demo/fixtures.ts` and `document-fixtures.ts` (branch `prototype/infra-3231-ask-card`
  *  at 50ba690369, and at b11c671eba for Quote reply's message and answered question): one
  *  invented project, PANE, with the questions, documents, rewrites and definitions the design's
- *  pictures show. `ask-card-quote.e2e.ts` quotes three of its texts on the two views of an
- *  issue's page, each into the box that answers it.
+ *  pictures show. `ask-card-pictures.e2e.ts` seeds it into the real stack and takes 25 of those
+ *  pictures again from the build, and `ask-card-quote.e2e.ts` quotes three of its texts on the
+ *  two views of an issue's page, each into the box that answers it.
  *
  *  Every word here is invented; no production read went into it, as in the prototype. What the
  *  prototype's stub answered by itself - a rewrite, a definition, the asking agent's answer - is
  *  here as the text the stand-in model answers or the agent sends, so the server does the work
  *  the stub faked. */
 import type { FakeSession } from "./agents";
+
+/** The design's pictures (INFRA-3231's spec, "The design as it runs"), each named as the demo's
+ *  picture of the same screen is, at 1440x900 and, for the two phone ones, 390x844: its 29 but
+ *  the four that show a text the reviewer of R5 held or rewrote (ask-card-07, 21, 22 and 23),
+ *  since that reviewer is not in this build. */
+export const PICTURES = [
+  "ask-card-01-closed-inbox",
+  "ask-card-02-menu-open",
+  "ask-card-03-rewriting",
+  "ask-card-04-rewritten",
+  "ask-card-05-original-shown",
+  "ask-card-06-rewrite-failed",
+  "ask-card-08-define-ask-from-record",
+  "ask-card-09-define-ask-with-agent",
+  "ask-card-10-define-document-read-view",
+  "ask-card-11-define-document-edit-bar",
+  "ask-card-12-define-document-edit-view",
+  "ask-card-13-shortcut-help",
+  "ask-card-14-phone-card",
+  "ask-card-15-phone-menu",
+  "ask-card-16-approval-menu",
+  "ask-card-17-reaches",
+  "ask-card-18-block-rewritten",
+  "ask-card-19-block-original",
+  "ask-card-20-handed-on",
+  "ask-card-24-quote-select",
+  "ask-card-25-quote-ask",
+  "ask-card-26-quote-comment",
+  "ask-card-27-quote-append",
+  "ask-card-28-quote-message",
+  "ask-card-29-quote-answered-thread",
+] as const;
+export type Picture = (typeof PICTURES)[number];
 
 export const PROJECT = "PANE";
 export const PROJECT_NAME = "Pane rollout";

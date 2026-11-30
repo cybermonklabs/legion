@@ -808,11 +808,21 @@ export function answerAsk(
 }
 
 /** `PUT /api/v1/asks/{id}/asked-of`: hands the open ask `id` to `login`, as alice does from its
- *  card. */
-export async function handAskOn(id: string, login: string): Promise<void> {
+ *  card, or as the person `options` names. */
+export async function handAskOn(
+  id: string,
+  login: string,
+  options: ApiOptions = {}
+): Promise<void> {
   // The person it is handed to has signed in, which the route requires of them.
   await userHeaders(login);
-  await put("/api/v1/asks/{id}/asked-of", { body: { asked_of: login }, params: { id } });
+  await put("/api/v1/asks/{id}/asked-of", { body: { asked_of: login }, params: { id } }, options);
+}
+
+/** `POST /api/v1/asks/{id}/rewrites`: a person's Rewrite of an open question (INFRA-3231's R7),
+ *  answered at once while the rewrite runs in the background. */
+export function rewriteAsk(id: string, options: ApiOptions = {}) {
+  return post("/api/v1/asks/{id}/rewrites", { params: { id } }, options);
 }
 
 export function resolveAsk(
