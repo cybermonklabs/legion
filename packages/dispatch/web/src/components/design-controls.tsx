@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import { dsGhostHoverOnHead, focusVisibleRing, hasFocusVisibleRing } from "../../theme/classes";
+import { dsGhostHoverOnHead, focusVisibleRing, hasFocusVisibleRing } from "../theme/classes";
 
 /**
  * The design language's controls on the ask card and the issue header (dispatch://INFRA-6758,
