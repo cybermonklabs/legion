@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -160,6 +161,67 @@ func TestAVersionsBlocksIndexTheMarkdownItsAnswerCarries(t *testing.T) {
 	digest := sha256.Sum256([]byte(answer.Markdown))
 	if answer.SHA256 == nil || *answer.SHA256 != hex.EncodeToString(digest[:]) || answer.Size == nil || *answer.Size != len(answer.Markdown) {
 		t.Fatalf("version 1 with blocks: sha256=%v size=%v, want those of the markdown it carries (%q)", answer.SHA256, answer.Size, answer.Markdown)
+	}
+}
+
+// A plan document can define a role with a plan_role block, and a version read lists it beside the
+// plan's tasks: the role's name as the block's id, its type and model as its attributes, and a
+// byte range whose markdown holds its body, the role's prompt, headings and lists included. This
+// build reads plan_role from block schema version 12 and creates it only from version 13
+// (pmdoc/schema/blocks.json), so the upload is first refused as this release refuses it: 400
+// INVALID_MARKDOWN, saying this build reads the block but cannot write it yet. The read is then
+// proved under the shipped manifest with plan_role's creatable_since lowered to the manifest's
+// version, on a server built after that manifest is in place, so the server's cleanup runs before
+// the manifest is put back (pmdoctest.UseBlockSchema).
+func TestAVersionReadListsAPlanRoleWithItsAttributes(t *testing.T) {
+	const role = ":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n\n- one\n- two\n:::\n"
+	const planText = role + "\n:::plan_task{#a steps=\"implementer prober\"}\nDo it.\n:::\n"
+	refusing := newTestHandler(t)
+	refused := postUpload(t, refusing, createArtifactIssue(t, refusing).Key, map[string]any{"name": "plan.md", "content": planText})
+	if code, message := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_MARKDOWN" ||
+		!strings.Contains(message, `reads typed block "plan_role" but cannot write it yet`) {
+		t.Fatalf("the upload of a plan that defines a role, at this build: status=%d body=%.300s, want 400 INVALID_MARKDOWN saying this build reads typed block \"plan_role\" but cannot write it yet",
+			refused.Code, refused.Body.String())
+	}
+
+	// This models a store whose manifest creates plan_role at version 12, not a real version-13 build.
+	var creating pmdoc.BlockSchema
+	if err := json.Unmarshal(pmdoc.SchemaJSON(), &creating); err != nil {
+		t.Fatalf("decode the block schema: %v", err)
+	}
+	index := slices.IndexFunc(creating.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == "plan_role" })
+	if index < 0 {
+		t.Fatalf("the block schema declares no plan_role: %s", pmdoc.SchemaJSON())
+	}
+	creating.Types[index].CreatableSince = creating.Version
+	pmdoctest.UseBlockSchema(t, creating)
+	handler := newTestHandler(t)
+	issue := createArtifactIssue(t, handler)
+	plan := createIssueDocument(t, handler, issue.Key, "plan.md", planText)
+	answer := readVersionBlocks(t, handler, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true")
+	assertPlanTask(t, answer, "a", "implementer prober", "Do it.")
+	var roles []model.ArtifactBlock
+	for _, block := range *answer.Blocks {
+		if block.Type == "plan_role" {
+			roles = append(roles, block)
+		}
+	}
+	if len(roles) != 1 || roles[0].ID != "prober" {
+		t.Fatalf("version 1 lists the roles %+v, want the one plan_role prober (markdown %q)", roles, answer.Markdown)
+	}
+	attributes := map[string]string{}
+	for _, attribute := range roles[0].Attributes {
+		attributes[attribute.Name] = attribute.Value
+	}
+	if attributes["type"] != "testing" || attributes["model"] != "listed-model" {
+		t.Fatalf("the plan_role prober carries attributes %+v, want type testing and model listed-model", roles[0].Attributes)
+	}
+	if roles[0].From < 0 || roles[0].To > len(answer.Markdown) || roles[0].To < roles[0].From {
+		t.Fatalf("the plan_role %+v does not index the markdown it came with (%q)", roles[0], answer.Markdown)
+	}
+	rendering := answer.Markdown[roles[0].From:roles[0].To]
+	if !strings.HasPrefix(rendering, ":::plan_role{") || !strings.Contains(rendering, "# Prober") || !strings.Contains(rendering, "- two") || !strings.HasSuffix(rendering, ":::") {
+		t.Fatalf("the plan_role prober spans %q, want its opening line, its prompt with its heading and its list, and its closing fence", rendering)
 	}
 }
 
