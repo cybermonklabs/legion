@@ -229,12 +229,13 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 	return claimTarget{machine: m, token: token, issue: req.Issue, role: role, by: by, request: request}, true
 }
 
-// roleList names the roles a claim can be on: Legion's six, in claim.Roles' order, and each role
-// the deployment defines, which a claim of an issue's step is on.
+// roleList names the roles a claim can be on: Legion's six, in claim.Roles' order, each role the
+// deployment defines and each role the plan of an issue defines, which a claim of an issue's step
+// is on.
 func roleList() string {
 	names := make([]string, 0, len(claim.Roles))
 	for _, role := range claim.Roles {
 		names = append(names, string(role))
 	}
-	return strings.Join(names, ", ") + ", or a role of this deployment"
+	return strings.Join(names, ", ") + ", a role of this deployment, or a role of the issue's plan"
 }

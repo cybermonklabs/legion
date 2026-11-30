@@ -69,6 +69,9 @@ type stepRecordsRig struct {
 	// (overrides.streamWaitBegan) before it answered: what a test reads to tell a request that
 	// waited for its agent's stream from one that applied at once.
 	waited bool
+	// logTo, where a test sets it, is where each later boot writes the daemon's own log, in the
+	// text form liveProof.log writes, in place of the file liveDaemonLogEnv names.
+	logTo io.Writer
 	// logs is the daemon's JSON log across every boot of the rig, which usedReads and emptyReads
 	// read.
 	logs *syncBuffer
@@ -315,7 +318,11 @@ func (r *stepRecordsRig) boot() {
 	}
 	o.taskConfirmedApplied = r.confirmations.add
 	o.totalsClock = r.readClock
-	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
+	own := r.log()
+	if r.logTo != nil {
+		own = slog.New(slog.NewTextHandler(r.logTo, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	}
+	logger := slog.New(slog.NewMultiHandler(own.Handler(), slog.NewJSONHandler(r.logs, nil)))
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
 }
 
@@ -1022,7 +1029,8 @@ type stepClaimant struct {
 	prompts   chan shimwire.Prompt
 	mu        sync.Mutex
 	// model is the model the agent's answers name, as Oh My Pi's message_end names it: the model
-	// its launch's spec named (runtime.SpawnSpec.Model, a role of the deployment's own model), and
+	// its launch's spec named (runtime.SpawnSpec.Model: a role of the deployment's own model, or the
+	// model a role of the issue's plan names), and
 	// stepRecordsModel for a launch that named none, until its test gives the agent another.
 	model string
 	// sh is the shim's connection to the daemon now running, which a restart replaces.

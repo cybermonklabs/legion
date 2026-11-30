@@ -1098,10 +1098,13 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // before the list's own rewrites of that check, which do not name the later kind, so the row
 // seeded of that kind fails the upgrade. So does one that reads a column or a table a version of
 // the list adds, as t-e-54's 20261116144907 reads claims.abandoned_session (20261029121200),
-// dispatch://INFRA-5463's 20261123212127 reads claims.last_start_failure (20261029121000) and
+// dispatch://INFRA-5463's 20261123212127 reads claims.last_start_failure (20261029121000),
 // 20261126164240 fills run_retros from step_starts (20261117004117) and phases.step_task
-// (20261117034837): applied before that version, it fails on the missing column or table. So does
-// one that changes a table a version of the list creates, as the givers of a plan version
+// (20261117034837) and 20261129080002 writes pull_requests.merge_forward (20261119003157): applied
+// before that version, it fails on the missing column or table. So does a migration that builds on
+// a table only a version of the list creates, as 20261129080001's foreign key on issue_plans does:
+// the case of a database main migrated would apply it before 20261117034837 creates that table. So
+// does one that changes a table a version of the list creates, as the givers of a plan version
 // (20261124033010) and the parent of a plan task (20261124022547) add a column to
 // 20261117034837's issue_plans and plan_tasks, 20261128145833 adds a column to its plan_steps,
 // 20261129060709 drops that column from it and 20261128180707 writes the key of phases over the
@@ -1138,7 +1141,8 @@ var thisRelease = map[int]bool{
 	20261119203047: true, 20261122154643: true, 20261123212127: true, 20261124022547: true,
 	20261124033010: true, 20261125171320: true, 20261126110259: true, 20261126163320: true, 20261126164240: true,
 	20261127224354: true, 20261128145833: true, 20261128145834: true, 20261128180707: true,
-	20261128190001: true, 20261129060709: true,
+	20261128190001: true, 20261129060709: true, 20261129080001: true, 20261129080002: true,
+	20261129080003: true,
 }
 
 const idleRelease = 20261101222956

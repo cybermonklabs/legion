@@ -65,6 +65,7 @@ const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.gener
 	c.last_death_cause, c.last_death_at, c.last_death_digest,
 	c.last_start_failure, c.last_start_failure_at, c.last_start_failure_digest, c.last_ready,
 	c.turn_outcomes, c.abandoned_session, c.ended_work, c.role_change, c.session_run,
+	c.launched_definition, c.launched_generation,
 	c.update_round, c.update_reasons, c.update_repository, c.update_repository_round,
 	c.update_opened_at, c.update_tasked_at, c.update_signalled_at, c.update_head, c.update_told_at,
 	c.update_left_round, c.provider_error_run, c.death_charged,
@@ -585,11 +586,12 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		handshake_entry, handshake_generation, handshake_queued_at, handshake_confirmed_at,
 		update_repository, update_repository_round,
 		working_repository, working_repository_incarnation,
+		launched_definition, launched_generation,
 		last_death_at, last_start_failure_at, last_death_digest, last_start_failure_digest, session_run, held_for,
 		retired_at_write_mark)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
 		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54,
-		$55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72,
+		$55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74,
 		case when $11 = 'retired' then nextval('outbox_write_mark_seq') else 0 end)
 		on conflict (token) do update set project = excluded.project, tree = excluded.tree,
 		issue = excluded.issue, role = excluded.role, generation = excluded.generation, tree_epoch = excluded.tree_epoch,
@@ -651,6 +653,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		handshake_generation = excluded.handshake_generation,
 		handshake_queued_at = excluded.handshake_queued_at,
 		handshake_confirmed_at = excluded.handshake_confirmed_at,
+		launched_definition = excluded.launched_definition,
+		launched_generation = excluded.launched_generation,
 		-- The four activity columns (activity_at, activity_background, activity_kinds,
 		-- activity_next_reminder_at) and the eight step columns (step_at, turn_started_at,
 		-- step_tool, step_call_id, step_args_bytes, step_args_hash, step_started_at,
@@ -692,6 +696,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		c.Handshake.Entry, int64(c.Handshake.Generation), instant(c.Handshake.QueuedAt), instant(c.Handshake.ConfirmedAt),
 		repository, repositoryRound,
 		working, workingIncarnation,
+		c.LaunchedDefinition, int64(c.LaunchedGeneration),
 		instant(c.LastDeathAt), instant(c.LastStartFailureAt),
 		causeDigest(c.LastDeathCause, c.LastDeathAt), causeDigest(c.LastStartFailure, c.LastStartFailureAt), sessionRun,
 		heldFor(c),
@@ -1199,6 +1204,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		turnStart, turnEnd          *time.Time
 		messageMark                 *time.Time
 		lastReady                   *time.Time
+		launchedGeneration          int64
 		deathAt, startFailureAt     *time.Time
 		deathDigest, failureDigest  []byte
 		outcomes                    []byte
@@ -1233,6 +1239,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&turnStart, &turnEnd, &messageMark,
 		&c.LastDeathCause, &deathAt, &deathDigest, &c.LastStartFailure, &startFailureAt, &failureDigest, &lastReady,
 		&outcomes, &abandoned, &endedWork, &roleChange, &sessionRun,
+		&c.LaunchedDefinition, &launchedGeneration,
 		&c.UpdateRound, &c.UpdateReasons, &repository, &repositoryRound, &updateOpened, &updateTasked, &updateSignalled,
 		&c.UpdateHead, &updateTold,
 		&c.UpdateLeftRound, &c.ProviderErrorRun, &c.DeathCharged,
@@ -1259,6 +1266,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	c.FailedAt = orZero(failedAt)
 	c.Generation, c.TreeEpoch, c.ServingGeneration = uint64(generation), uint64(treeEpoch), uint64(servingGeneration)
 	c.AgentResumeGeneration, c.SessionAgent = uint64(agentResumeGeneration), plan.AgentID(sessionAgent)
+	c.LaunchedGeneration = uint64(launchedGeneration)
 	c.ServingCheckLook = supervise.CheckLook{Look: servingCheckLook, OpenedAt: orZero(servingCheckOpened)}
 	c.ServingRetroRun = supervise.RetroRun(servingRetroRun)
 	// The handshake's two moments are nullable (20261114020537_claim_entry_handshake): a claim queued

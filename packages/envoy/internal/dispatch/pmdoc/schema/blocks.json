@@ -1,5 +1,5 @@
 {
-  "version": 11,
+  "version": 12,
   "nodes": [
     { "name": "doc" },
     { "name": "paragraph" },
@@ -193,6 +193,23 @@
       },
       "since": 3,
       "creatable_since": 3
+    },
+    {
+      "name": "plan_role",
+      "content": "block+",
+      "render": "host",
+      "attributes": {
+        "type": {
+          "kind": "string",
+          "default": ""
+        },
+        "model": {
+          "kind": "string",
+          "default": ""
+        }
+      },
+      "since": 12,
+      "creatable_since": 13
     }
   ]
 }

@@ -1536,6 +1536,53 @@ func TestTheOwnersPromptListsTheDeploymentsRoles(t *testing.T) {
 	}
 }
 
+// Every architect's addressing joins the models a role of its plan can name (ModelsFragment) right
+// after the roles (DeploymentRolesFragment): the deployment's listed models, each in the file's
+// order, or the fragment of a deployment that lists none. A root architect's addressing still ends
+// with its design gate's line, then the project's production check, and no other launch is told
+// the models.
+func TestAnArchitectsAddressingJoinsTheListedModelsInTheirOrderAfterTheRoles(t *testing.T) {
+	t.Parallel()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := DesignGateFragment(config.DesignGateRootIssues.Steps())
+	addressing := func(models []string, issue string, role claim.Role) string {
+		t.Helper()
+		token, err := claim.NewToken("s1", issue, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, models: models,
+			designSteps: config.DesignGateRootIssues.Steps()}
+		spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: issue, Tree: "S1-1", Role: role})
+		if err != nil {
+			t.Fatalf("the %s's spawn spec on %s: %v", role, issue, err)
+		}
+		return spec.Prompt.Addressing
+	}
+
+	root := addressing([]string{"m-one", "m-two"}, "S1-1", claim.RoleArchitect)
+	if want := DeploymentRolesFragment(nil) + " " + ModelsFragment([]string{"m-one", "m-two"}); !strings.Contains(root, want) {
+		t.Errorf("the root architect's addressing = %q, want it to hold %q, the models right after the roles", root, want)
+	}
+	if check := " " + gate + " " + ProductionCheckFragment(""); !strings.HasSuffix(root, check) {
+		t.Errorf("the root architect's addressing = %q, want it to end with %q", root, check)
+	}
+	reversed := addressing([]string{"m-two", "m-one"}, "S1-2", claim.RoleArchitect)
+	if two, one := strings.Index(reversed, "m-two"), strings.Index(reversed, "m-one"); two < 0 || one < two {
+		t.Errorf("a sub-architect's addressing under models [m-two m-one] = %q, want both models in the file's order", reversed)
+	}
+	if unlisted := addressing(nil, "S1-2", claim.RoleArchitect); !strings.Contains(unlisted, DeploymentRolesFragment(nil)+" "+ModelsFragment(nil)) {
+		t.Errorf("an architect's addressing under a deployment that lists no model = %q, want it to hold %q", unlisted, ModelsFragment(nil))
+	}
+	tester := addressing([]string{"m-one", "m-two"}, "S1-2", claim.RoleTester)
+	if strings.Contains(tester, "m-one") || strings.Contains(tester, "m-two") {
+		t.Errorf("a tester's addressing = %q, want neither listed model", tester)
+	}
+}
+
 // An agent's own request — a completion, which ends its step — reaches the daemon on its HTTP
 // request, while the answer its model gave just before can still wait in the claim's inbox behind
 // an earlier frame the machine is deciding. Read then, the step's agent names no model, and the

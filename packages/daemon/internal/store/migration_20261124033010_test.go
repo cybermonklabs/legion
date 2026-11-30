@@ -73,12 +73,12 @@ func TestMigrationPlanEarlierGivers(t *testing.T) {
 // docs/kubernetes.md rolls back the plan tables in one psql session for each project whose daemon
 // rolls back on a shared database, a session that stops at its first error (ON_ERROR_STOP), and
 // runs the way back of the givers of a plan version in that session with the plan tables' block.
-// Here both projects of one database roll back, LEGION and then OTHER, each running the givers'
-// block and then the plan tables' block, and each stopping at its first error, as its session
-// would. LEGION's run drops the column and the tables; OTHER's finds no table, and must still run
-// every statement, or its own rows of the plan tables' block stand, which the release before fails
-// at every attempt. After both, no plan table, no column and neither migration's version row
-// stands.
+// Here both projects of one database roll back, LEGION and then OTHER, each running the way back of
+// plan_roles, the givers' block and then the plan tables' block, and each stopping at its first
+// error, as its session would. LEGION's run drops the column and the tables; OTHER's finds no
+// table, and must still run every statement, or its own rows of the plan tables' block stand, which
+// the release before fails at every attempt. After both, no plan table, no column and neither
+// migration's version row stands.
 //
 // The fault it catches is a statement of the givers' way back that errors when it runs again once
 // the table is gone (its control: `alter table issue_plans drop column if exists earlier_givers;`,
@@ -94,6 +94,10 @@ func TestThePlanWayBacksRunOnceForEachProjectOfADatabase(t *testing.T) {
 	givers := wayBackOf(t, planEarlierGiversVersion, "the givers of a plan version")
 	plans := ownerStepsWayBack(t)
 	for _, project := range []string{"LEGION", "OTHER"} {
+		// plan_roles holds a foreign key on issue_plans, so the drop of issue_plans is refused while
+		// the table stands: each project's rollback runs the way back of plan_roles first, as that
+		// migration's header and docs/kubernetes.md say. Its two statements run again with no error.
+		runPlanRolesWayBack(t, store)
 		for _, block := range []struct{ name, sql string }{
 			{"the way back of the givers of a plan version", givers},
 			{"the way back of the plan tables", strings.ReplaceAll(plans, "<PROJECT>", project)},

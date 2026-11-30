@@ -30,24 +30,24 @@ var deploymentImplementer = claim.Token("legion-legion-legion-208-implementer")
 
 // deploymentRig is the sandbox rig of a deployment that defines two roles of its own, the
 // checker acting as the implement App and the critic as the review App, with the daemon's own gh
-// answers built over that map (withProjectTokens reads Options.DeploymentApps, so the rig sets the
+// answers built over that map (withProjectTokens reads Options.RoleApps, so the rig sets the
 // map first).
 func deploymentRig(t *testing.T) *rig {
 	t.Helper()
 	return newRig(t, nil,
 		withOptions(func(o *Options) {
-			o.DeploymentApps = appauth.DeploymentApps{"checker": appauth.Implement, "critic": appauth.Review}
+			o.RoleApps.Deployed = appauth.DeploymentApps{"checker": appauth.Implement, "critic": appauth.Review}
 		}),
 		withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}))
 }
 
-// The runtime holds the roles of its deployment (Options.DeploymentApps) as a field of its own:
+// The runtime holds the roles of its deployment (Options.RoleApps.Deployed) as a field of its own:
 // an overlay of a role the deployment defines is taken, the image probe is told it, and two
 // runtimes built in one process each keep their own list, so no package variable holds it.
 func TestTheRuntimeTakesADeploymentRolesOverlays(t *testing.T) {
 	t.Parallel()
 	withChecker := testOptions()
-	withChecker.DeploymentApps = appauth.DeploymentApps{"checker": appauth.Review}
+	withChecker.RoleApps.Deployed = appauth.DeploymentApps{"checker": appauth.Review}
 	withChecker.RoleConfigFiles = map[claim.Role][]string{"checker": {"/etc/checker.yml"}}
 	a, err := configure(withChecker)
 	if err != nil {
@@ -127,7 +127,7 @@ func TestANewIssuePodBindsEachRoleOfTheDeploymentWithItsApp(t *testing.T) {
 }
 
 // The launcher of a role of the deployment is accepted on its issue's pod as one of Legion's is,
-// and a role neither Legion nor the deployment defines is refused.
+// and a role neither Legion, the deployment nor the issue's plan defines is refused.
 func TestALauncherOfADeploymentRoleIsAccepted(t *testing.T) {
 	t.Parallel()
 	g := deploymentRig(t)
@@ -161,7 +161,7 @@ func TestALauncherOfADroppedRoleCanReconnectAndStop(t *testing.T) {
 	logs := &lockedLog{}
 	restarted := secondRuntime(t, g, func(o *Options) {
 		*o = g.opts
-		o.DeploymentApps = appauth.DeploymentApps{"critic": appauth.Review}
+		o.RoleApps.Deployed = appauth.DeploymentApps{"critic": appauth.Review}
 		o.Log = slog.New(slog.NewTextHandler(logs, nil))
 		withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)})(g, o)
 	})()
@@ -205,17 +205,18 @@ func (t generationTokens) ReadToken(_ context.Context, role appauth.AppRole, own
 }
 
 // A slot in which a stored claim runs is refreshed only where the role the refresh would mint it
-// for names an App (appauth.AppRoleFor), and no slot's name tells which. The daemon restarts with
-// the checker taken out of its settings while a stored claim of the checker still runs in the
-// issue's pod, beside a stored claim of the implementer in the slot of `implementer-2`, an agent
-// of the plan whose name is no role. The tick asks no App for the checker, logs no refused
-// refresh, and leaves the checker's slot holding the lease its build wrote, which expires without
-// another mint, as a dropped role's slot in which no claim runs does. In the same tick the slot of
-// implementer-2 is re-minted with the implement App's newer lease, as the slot `implementer` is.
-// The two faults: a refresh of every slot a stored claim runs in asks the credential for the
-// checker at every tick, which refuses it and logs a failure each time, for the pod's life; a
-// refresh of the configured roles' slots alone leaves implementer-2 on the lease its build wrote,
-// which expires within the hour while its claim works.
+// for names an App on the pod's issue (namesApp, appauth.RoleApps.Of), and no slot's name tells
+// which. The daemon restarts with the checker taken out of its settings while a stored claim of
+// the checker still runs in the issue's pod, beside a stored claim of the implementer in the slot
+// of `implementer-2`, an agent of the plan whose name is no role. The tick asks no App for the
+// checker, logs no refused refresh, and leaves the checker's slot holding the lease its build
+// wrote, which expires without another mint, as a dropped role's slot in which no claim runs
+// does. In the same tick the slot of implementer-2 is re-minted with the implement App's newer
+// lease, as the slot `implementer` is. The two faults: a refresh of every slot a stored claim runs
+// in asks the App of the checker at every tick, which is refused (appauth.ErrRoleNotDefined) and
+// logs a failure each time, for the pod's life; a refresh of the configured roles' slots alone
+// leaves implementer-2 on the lease its build wrote, which expires within the hour while its
+// claim works.
 func TestTheRefreshPassesOverADroppedRolesClaimAndRefreshesAPlanAgentsClaim(t *testing.T) {
 	t.Parallel()
 	const checker claim.Role = "checker"
@@ -224,7 +225,7 @@ func TestTheRefreshPassesOverADroppedRolesClaimAndRefreshesAPlanAgentsClaim(t *t
 	tokens.lease.Store(&first)
 	g := newRig(t, nil,
 		withOptions(func(o *Options) {
-			o.DeploymentApps = appauth.DeploymentApps{checker: appauth.Implement, "critic": appauth.Review}
+			o.RoleApps.Deployed = appauth.DeploymentApps{checker: appauth.Implement, "critic": appauth.Review}
 		}),
 		withProjectTokens(tokens),
 		withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}))
@@ -258,7 +259,7 @@ func TestTheRefreshPassesOverADroppedRolesClaimAndRefreshesAPlanAgentsClaim(t *t
 	asked := &askedRoles{}
 	restarted := secondRuntime(t, g, func(o *Options) {
 		*o = g.opts
-		o.DeploymentApps = appauth.DeploymentApps{"critic": appauth.Review}
+		o.RoleApps.Deployed = appauth.DeploymentApps{"critic": appauth.Review}
 		o.Log = slog.New(slog.NewTextHandler(logs, nil))
 		withProjectTokens(tokens)(g, o)
 		asked.wrap(o)
@@ -307,15 +308,17 @@ type askedRoles struct {
 	roles []claim.Role
 }
 
-// wrap makes o's credential function record each role it is asked for, then answer as it did.
+// wrap makes o's credential function record each role it is asked for, then answer as it did: a
+// credential of a function (appauth.CredentialOf), so every ask reaches it, a walk's memo's
+// included, and its Bundle reads the role's App as o's did.
 func (a *askedRoles) wrap(o *Options) {
 	credential := o.GitHubCredential
-	o.GitHubCredential = func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+	o.GitHubCredential = appauth.CredentialOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 		a.mu.Lock()
 		a.roles = append(a.roles, role)
 		a.mu.Unlock()
-		return credential(ctx, role, repo)
-	}
+		return credential.Bundle(ctx, issue, role, repo)
+	})
 }
 
 // take is every role asked for since the last take.
@@ -327,28 +330,31 @@ func (a *askedRoles) take() []claim.Role {
 	return roles
 }
 
-// An agent of the plan whose first step's role names no App — here the checker, which the
-// deployment no longer defines, in a plan made while it did — gets no slot: a new pod of the issue
-// builds the slots of the runtime's roles and no `checker` or `checker-2`, owns no Secret for
-// either, and the implementer's launch into it starts. The update sweep reads the slots from the
-// same rule (agentSlots), so the pod does not drift for the two it lacks, sweep after sweep. Once
-// the deployment defines the checker again, the sweep does read `checker-2` as a slot the pod
-// lacks (`checker` is then a role's slot, which the roles' own drift answers for), so the rule is
-// of the role and the sweep is not blind to the slot. The fault: the build asks the App of the
-// agent's first step, which the credential refuses, and every launch into a new pod of the issue
-// fails while the plan names the agent.
+// An agent of the plan whose first step's role names no App on the issue — here the checker, which
+// the deployment no longer defines and the issue's plan does not define either, in a plan made
+// while the deployment did — gets no slot, while the agent `coder`, named for a role the issue's
+// plan defines, gets its own (namesApp reads the role on the pod's issue): a new pod of the issue
+// builds the slots of the runtime's roles and of coder, and no `checker` or `checker-2`, owns no
+// Secret for either, and the implementer's launch into it starts. The update sweep reads the
+// slots from the same rule (agentSlots), so the pod does not drift for the two it lacks, sweep
+// after sweep. Once the deployment defines the checker again, the sweep does read `checker-2` as a
+// slot the pod lacks (`checker` is then a role's slot, which the roles' own drift answers for),
+// so the rule is of the role and the sweep is not blind to the slot. The faults: the build asks
+// the App of the agent's first step, which is refused, and every launch into a new pod of the
+// issue fails while the plan names the agent; a rule of the deployment's roles alone gives coder
+// no slot, and no sweep opens the update round a start of coder into the pod waits for.
 func TestAnAgentWhoseFirstStepsRoleNamesNoAppGetsNoSlotInTheBuildOrTheSweep(t *testing.T) {
 	t.Parallel()
 	const checker claim.Role = "checker"
 	g := newRig(t, nil,
-		withOptions(func(o *Options) { o.DeploymentApps = appauth.DeploymentApps{"critic": appauth.Review} }),
-		withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}),
-		withPlanAgents(map[claim.Agent]claim.Role{"implementer": claim.RoleImplementer, "checker": checker, "checker-2": checker}))
+		withOptions(func(o *Options) { o.RoleApps.Deployed = appauth.DeploymentApps{"critic": appauth.Review} }),
+		withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, planOfTheRigsIssue),
+		withPlanAgents(map[claim.Agent]claim.Role{"implementer": claim.RoleImplementer, "checker": checker, "checker-2": checker, "coder": "coder"}))
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
 	name := loc.Sandbox.Name
 	built := templateRoles(g.sandbox(name))
-	if want := append(slices.Clone(claim.Roles), "critic"); !slices.Equal(built, want) {
-		t.Errorf("the pod's template binds the slots %v, want %v: no slot of an agent whose first step's role names no App", built, want)
+	if want := append(slices.Clone(claim.Roles), "critic", "coder"); !slices.Equal(built, want) {
+		t.Errorf("the pod's template binds the slots %v, want %v: no slot of an agent whose first step's role names no App, and coder's", built, want)
 	}
 	for _, slot := range []claim.Role{checker, "checker-2"} {
 		if g.secret(roleSecretName(name, slot)) != nil {
@@ -363,20 +369,21 @@ func TestAnAgentWhoseFirstStepsRoleNamesNoAppGetsNoSlotInTheBuildOrTheSweep(t *t
 
 	restarted := secondRuntime(t, g, func(o *Options) {
 		*o = g.opts
-		o.DeploymentApps = appauth.DeploymentApps{checker: appauth.Implement, "critic": appauth.Review}
-		withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)})(g, o)
+		o.RoleApps.Deployed = appauth.DeploymentApps{checker: appauth.Implement, "critic": appauth.Review}
+		withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, planOfTheRigsIssue)(g, o)
 	})()
-	want := "slots " + runtime.JoinRoles(built) + ", now " + runtime.JoinRoles(append(slices.Clone(restarted.issueRoles), "checker-2"))
+	want := "slots " + runtime.JoinRoles(built) + ", now " + runtime.JoinRoles(append(slices.Clone(restarted.issueRoles), "checker-2", "coder"))
 	if drifted := slotsDriftOf(t, g.ctx, restarted, loc); !slices.Equal(drifted, []string{want}) {
 		t.Errorf("PodSlotsDrift once the deployment defines the checker again = %q, want %q", drifted, []string{want})
 	}
 }
 
-// A stored claim whose role names no App holds no slot in a pod's build, since it can never start:
-// a keyed agent's claim held at a step of the checker, which the deployment no longer defines. Its
-// slot is built as one no claim runs in, and the refresher passes over it as it passes over every
-// slot whose claim's role names no App, so the lease the build wrote expires. Two places such a
-// claim can stand, each with a fault of its own:
+// A stored claim whose role names no App on its issue holds no slot in a pod's build, since it can
+// never start: a keyed agent's claim held at a step of the checker, which the deployment no longer
+// defines and the issue's plan does not define either. Its slot is built as one no claim runs in,
+// and the refresher passes over it as it passes over every slot whose claim's role names no App,
+// so the lease the build wrote expires. Two places such a claim can stand, each with a fault of
+// its own:
 //   - B, the slot of an agent of the plan, `implementer-2`, whose first step is the implementer:
 //     it holds the implement App, its first step's. This pull request's slots of a plan's agents
 //     brought it.
@@ -386,8 +393,8 @@ func TestAnAgentWhoseFirstStepsRoleNamesNoAppGetsNoSlotInTheBuildOrTheSweep(t *t
 // In each, the implementer's launch into a new pod starts, no role is asked of the credential that
 // names no App, at the build or at the tick after it, and the tick logs no refusal, re-mints the
 // implementer's slot and leaves this one on the lease its build wrote. The fault: the build asks
-// the App of the stored claim's role, which the credential refuses, and every launch into a new
-// pod of the issue fails while that claim is stored.
+// the App of the stored claim's role, which is refused (appauth.ErrRoleNotDefined), and every
+// launch into a new pod of the issue fails while that claim is stored.
 func TestABuildWritesTheSlotOfAClaimWhoseRoleNamesNoAppAsOneNoClaimRunsIn(t *testing.T) {
 	t.Parallel()
 	const checker claim.Role = "checker"
@@ -414,7 +421,7 @@ func TestABuildWritesTheSlotOfAClaimWhoseRoleNamesNoAppAsOneNoClaimRunsIn(t *tes
 			asked := &askedRoles{}
 			g := newRig(t, nil,
 				withOptions(func(o *Options) {
-					o.DeploymentApps = appauth.DeploymentApps{"critic": appauth.Review}
+					o.RoleApps.Deployed = appauth.DeploymentApps{"critic": appauth.Review}
 					o.Log = slog.New(slog.NewTextHandler(logs, nil))
 				}),
 				withProjectTokens(tokens),
@@ -466,7 +473,7 @@ func TestALaunchOfAClaimWhoseRoleNamesNoAppIsRefusedNamingTheRole(t *testing.T) 
 		t.Fatal(err)
 	}
 	g := newRig(t, nil,
-		withOptions(func(o *Options) { o.DeploymentApps = appauth.DeploymentApps{"critic": appauth.Review} }),
+		withOptions(func(o *Options) { o.RoleApps.Deployed = appauth.DeploymentApps{"critic": appauth.Review} }),
 		withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}))
 	g.launcher(reviewer)
 	_, err = g.r.Spawn(g.ctx, testSpec(t, reviewer, checker, testTree))
@@ -506,7 +513,7 @@ func TestALaunchOfAClaimWhoseRoleNamesNoAppIntoAKeptPodIsRefusedBeforeAnyStart(t
 			t.Fatal(err)
 		}
 		g := newRig(t, nil,
-			withOptions(func(o *Options) { o.DeploymentApps = dropped }),
+			withOptions(func(o *Options) { o.RoleApps.Deployed = dropped }),
 			withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}))
 		kept := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
 		g.launcher(reviewer)
@@ -549,7 +556,7 @@ func TestALaunchOfAClaimWhoseRoleNamesNoAppIntoAKeptPodIsRefusedBeforeAnyStart(t
 			loc := g.spawn(testSpec(t, token, checker, testTree))
 			restarted := secondRuntime(t, g, func(o *Options) {
 				*o = g.opts
-				o.DeploymentApps = tc.deployed
+				o.RoleApps.Deployed = tc.deployed
 				withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)})(g, o)
 			})()
 			launcher := redialWaiting(t, g, token, 0, false, tc.waits)
@@ -587,7 +594,7 @@ func TestAPodsLogAndBoundCountItsDeploymentsRoles(t *testing.T) {
 		t.Fatal(err)
 	}
 	deployed := testOptions()
-	deployed.DeploymentApps = appauth.DeploymentApps{"checker": appauth.Review}
+	deployed.RoleApps.Deployed = appauth.DeploymentApps{"checker": appauth.Review}
 	withChecker, err := configure(deployed)
 	if err != nil {
 		t.Fatal(err)
@@ -635,7 +642,7 @@ func TestAnOperatorVolumeMayNotTakeADeploymentRolesVolumeName(t *testing.T) {
 func TestTheLauncherCredentialOfADeploymentRoleIsForgottenWithItsSandbox(t *testing.T) {
 	t.Parallel()
 	opts := testOptions()
-	opts.DeploymentApps = appauth.DeploymentApps{"checker": appauth.Review}
+	opts.RoleApps.Deployed = appauth.DeploymentApps{"checker": appauth.Review}
 	r, err := configure(opts)
 	if err != nil {
 		t.Fatal(err)
@@ -662,7 +669,7 @@ func TestTheReleaseOfAKeptVolumeDeletesEachDeploymentRolesSecret(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil,
 		withOptions(func(o *Options) {
-			o.DeploymentApps = appauth.DeploymentApps{"checker": appauth.Implement, "critic": appauth.Review}
+			o.RoleApps.Deployed = appauth.DeploymentApps{"checker": appauth.Implement, "critic": appauth.Review}
 			keptVolumes(SandboxMicroVM)(o)
 		}),
 		withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}))
@@ -700,7 +707,7 @@ func TestTheReleaseOfAKeptVolumeDeletesTheSecretOfARoleTheDeploymentLost(t *test
 	t.Parallel()
 	g := newRig(t, nil,
 		withOptions(func(o *Options) {
-			o.DeploymentApps = appauth.DeploymentApps{"checker": appauth.Implement, "critic": appauth.Review}
+			o.RoleApps.Deployed = appauth.DeploymentApps{"checker": appauth.Implement, "critic": appauth.Review}
 			keptVolumes(SandboxMicroVM)(o)
 		}),
 		withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}))
@@ -712,7 +719,7 @@ func TestTheReleaseOfAKeptVolumeDeletesTheSecretOfARoleTheDeploymentLost(t *test
 	}
 	restarted := secondRuntime(t, g, func(o *Options) {
 		*o = g.opts
-		o.DeploymentApps = appauth.DeploymentApps{"critic": appauth.Review}
+		o.RoleApps.Deployed = appauth.DeploymentApps{"critic": appauth.Review}
 	})()
 	if slices.Contains(restarted.issueRoles, "checker") {
 		t.Fatalf("the restarted runtime's issue roles %v hold the checker, want it gone with the setting", restarted.issueRoles)

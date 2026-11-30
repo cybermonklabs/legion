@@ -873,9 +873,9 @@ test("read_release_records reads the window with this session's claim, and repor
 // Every phase worker reads one description of the tool, whatever its role, and the daemon alone
 // decides whose verdict it takes (VERDICT_ROLE_FORBIDDEN, held by internal/api's handoff tests):
 // no phase worker is given a description of its own. That one description names the `verdict`
-// field and its two values, each once in it. The roles the verdict is taken from, the tester and a
-// role of the deployment, are not held: the description names them in other sentences too, so a
-// check of them could not fail. The case holds no word of it.
+// field and its two values, each once in it. The roles the verdict is taken from, the tester, a
+// role of the deployment and a role of the issue's plan, are not held: the description names them
+// in other sentences too, so a check of them could not fail. The case holds no word of it.
 test("every phase worker is given the same description of the legion tool", () => {
   const described = (["planner", "implementer", "tester", "reviewer", "merger"] as const).map(
     (role) => toolFor(claimSession(role)).description

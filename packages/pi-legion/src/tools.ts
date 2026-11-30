@@ -509,7 +509,8 @@ function stateSummary(state: LegionState): string {
     const claims: Array<readonly [string, SummaryClaim, string]> = [];
     if (issue.architect !== undefined) claims.push(["architect", issue.architect, ""]);
     // Each worker of the issue's map: Legion's six in the order of the default steps, then each
-    // role of the deployment (the deployment roles' contract entry) in the map's order.
+    // other role, of the deployment (the deployment roles' contract entry) or of the issue's plan,
+    // in the map's order.
     const deployed = Object.keys(issue.workers ?? {}).filter((role) => !isLegionRole(role));
     for (const role of [...LEGION_ROLES, ...deployed]) {
       const claim = issue.workers?.[role]?.claim;
@@ -664,9 +665,9 @@ function toolSchema(pi: PiApi): unknown {
     status: z.enum(ISSUE_STATUSES).optional(),
     phase: z.enum([...LEGION_PHASES]).optional(),
     settings: z.boolean().optional(),
-    // A claim's role, one of Legion's six or a role of the deployment (the deployment roles'
-    // contract entry): the role grammar of Dispatch's step record. The operation's own check
-    // (`isStepRole`) also refuses the controller, whose claim holds no issue.
+    // A claim's role, one of Legion's six, a role of the deployment (the deployment roles' contract
+    // entry) or a role of the issue's plan: the role grammar of Dispatch's step record. The
+    // operation's own check (`isStepRole`) also refuses the controller, whose claim holds no issue.
     role: z
       .string()
       .regex(/^[a-z][a-z0-9-]{0,31}$/)
@@ -980,9 +981,13 @@ export function createLegionTool(deps: {
         "daemon's own log line for the release, and an escalation sends it to the controller with the hold. " +
         "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Its one `plan_task` block names in `steps` the " +
-        "steps its task runs, in the order they run: some of `planner implementer tester reviewer acceptance:owner` and of the roles " +
-        "the deployment defines, a role at two steps run by one key's agent (`implementer:a reviewer implementer:a`) or by two " +
-        "agents (`implementer reviewer implementer` runs step 3 as `implementer-2`), with `implementer` in it, its first " +
+        "steps its task runs, in the order they run: some of `planner implementer tester reviewer acceptance:owner`, of the roles " +
+        "the deployment defines and, from Dispatch's block schema version 13 on, which writes the block (version 12 only reads one " +
+        "already stored), " +
+        "of the roles a `plan_role` block of the document defines, whose id is the role's name, whose " +
+        "`type` and `model` are its type and its model and whose text is its prompt, a role at two steps run by one key's agent " +
+        "(`implementer:a reviewer implementer:a`) or by two agents (`implementer reviewer implementer` runs step 3 as " +
+        "`implementer-2`), with `implementer` in it, its first " +
         "`implementer` step before each `tester`, `reviewer` or `acceptance:owner` " +
         "step and after each other step of the type implementation; a step may carry a key after its role: acceptance carries `owner` " +
         "and no other, any other role any key but `owner` or none, and the steps of one key run as one agent in one claim and one " +
@@ -995,8 +1000,8 @@ export function createLegionTool(deps: {
         "now, with its place and the role whose agent works it. That agent reads no new start, so send it a message for a decision " +
         "that is for it now. Legion records nothing when it refuses a " +
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
-        "that kind (PLAN_REFUSED, which also refuses a version that removes a running task " +
-        "or changes more of it than its text: stop it with stop_task first, and a plan of an issue " +
+        "that kind (PLAN_REFUSED, which also refuses a version that removes a running task, changes more of it than its text " +
+        "or changes a role its steps name: stop it with stop_task first, and a plan of an issue " +
         "that started its work before Legion took plans), a version Dispatch does " +
         "not have (VERSION_NOT_IN_DISPATCH), a version below the plan in force (PLAN_VERSION_OLD; the plan in force given " +
         "again is answered as taken, and adds you to its givers), another document than the plan " +
@@ -1296,7 +1301,7 @@ export function createLegionTool(deps: {
             const role = parameters.role;
             if (typeof role !== "string" || !isStepRole(role)) {
               throw new Error(
-                `${operation} requires role ${LEGION_ROLES.join(", ")} or a role of the deployment`
+                `${operation} requires role ${LEGION_ROLES.join(", ")}, a role of the deployment or a role of the issue's plan`
               );
             }
             // A claim the controller names by its token (the stranded token's contract entry) is

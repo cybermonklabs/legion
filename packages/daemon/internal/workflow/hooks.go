@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -27,7 +28,7 @@ import (
 // A hook whose Every is not positive fires never. The loader refuses such a hook
 // (config's readHookEvery), so this is the guard that keeps a hook written by any other route
 // from dividing by nothing rather than a rule of its own.
-func (e *Engine) fireWorkBackHooks(ctx context.Context, tx pgx.Tx, issue record.Issue, from, to phase.Phase, counts map[string]int, pr *record.PullRequest) error {
+func (e *Engine) fireWorkBackHooks(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, from, to phase.Phase, counts map[string]int, pr *record.PullRequest) error {
 	pair := phase.Pair(from, to)
 	for _, hook := range e.cfg.Hooks {
 		if hook.On != HookEventWorkBack || hook.Every <= 0 || !hookSelects(hook, pair) {
@@ -37,7 +38,7 @@ func (e *Engine) fireWorkBackHooks(ctx context.Context, tx pgx.Tx, issue record.
 		if count <= 0 || count%hook.Every != 0 {
 			continue
 		}
-		if err := e.fireHook(ctx, tx, issue, hook, from, to, count, counts, pr); err != nil {
+		if err := e.fireHook(ctx, tx, issue, w, hook, from, to, count, counts, pr); err != nil {
 			return err
 		}
 	}
@@ -75,7 +76,14 @@ func hookCount(hook Hook, counts map[string]int) int {
 
 // fireHook writes one firing, in the move's own transaction: one record.HookPrompt for each role
 // the hook names, in the hook's own order with repeats dropped, and then one message on the issue
-// naming what fired and whom it reached.
+// naming what fired and whom it reached, or that it reached none.
+//
+// A hook names roles of the deployment. A role the plan in force of the issue defines is the
+// plan's role, even where the deployment defines a role of that name (plan.Overrides, of the one
+// rule every reader of a role asks), and it takes none of the settings the deployment keys by that
+// name, a hook's prompt among them, so the firing passes it over on that issue: w, the walk of the
+// issue's run the move read, holds the roles of that plan (Walk.planRole). Legion's names are no
+// plan's.
 //
 // Each prompt names the claim of the agent that works its role's step in the round the move
 // opened (workerClaim), read once the move's start has written that agent, and the outbox
@@ -92,7 +100,7 @@ func hookCount(hook Hook, counts map[string]int) int {
 // The counts map is the task's own (recordPass) and is handed to each row as it stands: the outbox
 // row encodes it at once (record.NewOutboxRow), and nothing writes to it after the move that
 // raised it, so the firing copies nothing.
-func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, issue record.Issue, hook Hook, from, to phase.Phase, count int, counts map[string]int, pr *record.PullRequest) error {
+func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, hook Hook, from, to phase.Phase, count int, counts map[string]int, pr *record.PullRequest) error {
 	// The pull request is named as GitHub names it, owner/name#n, and is left out for an issue
 	// whose record holds none: a hook can fire on a move made before the pull request exists.
 	pull := ""
@@ -102,6 +110,9 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, issue record.Issue, ho
 	prompted := make([]string, 0, len(hook.Roles))
 	for _, role := range hook.Roles {
 		if slices.Contains(prompted, string(role)) {
+			continue
+		}
+		if plan.Overrides(string(role), w.planRole(string(role)) != nil) {
 			continue
 		}
 		prompted = append(prompted, string(role))
@@ -114,10 +125,14 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, issue record.Issue, ho
 			return err
 		}
 	}
+	reached := strings.Join(prompted, ", ")
+	if len(prompted) == 0 {
+		reached = "none"
+	}
 	// One fixed line, so that a reader of a fleet can grep the firings out of the issues' messages
 	// and count them, which is what today's cap message is read by in production. The count is the
 	// hook's own, so it is a whole multiple of that hook's `every`.
 	return e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: fmt.Sprintf(
 		"Legion hook %s fired at %d moves back: %s to %s. Prompted: %s.",
-		hook.Name, count, from, to, strings.Join(prompted, ", "))})
+		hook.Name, count, from, to, reached)})
 }

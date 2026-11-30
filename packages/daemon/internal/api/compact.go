@@ -213,10 +213,15 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 //     resume for the project's own controller (refuseState, startsAgainName, freshSession,
 //     refuseDeadController);
 //   - a claim whose role runs on the Claude Code backend has no Oh My Pi session to compact at
-//     all, and it is the one refusal this route makes itself, since no state of the claim says
-//     which harness it runs. Which harness a role runs on is the daemon's configuration rather
-//     than anything the claim records (`worker_backends`, runtime.Backends), so it is handed to
-//     this server as Options.Backend, which the daemon fills from config.Config.BackendFor.
+//     all, and this route refuses it itself, since no state of the claim says which harness it
+//     runs; a read of that harness that fails is answered 500 RECORD_UNAVAILABLE, and nothing of
+//     the claim changes. Which harness a role runs on is the daemon's configuration and the plan
+//     of the claim's issue rather than anything the claim records, so it is handed to this server
+//     as Options.Backend, which the daemon fills from its one decision of a role's harness
+//     (internal/daemon's roleBackends): what `worker_backends` names against runtime.Backends, but
+//     Oh My Pi for a role the plan of the claim's issue defines. The plan is read only for a role
+//     `worker_backends` puts on another harness than Oh My Pi that is none of Legion's, since only
+//     there can it change the answer.
 //
 // The project's own controller claim is not refused here, where a fresh session of it is
 // (freshSession's NOT_THE_CONTROLLER), unless it is held for OpenAI's cyber-policy refusal, which
@@ -255,11 +260,19 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 // (agentAction.controllerPassesHold) and meets the pause here.
 func (s *server) compact(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
 	by supervise.SuspendSource) (CompactResponse, bool) {
-	if c := m.Claim(); s.backend != nil && runtime.Of(s.backend(c.Role)) == runtime.BackendClaude {
-		s.writeFailure(w, r, http.StatusConflict, claimNotOnOmp, fmt.Sprintf(
-			"%s runs on %s, which has no Oh My Pi session to compact; %s is what starts it again",
-			token, runtime.Backends[runtime.BackendClaude].Name, freshSessionName))
-		return CompactResponse{}, false
+	if c := m.Claim(); s.backend != nil {
+		backend, err := s.backend(r.Context(), c.Issue, c.Role)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: the harness of a claim to compact")
+			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the harness of "+string(token))
+			return CompactResponse{}, false
+		}
+		if runtime.Of(backend) == runtime.BackendClaude {
+			s.writeFailure(w, r, http.StatusConflict, claimNotOnOmp, fmt.Sprintf(
+				"%s runs on %s, which has no Oh My Pi session to compact; %s is what starts it again",
+				token, runtime.Backends[runtime.BackendClaude].Name, freshSessionName))
+			return CompactResponse{}, false
+		}
 	}
 	ctx, decided := s.decision(r, token)
 	defer decided()

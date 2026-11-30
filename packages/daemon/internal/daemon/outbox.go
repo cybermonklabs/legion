@@ -88,6 +88,12 @@ const (
 // work (outbox_lanes.go). Claiming and finishing have separate transactions so a slow external
 // service never holds an issue transition lock.
 type outbox struct {
+	// roleDefinition is the definition of a plan's role a launch of a claim would run now
+	// (specs.roleDefinition: the fingerprint of the one resolution of the claim's role), which the
+	// start of a step compares with the definition the claim's process was launched with
+	// (roleDefinitionChanged). Nil compares nothing, as for an outbox a test builds with no specs.
+	roleDefinition func(ctx context.Context, c supervise.Claim) (string, error)
+
 	// pool is the daemon's guarded pool (store.Pool): each lane opens its transactions on it
 	// under a hold mark of the lane's own (runLane), so a row's work that asks for a second
 	// connection while its transaction holds one is refused at that call
@@ -317,12 +323,12 @@ type outboxTrees interface {
 // newOutbox builds the outbox. controllerLaunched is `controller: daemon` (config.ControllerLaunch),
 // which decides whether the launched controller claim holds the controller's role topic back
 // (heldTopic).
-func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, publisher outboxNotices, supervisor *supervisor, trees outboxTrees, tokens appauth.Tokens, handlers []intake.Handler, gatedSteps []record.DesignStep, project, dispatchProject, stateDir, githubAPI string, repositories *repositories, tools map[string]string, controllerLaunched bool, log *slog.Logger) *outbox {
+func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, publisher outboxNotices, supervisor *supervisor, roleDefinition func(context.Context, supervise.Claim) (string, error), trees outboxTrees, tokens appauth.Tokens, handlers []intake.Handler, gatedSteps []record.DesignStep, project, dispatchProject, stateDir, githubAPI string, repositories *repositories, tools map[string]string, controllerLaunched bool, log *slog.Logger) *outbox {
 	if log == nil {
 		log = slog.Default()
 	}
 	return &outbox{
-		pool: pool, records: records, dispatch: client, notices: publisher, supervisor: supervisor, trees: trees, tokens: tokens,
+		pool: pool, records: records, dispatch: client, notices: publisher, supervisor: supervisor, roleDefinition: roleDefinition, trees: trees, tokens: tokens,
 		handlers: handlers, gatedSteps: gatedSteps, controllerLaunched: controllerLaunched,
 		project: project, dispatchProject: dispatchProject, stateDir: stateDir, githubAPI: githubAPI, repositories: repositories,
 		log: log, now: time.Now, clock: supervise.RealClock{},
@@ -3643,9 +3649,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// this row, before it creates, retrees or hands anything to a claim: a launch into that pod
 		// would replace it with the issue's disk, and only the pod's update round or its release may.
 		// The claim runs in the slot of its agent (claim.Token.Slot), which need not be its step's
-		// role, whose own resources the launch needs too. A token that names no slot runs in no pod,
-		// and the start is refused. A start with no task of an agent the plan in force no longer
-		// names finishes without a wait (agentLeftItsPlan).
+		// role, whose own resources the launch needs too, unless the issue's plan defines that role,
+		// which has none (roleWaitsForItsPod). A token that names no slot runs in no pod, and the
+		// start is refused. A start with no task of an agent the plan in force no longer names
+		// finishes without a wait (agentLeftItsPlan).
 		slot, ok := token.Slot()
 		if !ok {
 			return fmt.Errorf("start %s of %s: its claim token %s names no slot of a pod", payload.Role, issue.Key, token)
@@ -3735,12 +3742,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// The claim is readied for the start before anything brings it back (prepareClaimForStep):
 		// it takes the role of the step, the production check's look or the retro after a close the
 		// start is for where it holds another, and its process stops where its session is another
-		// agent's, so the steps of one key, one claim, can follow one another across roles and
-		// agents. A step the issue left, a look that ended, or a retro that ended, after the fences
-		// above read it and before the first of those acts is no work to ready a claim for: the
-		// machine refuses it under its lock, and the row finishes without acting, since the start
-		// of the step the issue stands in now readies the claim for that one, and the check answers
-		// a look that ended.
+		// agent's, or where it runs a process launched under another definition of its role than the
+		// plan in force gives now, so the steps of one key, one claim, can follow one another across
+		// roles and agents, and a version of the plan can change a role's block. A step the issue
+		// left, a look that ended, or a retro that ended, after the fences above read it and before
+		// the first of those acts is no work to ready a claim for: the machine refuses it under its
+		// lock, and the row finishes without acting, since the start of the step the issue stands in
+		// now readies the claim for that one, and the check answers a look that ended.
 		if found {
 			if err := r.prepareClaimForStep(standing, machine, row, issue, token, payload, work); errors.Is(err, supervise.ErrStepLeft) {
 				r.log.Info("outbox start serves a step its issue left, or a look or a retro that ended, before its claim was readied for it; finished without acting", "row", row.ID,
@@ -3873,11 +3881,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// later start of another agent starts that one in a new session (prepareClaimForStep)
 		// rather than in this one (supervise.Machine.TakeSessionFor). It is asked with the start's
 		// standing (stepStanding): a running claim of the role of the start's step or look whose
-		// session records no agent is neither suspended nor given a role above
-		// (prepareClaimForStep), so this is the start's first act to judge it, and a move or a later
-		// entry, or the end of the look, that committed since the fences above leaves the claim
-		// recording no agent, and the start finishes here without acting: a step's task would be
-		// refused at its delivery in any case, and the check answers a look that ended.
+		// session records no agent, and whose process runs the definition of its role the plan in
+		// force gives, is neither suspended nor given a role above (prepareClaimForStep), so this is
+		// the start's first act to judge it, and a move or a later entry, or the end of the look,
+		// that committed since the fences above leaves the claim recording no agent, and the start
+		// finishes here without acting: a step's task would be refused at its delivery in any case,
+		// and the check answers a look that ended.
 		if err := machine.TakeSessionFor(standing, agent); errors.Is(err, supervise.ErrStepLeft) {
 			r.log.Info("outbox start serves a step its issue left, or a look that ended, before the running claim took its agent; finished without acting", "row", row.ID,
 				"issue", issue.Key, "phase", payload.Phase, "entry", payload.Entry, "look", payload.CheckLook, "role", payload.Role, "claim", token, "agent", agent)
@@ -4313,9 +4322,9 @@ func keepsStartTask(held supervise.Claim, payload record.SuperviseRequest) bool 
 }
 
 // claimsOfIssue is the machine of every claim of issue the daemon supervises, whatever its role
-// (one of Legion's six or a role the deployment defines), in token order (claimsOfIssueWhere). A
-// claim that can still run a process is a supervised one, so this is every claim a start or a
-// removal of the issue's workspace waits on.
+// (one of Legion's six, a role the deployment defines or a role the issue's plan defines), in token
+// order (claimsOfIssueWhere). A claim that can still run a process is a supervised one, so this is
+// every claim a start or a removal of the issue's workspace waits on.
 func (r *outbox) claimsOfIssue(issue string) []*supervise.Machine {
 	return r.claimsOfIssueWhere(issue, func(supervise.Claim) bool { return true })
 }
@@ -5838,6 +5847,19 @@ func (r *outbox) mergerWaitsForTheDesignGate(ctx context.Context, issue record.I
 // here, and the sweep then opens the round over the pod at once (waitingStartDrift, which reads
 // the slot of the claim the start reaches, runtime.DriftRoles).
 //
+// A role the issue's plan defines has no pod resources of its own: it takes none of the settings
+// the deployment keys by its name (runtime.SpawnSpec.PlanRole), and it acts as the App of its type
+// in the slot it runs in. So a start of its step is judged by the slot alone: a keyed agent that
+// runs it in the slot of another role (`implementer:a prober:a`) needs no slot named for it, which
+// no build and no drift gives the pod, and a wait for one would never end. The plan is read
+// (planRoleReader.of) only where the slot names another role than the step's, and the pod is
+// judged by the role runtime.JudgedRole answers (livePodLacking), as the pod-update walk judges
+// each wait it reads (podPlanRoles.judged) and the Sandbox runtime a launch into a kept pod. A read
+// that fails decides nothing: a start that waits on its pod keeps the text of its wait, by which
+// the walk lists it (record.Store.StartsWaitingForPod), as a wait (wait.ErrWaiting) that is not
+// runtime.ErrAwaitsPodUpdate, which no caller of this start reads, and its next try reads the plan
+// again; a start that does not wait yet fails with the read's error.
+//
 // Its caller finishes, before it asks this, a start that carries no task of an agent the plan in
 // force names at no step (agentLeftItsPlan): no round opens for that agent's slot.
 //
@@ -5866,7 +5888,21 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 	if !ok {
 		return nil
 	}
-	pod, lacking := livePodLacking(podRoles, issue.Key, slot, role)
+	judged := role
+	if slot != "" && claim.Role(slot) != role {
+		_, defined, err := planRoleOf(r.supervisor.store).of(ctx, issue.Key, role)
+		if err != nil {
+			err = fmt.Errorf("start %s of %s: read whether its plan defines the role %s: %w", role, issue.Key, role, err)
+			if !strings.HasPrefix(row.LastError, pods.StartWaitsForPodPrefix) {
+				return err
+			}
+			r.log.Warn("outbox start that waits for its pod could not read whether its plan defines the role of its step; it keeps its wait, and its next try reads the plan again",
+				"row", row.ID, "issue", issue.Key, "role", role, "claim", token, "error", err)
+			return wait.New(row.LastError)
+		}
+		judged = runtime.JudgedRole(defined, slot, role)
+	}
+	pod, lacking := livePodLacking(podRoles, issue.Key, slot, judged)
 	if lacking == "" {
 		return nil
 	}
@@ -5960,10 +5996,14 @@ func (r *outbox) podWaitPrefix(ctx context.Context, row record.OutboxRow, issue,
 // or waits on it (podLocator), the walk would open the update round, so the decline holds the wait
 // only where its read came after the oldest wait on the pod began (podKeepStands, waitBegan): this
 // row's own, queued at row.CreatedAt, among the issue's other waiting starts, each as the claim it
-// starts (record.WaitingClaim, as the record names it), and claims. The rule is the walk's for both
-// kinds a start waits on, a slot or role the pod lacks and a launcher before the credential wait.
-// Where no claim records a process in the pod or waits on it, no round can open, and a decline that
-// stands holds the pod against the idle release too (workflow's noRoleDiskHold, LeftPodClose).
+// starts (record.WaitingClaim, as the record names it), and claims, each judged by one reading of
+// the issue's plan (readPodPlanRoles). The rule is the walk's for both kinds a start waits on, a
+// slot or role the pod lacks and a launcher before the credential wait. A plan that cannot be read
+// for one of those waits decides nothing: the oldest wait is then unknown, so no decline holds the
+// start at this try, its caller records the start's own wait, by which the walk lists it and on
+// which the walk reads the same failure, and the next try reads the plan again. Where no claim
+// records a process in the pod or waits on it, no round can open, and a decline that stands holds
+// the pod against the idle release too (workflow's noRoleDiskHold, LeftPodClose).
 func (r *outbox) startHeldByDecline(ctx context.Context, row record.OutboxRow, issue string, role claim.Role, pod, made string, claims []supervise.Claim) (string, bool, error) {
 	declined, err := r.supervisor.store.IdleDeclineOf(ctx, r.project, issue)
 	if err != nil {
@@ -5983,7 +6023,13 @@ func (r *outbox) startHeldByDecline(ctx context.Context, row record.OutboxRow, i
 		}); err != nil {
 			return "", false, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
 		}
-		began := olderWait(waitBegan(r.supervisor.deps.Runtime, r.supervisor, issue, pod, group, waiting[issue]), row.CreatedAt)
+		plans := readPodPlanRoles(ctx, planRoleOf(r.supervisor.store), issue, pod, group, waiting[issue])
+		if err := plans.err(); err != nil {
+			r.log.Warn("outbox start that waits for its pod could not read whether its issue's plan defines the role of a wait on the pod; no decline holds it at this try, and its next try reads the plan again",
+				"row", row.ID, "issue", issue, "role", role, "pod", pod, "error", err)
+			return "", false, nil
+		}
+		began := olderWait(waitBegan(r.supervisor.deps.Runtime, r.supervisor, issue, pod, group, waiting[issue], plans), row.CreatedAt)
 		if !declined.CheckedSince(began) {
 			return "", false, nil
 		}

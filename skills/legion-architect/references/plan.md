@@ -22,24 +22,19 @@ writes it for them. For each step, a fresh agent or the agent of an earlier step
 - Give the block `serves` naming the spec's `requirement` blocks, as a planner's task does, so the issue's coverage counts it.
   A change of `serves` alone changes no task.
 
-- To have one agent work several steps, give each the same key after its role: `steps="planner:a implementer:a tester reviewer"`.
-  Legion runs the steps of one key as one agent, in one claim and one session, whatever their roles; a step with no key is its own agent.
+- Steps that share a key, `<role>:<key>`, are one agent in one session, and a step with no key has an agent of its own.
   A tester or reviewer step gets a key that no implementation step of its task holds: an agent passes no work it wrote.
-  Any key but `owner` may stand on any role but `acceptance`, and `owner` on `acceptance` alone.
-  A role may stand at two steps, of one agent where both carry one key, or of two.
-  Each agent is named for the role of its first step; an agent whose role's name another agent of the plan holds takes a numbered name:
-  `steps="implementer reviewer implementer"` runs step 3 as a fresh agent, `implementer-2`.
-  Under `runtime: kubernetes` it runs in a pod slot of its own; where the pod has none, step 3 waits for the pod's update round or release.
-  The pod holds a slot per role of the deployment and per agent name of the plan in force, over every task, stopped ones too, each sharing the pod's reservation (2 CPU and 8Gi at the defaults).
+  Your role prompt gives the rules of keys, of a role at two steps and of each agent's name.
+  Under `runtime: kubernetes` the pod holds one slot per role of the deployment and one per agent name of the plan in force, over every task, stopped ones too, and each slot shares the pod's reservation (2 CPU and 8Gi at the defaults).
 
 ## The roles and their order
 
 Name the steps in `steps` in the order they run.
-A step names one of Legion's roles in the table below, or a role this deployment defines: your `Legion addressing` line lists both ("The roles of this deployment"), each with the type of its step.
+A step names one of Legion's roles in the table below, a role this deployment defines, or a role your plan defines (`skill://legion-architect/references/plan-roles.md`): your `Legion addressing` line lists the first two ("The roles of this deployment"), each with the type of its step.
 A `planner` step may stand anywhere.
 The first `implementer` step stands before each `tester`, `reviewer` and `acceptance:owner` step, which read the pull request it opens: a plan with none before one of them is refused with a reason that ends `This release of Legion does not carry it out yet.`
 A later one may follow them, as in `implementer:a reviewer implementer:a`.
-A role this deployment defines runs where its step stands, at the phase `step`, and reports pass or fail.
+A role this deployment or your plan defines runs where its step stands, at the phase `step`, and reports pass or fail.
 It reads no pull request, so it may stand anywhere too.
 A role of the type implementation is the one exception: it stands before every `implementer` step.
 The table lists Legion's steps in the default steps' order:
@@ -66,9 +61,12 @@ A step of a role of this deployment runs and holds the checks only as its prompt
 `register_plan` answers `409 PLAN_REFUSED` with `reasons: [{task, reason}]`, a reason for each cause, its `task` empty for a cause of the whole plan.
 Past the first reasons of one kind, it counts the rest of that kind in one more reason, of the whole plan.
 Give each task block an id of lowercase letters, digits and hyphens, starting with a letter or a digit, at most 64 bytes: Legion refuses any other id, since Dispatch records no step of such a task.
+The refusals of a role block your plan defines: `skill://legion-architect/references/plan-roles.md`.
+A step that names a role neither the deployment nor the plan defines is refused (`step <n> of task <t> names the role <role>, which neither the deployment nor the plan defines.`), and no release takes it.
+The steps of one key, `<role>:<key>`, are one agent.
+So a key whose steps name roles of two models is refused (`… one agent runs on one model.`), and so is one whose steps name roles of two harnesses (`… one agent runs on one harness.`).
 Fix each reason and give a new version; the next refusal names what is left.
 A reason that ends `This release of Legion does not carry it out yet.` names a plan a later release takes: write it again within the rules above.
-A step that names a role neither Legion nor this deployment defines is refused `step <i> of task <id> names the role <role>, which neither the deployment nor the plan defines.`, and no release takes it.
 
 An issue whose experiment's group runs the project's default steps takes no plan: give it none, and it runs the default steps.
 Once the daemon records such an issue, `register_plan` on it answers `409 PLAN_NOT_TAKEN`, which is no fault of the plan.

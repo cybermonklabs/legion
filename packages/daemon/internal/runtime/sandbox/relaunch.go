@@ -371,11 +371,15 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// volume of that slot, or none of that role's own resources, so its bindings are not read for a
 	// replacement: replacing it would end every role in it and delete the issue's disk with
 	// whatever they did not push. An update round that is over still replaces it below, and
-	// otherwise the launch waits for the pod's round or its release (runtime.AwaitsPodUpdate).
+	// otherwise the launch waits for the pod's round or its release (runtime.AwaitsPodUpdate). A
+	// role the issue's plan defines has no resources of its own (it names none of the deployment's
+	// overlays, launch.overlays, and acts as the App of its type in the slot it runs in), so its
+	// launch asks the slot alone (runtime.JudgedRole): no pod has a slot named for such a role that
+	// a keyed agent runs in the slot of another, and no drift gives it one.
 	held := templateRoles(s)
 	lacks := ""
 	if !replace {
-		lacks = runtime.PodLacks(templateLacks(s), slot, spec.Role)
+		lacks = runtime.PodLacks(templateLacks(s), slot, runtime.JudgedRole(spec.PlanRole, slot, spec.Role))
 	}
 	if !replace && lacks == "" {
 		bound, err := r.launcherBound(bounded, s, pod, &l)
@@ -1673,8 +1677,9 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 // name can sort first and be taken; a controller works no repository, so its every directory is
 // read-only.
 //
-// The launch's roles run as two Apps and work the one repository, and a bundle is that pair and
-// nothing else, so the six roles of an issue pod are two bundles built once each (appauth.Bundles):
+// The launch's roles run as two Apps and work the one repository, and a bundle is held by its App
+// and that repository, and by its role for a role that is none of Legion's (appauth's bundleKey),
+// so the six roles of an issue pod are two bundles built once each (appauth.Bundles):
 // the launch opens with two live reads of the Apps' installations rather than six serial round
 // trips to GitHub before its first role starts.
 func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]ghconfig.Bundle, error) {
@@ -1688,19 +1693,23 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 	// within a minute. A slot of an agent of the plan that no stored claim runs in holds the App of
 	// that agent's first step (l.agentRoles), since its name is no role's.
 	//
-	// A stored claim of another slot whose role names no App (namesApp: a role the deployment no
-	// longer defines, such as a keyed agent's claim held at a step of the dropped checker) does not
+	// A stored claim of another slot whose role names no App on the launch's issue (namesApp: a
+	// role that neither Legion, the deployment nor that issue's plan defines, such as a keyed
+	// agent's claim held at a step of the checker, which the deployment no longer defines) does not
 	// hold its slot here: it can never start, so no process of that role ever reads the slot's
 	// files. Its launch is refused before any child starts, on one of four paths: in a new pod, by
 	// this build (the launching claim's own slot, below); in a pod a launch keeps, by the pod's lack
-	// of that role where the pod was built after the role was dropped (runtime.PodLacks), and in one
-	// built with it by slotAppChanges for a launcher that waits for no start's credential, or by
-	// writeLaunchCredential for one that does, both asking the App of the launch's role. The slot is
-	// built as one no claim runs in: a role's slot holds its own name's App, and an agent's slot
-	// that of its agent's first step, which names an App (agentSlots). Without that, the one claim
-	// would fail the build of every pod of its issue, whichever claim the launch was for. The
-	// launching claim's own slot is never built so: a launch of a role that names no App is refused
-	// here, naming the role, and never runs as its slot's other App.
+	// of that role where the pod was built after the role was dropped (runtime.PodLacks), and in
+	// one built with it by slotAppChanges for a launcher that waits for no start's credential, or by
+	// writeLaunchCredential for one that does, both asking the App of the launch's role on its
+	// issue. The slot is built as one no claim runs in: a role's slot holds its own name's App, and
+	// an agent's slot that of its agent's first step, which names an App (agentSlots). Without
+	// that, the one claim would fail the build of every pod of its issue, whichever claim the
+	// launch was for. A stored claim of a role the issue's plan defines holds its slot as the App
+	// of that role's type there, and a read of that plan that fails fails the build, naming the
+	// slot, as the slot's own bundle would. The launching claim's own slot is never built so: a
+	// launch of a role that names no App is refused here, naming the role, and never runs as its
+	// slot's other App.
 	holders, err := r.slotHolders(ctx)
 	if err != nil {
 		r.log.Warn("sandbox runtime: a pod's build cannot read the stored claims; its other slots hold their own names' Apps until their launches",
@@ -1709,18 +1718,18 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 	}
 	launching, _ := l.spec.Claim.Slot()
 	holders[slotKey{sandbox: l.name, slot: launching}] = slotHolder{token: l.spec.Claim, role: l.spec.Role, generation: l.spec.Generation}
-	memo := appauth.NewBundles(r.gitHubCredential)
+	memo := appauth.NewBundles(r.gitHubCredential, r.controllerCredential, r.roleApps)
 	for i, role := range l.roles {
 		minting, cancel := call(ctx)
 		var bundle ghconfig.Bundle
 		var err error
-		if role == claim.RoleController {
-			bundle, err = r.controllerCredential(minting, "")
-		} else {
-			var app claim.Role
-			if app, err = r.builtSlotApp(minting, l, holders, launching, role); err == nil {
-				bundle, err = memo.Bundle(minting, app, l.spec.Repository)
-			}
+		// holds is the role whose App the slot holds; the controller's slot holds its own.
+		holds := role
+		if role != claim.RoleController {
+			holds, err = r.builtSlotApp(minting, l, holders, launching, role)
+		}
+		if err == nil {
+			bundle, err = memo.Bundle(minting, l.spec.Issue, holds, l.spec.Repository, "")
 		}
 		cancel()
 		switch {
@@ -1760,8 +1769,9 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 // gitHubBundles' comment gives the rule: where no stored claim of holders runs in the slot and it
 // is the slot of an agent of the plan (l.agentRoles), the App of that agent's first step; else the
 // App of the claim that runs in it (slotAppRole), or of its own name where none does. A claim of
-// another slot than launching, the launching claim's own, whose role names no App (namesApp) does
-// not hold its slot: the slot holds the App of its agent's first step, else that of its own name.
+// another slot than launching, the launching claim's own, whose role names no App on l's issue
+// (namesApp, which reads the plan in force there and fails with that read) does not hold its slot:
+// the slot holds the App of its agent's first step, else that of its own name.
 func (r *Runtime) builtSlotApp(ctx context.Context, l *launch, holders map[slotKey]slotHolder, launching claim.Agent, role claim.Role) (claim.Role, error) {
 	// The pod's launcher of role serves the slot of role's name.
 	slot := claim.Agent(role)
@@ -1770,7 +1780,10 @@ func (r *Runtime) builtSlotApp(ctx context.Context, l *launch, holders map[slotK
 		return first, nil
 	}
 	app, err := r.slotAppRole(ctx, holders, l.name, slot, "")
-	if err != nil || slot == launching || r.namesApp(app) {
+	if err != nil || slot == launching {
+		return app, err
+	}
+	if names, err := r.namesApp(ctx, l.spec.Issue, app); err != nil || names {
 		return app, err
 	}
 	if planned {

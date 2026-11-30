@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -123,7 +124,7 @@ func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {
 	launches := specs{
 		stateDir: t.TempDir(), project: project, prompts: composer,
 		repository: w.issueLaunchRepository,
-		appOwners:  func(claim.Role) []string { return []string{"acme"} },
+		appOwners:  func(appauth.AppRole, claim.Role) []string { return []string{"acme"} },
 	}
 	token, err := claim.NewToken(project, rerunChildKey, claim.RolePlanner)
 	if err != nil {

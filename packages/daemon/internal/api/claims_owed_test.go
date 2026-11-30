@@ -250,18 +250,19 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		assertIssuePhase(t, h, phase.Testing)
 	})
 
-	// The record holds the implementer's ask made in implementing, of the head the pull request
-	// stands at and not landed, while the issue stands in testing: that ask covers implementing
-	// alone (record.MergeForwardOwedAt) and holds no later phase, so the tester owes testing and
-	// its completion at that head is taken. The workflow's move into testing asks again in testing
-	// at a head in a confirmed conflict, or marks the ask withdrawn (workflow's
+	// The record holds the implementer's ask made in implementing, the implementation step of
+	// today's steps (record.MergeForward.Own, as the workflow records it), of the head the pull
+	// request stands at and not landed, while the issue stands in testing: that ask covers that
+	// step alone (record.MergeForwardOwedAt) and holds no later phase, so the tester owes testing
+	// and its completion at that head is taken. The workflow's move into testing asks again in
+	// testing at a head in a confirmed conflict, or marks the ask withdrawn (workflow's
 	// mergeForwardOnEntry), so the record is given this ask directly.
 	t.Run("merge forward asked in implementing, issue now in testing", func(t *testing.T) {
 		h, _, _ := newEntryHarness(t)
 		owedIssue(t, h)
 		_, tester := implemented(t, h)
 		recordMergeForward(t, h, record.MergeForward{Head: headSHA, Base: "main", Role: claim.RoleImplementer, Phase: phase.Implementing,
-			Why: record.ConflictRulesUnread, AskedAt: time.Now()})
+			Own: true, Why: record.ConflictRulesUnread, AskedAt: time.Now()})
 		tester.owes(t, "the testing phase of LEGION-208")
 		completion(t, h.complete(completionOf(t, tester, "test", headSHA, 1)))
 		assertIssuePhase(t, h, phase.Reviewing)

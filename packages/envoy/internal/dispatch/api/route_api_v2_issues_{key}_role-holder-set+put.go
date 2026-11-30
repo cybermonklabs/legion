@@ -12,7 +12,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set", Auth: authAny, Versions: onlyV2,
 		Description: fmt.Sprintf("Publish the sessions that hold the roles of this issue {holders}, a "+
 			"bearer naming its session in actor: each entry {role, session, claim, works_step}, role one of architect, planner, "+
-			"implementer, tester, reviewer and merger or a role the deployment defines (a name of the role grammar, "+
+			"implementer, tester, reviewer and merger, a role the deployment defines or a role the issue's plan defines "+
+			"(a name of the role grammar, "+
 			"^[a-z][a-z0-9-]{0,31}$, other than controller), session a session id of at most %d bytes, claim the "+
 			"Legion claim token of this issue that the session holds the role by, and works_step whether that claim "+
 			"works the role's step, or [] for an issue where no session holds a role. Role and session are required; "+

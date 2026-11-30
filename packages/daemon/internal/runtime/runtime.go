@@ -548,8 +548,9 @@ type PlanSlotsDrift interface {
 // of the claim's agent" where the pod lacks one of two names; both where it lacks the two; and ""
 // where it holds both. An empty slot, a token that names no agent, asks the role alone. It is the
 // one decision of what a pod lacks: the outbox's start waits on it before it creates or re-roles a
-// claim, and the Sandbox runtime refuses a launch into a kept pod on it, each naming what it
-// answers.
+// claim, the daemon's pod-update walk reads it of each start and claim that waits on the pod, and
+// the Sandbox runtime refuses a launch into a kept pod on it, each naming what it answers. Each
+// asks it of the role JudgedRole answers, so a role the issue's plan defines is judged by its slot.
 func PodLacks(lacks func(name claim.Role) bool, slot claim.Agent, role claim.Role) string {
 	lacksRole := lacks(role)
 	if claim.Role(slot) == role {
@@ -568,6 +569,21 @@ func PodLacks(lacks func(name claim.Role) bool, slot claim.Agent, role claim.Rol
 		return string(slot) + ", the slot of the claim's agent"
 	}
 	return ""
+}
+
+// JudgedRole is the role a pod is judged by (PodLacks) for a launch whose claim runs in slot on a
+// step of role: the slot itself where the issue's plan defines role (planned) and the claim runs in
+// a slot of another name, since a role of a plan has no launcher, Secret or volume of its own in a
+// pod and acts in the slot it runs in, so no pod is built with a slot named for it and no drift
+// gives it one; else role. Every reader of what a pod lacks asks it: internal/daemon's outbox
+// start (roleWaitsForItsPod), each reader of internal/daemon's pod-update walk, through the walk's
+// one reading of the issue's plan (podPlanRoles.judged), and the Sandbox runtime's launch into a
+// kept pod (SpawnSpec.PlanRole).
+func JudgedRole(planned bool, slot claim.Agent, role claim.Role) claim.Role {
+	if planned && slot != "" && claim.Role(slot) != role {
+		return claim.Role(slot)
+	}
+	return role
 }
 
 // IssuePodDriftReader reads the drift of the pod issue's Sandbox holds, asked by the issue alone,
@@ -928,10 +944,14 @@ func (k Known) Validate() error {
 // which each runtime sets itself): the claim's own issue when the project names its repository in
 // `commit_issue_trailer_repos` (which internal/daemon's specs reads); "" for a repository the
 // project does not name, for a launch with no repository, and for the controller, which works
-// neither. Backend is the harness the process runs (`worker_backends`,
-// Backends); "" is Oh My Pi (Of). Model is the model the harness runs, the `model` the settings
-// give a role of the deployment (`roles.<name>.model`); "" is the profile's own: Oh My Pi's
-// `@default` role, and no model named to Claude Code.
+// neither. Backend is the harness the process runs (`worker_backends`, or Oh My Pi for a role
+// the plan of Issue defines; Backends); "" is Oh My Pi (Of). Model is the model the harness runs,
+// the `model` the settings give a role of the deployment (`roles.<name>.model`), or the `model` a
+// role of the plan of Issue names; "" is the profile's own: Oh My Pi's
+// `@default` role, and no model named to Claude Code. PlanRole is whether Role is a role the plan
+// in force of Issue defines, which the plan's definition decides even where the deployment
+// defines a role of that name: such a launch takes none of the settings the deployment keys by
+// the role's name, so a runtime names none of the overlays `role_config_files` names for it.
 type SpawnSpec struct {
 	Claim             claim.Token
 	Project           string
@@ -954,6 +974,13 @@ type SpawnSpec struct {
 	IssueTrailer      string
 	Backend           Backend
 	Model             string
+	PlanRole          bool
+	// RoleDefinition is the fingerprint of the definition of a role the plan in force of Issue
+	// defines that this launch runs (its type, its model and its prompt), and "" for every other
+	// role. No runtime reads it: the claim keeps it with the process this launch starts, over a
+	// restart too (supervise.Claim.LaunchedDefinition), so a start of a later step can tell a
+	// process that runs an earlier definition of its role from one that runs the plan in force.
+	RoleDefinition string
 }
 
 // Variant is one arm of one declared experiment a launch runs in (SpawnSpec.Variants): the

@@ -54,9 +54,11 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // launch recorded on the Secret, else of the stored claim's role, and its own name's App where no
 // stored claim runs in it and that name is a role's (slotAppRole) — so the gh files its container
 // projects (GHConfigDir) carry the tokens the daemon holds now: the kubelet rewrites the projection
-// in place once the Secret changes. A slot whose role so read names no App (appauth.AppRoleFor: a
-// role the deployment no longer defines, whose claim still runs in a pod the daemon keeps) is
-// written nothing, and its lease expires without another mint (refreshGitHubCredential).
+// in place once the Secret changes. A slot whose role so read names no App on the issue its
+// Secret records (namesApp: a role that neither Legion, the deployment nor that issue's plan
+// defines, such as one the deployment no longer defines, whose claim still runs in a pod the
+// daemon keeps) is written nothing, and its lease expires without another mint
+// (refreshGitHubCredential).
 // It walks the pod store for the pods of this project (every launcher slot holds
 // an App's gh bundle, the controller's included; a repository cache's pod names no kind and holds
 // none, so it is passed over, its token refreshCacheTokens') that are Pending or Running and not
@@ -83,8 +85,9 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // gives an installation token, could not fetch its repository again. The lease is minted once per
 // repository a tick, however many of that repository's pods the walk holds, and a repository whose
 // mint fails is logged once and left to the next tick, where its pods are tried again. The gh
-// bundles are built once per App role and repository of the tick in the same way (appauth.Bundles),
-// so a tick over an issue pod reads its Apps' installations and not one per slot.
+// bundles are built once per App role, role (where it is none of Legion's) and repository of the
+// tick in the same way (appauth.Bundles), so a tick over an issue pod reads its Apps'
+// installations and not one per slot.
 func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 	// mints memoizes this tick's provisioning leases by lower-cased repository — nothing here
 	// knows of a configured repository rename, which the daemon's adapter maps, so Acme/legion
@@ -96,7 +99,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		token string
 		ok    bool
 	}
-	bundles := appauth.NewBundles(r.gitHubCredential)
+	bundles := appauth.NewBundles(r.gitHubCredential, r.controllerCredential, r.roleApps)
 	mints := map[string]mint{}
 	provisioning := func(repo ghrepo.Repository) (string, bool) {
 		key := strings.ToLower(repo.String())
@@ -146,8 +149,9 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		// claim's role (writeLaunchCredential). Until a claim of its agent has run there, it holds
 		// the App of the agent's first step, which the pod's build wrote (gitHubBundles). A slot in
 		// which a stored claim runs is refreshed whatever its name, and only where the role it would
-		// be refreshed for names an App (refreshGitHubCredential): a claim of a role the deployment
-		// no longer defines leaves its slot's lease to expire, as that role's slot with no claim does.
+		// be refreshed for names an App on the pod's issue (refreshGitHubCredential): a claim of a
+		// role the deployment no longer defines, and no plan of that issue defines, leaves its slot's
+		// lease to expire, as that role's slot with no claim does.
 		repo, named := fetchRepository(pod)
 		configuredRoles := kind.roles(r)
 		for _, role := range builtRoles(pod.Spec) {
@@ -233,18 +237,23 @@ func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod,
 // the files to hold, and a newer token of the same App written over it would leave them never
 // holding it. The refresher's next tick writes the slot as usual.
 //
-// A slot whose role, judged as above, names no App (appauth.AppRoleFor) is written nothing and
-// logs nothing (errSlotNamesNoApp): that is a role the deployment no longer defines, of a claim
-// the store still holds while the pod it runs in lives, and its lease expires without another
-// mint, as a dropped role's slot in which no claim runs is passed over by the walk. The test is of
-// the role the slot would be minted for, never of the slot's name, since no name tells the two
-// kinds apart: the slot of an agent of the plan whose name is no role (`implementer-2`), in which
-// a claim of the implementer runs, names the implement App and is refreshed, while the slot of
-// the dropped role `checker` is passed over. Asked for that role, the daemon's credential
-// function refuses it (appauth.ErrRoleNotDefined), and the refresh would log the refusal at
-// every tick for the pod's life. A pod built while such a claim is stored writes its slot as one
-// no claim runs in, since that claim can never start (gitHubBundles); the refresh passes over
-// that slot all the same, so the lease the build wrote expires too.
+// A slot whose role, judged as above, names no App on the issue the Secret records (namesApp) is
+// written nothing and logs nothing (errSlotNamesNoApp): that is a role that neither Legion, the
+// deployment nor that issue's plan defines, such as one the deployment no longer defines, of a
+// claim the store still holds while the pod it runs in lives, and its lease expires without
+// another mint, as a dropped role's slot in which no claim runs is passed over by the walk. The
+// test is of the role the slot would be minted for, never of the slot's name, since no name tells
+// the kinds apart: the slot of an agent of the plan whose name is no role (`implementer-2`), in
+// which a claim of the implementer runs, names the implement App and is refreshed, and so is the
+// slot of an agent named for a role the issue's plan defines (`coder`), which names the App of
+// that role's type there, while the slot of the dropped role `checker` is passed over. Asked for
+// that role, the walk's read of a role's App refuses it (appauth.RoleApps.Of,
+// appauth.ErrRoleNotDefined) before anything is minted, and the refresh would log the refusal at
+// every tick for the pod's life. A read of the issue's plan that fails is no such answer: the
+// refresh fails, is logged, and the slot keeps its last tokens until the next tick. A pod built
+// while such a claim is stored writes its slot as one no claim runs in, since that claim can
+// never start (gitHubBundles); the refresh passes over that slot all the same, so the lease the
+// build wrote expires too.
 //
 // A workflow role's credential is rendered for that repository, and not for the Secret's
 // recorded default, which names an owner and so could never name a repository: the repository
@@ -310,9 +319,10 @@ func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod,
 // Update can add and the drift check replaces the pod for (movedGhDirs).
 //
 // bundles is the walk's own memo of the bundles it has built (appauth.Bundles): the slots of a pod
-// that run as one App and for one repository are one bundle, built by the first of them. The
-// controller's is asked for by owner and memoised by nothing, a controller pod holding the one
-// role.
+// that run as one App and for one repository are one bundle, built by the first of them, but a
+// role that is none of Legion's is held apart under its own name (appauth's bundleKey). The
+// controller's is asked for by owner and memoised by nothing (appauth.ClaimBundle), a controller
+// pod holding the one role.
 func (r *Runtime) refreshGitHubCredential(ctx context.Context, pod *corev1.Pod, uid types.UID, slot claim.Agent, held map[slotKey]slotHolder, repo ghrepo.Repository, bundles *appauth.Bundles) {
 	var role claim.Role
 	judge := func(ctx context.Context, secret *corev1.Secret) (claim.Role, error) {
@@ -320,12 +330,16 @@ func (r *Runtime) refreshGitHubCredential(ctx context.Context, pod *corev1.Pod, 
 		if role, err = r.slotAppRole(ctx, held, pod.Name, slot, secret.Annotations[launchedRoleAnnotation]); err != nil {
 			return role, err
 		}
-		if !r.namesApp(role) {
+		names, err := r.namesApp(ctx, secret.Annotations[annotationIssue], role)
+		if err != nil {
+			return role, err
+		}
+		if !names {
 			return role, errSlotNamesNoApp
 		}
 		return role, nil
 	}
-	_, err := r.writeSlotCredential(ctx, pod, uid, slot, repo, bundles, slotWrite{role: judge})
+	_, err := r.writeSlotCredential(ctx, pod, uid, slot, repo, bundles.Bundle, slotWrite{role: judge})
 	if err != nil && !errors.Is(err, errSecretNotOwned) && !errors.Is(err, errSlotLaunching) && !errors.Is(err, errSlotNamesNoApp) {
 		r.log.Warn("sandbox runtime: github credential refresh failed", "sandbox", pod.Name, "slot", slot, "role", role, "err", err)
 	}
@@ -341,18 +355,27 @@ var errSecretNotOwned = errors.New("the slot's Secret is another Sandbox's")
 var errSlotLaunching = errors.New("a launch into the slot is in flight")
 
 // errSlotNamesNoApp is a refresh of a slot whose role, judged on its Secret (slotAppRole), acts as
-// no App (appauth.ErrRoleNotDefined): a role the deployment no longer defines, of a claim still
-// stored while its pod lives. The slot keeps its last lease, which expires without another mint.
-var errSlotNamesNoApp = errors.New("the slot's role names no App the deployment defines")
+// no App on the issue the Secret records (namesApp, appauth.ErrRoleNotDefined): a role that
+// neither Legion, the deployment nor that issue's plan defines, of a claim still stored while its
+// pod lives. The slot keeps its last lease, which expires without another mint.
+var errSlotNamesNoApp = errors.New("the slot's role names no App on its issue")
 
-// namesApp is whether role acts as an App (appauth.AppRoleFor over the runtime's deploymentApps,
-// the map the daemon's credential function is built over): each of Legion's roles, the controller
-// and each role the deployment defines, and no role it no longer defines. It is the one test of a
-// slot's role that the refresh (refreshGitHubCredential), the slots of an issue pod and of its
-// sweep (agentSlots) and a pod's build (gitHubBundles) ask.
-func (r *Runtime) namesApp(role claim.Role) bool {
-	_, err := appauth.AppRoleFor(role, r.deploymentApps)
-	return err == nil
+// namesApp is whether role acts as an App for a claim of issue (appauth.RoleApps.Of over the
+// runtime's roleApps, the reader the daemon's credential function and every walk's memo of
+// bundles read): each of Legion's roles, the controller, each role the deployment defines, and
+// each role the plan in force of issue defines, as the App of its type there, and no role that
+// none of them defines (appauth.ErrRoleNotDefined), such as one the deployment no longer defines
+// that issue's plan does not define either. A role of a plan is its issue's alone, so the answer
+// is of issue: two issues can define one name, and an issue whose plan does not define it gives
+// it no App. A read of the plan that fails is the error, and no answer that the role names none.
+// It is the one test of a slot's role that the refresh (refreshGitHubCredential), the slots of
+// an issue pod and of its sweep (agentSlots) and a pod's build (gitHubBundles) ask.
+func (r *Runtime) namesApp(ctx context.Context, issue string, role claim.Role) (bool, error) {
+	_, err := r.roleApps.Of(ctx, issue, role)
+	if errors.Is(err, appauth.ErrRoleNotDefined) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // markSlotLaunch marks key's slot as launched into until the answered func is called
@@ -457,10 +480,12 @@ func readLaunched(record string) (uint64, claim.Role, bool) {
 
 // writeSlotCredential is the one-slot write, shared by the refresher (refreshGitHubCredential) and
 // a launch into a pod it keeps (writeLaunchCredential): slot's Secret in pod, owned by the Sandbox
-// with uid, minted for the role write judges on that Secret (built through bundles, the caller's
-// memo) and rendered for repo in the layout the slot's projection reads (servedLayout), rewritten
-// only in the directories whose hosts.yml is not the render, in the configured renames where they
-// differ, and in the record of the launch's role where write names one the Secret does not hold.
+// with uid, minted for the role write judges on that Secret (bundleOf: the refresher's memo of its
+// walk, appauth.Bundles, or the launch's one ask, appauth.ClaimBundle, either asked on the issue
+// the Secret records and, for the controller, by the owner it records) and rendered for repo in
+// the layout the slot's projection reads (servedLayout), rewritten only in the directories whose
+// hosts.yml is not the render, in the configured renames where they differ, and in the record of
+// the launch's role where write names one the Secret does not hold.
 // It answers what the Secret holds then, whether this call wrote it or found it already so, as
 // its doc above (refreshGitHubCredential) says of each step. The role is judged on the Secret the
 // update then writes, under its resourceVersion: a write refused as a conflict, because something
@@ -469,7 +494,9 @@ func readLaunched(record string) (uint64, claim.Role, bool) {
 // once more on a fresh read, so that write is kept and its record read. A refresh's update is
 // made only while no launch into the slot is in flight (refreshUpdate), and answers
 // errSlotLaunching otherwise.
-func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid types.UID, slot claim.Agent, repo ghrepo.Repository, bundles *appauth.Bundles, write slotWrite) (slotCredential, error) {
+func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid types.UID, slot claim.Agent, repo ghrepo.Repository,
+	bundleOf func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository, controllerDefault string) (ghconfig.Bundle, error),
+	write slotWrite) (slotCredential, error) {
 	sandbox := pod.Name
 	name := roleSecretName(sandbox, launcherOf(slot))
 	secrets := r.kube.CoreV1().Secrets(r.namespace)
@@ -494,12 +521,7 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 			return slotCredential{}, nil
 		}
 		minting, cancel := call(ctx)
-		var bundle ghconfig.Bundle
-		if slot == claim.Agent(claim.RoleController) {
-			bundle, err = r.controllerCredential(minting, owner)
-		} else {
-			bundle, err = bundles.Bundle(minting, role, repo)
-		}
+		bundle, err := bundleOf(minting, secret.Annotations[annotationIssue], role, repo, owner)
 		cancel()
 		if err != nil {
 			return slotCredential{}, err
@@ -597,7 +619,10 @@ func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, sp
 		return nil, err
 	}
 	repo, _ := fetchRepository(pod)
-	held, err := r.writeSlotCredential(ctx, pod, owner.UID, slot, repo, appauth.NewBundles(r.gitHubCredential), slotWrite{
+	oneAsk := func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository, owner string) (ghconfig.Bundle, error) {
+		return appauth.ClaimBundle(ctx, r.gitHubCredential, r.controllerCredential, issue, role, repo, owner)
+	}
+	held, err := r.writeSlotCredential(ctx, pod, owner.UID, slot, repo, oneAsk, slotWrite{
 		role:     func(context.Context, *corev1.Secret) (claim.Role, error) { return role, nil },
 		launched: launchedRecord(spec.Generation, spec.Role),
 	})
@@ -623,23 +648,25 @@ func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, sp
 // as another App than the slot's gh files may hold: the App of the role the launch's process runs
 // as (runtime.SlotRoles) against that of the slot's own name, the role a slot of a pod the release
 // before built ran as, and that of the role the slot's last launch recorded on its Secret
-// (launchedRoleAnnotation), where it records one. A role that acts as no App the deployment
-// defines is another App. It reads the slot's Secret and writes nothing; relaunch asks it only of a
+// (launchedRoleAnnotation), where it records one. A role that acts as no App the deployment or the
+// plan of the claim's issue defines (appauth.ErrRoleNotDefined) is another App
+// (appauth.RoleApps.Of). It reads the slot's Secret and writes nothing; relaunch asks it only of a
 // launcher that does not wait for a start's credential.
 //
 // runtime.SlotRoles asks the runtime's ActsAs once, for the claim, and answers the rule each role
 // read here is judged by, which is the rule one role is judged by at a launch or a refresh
 // (runtime.SlotRole): an ActsAs that gives the claim a role gives it for every role read here. A
-// failed ask, or a failed read of the Secret, is an error the launch retries, never a slot read as
-// starting another App: that answer holds the launch for the pod's update round
-// (runtime.PodRefusal), which a read that failed for a moment must not cost.
+// failed ask, a failed read of the Secret, or a failed read of the plan of a role the slot held, is
+// an error the launch retries, never a slot read as starting another App: that answer holds the
+// launch for the pod's update round (runtime.PodRefusal), which a read that failed for a moment
+// must not cost.
 func (r *Runtime) slotAppChanges(ctx context.Context, pod *corev1.Pod, spec runtime.SpawnSpec) (bool, error) {
 	slotRole, err := runtime.SlotRoles(ctx, r.actsAs, spec.Claim)
 	if err != nil {
 		return false, err
 	}
 	appOf := func(role claim.Role) (appauth.AppRole, error) {
-		return appauth.AppRoleFor(slotRole(role), r.deploymentApps)
+		return r.roleApps.Of(ctx, spec.Issue, slotRole(role))
 	}
 	app, err := appOf(spec.Role)
 	if err != nil {
@@ -655,7 +682,11 @@ func (r *Runtime) slotAppChanges(ctx context.Context, pod *corev1.Pod, spec runt
 		held = append(held, launched)
 	}
 	for _, role := range held {
-		if was, err := appOf(role); err != nil || was != app {
+		was, err := appOf(role)
+		if err != nil && !errors.Is(err, appauth.ErrRoleNotDefined) {
+			return false, err
+		}
+		if err != nil || was != app {
 			return true, nil
 		}
 	}

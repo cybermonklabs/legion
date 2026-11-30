@@ -905,14 +905,16 @@ func rolesDrift(s *sandbox, roles []claim.Role) runtime.DriftReasons {
 
 // PodSlotsDrift satisfies runtime.PlanSlotsDrift: why the pod k's process runs in drifts from the
 // slots its issue's plan in force names (slotsDrift), from one read of that plan's agents
-// (Store.PlanAgents). The daemon's sweep asks it once for each issue's pod, beside PodDrift of each
-// claim in it, so a sweep reads each issue's plan once rather than once for each claim. A read
-// that fails is returned, and the caller decides on the pod's other reasons alone. It answers
-// nothing for a claim with no process, for a pod no round covers, and for a Sandbox the informers
-// no longer hold, which PodDrift answers as gone. Nor does it for a Sandbox suspended, and it reads
-// no plan for one: its pod is on its way out, as PodDrift answers it — the round's own replacement
-// in flight, whose next launch builds the pod again from the plan in force, or a pod gone — and a
-// slot the ending pod lacks would open a round over a pod being deleted.
+// (Store.PlanAgents), and a read of the App of each agent's first step whose name no role has
+// (agentSlots). The daemon's sweep asks it once for each issue's pod, beside PodDrift of each
+// claim in it, so a sweep reads each issue's plan once for its pod rather than once for each
+// claim. A read that fails is returned, and the caller decides on the pod's other reasons alone.
+// It answers nothing for a claim with no process, for a pod no round covers, and for a Sandbox
+// the informers no longer hold, which PodDrift answers as gone. Nor does it for a Sandbox
+// suspended, and it reads no plan for one: its pod is on its way out, as PodDrift answers it —
+// the round's own replacement in flight, whose next launch builds the pod again from the plan in
+// force, or a pod gone — and a slot the ending pod lacks would open a round over a pod being
+// deleted.
 func (r *Runtime) PodSlotsDrift(ctx context.Context, k runtime.Known) (runtime.DriftReasons, error) {
 	if err := k.Validate(); err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod slots drift: %w", err)
@@ -944,12 +946,12 @@ func (r *Runtime) PodSlotsDrift(ctx context.Context, k runtime.Known) (runtime.D
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod slots drift %s: read the agents of its issue's plan: %w", k.Claim, err)
 	}
-	return r.slotsDrift(agents, u)
+	return r.slotsDrift(ctx, issue, agents, u)
 }
 
 // slotsDrift is the one reason a pod built before an agent of its issue's plan drifts by: where the
-// plan in force names agents (Store.PlanAgents) one of whose names no role of the runtime has
-// (agentSlots), and the template of the stored Sandbox u lacks a slot of that name
+// plan in force of issue names agents (Store.PlanAgents) one of whose names no role of the runtime
+// has (agentSlots), and the template of the stored Sandbox u lacks a slot of that name
 // (templateLacks), `slots <the template's>, now <the slots a launch of the issue binds now>`, of
 // the kind of a pod built before a role of the deployment (runtime.DriftRoles), which drains and
 // opens a round at once (runtime.DriftKind.StartWaits): the template's roles are its launchers,
@@ -960,10 +962,14 @@ func (r *Runtime) PodSlotsDrift(ctx context.Context, k runtime.Known) (runtime.D
 // agent there is, and neither is a template no launcher of this layout wrote, which binds none.
 // Where the plan names no agent beside the runtime's roles, as a plan of roles alone does, it
 // decodes nothing. Its slots are the ones a launch builds (agentSlots, as issueSlots takes them),
-// so an agent whose first step's role names no App, which no build gives a slot, is no reason
-// either: a round over it would build the same pod again, and the next sweep would open another.
-func (r *Runtime) slotsDrift(agents map[claim.Agent]claim.Role, u *unstructured.Unstructured) (runtime.DriftReasons, error) {
-	slots := r.agentSlots(r.issueRoles, agents)
+// so an agent whose first step's role names no App on issue, which no build gives a slot, is no
+// reason either: a round over it would build the same pod again, and the next sweep would open
+// another. A read of the plan that fails there is returned, as PodSlotsDrift returns its own.
+func (r *Runtime) slotsDrift(ctx context.Context, issue string, agents map[claim.Agent]claim.Role, u *unstructured.Unstructured) (runtime.DriftReasons, error) {
+	slots, err := r.agentSlots(ctx, issue, r.issueRoles, agents)
+	if err != nil {
+		return nil, err
+	}
 	if len(slots) == 0 {
 		return nil, nil
 	}

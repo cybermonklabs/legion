@@ -19,8 +19,8 @@ import (
 const issueRoleHoldersText = "holders, each {role, session, claim, works_step, recorded_at}, claim the " +
 	"Legion claim token the session holds its role by (empty where the publication named none) and " +
 	"works_step whether that claim works the role's step: Legion's six roles in workflow order and then " +
-	"each role the deployment defines by name, the sessions of one role by session, since a role can have " +
-	"more than one session; [] when no session holds a role"
+	"each other role, a role the deployment or the issue's plan defines, by name, the sessions of one role " +
+	"by session, since a role can have more than one session; [] when no session holds a role"
 
 // putIssueRoleHoldersV2 answers PUT /api/v2/issues/{key}/role-holder-set: the publication PUT
 // /api/v1/issues/{key}/role-holders makes (putIssueRoleHoldersFrom), once the no-op rule of

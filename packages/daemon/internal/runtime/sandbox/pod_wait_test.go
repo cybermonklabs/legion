@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -16,7 +17,7 @@ var checkerToken = claim.Token("legion-legion-legion-208-checker")
 
 // withChecker is a deployment that defines the role checker, acting as the review App.
 func withChecker(o *Options) {
-	o.DeploymentApps = appauth.DeploymentApps{"checker": appauth.Review}
+	o.RoleApps.Deployed = appauth.DeploymentApps{"checker": appauth.Review}
 }
 
 // podBuiltBeforeChecker is the rig's issue pod built by a runtime whose deployment defines no
@@ -238,6 +239,48 @@ func TestALaunchIntoAKeptPodWaitsForTheSlotOfItsClaimAndTheRoleOfItsStep(t *test
 			}
 			if pod := g.pod(loc.Sandbox.Name); pod == nil || string(pod.UID) != loc.Sandbox.PodUID {
 				t.Errorf("the issue's pod is %v, want the pod %s kept", pod, loc.Sandbox.PodUID)
+			}
+		})
+	}
+}
+
+// A role the issue's plan defines has no pod resources of its own: its launch names none of the
+// overlays role_config_files names for its name (launch.overlays, runtime.SpawnSpec.PlanRole), and
+// it acts as the App of its type in the slot it runs in. So a launch of it into a kept pod needs
+// that slot alone: the plan's coder, of the type implementation, keyed with the implementer (plan
+// `implementer:a coder:a`), runs in the implementer's slot, which the pod holds, and launches into
+// that pod though the pod has no slot named coder, which no build or drift ever gives it. The
+// control is the same launch of a coder no plan defines (PlanRole false), whose own resources the
+// pod lacks: it waits for the pod's update round, naming coder as the role of its step.
+//
+// The fault it guards: the plan's coder waits as the control does, and no round ever comes.
+func TestALaunchOfARoleOfThePlanIntoAKeptPodNeedsItsSlotAlone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		planRole bool
+	}{
+		{"the plan's coder", true},
+		{"the control: a coder no plan defines", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t, nil, withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, planOfTheRigsIssue))
+			loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+			spec := testSpec(t, deploymentImplementer, "coder", testTree)
+			spec.PlanRole = tc.planRole
+			spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-coder-g2", resumeSession
+			kept, err := g.r.Resume(g.ctx, &loc, spec)
+			if !tc.planRole {
+				if !errors.Is(err, runtime.ErrAwaitsPodUpdate) || !strings.Contains(err.Error(), "coder, the role of its step") {
+					t.Errorf("the launch = %v, want a wait that is runtime.ErrAwaitsPodUpdate naming coder as the role of its step", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the launch of the plan's coder into the kept pod = %v, want it launched", err)
+			}
+			if kept.Sandbox.PodUID != loc.Sandbox.PodUID {
+				t.Errorf("the launch went into the pod %s, want the kept pod %s", kept.Sandbox.PodUID, loc.Sandbox.PodUID)
 			}
 		})
 	}

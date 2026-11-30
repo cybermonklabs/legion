@@ -35,7 +35,7 @@ func TestTheAgentOfAPlaceIsOneAgentByItsNameAndByItsIdentity(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the steps %q: %v", tc.words, err)
 			}
-			rows := record.NameAgents(nil, nil, nil, planSteps(plan.Deployment{Roles: plan.BuiltinRoles()}, "LEGION-208", 1, "a", steps))
+			rows := record.NameAgents(nil, nil, nil, planSteps(plan.BuiltinRoles(), "LEGION-208", 1, "a", steps))
 			w := Walk{Stored: true, Task: "a", Steps: rows}
 			nameAt := func(place record.TaskPlace) claim.Agent {
 				if step, ok := w.stepAt(place); ok {

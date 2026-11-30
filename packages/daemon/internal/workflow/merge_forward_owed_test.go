@@ -100,6 +100,44 @@ func TestTheMergersMoveBackAsksTheRoleOfThePhaseItEnters(t *testing.T) {
 	}
 }
 
+// On the default steps the merger is asked in merging, and a later read finds the head mergeable,
+// which clears the record's confirmed conflict and leaves the ask. The merger then moves the issue
+// back into testing, where the merger's ask is owed by nobody, and with no conflict recorded the
+// move asks nobody. A conflict confirmed again at that head asks the implementer in testing and
+// holds the tester: an ask of the head that nobody owes where the issue stands covers nothing
+// (record.OwedMergeForward).
+//
+// The fault it guards: the confirmed read asks nobody, where the mergeability's early exit reads
+// any ask of the head made away from the implementation step as covering it, owed or not.
+func TestAConflictConfirmedAtTheHeadOfAnAskNobodyOwesAsksTheRoleWhereTheIssueStands(t *testing.T) {
+	t.Parallel()
+	requiresCI := &record.BaseRules{Required: []string{"ci"}}
+	pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
+	confirmsConflict(t, pool, requiresCI)
+	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main",
+		HeadSHA: conflictHead, Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+	applyRefusingNothing(t, pool, readsAfter(3*time.Minute), intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger,
+		To: phase.Testing, Reason: "the merge needs a test of the base's change"})
+	if got := issuePhase(t, pool); got != phase.Testing {
+		t.Fatalf("after the merger's move back the issue is in %s, want testing", got)
+	}
+	before := []record.MergeForwardMessage{mergerAsked(t)}
+	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, before) {
+		t.Fatalf("after the move back the merge-forward messages are %+v, want %+v: the case's premise is a move that asks nobody", got, before)
+	}
+	if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || mf.Asked() != claim.RoleMerger || mf.Head != conflictHead {
+		t.Fatalf("after the move back the record's merge forward = %+v, want the merger's ask of %s: the case's premise", mf, conflictHead)
+	}
+
+	applyRefusingNothing(t, pool, readsAfter(4*time.Minute), conflictingRead(requiresCI))
+	applyRefusingNothing(t, pool, readsAfter(4*time.Minute+conflictConfirmWait), conflictingRead(requiresCI))
+	why := record.ConflictCheckNotGreen
+	want := append(slices.Clip(before), implementerAsked(t, phase.Testing, why), heldIn(t, claim.RoleTester, phase.Testing, why))
+	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
+		t.Errorf("after the conflict is confirmed again in testing the merge-forward messages are %+v, want %+v: the implementer asked and the tester held", got, want)
+	}
+}
+
 // implementerReady is the ready of the implementer's claim at launch, which the daemon applies once
 // for each launch of the claim (intake.ClaimReady).
 func implementerReady(launch uint64) intake.ClaimReady {
