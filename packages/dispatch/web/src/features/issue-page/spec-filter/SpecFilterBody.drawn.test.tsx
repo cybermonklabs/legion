@@ -3095,7 +3095,9 @@ test("a press at the start of the text after an atom that opens a statement puts
  * `between` to in the editor's first paragraph, which holds no text. The words are `text`, drawn
  * from the server's reading with `names` as the page's batched read named its references, and the
  * stage's editable holds `held`, a plain paragraph standing in for the editor's drawing, and after
- * it `heldAfter`, the block's paragraphs after its first, where the statement holds more than one.
+ * it `heldAfter`, the block's paragraphs after its first, where the statement holds more than one;
+ * or, from `parsed`, the first paragraph of the editor's own parse of that markdown
+ * (`editorStateOf`), each atom `contenteditable="false"`, as `pressAfterKind` draws it.
  * The browser answers the point with the end of the element's last text, as Chromium answers a
  * point past the end of the line a marked element ends, or, where the element holds no text - a
  * picture, a link drawn with no words - with the place right after it in its parent, as Chromium
@@ -3108,24 +3110,29 @@ async function pressPastLineEnd({
   heldAfter,
   marked,
   names,
+  parsed,
   text,
 }: {
   caret: (paragraph: HTMLElement, between: Range) => void;
-  held: ReactNode;
   heldAfter?: ReactNode;
   marked: (words: HTMLElement) => Element | null;
   names?: ReadonlyMap<string, string>;
   text: string;
-}): Promise<void> {
+} & (
+  | { held: ReactNode; parsed?: undefined }
+  | { held?: undefined; parsed: string }
+)): Promise<void> {
   const user = userEvent.setup();
   const { restore, view } = stageStatement({
-    block: (
-      <>
-        <p>{held}</p>
-        {heldAfter}
-      </>
-    ),
+    block:
+      parsed === undefined ? (
+        <>
+          <p>{held}</p>
+          {heldAfter}
+        </>
+      ) : null,
     names,
+    parsed,
     text,
     tree: displayTree(text),
   });
@@ -3261,6 +3268,52 @@ test("a press past inline HTML that a hard break follows puts the caret after it
     },
     text: "Kept by <name>\\\nSecond line.",
   });
+});
+
+// R4: a press past the end of a line that ends with an atom or a reference and then a picture
+// that names no artifact - which the view draws as a link with no words, and the browser answers
+// a point past it with a place inside the atom or the reference - puts the editor's caret after
+// the picture, read in the editor's own parse of the statement: before the hard break that ends
+// the line, or at the end of the words where nothing follows. The summary the picture's link
+// reads names CORE-2 (`readsOtherIssue`).
+test("a press past an atom or a reference and then a picture that names no artifact puts the editor's caret after the picture", async () => {
+  const pictureIn = (paragraph: HTMLElement): Element => {
+    const picture = [...paragraph.querySelectorAll('[contenteditable="false"]')].find(
+      (atom) => atom.getAttribute("data-type") !== "html"
+    );
+    if (picture === undefined) throw new Error("the editor's paragraph holds no picture");
+    return picture;
+  };
+  const summary = readsOtherIssue();
+  try {
+    const html = "Read <name>![shot](dispatch://CORE-2)\\\nNext line.";
+    await pressPastLineEnd({
+      caret: (paragraph, between) => {
+        const br = paragraph.querySelector("br:not(.ProseMirror-trailingBreak)");
+        if (br === null) throw new Error("the editor's paragraph holds no hard break");
+        between.setStartAfter(pictureIn(paragraph));
+        between.setEndBefore(br);
+      },
+      marked: (words) => words.querySelector('[data-type="html"]'),
+      parsed: html,
+      text: html,
+    });
+    const cited = "dispatch://CORE-2";
+    const reference = `Read ${cited}![shot](${cited})`;
+    await pressPastLineEnd({
+      caret: (paragraph, between) => {
+        const picture = pictureIn(paragraph);
+        between.setStartAfter(picture);
+        between.setEndAfter(picture);
+      },
+      marked: (words) => words.querySelector(`a[data-row-reference="${cited}"]`),
+      names: new Map([[cited, "The other issue"]]),
+      parsed: reference,
+      text: reference,
+    });
+  } finally {
+    summary.mockRestore();
+  }
 });
 
 // A statement's block holds one paragraph or more (`pmdoc/schema/blocks.json`'s `requirement`),
