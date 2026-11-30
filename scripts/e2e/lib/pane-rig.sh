@@ -198,11 +198,20 @@ pane_rig_setup() {
 
 # pane_rig_cleanup STATUS ends what the run started and prints the run's last line. The reason it
 # names is the one `fail` left, in this shell or in a subshell of it (pane_rig_said), and the
-# check the run was in where it left none.
+# check the run was in where it left none. A caller whose evidence directory goes with its machine
+# (pane_rig_print_logs set, as pane-user-sudo.sh's throwaway container does) has the end of each
+# log of a run that did not pass printed first, so the reason reaches the one log that stays.
 pane_rig_cleanup() {
-  local status=$1
+  local status=$1 log
   if [ -z "$pane_rig_why" ] && [ -s "$work/why" ]; then read -r pane_rig_why <"$work/why"; fi
   pane_rig_teardown "$status"
+  if [ "$status" != 0 ] && [ -n "${pane_rig_print_logs:-}" ]; then
+    for log in "$evidence"/logs/*; do
+      [ -f "$log" ] || continue
+      echo "== the last 80 lines of $log"
+      tail -n 80 "$log"
+    done
+  fi
   run_verdict "$status" "$pane_rig_label: PASS" \
     "$pane_rig_label: FAIL ${pane_rig_why:-the run stopped in $check}"
 }

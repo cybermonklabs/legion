@@ -390,6 +390,9 @@ the_go_row() {
 # each of them could read, their stops, and the three Go rows.
 the_run() {
   local report claim token first second started elapsed grace_ms
+  # The container this runs in keeps nothing once it ends, so a run that does not pass prints the
+  # end of each of its logs (pane_rig_cleanup) where the container's own log keeps it.
+  pane_rig_print_logs=1
   pane_rig_setup pane-user-sudo pane-user-sudo "${PANE_USER_SUDO_EVIDENCE_DIR:-}"
   # Go keeps its caches under this account's own home, so one build serves the whole run; the
   # daemon's HOME is this run's own, so the keys it reads under a home — ~/.pgpass and
