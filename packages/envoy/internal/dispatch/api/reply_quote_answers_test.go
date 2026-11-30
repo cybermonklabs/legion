@@ -146,6 +146,10 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 		"GET /api/v1/asks/{id} 200":                     {get("/api/v1/asks/" + f.posts["ask"]), always("ask")},
 		"GET /api/v1/issues/{key}/asks 200":             {get("/api/v1/issues/" + f.issue + "/asks?thread=1"), always("ask")},
 		"GET /api/v1/inbox 200":                         {get("/api/v1/inbox?project=TEST"), always("ask")},
+		"GET /api/v1/asks/open 200":                     {get("/api/v1/asks/open?project=TEST"), always("ask")},
+		"GET /api/v1/me/inbox 200":                      {get("/api/v1/me/inbox"), always("ask")},
+		"GET /api/v1/agents/{session_id}/conversation 200": {get("/api/v1/agents/" + quoteSession + "/conversation"),
+			always("direct", "copy", "message", "session")},
 		"PATCH /api/v1/comments/{id} 200": {func(t *testing.T, pass int) *httptest.ResponseRecorder {
 			t.Helper()
 			return dispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+reply("comment"),
