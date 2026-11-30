@@ -378,30 +378,20 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 }
 
 // scratchRoleHolders is the role holders of issue as the scratch Dispatch at baseURL answers them
-// (GET /api/v1/issues/{key}/role-holders), each with its role, session, claim and whether it works
-// its role's step.
+// (GET /api/v1/issues/{key}/role-holders), read with the agent token token, each with its role,
+// session, claim and whether it works its role's step.
 func scratchRoleHolders(t *testing.T, baseURL, token, issue string) []dispatch.RoleHolder {
 	t.Helper()
-	request, err := http.NewRequest(http.MethodGet, baseURL+"/api/v1/issues/"+url.PathEscape(issue)+"/role-holders", nil)
-	if err != nil {
-		t.Fatalf("build the role-holder read: %v", err)
-	}
-	request.Header.Set("Authorization", "Bearer "+token)
-	response, err := pollClient.Do(request)
-	if err != nil {
-		t.Fatalf("read the role holders of %s: %v", issue, err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(response.Body)
-		t.Fatalf("read the role holders of %s = %s %s", issue, response.Status, body)
+	status, body := dispatchAnswerWith(t, baseURL, http.MethodGet, "/api/v1/issues/"+url.PathEscape(issue)+"/role-holders", nil, bearing(token))
+	if status != http.StatusOK {
+		t.Fatalf("read the role holders of %s = %d %s", issue, status, body)
 	}
 	var read struct {
 		Issue   string                `json:"issue"`
 		Holders []dispatch.RoleHolder `json:"holders"`
 	}
-	if err := json.NewDecoder(response.Body).Decode(&read); err != nil {
-		t.Fatalf("decode the role holders of %s: %v", issue, err)
+	if err := json.Unmarshal(body, &read); err != nil {
+		t.Fatalf("decode the role holders of %s %s: %v", issue, body, err)
 	}
 	if read.Issue != issue {
 		t.Fatalf("the read answered issue %q, want %s", read.Issue, issue)
@@ -880,7 +870,10 @@ func (d *scratchDispatch) stop() {
 	}
 }
 
-func createScratchDispatchIssue(t *testing.T, baseURL string) string {
+// createScratchDispatchIssue creates the project LEGION on the scratch Dispatch at baseURL and one
+// root issue of it carrying labels, as the person, and answers its key: an issue labelled legion
+// is one Legion runs, whose spec Dispatch lets only a person or an architect it names write.
+func createScratchDispatchIssue(t *testing.T, baseURL string, labels ...string) string {
 	t.Helper()
 	client := &http.Client{Timeout: 10 * time.Second}
 	request := func(path string, body any) *http.Response {
@@ -907,7 +900,11 @@ func createScratchDispatchIssue(t *testing.T, baseURL string) string {
 		t.Fatalf("create scratch project = %s", project.Status)
 	}
 	project.Body.Close()
-	issue := request("/api/v1/issues", map[string]string{"project": "LEGION", "title": "Crash-safe outbox message"})
+	fields := map[string]any{"project": "LEGION", "title": "Crash-safe outbox message"}
+	if len(labels) > 0 {
+		fields["labels"] = labels
+	}
+	issue := request("/api/v1/issues", fields)
 	defer issue.Body.Close()
 	if issue.StatusCode != http.StatusCreated {
 		t.Fatalf("create scratch issue = %s", issue.Status)

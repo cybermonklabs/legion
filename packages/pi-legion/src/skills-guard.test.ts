@@ -77,9 +77,9 @@ const collapsed = (file: string) => readFileSync(file, "utf8").replace(/\s+/g, "
 // holds). A tester's fail, the fail of a step of another type and a move back, the architect's
 // from `accepting` among them, count none, as the architect's prompt parts say
 // (`go/architect-common.md`). The two guides that say what the cap counts say so too, and each
-// sentence that counted every move back is gone. A move made at a conflicting head raises no pair,
-// whoever made it (recordPass), so the concepts page says that of any such move. The guides are
-// read where they live in the repository.
+// sentence that counted every move back is gone. Only an open, unwithdrawn merge request at the
+// head excuses a review round or the work-back pair. The guides are read where they live in the
+// repository.
 test("the guides say a review's request for changes or a review step's fail counts a round", () => {
   const guide = (relative: string, duties: RegExp[]) => {
     const text = collapsed(path.join(REPO_ROOT, "docs/site/src/content/docs/legion", relative));
@@ -88,8 +88,9 @@ test("the guides say a review's request for changes or a review step's fail coun
   expect([
     ...guide("concepts.md", [
       /A review's request for changes counts a round\. So does the fail of a step of the type review whose agent is not the owner\. A tester's fail, the fail of a step of any other type and a move back by a worker or the architect count none\./,
-      /A round counted while the record holds the head conflicting with its base is a conflict round/,
-      /a move made while the head conflicts with its base raises no pair/,
+      /A round counted while the daemon's request to merge the base forward onto the current head is open and not withdrawn is a conflict round/,
+      /A move made while the daemon's request to merge the base forward onto the current head is open and not withdrawn raises no pair/,
+      /a move at a head that only conflicts with its base raises its pair as any other/,
       /^(?![\s\S]*Every move back to an earlier phase counts a round)/,
       /^(?![\s\S]*Only a review that requests changes counts a round)/,
     ]),

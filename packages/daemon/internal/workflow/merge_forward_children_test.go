@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -125,7 +126,7 @@ func TestAMergeForwardNobodyOwesIsDroppedByAWaitOnChildrenUnnamed(t *testing.T) 
 					want = []string{dropped.RoleMessageBody("LEGION-208")}
 				}
 			}
-			if told := childrenRoleMessages(t, pool)[messages:]; !reflect.DeepEqual(told, want) {
+			if told := childrenRoleMessages(t, pool)[messages:]; !slices.Equal(told, want) {
 				t.Errorf("the role messages the stop sent are %q, want %q", told, want)
 			}
 			ended := cwPhaseEnded(t, pool, "LEGION-208")[ends:]
@@ -146,13 +147,15 @@ func TestAMergeForwardNobodyOwesIsDroppedByAWaitOnChildrenUnnamed(t *testing.T) 
 // asked in another role, is told to finish that merge and push it, and is not told to write
 // nothing while that role merges (dispatch://INFRA-4112). In the plan `implementer:a tester:a`
 // key a's agent, `…-implementer`, ran the implementer's step and runs the tester's, so the ask of
-// the implementer made in testing is that agent's. The admission pass's stop for an open child ends
-// the tester's phase: its phase-ended message names no dropped merge forward, so it tells the
-// agent to commit and push what it has, and the role message of the dropped merge forward reaches
-// the same claim, so the agent finishes the merge it began and pushes it. The control is the plan
-// `implementer tester`: the implementer's claim gets the role message, and the tester's claim gets
-// the phase-ended message that names the dropped merge forward, which tells it to write and push
-// nothing more while the implementer may be merging.
+// the implementer made in testing, by a daemon before this one (legacyRoundAsk: no conflict asks a
+// merge in the tester's round now, classify.ConflictDefersForRound), is that agent's. The
+// admission pass's stop for an open child ends the tester's phase: its phase-ended message names
+// no dropped merge forward, so it tells the agent to commit and push what it has, and the role
+// message of the dropped merge forward reaches the same claim, so the agent finishes the merge it
+// began and pushes it. The control is the plan `implementer tester`: the implementer's claim gets
+// the role message, and the tester's claim gets the phase-ended message that names the dropped
+// merge forward, which tells it to write and push nothing more while the implementer may be
+// merging.
 func TestAKeyedAgentWhosePhaseAWaitOnChildrenEndsIsToldToFinishTheMergeItOwes(t *testing.T) {
 	t.Parallel()
 	dropped := record.DroppedMergeForward{Head: conflictHead, Base: "main", Role: claim.RoleImplementer}
@@ -173,6 +176,7 @@ func TestAKeyedAgentWhosePhaseAWaitOnChildrenEndsIsToldToFinishTheMergeItOwes(t 
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, StepTask: "a", StepPlace: 1, Entry: 1})
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tc.tester, StepTask: "a", StepPlace: 2, Entry: 1})
 			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
+			legacyRoundAsk(t, pool, conflictConfirmWait, record.ConflictCheckNotGreen)
 			if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || mf.Head != conflictHead || mf.Asked() != claim.RoleImplementer {
 				t.Fatalf("the record's merge forward = %+v, want the implementer's open ask of %s", mf, conflictHead)
 			}

@@ -19,9 +19,9 @@ const (
 	deploymentRolesWayBackExtract = "../store/deployment_roles_way_back_extract.txt"
 	// deploymentRolesWayBackSection is the heading of the guide's section that gives the way back.
 	deploymentRolesWayBackSection = "Rolling back the release whose deployment defines roles"
-	// deploymentRolesWayBackMark is the line that takes the worker off a merge-forward review,
+	// deploymentRolesWayBackMark is the line that deletes the controller's pod-wait-held notices,
 	// which no other fenced block of the guide carries.
-	deploymentRolesWayBackMark = "update outbox set payload = payload - 'worker'"
+	deploymentRolesWayBackMark = "where kind = 'controller_notice' and payload->>'kind' = 'pod-wait-held'"
 )
 
 // The copy internal/store runs is the guide's block, line for line. An edit to either side alone

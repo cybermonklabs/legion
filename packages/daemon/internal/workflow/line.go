@@ -173,19 +173,6 @@ func (w Walk) MovesBack(row Row) bool {
 	return row.ToPlace.Kind != "" && row.ToPlace.Rank() < row.FromPlace.Rank()
 }
 
-// passedStep says whether the step of w's task that runs as p stands before the place the task
-// stands at while its issue stands in at (placeIn): the implementer's work behind a later step, or
-// the reviewer's review an issue past it stands on. It compares places (record.TaskPlace.Rank), so
-// it reads a task whose steps of roles the deployment defines all run as step as the stored table
-// does (MovesBack). A phase the line does not hold, and an issue that stands at no place of the
-// line, passed nothing. Where two steps run as p it reads the first (PlaceOf); its readers ask of
-// implementing and reviewing, which each stand once in a line.
-func (w Walk) passedStep(at, p phase.Phase) bool {
-	here, standing := w.placeIn(at)
-	there, held := w.PlaceOf(p)
-	return standing && held && there.Rank() < here.Rank()
-}
-
 // moveTask is the one writer of where a task stands: it moves w's task to place in state
 // (record.Store.MoveTask), the place of the row that moves it: a move to done passes the place the
 // task keeps, and a move to admitted, where a task waits for its first step (waitForFirstStep), no
