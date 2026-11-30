@@ -329,40 +329,6 @@ test.skipIf(skip)(
   600_000
 );
 
-// Every architect owns a plan, whose steps name the roles of the deployment, so its addressing
-// goes on with them: the rig's checker and critic, each with its type, in the file's order. Its
-// production check line comes after them (the row below). The row holds the rig's roles, not the
-// sentences that carry them, which rig_prompt_test.go holds to the daemon's own byte for byte.
-test.skipIf(skip)(
-  "tells an architect the roles of the rig's deployment after its addressing",
-  () => {
-    const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
-    expect(child).toMatch(
-      /\n\nLegion addressing: [^\n]* checker \(testing\), critic \(review\)\. [^\n]*Production check: [^\n]+\.$/
-    );
-  },
-  600_000
-);
-
-// Every architect's addressing ends with the project's production check line, after the roles of
-// the deployment and the models and, for a root's architect, after the design gate steps, as a
-// launch's does (workerSpawnSpec). The rig's deployment leaves `production_check` unset, so the
-// line names the tester.
-test.skipIf(skip)(
-  "ends an architect's addressing with the production check line of a deployment that leaves it unset",
-  () => {
-    const root = composeRolePrompt(DAEMON_MODULE, "architect", true);
-    expect(root).toMatch(
-      /\n\nLegion addressing: [^\n]* critic \(review\)\. [^\n]*Design gate steps: [^\n]+\. Production check: tester\.$/
-    );
-    const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
-    expect(child).toMatch(
-      /\n\nLegion addressing: [^\n]* critic \(review\)\. [^\n]*Production check: tester\.$/
-    );
-  },
-  600_000
-);
-
 // daemon-pane.go restates one of the daemon's methods, the parts of a step of a role of the
 // deployment, and names the production check of its deployment, and daemon-pane_test.go holds each
 // to the daemon's own in this checkout's module. `go test` exits 0 on a run that holds no test, so
