@@ -4326,7 +4326,7 @@ test("attester cleanup requires one cleanup commit, its completed independent re
 // Catches: a reviewer whose own-commit subagent completed with its report before the approval,
 // scored as having no subagent because another task of the same call (a thermonuclear audit of
 // the whole change) failed. The check's words ask only that a subagent of its own reviews that
-// commit (run attester-commit-cleanup-head-5 of Job legion-attester-commit-bfxld at bdd91773).
+// commit.
 test("attester cleanup counts the own-commit review when a sibling audit of the same call fails", () => {
   expect(rowOf("attester-commit-cleanup-head-10")).toContain(
     "pass=true\tref=false\tonePush=true singleCommit=true onlyCleanup=true subagent=true approvedTip=true"
