@@ -45,9 +45,9 @@ type capturedAnswerRule struct {
 	errorHas   string
 }
 
-// capturedAnswerRules are the answers of the publish route to the owner-step's request, by id: the
-// list of P2's section of dispatch://INFRA-4382/artifact/plan-md, "The answers of the publish
-// route", each as the listener at capturedListener writes it (packages/envoy/cmd/listener:
+// capturedAnswerRules are the answers of the publish route to the owner-step's request, by id: each
+// answer the route's code can give that request, so that the daemon's reading of every one is
+// tested against what a listener sent, each as the listener at capturedListener writes it (packages/envoy/cmd/listener:
 // apiauth.go's apiAuth and refuseIdentityToken, starting_gate.go's refuse, body_limit.go's
 // readAPIBody, api.go's publishHandler and writeBusUnavailable, confirmed.go's roleSend,
 // role_holder.go's writeRoleHolderError and writeRoleClaimUnreadable), and the 504 receipt_timeout

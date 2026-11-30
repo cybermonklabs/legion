@@ -8,9 +8,9 @@ the daemon's owner-step publishes, saved beside the request that drew it. The re
 
 The answers are every answer the listener at `1917c68c619e8ead89046ff83011df4e392d5810` gives that
 request, and the `receipt_timeout` 504 of the older listener at
-`d05a4bb416e691aafc56df0016894fd367116e2a`, which waited for its holder's receipt: 20 answers, the
-list of INFRA-4382's plan (dispatch://INFRA-4382/artifact/plan-md, "The answers of the publish
-route") but `400-forward-refused`, which the capture found no holder can carry (below).
+`d05a4bb416e691aafc56df0016894fd367116e2a`, which waited for its holder's receipt: 20 answers, each
+answer the route's code can give that request (the files and functions `capturedAnswerRules`
+names) but `400-forward-refused`, which the capture found no holder can carry (below).
 `TestEveryAnswerOfThePublishRouteHasACapturedFixture` (`../../publish_answers_test.go`) holds the
 fixtures to that list, its `capturedAnswerRules`: every answer has its fixture, captured from the
 listener the list names, and no fixture names another answer.
@@ -136,10 +136,9 @@ input (a 256 KiB body passed as one argument is refused by Linux, `E2BIG`, and i
 over), and checks each answer by the test's rules (`capturedAnswerRules`), which every fixture here
 passes. Neither changes what a fixture holds.
 
-The Job ran with the deployment's own issue key and project, and the fixtures and this file first
-named the deployment's cluster, project, bucket and Job. Each of those is now a placeholder
-(`<cluster>`, `<project>`, `gs://<bucket>/…`, `<capture-job>`) and each issue key the neutral key
+The Job ran with the deployment's own issue key, cluster, project, bucket and Job name. Here each
+is a placeholder (`<cluster>`, `<project>`, `gs://<bucket>/…`, `<capture-job>`) or the neutral key
 `ACME` (`ACME-9001`, `legion-acme-acme-9001-architect`), in the fixtures, the gzipped bodies and
-`capture.sh` alike, as `AGENTS.md` asks of this public repository. A fixture's `body_sha256` and
-each `Content-Length` were computed again over the bytes as they now read, so the tests hold the
-fixtures as they stand; the answers are otherwise the ones the listeners gave.
+`capture.sh` alike, as `AGENTS.md` asks of this public repository, and a fixture's `body_sha256`
+and each `Content-Length` are computed over the bytes as they read here; the answers are otherwise
+the ones the listeners gave.

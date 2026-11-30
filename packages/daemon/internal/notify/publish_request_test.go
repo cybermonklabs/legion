@@ -162,8 +162,7 @@ func excerptOf(value json.RawMessage) string {
 	return string(value)
 }
 
-// capturedReading is how Publish reads an answer of the publish route, by P2's list
-// (dispatch://INFRA-4382/artifact/plan-md, "The answers of the publish route"), and so what the
+// capturedReading is how Publish reads an answer of the publish route, and so what the
 // owner-step's row does with it (the daemon's noticeAnswered).
 type capturedReading int
 
@@ -230,8 +229,8 @@ func endsParksOrHolds(err error) string {
 	return ""
 }
 
-// Publish reads every captured answer of the publish route as P2's list reads it
-// (capturedReadings): the holder each 200 names, read from its body's holder; ErrNoHolder,
+// Publish reads every captured answer of the publish route as capturedReadings
+// says: the holder each 200 names, read from its body's holder; ErrNoHolder,
 // ErrHolderUnresponsive, ErrRefusedByHolder naming the holder for 403-capability apart from
 // ErrPublishDenied for 403-publish-denied, ErrNotDelivered with its reason and holder, and
 // ErrMessageRefused with the answer's status; and for every answer the row publishes again under
