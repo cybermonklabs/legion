@@ -14,7 +14,7 @@ var roleWord = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 const maxRoleWord = 32
 
 // roleGrammarWords is the role grammar as a refusal states it: what roleWordShape takes.
-const roleGrammarWords = "a word of a-z, 0-9 and -, from a letter, at most 32 characters, with no run of 8 hex digits and no run of 10 letters and digits that holds a digit"
+const roleGrammarWords = "a word of a-z, 0-9 and -, from a letter, at most 32 characters, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits"
 
 // roleWordShape reports whether a reader of a role's name may name word as written: a word of the
 // role grammar (roleWord, at most maxRoleWord characters) that holds no token's run (tokenShaped).

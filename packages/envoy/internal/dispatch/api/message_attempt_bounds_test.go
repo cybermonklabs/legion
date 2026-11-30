@@ -29,6 +29,7 @@ func TestAnAttemptNumberAboveTheColumnsRangeIsNotFoundNotAFault(t *testing.T) {
 // the code its row declares for one (404 DELIVERY_NOT_FOUND), and never 500. The control is the
 // largest number the column holds, which the route answers the same.
 func TestAnAttemptNumberAboveTheColumnsRangeIsNotFoundNotAFaultUnderV2(t *testing.T) {
+	t.Parallel()
 	handler, _, root, _, _ := directConversationFrom(t, "alice")
 
 	for _, attempt := range []int{2147483648, 3000000000, 2147483647} {

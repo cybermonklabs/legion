@@ -987,6 +987,7 @@ describe("dispatchToolSpecs", () => {
       { issue: "DSP-1", external_links: ["https://github.com/owner/repo/pull/7"] },
       { issue: "DSP-1", route: "" },
       { issue: "DSP-1", parent: "DSP-2" },
+      { issue: "DSP-1", parent: null },
       { issue: "DSP-1", parent: "" },
       { issue: "DSP-1", blocked_by: ["DSP-2"] },
       { issue: "DSP-1", blocked_by: [] },
