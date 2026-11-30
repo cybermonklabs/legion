@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
@@ -96,6 +97,34 @@ func TestReviewBodyLeavesAnUnrecordedPullRequestsReviewUnchanged(t *testing.T) {
 	}
 	if got != "a capped body" {
 		t.Fatalf("reviewBody = %q, want the review's own body unchanged", got)
+	}
+	if calls != 0 {
+		t.Fatalf("GitHub was asked %d times, want none", calls)
+	}
+}
+
+// The same holds on a verdict repository: a review there of a pull request the daemon does not
+// record is an outside review, whose author's write access the daemon reads (reviewerCanWrite), but
+// whose body no Legion footer the workflow reads can be in, so it is returned unchanged with no
+// GitHub call made.
+func TestReviewBodyLeavesAnUnrecordedPullRequestsReviewOnAVerdictRepositoryUnchanged(t *testing.T) {
+	t.Parallel()
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Write([]byte(`{"body":"should never be read"}`))
+	}))
+	defer server.Close()
+
+	pool := reviewPermissionPool(t)
+	w := reviewPermissionRuntime(pool, server.URL, quietLogger())
+	w.verdicts = newVerdictWriter([]config.VerdictRepository{widgetsEntry}, "", nil, quietLogger())
+	review := intake.PullRequestReview{Repo: "acme/widgets", Number: 43, ID: 7, Author: "legion-reviewer[bot]",
+		Body: "a capped body", BodyTruncated: true}
+
+	got, err := w.reviewBody(context.Background(), review)
+	if err != nil || got != "a capped body" {
+		t.Fatalf("reviewBody = %q, %v; want the review's own body unchanged", got, err)
 	}
 	if calls != 0 {
 		t.Fatalf("GitHub was asked %d times, want none", calls)
