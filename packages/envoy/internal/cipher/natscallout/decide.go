@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -44,6 +45,11 @@ type Deps struct {
 	ServiceToken func(ctx context.Context, raw string) (account string, google bool, issued, expiry time.Time, err error)
 	// Now is time.Now unless a test replaces it.
 	Now func() time.Time
+	// Clock is the clock each request's decision budget runs on (decideBudget): its start, its
+	// deadline and the slot check that reads what is left of it (deliver, decideWithin). Nil,
+	// which every deployment leaves it, is clock.Real(); a test sets the clocktest.Fake its other
+	// moments read, so no budget ends unless the test moves that fake.
+	Clock clock.Clock
 	// Log is where the service's reporter writes the refusals, failed answers and drops it
 	// counted: a line for each kind at most once a minute and one more as the replica closes, each
 	// key with its first event's detail, which for a refusal names the connection's host, and never
@@ -65,6 +71,14 @@ func (d Deps) now() time.Time {
 		return time.Now()
 	}
 	return d.Now()
+}
+
+// clock is Clock, or clock.Real() where Clock is nil.
+func (d Deps) clock() clock.Clock {
+	if d.Clock == nil {
+		return clock.Real()
+	}
+	return d.Clock
 }
 
 // Request is what the server asks about one connection, read from its authorization request.
