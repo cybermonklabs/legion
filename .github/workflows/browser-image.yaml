@@ -48,17 +48,17 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    # The budget is the rule's arithmetic over the one measurement there is: job 128574128282
-    # of run 42429205771, 77 s whole, cold — no cache entry to read, the full apt and the
-    # Playwright base fetched. Its steps, as that job ran them: 1 s set-up, 7 s checkout, 1 s
-    # crane, 0 s row, 0 s decide, 9 s buildx, 0 s login, 47 s build and push, 0 s tag and 1 s
-    # record (one step here now), 2 s the second checkout, 0 s the ci-ok report, 6 s the post
-    # steps — 74 s of steps inside the 77 s the job took whole. One step carries a budget of
-    # its own, the build, at 47 s x 1.15 = 54 s -> 1 min -> the two-minute floor; the job's is
-    # that budget plus the measured maximum of every step without one, the other 74 - 47 = 27 s,
-    # rounded up: 2 min + 27 s -> 3 min. A run whose row already names a served digest skips
-    # the buildx, login and build steps and their post steps, 61 s of those 74, and is left
-    # with about 13 s of work.
+    # The budget is the rule's arithmetic over the three builds measured, each cold — no cache
+    # entry to read, the full apt and the Playwright base fetched: job 128574128282 of run
+    # 42429205771, 77 s whole; job 138418899577 of run 45386202309, 92 s; and job 139474506781
+    # of run 45689869465, 126 s, the recipe with build-essential. Each step's maximum over the
+    # three: 2 s set-up, 17 s checkout, 1 s crane, 0 s row, 1 s decide, 14 s buildx, 1 s login,
+    # 71 s build and push, 2 s tag and record, 5 s the second checkout, 0 s the ci-ok report and
+    # 6 s the post steps. One step carries a budget of its own, the build, at 71 s x 1.15 = 82 s
+    # -> 2 min, the floor; the job's is that budget plus the measured maximum of every step
+    # without one, 49 s: 2 min + 49 s -> 3 min. A run whose row already names a served digest
+    # skips the buildx, login and build steps and their post steps, and is left with 28 s of
+    # work at those maxima.
     timeout-minutes: 3
     # Job-level (not workflow-level): this file is a called workflow, and job-level concurrency
     # behaves identically for its two triggers, `workflow_call` and `workflow_dispatch`.
@@ -278,8 +278,13 @@ jobs:
       - name: Build and push
         id: build
         if: steps.decide.outputs.publish == 'true'
-        # 47 s measured on that same job, cold: no cache entry to read, the whole apt set and
-        # the Playwright base fetched. 47 s x 1.15 = 54 s -> 1 min -> the two-minute floor.
+        # 71 s at most over the three builds the job's comment names, cold: no cache entry to
+        # read, the whole apt set and the Playwright base fetched. 71 s x 1.15 = 82 s -> 2 min,
+        # the floor. A mirror slower than that fails this step by name, which
+        # .github/docker/browser.Dockerfile's header accepts of a stalled mirror: both attempts of
+        # run 46425734490 did on 2026-11-30, one waiting 60 s on security.ubuntu.com and one
+        # fetching from azure.archive.ubuntu.com at about 400 kB/s. A run at the next head, or
+        # `gh run rerun --failed`, builds the image again.
         timeout-minutes: 2
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
