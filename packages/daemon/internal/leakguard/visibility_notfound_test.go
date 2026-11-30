@@ -9,6 +9,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
+// The guard's reads of what a push's destination holds in these tests: under the
+// GIT_ALLOW_PROTOCOL=file that fixtureenv.MustGuard sets for the package's tests (TestMain), where
+// a test sets no protocol of its own, neither read reaches an https:// URL (theURL among them), so
+// both fail there, and the remote-tracking refs and the update's remote commit bound such a push,
+// as R10 of dispatch://INFRA-3524's spec says for that case. A push to a local path or a file://
+// URL where a repository is gets both reads, unless the guard makes neither for it (a push that
+// can write elsewhere than its URL, or whose reads its configuration would lead elsewhere:
+// readsReachItsRepository), and where one of them answers, the remote-tracking refs bound nothing.
+
 // The tests of the guard's answer to GitHub's 404 for its REST visibility read: the read through
 // gh, and the same read through curl that the guard makes after gh could not reach GitHub. A 404
 // is GitHub saying that no repository of that name exists or that the read's credential cannot

@@ -20,6 +20,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
+// The guard's reads of what a push's destination holds in these tests: under the
+// GIT_ALLOW_PROTOCOL=file that fixtureenv.MustGuard sets for the package's tests (TestMain), where
+// a test sets no protocol of its own, neither read reaches an https:// URL (theURL among them), so
+// both fail there, and the remote-tracking refs and the update's remote commit bound such a push,
+// as R10 of dispatch://INFRA-3524's spec says for that case. A push to a local path or a file://
+// URL where a repository is gets both reads, unless the guard makes neither for it (a push that
+// can write elsewhere than its URL, or whose reads its configuration would lead elsewhere:
+// readsReachItsRepository), and where one of them answers, the remote-tracking refs bound nothing.
+
 // A push that names a program or a proxy between git and the server keeps the base's bound
 // (readsReachItsRepository): such a program sees whether it serves a read, git-upload-pack, or the
 // push, git-receive-pack, and can send the two to different repositories, so the guard makes

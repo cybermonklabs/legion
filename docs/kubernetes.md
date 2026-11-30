@@ -6123,7 +6123,7 @@ the shared public leak check, where one is named for the role (the deployment's 
 A pod's push that can only write to a local path gets neither: `legion leak-check pre-push` clears it before the guard runs ([Worker image](#worker-image)).
 The `legion` binary carries no private-name rule.
 A deployment names its own rule file, in gitleaks' rule format.
-Each is the operator's to name, so every write but a push that can only write to a local path gets one of four guards:
+Each is the operator's to name, so every write the guard runs over gets one of four guards (a pod's push that can only write to a local path gets none, and a pane's `git` and `jj` run no leak guard, `docs/deployment.md`):
 
 - a shared check and a rule file named: the check runs, then the visibility read, then the rules over a public destination;
 
@@ -7182,8 +7182,8 @@ reviewer, merger):
    `jj git fetch --branch <name>`, `jj git fetch --tag <name>`, or
    `git fetch origin <ref>:refs/remotes/origin/<ref>`.
    Until then a revset naming another branch's `<branch>@origin` or a tag fails.
-   The leak guard bounds a push by what its destination says it holds (`Guard.pushRecords`); the
-   remote-tracking refs bound it only where neither of its two reads of the destination answers.
+   Where one of the leak guard's two reads of a push's destination answers, what it says bounds the
+   push; the remote-tracking refs bound it only where both fail or none is made (`pushRecords`).
 
    The init container takes no lock and waits on no other issue pod.
    A kubelet retry finds a clone already in place and fetches its GitHub delta, after removing the

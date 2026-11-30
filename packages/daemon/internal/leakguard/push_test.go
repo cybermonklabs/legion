@@ -19,6 +19,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
+// The guard's reads of what a push's destination holds in these tests: under the
+// GIT_ALLOW_PROTOCOL=file that fixtureenv.MustGuard sets for the package's tests (TestMain), where
+// a test sets no protocol of its own, neither read reaches an https:// URL (theURL among them), so
+// both fail there, and the remote-tracking refs and the update's remote commit bound such a push,
+// as R10 of dispatch://INFRA-3524's spec says for that case. A push to a local path or a file://
+// URL where a repository is gets both reads, unless the guard makes neither for it (a push that
+// can write elsewhere than its URL, or whose reads its configuration would lead elsewhere:
+// readsReachItsRepository), and where one of them answers, the remote-tracking refs bound nothing.
+
 // A push's records are read from the commits it would add, out of a real repository: the
 // message, the author identity, each added line of each file, and the ref name are each read,
 // and a commit the destination already holds is not read at all. Every case here pushes one commit

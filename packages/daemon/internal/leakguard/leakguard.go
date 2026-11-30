@@ -243,8 +243,8 @@ type Record struct {
 }
 
 // RefRecord is the record of a ref name, the whole of what the daemon's branch create has to
-// show (RuleSet.Check) and one record of every push. A report shows the ref name as the line its
-// match stands on, as it shows any record's text.
+// show (RuleSet.Check) and one record of every push the guard judges. A report shows the ref name
+// as the line its match stands on, as it shows any record's text.
 func RefRecord(ref string) Record {
 	return Record{Label: "the ref name", Text: ref}
 }
