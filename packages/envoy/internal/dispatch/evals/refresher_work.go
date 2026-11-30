@@ -670,6 +670,24 @@ func (r *refresh) page(ctx context.Context, safe int64, limit int) (bool, error)
 		moved.events = events.position
 		full = full || events.full
 		work.addEvents(events)
+		// An issue whose repository or parent moved moves the attribution of every pull request
+		// that resolves through it or an issue below it (pullRequestsThrough), so the page
+		// rewrites their delivery days as it would for a change of each pull request's own row:
+		// its merge day now and where eval_day_members holds it, the deploys that ship it now
+		// and shipped it, and its PR-checks runs, which count for its project (w.checks). Its
+		// Legion days are applyLegion's. No route moves an issue to another project (api's
+		// project_scope.go), so no project move reaches here (dispatch://INFRA-2918, the naming
+		// at ten times the rate).
+		if len(work.reparented) > 0 {
+			through, err := r.store.pullRequestsThrough(ctx, slices.Sorted(maps.Keys(work.reparented)))
+			if err != nil {
+				return false, err
+			}
+			for _, pr := range through {
+				work.prs[PullRequestMember(pr.repo, pr.number)] = pr
+				work.checks = true
+			}
+		}
 		parts.mark(partEvents)
 	}
 	if work.settings {

@@ -414,6 +414,44 @@ func (s *Store) subtreeCloseDays(ctx context.Context, keys []string) ([]projectD
 	return days, nil
 }
 
+// pullRequestsThrough is every stored pull request whose attribution can resolve through an issue
+// below one of keys, each a moved issue (its repository or parent, readRefresherEvents) or itself:
+// one whose issue_key is such an issue, or any of whose candidate sources names one (the arrays
+// delivery's attribution reads its candidates from, attributionCandidates). An issue's repository
+// is its own or the one its parent chain resolves to (refs.IssueRepoTerms), so a move of one
+// issue moves the resolution of every issue below it, and each candidate naming one of them is
+// held to the pull request's repository, or not, anew. A pull request whose sources name none of
+// them resolves through none of them, before the move or after it.
+func (s *Store) pullRequestsThrough(ctx context.Context, keys []string) ([]pullRequestRef, error) {
+	rows, err := s.database.Pool.Query(ctx, `
+		with recursive below as (
+			select key, 0 as depth from issues where key = any($1)
+			union all
+			select child.key, below.depth + 1 from issues child join below on child.parent_key = below.key
+			where below.depth < $2
+		), moved as (
+			select coalesce(array_agg(distinct key), '{}') as keys from below
+		)
+		select pr.repo, pr.number from delivery_pull_requests pr cross join moved
+		where pr.issue_key = any(moved.keys) or pr.attribution_title_keys && moved.keys or pr.attribution_cited_issues && moved.keys
+			or pr.attribution_branch_keys && moved.keys or pr.attribution_commit_keys && moved.keys
+			or pr.attribution_body_trailer_keys && moved.keys or pr.attribution_commit_trailer_keys && moved.keys
+		order by pr.repo, pr.number
+	`, keys, refs.IssueDepthCap)
+	if err != nil {
+		return nil, fmt.Errorf("read the pull requests that resolve through %d moved issues: %w", len(keys), err)
+	}
+	var through []pullRequestRef
+	var one pullRequestRef
+	if _, err := pgx.ForEachRow(rows, []any{&one.repo, &one.number}, func() error {
+		through = append(through, one)
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the pull requests that resolve through %d moved issues: %w", len(keys), err)
+	}
+	return through, nil
+}
+
 // firstDays is firstDaysIn on the pool.
 func (s *Store) firstDays(ctx context.Context, zeros map[string][]DayRow, before *time.Time) (map[string]map[evalKey]time.Time, error) {
 	return firstDaysIn(ctx, s.database.Pool, zeros, before)
