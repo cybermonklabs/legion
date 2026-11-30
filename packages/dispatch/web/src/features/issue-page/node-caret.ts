@@ -95,9 +95,10 @@ export function selectInEditor(anchor: Point, focus: Point = anchor): void {
 
 /**
  * Whether the editor in `host` holds the focus with the caret out of `blockId`'s block, where
- * `caretInBlock` put it: the caret moves out with the editable as the editor makes its views
- * again (`useNodeEditing.ts`). False where the editor draws no such block, where `caretInBlock`
- * puts no caret either.
+ * `caretInBlock` put it: ProseMirror writes its own selection over a caret it has not read yet,
+ * as it takes the focus and as it redraws (`selectInEditor`), which moves the caret out
+ * (`useNodeEditing.ts`). False where the editor draws no such block, where `caretInBlock` puts
+ * no caret either.
  */
 export function caretOutOfBlock(host: HTMLElement, blockId: string | undefined): boolean {
   const drawn = drawnBlock(host, blockId);
