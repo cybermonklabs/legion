@@ -396,9 +396,9 @@ const parallelProjects = [
   // one drag row, which drags a row of the priorities table by its grip and reads the order back.
   // Safari's pointer press, which focuses no button it lands on and leaves the focus on the page's
   // body as the form the button is in closes under it, made by the rows themselves
-  // (`e2e/safari-press.ts`), since this engine's Linux build focuses a pressed button: the rows
-  // INFRA-5611's ruling asks for in WebKit, in `document-way-back` for the title form's Cancel and
-  // Save, and in `issue-page-h` for the blocked-by editor's.
+  // (`e2e/safari-press.ts`), since this engine's Linux build focuses a pressed button:
+  // `document-way-back`'s row of the title form's Cancel and Save, and `issue-page-h`'s of the
+  // blocked-by editor's.
   // Without a `testMatch` the project would see every spec in this directory, so it names the
   // same `testIgnore` as `chromium`: no tagged row may sit in a plain-HTTP, multiprocess or
   // clock-read spec, and `heavy-bodies.e2e.ts` belongs to `webkit-alone` alone. That ignore is

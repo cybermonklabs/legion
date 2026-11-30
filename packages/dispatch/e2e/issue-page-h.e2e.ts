@@ -52,6 +52,7 @@ import {
   LEGION_PROJECT,
   legionBlock,
   legionLine,
+  liveUpdateTakesTheParentLink,
   marginSection,
   marginSectionDisclosure,
   marginSlot,
@@ -73,7 +74,6 @@ import {
   TWENTY_LABELS,
   UNPINNED_COMMENT,
 } from "./issue-page-h";
-import { onBody } from "./keyboard-issue";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
 import { safariPress } from "./safari-press";
 import { expect, type Locator, type Page, type Request, test } from "./test";
@@ -1859,17 +1859,7 @@ test("a blocked-by save that lands after a live update took away the control the
     await issue.writeOut;
 
     // While the save is out the reader moves to the parent's link, and the parent is cleared.
-    const parentLink = detailsRow(page, PROPERTY_LABELS.parent).getByRole("link", {
-      exact: true,
-      name: parent,
-    });
-    await parentLink.focus();
-    await expect(parentLink).toBeFocused();
-    await patchIssue(one, { parent: null });
-    await expect(parentLink).toHaveCount(0);
-    await expect
-      .poll(() => onBody(page), "the parent's link went and the focus did not fall to the body")
-      .toBe(true);
+    await liveUpdateTakesTheParentLink(page, one, parent);
     const offsets = await scrollOffsets(page);
     const before = await offsets();
 
@@ -1886,10 +1876,10 @@ test("a blocked-by save that lands after a live update took away the control the
 // editor's box to no control at all, so the focus is on the page's body as the editor closes under
 // a press of Cancel, or of Save whose save then lands. Either press is still the reader's own act,
 // and the editor hands the focus back to the row's control as it closes, as it does for a keyboard
-// press, in every engine (dispatch://INFRA-5611/comment/f8ba8a41-ea3b-47ea-8201-8559168702d5).
-// Playwright's WebKit on Linux focuses the button pressed, so each press is made as Safari makes
-// it (`safariPress`). `@webkit` because that ruling asks for a WebKit row: the press is the row's
-// own, so the row fails in every engine where the editor hands on only a focus inside it.
+// press, in every engine. Playwright's WebKit on Linux focuses the button pressed, so each press
+// is made as Safari makes it (`safariPress`). `@webkit` for Safari's press, which the `webkit`
+// project lists: the press is the row's own, so the row fails in every engine where the editor
+// hands on only a focus inside it.
 // SLOW(>=2s): `seedDetailsIssue`'s issues and documents, one load of TWO, and two pressed rounds
 // of the editor, one of them a save written and read back.
 test("a pointer press of the blocked-by editor's Cancel, then of its Save, as Safari makes it, hands the focus back to the row's control @webkit", async ({

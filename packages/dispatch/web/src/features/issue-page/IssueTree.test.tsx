@@ -10069,12 +10069,10 @@ async function moveOnFromFirstRow(user: UserEvent, container: HTMLElement): Prom
   expect(focusedRow(container), "j left the focus on no row").toBeDefined();
 }
 
-// A line drawn in the outline's place took the focus after the reader acted wherever the focus had
-// been on the body's box and nothing held it as the line was drawn: a reader who had moved to a
-// row of the outline by a key while the item's read was out lost the focus with the outline as
-// the line replaced it, and the line took it. That loss is no act of the reader's - the item's read
-// answering took the outline away - so the focus stays on the page's body, as on every page of
-// Dispatch; after an act a line takes it only for a loss the reader's own Retry caused.
+// A reader who moved to a row of the outline by a key while the item's read was out loses the
+// focus with the outline as the line replaces it. That loss is no act of the reader's - the item's
+// read answering took the outline away - so the focus stays on the page's body, as on every page
+// of Dispatch; after an act a line takes it only for a loss the reader's own Retry caused.
 test("an item's failure drawn in place of the outline after the reader moved to a row leaves the focus on the body", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -10208,10 +10206,9 @@ test("a line drawn after the reader's row left the outline and they pressed a co
 // The line saying the outline holds no row of the block a `#b-` address names is drawn once the
 // last of the tree's reads answers, which can be after a read that answered first drew the rows
 // and the reader moved to one of them by keys: the page places no focus of its own until every
-// read has answered, so they entered the outline with Tab. Drawn in place of the outline, the
-// line took the focus the outline took off the page with it, though no act of the reader's took
-// the outline away: the focus stays on the page's body. Here the messages' read is the last to
-// answer.
+// read has answered, so they entered the outline with Tab. No act of the reader's takes the
+// outline away as the line is drawn in its place, so the focus stays on the page's body. Here the
+// messages' read is the last to answer.
 test("the line that names no row of a block, drawn in place of the outline after the reader moved to a row, leaves the focus on the body", async () => {
   setViewport(1440);
   const user = userEvent.setup();

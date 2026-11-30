@@ -1883,9 +1883,7 @@ test("Show more pressed by keyboard keeps the focus while its page is read, then
 // Show more keeps the focus while its page is read, and hands it on once the page lands where the
 // focus is still on it, or where the press took it to the page's body. Here the reader moves on
 // while the page is out, to a control outside the history, and a live update takes that control
-// away: the focus falls to the page's body, a loss the press did not cause. The history took any
-// focus on the body as the page landed for the press's own, and handed it to the first entry the
-// press drew.
+// away: the focus falls to the page's body, a loss the press did not cause.
 test("Show more whose page lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
   const firstPage = pageOf(PAGE_SIZE + 1, 600);
   const secondPage = Array.from({ length: 200 }, (_, index) => claimAgo(400 - index, index + 201));
@@ -2753,10 +2751,8 @@ test("a keyboard press of Show more whose focused link then turns into plain wor
 // the old ones (`useRenderedMarkdown`), or draws the entry anew. Chromium sends the link a
 // `focusout` that names no next element as it goes, and the focus falls to the page's body: a
 // change the reader did not make took it there, and it stays there, with Details where it stood.
-// The history found the entry again by its id and handed the focus to its first control left,
-// bringing that control into Details' view and keeping it there as it grew. Here the first
-// control of the entry the press drew, its author's link, stands for a link in the words, and the
-// case sends it Chromium's `focusout` as it takes it out of the page.
+// Here the first control of the entry the press drew, its author's link, stands for a link in the
+// words, and the case sends it Chromium's `focusout` as it takes it out of the page.
 test("a keyboard press of Show more whose focused link then leaves the page with its entry standing leaves the focus on the body", async () => {
   const { box, entry, focused, resize, restore } = await pressedToFoot();
 

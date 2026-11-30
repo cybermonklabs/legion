@@ -778,9 +778,7 @@ test("an Unsubscribe that goes with its agent hands the focus on only where the 
 // The Confirm dialog gives the focus back to the Unsubscribe the reader pressed, and the row hands
 // it on as that Unsubscribe goes with its agent. Here the reader moves on while the write is out,
 // to a control outside the row, and a live update takes that control away: the focus falls to the
-// page's body, a loss no press of the reader's caused. The row named the Unsubscribe as the control
-// the focus was last on and never forgot it as the focus left the row, so once the write landed
-// it took the focus off the body and gave it to the next agent's Unsubscribe.
+// page's body, a loss no press of the reader's caused.
 test("an Unsubscribe whose write lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
   const tester: Subscriber = { ...SUBSCRIBER, session_id: "tester", title: "Tester" };
   const reviewer: Subscriber = { ...SUBSCRIBER, session_id: "reviewer", title: "Reviewer" };

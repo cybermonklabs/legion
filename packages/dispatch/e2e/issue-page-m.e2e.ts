@@ -170,7 +170,6 @@ import { withIssuePage } from "./issue-page-option";
 import { approvalChip, viewportAt } from "./issue-page-p";
 import { openedRecord, recordEntry, threadsView } from "./issue-page-threads";
 import { tabWalk } from "./issue-page-v";
-import { onBody } from "./keyboard-issue";
 import { seedLegionState } from "./legion-state-seed";
 import { commentWithBody } from "./margin-helpers";
 import { withoutScrollAnchoring } from "./mermaid-helpers";
@@ -3713,17 +3712,7 @@ test("an Unsubscribe whose write lands after a live update took away the control
       ).toBeFocused();
 
       // While the write is out the reader moves to the parent's link, and the parent is cleared.
-      const parentLink = detailsRow(page, PROPERTY_LABELS.parent).getByRole("link", {
-        exact: true,
-        name: parent,
-      });
-      await parentLink.focus();
-      await expect(parentLink).toBeFocused();
-      await patchIssue(key, { parent: null });
-      await expect(parentLink).toHaveCount(0);
-      await expect
-        .poll(() => onBody(page), "the parent's link went and the focus did not fall to the body")
-        .toBe(true);
+      await liveUpdateTakesTheParentLink(page, key, parent);
       await nextFrames(page);
       const offsets = await scrollOffsets(page);
       const before = await offsets();

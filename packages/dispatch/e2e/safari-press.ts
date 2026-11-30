@@ -9,12 +9,10 @@ const FOCUS_AT_CLICK = "data-safari-press-focus";
  * on, and the press takes the focus out of the field it was in to no control at all, so the page
  * finds the focus on its body from the press on: a form that closes under the press sees no
  * focus inside it. Playwright's WebKit on Linux focuses the button pressed, as Chromium does, so
- * no engine this suite runs makes that press by itself: a plain `click` in the `webkit` project
- * left the focus inside the form, and its row passed at a head that hands on only a focus inside
- * the form (dispatch://INFRA-5611, the test handoff of f964d36261df). So the press here is a real
- * click whose `mousedown` default - the move of the focus to the button - is prevented, with the
- * focus taken off the field first, and it checks that the focus was on the page's body as the
- * click began, so a press that did not reach Safari's state fails here rather than passing.
+ * no engine this suite runs makes that press by itself. The press here is therefore a real click
+ * whose `mousedown` default - the move of the focus to the button - is prevented, with the focus
+ * taken off the field first, and it checks that the focus was on the page's body as the click
+ * began, so a press that did not reach Safari's state fails here rather than passing.
  */
 export async function safariPress(button: Locator): Promise<void> {
   const page = button.page();
