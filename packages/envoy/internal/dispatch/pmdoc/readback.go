@@ -531,16 +531,22 @@ func blockIDOf(node *Node) string {
 // ahead of the first block of a typed block whose schema opens with a paragraph
 // (opensWithAParagraph), which both parsers fill in again.
 func writtenChildren(node *Node) []*Node {
-	only := len(node.Children) == 1
-	fills := node.Type == "list_item" || opensWithAParagraph(node.Type)
 	written := make([]*Node, 0, len(node.Children))
 	for index, child := range node.Children {
-		readFirst := fills && index == 0 && len(node.Children) > 1 && node.Children[1].Type != "paragraph"
-		if only || readFirst || child.Type != "paragraph" || len(child.Children) != 0 {
+		if writesChild(node, index) {
 			written = append(written, child)
 		}
 	}
 	return written
+}
+
+// writesChild reports whether node's markdown writes its child at index (writtenChildren): any
+// child but an empty paragraph, and an empty paragraph the parser fills in again.
+func writesChild(node *Node, index int) bool {
+	if len(node.Children) == 1 || !isEmptyParagraph(node.Children[index]) {
+		return true
+	}
+	return index == 0 && node.Children[1].Type != "paragraph" && (node.Type == "list_item" || opensWithAParagraph(node.Type))
 }
 
 // writtenIndexes maps each of doc's written document-level blocks to its index in doc.

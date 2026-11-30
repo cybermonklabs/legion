@@ -647,9 +647,9 @@ func listItemRemoval(parent *Node, textblockPath []int) (removePath []int, hoist
 // (INFRA-4345 R13). A list item is relocated inside the list holding target instead, the boundary
 // an insert of list content takes there (ListBoundary, moveListItem). An empty target at the
 // document start or end selects that edge. A target inside the moved block is
-// ErrMoveInsideItself; a moved block the typed block there cannot hold by its content rule is a
-// *MoveDoesNotFitError; a block that cannot stand where the boundary is is ErrSchema, naming why.
-// It validates doc first (ValidateDocument).
+// ErrMoveInsideItself; a moved block the typed block there cannot hold by its content rule, where
+// that block's own children keep the rule, is a *MoveDoesNotFitError; a block that cannot stand
+// where the boundary is is ErrSchema, naming why. It validates doc first (ValidateDocument).
 func MoveBlock(doc *Node, blockID string, target Range, after bool) (*Node, error) {
 	valid, err := ValidateDocument(doc, "MoveBlock")
 	if err != nil {
@@ -714,13 +714,14 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 	if beside {
 		insertIndex++
 	}
-	children := make([]*Node, 0, len(holder.Children)+1)
-	children = append(children, holder.Children[:insertIndex]...)
-	children = append(children, block)
-	children = append(children, holder.Children[insertIndex:]...)
-	if holder != out {
-		if rule, broken := TypedContentBreak(holder, children); broken != "" {
-			return nil, &MoveDoesNotFitError{HolderType: holder.Type, HolderID: blockIDOf(holder), Rule: rule, Broken: broken}
+	children := slices.Concat(holder.Children[:insertIndex], []*Node{block}, holder.Children[insertIndex:])
+	// A typed block that already breaks its content rule, an ask a browser edit left so, is no
+	// reason to refuse the move, as it is none to refuse an insert there (docs.insertDoesNotFit).
+	if boundary.Holder != nil {
+		if _, already := TypedContentBreak(boundary.Holder, boundary.Holder.Children); already == "" {
+			if rule, broken := TypedContentBreak(holder, children); broken != "" {
+				return nil, &MoveDoesNotFitError{HolderType: holder.Type, HolderID: blockIDOf(holder), Rule: rule, Broken: broken}
+			}
 		}
 	}
 	holder.Children = children

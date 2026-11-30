@@ -248,7 +248,7 @@ func BalanceCutMarkdown(fragment string) string {
 	text = cutOpenLinkText.ReplaceAllString(text, "$1")
 	text = cutClosedLinkTail.ReplaceAllString(text, "$1")
 
-	runs := cutDelimiterRuns(text, codeSpans(text))
+	runs := cutDelimiterRuns(text, CodeSpans(text))
 	// Remaining unmatched length per run, consumed as pairs are made.
 	remaining := make([]int, len(runs))
 	for index := range runs {
@@ -296,7 +296,7 @@ func BalanceCutMarkdown(fragment string) string {
 	// A lone tick followed by ordinary words (`press the \` key then`) is the author's, as
 	// CommonMark reads it.
 	start, stop := lastBacktickRun(text)
-	if start < 0 || withinSpan(codeSpans(text), start) || proseFollows(text[stop:]) {
+	if start < 0 || withinSpan(CodeSpans(text), start) || proseFollows(text[stop:]) {
 		return text
 	}
 	return text[:start] + text[stop:]
@@ -383,9 +383,11 @@ func cutDelimiterRuns(text string, code [][2]int) []cutDelimiterRun {
 	return runs
 }
 
-// codeSpans is the spans of text that are code spans, as CommonMark reads them: a backtick run
-// and the next run of the same length close it; a run with no closer is literal text.
-func codeSpans(text string) [][2]int {
+// CodeSpans is the code spans of text as CommonMark pairs backtick runs into them: a run opens a
+// span that the next run of the same length closes, and a run that no such run follows is text.
+// Each span is the offset of its opening run and the offset past its closing run, in text order. A
+// backslash before a run is read as text, not as an escape of the run's first backtick.
+func CodeSpans(text string) [][2]int {
 	var spans [][2]int
 	for index := 0; index < len(text); {
 		if text[index] != '`' {

@@ -170,7 +170,7 @@ func (r *renderer) wwwMayFollow() bool {
 // run, so its writing is thrown away here and in the search (inlineWithEscapes).
 func (r *renderer) writeInlineRun(nodes []*Node, prefix string, context inlineContext, spelling runSpelling) (fused bool) {
 	from := r.b.Len()
-	escaped := map[openerKey]bool(nil)
+	var escaped map[openerKey]bool
 	for {
 		r.openers = r.openers[:0]
 		r.escapedOpeners = escaped
@@ -231,6 +231,11 @@ func escapeOpener(escaped map[openerKey]bool, opener textOpener) map[openerKey]b
 // them, is taken as it stands, so a code span the run writes closes at its own fence: its fence is
 // longer than any backtick run its code holds (inlineCodeFence). Raw HTML and autolinks can only
 // take backticks out of this reading, so a text backtick it leaves as text is text to the readers.
+//
+// The text backticks are passed once each, in the order they are written. A search for a closer
+// that finds none for a run's length is not made again for that length: every later search begins
+// further on and reads only runs that one read. So the scan is linear in the markdown, but for one
+// failed search per length of run.
 func codeSpanOpeners(written []byte, from int, openers []textOpener) []textOpener {
 	var ticks []textOpener
 	for _, opener := range openers {
@@ -241,28 +246,19 @@ func codeSpanOpeners(written []byte, from int, openers []textOpener) []textOpene
 	if len(ticks) == 0 {
 		return nil
 	}
-	// runAt is the backtick run that starts at start: where it ends, and whether it holds a text
-	// backtick.
+	// The text backticks from where the run being read starts to an end are ticks[next:stop]:
+	// next is the first at or after its start, and ticksTo moves stop on to the first at or after
+	// the end.
 	next := 0
-	runAt := func(start int) (end int, text bool) {
-		end = start
-		for end < len(written) && written[end] == '`' {
-			end++
+	ticksTo := func(stop, end int) int {
+		for stop < len(ticks) && ticks[stop].at < end {
+			stop++
 		}
-		for next < len(ticks) && ticks[next].at < start {
-			next++
-		}
-		return end, next < len(ticks) && ticks[next].at < end
+		return stop
 	}
+	// failed is each length of run a search found no closer for.
+	var failed map[int]bool
 	var escaped []textOpener
-	// take escapes every text backtick from start to end.
-	take := func(start, end int) {
-		for _, tick := range ticks {
-			if tick.at >= start && tick.at < end {
-				escaped = append(escaped, tick)
-			}
-		}
-	}
 	for at := from; at < len(written); at++ {
 		if written[at] != '`' {
 			continue
@@ -270,19 +266,35 @@ func codeSpanOpeners(written []byte, from int, openers []textOpener) []textOpene
 		if escapedByBackslashes(written, at) {
 			continue
 		}
-		end, text := runAt(at)
-		closer := codeSpanCloser(written, end, end-at)
-		mixed := text && !allTicks(ticks, at, end)
+		end := at
+		for end < len(written) && written[end] == '`' {
+			end++
+		}
+		length := end - at
+		next = ticksTo(next, at)
+		stop := ticksTo(next, end)
+		closer := -1
+		if !failed[length] {
+			if closer = codeSpanCloser(written, end, length); closer < 0 {
+				if failed == nil {
+					failed = map[int]bool{}
+				}
+				failed[length] = true
+			}
+		}
 		switch {
 		case closer >= 0:
-			take(at, closer+end-at)
-			at = closer + end - at - 1
-		case mixed:
-			take(at, end)
+			stop = ticksTo(stop, closer+length)
+			escaped = append(escaped, ticks[next:stop]...)
+			at = closer + length - 1
+		case stop > next && stop-next != length:
+			// The run holds a text backtick and a backtick of the run's syntax.
+			escaped = append(escaped, ticks[next:stop]...)
 			at = end - 1
 		default:
 			at = end - 1
 		}
+		next = stop
 	}
 	return escaped
 }
@@ -305,18 +317,6 @@ func codeSpanCloser(written []byte, from, length int) int {
 		at = end
 	}
 	return -1
-}
-
-// allTicks reports whether every byte from start to end of the markdown is one of ticks, the run's
-// text backticks written as they are.
-func allTicks(ticks []textOpener, start, end int) bool {
-	count := 0
-	for _, tick := range ticks {
-		if tick.at >= start && tick.at < end {
-			count++
-		}
-	}
-	return count == end-start
 }
 
 // autolinkAt reports whether markdown written after a `<` closes it into an autolink, as goldmark
@@ -463,7 +463,7 @@ func blockLine(written []byte, start int, prefix string) (stop, next int) {
 // escapesOpener reports whether the text `<` or backtick at offset in node is one of the openers
 // the run's writing escapes (writeInlineRun).
 func (r *renderer) escapesOpener(node *Node, offset int) bool {
-	return r.escapedOpeners != nil && r.escapedOpeners[openerKey{node: node, offset: offset}]
+	return r.escapedOpeners[openerKey{node: node, offset: offset}]
 }
 
 // writeInlineNodes writes nodes in spelling for writeInlineRun, recording each text `<` and
@@ -702,12 +702,12 @@ func inlineCodeFence(nodes []*Node, index int) (string, bool) {
 
 // inlineCodePadding reports whether a code span's text is written with a space inside each
 // backtick fence: text that begins or ends with a backtick, and text the parser would take a
-// space or a line ending off each end of (codeSpanPadded).
+// space or a line ending off each end of (CodeSpanPadded).
 func inlineCodePadding(value string) bool {
 	if strings.HasPrefix(value, "`") || strings.HasSuffix(value, "`") {
 		return true
 	}
-	return codeSpanPadded(value)
+	return CodeSpanPadded(value)
 }
 
 // takesCodeLineIndent reports whether the containers around a code span would take columns off the

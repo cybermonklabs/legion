@@ -114,9 +114,12 @@ func ParseFragmentReferring(markdown string, opensDocument bool, labels []string
 // wrote back.
 func ParseInlineReferring(markdown string, labels []string, budget *WriteBudget) ([]*Node, error) {
 	nodes, err := ParseInline(markdown, budget)
-	referred := referredLabels(markdown, labels)
-	if err != nil || len(referred) == 0 || strings.ContainsRune(markdown, 0) {
+	if err != nil || strings.ContainsRune(markdown, 0) {
 		return nodes, err
+	}
+	referred := referredLabels(markdown, labels)
+	if len(referred) == 0 {
+		return nodes, nil
 	}
 	referring, _, err := parseInlineWithDefinitions(markdown, referred, inlineMarkdown)
 	if err != nil {

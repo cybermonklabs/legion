@@ -120,6 +120,49 @@ func TestAnAnchorInsideATypedBlockPlacesTheBlocksThere(t *testing.T) {
 		}
 	})
 
+	t.Run("an ask that already breaks its rule takes a move as it takes an insert", func(t *testing.T) {
+		// A browser edit can leave an ask with a paragraph after its options. What the ask already
+		// broke is no reason to refuse an insert in front of its question (insertDoesNotFit), nor a
+		// move there: each lands beside the question, and the ask check the route runs on the batch
+		// (finishBatch) then weighs the ask each leaves alike. The move was refused
+		// INSERT_DOES_NOT_FIT, naming that paragraph.
+		const document = "Outside paragraph O.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich database?\n\n" +
+			"- Postgres\n- SQLite\n\nPick one by Friday.\n:::\n"
+		for _, test := range []struct {
+			name   string
+			op     func(t *testing.T, tree *pmdoc.Node) model.EditOp
+			landed string
+		}{
+			{name: "an insert whose before quotes the question", landed: "Inserted paragraph Q.", op: func(*testing.T, *pmdoc.Node) model.EditOp {
+				return model.EditOp{Op: "insert", Before: "Which database?", Markdown: "Inserted paragraph Q."}
+			}},
+			{name: "a move of O whose before quotes the question", landed: "Outside paragraph O.", op: func(t *testing.T, tree *pmdoc.Node) model.EditOp {
+				return model.EditOp{Op: "move", Block: blockIDOfText(t, tree, "Outside paragraph O."), Before: "Which database?"}
+			}},
+		} {
+			tree, err := parseInput(document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ask := tree.Children[1]
+			if _, broken := pmdoc.TypedContentBreak(ask, ask.Children); broken != "a paragraph after its options" {
+				t.Fatalf("the ask breaks its rule with %q, want a paragraph after its options", broken)
+			}
+			next, err := applyAlone(tree, test.op(t, tree))
+			if err != nil {
+				t.Fatalf("%s answered %v, want it applied", test.name, err)
+			}
+			want := []string{test.landed, "Which database?", "bullet_list", "Pick one by Friday."}
+			if shape := typedBlockShape(t, next, "ask"); !slices.Equal(shape, want) {
+				t.Fatalf("%s left the ask holding %q, want %q", test.name, shape, want)
+			}
+			pmdoc.EnsureBlockIDs(next)
+			if err := validateEditedAskBlocks(tree, next); err == nil || !strings.Contains(err.Error(), "holds a paragraph after its options") {
+				t.Fatalf("the ask check answered %v for %s, want its refusal of the paragraph after the options", err, test.name)
+			}
+		}
+	})
+
 	t.Run("an insert of a table into a check's body is refused", func(t *testing.T) {
 		const check = ":::check{#c-1 run=\"r\" when=\"before_merge\"}\nThe check body.\n:::\n"
 		tree, err := parseInput(check)

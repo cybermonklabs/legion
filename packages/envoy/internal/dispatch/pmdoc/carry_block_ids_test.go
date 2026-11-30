@@ -703,6 +703,43 @@ func TestAnUploadKeepsTheIDsOfTheBlocksAfterAnEmptyParagraph(t *testing.T) {
 	}
 }
 
+// An empty paragraph the parse fills in again, ahead of a list item's first block where that is no
+// paragraph and ahead of an ask's options (emptyParagraphFirst), is a block the upload holds too,
+// so it keeps its id with every other block an upload leaves unchanged; only the changed paragraph
+// takes a fresh one. Live was compared without it, as if the live text showed it as blank lines
+// alone, so its list item or ask read as changed and the paragraph took a fresh id where main
+// kept it.
+func TestAnUploadKeepsTheIDOfAnEmptyParagraphTheParseFillsIn(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, document string }{
+		{name: "ahead of a list item's heading", document: "Intro.\n\n- # Head\n\nOutro.\n"},
+		{name: "ahead of a list item's nested list", document: "Intro.\n\n- \n  - nested\n\nOutro.\n"},
+		{name: "ahead of an ask's options", document: "Intro.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\n- A: first\n- B: second\n:::\n\nOutro.\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			const old, edited = "Outro.", "Outro, changed."
+			doc, frag, live, markdown := liveMarkdown(t, test.document)
+			empties := 0
+			Walk(live, func(node *Node) bool {
+				if isEmptyParagraph(node) {
+					empties++
+				}
+				return true
+			})
+			if empties != 1 {
+				t.Fatalf("the live document holds %d empty paragraphs, want 1:\n%s", empties, markdown)
+			}
+			if count := strings.Count(markdown, old); count != 1 {
+				t.Fatalf("the rendered document holds %q %d times, want once:\n%s", old, count, markdown)
+			}
+			after, diff := uploadOver(t, doc, frag, live, strings.Replace(markdown, old, edited, 1))
+			t.Logf("diff update %d bytes", diff)
+			requireOnlyTheChangedLeafChangesID(t, live, after, []string{"paragraph"})
+		})
+	}
+}
+
 // writeLiveDocument writes tree into a fresh document's fragment and returns the document, the
 // fragment and the tree read back from it, as a room holds it.
 func writeLiveDocument(t *testing.T, tree *Node) (*crdt.Doc, *crdt.YXmlFragment, *Node) {

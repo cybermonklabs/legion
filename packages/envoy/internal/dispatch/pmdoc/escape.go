@@ -582,7 +582,7 @@ func footnoteReferenceText(value string, offset int, labels footnoteLabelSet, sc
 	if offset+1 >= len(value) || value[offset+1] != '^' || len(labels.keys) == 0 {
 		return false
 	}
-	closing := scan.indexFrom(offset+2, ']')
+	closing := scan.indexFrom(offset + 2)
 	if closing <= offset+2 {
 		return false
 	}
@@ -594,7 +594,7 @@ func footnoteReferenceText(value string, offset int, labels footnoteLabelSet, sc
 }
 
 func linkOpener(value string, offset int, scan *forwardScan) bool {
-	closing := scan.indexFrom(offset+1, ']')
+	closing := scan.indexFrom(offset + 1)
 	if closing < 0 {
 		return false
 	}
@@ -627,15 +627,12 @@ func newForwardScan(value string) *forwardScan {
 	return &forwardScan{value: value}
 }
 
-// indexFrom is the index of the first b at or after offset, or -1 when there is none.
-func (s *forwardScan) indexFrom(offset int, b byte) int {
-	if b != ']' {
-		panic("forwardScan asked for an unsupported closer")
-	}
+// indexFrom is the index of the first `]` at or after offset, or -1 when there is none.
+func (s *forwardScan) indexFrom(offset int) int {
 	slot := &s.closer
 	if !slot.seen || offset < slot.asked || offset > slot.next {
 		slot.seen, slot.asked = true, offset
-		if found := strings.IndexByte(s.value[offset:], b); found < 0 {
+		if found := strings.IndexByte(s.value[offset:], ']'); found < 0 {
 			slot.next = len(s.value)
 		} else {
 			slot.next = offset + found

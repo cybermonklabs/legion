@@ -39,16 +39,18 @@ func carryBlockIDs(next, live *Node) {
 	carrier.carryChildren(next.Children, withoutBlankParagraphs(StripAnchorMarks(live)).Children)
 }
 
-// withoutBlankParagraphs is node without each empty paragraph that has a sibling, at every depth:
-// the live text writes such a paragraph as blank lines between its neighbours, which the
-// markdown's parse reads as no block. An empty paragraph that is its parent's only child, as an
-// empty table cell's is, is what the parse makes there, and stays. The nodes it leaves unchanged
-// are shared with node, which carryBlockIDs never writes.
+// withoutBlankParagraphs is node without each empty paragraph its markdown does not write
+// (writtenChildren), at every depth: the live text writes such a paragraph as blank lines between
+// its neighbours, which the markdown's parse reads as no block. An empty paragraph the parse makes
+// again stays (emptyParagraphFirst): its parent's only child, as an empty table cell's is, and one
+// ahead of the first block of a list item or of a typed block that opens with a paragraph, where
+// that block is no paragraph (`- # h`, an ask's options). The nodes it leaves unchanged are shared
+// with node, which carryBlockIDs never writes.
 func withoutBlankParagraphs(node *Node) *Node {
 	var children []*Node
 	for index, child := range node.Children {
 		kept := child
-		if isEmptyParagraph(child) && len(node.Children) > 1 {
+		if !writesChild(node, index) {
 			kept = nil
 		} else if len(child.Children) > 0 {
 			kept = withoutBlankParagraphs(child)
