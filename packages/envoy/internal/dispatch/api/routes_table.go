@@ -204,11 +204,9 @@ var (
 // route: two changes that add different routes touch no file in common.
 // routeDecl is a /api/v1 route as /api/v2 began, or one another pull request merged into main
 // before /api/v2 merged, each naming the /api/v2 route that answers it (Successor) but a test
-// hook, whose successor is its own /api/v2/_test path (testHookRoutes), and a route a merge on
-// main added after /api/v2's freeze, which testdata/v1-awaiting-v2-routes.txt holds: it names
-// none until its /api/v2 route lands (Successor). Add a route as a routeRow in a row file
-// route_api_v2_<path>+<method>.go holding one declareRow, never as a routeDecl file (but a test
-// hook, which is one) and never as a mux.HandleFunc line (routes()).
+// hook, whose successor is its own /api/v2/_test path (testHookRoutes). Add a route as a routeRow
+// in a row file route_api_v2_<path>+<method>.go holding one declareRow, never as a routeDecl file
+// (but a test hook, which is one) and never as a mux.HandleFunc line (routes()).
 type routeDecl struct {
 	Method      string
 	Pattern     string
@@ -221,13 +219,11 @@ type routeDecl struct {
 	// Successor is the /api/v2 route that answers this /api/v1 route, or that a client moves to
 	// where this route is deleted when /api/v1 ends (successorIs, deletedFor): its Link header
 	// names it (linkSuccessor), and the map tests hold every /api/v1 route to one. Every route
-	// file but two kinds states one: a test hook's successor is its own /api/v2/_test path
-	// (testHookRoutes), and a route a merge on main added after /api/v2's freeze names none until
-	// its /api/v2 route lands, which testdata/v1-awaiting-v2-routes.txt holds it to, and its Link
-	// names GET /api/v2. A route added here is served at /api/v1 alone, but a test hook, which is
-	// served at its /api/v1 path and at its /api/v2/_test path (testHookRoutes): a route added for
-	// both versions is a routeRow in a row file route_api_v2_<path>+<method>.go holding one
-	// declareRow (routes()).
+	// file but a test hook's states one, and routes() refuses one that states neither a route nor
+	// a deletion; a test hook's successor is its own /api/v2/_test path (testHookRoutes). A route
+	// added here is served at /api/v1 alone, but a test hook, which is served at its /api/v1 path
+	// and at its /api/v2/_test path (testHookRoutes): a route added for both versions is a routeRow
+	// in a row file route_api_v2_<path>+<method>.go holding one declareRow (routes()).
 	Successor successor
 
 	// TestHook is a route mounted only with Deps.TestHooksEnabled: a hook a test arms or reads,
@@ -541,20 +537,31 @@ func threadPageDescription(entries, filters string) string {
 // is decoded and gated at neither; one that answers for /api/v1 routes which keep
 // their own answer at /api/v1 is served at /api/v2 alone (Versions: onlyV2). register mounts what
 // this answers and refuses a table whose facts it cannot decide (undecidableWrites,
-// shapelessRoutes, undecidedIDRoutes, undecodableRoutes, readClassRefusals). It refuses an approve
-// list that does not map onto the table itself (applyApprovePolicy), by panic as it builds the
-// table, with each fault, which names its kind and its route.
+// shapelessRoutes, undecidedIDRoutes, undecodableRoutes, readClassRefusals). It refuses, itself,
+// by panic as it builds the table, a route file other than a test hook's that names neither the
+// /api/v2 route that answers it nor its deletion (routeDecl.Successor), and an approve list that
+// does not map onto the table (applyApprovePolicy), with each fault, which names its kind and its
+// route.
 func (s *server) routes() []apiRoute {
 	replays := s.keyedReplays()
 	declared := slices.SortedFunc(slices.Values(routeRegistry), byPatternThenMethod)
 	var routes []apiRoute
+	var successorless []string
 	for _, declaration := range declared {
 		switch {
 		case !declaration.TestHook:
+			if declaration.Successor.Method == "" {
+				successorless = append(successorless, declaration.Method+" "+declaration.Pattern)
+			}
 			routes = append(routes, v1Route(s, declaration, replays))
 		case s.deps.TestHooksEnabled:
 			routes = append(routes, testHookRoutes(s, declaration)...)
 		}
+	}
+	// Every answer of a /api/v1 route links the /api/v2 route that answers for it (linkSuccessor),
+	// so a route file that names none is no route the table can serve.
+	if len(successorless) > 0 {
+		panic("api: the route table holds /api/v1 routes that name neither the /api/v2 route that answers them nor their deletion (routeDecl.Successor: successorIs, deletedFor): " + strings.Join(successorless, ", "))
 	}
 	for _, row := range s.routeRows() {
 		routes = append(routes, mountRow(row)...)

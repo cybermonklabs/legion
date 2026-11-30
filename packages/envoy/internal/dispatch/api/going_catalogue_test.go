@@ -663,11 +663,10 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 }
 
 // TestTheV2GoingTableIsTheSuccessorsOfTheV1Table: each tool's /api/v2 rows are the routes that
-// answer its /api/v1 rows under /api/v2 (each v1 row's Successor), no more and no fewer; a /api/v1
-// row that names no Successor has
-// no /api/v2 route to answer it and must be on the awaiting list (testdata/v1-awaiting-v2-routes.txt);
-// the /api/v2 catalogue builds on the served table, and a /api/v2 row naming a route of /api/v1, or
-// fixing a body member the tool takes as an argument, fails the build.
+// answer its /api/v1 rows under /api/v2 (each v1 row's Successor), no more and no fewer, and a
+// /api/v1 row of a tool that names no Successor fails it; the /api/v2 catalogue builds on the
+// served table, and a /api/v2 row naming a route of /api/v1, or fixing a body member the tool takes
+// as an argument, fails the build.
 func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 	// Not parallel: its subtests add a tool's rows to goingToolRoutesV2, the table every server of
 	// the package reads at Register.
@@ -682,7 +681,6 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 			successors[name] = row.Successor.Method + " /api/v2" + row.Successor.Pattern
 		}
 	}
-	awaiting := readAwaitingV2Routes(t)
 	if len(goingToolRoutesV2) != len(goingToolRoutes) {
 		t.Fatalf("the /api/v2 table names %d tools, the /api/v1 table %d", len(goingToolRoutesV2), len(goingToolRoutes))
 	}
@@ -695,9 +693,7 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 			}
 			next, named := successors[name]
 			if !named {
-				if !slices.Contains(awaiting, name) {
-					t.Errorf("%s: %s names no Successor and is not on %s", tool, name, v1AwaitingV2List)
-				}
+				t.Errorf("%s: %s names no Successor, so no /api/v2 route answers it", tool, name)
 				continue
 			}
 			if !slices.Contains(want, next) {

@@ -5,8 +5,9 @@ package api
 // mounted around every /api/v1 route (routeHandler), sets when the answer's status is written.
 // The route's Successor names the /api/v2 route, and its path is filled from the request's own
 // path values, with the successor's query where the /api/v1 route became a filter of it
-// (successor, routes_versions.go); a post-freeze route on testdata/v1-awaiting-v2-routes.txt
-// names no Successor and links GET /api/v2 until its /api/v2 route lands (newSuccessorLink).
+// (successor, routes_versions.go). Every /api/v1 route has one: routes() refuses a route file
+// other than a test hook's that names neither its /api/v2 route nor its deletion, and a test
+// hook's is its own /api/v2/_test path (testHookRoutes).
 //
 // Rows 6, 17, 89, 91, 92, 161, 164 and 165 of the route map name a /api/v2 route whose path holds
 // a value the v1 request does not carry - the artifact a slug names, the issue a document belongs
@@ -165,14 +166,8 @@ type successorLink struct {
 // that a binding names is that binding, one the /api/v1 pattern holds is its path value, and any
 // other is the value the handler records; a `{name}` of the query or of a binding is the /api/v1
 // path value of that name, or its query value where the /api/v1 pattern holds no such wildcard.
-// A route that names no Successor, one a merge on main added after /api/v2's freeze that awaits
-// its /api/v2 route (testdata/v1-awaiting-v2-routes.txt), links GET /api/v2 on every answer,
-// where every route /api/v2 serves is listed.
 func newSuccessorLink(route apiRoute) *successorLink {
 	next := route.Successor
-	if next.Method == "" {
-		return &successorLink{unfilled: "</api/v2>" + successorRel}
-	}
 	carried := patternWildcards(route.Pattern)
 	link := &successorLink{unfilled: "</api/v2>" + successorRel + `; title="` + next.Method + " /api/v2" + next.Pattern + `"`}
 	if next.None != "" {

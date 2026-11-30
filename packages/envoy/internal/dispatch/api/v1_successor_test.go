@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // successorLinkOf is a Link value naming target as the successor-version.
@@ -26,9 +27,8 @@ func unfilledLinkOf(route string) string {
 	return `</api/v2>; rel="successor-version"; title="` + route + `"`
 }
 
-// A /api/v1 answer links the /api/v2 route that answers for it (R3.1), or GET /api/v2 for a
-// post-freeze route on the awaiting list (TestARouteAwaitingItsV2RouteLinksV2): its path filled
-// from the request's own path values, the successor's query where the v1 route became a filter of
+// A /api/v1 answer links the /api/v2 route that answers for it (R3.1): its path filled from the
+// request's own path values, the successor's query where the v1 route became a filter of
 // it (row 87), a binding's literal and the v1 value it names, a both-version row's own /api/v2
 // path, and the index's /api/v2; whether the answer is a success or a refusal, a route whose link
 // needs nothing its handler resolves links its route, but where the request leaves out a query
@@ -59,32 +59,50 @@ func TestAV1AnswerLinksTheV2RouteThatAnswersForIt(t *testing.T) {
 	}
 }
 
-// A route a merge on main added after /api/v2's freeze, which awaits its /api/v2 route and names
-// no Successor (testdata/v1-awaiting-v2-routes.txt), links GET /api/v2 on every answer: both of
-// #4184's results routes, the read's 200 and its 400, and the write's 403 RESULTS_SCOPE_REQUIRED
-// to a credential that is no CI job's results token, which the handler writes after the Link's
-// wrapper is in place. The router adds Deprecation to each (routes/api_v1_end_test.go).
-func TestARouteAwaitingItsV2RouteLinksV2(t *testing.T) {
+// Each route a merge on main added after /api/v2's freeze, which named no Successor and linked GET
+// /api/v2 until its /api/v2 route landed, links that route on each answer, filled from the
+// request's own path values, a refusal the handler writes included (R3 of
+// dispatch://INFRA-6278/spec): the spec-form read of a document and of an id no artifact holds, a
+// person's follow and leave of a comment thread for a session, the bodies of an issue's handoffs,
+// and #4184's results read with and without its ?commit= and the write's 403
+// RESULTS_SCOPE_REQUIRED to a credential that is no CI job's results token. The router adds
+// Deprecation to each (routes/api_v1_end_test.go).
+func TestEachFormerAwaitingRouteLinksItsV2Route(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
-	createTestIssue(t, handler, "AWAIT", "Awaiting")
+	issue := createInteractionIssue(t, handler, "FORMER", "Formerly awaiting", "spec")
+	comment := decodeBody[model.Comment](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+		map[string]any{"body": "Which day do we cut the release?"}, "alice")).ID
+	missing, handoff := uuid.NewString(), uuid.NewString()
 	const commit = "0123456789abcdef0123456789abcdef01234567"
+	followers := "/comments/" + comment + "/followers/ses-former-awaiting"
 	for _, test := range []struct {
 		what, method, target string
 		body                 any
 		status               int
-		code                 string
+		code, link           string
 	}{
-		{"the read", http.MethodGet, "/api/v1/projects/AWAIT/results?commit=" + commit, nil, http.StatusOK, ""},
-		{"the read with no commit", http.MethodGet, "/api/v1/projects/AWAIT/results", nil, http.StatusBadRequest, "INVALID_QUERY"},
-		{"the write by a person", http.MethodPost, "/api/v1/projects/AWAIT/results",
-			map[string]string{"commit": commit, "check": "p-1", "verdict": "pass"}, http.StatusForbidden, "RESULTS_SCOPE_REQUIRED"},
+		{"the spec-form read", http.MethodGet, "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/spec-form", nil, http.StatusOK, "",
+			"/api/v2/artifacts/" + issue.PrimaryArtifactID + "/spec-form"},
+		{"the spec-form read of no artifact", http.MethodGet, "/api/v1/artifacts/" + missing + "/spec-form", nil, http.StatusNotFound, "ARTIFACT_NOT_FOUND",
+			"/api/v2/artifacts/" + missing + "/spec-form"},
+		{"a person's follow of the thread", http.MethodPut, "/api/v1" + followers, nil, http.StatusNoContent, "", "/api/v2" + followers},
+		{"a person's leave of the thread", http.MethodDelete, "/api/v1" + followers, nil, http.StatusNoContent, "", "/api/v2" + followers},
+		{"the handoff bodies", http.MethodGet, "/api/v1/issues/" + issue.Key + "/handoffs/bodies?ids=" + handoff, nil, http.StatusOK, "",
+			"/api/v2/issues/" + issue.Key + "/handoffs/bodies"},
+		{"the results read", http.MethodGet, "/api/v1/projects/FORMER/results?commit=" + commit, nil, http.StatusOK, "",
+			"/api/v2/projects/FORMER/spec-check-results"},
+		{"the results read with no commit", http.MethodGet, "/api/v1/projects/FORMER/results", nil, http.StatusBadRequest, "INVALID_QUERY",
+			"/api/v2/projects/FORMER/spec-check-results"},
+		{"the results write by a person", http.MethodPost, "/api/v1/projects/FORMER/results",
+			map[string]string{"commit": commit, "check": "p-1", "verdict": "pass"}, http.StatusForbidden, "RESULTS_SCOPE_REQUIRED",
+			"/api/v2/projects/FORMER/spec-check-results"},
 	} {
 		response := dispatchRequest(t, handler, test.method, test.target, test.body, "alice")
 		if refusal := gateRefusalOf(response); response.Code != test.status || refusal.Code != test.code {
 			t.Errorf("%s: %s %s answered %d %s, want %d %s", test.what, test.method, test.target, response.Code, response.Body.String(), test.status, test.code)
 		}
-		if got, want := response.Header().Values("Link"), []string{successorLinkOf("/api/v2")}; !slices.Equal(got, want) {
+		if got, want := response.Header().Values("Link"), []string{successorLinkOf(test.link)}; !slices.Equal(got, want) {
 			t.Errorf("%s: %s %s answered %d with Link %q, want %q", test.what, test.method, test.target, response.Code, got, want)
 		}
 	}
