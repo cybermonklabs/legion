@@ -19,6 +19,7 @@ import { resetReplyDrafts } from "../features/inbox/reply-drafts";
 import { resetPinState } from "../features/issue/pin-write";
 import { resetRowReferenceReadings } from "../features/issue-page/row-references";
 import { resetTimestampTick } from "../features/refs/Timestamp";
+import { resetOpenedHits } from "../features/search/opened-hits";
 import { resetWriteStorage } from "../features/writes/write-storage";
 import { type Writes, watchWriteStores } from "../features/writes/write-store";
 import {
@@ -248,6 +249,10 @@ afterEach(resetReachability);
 // So is whether the page went: a row that tells the page it goes (`pagehide`) ends no page, and
 // the next row's writes would else all be sent as the page goes (`api/client.ts`'s `pageGoing`).
 afterEach(resetPageGoing);
+// So is an opened hit's retry (`features/search/opened-hits.ts`), which outlives the bar on purpose
+// and so outlives the row that opened the hit: a retry still waiting would be sent in the next row,
+// where nothing answers it.
+afterEach(resetOpenedHits);
 // The origins a whoami answer named are the page's for every later read (`origins.ts`): a test
 // whose fake whoami named a second origin would otherwise have the next test read its links
 // against it.
