@@ -395,22 +395,35 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 	}
 }
 
+// appliedBeforeLaterMigrations is each migration whose release a deployment applies before any
+// release that holds a later migration, in ascending order. 20261125125703_btree_gin, the newest
+// migration of legion-envoy-v35.4.0, holds a `create extension`, which takes the census's size
+// exemptions from every pending migration after it, so its release note (the change entry
+// btree-gin-extension of packages/envoy) requires its release to be applied first.
+// 20261129073743_pull_request_window_facts, first in legion-envoy-v35.69.0, opens with a `create
+// sequence`, a statement off the census's keep-on list (pgmigrate's listedKind), so it takes the
+// size exemptions from every pending migration after it too, and the release that holds the type
+// migration 20261129151022_graph_supertags_decision_reading follows legion-envoy-v35.69.0 (the
+// change entry pr5542-block-schema-12 of packages/envoy says so). A deployment meets each type
+// migration numbered above one of these over a store where it is applied already, and the census
+// judges it there (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
+var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743}
+
 // deploySteps is the newest version of each step in which a deployment meets the migrations
 // pending over the store, in order, the newest of this tree's migrations last. A step ends at each
-// pending migration that creates an extension (createsAnExtension). Such a statement takes the
-// census's size exemption from every pending migration after it (cmd/dispatch/README.md,
-// "Pre-deploy census": "So does every statement that creates, alters, renames or drops a type, a
-// domain, a cast, a schema, an extension or a role", and "Every other statement … takes the
-// exemption from every later migration"), and the admission for bounded writes with it ("neither
-// the migration nor an earlier pending one may hold a statement whose effect the census cannot
-// read"). So a census that read a type migration pending after it would refuse that migration at
-// any size, and such a migration ships in a release before the migrations after it, as
-// 20261125125703_btree_gin says of itself ("ships in a release before the index"): it is the
-// newest migration of legion-envoy-v35.4.0, and every later release holds it. A deployment's census
-// therefore meets such a migration as its last pending one, and the next release's census meets
-// the migrations after it once the runner has applied it. One census over every migration pending
-// after the backfill would read btree_gin pending ahead of the type migrations numbered after it,
-// which no deployment's census reads.
+// pending migration of appliedBeforeLaterMigrations, which holds each migration whose release a
+// deployment applies before any release that holds a later migration. Each of them holds a
+// statement that takes the census's size exemption from every pending migration after it
+// (cmd/dispatch/README.md, "Pre-deploy census": "So does every statement that creates, alters,
+// renames or drops a type, a domain, a cast, a schema, an extension or a role", and "Every other
+// statement … takes the exemption from every later migration"), and the admission for bounded
+// writes with it ("neither the migration nor an earlier pending one may hold a statement whose
+// effect the census cannot read"). So a census that read a type migration pending after one of
+// them would refuse that type migration at any size, and its release ships before the type
+// migrations after it, as 20261125125703_btree_gin says of itself ("ships in a release before the
+// index"). The next release's census meets the migrations after it once the runner has applied
+// it. One census over every migration pending after the backfill would read btree_gin pending
+// ahead of the type migrations numbered after it, which no deployment's census reads.
 func deploySteps(t *testing.T, ctx context.Context, pool *store.Pool, migrations []pgmigrate.Migration) []int {
 	t.Helper()
 	var recorded []int64
@@ -418,27 +431,15 @@ func deploySteps(t *testing.T, ctx context.Context, pool *store.Pool, migrations
 		t.Fatalf("read the versions the store records: %v", err)
 	}
 	var steps []int
-	for _, migration := range migrations {
-		if !slices.Contains(recorded, int64(migration.Version)) && createsAnExtension(migration.SQL) {
-			steps = append(steps, migration.Version)
+	for _, version := range appliedBeforeLaterMigrations {
+		if !slices.Contains(recorded, int64(version)) {
+			steps = append(steps, version)
 		}
 	}
 	if newest := migrations[len(migrations)-1].Version; len(steps) == 0 || steps[len(steps)-1] != newest {
 		steps = append(steps, newest)
 	}
 	return steps
-}
-
-// createsAnExtension says whether a migration holds a `create extension`: a statement, as
-// pgmigrate.Statements splits the migration with its comments blanked, whose first two words are
-// create and extension.
-func createsAnExtension(sql string) bool {
-	for _, statement := range pgmigrate.Statements(sql) {
-		if words := strings.Fields(statement); len(words) >= 2 && strings.EqualFold(words[0], "create") && strings.EqualFold(words[1], "extension") {
-			return true
-		}
-	}
-	return false
 }
 
 // writesGraphNodes says whether a pending migration writes rows of graph_nodes, as a type migration
