@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 // testerPassAt is LEGION-208's tester row as its pass at commit leaves it.
@@ -152,7 +154,7 @@ func handoffFields(row record.PhaseRow) []any {
 	return []any{row.Claim, row.HandoffCommit, row.HandoffRecord, row.HandoffVersion, row.Summary, row.CompletedAt.UTC()}
 }
 
-// R5 and C57: past review, the verdict of the agent of a review step of the task that has passed,
+// Past review, the verdict of the agent of a review step of the task that has passed,
 // at the current head, is that step's verdict there, and it writes no handoff, leaves the round's
 // decision as the reviewer's completion left it and moves no phase. Each asks for the write of
 // legion-verdict at that head in its own pass. In accepting the owner's acceptance is the step that
@@ -246,14 +248,33 @@ func TestAReviewVerdictTheRecordNoLongerTakesIsRefused(t *testing.T) {
 				t.Fatalf("the verdict was answered %+v, want %d %s saying nothing was recorded", result.Refusal, tc.status, tc.code)
 			}
 			for _, step := range []int{reviewerStep, acceptanceStep} {
-				if given, found := stepVerdictOf(t, pool, tc.fact.Commit, step); found && tc.fact.Commit != headOne {
-					t.Fatalf("the store holds the verdict %+v of step %d at %s, want none: the refusal records nothing", given, step, tc.fact.Commit)
+				given, found := stepVerdictOf(t, pool, tc.fact.Commit, step)
+				// The seed holds the owner's sign-off approve at headOne and nothing else at either
+				// head, so the reviewer's step holds none at either head, and the owner's holds that
+				// approve alone.
+				if seeded := tc.fact.Commit == headOne && step == acceptanceStep; seeded && (!found || given.Session != string(architectClaim) || given.Verdict != store.VerdictApprove) ||
+					!seeded && found {
+					t.Fatalf("the store holds the verdict %+v (found %t) of step %d at %s, want only what the seed holds: the refusal records nothing", given, found, step, tc.fact.Commit)
 				}
 			}
 			if len(asked) != 0 {
 				t.Fatalf("the engine asked for writes on %v, want none", asked)
 			}
 		})
+	}
+}
+
+// The summary an agent sends with its verdict past review is recorded with that verdict, in the
+// line the workflow logs on the fact's commit: nothing else of the daemon reads it, so the reader
+// of why a head's verdict changed finds it there.
+func TestAReviewVerdictsSummaryIsLoggedWithIt(t *testing.T) {
+	t.Parallel()
+	pool := seedPastReview(t, phase.Retro, "retro")
+	logs := &testlog.Buffer{}
+	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(logs, nil)))
+	applyRefusingNothing(t, pool, engine, pastReviewVerdict("approve", headTwo))
+	if text := logs.String(); !strings.Contains(text, "recorded a review step's verdict past review") || !strings.Contains(text, `summary="read the push"`) {
+		t.Fatalf("log = %q, want the line of the recorded verdict carrying its summary", text)
 	}
 }
 
@@ -273,7 +294,7 @@ func askedOfReviewSteps(t *testing.T, pool *pgxpool.Pool) []string {
 	return asks
 }
 
-// R5: the daemon asks no agent for its verdict at a push past review. A push that moves the head
+// The daemon asks no agent for its verdict at a push past review. A push that moves the head
 // while the issue stands past its review - in accepting, retro or merging, with or without a merge
 // forward - queues nothing to the reviewer or the architect, asks for no write of legion-verdict on
 // the new head, and records no verdict there: the agent of a review step that has passed sends its

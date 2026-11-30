@@ -10,11 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A head that moves past review (spec R4, R5; Design, "A head that moves in review"). A check run
-// belongs to one commit, so a head a push leaves has no legion-verdict until the review steps'
-// verdicts name it, and a testing step passes at that head only by the check states Dispatch
-// publishes there. The daemon asks no agent for its verdict at such a push: the agent of a review
-// step that has passed sends it with review_verdict at the new head (reviewVerdict).
+// A head that moves past review. A check run belongs to one commit, so a head a push leaves has no
+// legion-verdict until the review steps' verdicts name it, and a testing step passes at that head
+// only by the check states Dispatch publishes there. The daemon asks no agent for its verdict at
+// such a push: the agent of a review step that has passed sends it with review_verdict at the new
+// head (reviewVerdict).
 
 // reviewVerdict applies the verdict past review (intake.ReviewVerdict, which the review-verdict
 // route queues): the approve or changes, at the head the pull request moved to once a review step
@@ -78,7 +78,10 @@ func (e *Engine) reviewVerdict(ctx context.Context, tx pgx.Tx, fact intake.Revie
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return intake.Result{}, err
 	}
+	// The summary is the agent's own word on why, which nothing else of the daemon reads, so it is
+	// recorded here with the verdict.
 	e.logOnCommit(ctx, "workflow: recorded a review step's verdict past review", "issue", issue.Key, "tree", issue.Tree,
-		"phase", record.StandsAt(*issue), "step", step.place.Place, "agent", fact.Claim, "verdict", fact.Verdict, "commit", fact.Commit)
+		"phase", record.StandsAt(*issue), "step", step.place.Place, "agent", fact.Claim, "verdict", fact.Verdict, "commit", fact.Commit,
+		"summary", fact.Summary)
 	return intake.Result{}, nil
 }
