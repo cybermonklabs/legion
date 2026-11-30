@@ -1083,10 +1083,10 @@ func dropDatabase(name string) {
 // "template database", one of Run's templates), and answers the failure Run prints for it, "" where
 // the database was dropped.
 //
-// Postgres ends each backend for `drop database ... with (force)` under pg_terminate_backend's rule
-// (TerminateOtherDBBackends): a login may end a backend of a role whose privileges it has, its own
-// among them, or any non-superuser's backend where it has pg_signal_backend, and only a superuser
-// ends a superuser's; a backend it may not end makes the force fail with `permission denied to
+// Postgres ends each backend for `drop database ... with (force)` under TerminateOtherDBBackends's
+// rule: a login may end a backend of a role whose privileges it has, its own among them, or any
+// non-superuser's backend where it has pg_signal_backend, and only a superuser ends a superuser's;
+// a backend it may not end makes the force fail with `permission denied to
 // terminate process`. Every connection storetest makes (the admin pool's, each clone's, each Fill's)
 // is the one login's (databaseURL(shared.server, ...)), so the force can end each of them. An
 // autovacuum worker on the database is not the login's: a login without pg_signal_backend fails the
