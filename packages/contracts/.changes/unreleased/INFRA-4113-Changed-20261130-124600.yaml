@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `LegionSignOffRequest`, `LegionPhaseRetryRequest` and `LegionPhaseBackwardRequest` each gain an optional non-empty `task` field for daemon API contract entry `20261130093045` (`owner-acts-task`), naming the task of the issue's plan the act is of.
+  Adds the entry fixture `fixtures/daemon-api/contracts/20261130093045_owner-acts-task.json`. No answer schema changes, and a request with no `task` keeps the wire shape of the release before.
+time: 2026-11-30T12:46:00Z
+custom:
+    Issue: INFRA-4113
