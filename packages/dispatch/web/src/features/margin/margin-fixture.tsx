@@ -241,19 +241,26 @@ export const DESKTOP_WIDTH = 1440;
  *  breakpoints assume. */
 const PX_PER_REM = 16;
 
-/** One `(min-width: …)` or `(max-width: …)` clause, in `px` or `rem`. */
-const WIDTH_CLAUSE = /^\(\s*(min|max)-width\s*:\s*(\d*\.?\d+)(px|rem)\s*\)$/;
+/** One width clause, in `px` or `rem`: a bound, `(min-width: …)` or `(max-width: …)`, or the range
+ *  form Tailwind compiles its breakpoints to and `COMPACT_VIEWPORT_QUERY` is written in,
+ *  `(width < …)`, `(width <= …)`, `(width > …)` or `(width >= …)`. */
+const WIDTH_CLAUSE = /^\(\s*(?:(min|max)-width\s*:|width\s*(<=?|>=?))\s*(\d*\.?\d+)(px|rem)\s*\)$/;
 
 /** Whether a viewport `widthPx` wide matches `query`, which holds when every clause it joins with
- *  `and` holds. A clause of any other kind throws, naming the query, because a guessed answer
+ *  `and` holds. A bound holds at its own edge, as a browser's does, and so `<=` and `>=` do; `<`
+ *  and `>` do not. A clause of any other kind throws, naming the query, because a guessed answer
  *  would let a row pass on a layout that no real screen draws. */
 function viewportMatches(widthPx: number, query: string): boolean {
   return query.split(/\s+and\s+/i).every((clause) => {
     const match = WIDTH_CLAUSE.exec(clause.trim());
     if (match === null) throw new Error(`stubViewport cannot read the media query "${query}"`);
-    const [, bound, value, unit] = match;
+    const [, bound, range, value, unit] = match;
     const px = Number(value) * (unit === "rem" ? PX_PER_REM : 1);
-    return bound === "min" ? widthPx >= px : widthPx <= px;
+    const operator = range ?? (bound === "min" ? ">=" : "<=");
+    if (operator === "<") return widthPx < px;
+    if (operator === "<=") return widthPx <= px;
+    if (operator === ">") return widthPx > px;
+    return widthPx >= px;
   });
 }
 
