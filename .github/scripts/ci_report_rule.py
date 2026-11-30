@@ -11,6 +11,13 @@ from ci_filter_coverage import error, step_label
 # The path of the step this rule looks for: a job with a step whose uses: names it is held to
 # REPORT_FORMS.
 RESULTS_ACTION = "./.github/actions/dispatch-results"
+
+
+def runs_results_action(steps) -> bool:
+    """Whether one of a job's steps, each a mapping, runs RESULTS_ACTION."""
+    return any(str(s.get("uses", "")).split("@")[0].rstrip("/") == RESULTS_ACTION for s in steps)
+
+
 # The lines a job that runs RESULTS_ACTION may run go test with, each a whole line of a run:
 # script, word for word. go test -json runs the test binary with -test.v=test2json, whose frame
 # lines carry a mark. A -v or -test.v of any other value replaces it, so a test could print a line
@@ -39,7 +46,7 @@ def check_report_steps(workflows: dict, problems: list) -> list:
     for path, document in workflows.items():
         for job_id, job in ((document or {}).get("jobs") or {}).items():
             steps = [s for s in (job or {}).get("steps") or [] if isinstance(s, dict)]
-            if not any(str(s.get("uses", "")).split("@")[0].rstrip("/") == RESULTS_ACTION for s in steps):
+            if not runs_results_action(steps):
                 continue
             jobs += 1
             found = False
