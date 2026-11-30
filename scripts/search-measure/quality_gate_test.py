@@ -210,6 +210,21 @@ class GateCommandTest(unittest.TestCase):
         self.assertEqual(full["readings"]["failed_as_misses"]["agents"]["n"], 100)
         self.assertEqual(full["readings"]["failed_left_out"]["agents"]["n"], 99)
 
+    def test_a_main_run_with_no_answer_for_some_queries_does_not_pass_the_gate(self):
+        # SC2 and SC7 of INFRA-6680's spec v12: main's full-search run holds no line for 20 held-out
+        # queries. Read as empty answers that are not counted as failed, the change gains on them in
+        # both readings and the gate passed, though it loses on 10 other queries. The program either
+        # refuses the run or counts those queries as failed, so that the reading with failed queries
+        # left out of both sides fails, as it does when they answered 503 on both tries.
+        absent, worse = set(self.held[:20]), self.held[20:30]
+        main_full = self.root / "main-full-missing.jsonl.gz"
+        write_saved_run(main_full, {"mode": "full", "set_version": 2},
+                        [answer(qid, ITEM) for qid in self.ids if qid not in absent])
+        change_full = self.write_run("change-full-worse", "full", {qid: (BAD, ITEM) for qid in worse})
+        out, _ = self.gate(status=1, options=self.options | {"--main-full": str(main_full),
+                                                            "--change-full": change_full})
+        self.assertNotIn("Gate verdict: pass", out)
+
     def test_missing_gate_mode_is_named_and_only_paired_modes_count_for_a_dry_run(self):
         for flag, reason in (("--main-full", "main's full-search run"),
                              ("--main-keywords", "main's keyword-only run"),
