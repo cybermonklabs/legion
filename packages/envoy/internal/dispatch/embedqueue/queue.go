@@ -12,7 +12,10 @@
 // off - and, once the configured embedder has answered, drops vectors another model or place
 // made, so the server keeps meaning search's coverage itself. Every server process runs both, but
 // only a process whose embedder has the one active identity (active.go) embeds or drops anything,
-// so two processes configured with different embedders do not undo each other's work.
+// so two processes configured with different embedders do not undo each other's work. Each runs
+// for one vector set (Deps.Set): the embeddings store's, whose rows and statements are main's, or a
+// set of the new store (embedding_set_rows), whose statements are main's rendered for that set
+// alone, and cmd/dispatch runs one queue for each set it is configured with.
 package embedqueue
 
 import (
@@ -22,6 +25,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -72,7 +76,13 @@ type Deps struct {
 	// value, or a set of the new store. embedder_active and the identity steps it decides
 	// (embedderActive, runIdentitySteps) are the embeddings store's alone, since a set of the new
 	// store fixes its identity, so a queue of such a set never writes embedder_active, empties no
-	// vector and admits no dead row again. The queue's own statements read and write embeddings.
+	// vector and admits no dead row again. Every statement of the queue and of the coverage pass
+	// reads and writes the set's rows: embeddings, in main's words, for the embeddings store's set,
+	// and embedding_set_rows under the set's id, a literal, for a set of the new store (each
+	// statement's function of the set, such as scanPendingStatement). A row of a set of the new
+	// store records no identity, so where main's statement records the embedder's identity (model,
+	// dead_model) the set's compares it with the set's own (setIdentityIs), and a queue whose
+	// embedder is of another identity changes no row of the set.
 	Set vectorsets.Set
 	// Wake is signalled when a write may have left a row pending: in the server, the shared
 	// pglisten.Hub's wake on dispatch_embeddings, which embeddings_enqueue notifies each time it
@@ -304,6 +314,34 @@ const nextPendingDue = `
 	select min(next_attempt_at) from embeddings
 	where embedded_hash is distinct from content_hash and not dead`
 
+// nextPendingDueStatement is nextPendingDue over set's rows: main's statement for the embeddings
+// store's set, and for a set of the new store the same read of its rows of embedding_set_rows,
+// through embedding_set_rows_pending's leading set_id and next_attempt_at.
+func nextPendingDueStatement(set vectorsets.Set) string {
+	if set.Store == vectorsets.EmbeddingsStore {
+		return nextPendingDue
+	}
+	return `
+	select min(next_attempt_at) from embedding_set_rows
+	where set_id = ` + setID(set) + ` and embedded_hash is distinct from content_hash and not dead`
+}
+
+// setID is set's id as every statement over embedding_set_rows names it: a literal, as the
+// planner proves a partial index's predicate from literals alone (vectorsets.IndexStatements).
+func setID(set vectorsets.Set) string {
+	return strconv.FormatInt(set.ID, 10)
+}
+
+// setIdentityIs renders the test that the parameter param, the embedder's identity, is set's own
+// identity, written as a literal. main's statements over embeddings bind that identity to record
+// it (model, dead_model); a row of embedding_set_rows records none, since its set fixes it, so the
+// set's statement binds the same parameter and compares it instead: the parameter stays typed, the
+// two stores' statements take the same arguments, and an embedder of another identity changes no
+// row of the set.
+func setIdentityIs(set vectorsets.Set, param string) string {
+	return param + "::text = " + store.QuoteLiteral(set.Identity)
+}
+
 // scanPass is the scan loop's pass: it drains what is eligible now (scan), then returns when the
 // earliest row still pending falls due, and the zero time when none is, so an idle queue holds no
 // timer. The due time is never sooner than retryInterval from now on the queue's clock
@@ -315,7 +353,7 @@ func scanPass(ctx context.Context, deps Deps) time.Time {
 	scan(ctx, deps)
 	floor := deps.clock().Now().Add(retryInterval)
 	var due *time.Time
-	if err := deps.Store.Pool.QueryRow(ctx, nextPendingDue).Scan(&due); err != nil {
+	if err := deps.Store.Pool.QueryRow(ctx, nextPendingDueStatement(deps.Set)).Scan(&due); err != nil {
 		if ctx.Err() == nil {
 			slog.Error("dispatch embedqueue: read when the next pending embedding is due", "error", err)
 		}
@@ -509,7 +547,7 @@ func embedRows(ctx context.Context, deps Deps, rows []pendingRow, renewal *claim
 		for i, row := range group.rows {
 			texts[i] = row.text
 		}
-		reserveTokens(ctx, deps, group.tokens, limits.BackgroundTokensPerMinute, renewal)
+		reserveTokens(ctx, deps, deps.Embedder.Identity(), group.tokens, limits.BackgroundTokensPerMinute, renewal)
 		vectors, err := deps.embedDocuments(ctx, texts, renewal)
 		if err != nil {
 			groupResult := handleGroupFailure(ctx, deps, group.rows, err, renewal)
@@ -699,21 +737,48 @@ func settledNothingToEmbed(identity string) string {
 		attempt_count = 0, confirmed_failures = 0, dead = false, dead_model = null, next_attempt_at = now()`
 }
 
-// scanPending claims at most one embedder batch (Limits().MaxBatchTexts) of pending rows,
-// oldest-eligible first, atomically advancing their next_attempt_at by claimWindow so a
-// concurrent scanner (another envoy-dispatch process's poller) does not also claim them - without
-// holding a lock across the embed call that follows; see claimWindow's own comment for why not.
-// In the same statement it settles each of those rows whose text has nothing to embed
-// (nothingToEmbed, settledNothingToEmbed) instead of claiming it, and reports how many it settled:
-// no such row ever reaches the embedder, and the batch it returns holds only the rest. head locks
-// every row it picks, and FOR UPDATE re-reads a row a write changed since the statement began, so
-// whether a row has nothing to embed and the content_hash settling records are read from the
-// same text: a write landing after head picked the row waits for this statement, and its own
-// trigger makes the row pending again with the new text.
-func scanPending(ctx context.Context, deps Deps) (pending []pendingRow, settled int, err error) {
-	rows, err := deps.Store.Pool.Query(ctx, `
+// settledSetRowNothingToEmbed is settledNothingToEmbed for a row of embedding_set_rows, which
+// records no identity: its set fixes it.
+const settledSetRowNothingToEmbed = `embedding = null, embedded_hash = e.content_hash, embedded_at = now(),
+		attempt_count = 0, confirmed_failures = 0, dead = false, next_attempt_at = now()`
+
+// scanPendingStatement is scanPending's statement over set's rows, which takes the batch's size as
+// $1, claimWindow as $2 and the embedder's identity as $3: main's for the embeddings store's set,
+// whose settle records the identity, and for a set of the new store the same claim and settle of
+// its rows of embedding_set_rows, read through embedding_set_rows_pending, whose settle records
+// none and which claims nothing for an embedder of another identity (setIdentityIs).
+func scanPendingStatement(set vectorsets.Set) string {
+	if set.Store != vectorsets.EmbeddingsStore {
+		id := setID(set)
+		return `
 		with head as (
-			select kind, id, `+nothingToEmbed("text_snapshot")+` as nothing from embeddings
+			select kind, id, ` + nothingToEmbed("text_snapshot") + ` as nothing from embedding_set_rows
+			where set_id = ` + id + `
+			  and embedded_hash is distinct from content_hash
+			  and next_attempt_at <= now()
+			  and not dead
+			  and ` + setIdentityIs(set, "$3") + `
+			order by next_attempt_at, kind, id
+			limit $1
+			for update skip locked
+		),
+		settled as (
+			update embedding_set_rows e set ` + settledSetRowNothingToEmbed + `
+			from head where head.nothing and e.set_id = ` + id + ` and e.kind = head.kind and e.id = head.id
+			returning e.kind, e.id
+		),
+		claimed as (
+			update embedding_set_rows e set next_attempt_at = now() + $2
+			from head where not head.nothing and e.set_id = ` + id + ` and e.kind = head.kind and e.id = head.id
+			returning e.kind, e.id, e.text_snapshot, e.content_hash, e.attempt_count, e.confirmed_failures
+		)
+		select false, kind, id, text_snapshot, content_hash, attempt_count, confirmed_failures from claimed
+		union all
+		select true, kind, id, '', '', 0, 0 from settled`
+	}
+	return `
+		with head as (
+			select kind, id, ` + nothingToEmbed("text_snapshot") + ` as nothing from embeddings
 			where embedded_hash is distinct from content_hash
 			  and next_attempt_at <= now()
 			  and not dead
@@ -722,7 +787,7 @@ func scanPending(ctx context.Context, deps Deps) (pending []pendingRow, settled 
 			for update skip locked
 		),
 		settled as (
-			update embeddings e set `+settledNothingToEmbed("$3")+`
+			update embeddings e set ` + settledNothingToEmbed("$3") + `
 			from head where head.nothing and e.kind = head.kind and e.id = head.id
 			returning e.kind, e.id
 		),
@@ -734,7 +799,23 @@ func scanPending(ctx context.Context, deps Deps) (pending []pendingRow, settled 
 		select false, kind, id, text_snapshot, content_hash, attempt_count, confirmed_failures from claimed
 		union all
 		select true, kind, id, '', '', 0, 0 from settled
-	`, deps.Embedder.Limits().MaxBatchTexts, claimWindow, deps.Embedder.Identity())
+	`
+}
+
+// scanPending claims at most one embedder batch (Limits().MaxBatchTexts) of pending rows,
+// oldest-eligible first, atomically advancing their next_attempt_at by claimWindow so a
+// concurrent scanner (another envoy-dispatch process's poller) does not also claim them - without
+// holding a lock across the embed call that follows; see claimWindow's own comment for why not.
+// In the same statement it settles each of those rows whose text has nothing to embed
+// (nothingToEmbed, settledNothingToEmbed) instead of claiming it, and reports how many it settled:
+// no such row ever reaches the embedder, and the batch it returns holds only the rest. head locks
+// every row it picks, and FOR UPDATE re-reads a row a write changed since the statement began, so
+// whether a row has nothing to embed and the content_hash settling records are read from the
+// same text: a write landing after head picked the row waits for this statement, and its own
+// trigger makes the row pending again with the new text. It claims and settles the rows of
+// deps.Set (scanPendingStatement).
+func scanPending(ctx context.Context, deps Deps) (pending []pendingRow, settled int, err error) {
+	rows, err := deps.Store.Pool.Query(ctx, scanPendingStatement(deps.Set), deps.Embedder.Limits().MaxBatchTexts, claimWindow, deps.Embedder.Identity())
 	if err != nil {
 		return nil, 0, fmt.Errorf("scan pending embeddings: %w", err)
 	}
@@ -764,7 +845,8 @@ func scanPending(ctx context.Context, deps Deps) (pending []pendingRow, settled 
 // new text, and nothing this call could do would be better than what it already did. A row whose
 // vector came back non-finite (NaN or +/-Inf, which a model should never answer but pgvector's own
 // input parser would otherwise accept or reject with a much less specific error) is reported as
-// permanent: it is the one failure this package can attribute to the row's own content.
+// permanent: it is the one failure this package can attribute to the row's own content. It writes
+// the rows of deps.Set (commitStatement).
 func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors [][]float32) (succeeded int, permanent []pendingRow, err error) {
 	kinds := make([]string, 0, len(rows))
 	ids := make([]string, 0, len(rows))
@@ -790,14 +872,7 @@ func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors
 	if len(kinds) == 0 {
 		return 0, permanent, nil
 	}
-	queryRows, err := deps.Store.Pool.Query(ctx, `
-		update embeddings e
-		set embedding = v.embedding::vector, embedded_hash = e.content_hash, model = $5,
-		    embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
-		from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding)
-		where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
-		returning e.kind
-	`, kinds, ids, hashes, literals, deps.Embedder.Identity())
+	queryRows, err := deps.Store.Pool.Query(ctx, commitStatement(deps.Set), kinds, ids, hashes, literals, deps.Embedder.Identity())
 	if err != nil {
 		return 0, permanent, fmt.Errorf("commit embeddings: %w", err)
 	}
@@ -818,6 +893,33 @@ func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors
 	return succeeded, permanent, nil
 }
 
+// commitStatement is commitEmbeddings' statement over set's rows, which takes the rows' kinds, ids,
+// hashes and vectors as $1 to $4 and the embedder's identity as $5: main's for the embeddings
+// store's set, whose vector(1536) column the vector is cast to and whose row records the identity,
+// and for a set of the new store the same commit of its rows of embedding_set_rows, each vector
+// cast to the set's size, vector(N), which refuses a vector of another size, and none committed for
+// an embedder of another identity (setIdentityIs).
+func commitStatement(set vectorsets.Set) string {
+	if set.Store != vectorsets.EmbeddingsStore {
+		return `
+		update embedding_set_rows e
+		set embedding = v.embedding::vector(` + strconv.Itoa(set.Dimension) + `), embedded_hash = e.content_hash,
+		    embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
+		from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding)
+		where e.set_id = ` + setID(set) + ` and e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+		  and ` + setIdentityIs(set, "$5") + `
+		returning e.kind`
+	}
+	return `
+		update embeddings e
+		set embedding = v.embedding::vector, embedded_hash = e.content_hash, model = $5,
+		    embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
+		from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding)
+		where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+		returning e.kind
+	`
+}
+
 // retryRows schedules every row in rows for another attempt in one bulk statement (unnest), or -
 // only when permanent is true - marks a row dead once its own confirmed failures reach
 // retry.DeadLetterAttempts. permanent distinguishes a row's own content failing (confirmed: a
@@ -833,7 +935,9 @@ func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors
 // row's own content is at fault ever can. A row that dies records the embedder's Identity as
 // dead_model: the failure was confirmed against that model and place, so the coverage pass
 // (Cover) leaves it dead while that identity is configured and re-admits it once when another is
-// and has answered.
+// and has answered. A row of a set of the new store records no identity when it dies: its set
+// fixes it, and no identity but the set's embeds it. It writes the rows of deps.Set
+// (retryStatement).
 // A dead row is still visible (`select * from embeddings where dead`) and still recoverable: a
 // future write to the same content (embeddings_enqueue clears both counters, dead and dead_model
 // the moment content_hash changes) or a manual `update embeddings set dead = false,
@@ -865,7 +969,31 @@ func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 		nextAttempts[i] = c.Now().Add(delay)
 		deads[i] = dead
 	}
-	_, err := deps.Store.Pool.Exec(ctx, `
+	_, err := deps.Store.Pool.Exec(ctx, retryStatement(deps.Set), kinds, ids, hashes, attempts, confirmedFailures, nextAttempts, deads, deps.Embedder.Identity())
+	if err != nil {
+		slog.Error("dispatch embedqueue: schedule retry", "rows", len(rows), "error", err)
+		return true
+	}
+	return false
+}
+
+// retryStatement is retryRows' statement over set's rows, which takes the rows' kinds, ids, hashes,
+// attempts, confirmed failures, due times and dead flags as $1 to $7 and the embedder's identity as
+// $8: main's for the embeddings store's set, whose dead row records the identity, and for a set of
+// the new store the same retry of its rows of embedding_set_rows, whose dead row records none, and
+// none written for an embedder of another identity (setIdentityIs).
+func retryStatement(set vectorsets.Set) string {
+	if set.Store != vectorsets.EmbeddingsStore {
+		return `
+		update embedding_set_rows e
+		set attempt_count = v.attempts, confirmed_failures = v.confirmed_failures,
+		    next_attempt_at = v.next_attempt_at, dead = v.dead
+		from unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::int[], $6::timestamptz[], $7::bool[])
+		  as v(kind, id, content_hash, attempts, confirmed_failures, next_attempt_at, dead)
+		where e.set_id = ` + setID(set) + ` and e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+		  and ` + setIdentityIs(set, "$8")
+	}
+	return `
 		update embeddings e
 		set attempt_count = v.attempts, confirmed_failures = v.confirmed_failures,
 		    next_attempt_at = v.next_attempt_at, dead = v.dead,
@@ -873,12 +1001,7 @@ func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 		from unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::int[], $6::timestamptz[], $7::bool[])
 		  as v(kind, id, content_hash, attempts, confirmed_failures, next_attempt_at, dead)
 		where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
-	`, kinds, ids, hashes, attempts, confirmedFailures, nextAttempts, deads, deps.Embedder.Identity())
-	if err != nil {
-		slog.Error("dispatch embedqueue: schedule retry", "rows", len(rows), "error", err)
-		return true
-	}
-	return false
+	`
 }
 
 // nextAttempt is the attempt count a retry of row records and how long after the retry is written

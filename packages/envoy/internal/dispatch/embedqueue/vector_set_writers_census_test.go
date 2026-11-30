@@ -319,10 +319,12 @@ func vectorSetWritingFunctions(functions map[string]migrationFunction, triggers 
 // function, by the package-level constant or variable that holds it. A SQL function is named by
 // the migration that gives it its newest body (writerMigrationsPath) and its own name.
 //
-// Today there is one set, the embeddings store's, and each line says that the writer writes it
-// alone. The tasks of the plan that make each writer reach every live set (task 4, "Writers")
-// change its line as they change it. The line is for the reader: nothing here compares it with
-// the statement.
+// A writer that writes the embeddings store's set alone says so; a writer that reaches the sets of
+// the new store says how. The queue and the coverage pass run once for each set a process is
+// configured with (embedqueue.Run, Deps.Set), and each of their statements over a set's rows is
+// answered by a function of the set: main's statement, which writes the embeddings store's set,
+// for that set, and the same statement rendered over embedding_set_rows, under the set's id, for a
+// set of the new store. The line is for the reader: nothing here compares it with the statement.
 var vectorSetWriters = map[string]map[string]string{
 	"cmd/dispatch-seed/embeddings.go": {
 		"writeEmbeddings": "writes the embeddings store's set alone: the seed's vectors, at its own model, into a database no server serves yet",
@@ -331,19 +333,22 @@ var vectorSetWriters = map[string]map[string]string{
 		"retire": "writes the embeddings store's set alone: it deletes an owner's whole-text row once the owner holds a window with a vector of its current text",
 	},
 	"internal/dispatch/embedqueue/claim.go": {
-		"extendClaim": "writes the embeddings store's set alone: the queue's extend, which moves next_attempt_at of the rows it still holds",
+		"extendClaimStatement": "writes the one set the queue fills (Deps.Set): main's extend over embeddings for the embeddings store's set, or the same extend over embedding_set_rows under the set's id; the queue's extend, which moves next_attempt_at of the rows it still holds",
 	},
 	"internal/dispatch/embedqueue/coverage.go": {
-		"dropForeignVectors":       "writes the embeddings store's set alone: the coverage pass's step that empties the vectors of a model other than the configured identity",
-		"insertMissingIssues":      "writes the embeddings store's set alone: the coverage pass's step that inserts a row for each issue that has none",
-		"readmitForeignDead":       "writes the embeddings store's set alone: the coverage pass's step that makes the dead rows of another model pending again",
-		"repairStaleIssues":        "writes the embeddings store's set alone: the coverage pass's step that queues again each issue row whose text is stale",
-		"settleDeadNothingToEmbed": "writes the embeddings store's set alone: the coverage pass's settle of the dead rows whose text has nothing to embed",
+		"dropForeignVectors":           "writes the embeddings store's set alone: the coverage pass's step that empties the vectors of a model other than the configured identity, which a set of the new store, whose set fixes its identity, never runs",
+		"insertMissingIssues":          "writes the embeddings store's set alone: main's statement of the coverage pass's step that inserts a row for each issue that has none, which insertMissingIssuesStatement answers for that set",
+		"insertMissingIssuesStatement": "writes the one set of the new store it is rendered for, under its id, each issue at the set's text version: the coverage pass's step that inserts a row for each issue that has none, run by the queue of each set of the new store a process is configured with",
+		"readmitForeignDead":           "writes the embeddings store's set alone: the coverage pass's step that makes the dead rows of another model pending again, which a set of the new store, whose set fixes its identity, never runs",
+		"repairStaleIssues":            "writes the embeddings store's set alone: main's statement of the coverage pass's step that queues again each issue row whose text is stale, which repairStaleIssuesStatement answers for that set",
+		"repairStaleIssuesStatement":   "writes the one set of the new store it is rendered for, under its id, each issue at the set's text version: the coverage pass's step that queues again each issue row whose text is stale, run by the queue of each set of the new store a process is configured with",
+		"settleDeadNothingToEmbed":     "writes the embeddings store's set alone: main's statement of the coverage pass's settle of the dead rows whose text has nothing to embed, which settleDeadStatement answers for that set",
+		"settleDeadStatement":          "writes the one set of the new store it is rendered for, under its id: the coverage pass's settle of the dead rows whose text has nothing to embed, run by the queue of each set of the new store a process is configured with",
 	},
 	"internal/dispatch/embedqueue/queue.go": {
-		"commitEmbeddings": "writes the embeddings store's set alone: the queue's commit of each vector at the configured identity",
-		"retryRows":        "writes the embeddings store's set alone: the queue's retry, which counts a failure and marks a row dead",
-		"scanPending":      "writes the embeddings store's set alone: the queue's claim of the rows due now, and its settle of those with nothing to embed",
+		"commitStatement":      "writes the one set the queue fills (Deps.Set): main's commit over embeddings, at the configured identity, for the embeddings store's set, or the same commit over embedding_set_rows under the set's id, each vector cast to the set's size; the queue's commit of each vector",
+		"retryStatement":       "writes the one set the queue fills (Deps.Set): main's retry over embeddings for the embeddings store's set, or the same retry over embedding_set_rows under the set's id; the queue's retry, which counts a failure and marks a row dead",
+		"scanPendingStatement": "writes the one set the queue fills (Deps.Set): main's claim and settle over embeddings for the embeddings store's set, or the same over embedding_set_rows under the set's id; the queue's claim of the rows due now, and its settle of those with nothing to embed",
 	},
 	"internal/dispatch/refs/blocks.go": {
 		"windowsStatement": "writes each set owed an owner's windows, in one statement: the embeddings store's set as main writes it, through embeddings_enqueue_window and the delete of the windows it no longer has, unless the owner is owed them for its marks alone; each set of the new store that held a mark of the owner when the writer's read step read it (refs.readWindowTargets), at the set's own text version, through embedding_set_enqueue_window and the delete of the set's windows it no longer has; and, for the delete of a post, every set of the new store",

@@ -715,6 +715,14 @@ func main() {
 		slog.Error("dispatch: register the vector sets", "error", err)
 		os.Exit(1)
 	}
+	// One embedding queue for each vector set this process registered, each filled by the embedder
+	// configured for that set, at that embedder's limits (embedqueue.Run, below): the current
+	// embedder's set alone, the one set a process registers while no next embedder is configured
+	// beside it, and none with no embedder.
+	var embeddingQueues []embedqueue.Deps
+	if current := vectorSets.State().Current; current != nil {
+		embeddingQueues = append(embeddingQueues, embedqueue.Deps{Store: database, Embedder: embedder, Set: *current})
+	}
 	if err := vectorsets.RecountUncounted(ctx, database); err != nil {
 		slog.Error("dispatch: recount the vector sets that hold no counts", "error", err)
 		os.Exit(1)
@@ -1106,20 +1114,22 @@ func main() {
 	// rooms' room sync are registered on the one hub. The delivery hub and the event stream relay
 	// still hold listener connections of their own (store.Pool.Listener).
 	//
-	// A wake is registered only for a loop that will read it: with no embedder embedqueue.Run
-	// returns at once, without NATS or the GitHub App no delivery intake starts to route by the
-	// delivery settings, without NATS no Legion state intake starts to read a project's daemon on
-	// a write of its Legion setting, and without the GitHub App this process keeps no copy of the
-	// GitHub reads' record (below), so none of those channels is LISTENed on.
+	// A wake is registered only for a loop that will read it: with no embedder no embedding queue
+	// starts, without NATS or the GitHub App no delivery intake starts to route by the delivery
+	// settings, without NATS no Legion state intake starts to read a project's daemon on a write of
+	// its Legion setting, and without the GitHub App this process keeps no copy of the GitHub reads'
+	// record (below), so none of those channels is LISTENed on.
 	listenerHub := &pglisten.Hub{
 		Owner: "dispatch",
 		Dial: func(ctx context.Context) (*pgx.Conn, error) {
 			return database.Pool.Dedicated(ctx, docs.ListenerApplicationPrefix+documentService.ProcessID())
 		},
 	}
-	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
-	if embedder != nil {
-		embeddingsWake = listenerHub.Wake(embedqueue.WakeChannel)
+	var settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
+	// Each embedding queue has a wake of its own: a Wake is one buffered signal, which one reader
+	// takes, and every set's enqueue notifies the one channel.
+	for i := range embeddingQueues {
+		embeddingQueues[i].Wake = listenerHub.Wake(embedqueue.WakeChannel)
 	}
 	excerptsWake := listenerHub.Wake(docs.ExcerptsOwedChannel)
 	editNoticesWake := listenerHub.Wake(docs.EditNoticesChannel)
@@ -1143,28 +1153,27 @@ func main() {
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
 
-	// embedqueue.Run no-ops when its own Deps.Embedder is nil, so this always starts: the server's
-	// embedding queue keeps coverage itself, so a later deploy that gives meaning search a place
-	// to embed needs no other wiring change and no person-run step to cover existing content.
-	// It gets a rate-limited wrapper around the same client api.Deps holds unwrapped above
-	// (embedder, BuildAppContext's Embedder option): the queue is the only embedqueue caller, and
-	// pacing only its calls - never a live search request's own query embedding, which always
-	// goes straight through the unwrapped client - is what keeps saturating background work from
-	// taking live search down with it (LEGION-549 round 5; embed.RateLimitedEmbedder's own doc
-	// comment has the AIMD mechanism and the headroom this leaves). Deps.Paced makes the wrapper
-	// and keeps it as the queue's pace, so the pace's wait renews the queue's claim on the rows it
-	// waits to embed, and a canary that meets an outage backs the pace off. A nil embedder (meaning
-	// search off) stays nil rather than becoming a non-nil wrapper around nothing, which
-	// embedqueue.Run's own nil check depends on. The queue starts before this process registers
-	// below; it embeds and drops only while its embedder's identity is the active one, which every
-	// process decides from the live registry rows (embedqueue, active.go), so a process configured
-	// with another embedder than the fleet's leaves the vectors as they are. It fills the set the
-	// current embedder registered above (Deps.Set).
-	var embedderSet vectorsets.Set
-	if current := vectorSets.State().Current; current != nil {
-		embedderSet = *current
+	// Each embedding queue (embeddingQueues, one for each registered set) runs embedqueue.Run: the
+	// server's embedding queue keeps coverage itself, so a later deploy that gives meaning search a
+	// place to embed needs no other wiring change and no person-run step to cover existing content.
+	// Each gets a rate-limited wrapper around its set's client, the current set's being the same
+	// client api.Deps holds unwrapped above (embedder, BuildAppContext's Embedder option): the
+	// queues are the only embedqueue callers, and pacing only their calls - never a live search
+	// request's own query embedding, which always goes straight through the unwrapped client - is
+	// what keeps saturating background work from taking live search down with it (LEGION-549 round
+	// 5; embed.RateLimitedEmbedder's own doc comment has the AIMD mechanism and the headroom this
+	// leaves). Deps.Paced makes the wrapper and keeps it as the queue's pace, so the pace's wait
+	// renews the queue's claim on the rows it waits to embed, and a canary that meets an outage
+	// backs the pace off. Each queue reserves its tokens from its embedder identity's bucket, so the
+	// queues of two sets on one deployment stay inside that deployment's background share together.
+	// The queues start before this process registers below; the embeddings store's set's queue
+	// embeds and drops only while its embedder's identity is the active one, which every process
+	// decides from the live registry rows (embedqueue, active.go), so a process configured with
+	// another embedder than the fleet's leaves the vectors as they are, while a set of the new store
+	// fixes its identity, and every process configured with it fills it.
+	for _, queue := range embeddingQueues {
+		go embedqueue.Run(ctx, queue.Paced())
 	}
-	go embedqueue.Run(ctx, embedqueue.Deps{Store: database, Embedder: embedder, Set: embedderSet, Wake: embeddingsWake}.Paced())
 	// The block schema the store holds, read again each time a supertag write announces itself.
 	// A read that fails, and a value the install refuses, leaves the installed schema in place
 	// and is read again; a store a newer build migrated is installed at this build's own

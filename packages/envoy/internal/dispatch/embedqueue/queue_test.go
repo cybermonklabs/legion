@@ -846,7 +846,7 @@ func TestReserveTokensSharesItsBudgetAcrossConnections(t *testing.T) {
 	reserved := make(chan struct{})
 	go func() {
 		defer close(reserved)
-		reserveTokens(ctx, Deps{Store: database, Clock: fake}, 2, ceiling, nil)
+		reserveTokens(ctx, Deps{Store: database, Clock: fake}, configuredIdentity, 2, ceiling, nil)
 	}()
 	storetest.WaitForLockWaiters(t, seed, 1)
 	var seeded time.Time

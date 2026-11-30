@@ -155,6 +155,19 @@ func (s *Sets) Reload(ctx context.Context) error {
 	return nil
 }
 
+// RecordIssuesFilled records that set, a set of the new store, holds a row for every issue at its
+// text version (embedding_sets.issues_filled_at): its counts count its own rows alone, so an issue
+// with no row would lack from nothing. embedqueue's coverage pass and its recheck record it after
+// the first run of their steps that build the issue rows that adds and repairs no row. The first
+// record stands.
+func RecordIssuesFilled(ctx context.Context, database *store.Store, set Set) error {
+	if _, err := database.Pool.Exec(ctx,
+		`update public.embedding_sets set issues_filled_at = now() where id = $1 and issues_filled_at is null`, set.ID); err != nil {
+		return fmt.Errorf("record that %s holds every issue: %w", set, err)
+	}
+	return nil
+}
+
 // registrationLock is the transaction advisory lock Register takes before it reads the catalog, so
 // two processes registering at once are serialised and the second reads the first's row. It is a
 // single 64-bit key ("DVSETREG"), out of the range of every hashtext key the server takes, as

@@ -47,6 +47,14 @@ const issueKind = "issue"
 // issue_embedding_spec(new.key)).
 const issueText = `issue_embedding_text(i.title, issue_embedding_spec(i.key))`
 
+// issueTextAt is an issue's text over issues i at the text version of set, a set of the new
+// store: the expression the issue's write-time triggers send to every live set of the new store
+// (embedding_set_enqueue_issue, migration 20261130135509), byte for byte. At text version 1 it is
+// issueText's text, since embedding_issue_text's version 1 is issue_embedding_text exactly.
+func issueTextAt(set vectorsets.Set) string {
+	return `embedding_issue_text(` + strconv.Itoa(set.TextVersion.Number()) + `::smallint, i.key, i.title, issue_embedding_spec(i.key))`
+}
+
 // contentHash renders embeddings_enqueue's own content_hash expression (0072, 0118) over the text
 // expression expr, so a hash computed here equals the content_hash a trigger would store for that
 // text.
@@ -71,15 +79,26 @@ func contentHash(expr string) string {
 // Issues whose text has nothing to embed are kept in: repairStaleIssues needs them, so a row
 // whose issue's text became empty with the trigger off takes that text and the queue settles it,
 // dropping the vector of the text the item no longer holds.
-var issueRows = `select s.id, s.text, ` + contentHash("s.text") + ` as hash, s.written_at
-	from (select i.key as id, ` + issueText + ` as text, i.created_at as written_at from issues i) s`
+var issueRows = issueRowsOf(issueText)
+
+// issueRowsOf is issueRows with each issue's text the expression text over issues i: issueText
+// for the embeddings store's set, issueTextAt for a set of the new store.
+func issueRowsOf(text string) string {
+	return `select s.id, s.text, ` + contentHash("s.text") + ` as hash, s.written_at
+	from (select i.key as id, ` + text + ` as text, i.created_at as written_at from issues i) s`
+}
 
 // issueItems is the issues worth a vector: those whose text has something to embed (not
 // nothingToEmbed, which is the empty string or white space alone). An item with nothing to embed
 // is not covered, since it matches nothing by meaning, so insertMissingIssues gives it no row
 // and the queue settles the row it already holds with no vector. The coverage counts apply the
 // same test their own way (search_coverage_issue_refresh's has_text).
-var issueItems = issueRows + " where not " + nothingToEmbed("s.text")
+var issueItems = issueItemsOf(issueRows)
+
+// issueItemsOf is issueItems over rows, an issueRowsOf.
+func issueItemsOf(rows string) string {
+	return rows + " where not " + nothingToEmbed("s.text")
+}
 
 // windowCoverageKinds is every kind whose rows the writers of windows own: one row per window
 // of a document's, a comment's, a message's blocks or of an ask's parts (INFRA-370). Migration
@@ -210,6 +229,24 @@ var insertMissingIssues = `
 	limit $2
 	on conflict (kind, id) do nothing`
 
+// insertMissingIssuesStatement is insertMissingIssues over set's rows, which takes the kind as $1
+// and the bound as $2: main's for the embeddings store's set, and for a set of the new store the
+// same insert into its rows of embedding_set_rows, each issue at the set's text version
+// (issueTextAt), exactly as the issue triggers' embedding_set_enqueue_issue would insert it.
+func insertMissingIssuesStatement(set vectorsets.Set) string {
+	if set.Store == vectorsets.EmbeddingsStore {
+		return insertMissingIssues
+	}
+	id := setID(set)
+	return `
+	insert into embedding_set_rows (set_id, kind, id, text_snapshot, content_hash, project_key)
+	select ` + id + `, $1::text, item.id, item.text, item.hash, embeddings_owner_project_key($1::text, item.id)
+	from (` + issueItemsOf(issueRowsOf(issueTextAt(set))) + `) item
+	where not exists (select 1 from embedding_set_rows e where e.set_id = ` + id + ` and e.kind = $1::text and e.id = item.id)
+	limit $2
+	on conflict (set_id, kind, id) do nothing`
+}
+
 // repairStaleIssues points up to $2 issue rows whose content_hash is not the hash of the issue's
 // current text (text changed with the trigger off, as a restore or replication does) at that
 // text, starting the row's wait and attempts again as embeddings_enqueue does on a text change;
@@ -234,6 +271,31 @@ var repairStaleIssues = `
 	    pending_since = now()
 	from stale
 	where e.kind = stale.kind and e.id = stale.id and e.content_hash = stale.seen`
+
+// repairStaleIssuesStatement is repairStaleIssues over set's rows, which takes the kind as $1 and
+// the bound as $2: main's for the embeddings store's set, and for a set of the new store the same
+// compare-and-swap over its rows of embedding_set_rows, each issue at the set's text version
+// (issueTextAt), whose rows record no identity.
+func repairStaleIssuesStatement(set vectorsets.Set) string {
+	if set.Store == vectorsets.EmbeddingsStore {
+		return repairStaleIssues
+	}
+	id := setID(set)
+	return `
+	with stale as (
+		select e.kind, e.id, e.content_hash as seen, item.text, item.hash
+		from (` + issueRowsOf(issueTextAt(set)) + `) item
+		join embedding_set_rows e on e.set_id = ` + id + ` and e.kind = $1::text and e.id = item.id
+		where e.content_hash <> item.hash
+		limit $2
+	)
+	update embedding_set_rows e
+	set text_snapshot = stale.text, content_hash = stale.hash, attempt_count = 0,
+	    confirmed_failures = 0, dead = false, next_attempt_at = now(),
+	    pending_since = now()
+	from stale
+	where e.set_id = ` + id + ` and e.kind = stale.kind and e.id = stale.id and e.content_hash = stale.seen`
+}
 
 // recordIssueSources records the source (issueSource) of up to $1 issues whose current source is
 // not the one recorded, or that have none recorded, and whose embeddings row holds the issue's
@@ -340,6 +402,29 @@ var settleDeadNothingToEmbed = `
 	set ` + settledNothingToEmbed("$2") + `
 	from picked
 	where e.kind = picked.kind and e.id = picked.id`
+
+// settleDeadStatement is settleDeadNothingToEmbed over set's rows, which takes the kind as $1, the
+// embedder's identity as $2 and the bound as $3: main's for the embeddings store's set, whose
+// settled row records the identity, and for a set of the new store the same settle of its rows of
+// embedding_set_rows, whose settled row records none, and none settled for an embedder of another
+// identity (setIdentityIs).
+func settleDeadStatement(set vectorsets.Set) string {
+	if set.Store == vectorsets.EmbeddingsStore {
+		return settleDeadNothingToEmbed
+	}
+	id := setID(set)
+	return `
+	with picked as (
+		select kind, id from embedding_set_rows
+		where set_id = ` + id + ` and kind = $1 and dead and ` + nothingToEmbed("text_snapshot") + ` and ` + setIdentityIs(set, "$2") + `
+		limit $3
+		for update skip locked
+	)
+	update embedding_set_rows e
+	set ` + settledSetRowNothingToEmbed + `
+	from picked
+	where e.set_id = ` + id + ` and e.kind = picked.kind and e.id = picked.id`
+}
 
 // foreignRows tells whether any row of the covered kinds ($1) holds what dropForeignVectors
 // or readmitForeignDead would change for the configured identity ($2): a vector another identity
@@ -536,6 +621,16 @@ func runIdentitySteps(ctx context.Context, deps Deps, identity string) (identity
 // alone. The pass has no way to window an owner, so a row it added would name a window nothing
 // wrote, and every whole-text row the block-index tick retires would come back at the next
 // boot, be embedded again, and be retired again, for ever.
+//
+// It covers deps.Set. For a set of the new store it settles, adds and repairs the set's rows, each
+// issue at the set's text version (buildRows), and the coverage loop runs those steps again at
+// every recheck (recheckCoverage, coverSetRows), since the issue triggers reach the set only from
+// the moment its catalog row is visible: an issue written before that and committed after a run's
+// insert has no row until a later run adds it. The first run of the steps that changes no issue
+// row records that the set holds a row of every issue (vectorsets.RecordIssuesFilled), so the set's
+// own counts count every issue. It records no issue source, runs no identity step and reads no
+// report: the sources and the coverage counts are the embeddings store's, and the set fixes its
+// identity.
 func Cover(ctx context.Context, deps Deps) error {
 	_, err := coverPass(ctx, deps)
 	return err
@@ -544,24 +639,14 @@ func Cover(ctx context.Context, deps Deps) error {
 // coverPass is Cover, returning what its identity steps found for runCoverage.
 func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 	identity := deps.Embedder.Identity()
-	var added, repaired, recorded, settled int64
-	// Every covered kind settles its dead rows with nothing to embed; only the kind this pass
-	// builds (issueKind) takes the other three steps, since no statement here may invent a
-	// window.
-	for _, kind := range coverageKinds {
-		step := coverStep{&settled, settleDeadNothingToEmbed, []any{kind, identity, coverageStatementRows}}
-		if err := step.run(ctx, deps, kind); err != nil {
-			return identityRun{}, err
-		}
+	added, repaired, settled, err := buildRows(ctx, deps, identity)
+	if err != nil {
+		return identityRun{}, err
 	}
-	for _, step := range []coverStep{
-		{&added, insertMissingIssues, []any{issueKind, coverageStatementRows}},
-		{&repaired, repairStaleIssues, []any{issueKind, coverageStatementRows}},
-	} {
-		if err := step.run(ctx, deps, issueKind); err != nil {
-			return identityRun{}, err
-		}
+	if deps.Set.Store != vectorsets.EmbeddingsStore {
+		return coverSetRows(ctx, deps, identity, added, repaired, settled, true)
 	}
+	var recorded int64
 	// After the repair, so a row it pointed at its issue's current text is recorded now.
 	if err := recordSources(ctx, deps.Store, &recorded); err != nil {
 		return identityRun{}, err
@@ -601,11 +686,66 @@ func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 	return steps, nil
 }
 
+// buildRows runs the steps of the coverage pass that build deps.Set's rows, each until a statement
+// changes nothing, and answers what each changed: every covered kind settles its dead rows with
+// nothing to embed, and only the kind this pass builds (issueKind) takes the insert of each issue
+// that has no row and the repair of each issue row whose text is stale, since no statement here
+// may invent a window.
+func buildRows(ctx context.Context, deps Deps, identity string) (added, repaired, settled int64, err error) {
+	settle := settleDeadStatement(deps.Set)
+	for _, kind := range coverageKinds {
+		step := coverStep{&settled, settle, []any{kind, identity, coverageStatementRows}}
+		if err := step.run(ctx, deps, kind); err != nil {
+			return 0, 0, 0, err
+		}
+	}
+	for _, step := range []coverStep{
+		{&added, insertMissingIssuesStatement(deps.Set), []any{issueKind, coverageStatementRows}},
+		{&repaired, repairStaleIssuesStatement(deps.Set), []any{issueKind, coverageStatementRows}},
+	} {
+		if err := step.run(ctx, deps, issueKind); err != nil {
+			return 0, 0, 0, err
+		}
+	}
+	return added, repaired, settled, nil
+}
+
+// coverSetRows ends a run of buildRows over a set of the new store, the boot pass's (pass) or a
+// recheck's: a run that added and repaired no issue row records that the set holds a row of every
+// issue (vectorsets.RecordIssuesFilled), and the run is logged, a recheck's only when it changed
+// a row. The set fixes its identity, so the run is the active identity's.
+func coverSetRows(ctx context.Context, deps Deps, identity string, added, repaired, settled int64, pass bool) (identityRun, error) {
+	if added == 0 && repaired == 0 {
+		if err := vectorsets.RecordIssuesFilled(ctx, deps.Store, deps.Set); err != nil {
+			return identityRun{}, fmt.Errorf("coverage pass: %w", err)
+		}
+	}
+	changed := []any{"set", deps.Set.ID, "identity", identity, "textVersion", deps.Set.TextVersion.Number(),
+		"added", added, "repaired", repaired, "deadNothingToEmbedSettled", settled}
+	switch {
+	case pass:
+		slog.Info("dispatch embedqueue: coverage pass", changed...)
+	case added > 0 || repaired > 0 || settled > 0:
+		slog.Info("dispatch embedqueue: coverage recheck", changed...)
+	}
+	return identityRun{active: identity, mine: true}, nil
+}
+
 // recheckCoverage is the coverage loop's later run: the identity steps, then the step that
 // records issue sources (recordIssueSources), logged when either changed anything. A failure of
-// either is the run's failure, which runCoverage tries again after identityRecheckInterval.
+// either is the run's failure, which runCoverage tries again after identityRecheckInterval. A set
+// of the new store has neither, as the identity steps and the issue sources are the embeddings
+// store's: its recheck runs the steps that build its rows again (buildRows, coverSetRows), which
+// add the row of an issue written before the set's catalog row was visible to its trigger.
 func recheckCoverage(ctx context.Context, deps Deps) (identityRun, error) {
 	identity := deps.Embedder.Identity()
+	if deps.Set.Store != vectorsets.EmbeddingsStore {
+		added, repaired, settled, err := buildRows(ctx, deps, identity)
+		if err != nil {
+			return identityRun{}, err
+		}
+		return coverSetRows(ctx, deps, identity, added, repaired, settled, false)
+	}
 	steps, err := runIdentitySteps(ctx, deps, identity)
 	if err != nil {
 		return steps, err
@@ -625,7 +765,10 @@ func recheckCoverage(ctx context.Context, deps Deps) (identityRun, error) {
 // runCoverage runs Cover once at start, and the identity steps and the step that records issue
 // sources (recordIssueSources) every identityRecheckInterval (jittered) after it, for as long as
 // the process runs. Writes reach the queue through their triggers in their own transactions, so
-// the rest of the pass - what no trigger saw - has nothing new to find until the next boot.
+// the rest of the pass - what no trigger saw - has nothing new to find until the next boot. A set
+// of the new store is the exception: its recheck runs the steps that build its rows instead
+// (recheckCoverage), since an issue written before the set's catalog row was visible to its
+// trigger, and committed after the pass's insert, is one no trigger saw after the boot.
 //
 // The identity steps do have something new to find at any moment: a process of the configuration
 // before a rolling deploy keeps embedding until it stops, and every vector it commits is one

@@ -227,7 +227,7 @@ func TestTwoCeilingsTogetherNeverPassTheLargerOne(t *testing.T) {
 	}{{database, smaller}, {second, larger}} {
 		wg.Go(func() {
 			for {
-				reserveTokens(ctx, Deps{Store: side.database, Clock: fake}, tokens, side.ceiling, nil)
+				reserveTokens(ctx, Deps{Store: side.database, Clock: fake}, configuredIdentity, tokens, side.ceiling, nil)
 				if fake.Now().Sub(started) > window {
 					return
 				}
