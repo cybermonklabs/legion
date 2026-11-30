@@ -56,9 +56,10 @@ test("the Kubernetes doc holds no rollback section's text: the split moves nothi
   const layout = splitGuide(guide, STUBBED);
   expect(
     [...layout.files.keys()],
-    "run `bun scripts/kubernetes-guide-entries.ts`, which moves each; where a merge of main kept the " +
-      "doc's old sections and the command refuses a file it would write over, redo the merge and run " +
-      "`bun scripts/kubernetes-guide-entries.ts --carry` while it is open"
+    "run `bun scripts/kubernetes-guide-entries.ts`, which moves each; where a merge of main left the " +
+      "doc's old sections in it, as a merge that did not stop can, and the command refuses a file it " +
+      "would write over, run `bun scripts/kubernetes-guide-entries.ts --carry` at the merge commit, or " +
+      "while the merge is open"
   ).toEqual([]);
   expect(layout.guide).toBe(guide);
 });

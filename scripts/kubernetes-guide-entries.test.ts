@@ -147,6 +147,78 @@ test("a rollback section of a moved section's heading is refused, since its file
   expect(() => splitGuide(again, STUBS)).toThrow('two sections headed "Rolling back idle release"');
 });
 
+/** The pointer line the split leaves after "The test runs no way back but the two blocks.". */
+const LEDGER_POINTER =
+  "A later release whose rollback runs a way back before the two blocks says so in its migration's file in [`docs/kubernetes/migrations/`](kubernetes/migrations/).";
+
+/** A ways-back line of a migration no file has yet, written the old way. */
+const LATE_LINE =
+  "A rollback of a store that #9999's release migrated runs the way back in the header of `20990101000009_ninth.up.sql` first.";
+
+// A ways-back line written into a split guide moves to its migration's file wherever it stands
+// after "The test runs no way back but the two blocks.", and the pointer stays in the guide, once.
+for (const [place, from, to] of [
+  [
+    "just below the sentence, above the pointer",
+    `The test runs no way back but the two blocks.\n${LEDGER_POINTER}`,
+    `The test runs no way back but the two blocks.\n${LATE_LINE}\n${LEDGER_POINTER}`,
+  ],
+  [
+    "below the pointer",
+    `The test runs no way back but the two blocks.\n${LEDGER_POINTER}`,
+    `The test runs no way back but the two blocks.\n${LEDGER_POINTER}\n${LATE_LINE}`,
+  ],
+] as const) {
+  test(`a ways-back line written ${place} moves to its migration's file and leaves the pointer`, () => {
+    const split = splitGuide(OLD, STUBS).guide;
+    expect(split).toContain(from);
+    const layout = splitGuide(split.replace(from, to), STUBS);
+    expect([...layout.files]).toEqual([
+      ["docs/kubernetes/migrations/20990101000009_ninth.md", `${LATE_LINE}\n`],
+    ]);
+    expect(layout.guide).toBe(split);
+  });
+}
+
+test("a list entry written into a split guide, after the pointer to the files, moves to its file", () => {
+  const split = splitGuide(OLD, STUBS).guide;
+  const entry = "20990101000009_ninth adds an index and touches none of the six.";
+  const end = "The `20261111225552` is the identifier of";
+  const layout = splitGuide(split.replace(end, `${entry}\n${end}`), STUBS);
+  expect([...layout.files]).toEqual([
+    ["docs/kubernetes/migrations/20990101000009_ninth.md", `${entry}\n`],
+  ]);
+  expect(layout.guide).toBe(split);
+});
+
+// A ways-back line that opens on a release, not on a migration, joins the file its table names.
+test("a ways-back line the table names goes to the table's migration", () => {
+  const line =
+    "A rollback of a store that the release that counts each step's models migrated runs its way back, which deletes the row of 20990101000001, before every other way back here.";
+  const layout = splitGuide(
+    OLD.replace("The test runs no way back but the two blocks.\n", `$&${line}\n`),
+    STUBS
+  );
+  expect(layout.files.get("docs/kubernetes/migrations/20261125171320_launch_model_totals.md")).toBe(
+    `${line}\n`
+  );
+});
+
+// A link of the text the guide keeps that names a moved section names that section's file, and a
+// link inside a code span is left as it is.
+test("a link of the kept guide to a moved section names the section's file", () => {
+  const layout = splitGuide(
+    OLD.replace(
+      "An issue pod that no role is using is released.",
+      "$&\nSee [the rollback](#rolling-back-idle-release), and `[a span](#rolling-back-idle-release)` stays."
+    ),
+    STUBS
+  );
+  expect(layout.guide).toContain(
+    "See [the rollback](kubernetes/rollback/rolling-back-idle-release.md), and `[a span](#rolling-back-idle-release)` stays."
+  );
+});
+
 /** The deadline of a test that runs git and the command several times: one that hangs, not a
  * measure of their speed, which on a loaded runner passed bun's default 5 s. */
 const GIT_DEADLINE = 60_000;
@@ -390,6 +462,184 @@ test(
     expect(await read("docs/kubernetes/migrations/20990101000005_fifth.md")).toBe(
       "20990101000005_fifth adds an index and touches none of the six.\n"
     );
+  },
+  GIT_DEADLINE
+);
+
+/** A scratch repository at the branch `before`, holding the old guide, with helpers to commit a
+ * guide, to split the tree as the command does, and to run the carry. */
+async function scratchRepo(prefix: string) {
+  const directory = await mkdtemp(join(tmpdir(), `kubernetes-guide-entries-${prefix}-`));
+  scratchDirectories.push(directory);
+  const commit = async (guide: string, message: string) => {
+    await Bun.write(join(directory, GUIDE), guide);
+    git(directory, "add", "-A");
+    git(directory, "commit", "-q", "-m", message);
+  };
+  const split = (message: string) => {
+    Bun.spawnSync(["bun", SCRIPT, "--root", directory]);
+    git(directory, "add", "-A");
+    git(directory, "commit", "-q", "-m", message);
+  };
+  const carry = () => {
+    const run = Bun.spawnSync(["bun", SCRIPT, "--root", directory, "--carry"]);
+    return { exitCode: run.exitCode, stderr: run.stderr.toString() };
+  };
+  const read = (path: string) => readFile(join(directory, path), "utf8");
+  git(directory, "init", "-q", "-b", "before");
+  await commit(OLD, "before");
+  return { directory, commit, split, carry, read };
+}
+
+// A branch made before the split that adds a paragraph after a blank line at the end of a section
+// the split moved: git merges the split with no conflict and commits, and the paragraph stays in the
+// guide. The carry then runs at the merge commit, over its two parents and their merge base.
+test(
+  "the carry runs at a merge commit that did not stop, and moves what the merge left in the guide",
+  async () => {
+    const repo = await scratchRepo("committed");
+    git(repo.directory, "checkout", "-q", "-b", "split");
+    repo.split("split");
+    git(repo.directory, "checkout", "-q", "-b", "pr", "before");
+    await repo.commit(
+      OLD.replace(
+        "\n#### Rolling back the release that records each step",
+        "\nA paragraph the branch adds.\n\n#### Rolling back the release that records each step"
+      ),
+      "pr"
+    );
+    expect(git(repo.directory, "merge", "-q", "--no-edit", "split").exitCode).toBe(0);
+    expect(await repo.read(GUIDE)).toContain("A paragraph the branch adds.");
+    const carry = repo.carry();
+    expect(carry.stderr).toBe("");
+    expect(carry.exitCode).toBe(0);
+    const guide = await repo.read(GUIDE);
+    expect(guide).not.toContain("A paragraph the branch adds.");
+    expect([...splitGuide(guide).files.keys()]).toEqual([]);
+    expect(await repo.read("docs/kubernetes/rollback/rolling-back-idle-release.md")).toContain(
+      "The next release's own steps are in [Rolling back the release that records each step](rolling-back-the-release-that-records-each-step.md).\n\nA paragraph the branch adds.\n"
+    );
+  },
+  GIT_DEADLINE
+);
+
+test(
+  "the carry refuses a commit that is no merge where no merge is open",
+  async () => {
+    const repo = await scratchRepo("no-merge");
+    const carry = repo.carry();
+    expect(carry.exitCode).toBe(1);
+    expect(carry.stderr).toContain("no merge is open and HEAD is no merge commit");
+  },
+  GIT_DEADLINE
+);
+
+test(
+  "the carry refuses a merge with more than one merge base",
+  async () => {
+    const repo = await scratchRepo("criss-cross");
+    git(repo.directory, "checkout", "-q", "-b", "a");
+    await repo.commit(OLD.replace("is released.", "is released, on a."), "a1");
+    const a1 = git(repo.directory, "rev-parse", "HEAD").stdout.trim();
+    git(repo.directory, "checkout", "-q", "-b", "b", "before");
+    await repo.commit(
+      OLD.replace("Re-pin the earlier image", "Re-pin, on b, the earlier image"),
+      "b1"
+    );
+    git(repo.directory, "merge", "-q", "--no-edit", a1);
+    git(repo.directory, "checkout", "-q", "a");
+    git(repo.directory, "merge", "-q", "--no-edit", "b~1");
+    expect(git(repo.directory, "merge", "--no-commit", "--no-ff", "b").exitCode).toBe(0);
+    const carry = repo.carry();
+    expect(carry.exitCode).toBe(1);
+    expect(carry.stderr).toContain("2 merge bases");
+  },
+  GIT_DEADLINE
+);
+
+// A side whose guide holds a moved section's text while that side's file of it holds other text
+// would lose one text or the other, so the carry refuses it, naming the file.
+test(
+  "the carry refuses a side whose guide holds a section's text and whose file of it holds other text",
+  async () => {
+    const repo = await scratchRepo("clash");
+    repo.split("split");
+    git(repo.directory, "checkout", "-q", "-b", "other");
+    await repo.commit(
+      (await repo.read(GUIDE)).replace("is released.", "is released, on other."),
+      "other"
+    );
+    git(repo.directory, "checkout", "-q", "-b", "pr", "before");
+    const split = await repo.read(GUIDE);
+    const stub = split.slice(split.indexOf("#### Rolling back idle release"));
+    await repo.commit(
+      split.replace(
+        stub.slice(0, stub.indexOf("\n\n#### ")),
+        "#### Rolling back idle release\n\nOther text of the section."
+      ),
+      "pr"
+    );
+    expect(git(repo.directory, "merge", "--no-commit", "--no-ff", "other").exitCode).toBe(0);
+    const carry = repo.carry();
+    expect(carry.exitCode).toBe(1);
+    expect(carry.stderr).toContain(
+      "HEAD's docs/kubernetes.md holds the text of docs/kubernetes/rollback/rolling-back-idle-release.md"
+    );
+  },
+  GIT_DEADLINE
+);
+
+test(
+  "the carry leaves a conflict where both sides changed one line of a moved section, and exits 1",
+  async () => {
+    const repo = await scratchRepo("conflict");
+    git(repo.directory, "checkout", "-q", "-b", "split");
+    repo.split("split");
+    const page = "docs/kubernetes/rollback/rolling-back-idle-release.md";
+    await Bun.write(
+      join(repo.directory, page),
+      (await repo.read(page)).replace(
+        "Re-pin the earlier image",
+        "Re-pin, on main, the earlier image"
+      )
+    );
+    git(repo.directory, "commit", "-q", "-am", "main");
+    git(repo.directory, "checkout", "-q", "-b", "pr", "before");
+    await repo.commit(
+      OLD.replace("Re-pin the earlier image", "Re-pin, on the branch, the earlier image"),
+      "pr"
+    );
+    expect(git(repo.directory, "merge", "-q", "split").exitCode).toBe(1);
+    const carry = repo.carry();
+    expect(carry.exitCode).toBe(1);
+    expect(carry.stderr).toContain(`${page}: a conflict is left in it`);
+    const text = await repo.read(page);
+    expect(text).toContain("<<<<<<< HEAD");
+    expect(text).toContain("Re-pin, on main, the earlier image");
+    expect(text).toContain("Re-pin, on the branch, the earlier image");
+  },
+  GIT_DEADLINE
+);
+
+// A branch that removed a section the split moved removes its file, which git's own merge leaves
+// in the tree as the split's new file.
+test(
+  "a branch that removed a moved section removes its file over the split",
+  async () => {
+    const repo = await scratchRepo("removed");
+    git(repo.directory, "checkout", "-q", "-b", "split");
+    repo.split("split");
+    git(repo.directory, "checkout", "-q", "-b", "pr", "before");
+    const section = OLD.slice(OLD.indexOf("#### Rolling back idle release"));
+    await repo.commit(OLD.replace(section.slice(0, section.indexOf("#### ", 5)), ""), "pr");
+    expect(git(repo.directory, "merge", "-q", "split").exitCode).toBe(1);
+    const page = "docs/kubernetes/rollback/rolling-back-idle-release.md";
+    expect(await Bun.file(join(repo.directory, page)).exists()).toBe(true);
+    const carry = repo.carry();
+    expect(carry.stderr).toBe("");
+    expect(carry.exitCode).toBe(0);
+    expect(await Bun.file(join(repo.directory, page)).exists()).toBe(false);
+    expect(await repo.read(GUIDE)).not.toContain("#### Rolling back idle release");
   },
   GIT_DEADLINE
 );
