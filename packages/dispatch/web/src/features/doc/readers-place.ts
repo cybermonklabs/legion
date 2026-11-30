@@ -228,7 +228,7 @@ export function putTheBoxAt(scroller: HTMLElement | null, top: number): void {
  *  the part of the box a scroll is allowed to land content in (`html { scroll-padding-bottom:
  *  5rem }` under Tailwind's `xl`, `theme(--breakpoint-xl)`, 80rem, `styles.css`, which holds the
  *  fixed review sheet's height clear of whatever the page scrolls to). */
-function placingPort(scroller: HTMLElement | null): { bottom: number; top: number } {
+function placingPort(scroller: HTMLElement | null): Pick<DOMRect, "bottom" | "top"> {
   const style = window.getComputedStyle(scroller ?? document.documentElement);
   const top = scrollportTop(scroller);
   return {
@@ -239,7 +239,7 @@ function placingPort(scroller: HTMLElement | null): { bottom: number; top: numbe
 
 /** Where `element` asks to be placed: its own box grown by its `scroll-margin`, which is what
  *  the browser aligns rather than the drawn box itself. */
-function placingBox(element: HTMLElement): { bottom: number; top: number } {
+function placingBox(element: HTMLElement): Pick<DOMRect, "bottom" | "top"> {
   const style = window.getComputedStyle(element);
   const box = element.getBoundingClientRect();
   return {
@@ -259,8 +259,8 @@ function placingBox(element: HTMLElement): { bottom: number; top: number } {
  *  into view": an element whose edge A is outside edge A is aligned on edge A where it is
  *  shorter than the view and on edge B where it is taller). */
 export function nearestScroll(
-  at: { bottom: number; top: number },
-  view: { bottom: number; top: number }
+  at: Pick<DOMRect, "bottom" | "top">,
+  view: Pick<DOMRect, "bottom" | "top">
 ): number {
   const above = at.top < view.top;
   const below = at.bottom > view.bottom;

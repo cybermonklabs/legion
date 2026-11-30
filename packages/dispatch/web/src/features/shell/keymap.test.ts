@@ -1,12 +1,16 @@
 import { expect, test } from "bun:test";
+import { renderHook } from "@testing-library/react";
 
 import {
+  appKeymap,
   createKeymap,
   DIALOG_SCOPE,
   type KeyBinding,
   type Keymap,
   PAGE_KEYS_ATTRIBUTE,
   PANEL_ATTRIBUTE,
+  type ShortcutEffect,
+  useKeymap,
 } from "./keymap";
 
 interface Harness {
@@ -225,6 +229,33 @@ test("effectOf reads a press as the binding it would run declares, and runs noth
   expect(effectOf("c")).toBe("moves the reader");
   expect(tab.fired()).toBe(0);
   expect(keymap.pending()).toBe("t");
+});
+
+// A component that stays mounted may declare what its key does and what it is called by its own
+// state - the Inbox's `y` by whether it lists or reads - with the key and its id unchanged: the
+// press and `?` read the binding as the component's newest render declares it.
+test("useKeymap reads a binding's effect and label as the newest render declares them", () => {
+  const declared = (effect: ShortcutEffect, label: string): KeyBinding => ({
+    effect,
+    id: "copy-ref",
+    keys: "y",
+    label,
+    run: () => {},
+  });
+  const read = () => ({
+    effect: appKeymap.effectOf(new KeyboardEvent("keydown", { key: "y" })),
+    label: appKeymap.describe().find((entry) => entry.id === "copy-ref")?.label,
+  });
+  const view = renderHook(({ binding }) => useKeymap("global", [binding]), {
+    initialProps: { binding: declared("moves the reader", "Copy the row's reference") },
+  });
+  try {
+    expect(read()).toEqual({ effect: "moves the reader", label: "Copy the row's reference" });
+    view.rerender({ binding: declared("moves nothing", "Copy the ask's reference") });
+    expect(read()).toEqual({ effect: "moves nothing", label: "Copy the ask's reference" });
+  } finally {
+    view.unmount();
+  }
 });
 
 test("a key that does not continue the chord is read afresh on its own", () => {

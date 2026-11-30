@@ -90,10 +90,12 @@ function sameSelection(a: SelectionPoints | null, b: SelectionPoints | null): bo
  * animated scroll was cut short and restarted by every correction, and the link never landed.
  *
  * With nothing that can move the target - no diagram waiting, and a `drawn` whose height never
- * changes - it does not run again and the target is pulsed once. A caller with no drawn root to
- * name passes none and waits on the diagrams alone. A reading column's scroll container keeps its
- * own size whatever its content does, so it names the document drawn inside it
- * (`scrollBlockToTop`).
+ * changes - it does not run again and the target is pulsed once. `drawn` is also what says whose
+ * scroll a scroll is and whose selection a selection is: the box carrying it is what every
+ * correction moves, and the selection that ends this is one inside it. A caller with no drawn
+ * root to name passes none, waits on the diagrams alone, and keeps the reader's own actions and
+ * the limit as its only stops. A reading column's scroll container keeps its own size whatever
+ * its content does, so it names the document drawn inside it (`scrollBlockToTop`).
  *
  * It runs only while nobody but the page itself has moved the page since this was called, so a
  * reader who moved on is never pulled back. Five things end it, and the first four are all "the
@@ -160,10 +162,6 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
   let frame: number | undefined;
   let limit: number | undefined;
   let sizes: ResizeObserver | undefined;
-  // The drawn document is also what says whose scroll a scroll is and whose selection a
-  // selection is: the box carrying it is what every correction moves, and the selection that
-  // ends this is one inside it. A caller with no drawn root names neither, and keeps the
-  // reader's own actions and the limit as its only stops.
   /** The events this watch reads by the table of the reader's inputs. A watch with a drawn root
    *  reads a scroll for itself (`scrolled`, below): where its own correction, a keeper's write
    *  or the browser's scroll anchoring left the box is no press's movement, and the table is

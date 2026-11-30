@@ -679,16 +679,25 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
  *  (`MultiSelect`) and the focus hand-offs (`components/focus-place.ts`). */
 export const appKeymap = createKeymap({ strict: import.meta.env?.DEV === true });
 
-/** Registers `bindings` under `scope` for the component's lifetime; closures stay current. */
+/** Registers `bindings` under `scope` for the component's lifetime. A binding's `run`, `when`,
+ *  `effect` and `label` are read as the newest render declares them, at each press and each
+ *  read, so a component may declare them by its own state; its `id` and `keys` are registered
+ *  once, and a change of either registers the bindings again. */
 export function useKeymap(scope: KeymapScope, bindings: readonly KeyBinding[]): void {
   const latest = useRef(bindings);
   latest.current = bindings;
   const signature = bindings.map((binding) => `${binding.id}=${keysOf(binding).join(",")}`).join();
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `signature` stands in for `bindings`, whose closures are read through `latest`
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `signature` stands in for `bindings`, whose closures, effect and label are read through `latest`
   useLayoutEffect(() => {
     const proxies = latest.current.map((binding, index) => ({
       ...binding,
+      get effect() {
+        return latest.current[index]?.effect ?? binding.effect;
+      },
+      get label() {
+        return latest.current[index]?.label ?? binding.label;
+      },
       run: (event: KeyboardEvent) => latest.current[index]?.run(event),
       when: () => latest.current[index]?.when?.() !== false,
     }));
