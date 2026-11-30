@@ -1221,10 +1221,8 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 	if err != nil {
 		return fmt.Errorf("read Dispatch issue %s before status write: %w", row.Issue, err)
 	}
-	if fenced, ok, err := r.fenceUnlanded(ctx, row, payload, issue); err != nil {
+	if issue, err = r.fenceUnlanded(ctx, row, payload, issue); err != nil {
 		return err
-	} else if ok {
-		issue = fenced
 	}
 	proceed, err := rule.firstAttempt(ctx, r, row, payload, issue)
 	if err != nil || !proceed {
@@ -1554,19 +1552,16 @@ func (r *outbox) setBackOwed(ctx context.Context, row record.OutboxRow, payload 
 	if err != nil {
 		return false, fmt.Errorf("read the Dispatch events of %s after %d before its set-back: %w", row.Issue, payload.ObservedSeq, err)
 	}
-	for _, raw := range events {
-		change, err := intake.StatusChangeOf(raw)
-		if err != nil {
-			return false, fmt.Errorf("read a Dispatch event of %s after %d before its set-back: %w", row.Issue, payload.ObservedSeq, err)
-		}
-		if !change.Changed || change.DaemonActor {
-			continue
-		}
-		r.log.Info("outbox set-back finished without writing: the issue's status changed after the write it undoes",
-			"row", row.ID, "issue", row.Issue, "seq", change.Seq, "actor", change.Actor.Name())
-		return false, nil
+	change, err := intake.FirstStatusChange(events, false)
+	if err != nil {
+		return false, fmt.Errorf("read a Dispatch event of %s after %d before its set-back: %w", row.Issue, payload.ObservedSeq, err)
 	}
-	return true, nil
+	if change == nil {
+		return true, nil
+	}
+	r.log.Info("outbox set-back finished without writing: the issue's status changed after the write it undoes",
+		"row", row.ID, "issue", row.Issue, "seq", change.Seq, "actor", change.Actor.Name())
+	return false, nil
 }
 
 // refused leaves nothing behind: the status the record kept is unchanged by a refusal, and the
@@ -1633,26 +1628,26 @@ func (handOverRule) refused(r *outbox, row record.OutboxRow, payload record.Stat
 // mid-write, it may still be in flight in front of Dispatch, where a later commit would stand with
 // nothing left to undo it. Dispatch refuses a request fenced on a sequence after which any event
 // came (expected_sequence), so the row posts a fence, a message, as its own message (posted once
-// whatever its retries), and answers the read made after it, true: the request's status where it
+// whatever its retries), and answers the read made after it: the request's status where it
 // landed first, which the row then sets back; the status before it otherwise, off which no request
 // fenced on ObservedSeq can now move it. Once Dispatch is past ObservedSeq, the request's outcome is
 // final whatever its key's answer says, so nothing here sends it again or reads its key. A
 // session's set-back observes the session's own write at its sequence, so it never matches, and
-// every other row and read is answered as it stands, false.
-func (r *outbox) fenceUnlanded(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (dispatch.Issue, bool, error) {
+// every other row and read is answered as it stands.
+func (r *outbox) fenceUnlanded(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (dispatch.Issue, error) {
 	if payload.Kind != record.ReassertStatusRow || issue.LastSeq != payload.ObservedSeq || issue.Status == payload.ObservedStatus {
-		return issue, false, nil
+		return issue, nil
 	}
 	fence := fmt.Sprintf("The daemon's %s write of %s may not have landed when it was made: this message ends any chance that it lands later. "+
 		"If it landed before this message, the daemon writes %s back.", payload.ObservedStatus, row.Issue, payload.Status)
 	if err := r.message(ctx, row, record.MessagePost{Body: fence}); err != nil {
-		return issue, false, fmt.Errorf("post the fence of %s's %s write: %w", row.Issue, payload.ObservedStatus, err)
+		return issue, fmt.Errorf("post the fence of %s's %s write: %w", row.Issue, payload.ObservedStatus, err)
 	}
 	read, err := r.dispatch.GetIssue(ctx, row.Issue)
 	if err != nil {
-		return issue, false, fmt.Errorf("read Dispatch issue %s after fencing its %s write: %w", row.Issue, payload.ObservedStatus, err)
+		return issue, fmt.Errorf("read Dispatch issue %s after fencing its %s write: %w", row.Issue, payload.ObservedStatus, err)
 	}
-	return read, true, nil
+	return read, nil
 }
 
 // closeRule judges the daemon's own close of an issue (record.CloseStatusRow): the done a merge

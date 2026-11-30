@@ -247,9 +247,9 @@ func TestAMessageBetweenTheReadAndTheRepeatChangesNothingAKeySettles(t *testing.
 			h, facts, statuses := newAcceptanceHarness(t, nil, nil)
 			architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 			lost := errors.New("read the answer of PATCH /api/v1/issues/LEGION-208: unexpected EOF")
-			statuses.beforeAcceptance = func(write dispatch.AcceptanceWrite, attempt int) (dispatch.Issue, error, bool) {
+			statuses.beforeAcceptance = func(write dispatch.AcceptanceWrite, attempt int) (dispatch.Issue, bool, error) {
 				if attempt != 1 {
-					return dispatch.Issue{}, nil, false
+					return dispatch.Issue{}, false, nil
 				}
 				// The first attempt: it lands or not, its answer is lost, and a message then moves
 				// the issue's sequence without changing its status.
@@ -264,7 +264,7 @@ func TestAMessageBetweenTheReadAndTheRepeatChangesNothingAKeySettles(t *testing.
 				moved := statuses.issues[write.Issue]
 				moved.LastSeq++
 				statuses.issues[write.Issue] = moved
-				return dispatch.Issue{}, lost, true
+				return dispatch.Issue{}, true, lost
 			}
 			if answer := h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil); answer.Code != http.StatusOK {
 				t.Fatalf("the sign-off = %d: %s, want 200", answer.Code, answer.Body)
@@ -313,9 +313,9 @@ func TestAnAcceptanceKeyFitsDispatchsBound(t *testing.T) {
 func TestAnUnechoedRefusalIsNoVerdictOnTheRequest(t *testing.T) {
 	h, facts, statuses := newAcceptanceHarness(t, nil, nil)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	statuses.beforeAcceptance = func(dispatch.AcceptanceWrite, int) (dispatch.Issue, error, bool) {
-		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ForeignChildOpen, Message: "LEGION-208 has an open child of another project",
-			Issues: []dispatch.ForeignChild{{Key: "OTHR-5", Project: "OTHR", Status: "triage"}}}, true
+	statuses.beforeAcceptance = func(dispatch.AcceptanceWrite, int) (dispatch.Issue, bool, error) {
+		return dispatch.Issue{}, true, &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ForeignChildOpen, Message: "LEGION-208 has an open child of another project",
+			Issues: []dispatch.ForeignChild{{Key: "OTHR-5", Project: "OTHR", Status: "triage"}}}
 	}
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
 		http.StatusBadGateway, "DISPATCH_FAILED")
@@ -333,8 +333,8 @@ func TestAnUnechoedRefusalIsNoVerdictOnTheRequest(t *testing.T) {
 func TestAKeyCommittedWithNoStatusChangeKeepsTheSetBack(t *testing.T) {
 	h, facts, statuses := newAcceptanceHarness(t, nil, nil)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	statuses.beforeAcceptance = func(dispatch.AcceptanceWrite, int) (dispatch.Issue, error, bool) {
-		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyCommitted, Echoed: true}, true
+	statuses.beforeAcceptance = func(dispatch.AcceptanceWrite, int) (dispatch.Issue, bool, error) {
+		return dispatch.Issue{}, true, &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyCommitted, Echoed: true}
 	}
 	message := refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
 		http.StatusBadGateway, "DISPATCH_FAILED")
@@ -445,10 +445,10 @@ func TestAnAcceptanceTheRequestFenceRefusesWritesNothing(t *testing.T) {
 }
 
 // newWorkflowAcceptanceHarness is newAcceptanceHarness with the workflow itself as the judgement
-// and as the handler of each fact, and LEGION-208 recorded in accepting, so a sign-off is taken or
-// refused as the daemon takes it. written is the sign-off's seam, given the harness and the
-// engine. Dispatch shows LEGION-208 in needs_review at sequence 7, and the record has taken that
-// event.
+// and as the handler of each fact, and LEGION-208 recorded in accepting at generation 1, as an
+// admitted issue is, so a sign-off is taken or refused as the daemon takes it. written is the
+// sign-off's seam, given the harness and the engine. Dispatch shows LEGION-208 in needs_review at
+// sequence 7, and the record has taken that event.
 func newWorkflowAcceptanceHarness(t *testing.T, written func(ctx context.Context, h *harness, engine *workflow.Engine)) (*harness, *statusRecorder) {
 	t.Helper()
 	h := newHarness(t)
@@ -456,7 +456,7 @@ func newWorkflowAcceptanceHarness(t *testing.T, written func(ctx context.Context
 	engine := workflow.New(records, workflow.Config{Project: testDispatchProject}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	statuses := &statusRecorder{issues: map[string]dispatch.Issue{"LEGION-208": {Key: "LEGION-208", Status: "needs_review", LastSeq: 7}}}
 	seedTree(t, h, "LEGION-208")
-	if _, err := h.store.Pool().Exec(t.Context(), "update issues set phase = $1, status = 'needs_review', dispatch_status = 'needs_review', last_dispatch_seq = 7 where key = 'LEGION-208'",
+	if _, err := h.store.Pool().Exec(t.Context(), "update issues set phase = $1, generation = 1, status = 'needs_review', dispatch_status = 'needs_review', last_dispatch_seq = 7 where key = 'LEGION-208'",
 		string(phase.Accepting)); err != nil {
 		t.Fatalf("put LEGION-208 in accepting: %v", err)
 	}

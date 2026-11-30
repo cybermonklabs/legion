@@ -362,7 +362,7 @@ func (e *Engine) queueRestingRoot(ctx context.Context, tx pgx.Tx, root record.Is
 // than the daemon's own among them (ancestorInLiveTree): that project's daemon runs its tree.
 func (e *Engine) queueRestingEnded(ctx context.Context, tx pgx.Tx, root record.Issue, step record.DesignStep, basis record.GateBasis, what string) error {
 	event := restingEnded(basis.Pending.Ask)
-	if project, _, _ := strings.Cut(basis.Issue, "-"); e.cfg.Project != "" && project != e.cfg.Project {
+	if e.ofAnotherProject(basis.Issue) {
 		return e.queueRestingRoot(ctx, tx, root, step, basis, event, what)
 	}
 	lingers, err := record.TreeLingers(ctx, e.store, tx, basis.Issue)
@@ -421,7 +421,7 @@ func servesOpening(root, ancestor string) string {
 // name it, and the ancestor's architect's catch-up names it (record.RestingRoots); where the root is a
 // Dispatch child of the ancestor, its open-child count names it too.
 func (e *Engine) ancestorInLiveTree(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
-	if project, _, _ := strings.Cut(key, "-"); e.cfg.Project != "" && project != e.cfg.Project {
+	if e.ofAnotherProject(key) {
 		return false, nil
 	}
 	ancestor, err := e.store.Issue(ctx, tx, key)
@@ -435,6 +435,13 @@ func (e *Engine) ancestorInLiveTree(ctx context.Context, tx pgx.Tx, key string) 
 		}
 	}
 	return record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
+}
+
+// ofAnotherProject says whether key is an issue of another project than the daemon's own, where
+// the daemon names one.
+func (e *Engine) ofAnotherProject(key string) bool {
+	project, _, _ := strings.Cut(key, "-")
+	return e.cfg.Project != "" && project != e.cfg.Project
 }
 
 // leaveBases is what root's leave of the workflow for status (leave) does to its steps that rest
@@ -1295,7 +1302,7 @@ func (e *Engine) readBasisOnCue(ctx context.Context, tx pgx.Tx, fact intake.Fact
 // registration on the issue is refused all the same from the write on, since register_gate reads
 // the retro Dispatch shows (record.BasisAcceptance).
 func signOffWriteAhead(recorded *record.Issue, fact intake.DispatchIssue) bool {
-	return fact.DaemonActor && fact.Status == "retro" && recorded != nil && record.InWorkflow(*recorded) && !record.Accepted(*recorded)
+	return fact.DaemonActor && fact.Status == PhaseStatus(phase.Retro) && recorded != nil && record.InWorkflow(*recorded) && !record.Accepted(*recorded)
 }
 
 // endPendingOn ends every step of another root that waits, closed, on a request of ancestor

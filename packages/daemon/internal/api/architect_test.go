@@ -98,7 +98,7 @@ type statusRecorder struct {
 	// is asked of each before the fake's own keyed layer, with how many were sent so far: one it
 	// handles is answered as it says.
 	acceptanceCalls  []dispatch.AcceptanceWrite
-	beforeAcceptance func(write dispatch.AcceptanceWrite, attempt int) (dispatch.Issue, error, bool)
+	beforeAcceptance func(write dispatch.AcceptanceWrite, attempt int) (dispatch.Issue, bool, error)
 	// beforeRead, when set, runs before each issue read: what someone does after the route read the
 	// record and before it reads Dispatch.
 	beforeRead func(ctx context.Context, issue string)
@@ -286,7 +286,7 @@ func (r *statusRecorder) changedSince(issue dispatch.Issue) error {
 func (r *statusRecorder) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
 	r.acceptanceCalls = append(r.acceptanceCalls, write)
 	if r.beforeAcceptance != nil {
-		if issue, err, handled := r.beforeAcceptance(write, len(r.acceptanceCalls)); handled {
+		if issue, handled, err := r.beforeAcceptance(write, len(r.acceptanceCalls)); handled {
 			return issue, err
 		}
 	}

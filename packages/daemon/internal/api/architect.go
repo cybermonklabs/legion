@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchbody"
 
+	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
@@ -1586,7 +1587,7 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fact := intake.SignOff{Issue: req.Issue, By: grant.Claim, Generation: recorded.Generation, Entry: entry}
-	var judge func(context.Context, pgx.Tx) (*intake.Refusal, bool, error)
+	var judge acceptJudge
 	if s.acceptance != nil {
 		judge = func(ctx context.Context, tx pgx.Tx) (*intake.Refusal, bool, error) {
 			return s.acceptance.SignOffRefusal(ctx, tx, fact)
@@ -1639,7 +1640,7 @@ func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fact.By, fact.Generation = grant.Claim, recorded.Generation
-	var judge func(context.Context, pgx.Tx) (*intake.Refusal, bool, error)
+	var judge acceptJudge
 	if s.acceptance != nil {
 		judge = func(ctx context.Context, tx pgx.Tx) (*intake.Refusal, bool, error) {
 			refusal, err := s.acceptance.CloseRootRefusal(ctx, tx, fact)
@@ -1650,6 +1651,9 @@ func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 		fact: fact, response: EmptyResponse{}})
 }
 
+// acceptJudge is the workflow's judgement of an acceptance's fact (acceptAct.judge).
+type acceptJudge func(ctx context.Context, tx pgx.Tx) (refusal *intake.Refusal, writes bool, err error)
+
 // acceptAct is one of the two acts that accept or close an issue, as acceptStatus carries it
 // out: act names it in a refusal (sign_off, close_root); status is what it writes in Dispatch
 // (retro, done); judge is the workflow's judgement of its fact as the daemon records the issue now
@@ -1659,7 +1663,7 @@ func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 // applies; and response is its answer.
 type acceptAct struct {
 	act, issue, status, route string
-	judge                     func(ctx context.Context, tx pgx.Tx) (refusal *intake.Refusal, writes bool, err error)
+	judge                     acceptJudge
 	written                   func(ctx context.Context, issue string)
 	fact                      intake.Fact
 	response                  any
@@ -1904,12 +1908,8 @@ func (s *server) sendKeyed(ctx context.Context, write dispatch.AcceptanceWrite) 
 	var written dispatch.Issue
 	var err error
 	for attempt := range keyedSendAttempts {
-		if attempt > 0 {
-			select {
-			case <-ctx.Done():
-				return written, err
-			case <-time.After(s.acceptanceRetryWait):
-			}
+		if attempt > 0 && backoff.Sleep(ctx, s.acceptanceRetryWait) != nil {
+			return written, err
 		}
 		if written, err = s.dispatch.SetAcceptanceStatus(ctx, write); dispatch.VerdictOf(err) != dispatch.Unsettled {
 			return written, err
@@ -1920,14 +1920,14 @@ func (s *server) sendKeyed(ctx context.Context, write dispatch.AcceptanceWrite) 
 
 // committedStatus says whether write, answered KEY_COMMITTED, landed its status: whether the
 // issue's event log after write's sequence holds a status change the daemon made
-// (intake.DaemonStatusChanged), and the issue as Dispatch shows it where it does.
+// (intake.FirstStatusChange), and the issue as Dispatch shows it where it does.
 func (s *server) committedStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, bool, error) {
 	events, err := s.dispatch.EventsAfter(ctx, write.Issue, write.Sequence)
 	if err != nil {
 		return dispatch.Issue{}, false, err
 	}
-	landed, err := intake.DaemonStatusChanged(events)
-	if err != nil || !landed {
+	change, err := intake.FirstStatusChange(events, true)
+	if err != nil || change == nil {
 		return dispatch.Issue{}, false, err
 	}
 	issue, err := s.dispatch.GetIssue(ctx, write.Issue)
@@ -1943,7 +1943,7 @@ func acceptanceKey(a acceptAct) string {
 // readAndJudge reads the record of issue, nil for none, and asks judge of the act, in one
 // read-only transaction of its own. writes is the judgement's word on whether the act writes its
 // status ahead of its fact, true where judge is nil.
-func (s *server) readAndJudge(ctx context.Context, issue string, judge func(context.Context, pgx.Tx) (*intake.Refusal, bool, error)) (*record.Issue, *intake.Refusal, bool, error) {
+func (s *server) readAndJudge(ctx context.Context, issue string, judge acceptJudge) (*record.Issue, *intake.Refusal, bool, error) {
 	var recorded *record.Issue
 	var refusal *intake.Refusal
 	writes := true
@@ -2018,7 +2018,7 @@ func moveNotTaken(recorded record.Issue, shown dispatch.Issue) bool {
 }
 
 // statusMoverSince is the first event of issue's Dispatch log after seq that changed its status
-// and that the daemon did not make (intake.StatusChangeOf), nil for none: a person's or a
+// and that the daemon did not make (intake.FirstStatusChange), nil for none: a person's or a
 // session's move, as the outbox's set-back reads one (daemon's setBackOwed). Only the log names who
 // made a change, because the act runs before the consumer can apply the change's event.
 func (s *server) statusMoverSince(ctx context.Context, issue string, seq int64) (*intake.StatusChange, error) {
@@ -2026,16 +2026,7 @@ func (s *server) statusMoverSince(ctx context.Context, issue string, seq int64) 
 	if err != nil {
 		return nil, err
 	}
-	for _, raw := range events {
-		change, err := intake.StatusChangeOf(raw)
-		if err != nil {
-			return nil, err
-		}
-		if change.Changed && !change.DaemonActor {
-			return &change, nil
-		}
-	}
-	return nil, nil
+	return intake.FirstStatusChange(events, false)
 }
 
 // statusWriteAttempts bounds how often one write of an acceptance's status, or of its write back,

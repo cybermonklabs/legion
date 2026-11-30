@@ -3758,13 +3758,13 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 // Its writes take the same rule from the other side: no row is written into the outbox keyed by
 // another project's issue (ownsKey, claim.KeyOfProject). Every write of record.Store that inserts,
 // upserts, expedites or deletes outbox rows by a key — Enqueue, EnqueueID, EnqueueStart,
-// NameUndeliveredHookPrompt, ExpediteOutbox, EnqueueDesignGates, EnqueueGatedSteps, DropCatchUps
-// and DropStatusWrites — refuses a key of another project, and EnqueueID refuses it with
-// claim.ErrKeyOfAnotherProject. ClearGeneration and ClearTreeGeneration refuse one too: they write
-// no outbox row, since their caller queues the publication of the gates they empty (workflow's
-// Engine.ClearGeneration, through EnqueueDesignGates), but the facts they delete are that
-// project's daemon's, and so are the rows DropOutboxRows deletes by id, which only its caller's own
-// write or read hands it. The state rows that
+// NameUndeliveredHookPrompt, ExpediteOutbox, EnqueueDesignGates, EnqueueGatedSteps, DropCatchUps,
+// DropStatusWrites and DropSetBacksOver — refuses a key of another project, and EnqueueID refuses
+// it with claim.ErrKeyOfAnotherProject. ClearGeneration and ClearTreeGeneration refuse one too:
+// they write no outbox row, since their caller queues the publication of the gates they empty
+// (workflow's Engine.ClearGeneration, through EnqueueDesignGates), but the facts they delete are
+// that project's daemon's, and so are the rows DropOutboxRows deletes by id, which only its
+// caller's own write or read hands it. The state rows that
 // internal/record and internal/store queue inside their own writes (package stateevent's comment
 // names them) are not among those writes: each is keyed by the bare Dispatch project key of what
 // its write names. The boot row goes in through Enqueue (workflowRuntime.queueStateBoot), and its

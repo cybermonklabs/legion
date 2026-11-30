@@ -1166,13 +1166,8 @@ func (w *workflowRuntime) queueBasisSeeds(ctx context.Context, tx pgx.Tx, gates 
 		if !recorded {
 			continue
 		}
-		var seed record.OutboxPayload
-		switch {
-		case gate.PendingOnBasis():
-			seed = record.PendingBasisSeedOf(gate, generation)
-		case gate.OnBasis():
-			seed = record.GateSeed{ArtifactID: gate.ArtifactID, Step: gate.Step.OrSpec(), Version: gate.LatestVersion, Generation: generation}
-		default:
+		seed, ok := basisSeedOf(gate, generation)
+		if !ok {
 			continue
 		}
 		row, err := record.NewOutboxRow(gate.Issue, seed, now)
@@ -1185,6 +1180,21 @@ func (w *workflowRuntime) queueBasisSeeds(ctx context.Context, tx pgx.Tx, gates 
 		queued++
 	}
 	return queued, nil
+}
+
+// basisSeedOf is the seed queueBasisSeeds queues for gate in its root's generation: a
+// pending-basis seed for a step that waits on an ancestor's request, a gate seed at the step's
+// latest version for one that stands open on an ancestor's approval, and false for one that rests
+// on nothing.
+func basisSeedOf(gate record.DesignGate, generation uint64) (record.OutboxPayload, bool) {
+	switch {
+	case gate.PendingOnBasis():
+		return record.PendingBasisSeedOf(gate, generation), true
+	case gate.OnBasis():
+		return record.GateSeed{ArtifactID: gate.ArtifactID, Step: gate.Step.OrSpec(), Version: gate.LatestVersion, Generation: generation}, true
+	default:
+		return nil, false
+	}
 }
 
 // queueBasisSeedsOfOtherProjects is the controller tick's read of every step of the project that
@@ -1226,11 +1236,11 @@ func (w *workflowRuntime) queueBasisSeedsOfOtherProjects(ctx context.Context) {
 			return err
 		}
 		gates = slices.DeleteFunc(gates, func(gate record.DesignGate) bool {
-			kind := record.OutboxKindGateSeed
-			if gate.PendingOnBasis() {
-				kind = record.OutboxKindPendingBasisSeed
+			seed, ok := basisSeedOf(gate, 0)
+			if !ok {
+				return false
 			}
-			_, seeded := seeding[record.SeedStep{Issue: gate.Issue, Kind: kind, Step: gate.Step.OrSpec()}]
+			_, seeded := seeding[record.SeedStep{Issue: gate.Issue, Kind: seed.OutboxKind(), Step: gate.Step.OrSpec()}]
 			return seeded
 		})
 		queued, err = w.queueBasisSeeds(ctx, tx, gates, generations, now)
