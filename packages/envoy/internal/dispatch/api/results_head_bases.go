@@ -17,7 +17,7 @@ import (
 // `after_merge` or a `default_branch` check compares with and where each result's commit stands,
 // is results_comparison.go's.
 
-// attributedHeads shares one read per issue and head generation. Clone the slice before editing it.
+// attributedHeads shares one read per issue and head generation.
 func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string) ([]delivery.AttributedHead, error) {
 	if c.headGeneration != c.fills.generation {
 		c.clearHeadComparisons()
@@ -70,9 +70,6 @@ func (c *comparisonReader) headBases(ctx context.Context, check model.CheckBlock
 	open := slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool { return head.Open })
 	ordered := true
 	if !open {
-		if !scoped {
-			heads = slices.Clone(heads)
-		}
 		ordered = c.mergedInOrder(ctx, heads)
 	}
 	bases, subjects := pullRequestBases(heads, issueRepo, open, ordered)
@@ -106,20 +103,14 @@ func comparisonKeyFor(check model.CheckBlock) comparisonKey {
 	return key
 }
 
-// mergedInOrder reports whether heads, the merged pull request heads of an issue none of whose
-// pull requests is open, can be ordered by when each merged: it asks the read's fill
-// (fillMergeTimes, over the reader's memo fills) and gives each head the time of its merge the
-// fill holds, so pullRequestBases orders them as the fill does.
+// mergedInOrder reports whether the merged pull request heads in scope can be ordered by when
+// they merged. It asks the read's fill for any missing merge times.
 func (c *comparisonReader) mergedInOrder(ctx context.Context, heads []delivery.AttributedHead) bool {
 	rows := make([]delivery.MergeTime, len(heads))
 	for index, head := range heads {
 		rows[index] = head.MergeTime()
 	}
-	ordered := c.server.fillMergeTimes(ctx, c.fills, rows)
-	for index := range heads {
-		heads[index].MergedAt = rows[index].MergedAt
-	}
-	return ordered
+	return c.server.fillMergeTimes(ctx, c.fills, rows)
 }
 
 // pullRequestBases is the basis of each of heads, the pull request heads of one issue in the order

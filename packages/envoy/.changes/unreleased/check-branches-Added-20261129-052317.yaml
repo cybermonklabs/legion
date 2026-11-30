@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   Dispatch block schema version 12 reads `check.branches`. Version 13 can create it.
-  Version 12 can also create `plan_task.owner`. A `before_merge` check that names branches
+  Version 12 can also create `plan_task.merges`. A `before_merge` check that names branches
   compares only with pull request heads on those branches. A `before_merge` check that names
   none is not yet due while any pull request on a named branch is open.
 time: 2026-11-29T05:23:17Z

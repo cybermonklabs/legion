@@ -255,7 +255,7 @@ func (s *server) issueCIHeads(ctx context.Context, issueKey string, reader *comp
 			_, subjects := pullRequestBases(heads, nil, true, true)
 			return ciHeadsOf(subjects), true, nil
 		}
-		ordered := reader.mergedInOrder(ctx, slices.Clone(heads))
+		ordered := reader.mergedInOrder(ctx, heads)
 		if generation != reader.fills.generation {
 			continue
 		}

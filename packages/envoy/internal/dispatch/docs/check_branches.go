@@ -53,10 +53,10 @@ func refuseCheckBranches(tree, prior *pmdoc.Node) error {
 	return nil
 }
 
-// validCheckBranch checks the literal-name rules of git check-ref-format --branch.
-// Checkout shorthands like @{-1} are not branch names and require a local reflog to expand.
+// validCheckBranch checks Git branch names without expanding checkout shorthands.
+// It also rejects @ alone, Git's shorthand for HEAD.
 func validCheckBranch(branch string) bool {
-	if branch == "" || branch == "HEAD" || branch[0] == '-' || strings.HasSuffix(branch, ".") ||
+	if branch == "" || branch == "HEAD" || branch == "@" || branch[0] == '-' || strings.HasSuffix(branch, ".") ||
 		strings.Contains(branch, "..") || strings.Contains(branch, "@{") {
 		return false
 	}

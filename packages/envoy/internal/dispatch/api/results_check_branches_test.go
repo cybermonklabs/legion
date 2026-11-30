@@ -104,6 +104,7 @@ func TestCheckBranchesSchemaServesNamesAndRefusesInvalidValues(t *testing.T) {
 		{"", "branches must name at least one branch"},
 		{"   ", "branches must name at least one branch"},
 		{partRef + " release/../broken", `invalid Git branch name "release/../broken"`},
+		{"@", `invalid Git branch name "@"`},
 	} {
 		w := uploadVerification(t, rig.handler, rig.issue, ciCheckBlock("part", `branches="`+row.value+`"`))
 		expectRefusal(t, fmt.Sprintf("write branches %q", row.value), w, http.StatusBadRequest, "INVALID_CHECK_BRANCHES", row.message)
