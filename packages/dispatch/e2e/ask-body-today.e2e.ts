@@ -523,6 +523,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
       const waiting = waitingOf(page.locator("#issue-dashboard-panel"));
       const count = countOf(waiting);
       await expect(count).toHaveText(/^\d+$/);
+      // The count is drawn, waited for above, and the seed writes nothing more after it.
       const total = Number(await count.innerText());
       for (let drawn = 5; drawn < total; drawn += 5) await nextFive(waiting).click();
       return {
