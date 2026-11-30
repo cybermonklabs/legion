@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/verdict"
@@ -74,25 +75,31 @@ func combinedAtHead(decisions []verdictDecision) verdictDecision {
 }
 
 // headConclusion is legion-verdict's conclusion at one head from the decisions of the open pull
-// requests there (atHead): failure where any of them refuses it, since a refusal at a head beats
-// every approval there; nothing where any of them is a Legion head; success where the verdict of
-// any of the rest stands; and nothing otherwise.
+// requests there (atHead), by the verdict package's rule: failure where any of them refuses it,
+// since a refusal at a head beats every approval there; where any of them is a Legion head,
+// success only where each such pull request's checks and review steps all passed there, and
+// nothing otherwise, so a Legion pull request whose own verdict is none there leaves the head none,
+// whatever another's says; at a head no Legion issue owns, success where the verdict of any of them
+// stands; and nothing otherwise.
 func headConclusion(at []verdictDecision) verdict.Conclusion {
-	legion, outsidePassed := false, false
+	legion, legionPassed, outsidePassed := false, true, false
 	for _, decided := range at {
 		switch {
 		case decided.conclusion == verdict.Failure:
 			return verdict.Failure
 		case decided.kind == headLegion:
-			legion = true
+			legion, legionPassed = true, legionPassed && decided.conclusion == verdict.Success
 		default:
 			outsidePassed = outsidePassed || decided.conclusion == verdict.Success
 		}
 	}
-	if legion || !outsidePassed {
+	switch {
+	case legion && !legionPassed:
 		return verdict.None
+	case legion || outsidePassed:
+		return verdict.Success
 	}
-	return verdict.Success
+	return verdict.None
 }
 
 // pullRequestsAt is the number of each open pull request a write decides head over (atHead), and
@@ -207,12 +214,13 @@ const currentHead = ""
 // decideVerdict decides head of pull request number of repository, entry being the repository's
 // verdict entry, or, for currentHead, the head the pull request stands at now: the record's, or the
 // one GitHub shows. A pull request the project's records hold is a Legion head of the issue that
-// owns it, decided from the reviews delivered at the head (legionInputs): its refusals refuse it,
-// and no approval passes it. A legion/<KEY> head of another project's issue is a Legion head no
-// verdict stands at: this daemon holds no step of that issue (otherProjectsHead). Every other pull
-// request is an outside one, decided from its reviews and, where the entry takes them, its side
-// reviewer's verdict (outsideInputs). A pull request no record holds yet - one opened before the
-// daemon heard its repository, or one whose sighting was lost - is read from GitHub once (GET
+// owns it, decided from the checks of its task and the verdicts of its review steps at the head,
+// and the reviews delivered there (legionInputs). A legion/<KEY> head of another project's issue is
+// a Legion head no verdict stands at: this daemon holds no step of that issue (otherProjectsHead).
+// Every other pull request is an outside one, decided from its reviews and, where the entry takes
+// them, its side reviewer's verdict (outsideInputs). A pull request no record holds yet - one
+// opened before the daemon heard its repository, or one whose sighting was lost - is read from
+// GitHub once (GET
 // /pulls/{number}): one GitHub shows closed merges nothing and has no verdict; a Legion head
 // (claim.LegionHead) holds no verdict here, of this project's issue since no record holds it and of
 // another project's as above; and any other is recorded as an outside pull request at the head
@@ -277,7 +285,7 @@ func (w *workflowRuntime) decideRecorded(ctx context.Context, entry config.Verdi
 				other = pr.Issue
 				return err
 			}
-			in, err := legionInputs(ctx, tx, entry, *pr, head)
+			in, err := w.legionInputs(ctx, tx, entry, *issue, *pr, head)
 			decided = verdictDecision{head: head, conclusion: verdict.Decide(in), kind: headLegion}
 			return err
 		}
@@ -331,18 +339,58 @@ func (w *workflowRuntime) otherProjectsHead(repository ghrepo.Repository, number
 	return verdictDecision{head: head, kind: headLegion}
 }
 
-// legionInputs is what the record holds of head of a Legion issue's pull request pr: every review of
-// the pull request delivered by webhook (store.VerdictReview), with entry's ci_reviewer, whose
-// request for changes refuses a Legion head as a person's does. The steps of the task's
-// plan are not read, so no approval passes the head. Each review is read at head alone.
-func legionInputs(ctx context.Context, tx pgx.Tx, entry config.VerdictRepository, pr record.PullRequest, head string) (verdict.Inputs, error) {
-	repository, err := ghrepo.Parse("the repository of "+pr.Issue+"'s pull request", pr.Repo)
+// legionInputs is what the record holds of head of issue's pull request pr: the steps of the task
+// its run walks (workflow.Engine.VerdictSteps), by their type; for each review step, the newest
+// verdict of its agent at the head (store.StepVerdictTx, the workflow's recordStepVerdict); the
+// states Dispatch published of the task's checks at the head (record.HeadStates), which each must
+// read yes there whatever steps the plan names, and which every testing step reads; and every
+// review of the pull request delivered by webhook (store.VerdictReview), with entry's ci_reviewer,
+// whose request for changes refuses a Legion head as a person's does. Each is read at
+// head alone, so a pass at an earlier commit counts at no later head, and nothing reads a maker of a
+// commit.
+func (w *workflowRuntime) legionInputs(ctx context.Context, tx pgx.Tx, entry config.VerdictRepository, issue record.Issue, pr record.PullRequest, head string) (verdict.Inputs, error) {
+	repository, err := ghrepo.Parse("the repository of "+issue.Key+"'s pull request", pr.Repo)
 	if err != nil {
 		return verdict.Inputs{}, err
 	}
-	in := verdict.Inputs{Head: head, Legion: true, CIReviewer: entry.CIReviewer}
+	steps, err := w.engine.VerdictSteps(ctx, tx, issue)
+	if err != nil {
+		return verdict.Inputs{}, err
+	}
+	in := verdict.Inputs{Head: head, Legion: true, Steps: make([]verdict.Step, 0, len(steps)), CIReviewer: entry.CIReviewer}
+	for _, step := range steps {
+		read := verdict.Step{Type: step.Type}
+		if step.Type == planwords.TypeReview {
+			given, found, err := store.StepVerdictTx(ctx, tx, repository, pr.Number, head, step.Place.Task, step.Place.Place)
+			if err != nil {
+				return verdict.Inputs{}, err
+			}
+			if found {
+				read.Verdict = verdict.Word(given.Verdict)
+			}
+		}
+		in.Steps = append(in.Steps, read)
+	}
+	held, err := w.records.HeadStates(ctx, tx, issue.Key, pr.Repo, head)
+	if err != nil {
+		return verdict.Inputs{}, err
+	}
+	in.Checks = checksAt(held)
 	in.Reviews, err = reviewsOf(ctx, tx, repository, pr.Number)
 	return in, err
+}
+
+// checksAt is each check of the head's set and the state the daemon holds of it there, "" for
+// none, in the set's order: nil where no set is held at the head.
+func checksAt(held record.HeadStates) []verdict.Check {
+	if held.Checks == nil {
+		return nil
+	}
+	checks := make([]verdict.Check, 0, len(held.Checks))
+	for _, check := range held.Checks {
+		checks = append(checks, verdict.Check{Name: check, State: held.States[check].State})
+	}
+	return checks
 }
 
 // outsideInputs is what the daemon records of head of an outside pull request: its reviews, and,

@@ -36,22 +36,25 @@ const reviewPermissionTTL = 5 * time.Minute
 // either in any case.
 type permissionKey struct{ repository, login string }
 
-// reviewerCanWrite answers intake's ConsumerSpec.ReviewPermission: whether review's author has
-// write access or higher to its repository, which is what lets a review decide a review round. It
+// reviewerCanWrite answers intake's ConsumerSpec.ReviewPermission: whether review's author is a
+// person with write access or higher to its repository, which is what lets a person's request for
+// changes decide a review round and a person's review stand as a verdict on an outside head. It
 // reads GitHub's collaborator permission for the user
 // (`GET /repos/{owner}/{repo}/collaborators/{username}/permission`), which every App's Metadata
 // read permission reaches, with the review App's installation token. The answer's `permission` is
 // GitHub's legacy summary of the role: `admin` or `write` is write access or higher - a maintainer
 // reads as `write` there - and `read`, `none` or anything else is not. An answer for another
-// account than the author (GitHub resolves some logins to another user) is not either, and logged.
+// account than the author (GitHub resolves some logins to another user) is not either, and logged,
+// and nor is an account GitHub names of another type than User: a bot or an organization with write
+// access is no person, and an App's token cannot stand in for one's review.
 //
-// GitHub is not asked about the review App's own reviews, which decide by its login and the
-// reviewer's recorded session (workflow's DecidesRound), nor about a review on a pull request the
-// daemon does not record on a repository no verdict entry names, which the workflow drops; both
-// are answered false. A review of an unrecorded pull request on a verdict repository is an outside
-// review (intake.OutsideReview), which the daemon records and writes legion-verdict from, so its
-// author is read. An account answered no write access stands so for reviewPermissionTTL; write
-// access is never kept (reviewPermissionTTL's comment).
+// GitHub is not asked about the review App's own reviews, which decide nothing (workflow's
+// RefusesRound), nor about a review on a pull request the daemon does not record on a repository
+// no verdict entry names, which the workflow drops; both are answered false. A review of an
+// unrecorded pull request on a verdict repository is an outside review (intake.OutsideReview),
+// which the daemon records and writes legion-verdict from, so its author is read. An account
+// answered no write access stands so for reviewPermissionTTL; write access is never kept
+// (reviewPermissionTTL's comment).
 //
 // An account GitHub does not know on the repository is answered `404`: no write access, logged,
 // and the review decides nothing. A `403` that is not GitHub's rate limit is no write access too,
@@ -101,15 +104,16 @@ func (w *workflowRuntime) reviewerCanWrite(ctx context.Context, review intake.Pu
 }
 
 // reviewedRepository says whether the pull request review is on is recorded, and parses its
-// repository, the one lookup reviewerCanWrite and reviewBody both need before either reads
-// GitHub. Whether it is recorded is all either reads of the record, so it asks that alone
+// repository, the one lookup reviewerCanWrite needs before it reads GitHub. Whether it is recorded
+// is all it reads of the record, so it asks that alone
 // (record.PullRequestRecorded, PullRequestByNumber's lookup), in one read-only transaction for
 // every name it asks under. It asks under the name the review carries and then, when that finds
 // nothing, under the other name of the pair that names it (ghrepo.Under, repositories.renames): a
 // pull request already open when its repository was transferred is recorded under the name it
 // moved from, while the review names the one it moved to. A review on a pull request neither name
-// finds answers recorded=false, which both callers take as nothing left to do: the workflow drops
-// such a review unread, so no check of it is ever read.
+// finds answers recorded=false: the workflow drops such a review unread, and reviewerCanWrite
+// reads its author only where its repository is a verdict repository, which makes it an outside
+// review (intake.OutsideReview).
 func (w *workflowRuntime) reviewedRepository(ctx context.Context, review intake.PullRequestReview) (repository ghrepo.Repository, recorded bool, err error) {
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -132,7 +136,7 @@ func (w *workflowRuntime) reviewedRepository(ctx context.Context, review intake.
 
 // rateLimitRefusal is the intake.RetryLater a read answers when GitHub's rate limit already
 // stands for left, so the read is never made: what names the read reviewerCanWrite's permission
-// read and reviewBody's body read each say for themselves.
+// read says for itself.
 func rateLimitRefusal(left time.Duration, what string) *intake.RetryLater {
 	return &intake.RetryLater{After: left,
 		Err: fmt.Errorf("%s: GitHub's rate limit stands for another %s, so this read was not made", what, left)}
@@ -165,7 +169,7 @@ const tokenRefusedWait = 5 * time.Second
 
 // reviewAppClient mints the review App's installation token for the repository GitHub holds
 // repository under now (repositories.serving) and returns a githubrest.Client addressing that
-// repository, as reviewerCanWrite and reviewBody both need. It answers that repository too, even
+// repository, as reviewerCanWrite needs. It answers that repository too, even
 // when the mint failed, since it is the one the mint was made for and so the one its caller's log
 // lines and refusals name.
 //
@@ -174,8 +178,8 @@ const tokenRefusedWait = 5 * time.Second
 // daemon down or behind across the transfer, or its delivery redelivered across it — arrives
 // under the name the repository moved away from, whose owner's installation no longer covers it.
 // A token minted for that owner reaches the repository under neither name, and GitHub answers
-// the read 404, which reviewerCanWrite would take as the author having no write access and
-// reviewBody would nak and have redelivered without bound. A repository GitHub already serves is
+// the read 404, which reviewerCanWrite would take as the author having no write access. A
+// repository GitHub already serves is
 // its own serving repository, so a review published after the transfer is read exactly as it is
 // today.
 //
@@ -224,6 +228,7 @@ func (w *workflowRuntime) readPermission(ctx context.Context, repository ghrepo.
 		Permission string `json:"permission"`
 		User       struct {
 			Login string `json:"login"`
+			Type  string `json:"type"`
 		} `json:"user"`
 	}
 	if err := client.Get(ctx, "/collaborators/"+url.PathEscape(login)+"/permission", &answer); err != nil {
@@ -257,6 +262,11 @@ func (w *workflowRuntime) readPermission(ctx context.Context, repository ghrepo.
 	if answer.Permission != "admin" && answer.Permission != "write" {
 		w.log.Info("workflow: GitHub gives the review's author no write access to the repository",
 			"repo", repository.String(), "login", login, "permission", answer.Permission)
+		return false, nil
+	}
+	if answer.User.Type != "User" {
+		w.log.Info("workflow: the review's author is no account of type User, so the review decides nothing",
+			"repo", repository.String(), "login", login, "type", answer.User.Type, "permission", answer.Permission)
 		return false, nil
 	}
 	return true, nil

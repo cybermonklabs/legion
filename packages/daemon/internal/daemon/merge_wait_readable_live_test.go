@@ -75,17 +75,19 @@ import (
 const mergeWaitBase = "main"
 
 // The two heads the proof drives: the head the round is approved at, and the head a push moves it
-// to. They are full commit SHAs because a review the review App submits decides a round only when
-// the head its Legion footer names is the pull request's current head, and the daemon reads no
-// shorter spelling there (intake.PullRequestReview.LegionHead, over reviewround.IsHead).
+// to. They are full commit SHAs, as GitHub spells every head it reports and as the reviewer's
+// verdict names the head it read.
 const (
 	mergeWaitFirstHead  = "4c1d0b9a7e52f38610d4c2b7a9e5f0318d6b2c47"
 	mergeWaitSecondHead = "8b3e5f1c9d04a7268f1b3c5d7e9a0b2c4d6e8f13"
 )
 
-// mergeWaitReviewerSession is the session the seeded reviewer claims record and every review the
-// proof publishes names in its Legion footer (publishReview).
+// mergeWaitReviewerSession is the session the seeded reviewer claims record.
 const mergeWaitReviewerSession = "ses-reviewer"
+
+// mergeWaitPerson is the person whose request for changes ends the negative control's round: an
+// account of type User the GitHub stand-in gives write access to the repository.
+const mergeWaitPerson = "a-writer"
 
 // The head of each issue the negative control reads: the issue whose round waits on nothing, and
 // the issue whose pull request the record does not hold open. Both are full SHAs for the same
@@ -187,11 +189,11 @@ func newMergeWaitReadableLive(t *testing.T) *mergeWaitReadableLive {
 // approval that stands at its head, because no review of it is
 // published and that approval is what would make the rule say its round waits, were its pull
 // request open: the rule's own test of the open pull request is what leaves its round waiting on
-// nothing. The reviewer's claim of each of the two whose reviews the proof publishes records
+// nothing. The reviewer's claim of each of the two whose rounds the proof decides records
 // mergeWaitReviewerSession, as the registration of its agent records it, and stands as the release
 // of an idle pod leaves it (supervise.SuspendedByReleased), with the session kept: the boot's
-// resume by rule resumes no such claim, and with no session recorded each review would wait and
-// decide nothing (workflow's RefusedWhileNoSession).
+// resume by rule resumes no such claim. Each round is decided by the reviewer's verdict, written
+// as its completion writes it (recordApproval), or by a person's request for changes.
 func (r *mergeWaitReadableLive) seed() {
 	t := r.t
 	t.Helper()
@@ -284,8 +286,8 @@ func (r *mergeWaitReadableLive) mergeWaitAppears() {
 	r.publishChecks(r.stuckNumber, mergeWaitFirstHead, "lint", "unit")
 	r.note("drove CI's settlement of #%d at %s: lint and unit reported, both concluded, so every check GitHub reported on the head is over (classify.ChecksConcludedOnHead)",
 		r.stuckNumber, mergeWaitShort(mergeWaitFirstHead))
-	r.publishReview(r.stuckNumber, "approved", mergeWaitFirstHead)
-	r.note("drove the reviewer's APPROVE of %s, the head the pull request stands at, while GitHub answers that head mergeable_state %q",
+	r.recordApproval(r.stuck, r.stuckNumber, mergeWaitFirstHead)
+	r.note("recorded the reviewer's verdict approve of %s, the head the pull request stands at, and drove its COMMENT, while GitHub answers that head mergeable_state %q",
 		mergeWaitShort(mergeWaitFirstHead), "draft")
 
 	wait := r.waitForWait(r.stuck, "the merge wait of "+r.stuck+" with the stuck round told of",
@@ -430,8 +432,8 @@ func (r *mergeWaitReadableLive) aPushMovesTheHead() {
 		mergeWaitShort(moved.PullRequest.Head), r.stuck, mergeWaitShort(mergeWaitFirstHead))
 
 	r.publishChecks(r.stuckNumber, mergeWaitSecondHead, "unit")
-	r.publishReview(r.stuckNumber, "approved", mergeWaitSecondHead)
-	r.note("drove CI's settlement of the new head, one run of unit, and the reviewer's APPROVE of %s", mergeWaitShort(mergeWaitSecondHead))
+	r.recordApproval(r.stuck, r.stuckNumber, mergeWaitSecondHead)
+	r.note("drove CI's settlement of the new head, one run of unit, and recorded the reviewer's verdict approve of %s with its COMMENT", mergeWaitShort(mergeWaitSecondHead))
 	testwait.Eventually(t, "the daemon's read of the new head, which GitHub answers nothing for", func() bool {
 		return r.github.refusals(r.stuckNumber) > 0
 	})
@@ -476,8 +478,8 @@ func (r *mergeWaitReadableLive) aPushMovesTheHead() {
 // the same value and only one of them is what the daemon writes.
 func (r *mergeWaitReadableLive) theNegativeControl() {
 	t := r.t
-	r.publishReview(r.movingNumber, "changes_requested", mergeWaitMovingHead)
-	r.note("drove the reviewer's REQUEST_CHANGES of %s at %s, which ends its round", r.moving, mergeWaitShort(mergeWaitMovingHead))
+	r.publishPersonReview(r.movingNumber, "changes_requested", mergeWaitMovingHead)
+	r.note("drove %s's REQUEST_CHANGES of %s at %s, which ends its round", mergeWaitPerson, r.moving, mergeWaitShort(mergeWaitMovingHead))
 	rejected := r.waitForIssue(r.moving, "the issue "+r.moving+" back in implementing",
 		func(got api.Issue) bool { return got.Phase == phase.Implementing })
 	r.note("read back: %s is in %s — its round ended, so nothing of it waits on GitHub, whatever GitHub answers for its head (%q)",
@@ -628,15 +630,42 @@ func (r *mergeWaitReadableLive) publishChecks(number int, head string, names ...
 	r.publishSettlementOf(number, head, r.seq, names, nil)
 }
 
-// publishReview publishes the reviewer's review of the pull request at head (publishReviewAs), its
-// footer naming mergeWaitReviewerSession, the session the seeded reviewer claim records, so the
-// review is the reviewer's own (workflow's byReviewer). The footer names no entry: the review
-// decides its round as before, and this proof reads no commit the reviewer read.
-func (r *mergeWaitReadableLive) publishReview(number int, state, head string) {
+// recordApproval writes the reviewer's verdict approve of head onto key's reviewer row as the
+// reviewer's completion of reviewing writes it (workflow's handoff, decisionOf): the decision, the
+// commit it read and the completion itself. No agent runs here, so the completion route itself is
+// proven by api's TestHandoffReviewerVerdict and workflow's TestReviewRoundFromTheReviewersVerdict.
+// Then it publishes the review App's COMMENT of the pull request numbered number at head, as the
+// reviewer posts its findings: a review that decides nothing, and the fact the daemon settles the
+// round on and asks GitHub's merge state for (workflow's review, askMergeState).
+func (r *mergeWaitReadableLive) recordApproval(key string, number int, head string) {
+	r.t.Helper()
+	r.seq++
+	handoff := fmt.Sprintf("review-%s-%d", key, r.seq)
+	r.write("the reviewer's verdict approve of "+head, func(tx pgx.Tx) error {
+		return r.records.PutPhase(context.Background(), tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: r.token(key, claim.RoleReviewer),
+			HandoffRecord: handoff, HandoffVersion: 1, LastHandoff: handoff, Summary: "the work holds", HandoffCommit: head,
+			CompletedAt: time.Now(), ReviewedHead: head, Decision: &record.ReviewDecision{State: "approved", Body: "the work holds", Head: head}})
+	})
+	r.reviewID++
+	r.publishReviewAs(number, "commented", head, "", r.seq, r.reviewID)
+}
+
+// publishPersonReview publishes mergeWaitPerson's review of state of the pull request numbered
+// number at head, as Envoy relays a GitHub review (intake's decodeReview reads it).
+func (r *mergeWaitReadableLive) publishPersonReview(number int, state, head string) {
 	r.t.Helper()
 	r.seq++
 	r.reviewID++
-	r.publishReviewAs(number, state, head, legionFooter(mergeWaitReviewerSession, head), r.seq, r.reviewID)
+	payload, err := json.Marshal(map[string]string{
+		"kind": "review", "repo": liveRepo, "number": strconv.Itoa(number), "action": "submitted",
+		"state": state, "commit_id": head, "head_sha": head, "author": mergeWaitPerson, "body": "rename the widget",
+		"review_id": strconv.FormatInt(1000+r.reviewID, 10), "submitted_at": time.Now().UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		r.t.Fatalf("encode the review payload: %v", err)
+	}
+	subject := fmt.Sprintf("notifications.github.%s.pr.%d.review", r.subjectRepo(), number)
+	r.waitProcessed(r.publish(subject, "github", fmt.Sprintf("review-%d-%d", number, r.seq), string(payload)))
 }
 
 // publishPush publishes the implementer's push of to onto from on issue's branch (publishPushOf).
@@ -701,9 +730,9 @@ func mergeWaitShort(sha string) string {
 // request the proof drives answered as GET /pulls/{number} answers one (daemon's
 // githubPullRequest) — its number, its state, the base it sits on, the head it stands at, GitHub's
 // clock for it, its lazily computed `mergeable` and `mergeable_state`, GitHub's own merge state
-// for that head — with its reviews as none (readReviews) and the branch's open pull requests as
-// none, which is what the per-issue read lists for an issue whose record holds none open. Its
-// GraphQL endpoint answers a batch's query of pull requests by number (the daemon's chunkQuery)
+// for that head — and the branch's open pull requests as none, which is what the per-issue read
+// lists for an issue whose record holds none open. Its GraphQL endpoint answers a batch's query of
+// pull requests by number (the daemon's chunkQuery)
 // with each it serves, as GraphQL spells the same answer and counted as answered, or 503 while any
 // of them is withheld, since GitHub answers a query whole or not at all; every other query it
 // answers as knowing no pull request. It also answers what a launch
@@ -873,12 +902,12 @@ func (g *mergeWaitGitHub) answer(w http.ResponseWriter, path string) bool {
 		// request: GitHub holds none open on the branch, so that read applies no opened.
 		g.write(w, []any{})
 		return true
+	case "/collaborators/" + mergeWaitPerson + "/permission":
+		g.write(w, map[string]any{"permission": "write", "user": map[string]string{"login": mergeWaitPerson, "type": "User"}})
+		return true
 	}
 	for number, pull := range g.pulls {
 		switch rest {
-		case fmt.Sprintf("/pulls/%d/reviews", number):
-			g.write(w, []any{})
-			return true
 		case fmt.Sprintf("/pulls/%d", number):
 			if pull.withheld {
 				pull.refused++

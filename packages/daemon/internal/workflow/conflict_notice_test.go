@@ -115,11 +115,11 @@ func TestDroppingAMergeRequestTellsTheImplementerOfTheConflict(t *testing.T) {
 	}
 	assertRoleMessages(t, pool, key, nil)
 
-	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.PullRequestReview{
-		Repo: pr.Repo, Number: pr.Number, ID: 1, State: "changes_requested", CommitID: conflictHead,
-		Author: testReviewApp, Body: reviewBody("fix the defect in the change", conflictHead),
-		SubmittedAt: firstConflictRead.Add(2 * time.Minute),
+	// The reviewer's changes, its verdict sent with a completion naming a handoff record written
+	// since its technical review, ends the round.
+	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.HandoffComplete{
+		Generation: 1, Issue: key, Role: claim.RoleReviewer, Claim: reviewClaim, Verdict: "changes",
+		Commit: conflictHead, Summary: "fix the defect in the change", HandoffRecord: "review-2", HandoffVersion: 1,
 	})
 	if got := issuePhase(t, pool); got != phase.Implementing {
 		t.Fatalf("phase after requesting changes = %s, want implementing", got)

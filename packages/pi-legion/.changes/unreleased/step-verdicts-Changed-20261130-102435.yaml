@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The `legion` tool's `handoff_complete` takes the reviewer's `approve` or `changes` beside the
+  tester's `pass` or `fail`, and refuses either of the reviewer's words on a production check
+  report. `review_verdict` (verdict, commit, summary) sends a review step's verdict on a head that
+  moved after that step passed: the reviewer's, and the owning architect's after its acceptance,
+  which names in `issue` the issue it accepted; every other role is refused it before a grant is
+  minted. `sign_off` requires `commit`, the head the architect accepts, and an architect's
+  `request_backward_move` requires `commit`, the head it sends back; a phase worker's move names
+  none. Each needs a daemon at daemon API contract entry 20261130095336 (step-verdicts).
+time: 2026-11-30T10:24:35Z
+custom:
+    Issue: step-verdicts

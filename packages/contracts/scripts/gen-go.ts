@@ -4,6 +4,8 @@ import { dirname, relative, resolve } from "node:path";
 import { AGENT_STREAM_SUBJECT_PREFIX } from "../src/agent-stream";
 import {
   BROKER_REQUEST_REASON_MAX,
+  CHECK_CI_CASES_ENDED,
+  CHECK_CI_CASES_NOT_ENDED,
   DEFAULT_ISSUE_PAGE_LIMIT,
   DEFAULT_THREAD_PAGE_LIMIT,
   DELETED_POST_DELIVERY_ERROR,
@@ -673,6 +675,20 @@ const DispatchEventBodyMax = ${DISPATCH_EVENT_BODY_MAX}
 // fill's inventory test (internal/dispatch/textversions) does, learns of a new type from it.
 var DispatchEventTypes = []string{
 ${DISPATCH_EVENT_TYPES.map((type) => `\t${JSON.stringify(type)},`).join("\n")}
+}
+
+// CheckCICasesEnded and CheckCICasesNotEnded are the cases a check.state_changed of a check a CI
+// job runs may name in ci_case: where the job ended at the head, a conclusion GitHub wrote or
+// job_recorded; and where it has not ended, or its end could not be read. Generated from
+// CHECK_CI_CASES_ENDED and CHECK_CI_CASES_NOT_ENDED in packages/contracts, the lists the event's
+// schema closes ci_case to, so a Go reader holds the same lists; github.com/sjawhar/envoy/cicase
+// gives them to a module outside envoy.
+var CheckCICasesEnded = []string{
+${CHECK_CI_CASES_ENDED.map((ciCase) => `\t${JSON.stringify(ciCase)},`).join("\n")}
+}
+
+var CheckCICasesNotEnded = []string{
+${CHECK_CI_CASES_NOT_ENDED.map((ciCase) => `\t${JSON.stringify(ciCase)},`).join("\n")}
 }
 
 // DispatchSignInScopes are the Dispatch scopes a person may approve for a Dispatch sign-in, in the

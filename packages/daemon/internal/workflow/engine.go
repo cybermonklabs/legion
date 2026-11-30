@@ -88,13 +88,12 @@ type Config struct {
 	DefaultSteps []plan.Step
 	Clock        func() time.Time
 	// ReviewAppLogin is the review App's bot login (<slug>[bot]) from its boot token lease. A review
-	// it submits is the reviewer's own only when its Legion footer also names the session the
-	// reviewer's claim records (byReviewer), and only then does it decide a round whatever GitHub
-	// gives its bot account (DecidesRound) or answer a round the reviewer left undecided
-	// (reviewersAnswer); while that claim records no session, it waits (RefusedWhileNoSession). A
-	// push by it is recorded as the review App's (record.ClassifiedPush.ByReviewApp). Empty matches
-	// no one. A workflow boot never leaves it empty: it refuses a review App that names no login
-	// (daemon.appLoginsAtBoot).
+	// it submits decides no round (RefusesRound): the agent of a review step sends its verdict to
+	// the daemon with its completion, and the reviewer still approves the head on GitHub
+	// with the review App's token while the rulesets require an approving review, an approval that
+	// decides nothing. A push by it is recorded as the review App's
+	// (record.ClassifiedPush.ByReviewApp). Empty matches no one. A workflow boot never leaves it
+	// empty: it refuses a review App that names no login (daemon.appLoginsAtBoot).
 	ReviewAppLogin string
 	// Repositories is the daemon's in-memory view of the project's repositories, which the workflow
 	// records an issue's repository and default branch from when it first records the issue.
@@ -143,6 +142,16 @@ type Config struct {
 	// with a ladder of reads (workflowRuntime.queueMergeState); nil asks for none, which is the
 	// API-only daemon and a test that drives the reads itself.
 	ReadMergeState func(issue string)
+	// WriteVerdict is asked, on the commit of a fact that can change the verdict of a head of one
+	// of the project's open pull requests, to write the required check legion-verdict on that head
+	// (askVerdictWrite): a review step's verdict, with the reviewer's completion of reviewing, the
+	// verdict past review (reviewVerdict) and the owner's sign_off or move back out of accepting
+	// (recordAcceptance), and a check state Dispatch published at the pull request's head
+	// (checkState). It is registered before the same fact's ReadMergeState, and commit hooks run
+	// in order, so the daemon holds the merge-state read until the write ends (the daemon's
+	// queueVerdictWrite and verdictWriter.await). Nil asks for none, which is the API-only daemon
+	// and a test that reads no check.
+	WriteVerdict func(issue, repo string, number int, head string)
 	// ReadBaseMergeStates is asked, on the commit of a push to base of repo (basePush), to read
 	// GitHub's merge state for the open pull requests of active issues on that base, by issue.
 	// The issues are named
@@ -319,6 +328,10 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.dispatchAskRestored(ctx, tx, fact)
 	case intake.HandoffComplete:
 		return e.handoff(ctx, tx, fact)
+	case intake.ReviewVerdict:
+		return e.reviewVerdict(ctx, tx, fact)
+	case intake.DispatchCheckState:
+		return e.checkState(ctx, tx, fact)
 	case intake.PullRequestOpened:
 		return e.pullRequestOpened(ctx, tx, fact)
 	case intake.PullRequestSynchronized:
@@ -473,20 +486,21 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if issue.Outdates(record.EventSeq, fact.Seq) {
 		return intake.Result{}, nil
 	}
-	// The daemon has seen the issue move (record.Issue.MovedAt). This is the first of the eleven
+	// The daemon has seen the issue move (record.Issue.MovedAt). This is the first of the twelve
 	// points that write that mark, and the rule every one of them follows is written here.
 	//
 	// The mark is written where the record changes, never from a list of fact kinds. A list would
 	// silently miss a kind a later change adds — the mark would stop being written for it, with
 	// nothing failing to say so — and three of the six movements are no fact of their own anyway:
 	// a phase change, a start and a recorded handoff are consequences several different facts
-	// reach. So each site sits at the write it is about. Nine are in this package: this one, the
+	// reach. So each site sits at the write it is about. Ten are in this package: this one, the
 	// Dispatch event of the issue; the pull request's row (Engine.putPullRequest); the phase
 	// write (Engine.transition and Engine.retryPhase); the hold a failed claim writes
 	// (Engine.claimFailed); the handoff's phase row and the completion that records it
-	// (Engine.handoff); the wait on a person a root enters (enterAwaiting); the resume of a root
-	// a person answered, which starts its architect again (ResumeAwaitedRoot, for the promotion
-	// that answers the wait and for the root told in place alike); and the start (StartOrOwe).
+	// (Engine.handoff); a review step's verdict past review (Engine.reviewVerdict); the wait on a
+	// person a root enters (enterAwaiting); the resume of a root a person answered, which starts
+	// its architect again (ResumeAwaitedRoot, for the promotion that answers the wait and for the
+	// root told in place alike); and the start (StartOrOwe).
 	//
 	// The other two are the admission pass's own writes of a phase and of a start, which no
 	// fact of the issue carries and which this package therefore never sees: the re-admission
@@ -1225,13 +1239,42 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	if refusal := planRatingRefusal(fact, current && issue.Phase == phase.Retro, reported); refusal != nil {
 		return intake.Result{Refusal: refusal, Unspent: true}, nil
 	}
+	// A review step's verdict is taken only from the claim its step record names
+	// (stepCallerRefusal), judged before anything is written, and left unspent so the same
+	// completion applies once the record names its claim.
+	if current && fact.Verdict != "" {
+		if refusal, err := e.stepCallerRefusal(ctx, tx, *issue, fact.Claim, "completion"); err != nil || refusal != nil {
+			return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
+		}
+	}
 	// The round as the completion found it is what a notice is deduped against (settleRound): a
 	// round already stuck at this head before the completion was told then, and the completion
 	// adds nothing to it; a round the completion itself leaves stuck - one it completed with no
-	// decision, or with an approval of other code - was not stuck before it, and is told.
+	// verdict, or with an approval of other code - was not stuck before it, and is told.
 	found := e.reviewRound(*issue, row, pr)
 	row.Claim, row.HandoffCommit, row.Verdict, row.Summary, row.CompletedAt = fact.Claim, fact.Commit, fact.Verdict, fact.Summary, e.now()
 	row.HandoffRecord, row.HandoffVersion = fact.HandoffRecord, fact.HandoffVersion
+	// The reviewer's verdict is the round's decision (decisionOf): approve or changes at the commit
+	// it names. That commit is also the code the reviewer read, which the task of its next
+	// round names (record.PhaseRow.ReviewedHead), while the row holds the task of the entry that
+	// stands: a row a new generation's clear emptied, or one the entry upgrade filled with no task,
+	// keeps its commit until the next entry's start, so the first review of a re-admitted tree reads
+	// the whole change. Only a completion of reviewing while the round is open writes either: one the
+	// issue has left moves nothing (leftItsPhase), and its round was ended by something else. The
+	// verdict is recorded as its review step's at that head too (recordStepVerdict), which the writer
+	// of legion-verdict reads and no person's review of the round overwrites. Only a completion at
+	// the head the record holds asks for that write (askMergeState).
+	if current && issue.Phase == phase.Reviewing && fact.Role == claim.RoleReviewer {
+		if decision := decisionOf(fact); decision != nil {
+			row.Decision = decision
+			if row.EntryTask != "" {
+				row.ReviewedHead = fact.Commit
+			}
+			if err := e.recordStepVerdict(ctx, tx, *issue, pr, phase.Reviewing, fact.Claim, fact.Verdict, fact.Commit); err != nil {
+				return intake.Result{}, err
+			}
+		}
+	}
 	if current && e.technicalReviewReadOwed(*issue, row, pr) {
 		decision := reviewDecisionCopy(row.Decision)
 		decision.DeferredStuck = &record.DeferredReviewStuck{Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA,
@@ -2690,6 +2733,18 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	if lingers {
 		return refusedLingering(*issue, fmt.Sprintf("the %s's backward move to %s", fact.Requester, fact.To)), nil
 	}
+	// The owner's move back from accepting is its acceptance's changes at the head it names
+	// (recordAcceptance), from the issue's own architect or one above that owns it, which the owner
+	// rule above has judged (ArchitectRequest), and only at the pull request's current head
+	// (acceptanceHeadRefusal).
+	if fact.Requester == claim.RoleArchitect {
+		if refusal := acceptanceHeadRefusal(*issue, pr, "request_backward_move", fact.Commit); refusal != nil {
+			return *refusal, nil
+		}
+		if err := e.recordAcceptance(ctx, tx, *issue, fact.By, store.VerdictChanges, pr, fact.Commit); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	row, err := e.phaseRow(ctx, tx, issue.Key, fact.Requester)
 	if err != nil {
 		return intake.Result{}, err
@@ -2932,7 +2987,10 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 // on the phases row of the role of the step before accepting, with the pull request. An issue with
 // no plan rows walks today's line, where that step is the review, so its retro is told the
 // review's handoff, as the approval told it before acceptance existed. Outside accepting it
-// changes nothing and says so.
+// changes nothing and says so. It is the acceptance step's verdict, approve at the head it names,
+// taken from the issue's own architect or one above that owns it, which the owner rule judges
+// (ArchitectRequest, record.ArchitectAbove), and only at the pull request's current head
+// (acceptanceHeadRefusal).
 //
 // It is refused while any issue beneath the one being accepted is still in the workflow
 // (OpenBeneath), with SIGNOFF_CHILD_IN_WORKFLOW naming them, since a parent is accepted only once
@@ -2995,6 +3053,14 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	}
 	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
+		return intake.Result{}, err
+	}
+	// The sign-off is the owner's acceptance's approve at the head it names (recordAcceptance), and
+	// only at the pull request's current head (acceptanceHeadRefusal).
+	if refusal := acceptanceHeadRefusal(*issue, pr, "sign_off", fact.Commit); refusal != nil {
+		return *refusal, nil
+	}
+	if err := e.recordAcceptance(ctx, tx, *issue, fact.By, store.VerdictApprove, pr, fact.Commit); err != nil {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.transition(ctx, tx, *issue, TriggerSignOff, "", report, pr, "")

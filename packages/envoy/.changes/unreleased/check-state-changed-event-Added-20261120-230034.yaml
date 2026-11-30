@@ -1,0 +1,28 @@
+kind: Added
+body: |-
+    `model.CheckStateChangedEventPayload` is the payload of the new event `check.state_changed`
+    (`model.CheckStateChangedEventType`), for the system actor `dispatch-check-states`
+    (`model.CheckStatesActor`) to write on a check's issue, so the event reaches no inbox. No
+    writer appends it. It holds the state of one `before_merge` check at one head, an open head or
+    one an open pull request has left, with its reason, or, in the set form where `check`,
+    `check_version` and `state` are null, a head's set of checks alone. Each list it holds is
+    written `[]` when a writer leaves it unset, never `null`.
+    `TestCheckStateChangedEventPayloadGolden` writes both forms to
+    `packages/contracts/fixtures/dispatch-events/check-state-changed.json` (`UPDATE_GOLDEN=1`),
+    which the contracts' schema reads. `model.HandoffSummary` gains the optional
+    `check_states_serial`, which no route or column sets, so every handoff omits it. The payload's
+    `ci_case` is one of a closed list, which its `enum` tag names and
+    `TestTheCICaseTagIsContractsList` holds to the generated `contracts.CheckCICasesEnded` and
+    `contracts.CheckCICasesNotEnded`. The new package `github.com/sjawhar/envoy/cicase` gives a
+    caller outside the module the two lists (`Ended`, `NotEnded`, `Known`). The keyword fill
+    counts `check.state_changed` among the types that change no searchable text.
+    The Dispatch page lists the event in an issue's log (`Check k1 reads no (a fail counts) at
+    <head> of acme/widgets#70`; with the CI case of a check CI proves, `Check k1 reads no (no
+    result counts; its CI run has not completed) at …`; the set form `Head <head> of
+    acme/widgets#70 has the checks k1, k2`) and in its Activity tab, each reason and CI case in
+    words, and refreshes the results of the check's issue when one arrives. The issue page's
+    history leaves the event out, as it does a check's results, and the issue log and the
+    Activity tab keep its line.
+time: 2026-11-20T23:00:34Z
+custom:
+    Issue: check-state-changed-event

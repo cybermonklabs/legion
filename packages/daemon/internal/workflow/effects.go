@@ -466,7 +466,13 @@ func (e *Engine) suspend(ctx context.Context, tx pgx.Tx, issue record.Issue, rol
 
 // testerVerdictLabel labels the tester's verdict a started worker's task carries. The reviewer's
 // prompt names it as the tester's result rather than its own (prompts/go/reviewer.md).
-const testerVerdictLabel = "Tester's verdict"
+// reviewerVerdictLabel labels the reviewer's, approve or changes, which the task of the worker a
+// round the reviewer decided starts carries: the implementer sent back on the reviewer's changes
+// reads it as the reviewer's, never as a tester's result.
+const (
+	testerVerdictLabel   = "Tester's verdict"
+	reviewerVerdictLabel = "Reviewer's verdict"
+)
 
 // start starts what a move of issue into the phase it now stands in starts, from being the phase
 // the move left. Its two callers are the transition and the return out of awaiting_children
@@ -663,7 +669,7 @@ func childArchitectStart(issue record.Issue) record.SuperviseRequest {
 // text the entry was raised with, which it leaves as the transition wrote it, or empty where a
 // generation's clear emptied it (record.PhaseRow.EntryTask): that text is what a claim behind the
 // entry is sent again (sendOwedEntry), and the reviewer's round reads it (namingTheReviewRound,
-// reviewedCommitStays). The given task keeps the retry's task on the record once the outbox row
+// and the reviewer's verdict in handoff). The given task keeps the retry's task on the record once the outbox row
 // and the claim's pending delivery that carried it are gone, so the admission pass's stop of a
 // parent whose start has not reached its worker, or whose worker is in the middle of its phase,
 // holds it, after the turn that took it has ended too (entryWork, StopForChildren). The start
@@ -1274,8 +1280,8 @@ func (e *Engine) EnterArchitect(ctx context.Context, tx pgx.Tx, root record.Issu
 // text before the colon of one of the task's lines. Every line of the task is built from its
 // label here, and TestEachTaskLabelIsALineTheTaskWrites holds each label's text, so a label renamed
 // here alone fails there.
-// testerVerdictLabel, above, and reviewround's CommitLabel and EntryLabel are three more, tied by
-// tests of their own.
+// testerVerdictLabel and reviewerVerdictLabel, above, and reviewround's CommitLabel and EntryLabel
+// are four more, tied by tests of their own.
 const (
 	phaseLabel       = "Phase"
 	workingCopyLabel = "Working copy"
@@ -1304,10 +1310,10 @@ const (
 // later version names. A commit is named, as `Handoff commit:`, whenever the completion reported
 // one: the head the planner's, the implementer's, the tester's or the reviewer's record names, and
 // the commit retro and the merger stand on.
-// A handoff's verdict is always the tester's, since the daemon accepts one from no other role on
-// a phase completion (api/handoff.go, VERDICT_ROLE_FORBIDDEN; the implementer's check report is no
-// phase completion and starts nobody), so the line names the tester: the reviewer it starts on a
-// pass reads it as the tester's report, never as a field of its own completion.
+// A handoff's verdict is the tester's pass or fail, or the reviewer's approve or changes, the two
+// roles whose phase completion carries one (api/handoff.go), and the line names whose it is: the
+// reviewer a tester's pass starts reads it as the tester's report, never as a field of its own
+// completion, and the implementer the reviewer's changes sends back reads it as the reviewer's.
 //
 // A merger started in merging at the head a merge forward left (mergedForwardHead) is told that
 // this head is the one it merges once the checks the repository requires pass, with no new review.
@@ -1339,7 +1345,11 @@ func task(issue record.Issue, at Standing, handoff record.PhaseRow, pr *record.P
 		}
 	}
 	if handoff.Verdict != "" {
-		text += " " + testerVerdictLabel + ": " + handoff.Verdict + "."
+		label := testerVerdictLabel
+		if handoff.Role == claim.RoleReviewer {
+			label = reviewerVerdictLabel
+		}
+		text += " " + label + ": " + handoff.Verdict + "."
 	}
 	if pr != nil && pr.Number != 0 {
 		text += fmt.Sprintf(" %s: #%d.", pullRequestLabel, pr.Number)

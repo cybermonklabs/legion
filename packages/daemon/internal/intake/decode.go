@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -670,9 +671,68 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			return nil, nil
 		}
 		return DispatchClaim{Key: event.IssueKey, Seq: event.Seq, ClaimedBy: holder}, nil
+	case "check.state_changed":
+		return decodeCheckState(event)
 	default:
 		return nil, nil
 	}
+}
+
+// commitHead is the shape of a head a check.state_changed names: a full Git commit id, 40
+// lowercase hex digits, as Dispatch stores a pull request's head.
+var commitHead = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// decodeCheckState decodes a check.state_changed of the issue it is appended on (Dispatch's
+// model.CheckStateChangedEventPayload) into the fact the workflow keeps as the newest state of a
+// check at a head, and moves nothing by. A payload of another issue, with no repository, a head
+// that is no full commit id, a state outside `yes`, `no` and `unknown`, a CI case outside the
+// closed list (cicase.Known), a check with no state or a state of no check cannot be kept as a
+// state, so each is an error and the consumer terminates the event as poison: a fact the workflow
+// cannot read must not pass in silence, as a nil fact would. The payload's pull requests, check
+// version and serial are not read.
+func decodeCheckState(event dispatchEvent) (Fact, error) {
+	var payload struct {
+		Issue  string   `json:"issue"`
+		Repo   string   `json:"repo"`
+		Head   string   `json:"head"`
+		Checks []string `json:"checks"`
+		Check  *string  `json:"check"`
+		State  *string  `json:"state"`
+		Reason string   `json:"reason"`
+		Roles  []string `json:"roles"`
+		CICase string   `json:"ci_case"`
+	}
+	if err := json.Unmarshal(event.Payload, &payload); err != nil {
+		return nil, fmt.Errorf("decode Dispatch check.state_changed payload: %w", err)
+	}
+	switch {
+	case payload.Issue != event.IssueKey:
+		return nil, fmt.Errorf("Dispatch check.state_changed payload issue %q disagrees with event issue_key %s", payload.Issue, event.IssueKey)
+	case payload.Repo == "":
+		return nil, fmt.Errorf("Dispatch check.state_changed payload has no repo")
+	case !commitHead.MatchString(payload.Head):
+		return nil, fmt.Errorf("Dispatch check.state_changed payload head %q is not 40 lowercase hex digits", payload.Head)
+	case !cicase.Known(payload.CICase):
+		return nil, fmt.Errorf("Dispatch check.state_changed payload ci_case %q is no case the event's schema accepts", payload.CICase)
+	}
+	fact := DispatchCheckState{Key: event.IssueKey, Mark: event.mark(), Repo: payload.Repo, Head: payload.Head,
+		Checks: payload.Checks, Reason: payload.Reason, Roles: payload.Roles, CICase: payload.CICase}
+	if payload.Check == nil {
+		if payload.State != nil {
+			return nil, fmt.Errorf("Dispatch check.state_changed payload has state %q of no check", *payload.State)
+		}
+		return fact, nil
+	}
+	if payload.State == nil {
+		return nil, fmt.Errorf("Dispatch check.state_changed payload has no state of check %q", *payload.Check)
+	}
+	switch *payload.State {
+	case "yes", "no", "unknown":
+	default:
+		return nil, fmt.Errorf("Dispatch check.state_changed payload state %q is not yes, no or unknown", *payload.State)
+	}
+	fact.Check, fact.State = *payload.Check, *payload.State
+	return fact, nil
 }
 
 // issueEventClaim reads an issue event's claim, `<kind>:<id>`, "" for null, and whether the event
@@ -1061,7 +1121,6 @@ func decodeReview(repository ghrepo.Repository, raw map[string]json.RawMessage) 
 	headSHA, _ := rawString(raw, "head_sha")
 	author, _ := rawString(raw, "author")
 	body, _ := rawString(raw, "body")
-	bodyTruncated, _ := rawString(raw, "body_truncated")
 	// The listener carries GitHub's review id as a decimal string; one that predates it carries
 	// none, and the review is then ordered by when it is processed.
 	var id int64
@@ -1087,7 +1146,7 @@ func decodeReview(repository ghrepo.Repository, raw map[string]json.RawMessage) 
 		unread = append(unread, fmt.Sprintf("submitted_at %s is not an RFC 3339 time", raw["submitted_at"]))
 	}
 	return PullRequestReview{Repo: repository.String(), Number: number, ID: id, SubmittedAt: submittedAt, State: strings.ToLower(state),
-		CommitID: commitID, HeadSHA: headSHA, Author: author, Body: body, BodyTruncated: bodyTruncated == "true"}, unread, nil
+		CommitID: commitID, HeadSHA: headSHA, Author: author, Body: body}, unread, nil
 }
 
 // decodePush decodes a push to a branch: to an issue's branch (claim.BranchIssue) it is the Push

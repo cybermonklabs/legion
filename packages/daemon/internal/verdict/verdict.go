@@ -7,21 +7,26 @@
 // ci_reviewer, the side reviewer's verdict where the entry takes side reviews, or a person's
 // approval. A person is an account of type User with write access to the repository.
 //
-// On a head a Legion issue owns, only the steps of the task's plan can pass the head, and no
-// approval of anyone's is a verdict there. No step is read, so such a head never concludes
-// success. A refusal still holds on it.
+// On a head a Legion issue owns, the verdict follows the checks of the task and the steps of its
+// plan (Steps): the head concludes success only when each check of the task reads yes at that
+// head, whatever steps the plan names, and every review step's agent approved that head, so every
+// testing step passed there too. A review step's verdict is of the run that gave it: a new run of
+// the issue has none until its own steps give them. Each is read at the head alone, so a step's
+// pass at an earlier commit counts at no later head; the daemon reads no diff and no maker of a
+// commit. No approval of anyone's is a verdict on such a head.
 //
-// A refusal at a head beats every approval there: the CI reviewer's request for changes, the side
-// reviewer's changes, or a person's last review at the head asking for changes. A person's refusal
-// stands on every kind of head until that person approves the same head, and a comment lifts
-// nothing. A head that holds no verdict and no refusal concludes nothing, and nothing is written on
-// it, so it cannot merge.
+// A refusal at a head beats every approval there: a check of the task reading no, a review step's
+// changes, the CI reviewer's request for changes, the side reviewer's changes, or a person's last
+// review at the head asking for changes. A person's refusal stands on every kind of head until
+// that person approves the same head, and a comment lifts nothing. A head that holds no verdict
+// and no refusal concludes nothing, and nothing is written on it, so it cannot merge.
 package verdict
 
 import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -49,13 +54,35 @@ const (
 	StateDismissed        = "dismissed"
 )
 
-// Word is the side reviewer's verdict on a head, the reviewer a controller named.
+// The states of a check at a head, as Dispatch publishes them (check.state_changed): a testing
+// step passes on yes alone, fails on no, and waits on any other.
+const (
+	StateYes     = "yes"
+	StateNo      = "no"
+	StateUnknown = "unknown"
+)
+
+// Word is a review step's verdict on a head, its agent's, or the side reviewer's a controller
+// named. The store records it as it is (store.VerdictWord).
 type Word string
 
 const (
 	ReviewerApprove Word = "approve"
 	ReviewerChanges Word = "changes"
 )
+
+// Step is one step of the task's plan on a Legion head, as the writer reads it at Inputs.Head: its
+// type (plan.Type) and, for a step of the type review, its agent's verdict at the head, "" for
+// none.
+type Step struct {
+	Type    plan.Type
+	Verdict Word
+}
+
+// Check is the state of one check of the head's set at the head, "" where the daemon holds none.
+type Check struct {
+	Name, State string
+}
 
 // Review is one review of the pull request, delivered by webhook or read by the writers' sweep: the
 // head it read, its author, whether its author is a person (an account of type User with write
@@ -75,8 +102,16 @@ type Inputs struct {
 	// Head is the commit decided.
 	Head string
 	// Legion is whether a Legion issue owns the head (a legion/<KEY> head, or a task branch
-	// legion/<KEY>.<slug>), of this daemon's project or another's.
+	// legion/<KEY>.<slug>), of this daemon's project or another's. Steps and Checks are that
+	// issue's where this daemon's project holds it, and read on no other head.
 	Legion bool
+	// Steps are the steps of the task's plan, in its order: none for another project's issue,
+	// whose steps this daemon holds none of.
+	Steps []Step
+	// Checks is each check of the task's set with its state at the head, nil where the daemon holds
+	// no set there. Each must read yes at the head, whatever steps the plan names, and a testing step
+	// passes at a head when they all do: they are the issue's at the head, not one step's.
+	Checks []Check
 	// CIReviewer is the bot login the repository's entry names as its ci_reviewer, "" for none.
 	CIReviewer string
 	// SideReviews is whether the entry takes side reviews, and Side the side reviewer's verdict at
@@ -97,9 +132,11 @@ func Decide(in Inputs) Conclusion {
 	ci := ciReviewerAt(in)
 	refused = refused || ci == StateChangesRequested
 	if in.Legion {
-		// No approval is a verdict on a Legion head: only the steps of its task's plan are, and none
-		// of them is read.
-		approved = false
+		// No approval of anyone's is a verdict on a Legion head: only its checks and the steps of
+		// its task's plan are (stepsAt).
+		var failed bool
+		failed, approved = stepsAt(in)
+		refused = refused || failed
 	} else {
 		approved = approved || ci == StateApproved
 		if in.SideReviews {
@@ -114,6 +151,54 @@ func Decide(in Inputs) Conclusion {
 		return Success
 	}
 	return None
+}
+
+// stepsAt is what the checks and the review steps of a Legion head say at the head: failed where a
+// check of the task reads no there, whatever steps the plan names, or a review step's agent asked
+// for changes there; passed where every step passed there (StepsPassed).
+func stepsAt(in Inputs) (failed, passed bool) {
+	failed = in.checkReads(StateNo)
+	for _, step := range in.Steps {
+		failed = failed || step.Type == plan.TypeReview && step.Verdict == ReviewerChanges
+	}
+	return failed, StepsPassed(in)
+}
+
+// StepsPassed is whether every testing and review step of a Legion head's plan passed at the head:
+// each check of the task reads yes there, whatever steps the plan names, so every testing step
+// passed there too, and every review step's agent approved the head. A head where the daemon holds
+// no set of checks has not passed, and nor has a head no Legion issue owns, which has no such
+// steps.
+func StepsPassed(in Inputs) bool {
+	if !in.Legion || in.Checks == nil || !in.everyCheckYes() {
+		return false
+	}
+	for _, step := range in.Steps {
+		if step.Type == plan.TypeReview && step.Verdict != ReviewerApprove {
+			return false
+		}
+	}
+	return true
+}
+
+// everyCheckYes is whether each check of the head's set reads yes at the head: an empty set does.
+func (in Inputs) everyCheckYes() bool {
+	for _, check := range in.Checks {
+		if check.State != StateYes {
+			return false
+		}
+	}
+	return true
+}
+
+// checkReads is whether a check of the head's set reads state at the head.
+func (in Inputs) checkReads(state string) bool {
+	for _, check := range in.Checks {
+		if check.State == state {
+			return true
+		}
+	}
+	return false
 }
 
 // personsAt is whether a person's last deciding review at the head refuses it, and whether one

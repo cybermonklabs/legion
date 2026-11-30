@@ -1,0 +1,49 @@
+-- 20261126110300_check_states.up.sql — the daemon keeps the newest state of each before_merge
+-- check at each head of an issue, and each head's set of checks, from Dispatch's
+-- check.state_changed (intake.DispatchCheckState).
+--
+-- check_states holds one row for each issue, repository, head and check: the check's state (yes,
+-- no or unknown), why it is not yes, the roles whose pass counts there and the ci.case of a check
+-- CI proves (record.CheckState). check_state_sets holds one row for each issue, repository and
+-- head: the head's whole set of checks, empty for a head with no check. Each row keeps dispatch_seq,
+-- the sequence of the event that wrote it in the issue's Dispatch event log, and a write at a lower
+-- sequence changes nothing (record.Store.PutCheckState, PutCheckSet), so an event delivered late,
+-- behind a newer one, never takes a state back. Nothing deletes a row of either table.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only and no
+-- .down.sql file exists. The release before this one names neither table, so a rollback to it
+-- needs no step. The way back below, run with this release's daemon stopped and before the
+-- release before starts, drops both tables and deletes this migration's version row:
+--
+--   PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 <<'SQL'
+--   begin;
+--   drop table if exists check_states;
+--   drop table if exists check_state_sets;
+--   delete from schema_version where version = 20261126110300;
+--   commit;
+--   SQL
+--
+-- The drops and the delete of this migration's row go together, and are owed to the roll-forward
+-- rather than to the release before, which needs none of them. With the tables gone and the row
+-- deleted, store.apply finds no row of this version and runs this file again, which creates the
+-- tables empty. Without the way back, the rows this release held stand after the roll-forward
+-- while the state events the release before took as no fact are held nowhere; with it, the
+-- roll-forward holds no state, and each state is held again when its next event arrives.
+create table check_states (
+  issue text not null,
+  repo text not null,
+  head text not null,
+  check_id text not null,
+  state text not null check (state in ('yes', 'no', 'unknown')),
+  reason text not null default '',
+  roles text[] not null default '{}',
+  ci_case text not null default '',
+  dispatch_seq bigint not null check (dispatch_seq > 0),
+  primary key (issue, repo, head, check_id));
+create table check_state_sets (
+  issue text not null,
+  repo text not null,
+  head text not null,
+  checks text[] not null default '{}',
+  dispatch_seq bigint not null check (dispatch_seq > 0),
+  primary key (issue, repo, head));

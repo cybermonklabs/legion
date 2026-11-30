@@ -5,6 +5,7 @@ import {
   LEGION_PLAN_RATING_LEAST,
   LEGION_PLAN_RATING_MOST,
   LEGION_PLAN_REASON_MAX,
+  LEGION_REVIEWER_VERDICTS,
   LegionInstant,
   type LegionIssue,
   type LegionPhase,
@@ -49,6 +50,8 @@ export interface ClaimCapability {
  * A phase worker's operations on the daemon's role-local workflow surface, which every host's
  * `legion` tool serves: pi-legion's (`packages/pi-legion/src/tools.ts`, beside the architect's and
  * the controller's operations) and claude-envoy's MCP tool (`packages/claude-envoy/src/legion-tool.ts`).
+ * `review_verdict` is a review step's agent's alone (`REVIEW_STEP_ROLES`), which `executePhaseOp`
+ * holds for every host.
  */
 export const PHASE_OPS = [
   "read_record",
@@ -56,6 +59,7 @@ export const PHASE_OPS = [
   "handoff_complete",
   "request_backward_move",
   "ready_for_update",
+  "review_verdict",
   "read_build",
 ] as const;
 export type PhaseOp = (typeof PHASE_OPS)[number];
@@ -63,6 +67,11 @@ export type PhaseOp = (typeof PHASE_OPS)[number];
 export function isPhaseOp(op: string): op is PhaseOp {
   return (PHASE_OPS as readonly string[]).includes(op);
 }
+
+/** The roles whose claim runs a review step: the reviewer runs the step `reviewer`, and the
+ * architect that owns an issue runs its step `acceptance:owner`, so the owner's acceptance session
+ * is an architect's. `review_verdict` is theirs alone on every host. */
+const REVIEW_STEP_ROLES: readonly LegionRole[] = ["reviewer", "architect"];
 
 function namesCheck(args: Readonly<Record<string, unknown>>): boolean {
   return args["check_opened_at"] !== undefined;
@@ -73,6 +82,16 @@ const requiredString = (op: PhaseOp, field: string) => {
   const message = `${op} requires ${field}`;
   return z.string({ error: message }).refine((value) => value.trim() !== "", { error: message });
 };
+
+/** The issue key `op` may name, as LEGION-208 is: optional, and which issue it may be is the
+ * executor's to hold. */
+const optionalIssue = (op: PhaseOp) =>
+  z.string({ error: `${op}'s issue is an issue key, as LEGION-208 is` }).optional();
+
+/** What `commit` names, in the one description every op that takes it gives, so a host declares
+ * the field once (`phaseOpParameters`). */
+const COMMIT_DESCRIPTION =
+  "The head the call names: review_verdict's, the pull request's current head your verdict is on, and an architect's request_backward_move's, the head it sends back from accepting";
 
 /** A string field `op` requires in the RFC 3339 form the route takes, refused here by the op's
  * own name with message rather than as the request schema's parse failure; a blank one is
@@ -200,9 +219,7 @@ export const PhaseOpArguments = z.discriminatedUnion(
     // reads the issue it works far more often than another, and its own key is one the daemon
     // already told it (its claim), so making it say that key again only refused first calls.
     operation("read_record", {
-      issue: z
-        .string({ error: "read_record's issue is an issue key, as LEGION-208 is" })
-        .optional(),
+      issue: optionalIssue("read_record"),
     }),
     operation("read_release_records", {
       since: windowStart,
@@ -212,12 +229,13 @@ export const PhaseOpArguments = z.discriminatedUnion(
       // A completion is always of the caller's own issue, which the claim names, so the call
       // need not name it. One that names it anyway is taken; one that names another issue is
       // refused in executePhaseOp, before any daemon request.
-      issue: z
-        .string({ error: "handoff_complete's issue is an issue key, as LEGION-208 is" })
-        .optional(),
+      issue: optionalIssue("handoff_complete"),
+      // The tester's pass or fail and the reviewer's approve or changes on a phase completion,
+      // and pass, pending or fail on a production check's report; which role sends which word is
+      // the daemon's to hold (VERDICT_ROLE_FORBIDDEN, REVIEWER_VERDICT_REQUIRED).
       verdict: z
-        .enum(["pass", "pending", "fail"], {
-          error: "handoff_complete's verdict is pass, pending or fail",
+        .enum(["pass", "pending", "fail", ...LEGION_REVIEWER_VERDICTS], {
+          error: "handoff_complete's verdict is pass, pending, fail, approve or changes",
         })
         .optional(),
       wake_at: nextLook.optional(),
@@ -248,9 +266,7 @@ export const PhaseOpArguments = z.discriminatedUnion(
       // (its grant serves its whole tree, and the daemon takes the move only on an issue that
       // architect owns); a phase worker's leaves it out, or names its own. Which is the
       // executor's to hold, by the claim's role.
-      issue: z
-        .string({ error: "request_backward_move's issue is an issue key, as LEGION-208 is" })
-        .optional(),
+      issue: optionalIssue("request_backward_move"),
       to: z.enum(LEGION_PHASE_BACKWARD_TARGETS, {
         error: (issue) =>
           typeof issue.input === "string" && issue.input.trim() !== ""
@@ -258,11 +274,31 @@ export const PhaseOpArguments = z.discriminatedUnion(
             : "request_backward_move requires to",
       }),
       reason: requiredString("request_backward_move", "reason"),
+      // The head an architect sends back from accepting, its acceptance's changes there, which
+      // the daemon takes only at the pull request's current head (VERDICT_HEAD_NOT_CURRENT). A
+      // phase worker's move is no verdict and names none. Which is the executor's to hold, by the
+      // claim's role.
+      commit: z
+        .string({ error: "request_backward_move's commit is the head you send back" })
+        .describe(COMMIT_DESCRIPTION)
+        .optional(),
     }),
     // The signal carries one field of the agent's: the round its update message named, which the
     // daemon takes the answer for and no other. The claim says who answers, and the plugin
     // resolves the branch head it reports.
     operation("ready_for_update", { round: requiredString("ready_for_update", "round") }),
+    // The verdict of a review step's agent on a head its pull request moved to after that step
+    // passed (`LegionReviewVerdictRequest`): the issue an architect accepted, its two words, the
+    // head and its summary. Who may send it, and which issue it names, is the executor's to hold,
+    // by the claim's role.
+    operation("review_verdict", {
+      issue: optionalIssue("review_verdict"),
+      verdict: z.enum(LEGION_REVIEWER_VERDICTS, {
+        error: `review_verdict requires verdict ${LEGION_REVIEWER_VERDICTS.join(" or ")}`,
+      }),
+      commit: requiredString("review_verdict", "commit").describe(COMMIT_DESCRIPTION),
+      summary: requiredString("review_verdict", "summary"),
+    }),
     // `read_build` takes no field: it reports this process's own build and asks the daemon for
     // the contract it states, and names no issue.
     operation("read_build", {}),
@@ -283,35 +319,67 @@ export type PhaseOpField = Exclude<KeysOf<z.input<typeof PhaseOpArguments>>, "op
  * The fields of `PhaseOpArguments` as a host declares them in its `legion` tool's one object
  * schema, where `op` chooses the operation: each field once, optional, built with the host's Zod
  * (`zod`: Oh My Pi's `pi.zod`, whose converter reads only schemas its own Zod built, or
- * claude-envoy's), keyed by name so a host lays them out in the order its schema lists them. A
- * field of a kind this does not map throws, so a new field is mapped on purpose.
+ * claude-envoy's), keyed by name so a host lays them out in the order its schema lists them, and
+ * described as its op describes it. A field more than one op takes is one field: a string stays a
+ * string, and an enum takes every value any of those ops takes (`verdict` is a completion's five
+ * words, two of which are review_verdict's). A field of a kind this does not map throws, and so do
+ * a field two ops declare as two kinds, a field of another kind two ops take, and a field two ops
+ * describe two ways, so a new field is mapped on purpose.
  */
 export function phaseOpParameters(zod: unknown): Record<PhaseOpField, z.ZodType> {
   const api = zodSchemaApi(zod);
-  const fields: Record<string, z.ZodType> = {};
+  // Each op's declaration of each field, unwrapped of its optional, with the description it gives
+  // on either side of that optional, in the order the ops take them.
+  const declarations = new Map<string, { field: z.ZodType; description: string | undefined }[]>();
   for (const option of PhaseOpArguments.options) {
     for (const [name, declared] of Object.entries(option.shape)) {
       if (name === "op") continue;
       const field = declared instanceof z.ZodOptional ? declared.unwrap() : declared;
-      if (field instanceof z.ZodString) fields[name] = api.string().optional();
-      else if (field instanceof z.ZodNumber) {
-        // zod's own readings of the field's checks: whole or not, and its bounds, a side no check
-        // bounds read as an infinity, which the host's number is given no bound for.
-        const { isInt, minValue, maxValue } = field;
-        fields[name] = api
-          .number({
-            int: isInt,
-            ...(minValue !== null && Number.isFinite(minValue) ? { min: minValue } : {}),
-            ...(maxValue !== null && Number.isFinite(maxValue) ? { max: maxValue } : {}),
-          })
-          .optional();
-      } else if (field instanceof z.ZodBoolean) fields[name] = api.boolean().optional();
-      else if (field instanceof z.ZodEnum) {
-        const [first, ...rest] = field.options.map(String);
-        if (first === undefined) throw new Error(`phase op field ${name} has no values`);
-        fields[name] = api.enum([first, ...rest]).optional();
-      } else throw new Error(`phase op field ${name} has a kind phaseOpParameters does not map`);
+      const declaration = { field, description: declared.description ?? field.description };
+      const seen = declarations.get(name);
+      if (seen === undefined) declarations.set(name, [declaration]);
+      else seen.push(declaration);
     }
+  }
+  const fields: Record<string, z.ZodType> = {};
+  for (const [name, declaredBy] of declarations) {
+    const declared = declaredBy.map((each) => each.field);
+    const [field] = declared;
+    if (declared.some((other) => other.constructor !== field?.constructor)) {
+      throw new Error(`phase op field ${name} is of two kinds in two ops`);
+    }
+    if (declared.length > 1 && !(field instanceof z.ZodString || field instanceof z.ZodEnum)) {
+      throw new Error(
+        `phase op field ${name} is taken by two ops, and only a string or an enum is`
+      );
+    }
+    let node: z.ZodType;
+    if (field instanceof z.ZodString) node = api.string();
+    else if (field instanceof z.ZodNumber) {
+      // zod's own readings of the field's checks: whole or not, and its bounds, a side no check
+      // bounds read as an infinity, which the host's number is given no bound for.
+      const { isInt, minValue, maxValue } = field;
+      node = api.number({
+        int: isInt,
+        ...(minValue !== null && Number.isFinite(minValue) ? { min: minValue } : {}),
+        ...(maxValue !== null && Number.isFinite(maxValue) ? { max: maxValue } : {}),
+      });
+    } else if (field instanceof z.ZodBoolean) node = api.boolean();
+    else if (field instanceof z.ZodEnum) {
+      const values = declared.flatMap((each) =>
+        each instanceof z.ZodEnum ? each.options.map(String) : []
+      );
+      const [first, ...rest] = [...new Set(values)];
+      if (first === undefined) throw new Error(`phase op field ${name} has no values`);
+      node = api.enum([first, ...rest]);
+    } else throw new Error(`phase op field ${name} has a kind phaseOpParameters does not map`);
+    const [description, ...others] = [
+      ...new Set(declaredBy.flatMap((each) => each.description ?? [])),
+    ];
+    if (others.length > 0) {
+      throw new Error(`phase op field ${name} is described two ways in two ops`);
+    }
+    fields[name] = (description === undefined ? node : node.describe(description)).optional();
   }
   // Built from the options' shapes, whose keys are exactly `PhaseOpField`.
   const byField = fields as Record<PhaseOpField, z.ZodType>;
@@ -319,8 +387,8 @@ export function phaseOpParameters(zod: unknown): Record<PhaseOpField, z.ZodType>
 }
 
 /** The `legion` tool's sentences on `read_record`, `read_release_records`,
- * `request_backward_move` and `read_build`, which a host whose tool states them passes as
- * `before` and `after` (`legionToolDescription`). */
+ * `request_backward_move`, `review_verdict` and `read_build`, which a host whose tool states them
+ * passes as `before` and `after` (`legionToolDescription`). */
 export const PHASE_OP_SENTENCES = {
   readRecord:
     "read_record returns the record of `issue` from the daemon's record route for that issue, your own issue when you leave `issue` out. " +
@@ -340,9 +408,19 @@ export const PHASE_OP_SENTENCES = {
     "counted as `heldByPause` and left out of those seconds, since its wait measures the pause. A release that suspended no role is woken by " +
     "nothing, so the pod-hours released and the woken share count the releases that suspended a role alone. ",
   requestBackwardMove:
-    "request_backward_move returns an issue to an earlier phase (`to`, `reason`). A phase worker moves its own issue. " +
-    "The architect that owns an issue in accepting moves it, named by `issue`, back to the phase of an earlier step of its task. " +
+    "request_backward_move returns an issue to an earlier phase (`to`, `reason`). A phase worker moves its own issue, and names no `commit`. " +
+    "The architect that owns an issue in accepting moves it, named by `issue`, back to the phase of an earlier step of its task, and names in " +
+    "`commit` the head it sends back. That move is its acceptance's changes at that head, which the daemon takes only at the pull request's " +
+    "current head (VERDICT_HEAD_NOT_CURRENT, changing nothing). " +
     "That move counts no review round: only a review that requests changes counts one. ",
+  reviewVerdict:
+    "When the head of an issue's pull request moves after a review step of the issue's task passed, review_verdict sends that step's " +
+    "verdict on the new head, from the step's agent: the reviewer, or the owning architect on the issue whose acceptance it ran. Send " +
+    "`verdict` approve (the head may merge) or changes (it needs changes), `commit` that head, and `summary`; an architect names in " +
+    "`issue` the issue it accepted, and a reviewer leaves `issue` out. It writes no handoff and ends no phase. The daemon takes it only " +
+    "from such an agent (VERDICT_CALLER_FORBIDDEN), only on an issue it records (ISSUE_NOT_FOUND) that stands past that step " +
+    "(VERDICT_NOT_PAST_REVIEW) in a tree still in the workflow (TREE_LINGERING), and only on the pull request's current head " +
+    "(VERDICT_HEAD_NOT_CURRENT). ",
   readBuild:
     "read_build reports the build this process runs: the plugin package and version the process loaded, and the contract that build speaks. " +
     "It also reports the contract the daemon states on its answer to the health route. " +
@@ -372,8 +450,8 @@ export const STALE_ENTRY_INSTRUCTION =
  * then `handoff_complete`'s contract, then `after`, then where a question for another role goes,
  * `envoyPublish` being the host's name for Envoy's publish tool. `before` and `after` are whole
  * sentences, each ending in a space: the host's sentences on its other operations, and on
- * `read_record`, `read_release_records` and `request_backward_move` when it states them
- * (`PHASE_OP_SENTENCES`).
+ * `read_record`, `read_release_records`, `request_backward_move`, `review_verdict` and
+ * `read_build` when it states them (`PHASE_OP_SENTENCES`).
  */
 export function legionToolDescription(host: {
   readonly envoyPublish: string;
@@ -387,8 +465,14 @@ export function legionToolDescription(host: {
     "the daemon accepts a completion only from the role working the issue's current phase, " +
     "or a role's first completion of the phase it left, which it records and which moves nothing, " +
     "and the checking role's report that gives `check_opened_at` and `look_id`, or the report of the retro Legion runs after the close, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
-    "architect), `verdict` pass|fail from the tester alone on a phase completion (the daemon refuses a verdict from " +
-    "any other role there) and pass|pending|fail on a production check report (pending: production does not carry the merge " +
+    "architect), `verdict` on a phase completion is the tester's pass|fail and the reviewer's approve|changes (approve: the head you " +
+    "reviewed may merge; changes: it needs changes), on the head your record names, which the call reports as `commit`. The daemon " +
+    "refuses a reviewer's verdict that is another word (REVIEWER_VERDICT_REQUIRED) or names no head (VERDICT_COMMIT_REQUIRED); a reviewer's " +
+    "completion with no verdict is its technical handoff at a confirmed conflict, which decides no round. The daemon " +
+    "takes a review step's verdict only from the claim its step record names (VERDICT_CALLER_FORBIDDEN), and refuses a verdict on a phase " +
+    "completion from any other role (VERDICT_ROLE_FORBIDDEN). The architect that owns an issue, its own or one above it, runs its acceptance step and completes no " +
+    "phase: its sign_off is its approve, and its move of the issue back to an earlier phase is its changes. `verdict` is " +
+    "pass|pending|fail on a production check report (pending: production does not carry the merge " +
     "yet, or carries it with a requirement only the deploy can show still unobserved and a look still to follow; on the check's last look, only for an issue with no such requirement). " +
     "A tester's fail may name `return_to`, the place of a step of the task its issue runs, 1 for its first: the step the task goes back " +
     "to; without it, the task goes back to the first implementation step before the step that failed. Only a completion with the verdict " +
@@ -528,6 +612,26 @@ async function recordFrom(daemon: LegionDaemonClient, issue: string): Promise<Le
   return record;
 }
 
+/** The issue a call of `op` sends, by the claim's role. An architect's grant serves its whole
+ * tree, so its call names the issue it acts on, which is sent. A phase worker's grant names its own
+ * issue, the only one it acts on, so its call leaves `issue` out or names that one, and none is
+ * sent; one naming another issue is refused here in `otherIssue`'s words, as the daemon would
+ * refuse it (ISSUE_NOT_GRANTS). */
+function issueToSend(
+  op: "request_backward_move" | "review_verdict",
+  claim: ClaimCapability,
+  named: string | undefined,
+  otherIssue: (named: string) => string
+): string | undefined {
+  const issue = named?.trim() ?? "";
+  if (claim.role === "architect") {
+    if (issue === "") throw new Error(`${op} requires issue`);
+    return issue;
+  }
+  if (issue !== "" && issue !== claim.issue) throw new Error(otherIssue(issue));
+  return undefined;
+}
+
 const ROOT_COMPLETION_REFUSAL =
   "handoff_complete is not available to a root architect session, which runs no phase";
 
@@ -589,14 +693,16 @@ export async function readBuild(runtime: {
  * Runs one phase op and answers its JSON result: `{ record }` for `read_record`, of the issue it
  * names or of the claim's own when it names none, the window's records and their counts for
  * `read_release_records`, the daemon's answer for `handoff_complete`, `{}` for
- * `request_backward_move`, this process's build and the daemon's stated contract for
- * `read_build`, and `{}` for `ready_for_update`, or `{ note }` when its branch-head lookup
- * failed. A refusal throws before any write, minting nothing and posting nothing: each problem
- * `PhaseOpArguments` finds, joined by `; `, a field the operation does not take named first,
- * then a root architect's completion,
+ * `request_backward_move` and for `review_verdict`, this process's build and the daemon's stated
+ * contract for `read_build`, and `{}` for `ready_for_update`, or `{ note }` when its branch-head
+ * lookup failed. A refusal throws before any write, minting nothing and posting nothing: each
+ * problem `PhaseOpArguments` finds, joined by `; `, a field the operation does not take named
+ * first, then an operation this session's claim may not run (a root architect's completion, and a
+ * `review_verdict` from any claim but a review step's agent's, whichever host runs it),
  * then each problem with the operation's own fields, a lone plan rating or reason, an invalid
- * verdict, a phase call's pending, wake_at or look_id without check_opened_at, a named
- * report's return_to, the issue a completion or move names, or a refused handoff report.
+ * verdict, a reviewer's verdict on a check report, a phase call's pending, wake_at or look_id
+ * without check_opened_at, a named report's return_to, the issue a completion, a move or a verdict
+ * names, a move's commit against the claim's role, or a refused handoff report.
  * A daemon refusal throws its code and sentence. Only check_opened_at selects a look report:
  * it goes straight to the daemon with no record or commit lookup, with the look_id it gives or
  * none. Without it, the tool reads the issue's phase: on a `done` issue, a completion carrying a
@@ -616,17 +722,17 @@ export async function executePhaseOp(
   const issues = parsed.success ? [] : parsed.error.issues;
   const unknownFields = issues.filter((issue) => issue.code === "unrecognized_keys");
   const fieldProblems = issues.filter((issue) => issue.code !== "unrecognized_keys");
-  const rootCompletion =
-    typeof input === "object" &&
-    input !== null &&
-    "op" in input &&
-    input.op === "handoff_complete" &&
-    claim.role === "architect" &&
-    claim.issue === claim.tree;
-  if (rootCompletion) {
-    throw new Error(
-      [...unknownFields.map((issue) => issue.message), ROOT_COMPLETION_REFUSAL].join("; ")
-    );
+  // The op the call names, as a phase op, so the names below are checked against `PhaseOp`.
+  const sent = typeof input === "object" && input !== null && "op" in input ? input.op : undefined;
+  const op = typeof sent === "string" && isPhaseOp(sent) ? sent : undefined;
+  const unavailable =
+    op === "handoff_complete" && claim.role === "architect" && claim.issue === claim.tree
+      ? ROOT_COMPLETION_REFUSAL
+      : op === "review_verdict" && !REVIEW_STEP_ROLES.includes(claim.role)
+        ? `review_verdict is the verdict of a review step's agent, the reviewer or the architect that owns the issue, and this session is the ${claim.role}'s`
+        : undefined;
+  if (unavailable !== undefined) {
+    throw new Error([...unknownFields.map((issue) => issue.message), unavailable].join("; "));
   }
   if (!parsed.success) {
     throw new Error([...unknownFields, ...fieldProblems].map((issue) => issue.message).join("; "));
@@ -689,28 +795,55 @@ export async function executePhaseOp(
       );
     }
     case "request_backward_move": {
-      // An architect's grant serves its whole tree, so its move names the issue it returns from
-      // accepting. A phase worker's grant names its own issue, the only one it may move, so its
-      // request leaves `issue` out; one naming another issue is refused here, as the daemon would
-      // (ISSUE_NOT_GRANTS).
-      let issue: string | undefined;
-      if (claim.role === "architect") {
-        const named = args.issue?.trim() ?? "";
-        if (named === "") {
-          throw new Error("request_backward_move requires issue");
-        }
-        issue = named;
-      } else {
-        const named = args.issue?.trim() ?? "";
-        if (named !== "" && named !== claim.issue) {
-          throw new Error(`a phase worker moves only its own issue ${claim.issue}, not ${named}`);
-        }
+      // An architect's move names the issue it returns from accepting, and a phase worker's leaves
+      // it out (`issueToSend`). The architect's names the head it sends back too, its
+      // acceptance's changes there, and a phase worker's names none. The issue's phase and its
+      // pull request's head are the daemon's record, which this call does not read
+      // (VERDICT_HEAD_NOT_CURRENT).
+      const issue = issueToSend(
+        "request_backward_move",
+        claim,
+        args.issue,
+        (named) => `a phase worker moves only its own issue ${claim.issue}, not ${named}`
+      );
+      const commit = args.commit?.trim() ?? "";
+      if (claim.role === "architect" && commit === "") {
+        throw new Error("request_backward_move requires commit");
+      }
+      if (claim.role !== "architect" && commit !== "") {
+        throw new Error(
+          "a phase worker's request_backward_move names no commit: only the architect that owns an issue in accepting names the head it sends back"
+        );
       }
       await daemon.phaseBackward({
         grantId: await mintClaimGrant(daemon, claim),
         to: args.to,
         reason: args.reason,
         ...(issue === undefined ? {} : { issue }),
+        ...(commit === "" ? {} : { commit }),
+      });
+      return {};
+    }
+    case "review_verdict": {
+      // The verdict of a review step's agent on a head its pull request moved to after that step
+      // passed: no completion and no handoff, so no record is read and no report looked up, and it
+      // ends no phase. The owning architect's names the issue it accepted, and the reviewer's
+      // leaves it out (`issueToSend`). Whether this claim ran a review step of the issue's task
+      // that has passed, the issue stands past it and the head is current is the daemon's to hold
+      // (VERDICT_CALLER_FORBIDDEN, VERDICT_NOT_PAST_REVIEW, VERDICT_HEAD_NOT_CURRENT). Not
+      // retried: each request is a verdict of its own.
+      const issue = issueToSend(
+        "review_verdict",
+        claim,
+        args.issue,
+        (named) => `a reviewer sends its verdict on its own issue ${claim.issue}, not ${named}`
+      );
+      await daemon.reviewVerdict({
+        grantId: await mintClaimGrant(daemon, claim),
+        verdict: args.verdict,
+        commit: args.commit,
+        ...(issue === undefined ? {} : { issue }),
+        summary: args.summary,
       });
       return {};
     }
@@ -930,6 +1063,12 @@ async function completeHandoff(
         "handoff_complete with check_opened_at names a verdict of pass, pending or fail"
       );
     }
+    // approve and changes are the reviewer's verdict on a phase completion, never a look's.
+    if ((LEGION_REVIEWER_VERDICTS as readonly string[]).includes(args.verdict)) {
+      throw new Error(
+        `handoff_complete with check_opened_at names a verdict of pass, pending or fail, not ${args.verdict}, which is the reviewer's verdict on a phase completion`
+      );
+    }
     if (args.return_to !== undefined) {
       throw new Error(
         "handoff_complete's return_to names the step a failed step's task returns to; a report with check_opened_at names none"
@@ -952,7 +1091,7 @@ async function completeHandoff(
   }
   if (args.verdict === "pending") {
     throw new Error(
-      `handoff_complete's pending verdict reports a production check. ${LOOK_REPORT_RULE} To complete a step, send pass or fail.`
+      `handoff_complete's pending verdict reports a production check. ${LOOK_REPORT_RULE} To complete a step, send the tester's pass or fail or the reviewer's approve or changes.`
     );
   }
   // The daemon refuses a phase completion that carries a wake (CHECK_WAKE_UNEXPECTED); this says

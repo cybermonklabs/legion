@@ -2781,9 +2781,15 @@ export function legionPlanRatingLoneField(
  * requires each where it applies. A named check report with any of these phase fields is refused
  * (`CHECK_PHASE_FIELDS_UNEXPECTED`).
  * `verdict` is `pass`
- * or `fail` for the tester's completion, `pass`, `pending` or `fail` for a check report
- * (`CHECK_VERDICT_REQUIRED`), and the empty string for every other completion; it stays a string
- * on the wire, as the Go field is. `wakeAt` is the check report's alone (contract 54): when the
+ * or `fail` for the tester's completion, `approve` or `changes` for the reviewer's completion of
+ * reviewing (`LEGION_REVIEWER_VERDICTS`; since entry 20261130095336 (step-verdicts) a reviewer's
+ * completion with another word is refused `REVIEWER_VERDICT_REQUIRED`, one with no verdict is its
+ * technical handoff, and the daemon takes a review step's verdict only from the claim its step record names,
+ * `VERDICT_CALLER_FORBIDDEN`), `pass`, `pending` or `fail` for a check report
+ * (`CHECK_VERDICT_REQUIRED`), and the empty string for every other completion
+ * (`VERDICT_ROLE_FORBIDDEN`); it stays a string on the wire, as the Go field is. A reviewer's
+ * verdict names `commit`, the head it reviewed (`VERDICT_COMMIT_REQUIRED`). `wakeAt` is the check
+ * report's alone (contract 54): when the
  * checking agent asks to be woken for its next look, which a pending report on a look that is not
  * the check's last must name (`CHECK_WAKE_REQUIRED`) and which no other verdict and no phase
  * completion may carry (`CHECK_WAKE_UNEXPECTED`). It is a `LegionInstant`, not a `timestamp`:
@@ -2854,9 +2860,30 @@ export const LegionIssueStatusRequest = z.strictObject({
 });
 
 /** The two words of a reviewer's verdict on a head: `approve` (the head may merge) and `changes`
- * (the head needs changes). The side-review verdict route takes these alone
- * (`REVIEWER_VERDICT_REQUIRED` otherwise). */
+ * (the head needs changes). The reviewer's completion of reviewing, the review-verdict route and the
+ * side-review verdict route take these alone (`REVIEWER_VERDICT_REQUIRED` otherwise). */
 export const LEGION_REVIEWER_VERDICTS = ["approve", "changes"] as const;
+
+/** `api.ReviewVerdictRequest`, the verdict past review of the agent of a review step (`POST
+ * /legion/v1/review-verdict`, entry 20261130095336 (step-verdicts)): its `verdict` on `commit`,
+ * the head its issue's pull request moved to after that step passed, and `summary`. That agent is
+ * the reviewer, or the architect that ran the owner's acceptance. `issue` is the issue the verdict
+ * is for: the architect names it, since its grant serves its whole tree, and the reviewer leaves it
+ * out, so the grant's issue is the one. It writes no handoff and ends no phase. The daemon refuses a
+ * caller that the record names the agent of no review step of that issue's task
+ * (`VERDICT_CALLER_FORBIDDEN`), a word that is neither approve nor changes
+ * (`REVIEWER_VERDICT_REQUIRED`), a blank commit (`VERDICT_COMMIT_REQUIRED`), an issue it has no
+ * record of (`ISSUE_NOT_FOUND`), an issue that does not stand past that review step
+ * (`VERDICT_NOT_PAST_REVIEW`), a commit that is not the pull request's current head
+ * (`VERDICT_HEAD_NOT_CURRENT`) and an issue of a tree that lingers after it left the workflow
+ * (`TREE_LINGERING`); it answers an empty object. */
+export const LegionReviewVerdictRequest = z.strictObject({
+  grantId: nonEmptyString,
+  verdict: z.enum(LEGION_REVIEWER_VERDICTS),
+  commit: nonEmptyString,
+  issue: nonEmptyString.optional(),
+  summary: nonEmptyString,
+});
 
 /** A GitHub repository as `owner/name`, by the daemon's own rule for one (`ghrepo.Parse`): an owner
  * of at most 39 letters, digits, `-` and `_` that starts with a letter or digit, and a name of at
@@ -3028,12 +3055,17 @@ export const LegionWaveReleaseRequest = z.strictObject({
  * worker's grant names its own issue, so `issue` may be left out and, when given, must be the
  * grant's (`ISSUE_NOT_GRANTS`). Since entry 20261125161152 (gate-basis), the daemon refuses it on an issue in
  * `awaiting_children` (`WAITING_ON_CHILDREN`, naming its open Dispatch children and the start it
- * holds), which stands in no phase a move back acts on (dispatch://INFRA-3320, R11). */
+ * holds), which stands in no phase a move back acts on (dispatch://INFRA-3320, R11). Since entry
+ * 20261130095336 (step-verdicts) an architect's move out of `accepting` names `commit`, the head it
+ * sends back, which the daemon records there as the owner's acceptance's `changes`, and takes only
+ * where it is the pull request's current head (`VERDICT_HEAD_NOT_CURRENT` otherwise, changing
+ * nothing). A phase worker's move names none. */
 export const LegionPhaseBackwardRequest = z.strictObject({
   grantId: nonEmptyString,
   to: z.enum(LEGION_PHASE_BACKWARD_TARGETS),
   reason: nonEmptyString,
   issue: nonEmptyString.optional(),
+  commit: nonEmptyString.optional(),
 });
 
 /** `api.PhaseRetryRequest`, the retry-or-escalate decision of the architect that owns a held issue.
@@ -3074,10 +3106,16 @@ export const LegionEscalateRequest = z.strictObject({
  * Dispatch child of the issue is open (`SIGNOFF_CHILD_OPEN`, naming each with its Dispatch
  * status): the daemon answers the first of the three that holds (dispatch://INFRA-3320, R8). On an
  * issue in `awaiting_children` it is refused `WAITING_ON_CHILDREN`, naming its open Dispatch
- * children and the start it holds, before any of those (R11). */
+ * children and the start it holds, before any of those (R11). Since entry 20261130095336
+ * (step-verdicts) it names `commit`, the head the architect accepts, which the daemon records as
+ * the owner's acceptance's `approve` and takes only where it is the pull request's current head
+ * (`VERDICT_HEAD_NOT_CURRENT` otherwise, changing nothing). The daemon still takes a sign-off that
+ * names no head, from a plugin older than that entry, so `commit` is optional here; the `legion`
+ * tool always sends it. */
 export const LegionSignOffRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
+  commit: nonEmptyString.optional(),
 });
 
 /** `api.RootCloseRequest`, a root architect's close of its tree before the tree's first phase starts,

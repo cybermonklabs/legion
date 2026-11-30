@@ -45,8 +45,6 @@ const (
 	callerMergeStateReads = "merge_state_reads"
 	// callerOutbox is every row the outbox runs (outbox.Run).
 	callerOutbox = "outbox"
-	// callerReviewBody is the read of a review body Envoy capped (reviewBody).
-	callerReviewBody = "review_body"
 	// callerReviewPermission is the read of a review author's permission (readPermission).
 	callerReviewPermission = "review_permission"
 	// callerDefaultBranch is the read of a repository's name and default branch

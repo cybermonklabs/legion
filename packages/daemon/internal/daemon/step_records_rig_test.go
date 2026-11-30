@@ -510,29 +510,35 @@ func (r *stepRecordsRig) complete(c *stepClaimant, req api.HandoffCompleteReques
 }
 
 // review is the reviewer taking its task and answering, and then the round's decision of state on
-// the walk's pull request: a request for changes by a person (publishReview), an approval by the
-// reviewer itself (approve), since a person's approval ends the round only once the reviewer has
-// completed it (workflow's reviewRound). The issue then reaches next.
+// the walk's pull request: the reviewer's own verdict, approve at stepRecordsHead sent with its
+// completion of reviewing (approve), or a person's request for changes (publishReview), the one
+// GitHub review that decides a round (workflow's RefusesRound). The issue then reaches next.
 func (r *stepRecordsRig) review(state string, next phase.Phase) {
 	r.t.Helper()
 	c := r.worker(claim.RoleReviewer)
 	c.take()
-	c.endTurn()
 	if state == "APPROVED" {
-		r.approve(c, r.number)
+		r.approve(c)
 	} else {
+		c.endTurn()
 		r.publishReview(r.number, state)
 	}
 	r.waitPhase(next)
 }
 
-// approve is reviewer, the walk's reviewer, approving pull request number at stepRecordsHead with a
-// review of its own: the review App's, whose Legion footer names the session the reviewer's claim
-// registered and that head (workflow's byReviewer). It ends the round with no completion, where a
-// person's approval waits for one.
-func (r *stepRecordsRig) approve(reviewer *stepClaimant, number int) {
-	r.t.Helper()
-	r.publishReviewBy(number, "APPROVED", reviewAppLogin, legionFooter(reviewer.session, stepRecordsHead))
+// approve is reviewer, the walk's reviewer in its turn, ending its round with its verdict: approve
+// of stepRecordsHead, sent with its completion of reviewing, which names a review handoff of its
+// own (the daemon's handoff route and workflow's decisionOf). It ends the turn and waits for
+// nothing.
+func (r *stepRecordsRig) approve(reviewer *stepClaimant) {
+	t := r.t
+	t.Helper()
+	req := api.HandoffCompleteRequest{Summary: "reviewed", Verdict: "approve", Commit: stepRecordsHead}
+	req.HandoffID, req.HandoffVersion = r.writeHandoff(reviewer.session, "review")
+	if status, body := r.complete(reviewer, req); status != http.StatusOK {
+		t.Fatalf("the reviewer's approve = %d %s, want 200", status, body)
+	}
+	reviewer.endTurn()
 }
 
 // publishReview is a person with write access submitting state on pull request number at
@@ -573,7 +579,7 @@ func (r *stepRecordsRig) signOff(issue string) {
 	t.Helper()
 	c := r.worker(claim.RoleArchitect)
 	c.ownTurn()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": c.grant(), "issue": issue}, false)
+	status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": c.grant(), "issue": issue, "commit": stepRecordsHead}, false)
 	if status != http.StatusOK {
 		t.Fatalf("the architect's sign-off of %s = %d %s, want 200", issue, status, body)
 	}
@@ -1788,7 +1794,7 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 	g := &stepRecordsGitHub{t: t}
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/"+liveRepo)
-		pull, reviews := strings.CutSuffix(strings.TrimPrefix(rest, "/pulls/"), "/reviews")
+		pull := strings.TrimPrefix(rest, "/pulls/")
 		answer, known := "", false
 		if number, err := strconv.Atoi(pull); err == nil && strings.HasPrefix(rest, "/pulls/") {
 			answer, known = g.pullRequest(number)
@@ -1806,12 +1812,10 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 			_, _ = io.WriteString(w, `{}`)
 		case r.Method == http.MethodGet && isRepository && rest == "/pulls":
 			_, _ = fmt.Fprintf(w, "[%s]", strings.Join(g.pullRequests(), ","))
-		case r.Method == http.MethodGet && isRepository && known && !reviews:
+		case r.Method == http.MethodGet && isRepository && known:
 			_, _ = io.WriteString(w, answer)
-		case r.Method == http.MethodGet && isRepository && known && reviews:
-			_, _ = io.WriteString(w, `[]`)
 		case r.Method == http.MethodGet && isRepository && rest == "/collaborators/"+stepRecordsPerson+"/permission":
-			_, _ = io.WriteString(w, `{"permission":"write","user":{"login":"`+stepRecordsPerson+`"}}`)
+			_, _ = io.WriteString(w, `{"permission":"write","user":{"login":"`+stepRecordsPerson+`","type":"User"}}`)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"message":"Not Found"}`)

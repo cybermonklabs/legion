@@ -325,8 +325,8 @@ type workflowRuntime struct {
 	launched      map[string]ghbranch.Repository
 	workspaceHeld func(issue string, repo ghrepo.Repository) bool
 	// reviewAppLogin is the review App's bot login from its boot lease, as the engine holds it: a
-	// review it submits decides a round by that login and the reviewer's recorded session
-	// (workflow's DecidesRound), so reviewerCanWrite asks GitHub nothing about it.
+	// review it submits decides no round (workflow's RefusesRound), so reviewerCanWrite asks GitHub
+	// nothing about it.
 	reviewAppLogin string
 	// verdicts is the writer of the required check legion-verdict (verdictWriter): the
 	// repositories `verdict_repositories` names, the writes the verdict facts, the merge groups and
@@ -342,17 +342,6 @@ type workflowRuntime struct {
 	permissions   map[permissionKey]time.Time
 	permissionTTL time.Duration
 	limitedUntil  time.Time
-	// refusedReviews is every review, by GitHub's review id, whose author a read of a pull
-	// request's reviews found the workflow does not let decide (reviewToApply), so this process
-	// judges each such review once, as a webhook's review is judged once when it is delivered: an
-	// account given write access later never turns a review the read refused into a decision. It is
-	// held in memory only, so a restart's first read judges again with the permission GitHub gives
-	// then.
-	//
-	// readMemoMu guards it: the per-issue read (readIssuePullRequest) judges reviews on a
-	// goroutine of its own (reviewRefused).
-	readMemoMu     sync.Mutex
-	refusedReviews map[int64]bool
 	// failed carries the first supervision terminal fact that could not be applied. serve stops
 	// the daemon with it: the claim's terminal state is durable, so the next boot's replay applies
 	// the fact the failed callback lost.
@@ -663,11 +652,10 @@ func (s *startWaits) register(begin, until time.Time) (time.Time, time.Duration)
 // refused at once. An attempt after one App's login was read reads only the other's, as the key
 // proof skips an App it proved (proveAppKeys): in token mode each read of an App is a run of its
 // token_command, which may wait on a person's approval of a grant. It returns the review App's
-// login: the engine tells the review App's reviews from every other account's by the login that
-// authored them, and the reviewer's own among those by the session their Legion footer names,
-// which must be the one the reviewer's claim records (workflow's byReviewer), so one App
-// configured for both roles would submit every role's review under the one login, and is
-// refused, as is a review App that names no login.
+// login: the engine tells the review App's reviews, which decide no round, from every other
+// account's by the login that authored them (workflow's RefusesRound), so one App configured for
+// both roles would submit every role's review under the one login, and is refused, as is a review
+// App that names no login.
 func appLoginsAtBoot(ctx context.Context, apps appauth.Logins, waits *startWaits, log *slog.Logger) (string, error) {
 	const call = "GitHub App logins read"
 	logins := map[appauth.AppRole]string{}
@@ -887,6 +875,10 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	engineCfg.ReadMergeState, engineCfg.HearRepository = w.queueMergeState, w.hearRecorded
 	engineCfg.FollowIssue = w.requestFollowOf
 	engineCfg.ReadBaseMergeStates = w.queueBaseMergeStates
+	// A review step's verdict and a check state the engine records ask the writer of
+	// legion-verdict for a write on the head they name, before the same fact's merge-state read
+	// (workflow's askVerdictWrite); a runtime with no writer asks nothing (queueVerdictWrite).
+	engineCfg.WriteVerdict = w.queueVerdictWrite
 	engineCfg.StepAgent = w.stepAgent
 	engineCfg.ReadTotals = w.readTotals
 	// The one wake the engine causes is the catch-up a start writes in place of a launch
@@ -1590,7 +1582,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, intake.ConsumerSpec{
 		Project: cfg.Project, Repositories: heard, Renames: cfg.RepositoryRenames,
 		AckWait: cfg.WorkerRPCTimeout, NakDelay: time.Second, Logger: w.log,
-		ReviewPermission: w.reviewerCanWrite, ReviewBody: w.reviewBody, VerdictRepositories: w.verdicts.repositories(),
+		ReviewPermission: w.reviewerCanWrite, VerdictRepositories: w.verdicts.repositories(),
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox,
 	})

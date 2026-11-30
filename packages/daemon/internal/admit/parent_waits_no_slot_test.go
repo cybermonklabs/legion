@@ -319,8 +319,8 @@ func pnHeldStarts(t *testing.T) []pnHeldStart {
 			fact: intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester, Claim: "tester", Summary: "every check passed",
 				Verdict: "pass", Commit: "head-42", HandoffRecord: "test-1", HandoffVersion: 1},
 			cause: "the tester completed testing"},
-		{start: phase.Accepting, from: phase.Reviewing, seed: func(t *testing.T, pool *pgxpool.Pool) { pwReviewed(t, pool) }, source: "github",
-			fact: pwReview("APPROVED", "the change is right"), cause: "a review approved the head"},
+		{start: phase.Accepting, from: phase.Reviewing, seed: func(t *testing.T, pool *pgxpool.Pool) { pwReviewed(t, pool) }, source: "api",
+			fact: pwApprove(t, "the change is right"), cause: "a review approved the head"},
 	}
 }
 

@@ -447,13 +447,12 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // very start it held (ReturnFromChildren, dispatch://INFRA-3320 R12).
 //
 // In reviewing, after the architect's notice, the merge settles the review round (settleRound):
-// an approval that stands on the head the pull request merged at ends the round and moves the
-// issue to its task's next step (accepting, in the default steps), since a merged pull request
-// leaves the round nothing to wait on (reviewRound). A person's approval
-// (record.ReviewDecision.Person) still waits for the reviewer's completion at that head first.
-// Without this, an approval that came before
-// the merge would hold the issue in
-// reviewing: no read of the merged pull request ever comes (mergeStateOwed), and once the
+// the reviewer's approve that stands on the head the pull request merged at ends the round and
+// moves the issue to its task's next step (accepting, in the default steps), since a merged pull
+// request leaves the round nothing to wait on (reviewRound). A person's approval decides nothing,
+// and one an earlier release recorded (record.ReviewDecision.Person) is read as no decision.
+// Without this, an approval that came before the merge would hold the issue in reviewing: no read
+// of the merged pull request ever comes (mergeStateOwed), and once the
 // reviewer has completed no other fact settles the round. An approval of a head other than the
 // one the merge names ends no round: once its reviewer has completed, the round is stuck on other
 // code (stuckApprovedOtherCode), and the architect is told once.

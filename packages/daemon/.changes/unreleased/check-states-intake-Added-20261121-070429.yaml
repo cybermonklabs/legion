@@ -1,0 +1,24 @@
+kind: Added
+body: |-
+    The daemon's intake decodes Dispatch's `check.state_changed`, from the live consumer, into the
+    new fact `intake.DispatchCheckState`: the state of one `before_merge` check at one head of the
+    check's issue (or, in the set form, the head's set of checks alone), with its reason, roles,
+    CI case and the event's sequence. It does not read the payload's pull requests, check version
+    or serial. A payload of another issue, with no `repo`, a `head` that is not 40 lowercase hex
+    digits, a `state` other than `yes`, `no` or `unknown`, a `ci_case` outside the closed list, a
+    check with no state or a state of no check is an error, so the consumer terminates it as
+    poison. Migration `20261126110300_check_states` adds the tables `check_states` and
+    `check_state_sets`. The store keeps the newest state of each check at each head and each
+    head's set of checks, a write at a lower Dispatch sequence changing nothing
+    (`record.Store.PutCheckState`, `PutCheckSet`, `HeadStates`); nothing deletes their rows. The
+    workflow holds each such event of an issue it records, in the event's own transaction: the
+    head's set and the check's state, and logs the event only when it changed a row; an event of
+    an issue it does not record is held nowhere. Each event, of an issue the workflow records or
+    not, leaves a `processed_events` row. Nothing moves an issue by the states, and the fact reads
+    no agent's totals before its transaction. A rollback to a release before this one needs no
+    step. The migration's header gives a way back, run with the daemon stopped, that drops the two
+    tables and deletes the migration's `schema_version` row, so the roll-forward creates them
+    again empty and the daemon holds no check state until each check's next state event arrives.
+time: 2026-11-21T07:04:29Z
+custom:
+    Issue: check-states-intake

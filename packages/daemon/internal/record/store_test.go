@@ -915,9 +915,9 @@ func TestGateRoundTripsTheReviewsItRecords(t *testing.T) {
 	})
 }
 
-// ClaimSession is the session claims records for the token (the workflow reads it for the
-// reviewer's claim to tell the reviewer's own review-App session from another's by the Legion
-// footer each carries). An unknown token answers "" and no error.
+// ClaimSession is the session claims records for the token (the workflow reads it for the issue's
+// own architect, to tell whether an owner-step reached the session it runs in now). An unknown
+// token answers "" and no error.
 func TestClaimSessionAnswersTheSeededSessionOrEmpty(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -926,14 +926,14 @@ func TestClaimSessionAnswersTheSeededSessionOrEmpty(t *testing.T) {
 		_, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 			values ($1, $2, $3, $4, $5, 0, $6, '', $7, 0, 0, 0, 0)`,
-			"review-claim", "LEGION", "LEGION-208", "LEGION-208", string(claim.RoleReviewer), "ses-reviewer", string(supervise.StateWorking))
+			"architect-claim", "LEGION", "LEGION-208", "LEGION-208", string(claim.RoleArchitect), "ses-architect", string(supervise.StateWorking))
 		must(t, err)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		got, err := records.ClaimSession(ctx, tx, "review-claim")
+		got, err := records.ClaimSession(ctx, tx, "architect-claim")
 		must(t, err)
-		if got != "ses-reviewer" {
-			t.Fatalf("ClaimSession(review-claim) = %q, want ses-reviewer", got)
+		if got != "ses-architect" {
+			t.Fatalf("ClaimSession(architect-claim) = %q, want ses-architect", got)
 		}
 		got, err = records.ClaimSession(ctx, tx, "no-such-claim")
 		must(t, err)
@@ -2756,6 +2756,8 @@ func TestRecordMigrationCreatesTheRequiredColumns(t *testing.T) {
 		"dispatch_claims":        {"key", "claimed_by", "claim_seq"},
 		"slots":                  {"issue", "index", "admitted_at"},
 		"processed_events":       {"source", "event_id", "processed_at"},
+		"check_states":           {"issue", "repo", "head", "check_id", "state", "reason", "roles", "ci_case", "dispatch_seq"},
+		"check_state_sets":       {"issue", "repo", "head", "checks", "dispatch_seq"},
 		"outbox":                 {"id", "kind", "issue", "payload", "attempts", "next_at", "last_error", "created_at", "lease_token", "lease_until", "write_mark", "held_by_pause", "state_seq", "state_at", "state_tx"},
 		"intake_failures": {"id", "project", "consumer", "subject", "stream_seq", "stored_at", "headers", "payload", "event_source", "event_id",
 			"first_failed_at", "updated_at", "deliveries", "ended_delivery", "last_error", "given_up_at", "give_up_reason", "notice_id",

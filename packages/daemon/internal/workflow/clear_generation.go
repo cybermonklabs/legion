@@ -12,10 +12,12 @@ import (
 )
 
 // ClearGeneration empties the facts one generation of issue owns (record.Store.ClearGeneration):
-// a merged or closed pull request, the last generation's reading of a still-open one, its design
-// gates, and each role's handoff, review rounds, verdict and summary. If the clear deletes gate
-// rows of issue, the empty set of design-gate documents is queued for it, due at now
-// (publishEmptied). issue is the record as tx holds it.
+// a merged or closed pull request, the last generation's reading of a still-open one, the verdicts
+// its review steps gave, its design gates, and each role's handoff, review rounds, verdict and
+// summary. If the clear deletes gate rows of issue, the empty set of design-gate documents is
+// queued for it, due at now (publishEmptied). The verdict of the head its open pull request stands
+// at can change with the step verdicts gone, so the write of legion-verdict there is asked for on
+// the clear's commit (askClearedVerdicts). issue is the record as tx holds it.
 //
 // It and ClearTreeGeneration are the only callers that clear a generation: one issue's, for an
 // adopted member and a re-entered child, or a whole tree's, for a re-admitted root. The record
@@ -37,11 +39,12 @@ func (e *Engine) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err := e.publishEmptied(ctx, tx, emptied, now); err != nil {
 		return fmt.Errorf("clear the generation of %s: %w", issue.Key, err)
 	}
-	return nil
+	return e.askClearedVerdicts(ctx, tx, []record.Issue{issue})
 }
 
-// ClearTreeGeneration empties them for every issue of tree, and forgets first as ClearGeneration
-// says. A root set back to todo starts a new generation of the whole tree, and its children
+// ClearTreeGeneration empties them for every issue of tree, forgets first as ClearGeneration
+// says, and asks for the write of legion-verdict at each cleared issue's open pull request head as
+// it does. A root set back to todo starts a new generation of the whole tree, and its children
 // carried the old one's pull request, gate and handoffs into it — a child re-entered at the new
 // generation read a handoff of the last.
 func (e *Engine) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, now time.Time) error {
@@ -51,6 +54,31 @@ func (e *Engine) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string
 	}
 	if err := e.publishEmptied(ctx, tx, emptied, now); err != nil {
 		return fmt.Errorf("clear the generation of tree %s: %w", tree, err)
+	}
+	issues, err := e.store.TreeIssues(ctx, tx, tree)
+	if err != nil {
+		return fmt.Errorf("clear the generation of tree %s: %w", tree, err)
+	}
+	return e.askClearedVerdicts(ctx, tx, issues)
+}
+
+// askClearedVerdicts asks, on the clear's commit, for the write of legion-verdict at the head each
+// of issues' pull request stands at (askVerdictWrite, which asks nothing for one not open). The
+// clear deleted the step verdicts of its last run, and a success those verdicts wrote there stands
+// on GitHub until something writes the head again: a merge queue or an armed auto-merge would read
+// it in the meantime, so the clear does not wait for the next check state, review or sweep.
+func (e *Engine) askClearedVerdicts(ctx context.Context, tx pgx.Tx, issues []record.Issue) error {
+	for _, issue := range issues {
+		pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
+		if err != nil {
+			return fmt.Errorf("read the pull request of %s after the clear of its generation: %w", issue.Key, err)
+		}
+		if pr == nil {
+			continue
+		}
+		if err := e.askVerdictWrite(ctx, tx, pr, pr.HeadSHA); err != nil {
+			return err
+		}
 	}
 	return nil
 }

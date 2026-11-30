@@ -1,8 +1,8 @@
 // Package reviewround writes the two sentences that end each task a reviewer is given: the
-// commit the reviewer's newest recorded deciding review read, and the entry of its round. Two
-// places write them, and both through Sentences: the workflow, onto each task of the reviewer it
-// queues (workflow's namingTheReviewRound) and onto a reviewer's start queued for news alone,
-// which the daemon's start executor names when it composes that task (workflow.ReviewerTask,
+// commit the reviewer's newest verdict named (record.PhaseRow.ReviewedHead), and the entry of its
+// round. Two places write them, and both through Sentences: the workflow, onto each task of the
+// reviewer it queues (workflow's namingTheReviewRound) and onto a reviewer's start queued for news
+// alone, which the daemon's start executor names when it composes that task (workflow.ReviewerTask,
 // from the daemon's newsForStart); and the claim's send of a task that no such queue named, a
 // task the release before this one queued or an operator wrote (supervise's Delivery.message),
 // which names neither. One reads them back off a task's end, through Split: the daemon's render of
@@ -22,9 +22,8 @@ import (
 const CommitLabel = "Last reviewed commit"
 
 // EntryLabel labels the entry of the round a reviewer's task names (record.PhaseRow.Entry). The
-// reviewer writes that number into the Legion footer of each review it submits for the task
-// (intake.PullRequestReview.LegionEntry), and only a review that names the entry that stands moves
-// the commit the reviewer read (workflow's reviewedCommitStays).
+// reviewer's verdict moves the commit the reviewer read only while its row holds an entry's task
+// (workflow's handoff).
 const EntryLabel = "Review entry"
 
 // none is what each sentence names where there is no value for it: no commit, or no entry. A
@@ -47,10 +46,9 @@ func Sentences(commit string, entry int64) string {
 
 // Split is task cut before the two sentences Sentences writes at its very end: body, the text
 // before them, and sentences, the two exactly as they stand, with named true. It reads only that
-// form: a commit spelled as a head is (IsHead, the spelling a review's Legion footer must give
-// for the record to keep it) or `none`, an entry above 0 in digits or `none`, and nothing after
-// the entry's period. Any other task answers task whole, "" and false, so a task whose earlier
-// text quotes the words, a retry's reason among it, is never cut there.
+// form: a commit spelled as a head is (isHead) or `none`, an entry above 0 in digits or `none`,
+// and nothing after the entry's period. Any other task answers task whole, "" and false, so a task
+// whose earlier text quotes the words, a retry's reason among it, is never cut there.
 func Split(task string) (body, sentences string, named bool) {
 	label := " " + CommitLabel + ": "
 	at := strings.LastIndex(task, label)
@@ -58,7 +56,7 @@ func Split(task string) (body, sentences string, named bool) {
 		return task, "", false
 	}
 	commit, entry, ok := strings.Cut(task[at+len(label):], ". "+EntryLabel+": ")
-	if !ok || !(commit == none || IsHead(commit)) {
+	if !ok || !(commit == none || isHead(commit)) {
 		return task, "", false
 	}
 	entry, ok = strings.CutSuffix(entry, ".")
@@ -81,12 +79,10 @@ func Split(task string) (body, sentences string, named bool) {
 	return task[:at], task[at:], true
 }
 
-// IsHead says whether commit is spelled as GitHub spells every head it reports: exactly 40
+// isHead says whether commit is spelled as GitHub spells every head it reports: exactly 40
 // lowercase hexadecimal characters. Nothing shorter is compared with a head, since a prefix names
-// a commit only by chance. It is the one test of that spelling: the head a review's Legion footer
-// names is read through it (intake.PullRequestReview.LegionHead), so a commit the record keeps
-// for the reviewer (record.PhaseRow.ReviewedHead), which Sentences names, is one Split reads back.
-func IsHead(commit string) bool {
+// a commit only by chance.
+func isHead(commit string) bool {
 	if len(commit) != 40 {
 		return false
 	}

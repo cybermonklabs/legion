@@ -64,7 +64,7 @@ func TestEachGitHubClientOfATreeRecordedBeforeItsTransferAddressesTheRepositoryG
 		{
 			name: "the review App's read of a review author's permission",
 			app:  appauth.Review, path: "/collaborators/a-writer/permission",
-			answer: func(string) string { return `{"permission":"write","user":{"login":"a-writer"}}` },
+			answer: func(string) string { return `{"permission":"write","user":{"login":"a-writer","type":"User"}}` },
 			call: func(t *testing.T, repos *repositories, api string) {
 				t.Helper()
 				w := &workflowRuntime{tokens: roleTokens{}, repositories: repos, githubAPI: api, log: quietLogger(),

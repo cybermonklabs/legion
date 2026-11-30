@@ -103,6 +103,8 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		if pr := r.pullRequestOf(r.key); pr.MergeForward != nil {
 			t.Fatalf("the active review has a merge request before its technical handoff: %+v", pr.MergeForward)
 		}
+		// The technical handoff: a completion of reviewing with no verdict, which the route takes
+		// (api's TestHandoffReviewerVerdict) and which has the daemon ask for the merge of the base.
 		status, failure := reviewer.complete("technical review finished; required CI cannot run", afterReviewHead, "", reviewer.handoff("review"))
 		if status != http.StatusOK {
 			t.Fatalf("reviewer's technical completion = %d %+v, want 200", status, failure)
@@ -115,10 +117,12 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		r.awaitHeard(claim.RoleImplementer, 1, bound)
 		r.awaitHeard(claim.RoleReviewer, 1, bound)
 		r.note("read back: the second read ran %s after the first; after the technical handoff the implementer took the ask and the reviewer took its hold", second.at.Sub(first.at).Round(time.Second))
+		if status, failure := reviewer.complete("approved: the head's code is right", afterReviewHead, "approve", reviewer.handoff("review")); status != http.StatusOK {
+			t.Fatalf("reviewer's approve = %d %+v, want 200", status, failure)
+		}
 		reviewer.endTurn()
-		r.publishReviewAs(r.number, "approved", afterReviewHead, legionFooter(reviewer.session, afterReviewHead), 1, 1)
 		r.waitFor("the approval moving the issue to accepting", func(got api.Issue) bool { return got.Phase == phase.Accepting })
-		r.note("read back: the review App's approval of %s moved %s to accepting before the implementer's merge landed", afterReviewHead, r.key)
+		r.note("read back: the reviewer's approve of %s moved %s to accepting before the implementer's merge landed", afterReviewHead, r.key)
 		if landing == phase.Retro {
 			signOff()
 		}

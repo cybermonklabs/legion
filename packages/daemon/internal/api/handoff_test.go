@@ -776,7 +776,8 @@ func TestHandoffCompleteHoldsALateCompletionToTheRecordOfThePhaseItLeft(t *testi
 			seedEntry(t, h, "LEGION-208", claim.RoleReviewer, 1)
 			reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
 			named := tc.record(h, reviewer)
-			recorder := h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "reviewed", HandoffID: named, HandoffVersion: 1})
+			recorder := h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "reviewed", Verdict: "approve", Commit: headSHA,
+				HandoffID: named, HandoffVersion: 1})
 			if tc.code == "" {
 				completion(t, recorder)
 				if row := phaseRowOf(t, h, "LEGION-208", claim.RoleReviewer); row == nil || row.HandoffRecord != named || row.HandoffVersion != 1 {
@@ -795,12 +796,12 @@ func TestHandoffCompleteHoldsALateCompletionToTheRecordOfThePhaseItLeft(t *testi
 	}
 }
 
-// The reviewer's own approval moves the issue on as well: the review event takes reviewing to the
-// task's next step, accepting in the default steps this issue walks, the architect's sign-off and
-// a phase that ends with no handoff record, before the reviewer's completion lands. That
-// completion is still of reviewing, the phase the reviewer left, so the route reads its own new
-// review record back against reviewing's word rather than refusing a record for accepting, and
-// the engine records it on the reviewer's row and leaves the issue in accepting for the architect.
+// The reviewer's approve moves the issue on as well: its completion takes reviewing to the task's
+// next step, accepting in the default steps this issue walks, the architect's sign-off and a phase
+// that ends with no handoff record. A second completion of reviewing that lands after it is still
+// of reviewing, the phase the reviewer left, so the route reads its own new review record back
+// against reviewing's word rather than refusing a record for accepting, and the engine records it
+// on the reviewer's row and leaves the issue in accepting for the architect.
 func TestHandoffCompleteRecordsALateCompletionOfReviewingWhileTheIssueIsAccepting(t *testing.T) {
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Accepting)
@@ -808,7 +809,8 @@ func TestHandoffCompleteRecordsALateCompletionOfReviewingWhileTheIssueIsAcceptin
 	reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
 	markPhaseStarted(t, h, "LEGION-208", claim.RoleReviewer)
 	own := reviewer.writeHandoff("review", 1)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "approved", HandoffID: own, HandoffVersion: 1}))
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "approved", Verdict: "approve", Commit: "ccddee",
+		HandoffID: own, HandoffVersion: 1}))
 	if row := phaseRowOf(t, h, "LEGION-208", claim.RoleReviewer); row == nil || row.HandoffRecord != own || row.HandoffVersion != 1 {
 		t.Fatalf("the reviewer's row after its late completion = %+v, want it naming %s version 1", row, own)
 	}

@@ -1,5 +1,6 @@
 import {
   type BlockInvalidEventPayload,
+  type CheckStateChangedEventPayload,
   type CommentDeliveryEventPayload,
   DELETED_POST_DELIVERY_ERROR,
   type IssueEventPayload,
@@ -67,6 +68,63 @@ export function blockInvalidDescription(payload: BlockInvalidEventPayload): stri
   }
   // The reason is the server's own words for what is malformed in the block.
   return `marked decision ${payload.block_id} malformed: ${payload.reason}`;
+}
+
+/** A `check.state_changed` reason's words: why a check's state at the head is not yes. */
+const CHECK_STATE_REASON_WORDS: Readonly<
+  Record<Exclude<CheckStateChangedEventPayload["reason"], "">, string>
+> = {
+  fail: "a fail counts",
+  no_result: "no result counts",
+  pass_and_fail: "a pass and a fail count at one commit",
+  read_failed: "a read did not answer",
+};
+
+/** A `check.state_changed` CI case's words: where the CI job of a check CI proves stands at the
+ *  head. */
+const CHECK_CI_CASE_WORDS: Readonly<
+  Record<Exclude<CheckStateChangedEventPayload["ci_case"], "">, string>
+> = {
+  success: "its CI run passed",
+  failure: "its CI run failed",
+  timed_out: "its CI run timed out",
+  action_required: "its CI run needs an action",
+  startup_failure: "its CI run failed to start",
+  stale: "its CI run went stale",
+  neutral: "its CI run ended neutral",
+  skipped: "its CI run was skipped",
+  cancelled: "its CI run was cancelled",
+  job_recorded: "its CI job recorded a result of its own",
+  not_completed: "its CI run has not completed",
+  absent: "no CI run of its name is on the head",
+  no_head: "no head to read CI at",
+  github_unreadable: "GitHub did not answer",
+  read_failed: "a read of CI did not answer",
+  not_started: "the read of CI had not started",
+};
+
+/** A `check.state_changed`'s words, in the Pinned tab and the Activity tab alike: the state of
+ *  one check at one head, with the reason a state other than yes gives and the CI case of a check
+ *  CI proves, or, in the set form, which names no check, the checks the head has. The head is
+ *  named with the pull requests whose head it is, each as `repo#number`. A check with no state
+ *  reads as one. */
+export function checkStateSentence(payload: CheckStateChangedEventPayload): string {
+  const head =
+    payload.pull_requests.length === 0
+      ? payload.head
+      : `${payload.head} of ${payload.pull_requests.map((number) => `${payload.repo}#${number}`).join(", ")}`;
+  if (payload.check === null) {
+    return payload.checks.length === 0
+      ? `head ${head} has no check`
+      : `head ${head} has the checks ${payload.checks.join(", ")}`;
+  }
+  if (payload.state === null) return `check ${payload.check} has no state at ${head}`;
+  const why = [
+    payload.reason === "" ? "" : CHECK_STATE_REASON_WORDS[payload.reason],
+    payload.ci_case === "" ? "" : CHECK_CI_CASE_WORDS[payload.ci_case],
+  ].filter((words) => words !== "");
+  const reason = why.length === 0 ? "" : ` (${why.join("; ")})`;
+  return `check ${payload.check} reads ${payload.state}${reason} at ${head}`;
 }
 
 /** Who recorded a `result.recorded` whose role is empty, in the issue log and the Activity tab
@@ -296,6 +354,10 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       // The reason is shown as the characters it is, as the result it withdraws is: the reading
       // list's `check-retraction-reason` (`DISPATCH_READING_SURFACES`).
       return `Check ${event.payload.check_block_id}'s result at ${event.payload.commit_sha} was retracted: ${event.payload.reason}`;
+    case "check.state_changed": {
+      const sentence = checkStateSentence(event.payload);
+      return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`;
+    }
     case "issue.pull_request_attribution_changed":
       return `Pull request ${event.payload.repo}#${event.payload.number} moved from ${event.payload.from ?? "no issue"} to ${event.payload.to ?? "no issue"}, decided by ${event.payload.source}`;
     // Dispatch's outbox writes it, as a system actor, when an event's copy for a role reached no

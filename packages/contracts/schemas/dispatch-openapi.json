@@ -23814,6 +23814,9 @@
           "body": {
             "type": "string"
           },
+          "check_states_serial": {
+            "type": "integer"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -23923,6 +23926,9 @@
         "properties": {
           "author": {
             "$ref": "#/components/schemas/Actor"
+          },
+          "check_states_serial": {
+            "type": "integer"
           },
           "created_at": {
             "format": "date-time",

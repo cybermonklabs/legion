@@ -3,10 +3,7 @@ package intake
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"math"
-	"strconv"
 	"strings"
 	"time"
 
@@ -21,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -772,6 +768,31 @@ type DispatchClaim struct {
 
 func (f DispatchClaim) namedIssue() (string, bool) { return f.Key, true }
 
+// DispatchCheckState is a check.state_changed event of a check's issue: the state of Check, one of
+// the issue's `before_merge` checks, at Head of Repo, an open head or one an open pull request has
+// left, with the head's whole set of checks (Checks).
+// In the set form, which tells a head's set of checks where no check's own event tells it (a head
+// with no check, a check removed), Check and State are "". State is `yes`, `no` or `unknown`;
+// Reason is why it is not yes (`fail`, `no_result`, `pass_and_fail`, `read_failed`), "" for yes;
+// Roles are the roles whose pass counts there; CICase is the `ci.case` of a check CI proves
+// (`not_completed` while its run goes on), one of the closed list github.com/sjawhar/envoy/cicase
+// reads, which the decoder holds it to, and "" for every other check. Mark places the event in the
+// issue's Dispatch event log: the store keeps the state of the newest sequence
+// (record.Store.PutCheckState).
+type DispatchCheckState struct {
+	Key        string
+	Mark       record.EventMark
+	Repo, Head string
+	Checks     []string
+	Check      string
+	State      string
+	Reason     string
+	Roles      []string
+	CICase     string
+}
+
+func (f DispatchCheckState) namedIssue() (string, bool) { return f.Key, true }
+
 // DispatchConsumerPosition is one measurement of the Dispatch consumer's own position: its ack
 // floor as a stream sequence — the point before which every matching message is acknowledged,
 // redeliveries and naks included — and whether it is idle, nothing pending or unacknowledged at
@@ -996,28 +1017,16 @@ type PullRequestReview struct {
 	CommitID    string
 	HeadSHA     string
 	Author      string
-	// AuthorCanWrite is whether Author has write access or higher to the repository, as GitHub's
-	// collaborator permission answers it (ConsumerSpec.ReviewPermission reads it before the fact is
-	// applied, since the workflow decides inside a transaction and performs no I/O). It is never
-	// looked up, and stays false, for a review that does not decide (Decides), one with no author,
+	// AuthorCanWrite is whether Author is a person with write access or higher to the repository,
+	// as GitHub's collaborator permission answers it (ConsumerSpec.ReviewPermission reads it before
+	// the fact is applied, since the workflow decides inside a transaction and performs no I/O). It
+	// is never looked up, and stays false, for a review that does not decide (Decides), one with no
+	// author, an approval of a Legion head's pull request, which decides nothing whoever writes it,
 	// one on a pull request the daemon does not record, and one the review App submitted, which
-	// decides by its login and the reviewer's session (workflow's DecidesRound). It is also false
-	// for an author GitHub does not give write access.
+	// decides nothing (workflow's RefusesRound). It is also false for an author GitHub does not give
+	// write access.
 	AuthorCanWrite bool
-	// BodyTruncated is whether Envoy's normalizer capped the review's body before the daemon saw
-	// it (`body_truncated: "true"`), which can cut a long review's trailing Legion footer off
-	// (LegionSession). ConsumerSpec.ReviewBody restores the full body from GitHub for a truncated
-	// review-App review before the fact is applied, and clears this.
-	BodyTruncated bool
-	Body          string
-	// ReadFromList is whether the daemon's own read of GitHub's list of the pull request's
-	// reviews produced this fact (daemon's reviewToApply) rather than the review's webhook, which
-	// the decoder never sets it from. The list answers with GitHub's current commit_id for every
-	// review it holds (LegionHead, dispatch://INFRA-1557), where the webhook's envelope carries
-	// the commit_id the event was delivered with, so the workflow lets a person's listed review
-	// decide no round while the same person's webhook review decides as it always has
-	// (workflow's refusesRound).
-	ReadFromList bool
+	Body           string
 }
 
 func (PullRequestReview) namedIssue() (string, bool) { return "", false }
@@ -1100,99 +1109,6 @@ func (MergeGroup) namedIssue() (string, bool) { return "", false }
 // ChecksRequested says whether the group asks for its required checks, legion-verdict among them.
 func (g MergeGroup) ChecksRequested() bool {
 	return g.Action == "checks_requested"
-}
-
-// legionFooterMarker opens the Legion footer every Legion role appends to a pull-request review:
-// a JSON object naming the session and phase that wrote it and the head it read, and in the
-// reviewer's review the entry of the round it is of (the reviewer template and its footer,
-// prompts/roles/reviewer.md).
-const legionFooterMarker = "<!-- legion:"
-
-// legionFooter is what the daemon reads out of that JSON object: the session that submitted the
-// review (LegionSession), the head the review says it read (LegionHead) and the entry of the
-// round it says it is of (LegionEntry). A role writes its phase there too, which nothing here
-// reads. The entry is kept raw and read on its own, so an entry of the wrong JSON type costs the
-// entry alone and never the session and head beside it, which decide the round.
-type legionFooter struct {
-	Session string          `json:"session"`
-	Head    string          `json:"head"`
-	Entry   json.RawMessage `json:"entry"`
-}
-
-// lastLegionFooter decodes the last Legion footer in the review's body: the JSON object between
-// the last occurrence of legionFooterMarker and the next `-->`. Every field is empty when the
-// body carries no footer, no `-->` closes the last one, or its JSON cannot be parsed. The last
-// occurrence wins, since an earlier footer quoted in the body (a reply, a reviewer's own draft)
-// is not the one that closes it.
-func (r PullRequestReview) lastLegionFooter() legionFooter {
-	at := strings.LastIndex(r.Body, legionFooterMarker)
-	if at < 0 {
-		return legionFooter{}
-	}
-	rest := r.Body[at+len(legionFooterMarker):]
-	end := strings.Index(rest, "-->")
-	if end < 0 {
-		return legionFooter{}
-	}
-	var footer legionFooter
-	if err := json.Unmarshal([]byte(rest[:end]), &footer); err != nil {
-		return legionFooter{}
-	}
-	return footer
-}
-
-// LegionSession is the session named in the last Legion footer in the review's body
-// (lastLegionFooter). It is "" when the body carries no such footer, the last one's JSON cannot
-// be parsed, or its session is empty. The footer is JSON, whose \u0000 escape decodes to a NUL
-// that the body as stored never shows, so the session is given as the store would keep it
-// (storetext.Text): the workflow compares it with the reviewer claim's stored session.
-func (r PullRequestReview) LegionSession() string {
-	return storetext.Text(r.lastLegionFooter().Session)
-}
-
-// LegionHead is the head the review says it read: the head field of the last Legion footer in the
-// review's body (lastLegionFooter). It is "" when the body carries no footer, the footer's JSON
-// cannot be parsed, it names no head, or the head it names is not spelled as a head is
-// (reviewround.IsHead) - a short SHA or a branch name names no commit, since only the whole of it
-// says which code was read.
-//
-// The workflow holds a review the review App submitted to this rather than to CommitID because
-// GitHub rewrites commit_id to the pull request's current head, so its REST record of a review
-// can name a head the review never saw (dispatch://INFRA-1557). Nothing rewrites the body a
-// review was submitted with, so the footer is the review's own word for the code it read, and it
-// is the only thing a force push back to an earlier head cannot forge: no clock tells those
-// heads apart.
-func (r PullRequestReview) LegionHead() string {
-	head := r.lastLegionFooter().Head
-	if !reviewround.IsHead(head) {
-		return ""
-	}
-	return head
-}
-
-// LegionEntry is the entry of the round the review says it is of: the entry field of the last
-// Legion footer in the review's body (lastLegionFooter), the number the reviewer's task names
-// (reviewround.EntryLabel, record.PhaseRow.Entry). The reviewer's texts write it as a JSON
-// string of digits (`"entry":"<entry>"`), so a placeholder left unfilled keeps the footer JSON,
-// and it is read as a positive whole number written either that way or as a JSON integer. It is
-// 0 when the body carries no footer, the footer's JSON cannot be parsed, it names no entry, or
-// the entry is anything else: an unfilled placeholder, an empty string, a word, a fraction, an
-// exponent, a sign, zero, one past int64, null, a boolean, an array or an object names no entry.
-// Such a footer still names its session and head, so the review decides its round as before;
-// only the commit the reviewer read (record.PhaseRow.ReviewedHead) waits for a review that names
-// the entry that stands (workflow's review).
-func (r PullRequestReview) LegionEntry() int64 {
-	digits := string(r.lastLegionFooter().Entry)
-	if strings.HasPrefix(digits, `"`) {
-		if err := json.Unmarshal([]byte(digits), &digits); err != nil {
-			return 0
-		}
-	}
-	entry, err := strconv.ParseUint(digits, 10, 64)
-	if err != nil || entry > math.MaxInt64 {
-		return 0
-	}
-	return int64(entry)
 }
 
 // Order is where the review falls among the pull request's reviews (record.ReviewOrder): when it
@@ -1462,11 +1378,16 @@ type HandoffComplete struct {
 	// at all, so a fact reaching the workflow always names a run.
 	Generation uint64
 	Summary    string
-	Verdict    string
+	// Verdict is the tester's pass or fail, or the verdict of the agent of a review step, approve
+	// or changes, on the head Commit names; empty for every other role's completion. A reviewer on
+	// a daemon contract before the reviewer's verdict sends that contract's pass and fail, which
+	// the route reads as approve and changes (api's reviewerVerdictOf), so the workflow reads a
+	// review step's two words alone.
+	Verdict string
 	// Commit is the commit the completion reports: for the planner, the implementer's implementing
 	// round, the tester and the reviewer the head their handoff record names, empty where a
-	// planner's, a tester's or a reviewer's record names none; and the commit retro and merging
-	// stand on.
+	// planner's or a tester's record names none (the route refuses a review step's verdict that
+	// names no commit, VERDICT_COMMIT_REQUIRED); and the commit retro and merging stand on.
 	Commit string
 	// HandoffRecord and HandoffVersion name the Dispatch handoff record the completion of a phase
 	// with a handoff ends with (phase.Handoff): the route read it back from Dispatch and held it to
@@ -1496,11 +1417,31 @@ type HandoffComplete struct {
 
 func (f HandoffComplete) namedIssue() (string, bool) { return f.Issue, true }
 
+// ReviewVerdict is the verdict of the agent of a review step of an issue's task on the head its
+// pull request moved to after that step passed (`POST /legion/v1/review-verdict`,
+// api/review_verdict.go): Claim is the caller's claim, which the workflow holds to the agent the
+// step's record names, Commit the head the verdict is on, Verdict approve or changes, and Summary
+// the agent's two sentences. It is no completion and no handoff: the workflow records it as that
+// step's verdict at Commit, and it moves no phase.
+type ReviewVerdict struct {
+	Issue   string
+	Claim   claim.Token
+	Verdict string
+	Commit  string
+	Summary string
+}
+
+func (f ReviewVerdict) namedIssue() (string, bool) { return f.Issue, true }
+
 // BackwardMove asks the workflow to return to an earlier phase. By, Generation and Entry are the
 // architect's request from accepting (Requester claim.RoleArchitect, api's phaseBackward): the
 // claim of the architect, the issue's generation and the run of the step the issue stood in
 // (record.Store.OpenStep) as its route read them, which the workflow judges again under the fact
-// lock (ArchitectRequest, EnteredRequest). A phase worker's move carries none of the three.
+// lock (ArchitectRequest, EnteredRequest). Commit is that request's too: the head the owner sends
+// back, which the workflow takes only where it is the pull request's current head and records as
+// the owner's acceptance's changes there (VERDICT_HEAD_NOT_CURRENT otherwise); "" from an
+// architect's plugin before the step verdicts, which the workflow records at the current head. A
+// phase worker's move carries none of the four.
 type BackwardMove struct {
 	Issue      string
 	Requester  claim.Role
@@ -1509,6 +1450,7 @@ type BackwardMove struct {
 	By         claim.Token
 	Generation uint64
 	Entry      record.StepEntry
+	Commit     string
 }
 
 func (f BackwardMove) namedIssue() (string, bool) { return f.Issue, true }
@@ -1560,12 +1502,16 @@ func (f RestartPhase) namedIssue() (string, bool) { return f.Issue, true }
 // SignOff records the architect's post-production-check approval: the claim of the architect, and
 // the issue's generation and the run of the step it stood in (record.Store.OpenStep, the run of
 // accepting) as the route read them (api's signOff), which the workflow judges again under the
-// fact lock (ArchitectRequest, EnteredRequest).
+// fact lock (ArchitectRequest, EnteredRequest). Commit is the head the owner accepts, which the
+// workflow takes only where it is the pull request's current head and records as the owner's
+// acceptance's approve there (VERDICT_HEAD_NOT_CURRENT otherwise); "" from an architect's plugin
+// before the step verdicts, which the workflow records at the current head.
 type SignOff struct {
 	Issue      string
 	By         claim.Token
 	Generation uint64
 	Entry      record.StepEntry
+	Commit     string
 }
 
 func (f SignOff) namedIssue() (string, bool) { return f.Issue, true }

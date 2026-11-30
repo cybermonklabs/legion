@@ -638,6 +638,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/controller/secret", s.controllerSecret},
 		{"POST /legion/v1/controller/github-credential", s.controllerGitHubCredential},
 		{"POST /legion/v1/handoff/complete", s.handoffComplete},
+		{"POST /legion/v1/review-verdict", s.reviewVerdict},
 		{"POST /legion/v1/pull-request-reviewer", s.pullRequestReviewer},
 		{"POST /legion/v1/pull-request-verdict", s.pullRequestVerdict},
 		{"POST /legion/v1/issues/status", s.issueStatus},

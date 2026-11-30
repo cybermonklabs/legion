@@ -134,6 +134,7 @@ function recordingDaemon(options: {
     "intakeReplay",
     "intakeDiscard",
     "handoffComplete",
+    "reviewVerdict",
     "releaseRecords",
   ];
   const daemon = {
@@ -274,6 +275,7 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
         "read_release_records",
         "handoff_complete",
         "ready_for_update",
+        "review_verdict",
         "read_build",
         "read_state",
         "set_status",
@@ -322,6 +324,7 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
     decision: { type: "string", enum: ["retry", "escalate"] },
     summary: { type: "string" },
     verdict: { type: "string", enum: ["pass", "pending", "fail", "approve", "changes"] },
+    commit: { type: "string" },
     wake_at: { type: "string" },
     check_opened_at: { type: "string" },
     look_id: { type: "string" },
@@ -377,10 +380,12 @@ const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
     "pass",
     "pending",
     "fail",
+    "review_verdict",
     "pull_request_verdict",
     "approve",
     "changes",
   ],
+  commit: ["review_verdict", "sign_off", "request_backward_move"],
   giveUp: ["replay_give_up", "discard_give_up", "consumer", "throughSeq"],
   consumer: ["replay_give_up", "discard_give_up", "read_state", "throughSeq"],
   throughSeq: ["consumer", "replay_give_up", "discard_give_up", "read_state"],
@@ -515,7 +520,8 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
 
   // A phase worker's move is of its own issue, which its grant names, so the request carries no
   // issue; one naming another issue is refused before any mint. The architect's grant serves its
-  // whole tree, so its move names the issue it returns from accepting, and is refused without one.
+  // whole tree, so its move names the issue it returns from accepting, and the head it sends back,
+  // and is refused without either.
   await expect(
     run(worker, { op: "request_backward_move", to: "implementing", reason: "test failed" })
   ).resolves.toMatchObject({ details: {} });
@@ -554,14 +560,22 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
       },
     ],
   });
-  await expect(
-    run(architect, { op: "request_backward_move", to: "testing", reason: "the proof is thin" })
-  ).resolves.toMatchObject({
-    isError: true,
-    content: [
-      { type: "text", text: expect.stringContaining("request_backward_move requires issue") },
-    ],
-  });
+  for (const [parameters, refusal] of [
+    [{ commit: "c0ffee" }, "request_backward_move requires issue"],
+    [{ issue: "LEGION-209" }, "request_backward_move requires commit"],
+  ] as const) {
+    await expect(
+      run(architect, {
+        op: "request_backward_move",
+        to: "testing",
+        reason: "the proof is thin",
+        ...parameters,
+      })
+    ).resolves.toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: expect.stringContaining(refusal) }],
+    });
+  }
   expect(calls).toHaveLength(beforeRefusedMove);
   await expect(
     run(architect, {
@@ -569,11 +583,18 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
       to: "testing",
       reason: "the proof is thin",
       issue: "LEGION-209",
+      commit: "c0ffee",
     })
   ).resolves.toMatchObject({ details: {} });
   expect(calls.at(-1)).toEqual([
     "phaseBackward",
-    { grantId: "grant-208", to: "testing", reason: "the proof is thin", issue: "LEGION-209" },
+    {
+      grantId: "grant-208",
+      to: "testing",
+      reason: "the proof is thin",
+      issue: "LEGION-209",
+      commit: "c0ffee",
+    },
   ]);
   await expect(
     run(architect, { op: "release_children", issues: ["LEGION-209"] })
@@ -586,10 +607,21 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
     "phaseRetry",
     { grantId: "grant-208", issue: "LEGION-208", decision: "retry" },
   ]);
+  await expect(
+    run(architect, { op: "sign_off", issue: "LEGION-208", commit: "c0ffee" })
+  ).resolves.toMatchObject({ details: {} });
+  expect(calls.at(-1)).toEqual([
+    "signOff",
+    { grantId: "grant-208", issue: "LEGION-208", commit: "c0ffee" },
+  ]);
+  // The owner's sign-off is its approve at the head it names, so one that names none is refused
+  // before any request.
+  const beforeUnnamed = calls.length;
   await expect(run(architect, { op: "sign_off", issue: "LEGION-208" })).resolves.toMatchObject({
-    details: {},
+    isError: true,
+    content: [{ type: "text", text: "sign_off requires commit" }],
   });
-  expect(calls.at(-1)).toEqual(["signOff", { grantId: "grant-208", issue: "LEGION-208" }]);
+  expect(calls).toHaveLength(beforeUnnamed);
   await expect(
     run(architect, { op: "close_root", issue: "LEGION-208", reason: "no change" })
   ).resolves.toMatchObject({ details: {} });
@@ -726,8 +758,8 @@ test("rerun_child refuses a reason before any grant, naming issue and the dispat
     ],
     // Every field the operation does not take is named, as a phase op's refusal names them.
     [
-      { op: "sign_off", issue: "LEGION-208", reason: "approved", note: "x" },
-      'sign_off does not accept field "reason"; sign_off does not accept field "note"; it takes issue',
+      { op: "sign_off", issue: "LEGION-208", commit: "c0ffee", reason: "approved", note: "x" },
+      'sign_off does not accept field "reason"; sign_off does not accept field "note"; it takes issue, commit',
     ],
     [
       { op: "release_children", issues: ["LEGION-209"], reason: "wave 2" },
@@ -864,15 +896,138 @@ test("read_release_records reads the window with this session's claim, and repor
 // Every phase worker reads one description of the tool, whatever its role, and the daemon alone
 // decides whose verdict it takes (VERDICT_ROLE_FORBIDDEN, held by internal/api's handoff tests):
 // no phase worker is given a description of its own. That one description names the `verdict`
-// field and its two values, each once in it. The tester, the role the verdict is taken from, is not
-// held: the description names the tester in other sentences too, so a check of it could not fail.
-// The case holds no word of it.
+// field, the tester's two values and the reviewer's two, each once in it. The tester and the
+// reviewer, the roles the verdicts are taken from, are not held: the description names each in
+// other sentences too, so a check of them could not fail. The case holds no word of it.
 test("every phase worker is given the same description of the legion tool", () => {
   const described = (["planner", "implementer", "tester", "reviewer", "merger"] as const).map(
     (role) => toolFor(claimSession(role)).description
   );
   expect(new Set(described).size).toBe(1);
-  expect(namesMissing(described[0] ?? "", ["`verdict`", "pass|fail"])).toEqual([]);
+  expect(namesMissing(described[0] ?? "", ["`verdict`", "pass|fail", "approve|changes"])).toEqual(
+    []
+  );
+});
+
+// A head that moved after a review step passed gets that step's verdict through review_verdict,
+// a phase op this tool serves from its one shared definition: the reviewer's session, and the
+// session of the architect that owns the issue and ran its acceptance, a root architect's or a
+// sub-architect's. Each call posts a fresh grant with the verdict, the head and the summary to
+// `POST /legion/v1/review-verdict`, the architect's naming the issue it accepted. Every other claim
+// session, the planner's, the implementer's, the tester's and the merger's, is refused it by its
+// role before any grant is minted; the controller, which has no phase op, is refused it as an
+// operation its kind has not. A word that is no verdict, a call naming no head, and an architect's
+// call naming no issue are refused the same way.
+test("review_verdict is offered to the reviewer and the architect, and posts the verdict and the commit", async () => {
+  const head = "c0de0000000000000000000000000000000000ff";
+  const call = {
+    op: "review_verdict",
+    verdict: "approve",
+    commit: head,
+    summary: "The merge forward changes no code that runs.",
+  };
+  const toolOver = (active: LegionToolSession) => {
+    const { posted, daemon } = goldenDaemon({
+      "/legion/v1/grants": "grant.json",
+      "/legion/v1/review-verdict": "review-verdict.json",
+    });
+    const tool = createLegionTool({
+      pi,
+      daemon,
+      controllerGrant: async () => daemonFixture("grant.json") as never,
+      onUpdateAnswered: () => undefined,
+      handoffReport: noHandoffReport,
+      branchHead: noBranchHead,
+      dispatch: noDispatch,
+      session: () => active,
+    });
+    return { posted, tool };
+  };
+  const { grantId } = daemonFixture("grant.json");
+
+  const reviewing = toolOver(claimSession("reviewer"));
+  await expect(reviewing.tool.execute("", call, undefined, undefined, context())).resolves.toEqual({
+    content: [{ type: "text", text: "{}" }],
+    details: {},
+  });
+  expect(reviewing.posted).toEqual([
+    [
+      "/legion/v1/grants",
+      { sessionId: "ses_208", secret: CLAIM_SECRET, tree: "LEGION-208", issue: "LEGION-208" },
+    ],
+    [
+      "/legion/v1/review-verdict",
+      { grantId, verdict: "approve", commit: head, summary: call.summary },
+    ],
+  ]);
+
+  // The owner's acceptance session: the root architect, and a sub-architect, each naming the child
+  // whose acceptance it ran.
+  for (const issue of ["LEGION-208", "LEGION-209"]) {
+    const owning = toolOver(claimSession("architect", issue));
+    await expect(
+      owning.tool.execute("", { ...call, issue: "LEGION-210" }, undefined, undefined, context())
+    ).resolves.toEqual({ content: [{ type: "text", text: "{}" }], details: {} });
+    expect(owning.posted).toEqual([
+      [
+        "/legion/v1/grants",
+        { sessionId: "ses_208", secret: CLAIM_SECRET, tree: "LEGION-208", issue },
+      ],
+      [
+        "/legion/v1/review-verdict",
+        { grantId, verdict: "approve", commit: head, issue: "LEGION-210", summary: call.summary },
+      ],
+    ]);
+  }
+
+  for (const [active, parameters, refusal] of [
+    [
+      claimSession("reviewer"),
+      { ...call, verdict: "pass" },
+      "review_verdict requires verdict approve or changes",
+    ],
+    [claimSession("reviewer"), { ...call, commit: " " }, "review_verdict requires commit"],
+    [
+      claimSession("reviewer"),
+      { ...call, round: "pod:1" },
+      'review_verdict does not accept field "round"',
+    ],
+    [claimSession("architect"), call, "review_verdict requires issue"],
+  ] as const) {
+    const refused = toolOver(active);
+    await expect(
+      refused.tool.execute("", parameters, undefined, undefined, context())
+    ).resolves.toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: expect.stringContaining(refusal) }],
+    });
+    expect(refused.posted).toEqual([]);
+  }
+
+  const others = EVERY_SESSION.filter(
+    (session) =>
+      session.kind === "controller" || (session.role !== "reviewer" && session.role !== "architect")
+  );
+  expect(
+    others.map((session) => (session.kind === "controller" ? "controller" : session.role))
+  ).toEqual(["planner", "implementer", "tester", "merger", "controller"]);
+  for (const active of others) {
+    const other = toolOver(active);
+    await expect(other.tool.execute("", call, undefined, undefined, context())).resolves.toEqual({
+      content: [
+        {
+          type: "text",
+          text:
+            active.kind === "controller"
+              ? "review_verdict is not available to a controller session"
+              : `review_verdict is the verdict of a review step's agent, the reviewer or the architect that owns the issue, and this session is the ${active.role}'s`,
+        },
+      ],
+      details: {},
+      isError: true,
+    });
+    expect(other.posted).toEqual([]);
+  }
 });
 
 test("a workflow refusal tells the agent both its code and message", async () => {
@@ -900,7 +1055,13 @@ test("a workflow refusal tells the agent both its code and message", async () =>
   });
 
   await expect(
-    tool.execute("", { op: "sign_off", issue: "LEGION-208" }, undefined, undefined, context())
+    tool.execute(
+      "",
+      { op: "sign_off", issue: "LEGION-208", commit: "c0ffee" },
+      undefined,
+      undefined,
+      context()
+    )
   ).resolves.toMatchObject({
     content: [{ type: "text", text: expect.stringContaining("SIGNOFF_OUTSIDE_ACCEPTING") }],
     isError: true,
@@ -1704,7 +1865,7 @@ test("handoff_complete finds the phase's handoff record and the pushed tip, and 
     [
       claimSession("tester"),
       { summary: "x", verdict: "maybe" },
-      "verdict is pass, pending or fail",
+      "verdict is pass, pending, fail, approve or changes",
     ],
     [claimSession("planner"), { summary: "x", phase: "plan" }, 'does not accept field "phase"'],
   ] as const;
@@ -1725,7 +1886,7 @@ test("handoff_complete finds the phase's handoff record and the pushed tip, and 
   expect(pendingOnPhase.content).toEqual([
     {
       type: "text",
-      text: "handoff_complete's pending verdict reports a production check. Send check_opened_at and look_id from the task of the look. To complete a step, send pass or fail.",
+      text: "handoff_complete's pending verdict reports a production check. Send check_opened_at and look_id from the task of the look. To complete a step, send the tester's pass or fail or the reviewer's approve or changes.",
     },
   ]);
   expect(calls).toHaveLength(before);
@@ -2789,15 +2950,16 @@ test("the controller asks for the replacement of an issue's pod with its own gra
 
 // The architect's operation set, pinned whole: every `op` the tool's schema lists that an
 // architect's session is not refused as unavailable. It is the tree's workflow operations, the
-// phase ops and read_build, which every session holds; the controller's read_state, set_status,
-// replace_pod, the six agent actions, pause, resume, set_p0_bound, clear_p0_bound, the intake's
-// replay_give_up and discard_give_up, and the side review's pull_request_reviewer and
-// pull_request_verdict stay the controller's alone.
+// phase ops, review_verdict among them (the owner's verdict past its acceptance), and read_build,
+// which every session holds; the controller's read_state, set_status, replace_pod, the six agent
+// actions, pause, resume, set_p0_bound, clear_p0_bound, the intake's replay_give_up and
+// discard_give_up, and the side review's pull_request_reviewer and pull_request_verdict stay the
+// controller's alone.
 test("an architect's operation set is the tree's operations and none of the agent actions", async () => {
   const opSchema = z.toJSONSchema(toolFor(claimSession("architect")).parameters as z.ZodType)
     .properties?.op;
   const declared = typeof opSchema === "object" ? (opSchema.enum ?? []).map(String) : [];
-  expect(declared).toHaveLength(31);
+  expect(declared).toHaveLength(32);
   for (const architect of [claimSession("architect"), claimSession("architect", "LEGION-209")]) {
     const tool = toolFor(architect);
     const available: string[] = [];
@@ -2823,6 +2985,7 @@ test("an architect's operation set is the tree's operations and none of the agen
       "read_release_records",
       "handoff_complete",
       "ready_for_update",
+      "review_verdict",
       "read_build",
     ]);
   }

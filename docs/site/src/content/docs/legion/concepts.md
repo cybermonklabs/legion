@@ -531,32 +531,33 @@ says so in its own rulesets, and GitHub holds the merge to them.
 
 ## Review signalling
 
-Legion uses GitHub's own review mechanisms rather than labels:
+Legion decides a review round by the reviewer's verdict, and uses GitHub's own review mechanisms
+only for what people write:
 
-- The **reviewer** submits a GitHub review: an approval of the head by its commit, or changes
-  requested. A plain comment decides nothing, and the architect is told the round is stuck. The
-  daemon hears of a review from GitHub's webhook, and it also reads the pull request's reviews
-  with the implement App at its own start and after every handoff of the issue, so a review whose
-  webhook never arrived still counts at the next of those reads. Either way the newest deciding
-  review counts, and counts once: a review
-  the daemon already applied, by webhook or by read, decides nothing again. A review submitted while
-  no round is open (the work is being implemented or tested) decides no later round when the daemon
-  reads it before the next round opens. One it first hears of after that round opened can still
-  decide it, as a webhook delivered late can. The reviewer names the head it read in its review's
-  Legion footer, and its review decides the round only when that head is the pull request's current
-  head: GitHub rewrites a review's `commit_id` to the current head, so the footer is the review's
-  own word for the code it read, and a person's review, which carries no footer, decides by its
-  webhook alone. A person's approval ends the round only once the reviewer has completed its round:
-  an agent can approve on a person's account, so until the completion a review the reviewer
-  submits decides the round instead. An approval counts for the head it names and no
-  other, since any push may change code, and a push on its way from that head leaves the approval
-  undecided until the new head arrives; anything else sets it aside, and only an approval of the
-  head itself or a request for changes ends the round. An approval does not end it on its own:
-  the round ends once the record reaches the approved head and GitHub reports that head one the
-  issue may advance on. A head GitHub holds blocked leaves the issue in `reviewing` while a check of
-  it runs, while GitHub has not computed whether it merges, and while GitHub holds a review request
-  open; once it is mergeable, nothing of it runs, its own checks have concluded and no review is
-  asked for, the approval ends the round and the merger's merge answers the blocked state.
+- The **reviewer** sends its verdict, `approve` or `changes` on the head it reviewed, with its
+  completion of reviewing, naming that head; the daemon takes it only from the claim the
+  reviewer's step record names. It also posts its findings on GitHub as the review App, which
+  decides nothing. A completion with no verdict decides nothing either, and the architect is told
+  the round is stuck. On a pull request Legion owns, no GitHub review decides the round but a
+  person's request for changes, delivered by its webhook from an account of type `User` with write
+  access, which refuses that head and sends the work back: a person's approval and a review the
+  review App submitted decide nothing, and the daemon reads no list of a pull request's reviews,
+  since GitHub rewrites a listed review's `commit_id` to the current head. A request for
+  changes submitted while no round is open (the work is being implemented or tested) decides no
+  later round. An approval counts for the head it names and no other, since any push may change
+  code, and a push on its way from that head leaves the approval undecided until the new head
+  arrives; only an approval of the head itself or a request for changes ends the round. An
+  approval does not end it on its own: the round ends once the record reaches the approved head
+  and GitHub reports that head one the issue may advance on. A head GitHub holds blocked leaves
+  the issue in `reviewing` while a check of it runs, while GitHub has not computed whether it
+  merges, and while GitHub holds a review request open; once it is mergeable, nothing of it runs,
+  its own checks have concluded and no review is asked for, the approval ends the round and the
+  merger's merge answers the blocked state.
+- The **legion-verdict** check on a head Legion owns is `success` only once each check of the
+  task reads yes at that head and every review step's agent approved that head (the reviewer's
+  verdict, and the owner's acceptance where the task has it: its `sign_off` is its `approve` on
+  the head it names), and `failure` once a check reads no there or a review step's verdict there
+  is `changes`. On a pull request Legion does not own, a person's approval is its verdict.
 - **CI** on the pull request's head is information, not a verdict. When GitHub's checks settle, the
   daemon names every check GitHub reported, with the conclusion GitHub gave it, and judges none of
   them: it sends one message each to the architect that owns the issue, the worker of the issue's

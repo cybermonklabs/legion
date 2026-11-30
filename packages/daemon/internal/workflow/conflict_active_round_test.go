@@ -209,14 +209,16 @@ func TestDeferredTechnicalReviewWithNoMergeTellsTheArchitect(t *testing.T) {
 				t.Errorf("review-stuck notices after two reads = %d, want one", got)
 			}
 			if tc.comment {
+				// A COMMENT of the review App is no answer of the reviewer's: its answer is a
+				// completion with a verdict, so the comment tells the architect nothing new.
 				seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 				applyRefusingNothing(t, pool, readsAfter(4*time.Minute), intake.PullRequestReview{
 					Repo: conflictWithCI.Repo, Number: conflictWithCI.Number, State: "commented",
 					CommitID: conflictHead, Author: testReviewApp, Body: reviewBody("I cannot approve", conflictHead),
 					SubmittedAt: firstConflictRead.Add(4 * time.Minute),
 				})
-				if got := reviewStuckNotices(t, pool); len(got) != 2 || got[1].Summary != byAnswer {
-					t.Errorf("review-stuck notices after the reviewer's answer = %+v, want the read and the answer", got)
+				if got := reviewStuckNotices(t, pool); len(got) != 1 {
+					t.Errorf("review-stuck notices after the review App's comment = %+v, want the read's alone", got)
 				}
 			}
 		})

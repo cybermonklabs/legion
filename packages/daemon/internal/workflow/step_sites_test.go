@@ -435,9 +435,10 @@ func TestTheEndNamesTheModelThatAnswered(t *testing.T) {
 }
 
 // The report of a step is the handoff its role's completion named, whichever of that completion
-// and the review event lands first: an event that decides the round first ends the review before
-// the reviewer completes, and the completion then names its handoff on that ended run's record,
-// so one write of the run carries it. That write is the run's: its id, its role, its type, its
+// and the review event lands first: a person's request for changes that lands first ends the
+// review before the reviewer completes, and the completion then names its handoff on that ended
+// run's record, so one write of the run carries it; the reviewer's verdict is its completion, so
+// the end it writes carries the report. That write is the run's: its id, its role, its type, its
 // agent and its generation, for a review this release started and counted (count 1) as for one
 // that ran at the upgrade (count 0), whose end the store gave the count. The review's handoff is
 // the review's alone: the sign-off that ends accepting passes the reviewer's row, and the record
@@ -447,15 +448,18 @@ func TestAReviewsReportIsItsCompletionsWhicheverLandsFirst(t *testing.T) {
 	const report = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
 	reviewer := treeRoleToken(t, "LEGION-208", claim.RoleReviewer)
 	for _, tc := range []struct {
-		name          string
-		decision      string
+		name string
+		// person is a person's request for changes by webhook, applied before the reviewer's
+		// completion or, with completeFirst, after it.
+		person        bool
+		verdict       string
 		completeFirst bool
 		want          phase.Phase
 	}{
-		{name: "changes requested, then the reviewer completes", decision: "changes_requested", want: phase.Implementing},
-		{name: "the reviewer completes, then changes are requested", decision: "changes_requested", completeFirst: true, want: phase.Implementing},
-		{name: "approved on a clean head, then the reviewer completes", decision: "approved", want: phase.Accepting},
-		{name: "the reviewer completes, then an approval on a clean head", decision: "approved", completeFirst: true, want: phase.Accepting},
+		{name: "a person's request for changes, then the reviewer completes", person: true, want: phase.Implementing},
+		{name: "the reviewer completes, then a person requests changes", person: true, completeFirst: true, want: phase.Implementing},
+		{name: "the reviewer's changes", verdict: "changes", completeFirst: true, want: phase.Implementing},
+		{name: "the reviewer's approval on a clean head", verdict: "approve", completeFirst: true, want: phase.Accepting},
 	} {
 		for _, counted := range []bool{true, false} {
 			name := tc.name + ", a review this release counted"
@@ -482,12 +486,18 @@ func TestAReviewsReportIsItsCompletionsWhicheverLandsFirst(t *testing.T) {
 				}
 				apply := applyFacts(t, pool, engine)
 				review := func() {
-					apply("review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: tc.decision, CommitID: headOne, Author: testReviewApp,
-						Body: reviewBody("the review", headOne)})
+					if tc.person {
+						apply("review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "changes_requested", CommitID: headOne,
+							Author: "a-writer", AuthorCanWrite: true, Body: "rename the widget"})
+					}
 				}
 				complete := func() {
+					commit := ""
+					if tc.verdict != "" {
+						commit = headOne
+					}
 					if result := apply("reviewer-handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
-						Claim: reviewClaim, Summary: "reviewed", HandoffRecord: report, HandoffVersion: 1}); result.Refusal != nil {
+						Claim: reviewClaim, Summary: "reviewed", Verdict: tc.verdict, Commit: commit, HandoffRecord: report, HandoffVersion: 1}); result.Refusal != nil {
 						t.Fatalf("the reviewer's completion was refused: %+v", result.Refusal)
 					}
 				}
@@ -606,9 +616,12 @@ func TestAcceptingAndAMergeGitHubMadeGetAStart(t *testing.T) {
 // start counted. The one owner-step of the start is queued on the child's key, which the daemon's
 // executor sends to the child's own architect alone (noticeArchitect) and holds for that claim,
 // with the run it tells and the task of the acceptance. The root's architect keeps its two acts on
-// the child in accepting: its sign_off is taken, and so is its request_backward_move. This holds
-// for each state of the child's own claim: it holds its role, it failed, it has no claim, and the
-// operator suspended it.
+// the child in accepting: its sign_off is taken, and so is its request_backward_move. A claim that
+// owns nothing there is refused both by the owner rule (ArchitectRequest), and the child stays in
+// accepting: the child's implementer is no architect of the tree (ISSUE_OUTSIDE_TREE), and the
+// architect of another issue of the tree owns nothing of this one (ISSUE_NOT_OWNED).
+// This holds for each state of the child's own claim: it holds its role, it failed, it has no
+// claim, and the operator suspended it.
 //
 // The control: Engine.startAgent's phase.Accepting case answering the tree's architect, in place of
 // record.OwnerClaim(issue), makes the record name the root's architect in the last three cases.
@@ -701,6 +714,36 @@ func TestTheOwnersAcceptanceIsNeverDoneByAnArchitectAbove(t *testing.T) {
 				}
 				owners(t, writes[0])
 				assertEnd(t, writes[0], "step", 5, 3, "passed", nil)
+			})
+			t.Run("a claim that owns nothing is refused", func(t *testing.T) {
+				pool, engine := seed(t, phase.Reviewing)
+				// LEGION-210 is LEGION-209's sibling: its architect is an architect of the tree and
+				// owns nothing of LEGION-209.
+				stepChild(t, pool, "LEGION-210", phase.Implementing, nil)
+				move(t, pool, engine, "LEGION-209", TriggerReviewApproved, "", record.PhaseRow{})
+				for _, caller := range []struct {
+					by claim.Token
+					// code is the owner rule's refusal (ArchitectRequest): a worker is no architect
+					// of the tree at all, and another issue's architect owns nothing of this one.
+					code string
+				}{
+					{by: claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleImplementer)), code: "ISSUE_OUTSIDE_TREE"},
+					{by: claim.Token(treeRoleToken(t, "LEGION-210", claim.RoleArchitect)), code: "ISSUE_NOT_OWNED"},
+				} {
+					signOff := rootsSignOff(t, pool, engine, "LEGION-209")
+					signOff.By = caller.by
+					moveBack := rootsMoveBack(t, pool, engine, "LEGION-209", phase.Implementing, "the evidence does not cover the migration")
+					moveBack.By = caller.by
+					for name, fact := range map[string]intake.Fact{"sign_off": signOff, "request_backward_move": moveBack} {
+						result := applyFacts(t, pool, engine)(name+" by "+string(caller.by), fact)
+						if refusalCode(result) != caller.code {
+							t.Fatalf("the %s of LEGION-209 by %s = %+v, want %s: that claim owns nothing there", name, caller.by, result.Refusal, caller.code)
+						}
+						if got := issueAt(t, pool, "LEGION-209"); got != phase.Accepting {
+							t.Fatalf("LEGION-209 stands at %s after the refused %s by %s, want accepting", got, name, caller.by)
+						}
+					}
+				}
 			})
 		})
 	}

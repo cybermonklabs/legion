@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -41,7 +42,12 @@ import (
 // phase (HANDOFF_NOT_NEW). The implementer's completion of implementing is also held to an open
 // pull request on its branch, or a merged one recorded (implementationPullRequest:
 // HANDOFF_NO_PULL_REQUEST). A check report carries no commit and no record (nothing was pushed or
-// written) and a Verdict of pass, pending or fail; a tester's completion a Verdict of pass or fail.
+// written) and a Verdict of pass, pending or fail; a tester's completion a Verdict of pass or fail;
+// and the completion of a step of the type review, the reviewer's, a Verdict of approve or changes
+// (reviewerVerdictOf) on the head its Commit names (VERDICT_COMMIT_REQUIRED), which the workflow
+// takes only from the claim the step's record names (VERDICT_CALLER_FORBIDDEN). Every other role's
+// verdict is refused VERDICT_ROLE_FORBIDDEN, the architect's among them: the owner's acceptance is
+// its sign_off.
 // WakeAt is the check report's alone: on a pending it is when the checking agent asks to be woken
 // for its next look, which no other verdict and no phase completion carries (checkReport). It is a
 // pointer so that a report naming no time is told from one naming a time at all: with the field
@@ -240,17 +246,40 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	if (grant.Role == claim.RoleImplementer || grant.Role == claim.RoleMerger) && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
 		return
 	}
-	if grant.Role == claim.RoleTester && req.Verdict != "pass" && req.Verdict != "fail" {
-		s.writeFailure(w, r, http.StatusBadRequest, "TESTER_VERDICT_REQUIRED", "tester verdict must be pass or fail")
-		return
-	}
-	if grant.Role != claim.RoleTester && req.Verdict != "" {
-		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN", "only a tester may report a verdict")
+	// A phase completion carries a verdict only where its step takes one: the tester's pass or
+	// fail, and the verdict of a step of the type review, the reviewer's approve or changes
+	// (reviewerVerdictOf, which takes a reviewer on a contract before the step verdicts at that
+	// contract's words), a verdict on the head its handoff record names, which the completion
+	// reports as its commit (VERDICT_COMMIT_REQUIRED, past the record below), and which the
+	// workflow takes only from the claim the step's record names (VERDICT_CALLER_FORBIDDEN). A
+	// reviewer's completion with no verdict is its technical handoff, taken as it is: at a
+	// confirmed conflict it is what has the daemon ask the implementer to merge the base
+	// (classify.ConflictNeedsMerge, ReviewedConflictingHead), and elsewhere the round stays stuck
+	// undecided until a verdict comes (workflow's stuckUndecided). Every other role's verdict is
+	// refused VERDICT_ROLE_FORBIDDEN: no step of another type takes one, the architect's acceptance
+	// is its sign_off, and the merger runs no step of a plan. Each refusal is written before
+	// anything is recorded.
+	verdict := req.Verdict
+	switch stepType := stepRoles[string(grant.Role)].Type; {
+	case stepType == plan.TypeTesting:
+		if verdict != "pass" && verdict != "fail" {
+			s.writeFailure(w, r, http.StatusBadRequest, "TESTER_VERDICT_REQUIRED", "tester verdict must be pass or fail")
+			return
+		}
+	case stepType == plan.TypeReview && verdict != "":
+		var refusal string
+		if verdict, refusal = reviewerVerdictOf(req.Verdict, c.PluginContract); refusal != "" {
+			s.writeFailure(w, r, http.StatusBadRequest, "REVIEWER_VERDICT_REQUIRED", refusal)
+			return
+		}
+	case stepType == plan.TypeReview:
+	case verdict != "":
+		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN", verdictRoleForbidden(grant.Role))
 		return
 	}
 	// The step a failed step's task returns to is the tester's fail's alone (returnToRefusal),
 	// refused here on every other completion before anything is read or recorded.
-	if refusal := returnToRefusal(req, req.Verdict == "fail", fmt.Sprintf("this completion of phase %s of %s", issue.Phase, grant.Issue)); refusal != nil {
+	if refusal := returnToRefusal(req, verdict == "fail", fmt.Sprintf("this completion of phase %s of %s", issue.Phase, grant.Issue)); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
@@ -326,6 +355,17 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			"phase %s of %s ends with no handoff record, and this completion names one: complete without handoffId and handoffVersion; this completion changed nothing", of, issue.Key))
 		return
 	}
+	// A review step's verdict is a verdict on one head, the head the handoff record names, which the
+	// completion reports as its commit. It is held to one past every fence above and past the
+	// record itself, so a completion those refuse is told what they say rather than to name a head
+	// first, and a record read back as this completion's own is what is missing that head. The
+	// reviewer's technical handoff, with no verdict, and the tester's pass or fail stay as they were
+	// before the step verdicts: a record naming no head reports none.
+	if stepRoles[string(grant.Role)].Type == plan.TypeReview && verdict != "" && req.Commit == "" {
+		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_COMMIT_REQUIRED", fmt.Sprintf(
+			"the %s's verdict is a verdict on one head, and this completion names no commit: name that head as `head` in the body of your handoff record, write the record again with `dispatch handoff-write`, and complete again; nothing was recorded", grant.Role))
+		return
+	}
 	treeGeneration, pass := position.treeGeneration, position.pass
 	// One phase's completion is identified by where the issue stands — its generation, phase, and
 	// pass through that phase — with the role and what it reported: the handoff record a
@@ -334,11 +374,13 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// another commit (the record is the phase's handoff); the next phase's completion at the same
 	// commit (the implementer's retro, standing on its implementing pass's last push) is a
 	// different one, since the phase and the role are in the key; and so is a second report of the
-	// same phase naming another verdict — the tester's corrected pass or fail, the only field a
-	// role may report differently of one handoff — since a refusal the workflow commits is
-	// recorded as processed, and a corrected report must not be answered as that refusal's
-	// duplicate. The summary is left out on purpose: a call that only rewords it is the same
-	// completion, and the first one is what the workflow took. The position is read before the
+	// same phase naming another verdict — the tester's corrected pass or fail, or the reviewer's
+	// corrected approve or changes, the only field a role may report differently of one handoff —
+	// since a refusal the workflow commits is recorded as processed, and a corrected report must
+	// not be answered as that refusal's duplicate. The verdict is the one the workflow is handed
+	// (a stale reviewer's pass is its approve). The summary is left out on purpose: a call that only
+	// rewords it is the same completion, and the first one is what the workflow took. The position
+	// is read before the
 	// fact's own transaction: should the issue move in between, the engine re-reads
 	// it there and refuses a completion whose role no longer owns the phase, or whose run is no
 	// longer the issue's (workflow's HANDOFF_STALE_GENERATION guard).
@@ -372,7 +414,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	if position.task != "" {
 		counted = position.task + ":" + counted
 	}
-	eventID := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, grant.Role, issue.Phase, counted, reported, req.Verdict)
+	eventID := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, grant.Role, issue.Phase, counted, reported, verdict)
 	returnTo := 0
 	if req.ReturnTo != nil {
 		returnTo = *req.ReturnTo
@@ -391,7 +433,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// answered already received and the first rating stands, and a completion the workflow
 	// refused for its rating leaves the key unspent, so the same completion, corrected, applies.
 	result, err := s.apply(r.Context(), "api", eventID, intake.HandoffComplete{Generation: serving, Issue: grant.Issue, Role: grant.Role, Claim: grant.Claim,
-		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit,
+		Summary: req.Summary, Verdict: verdict, Commit: req.Commit,
 		HandoffRecord: req.HandoffID, HandoffVersion: req.HandoffVersion, PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract,
 		ReturnTo: returnTo})
 	if err != nil {
@@ -416,6 +458,17 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
 	return
+}
+
+// stepRoles is Legion's own roles of a step by name (plan.BuiltinRoles), whose type says which
+// completion carries a verdict: a claim role that names one of them runs its step, and the
+// architect, the merger and the controller run none.
+var stepRoles = plan.BuiltinRoles()
+
+// verdictRoleForbidden is the refusal VERDICT_ROLE_FORBIDDEN: the completion of role, which runs
+// no testing step and no step of the type review, names a verdict.
+func verdictRoleForbidden(role claim.Role) string {
+	return fmt.Sprintf("only the tester, with pass or fail, and the agent of a review step send a verdict: the reviewer with its handoff_complete, approve or changes, and the owner, whose acceptance is its sign_off (approve) or its request_backward_move (changes). This %s's completion names one; send it again without verdict; nothing was recorded", role)
 }
 
 // returnToRefusal holds a completion's returnTo to its rule, and is nil when the completion

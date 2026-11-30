@@ -18,11 +18,11 @@ Read, against the goal, every check and every requirement:
 
 2. `dispatch results --issue <issue>`: whether a pass stands for each `before_merge` check at the head the step before your acceptance passed;
 
-3. where a reviewer step comes before your acceptance, the reviewer's approval of the head its Legion footer names, never its `commit_id` (`skill://legion-worker/references/merge-gate.md`), and each claim of its prose, against the code at that head;
+3. where a reviewer step comes before your acceptance, the reviewer's verdict and its `review` handoff on the head that handoff names (`dispatch handoff-read --issue <issue> --phase review`), and each claim of its prose, against the code at that head;
 
 4. `gh pr view <n> --json mergeable,mergeStateStatus`: a `CONFLICTING` head whose checks passed is accepted as any other (*A conflicting head*, below).
 
-- `sign_off` works only in `accepting`, where the Dispatch status reads `needs_review`; your `handoff_complete` there is refused (`ACCEPTANCE_IS_SIGN_OFF`).
+- `sign_off` works only in `accepting`, where the Dispatch status reads `needs_review`; your `handoff_complete` there is refused (`ACCEPTANCE_IS_SIGN_OFF`). It names `commit`, the head you accept: it is your acceptance's `approve` on that head, taken only while the head is the pull request's current one (`VERDICT_HEAD_NOT_CURRENT`) and only from the issue's own architect or one above that owns it (`ISSUE_NOT_OWNED`).
 
 - A `catch-up` whose `reason` names an issue waiting for your acceptance is its wake: the `phase-finished` may never have reached you.
 

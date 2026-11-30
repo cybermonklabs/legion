@@ -3,6 +3,8 @@ package verdict
 import (
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 // The heads of these cases: H the head decided, H0 any other commit.
@@ -46,7 +48,9 @@ func legionHead(reviews ...Review) Inputs {
 }
 
 // Decide answers the rule the package comment writes out, case by case: each kind of head, each
-// kind of reviewer, the refusals, the order of an author's reviews, and dismissals.
+// kind of reviewer, the refusals, the order of an author's reviews, and dismissals. The Legion heads
+// here name no step and no check, so no approval passes them; the steps and the checks are
+// TestALegionHeadFollowsItsChecksAndItsReviewSteps's.
 func TestDecideFollowsThePackagesRule(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -115,6 +119,76 @@ func TestDecideFollowsThePackagesRule(t *testing.T) {
 		{"an outside head with neither: a person's approval", Inputs{Head: h, Reviews: []Review{approvedBy("a-writer", true, h)}}, Success},
 		{"an outside head with neither: nothing recorded", Inputs{Head: h}, None},
 		{"an outside head with neither: a bot's approval", Inputs{Head: h, Reviews: []Review{approvedBy(ciReviewer, false, h)}}, None},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Decide(tc.in); got != tc.want {
+				t.Errorf("Decide(%+v) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+// The steps of the project's default steps, `planner implementer tester reviewer acceptance:owner`,
+// as the writer reads them at a head (the daemon's legionInputs), each review step with its agent's
+// verdict there: the reviewer's and the owner's acceptance's.
+func defaultSteps(reviewer, owner Word) []Step {
+	return []Step{{Type: plan.TypePlanning}, {Type: plan.TypeImplementation}, {Type: plan.TypeTesting},
+		{Type: plan.TypeReview, Verdict: reviewer}, {Type: plan.TypeReview, Verdict: owner}}
+}
+
+// checksReading is the head's set of checks, one for each state given, in that order.
+func checksReading(states ...string) []Check {
+	checks := make([]Check, 0, len(states))
+	for i, state := range states {
+		checks = append(checks, Check{Name: string(rune('a' + i)), State: state})
+	}
+	return checks
+}
+
+// On a head a Legion issue owns, legion-verdict follows the checks of the task and the steps of its
+// plan: success only where each check reads yes at the head, whatever steps the plan
+// names, and every review step's agent approved that head; failure where a check reads no there or
+// a review step's agent asked for changes there; and nothing otherwise, a head with no set of
+// checks held among them. No approval of anyone's passes such a head, and a person's request for
+// changes still refuses it. The check reads no maker of a commit.
+func TestALegionHeadFollowsItsChecksAndItsReviewSteps(t *testing.T) {
+	legion := func(steps []Step, checks []Check, reviews ...Review) Inputs {
+		in := legionHead(reviews...)
+		in.Steps, in.Checks = steps, checks
+		return in
+	}
+	approve, changes := ReviewerApprove, ReviewerChanges
+	for _, tc := range []struct {
+		name string
+		in   Inputs
+		want Conclusion
+	}{
+		{"each check yes, the reviewer and the owner approve", legion(defaultSteps(approve, approve), checksReading(StateYes, StateYes)), Success},
+		{"each check yes, the owner has not decided", legion(defaultSteps(approve, ""), checksReading(StateYes)), None},
+		{"each check yes, the reviewer has not decided", legion(defaultSteps("", approve), checksReading(StateYes)), None},
+		{"no set of checks held at the head", legion(defaultSteps(approve, approve), nil), None},
+		{"a check reads unknown", legion(defaultSteps(approve, approve), checksReading(StateYes, StateUnknown)), None},
+		{"a check with no state held", legion(defaultSteps(approve, approve), checksReading(StateYes, "")), None},
+		{"an empty set of checks", legion(defaultSteps(approve, approve), []Check{}), Success},
+		{"a check reads no, whatever the steps say", legion(defaultSteps(approve, approve), checksReading(StateYes, StateNo)), Failure},
+		{"a check reads no before any review step decided", legion(defaultSteps("", ""), checksReading(StateNo)), Failure},
+		{"the reviewer asks for changes", legion(defaultSteps(changes, ""), checksReading(StateYes)), Failure},
+		{"the owner asks for changes", legion(defaultSteps(approve, changes), checksReading(StateYes)), Failure},
+		{"the reviewer asks for changes before any state is held", legion(defaultSteps(changes, ""), nil), Failure},
+		{"a plan with no testing step: each check yes and the reviewer approves",
+			legion([]Step{{Type: plan.TypeImplementation}, {Type: plan.TypeReview, Verdict: approve}}, checksReading(StateYes)), Success},
+		{"a plan with no testing step: no set of checks held",
+			legion([]Step{{Type: plan.TypeImplementation}, {Type: plan.TypeReview, Verdict: approve}}, nil), None},
+		{"a plan with no testing step: a check reads no",
+			legion([]Step{{Type: plan.TypeImplementation}, {Type: plan.TypeReview, Verdict: approve}}, checksReading(StateNo)), Failure},
+		{"a plan with no review step: each check yes",
+			legion([]Step{{Type: plan.TypeImplementation}, {Type: plan.TypeTesting}}, checksReading(StateYes)), Success},
+		{"every step passed, and a person asked for changes there",
+			legion(defaultSteps(approve, approve), checksReading(StateYes), refusedBy("a-writer", true, h)), Failure},
+		{"every step passed, and the CI reviewer asked for changes there",
+			legion(defaultSteps(approve, approve), checksReading(StateYes), refusedBy(ciReviewer, false, h)), Failure},
+		{"each check yes and a person approves, with no review step's verdict",
+			legion(defaultSteps("", ""), checksReading(StateYes), approvedBy("a-writer", true, h)), None},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := Decide(tc.in); got != tc.want {

@@ -52,7 +52,7 @@ func TestAReviewStepOfAnOwnersPlanIsToldTheCommitTheReviewBeforeItRead(t *testin
 			if !strings.Contains(first.EntryTask, reviewedPartOf("none")) {
 				t.Fatalf("the first review step's task = %q, want it to name no reviewed commit (%q): no review came before it", first.EntryTask, reviewedPartOf("none"))
 			}
-			apply("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
+			apply("request-changes", reviewAt(1, "changes_requested", headOne))
 			assertWalksAt(t, pool, engine, "LEGION-208", phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
 			if tc.removed {
 				if _, err := pool.Exec(context.Background(), "update phases set reviewed_head = '' where issue = 'LEGION-208' and role = 'reviewer'"); err != nil {

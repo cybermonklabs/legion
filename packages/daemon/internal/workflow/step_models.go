@@ -87,8 +87,12 @@ func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fa
 // or by branch. That pull request is read as the fact's handlers read it (pullRequestRow,
 // pullRequestRowByBranch). So it is found under a renamed repository's other name too, and only
 // where its issue is on the fact's repository. It is "" for a fact that names none, or a pull
-// request the store does not hold.
+// request the store does not hold, and for a check state (intake.DispatchCheckState), which starts
+// and ends no step, so ReadFact reads no totals for it.
 func (e *Engine) factIssue(ctx context.Context, tx pgx.Tx, fact intake.Fact) (string, error) {
+	if _, ok := fact.(intake.DispatchCheckState); ok {
+		return "", nil
+	}
 	if issue, ok := intake.IssueOf(fact); ok {
 		return issue, nil
 	}

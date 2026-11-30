@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `LegionReviewVerdictRequest`, the body of `POST /legion/v1/review-verdict` (daemon API contract
+  entry 20261130095336, step-verdicts): a review step's agent's `approve` or `changes` on `commit`,
+  the pull request's current head after that step passed, with `summary` and, from the owning
+  architect, the `issue` it accepted. `LegionSignOffRequest` and `LegionPhaseBackwardRequest` take
+  an optional `commit`: the head the architect accepts, and the head an architect's move out of
+  accepting sends back.
+time: 2026-11-30T10:24:35Z
+custom:
+    Issue: step-verdicts

@@ -1665,9 +1665,7 @@ func (r *retroLive) walkTo(key string, to phase.Phase) {
 			r.complete(key, tree, claim.RoleTester, "test", api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass"})
 		}},
 		{phase.Reviewing, phase.Accepting, func() {
-			reviewer := r.registerTask(key, tree, claim.RoleReviewer)
-			reviewer.endTurn()
-			r.publishReviewBy(r.pullRequestOf(key), reviewAppLogin, legionFooter(reviewer.session, stepRecordsHead))
+			r.complete(key, tree, claim.RoleReviewer, "review", api.HandoffCompleteRequest{Summary: "reviewed", Verdict: "approve", Commit: stepRecordsHead})
 		}},
 		{phase.Accepting, phase.Retro, func() { r.signOff(key) }},
 	} {

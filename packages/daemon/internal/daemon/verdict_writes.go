@@ -548,11 +548,12 @@ func rateLimited(err error) bool {
 // and nothing where neither does, so the head cannot merge; with target's overForeign, the
 // writers' sweep's ask, failure over another writer's run or status there (writeDecided). It
 // writes only on a repository its verdict_repositories names, under the name a record keeps or the
-// one GitHub serves it under now (verdictEntry). A run this daemon wrote stands only while the
-// head's verdict does: a write a fact asks for on a head with no verdict now, of its pull request
-// or over every open pull request there, turns that run to failure. Where the pull request's own
-// verdict is none and the daemon wrote nothing there, it writes nothing and reads nothing of
-// GitHub.
+// one GitHub serves it under now (verdictEntry). What a Legion head of this project's issue
+// concludes is the verdict package's rule, read from what legionInputs holds. A run this
+// daemon wrote stands only while the head's verdict does: a write a fact asks for on a head with no
+// verdict now, of its pull request or over every open pull request there, turns that run to
+// failure. Where the pull request's own verdict is none and the daemon wrote nothing there, it
+// writes nothing and reads nothing of GitHub.
 func (w *workflowRuntime) writeVerdictOver(ctx context.Context, target verdictTarget) error {
 	entry, ok := w.verdictEntry(target.repository)
 	if !ok {

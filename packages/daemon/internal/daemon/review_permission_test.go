@@ -35,8 +35,11 @@ import (
 // is not a rate limit), which is logged at error naming the installation, since it holds for every
 // author. A rate limit is returned with the wait GitHub names, so intake waits it out before the
 // review is read again; any other failure is returned too, so intake retries the review rather than
-// applying it with a permission nobody read. The review App's own login, and a review on a pull
-// request the daemon does not record, are answered without a GitHub call.
+// applying it with a permission nobody read. Only an account GitHub names of type User is a person:
+// a bot or an organization with write access decides nothing, since a person's request for changes
+// is the one review that decides a Legion round and an App's token cannot stand in for one. The
+// review App's own login, and a review on a pull request the daemon does not record, are answered
+// without a GitHub call.
 func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 	t.Parallel()
 	pool := reviewPermissionPool(t)
@@ -48,8 +51,10 @@ func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 		permission string
 		// answered is the login GitHub's answer names; empty is the review's author.
 		answered string
-		status   int
-		header   map[string]string
+		// accountType is the type GitHub's answer gives the account; empty is User.
+		accountType string
+		status      int
+		header      map[string]string
 		// body is GitHub's refusal; empty is "refused".
 		body      string
 		want      bool
@@ -61,6 +66,10 @@ func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 		{name: "an admin", login: "an-admin", permission: "admin", want: true, wantCalls: 1},
 		{name: "a writer", login: "a-writer", permission: "write", want: true, wantCalls: 1},
 		{name: "a writer GitHub names in another case", login: "a-writer", answered: "A-Writer", permission: "write", want: true, wantCalls: 1},
+		{name: "a bot with write access", login: "another-app[bot]", accountType: "Bot", permission: "write",
+			wantLog: "level=INFO msg=\"workflow: the review's author is no account of type User", wantCalls: 1},
+		{name: "an organization with write access", login: "an-org", accountType: "Organization", permission: "admin",
+			wantLog: "level=INFO msg=\"workflow: the review's author is no account of type User", wantCalls: 1},
 		{name: "a reader", login: "a-reader", permission: "read", wantCalls: 1},
 		{name: "an account with no permission", login: "a-stranger", permission: "none", wantCalls: 1},
 		{name: "an answer for another account", login: "copilot-pull-request-reviewer[bot]", answered: "Copilot", permission: "write",
@@ -104,7 +113,11 @@ func TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound(t *testing.T) {
 				if answered == "" {
 					answered = tc.login
 				}
-				fmt.Fprintf(w, `{"permission":%q,"user":{"login":%q}}`, tc.permission, answered)
+				accountType := tc.accountType
+				if accountType == "" {
+					accountType = "User"
+				}
+				fmt.Fprintf(w, `{"permission":%q,"user":{"login":%q,"type":%q}}`, tc.permission, answered, accountType)
 			}))
 			defer server.Close()
 			var logs bytes.Buffer
@@ -172,7 +185,7 @@ func TestA401ForTheReviewAppsTokenIsRetriedWithAFreshOne(t *testing.T) {
 					http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
 					return
 				}
-				fmt.Fprint(w, `{"permission":"write","user":{"login":"a-writer"}}`)
+				fmt.Fprint(w, `{"permission":"write","user":{"login":"a-writer","type":"User"}}`)
 			}))
 			defer server.Close()
 			w := reviewPermissionRuntime(pool, server.URL, quietLogger())
@@ -242,7 +255,7 @@ func TestAReviewersPermissionIsReadOncePerWindow(t *testing.T) {
 		if strings.Contains(login, "reader") {
 			permission = "read"
 		}
-		fmt.Fprintf(w, `{"permission":%q,"user":{"login":%q}}`, permission, login)
+		fmt.Fprintf(w, `{"permission":%q,"user":{"login":%q,"type":"User"}}`, permission, login)
 	}))
 	defer server.Close()
 	review := func(author string) intake.PullRequestReview {
@@ -377,7 +390,7 @@ func TestAPendingGrantForOneOwnerHoldsNoOtherOwnersPermissionRead(t *testing.T) 
 			permissionReads = append(permissionReads, r.URL.Path)
 			parts := strings.Split(r.URL.Path, "/")
 			login := parts[len(parts)-2]
-			fmt.Fprintf(w, `{"permission":"write","user":{"login":%q}}`, login)
+			fmt.Fprintf(w, `{"permission":"write","user":{"login":%q,"type":"User"}}`, login)
 		default:
 			http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusInternalServerError)
 		}
@@ -427,7 +440,7 @@ esac`, appauth.TokenCommandOwner, tc.pending, time.Now().Add(time.Hour).UTC().Fo
 // removed, while a record still names the repository, which GitHub intake keeps hearing) decides
 // nothing: the mint's refusal is answered at once as no write access, logged at error naming the
 // owner, and held for the permission window, rather than returned for a delivery that would mint
-// again on every redelivery. The review App's own review is restored from what was delivered.
+// again on every redelivery.
 func TestAReviewOnAnOwnerTheReviewAppIsNotInstalledOnDecidesNothing(t *testing.T) {
 	t.Parallel()
 	pool := reviewPermissionPool(t)
@@ -449,10 +462,6 @@ func TestAReviewOnAnOwnerTheReviewAppIsNotInstalledOnDecidesNothing(t *testing.T
 	}
 	if !strings.Contains(logged.String(), `"installation_owner":"acme"`) || !strings.Contains(logged.String(), `"level":"ERROR"`) {
 		t.Fatalf("log = %s, want an error naming the owner the review App is not installed on", logged.String())
-	}
-	w.reviewAppLogin = "legion-review[bot]"
-	if body, err := w.reviewBody(context.Background(), review("legion-review[bot]")); err != nil || body != "delivered body" {
-		t.Fatalf("the review App's own review body = %q, %v; want the delivered body and no error", body, err)
 	}
 }
 
@@ -540,7 +549,7 @@ func TestAReviewNamingARenamedRepositoryReadsThePermissionOfTheRecordedPullReque
 			var asked []string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				asked = append(asked, r.URL.Path)
-				fmt.Fprint(w, `{"permission":"write","user":{"login":"a-writer"}}`)
+				fmt.Fprint(w, `{"permission":"write","user":{"login":"a-writer","type":"User"}}`)
 			}))
 			defer server.Close()
 			w := reviewPermissionRuntimeRenamed(pool, server.URL, quietLogger(), tc.renames)
@@ -579,17 +588,13 @@ func reviewPermissionTransferredPool(t *testing.T) *store.Pool {
 // A review GitHub published before the transfer and the daemon processed after it names
 // sjawhar/legion — the daemon hears both names of a configured pair (heardRepositories), so a
 // review arrives under the old name whenever the daemon was down or behind across the transfer,
-// or its delivery was redelivered across it, and that is also the name the record keeps. Both
-// GitHub reads such a review costs are made on cybermonklabs/legion, the repository GitHub holds
-// it under now (reviewAppClient, through repositories.serving), since only cybermonklabs'
+// or its delivery was redelivered across it, and that is also the name the record keeps. The
+// GitHub read such a review costs is made on cybermonklabs/legion, the repository GitHub holds it
+// under now (reviewAppClient, through repositories.serving), since only cybermonklabs'
 // installation covers the repository: this token source mints for that owner alone and refuses
-// every other, as GitHub's does after a transfer (servedOwnerTokens).
-//
-// Both callers of the mint are driven: a person's review, whose permission read decides the
-// round, and the review App's own, whose body is read fresh for the footer. With no pair
-// configured the mint is made for the owner the review names and refused, which is the failure
-// the pair exists to prevent: a permission read refused decides nothing, and a body read refused
-// is naked and redelivered.
+// every other, as GitHub's does after a transfer (servedOwnerTokens). With no pair configured the
+// mint is made for the owner the review names and refused, which is the failure the pair exists to
+// prevent: a permission read refused decides nothing.
 func TestAReviewPublishedBeforeATransferIsReadOnTheRepositoryGitHubHoldsItUnderNow(t *testing.T) {
 	t.Parallel()
 	pool := reviewPermissionTransferredPool(t)
@@ -608,7 +613,7 @@ func TestAReviewPublishedBeforeATransferIsReadOnTheRepositoryGitHubHoldsItUnderN
 		{
 			name:    "a person's review, whose permission decides the round",
 			asked:   "/repos/cybermonklabs/legion/collaborators/a-writer/permission",
-			answers: `{"permission":"write","user":{"login":"a-writer"}}`,
+			answers: `{"permission":"write","user":{"login":"a-writer","type":"User"}}`,
 			read: func(t *testing.T, w *workflowRuntime) error {
 				t.Helper()
 				author := review
@@ -619,24 +624,6 @@ func TestAReviewPublishedBeforeATransferIsReadOnTheRepositoryGitHubHoldsItUnderN
 				}
 				if !canWrite {
 					t.Errorf("a-writer can write = false, want true: GitHub gives write access on the repository it holds the review's under now")
-				}
-				return nil
-			},
-		},
-		{
-			name:    "the review App's own review, whose body is read for its footer",
-			asked:   "/repos/cybermonklabs/legion/pulls/42/reviews/7",
-			answers: `{"body":"Approved.\n\n<!-- legion:review -->"}`,
-			read: func(t *testing.T, w *workflowRuntime) error {
-				t.Helper()
-				own := review
-				own.Author, own.Body, own.BodyTruncated = "legion-reviewer[bot]", "Approved.", true
-				body, err := w.reviewBody(context.Background(), own)
-				if err != nil {
-					return err
-				}
-				if body != "Approved.\n\n<!-- legion:review -->" {
-					t.Errorf("the review's body = %q, want the full one GitHub answered", body)
 				}
 				return nil
 			},

@@ -12,12 +12,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // subTreeTarget is LEGION-211 of the tree LEGION-208, beneath LEGION-209, whose architect is a
 // sub-architect of the tree, with LEGION-210, a sibling of LEGION-209 whose architect is another
 // sub-architect. LEGION-211 walks the plan `implementer acceptance:owner` at generation 3, with its
 // open pull request #44, and stands at at: implementing, accepting, or held from implementing.
+// LEGION-211's own architect is suspended by the operator and LEGION-209's holds its role, so
+// LEGION-209's sub-architect owns LEGION-211 when its accepting starts. The acceptance step's
+// record names LEGION-211's own architect, the owner by rule (record.OwnerClaim), and the
+// sub-architect's sign_off and move back are taken as an architect above that owns the issue (the
+// owner rule, ArchitectRequest).
 func subTreeTarget(t *testing.T, pool *pgxpool.Pool, engine *Engine, at phase.Phase) record.Issue {
 	t.Helper()
 	stepRoot(t, pool, phase.Implementing)
@@ -30,6 +36,8 @@ func subTreeTarget(t *testing.T, pool *pgxpool.Pool, engine *Engine, at phase.Ph
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: target.Key, Repo: "sjawhar/legion", Number: 44,
 		Branch: "legion/LEGION-211", HeadSHA: "head-44", Failing: []string{}})
 	seedStepsPlan(t, pool, target.Key, target.Generation, "implementer", "acceptance:owner")
+	seedIssuesArchitect(t, pool, target.Key, supervise.StateSuspended, supervise.SuspendedByOperator)
+	seedIssuesArchitect(t, pool, parent, supervise.StateReady, "")
 	walkTargetTo(t, pool, engine, target.Key, at)
 	return issueOf(t, pool, engine, target.Key)
 }
@@ -81,25 +89,27 @@ func personsTodoOnChild(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, p
 
 // architectsRequest is one of sign_off, request_backward_move and retry_or_escalate as its route
 // builds its fact from its read (api's signOff, phaseBackward and phaseRetry): the issue, the
-// claim of the architect, the generation and, for a request about accepting, the run of accepting.
+// claim of the architect, the generation, for a request about accepting the run of accepting, and
+// for the owner's acceptance the head it names, the head the record holds for the issue's pull
+// request when the route read it.
 type architectsRequest struct {
 	name string
 	at   phase.Phase
-	fact func(by claim.Token, read record.Issue, entry record.StepEntry) intake.Fact
+	fact func(by claim.Token, read record.Issue, entry record.StepEntry, head string) intake.Fact
 	// moved says whether the request moved the issue from where it stood: the sign-off to retro,
 	// the move back to implementing, the retry out of its hold.
 	moved func(record.Issue) bool
 }
 
 var architectsRequests = []architectsRequest{
-	{"sign_off", phase.Accepting, func(by claim.Token, read record.Issue, entry record.StepEntry) intake.Fact {
-		return intake.SignOff{Issue: read.Key, By: by, Generation: read.Generation, Entry: entry}
+	{"sign_off", phase.Accepting, func(by claim.Token, read record.Issue, entry record.StepEntry, head string) intake.Fact {
+		return intake.SignOff{Issue: read.Key, By: by, Generation: read.Generation, Entry: entry, Commit: head}
 	}, func(issue record.Issue) bool { return issue.Phase == phase.Retro }},
-	{"request_backward_move", phase.Accepting, func(by claim.Token, read record.Issue, entry record.StepEntry) intake.Fact {
+	{"request_backward_move", phase.Accepting, func(by claim.Token, read record.Issue, entry record.StepEntry, head string) intake.Fact {
 		return intake.BackwardMove{Issue: read.Key, Requester: claim.RoleArchitect, To: phase.Implementing, Reason: "the evidence does not cover the migration",
-			By: by, Generation: read.Generation, Entry: entry}
+			By: by, Generation: read.Generation, Entry: entry, Commit: head}
 	}, func(issue record.Issue) bool { return issue.Phase == phase.Implementing }},
-	{"retry_or_escalate", phase.Held, func(by claim.Token, read record.Issue, _ record.StepEntry) intake.Fact {
+	{"retry_or_escalate", phase.Held, func(by claim.Token, read record.Issue, _ record.StepEntry, _ string) intake.Fact {
 		return intake.RetryOrEscalate{Issue: read.Key, Decision: intake.RetryDecision, Reason: "go on", By: by, Generation: read.Generation}
 	}, func(issue record.Issue) bool { return issue.Phase == phase.Implementing }},
 }
@@ -164,7 +174,7 @@ func TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 				engine := returnEngine()
 				read := subTreeTarget(t, pool, engine, request.at)
 				readEntry := openStepOf(t, pool, engine, read.Key)
-				fact := request.fact(subArchitect(t, "LEGION-209"), read, readEntry)
+				fact := request.fact(subArchitect(t, "LEGION-209"), read, readEntry, ownersHead(t, pool, read.Key))
 				if window.between != nil {
 					window.between(t, pool, engine)
 				}

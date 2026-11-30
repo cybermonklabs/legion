@@ -94,7 +94,10 @@ const AGENT_FIELDS = ["issue", "role"] as const;
 /** Each session kind's operations, in the order the tool's `op` enum lists them. The phase ops
  * (`@legion/pi-shared/legion-phase-ops`) are an architect's too, and `read_build` is every
  * session's: the controller holds a claim like any other role and reads its own build the same
- * way. An operation two kinds hold is one `op` value, listed once (`toolSchema`). */
+ * way. The shared executor refuses the phase ops a claim's role may not run: a root architect's
+ * completion, and `review_verdict` from every claim but a review step's agent's, the reviewer's
+ * or the owning architect's. An operation two kinds hold is one `op` value, listed once
+ * (`toolSchema`). */
 const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
   architect: [
     "register_gate",
@@ -110,6 +113,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "read_release_records",
     "handoff_complete",
     "ready_for_update",
+    "review_verdict",
     "read_build",
   ],
   "phase-worker": [
@@ -118,6 +122,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "read_release_records",
     "handoff_complete",
     "ready_for_update",
+    "review_verdict",
     "read_build",
   ],
   controller: [
@@ -147,7 +152,7 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   stop_task: ["issue", "task"],
   release_children: ["issues"],
   retry_or_escalate: ["issue", "decision", "reason"],
-  sign_off: ["issue"],
+  sign_off: ["issue", "commit"],
   close_root: ["issue", "reason"],
   rerun_child: ["issue"],
   read_build: [],
@@ -608,13 +613,21 @@ function toolSchema(pi: PiApi): unknown {
       .optional(),
     decision: z.enum(["retry", "escalate"]).optional(),
     summary: phaseOp.summary,
-    // handoff_complete's words and the controller's pull_request_verdict's in one field: each
-    // operation checks its own (the phase op's PhaseOpArguments, and LEGION_REVIEWER_VERDICTS),
-    // so neither takes the other's words.
+    // handoff_complete's words, review_verdict's and the controller's pull_request_verdict's in
+    // one field: each operation checks its own (the phase ops' PhaseOpArguments, and
+    // LEGION_REVIEWER_VERDICTS), so none takes another's words.
     verdict: z
       .enum(["pass", "pending", "fail", ...LEGION_REVIEWER_VERDICTS])
       .describe(
-        "handoff_complete's verdict, pass, pending or fail, and pull_request_verdict's, approve or changes: the side reviewer's verdict you relay"
+        "handoff_complete's verdict, the tester's pass or fail, the reviewer's approve or changes, or a production check report's pass, pending or fail; review_verdict's, approve or changes; and pull_request_verdict's, approve or changes: the side reviewer's verdict you relay"
+      )
+      .optional(),
+    // The head a call names: the phase ops' (review_verdict's and an architect's move back) and
+    // the architect's sign_off, one string field.
+    commit: z
+      .string()
+      .describe(
+        "The head the call names: review_verdict's, the pull request's current head your verdict is on; sign_off's, the head you accept; and an architect's request_backward_move's, the head it sends back from accepting"
       )
       .optional(),
     wake_at: phaseOp.wake_at,
@@ -866,10 +879,12 @@ const OPEN_BLOCKS_UNDER_A_BASIS = {
 /** The daemon's role-local workflow surface: no operation can schedule a worker. Every operation
  * that writes mints its own grant in-process and posts it with the request; nothing is written
  * to the pane. The phase ops run on the executor every harness shares (`executePhaseOp`):
- * `handoff_complete` is refused here only for the root architect's session, and finds what it
+ * `handoff_complete` is refused there only for the root architect's session, and finds what it
  * reports in the pane first (`handoffReport`); the daemon refuses an architect's completion
  * (ACCEPTANCE_IS_SIGN_OFF where nothing else refuses it first), so it is a phase worker's
- * operation. The operations of `OPERATIONS.controller` belong to the controller. */
+ * operation. `review_verdict` is refused there to every session but a review step's agent's, the
+ * reviewer's or the owning architect's. The operations of `OPERATIONS.controller` belong to the
+ * controller. */
 export function createLegionTool(deps: {
   readonly pi: PiApi;
   readonly daemon: () => LegionDaemonClient;
@@ -921,7 +936,8 @@ export function createLegionTool(deps: {
     // own issue when the call names none; the shared sentence on read_release_records before
     // handoff_complete's contract, since the records it answers are not read from its name;
     // after that contract the shared sentences on request_backward_move (an architect's names
-    // the issue it returns from accepting) and read_build, then the architect's register_gate
+    // the issue it returns from accepting and the head it sends back), on review_verdict and on
+    // read_build, then the architect's register_gate
     // basis, its retry_or_escalate, its register_plan and stop_task, its sign_off and the
     // controller's operations: the text tools.test.ts pins, stop_task's and sign_off's by their
     // terms and the rest exactly, so a change to the shared template cannot reach an Oh My Pi agent
@@ -936,6 +952,7 @@ export function createLegionTool(deps: {
       before: PHASE_OP_SENTENCES.readRecord + PHASE_OP_SENTENCES.readReleaseRecords,
       after:
         PHASE_OP_SENTENCES.requestBackwardMove +
+        PHASE_OP_SENTENCES.reviewVerdict +
         PHASE_OP_SENTENCES.readBuild +
         "register_gate (issue, artifactId, version, step) may also name a basis, the ancestor's document for the same step, " +
         "with basisVersion and your reason, all three or none: the step then opens on the ancestor's approval, or waits on " +
@@ -985,8 +1002,9 @@ export function createLegionTool(deps: {
         "of a parent in awaiting_children (WAITING_ON_CHILDREN, naming its open Dispatch children: act on the children). It also " +
         "refuses, changing nothing, a stop of an issue outside your tree or one that left it (ISSUE_OUTSIDE_TREE), and a stop of a run " +
         "of the issue that ended before Legion applied it: read the issue again (TASK_STALE_GENERATION). " +
-        "sign_off is the architect's acceptance of an issue in accepting, moving its task to its next step, or to retro where the " +
-        "acceptance is the task's last step. The daemon refuses, changing nothing, a " +
+        "sign_off is the architect's acceptance of an issue in accepting at the head it names in `commit`, moving its task to its next step, " +
+        "or to retro where the acceptance is the task's last step: it is the acceptance's approve at that head, which the daemon takes only " +
+        "at the pull request's current head (VERDICT_HEAD_NOT_CURRENT). The daemon refuses, changing nothing, a " +
         "sign-off of an issue you no longer own (ISSUE_NOT_OWNED, or ISSUE_OUTSIDE_TREE once it left your tree), one of a run of the " +
         "issue or of accepting that ended before Legion applied it (SIGNOFF_STALE_GENERATION, SIGNOFF_STALE_ENTRY: read the issue and " +
         "its evidence again), one in every other phase (SIGNOFF_OUTSIDE_ACCEPTING) and one on an issue in awaiting_children " +
@@ -1529,11 +1547,15 @@ export function createLegionTool(deps: {
           }
           case "sign_off": {
             // A repeat after a sign-off that landed finds the issue out of accepting, at its task's next
-            // step or in retro, and changes nothing.
+            // step or in retro, and changes nothing. The sign-off is the owner's approve at the head it
+            // names, which the daemon takes only at the pull request's current head
+            // (VERDICT_HEAD_NOT_CURRENT).
             const issue = requiredString(parameters, operation, "issue");
+            const commit = requiredString(parameters, operation, "commit");
             await retryWhileDaemonRestarts(
               "sign_off",
-              async () => client.signOff({ grantId: await mintClaimGrant(client, active), issue }),
+              async () =>
+                client.signOff({ grantId: await mintClaimGrant(client, active), issue, commit }),
               restart
             );
             return jsonSuccess({});

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { LEGION_ROLES } from "@legion/contracts";
 import { LEGION_PHASE_BACKWARD_TARGETS, type LegionPhase } from "@legion/contracts/legion-api";
 import { namesMissing, namesWhole } from "@legion/test-fixtures/names-whole";
 import { z } from "zod";
@@ -95,6 +96,7 @@ function runtime(
     "/legion/v1/state": state,
     "/legion/v1/grants": daemonFixture("grant.json"),
     "/legion/v1/handoff/complete": daemonFixture("handoff-complete.json"),
+    "/legion/v1/review-verdict": daemonFixture("review-verdict.json"),
   };
   const stub = (async (input, init) => {
     const route = new URL(input.toString()).pathname;
@@ -261,7 +263,7 @@ test("the phase ops' fields, as a host declares them, are every field of every o
       issue: { type: "string" },
       since: { type: "string" },
       summary: { type: "string" },
-      verdict: { enum: ["pass", "pending", "fail"] },
+      verdict: { enum: ["pass", "pending", "fail", "approve", "changes"] },
       wake_at: { type: "string" },
       look_id: { type: "string" },
       plan_rating: { type: "integer", minimum: 1, maximum: 5 },
@@ -270,6 +272,11 @@ test("the phase ops' fields, as a host declares them, are every field of every o
       to: { enum: [...LEGION_PHASE_BACKWARD_TARGETS] },
       reason: { type: "string" },
       round: { type: "string" },
+      commit: {
+        type: "string",
+        description:
+          "The head the call names: review_verdict's, the pull request's current head your verdict is on, and an architect's request_backward_move's, the head it sends back from accepting",
+      },
     },
     required: ["op"],
   });
@@ -279,6 +286,24 @@ test("the phase ops' fields, as a host declares them, are every field of every o
       .filter((f) => f !== "op")
   );
   expect(Object.keys(phaseOpParameters(z)).sort()).toEqual([...fields].sort());
+  // The exact fields, in the order the ops first take them: `commit` once, which an architect's
+  // move back and a verdict past review name, and `verdict` once, with every op's words.
+  expect(Object.keys(phaseOpParameters(z))).toEqual([
+    "issue",
+    "since",
+    "summary",
+    "verdict",
+    "wake_at",
+    "check_opened_at",
+    "look_id",
+    "plan_rating",
+    "plan_reason",
+    "return_to",
+    "to",
+    "reason",
+    "commit",
+    "round",
+  ]);
 });
 
 // A host's own texts stand where the template puts them, and nothing else of the description
@@ -350,7 +375,7 @@ test("each op refuses its arguments whole before any daemon request, naming ever
     ],
     [
       { op: "handoff_complete", summary: "x", verdict: "maybe" },
-      "handoff_complete's verdict is pass, pending or fail",
+      "handoff_complete's verdict is pass, pending, fail, approve or changes",
     ],
     [
       { op: "handoff_complete", summary: "x", verdict: "pending", wake_at: " " },
@@ -466,6 +491,10 @@ test("each op refuses its arguments whole before any daemon request, naming ever
       "request_backward_move's issue is an issue key, as LEGION-208 is",
     ],
     [
+      { op: "request_backward_move", to: "implementing", reason: "r", commit: 44 },
+      "request_backward_move's commit is the head you send back",
+    ],
+    [
       { op: "request_backward_move" },
       "request_backward_move requires to; request_backward_move requires reason",
     ],
@@ -475,9 +504,12 @@ test("each op refuses its arguments whole before any daemon request, naming ever
     ],
     [
       { op: "set_status" },
-      "op is one of read_record, read_release_records, handoff_complete, request_backward_move",
+      "op is one of read_record, read_release_records, handoff_complete, request_backward_move, ready_for_update, review_verdict, read_build",
     ],
-    [{}, "op is one of read_record, read_release_records, handoff_complete, request_backward_move"],
+    [
+      {},
+      "op is one of read_record, read_release_records, handoff_complete, request_backward_move, ready_for_update, review_verdict, read_build",
+    ],
   ] as const;
   for (const [input, message] of refusals) {
     await expect(executePhaseOp(ops, input)).rejects.toThrow(message);
@@ -502,6 +534,237 @@ test("handoff_complete reads the issue's phase, finds the record and commit for 
     verdict: "pass",
     ...REPORT,
   });
+});
+
+/** LEGION-208's reviewer, the claim its review step's record names. */
+const reviewer: ClaimCapability = {
+  ...implementer,
+  sessionID: "ses_reviewer",
+  role: "reviewer",
+  claimToken: "legion-legion-legion-208-reviewer",
+};
+
+/** LEGION-208's tree architect, which owns its children and runs each one's acceptance step. */
+const owner: ClaimCapability = {
+  ...implementer,
+  sessionID: "ses_architect",
+  role: "architect",
+  claimToken: "legion-legion-legion-208-architect",
+};
+
+// The reviewer ends its review with its own verdict, approve or changes, on the head its review
+// record names; the tool posts the verdict as given, beside the record and the head the pane found
+// for the reviewer's phase, which the body names as `commit`.
+test("handoff_complete takes a reviewer's verdict approve or changes, with the commit its record names", async () => {
+  const { ops, routes, posted, lookups } = runtime(reviewer, stateAtPhase("reviewing"));
+  await expect(
+    executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Reviewed; no finding stands.",
+      verdict: "approve",
+    })
+  ).resolves.toEqual(daemonFixture("handoff-complete.json"));
+  expect(lookups).toEqual(["reviewing reviewer"]);
+  expect(routes).toEqual([
+    "/legion/v1/issues/LEGION-208/record",
+    "/legion/v1/grants",
+    "/legion/v1/handoff/complete",
+  ]);
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Reviewed; no finding stands.",
+    verdict: "approve",
+    ...REPORT,
+  });
+
+  await expect(
+    executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "The parser breaks.",
+      verdict: "changes",
+    })
+  ).resolves.toEqual(daemonFixture("handoff-complete.json"));
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "The parser breaks.",
+    verdict: "changes",
+    ...REPORT,
+  });
+});
+
+// A head that moves after a review step of its issue's task passed gets that step's verdict from
+// the step's agent: the reviewer, or the architect that owns the issue and ran its acceptance.
+// Each sends it through review_verdict, which every host's `legion` tool serves from this one
+// definition: a fresh grant with the verdict, the head and the summary, posted to
+// `POST /legion/v1/review-verdict`. An architect's grant serves its whole tree, so its call names
+// the issue it accepted; a reviewer's grant names its own issue, so its call names none. The call
+// writes no handoff, so it reads no record and looks no handoff report up.
+test("review_verdict is one phase op, defined once, that posts a review step's agent's verdict and commit to /legion/v1/review-verdict", async () => {
+  expect(PHASE_OPS.filter((op) => op === "review_verdict")).toEqual(["review_verdict"]);
+  expect(
+    PhaseOpArguments.options.filter((option) => option.shape.op.value === "review_verdict")
+  ).toHaveLength(1);
+
+  const head = "e".repeat(40);
+  const reviewing = runtime(reviewer, stateAtPhase("retro"));
+  await expect(
+    executePhaseOp(reviewing.ops, {
+      op: "review_verdict",
+      verdict: "approve",
+      commit: head,
+      summary: "The retro commit changes no code that runs.",
+    })
+  ).resolves.toEqual({});
+  expect(reviewing.routes).toEqual(["/legion/v1/grants", "/legion/v1/review-verdict"]);
+  expect(reviewing.posted).toEqual([
+    { sessionId: "ses_reviewer", secret: "U2VjcmV0", tree: "LEGION-208", issue: "LEGION-208" },
+    {
+      grantId: "grant-for-one-command",
+      verdict: "approve",
+      commit: head,
+      summary: "The retro commit changes no code that runs.",
+    },
+  ]);
+  // A reviewer that names its own issue sends none: its grant names it.
+  await expect(
+    executePhaseOp(reviewing.ops, {
+      op: "review_verdict",
+      issue: " LEGION-208 ",
+      verdict: "changes",
+      commit: head,
+      summary: "The retro commit breaks the parser.",
+    })
+  ).resolves.toEqual({});
+  expect(reviewing.posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    verdict: "changes",
+    commit: head,
+    summary: "The retro commit breaks the parser.",
+  });
+  expect(reviewing.lookups).toEqual([]);
+
+  // The owner's acceptance session: the tree's architect, and a sub-architect, whose role is
+  // architect too, each naming the child whose acceptance it ran.
+  for (const architect of [owner, { ...owner, issue: "LEGION-209" }]) {
+    const owning = runtime(architect, stateAtPhase("merging"));
+    await expect(
+      executePhaseOp(owning.ops, {
+        op: "review_verdict",
+        issue: "LEGION-210",
+        verdict: "approve",
+        commit: head,
+        summary: "The merge forward changes no code that runs.",
+      })
+    ).resolves.toEqual({});
+    expect(owning.routes).toEqual(["/legion/v1/grants", "/legion/v1/review-verdict"]);
+    expect(owning.posted.at(-1)).toEqual({
+      grantId: "grant-for-one-command",
+      verdict: "approve",
+      commit: head,
+      issue: "LEGION-210",
+      summary: "The merge forward changes no code that runs.",
+    });
+    expect(owning.lookups).toEqual([]);
+  }
+});
+
+// review_verdict is a review step's agent's alone, whichever host runs it: the reviewer's, and the
+// architect's that owns the issue and runs its acceptance. Every other claim, the planner's, the
+// implementer's, the tester's and the merger's, is refused it by its role before its arguments are
+// read, after any field the op never takes, as a root architect's completion is. A review step's
+// agent's call is refused naming each wrong argument: an architect's that names no issue, and a
+// reviewer's that names an issue other than its own. Nothing is minted or posted for any of them.
+test("review_verdict is refused to every session but a review step's agent's, and that agent's wrong arguments, before any daemon request", async () => {
+  const call = { op: "review_verdict", verdict: "approve", commit: "e".repeat(40), summary: "s" };
+  const others = LEGION_ROLES.filter((each) => each !== "reviewer" && each !== "architect");
+  expect(others).toEqual(["planner", "implementer", "tester", "merger"]);
+  for (const role of others) {
+    const { ops, routes } = runtime({ ...implementer, role });
+    const refusal = `review_verdict is the verdict of a review step's agent, the reviewer or the architect that owns the issue, and this session is the ${role}'s`;
+    for (const input of [call, { op: "review_verdict" }]) {
+      await expect(executePhaseOp(ops, input)).rejects.toThrow(new Error(refusal));
+    }
+    await expect(executePhaseOp(ops, { ...call, round: "pod:1" })).rejects.toThrow(
+      new Error(
+        `review_verdict does not accept field "round"; it takes issue, verdict, commit, summary; ${refusal}`
+      )
+    );
+    expect(routes).toEqual([]);
+  }
+
+  const reviewing = runtime(reviewer);
+  const owning = runtime(owner);
+  const refusals = [
+    [reviewing, { ...call, verdict: "pass" }, "review_verdict requires verdict approve or changes"],
+    [reviewing, { ...call, commit: " " }, "review_verdict requires commit"],
+    [reviewing, { ...call, summary: "" }, "review_verdict requires summary"],
+    [
+      reviewing,
+      { op: "review_verdict" },
+      "review_verdict requires verdict approve or changes; review_verdict requires commit; review_verdict requires summary",
+    ],
+    [
+      reviewing,
+      { ...call, round: "pod:1" },
+      'review_verdict does not accept field "round"; it takes issue, verdict, commit, summary',
+    ],
+    [
+      reviewing,
+      { ...call, reviewedHead: "7".repeat(40) },
+      'review_verdict does not accept field "reviewedHead"; it takes issue, verdict, commit, summary',
+    ],
+    [reviewing, { ...call, issue: 44 }, "review_verdict's issue is an issue key, as LEGION-208 is"],
+    [
+      reviewing,
+      { ...call, issue: "LEGION-209" },
+      "a reviewer sends its verdict on its own issue LEGION-208, not LEGION-209",
+    ],
+    [owning, call, "review_verdict requires issue"],
+    [owning, { ...call, issue: " " }, "review_verdict requires issue"],
+  ] as const;
+  for (const [session, input, message] of refusals) {
+    await expect(executePhaseOp(session.ops, input)).rejects.toThrow(new Error(message));
+  }
+  expect(reviewing.routes).toEqual([]);
+  expect(owning.routes).toEqual([]);
+});
+
+// One description serves every role, so it says who sends which verdict word and what the daemon
+// refuses of a verdict; the tester keeps pass and fail. review_verdict's sentence names each
+// review step's agent and the daemon's refusals of it.
+test("the description says who sends which verdict word, and review_verdict's sentence names each review step's agent", () => {
+  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
+  const missing = namesMissing(description, [
+    "`verdict` on a phase completion is the tester's pass|fail and the reviewer's approve|changes",
+    "approve: the head you reviewed may merge; changes: it needs changes",
+    "on the head your record names, which the call reports as `commit`",
+    "its sign_off is its approve, and its move of the issue back to an earlier phase is its changes",
+    "REVIEWER_VERDICT_REQUIRED",
+    "a reviewer's completion with no verdict is its technical handoff at a confirmed conflict, which decides no round",
+    "VERDICT_COMMIT_REQUIRED",
+    "VERDICT_CALLER_FORBIDDEN",
+    "VERDICT_ROLE_FORBIDDEN",
+  ]);
+  expect(missing).toEqual([]);
+  expect(description).not.toContain("from the tester alone");
+  expect(description).not.toContain("VERDICT_NOT_TAKEN");
+  expect(
+    namesMissing(PHASE_OP_SENTENCES.reviewVerdict, [
+      "the reviewer, or the owning architect on the issue whose acceptance it ran",
+      "an architect names in `issue` the issue it accepted, and a reviewer leaves `issue` out",
+      "VERDICT_CALLER_FORBIDDEN",
+      "ISSUE_NOT_FOUND",
+      "VERDICT_NOT_PAST_REVIEW",
+      "TREE_LINGERING",
+      "VERDICT_HEAD_NOT_CURRENT",
+    ])
+  ).toEqual([]);
+  expect(
+    namesMissing(PHASE_OP_SENTENCES.requestBackwardMove, [
+      "names in `commit` the head it sends back",
+      "VERDICT_HEAD_NOT_CURRENT",
+    ])
+  ).toEqual([]);
 });
 
 // The agent that does the retro rates the plan the issue ran in the completion that ends the
@@ -1111,6 +1374,14 @@ test("a check report's state-independent wrong shapes are refused before any cal
       { op: "handoff_complete", summary: "Looked.", verdict: "fail", return_to: 1 },
       "return_to names the step",
     ],
+    // approve and changes are the reviewer's verdict on a phase completion, never a look's.
+    ...(["approve", "changes"] as const).map(
+      (verdict) =>
+        [
+          { op: "handoff_complete", summary: "Looked.", verdict },
+          `handoff_complete with check_opened_at names a verdict of pass, pending or fail, not ${verdict}, which is the reviewer's verdict on a phase completion`,
+        ] as const
+    ),
   ] as const) {
     await expect(
       executePhaseOp(check.ops, { ...input, check_opened_at: CHECK_OPENED })
@@ -1221,7 +1492,7 @@ test("pending without check_opened_at is refused before a record is read", async
     executePhaseOp(ops, { op: "handoff_complete", summary: "Waiting.", verdict: "pending" })
   ).rejects.toThrow(
     new Error(
-      "handoff_complete's pending verdict reports a production check. Send check_opened_at and look_id from the task of the look. To complete a step, send pass or fail."
+      "handoff_complete's pending verdict reports a production check. Send check_opened_at and look_id from the task of the look. To complete a step, send the tester's pass or fail or the reviewer's approve or changes."
     )
   );
   expect(routes).toEqual([]);
@@ -1280,7 +1551,7 @@ test("look_id is a check report's: a completion giving one without check_opened_
   }
 });
 
-test("request_backward_move names the issue an architect returns from accepting, and only a phase worker's own issue", async () => {
+test("request_backward_move names the issue and the head an architect returns from accepting, and only a phase worker's own issue", async () => {
   const posted: Record<string, unknown>[] = [];
   const stub = (async (input, init) => {
     const route = new URL(input.toString()).pathname;
@@ -1300,8 +1571,8 @@ test("request_backward_move names the issue an architect returns from accepting,
       throw new Error("no branch-head lookup expected");
     },
   });
-  // The tree's architect (its grant serves the whole tree) names the child it sends back; a
-  // sub-architect's role is architect too.
+  // The tree's architect (its grant serves the whole tree) names the child it sends back and the
+  // head it sends back, its acceptance's changes there; a sub-architect's role is architect too.
   for (const architect of [
     { ...implementer, role: "architect" as const },
     { ...implementer, role: "architect" as const, issue: "LEGION-209" },
@@ -1312,6 +1583,7 @@ test("request_backward_move names the issue an architect returns from accepting,
         to: "testing",
         reason: "the proof is thin",
         issue: "LEGION-210",
+        commit: "c0ffee",
       })
     ).resolves.toEqual({});
     expect(posted.at(-1)).toEqual({
@@ -1319,17 +1591,31 @@ test("request_backward_move names the issue an architect returns from accepting,
       to: "testing",
       reason: "the proof is thin",
       issue: "LEGION-210",
+      commit: "c0ffee",
     });
     await expect(
       executePhaseOp(runtimeFor(architect), {
         op: "request_backward_move",
         to: "testing",
         reason: "the proof is thin",
+        commit: "c0ffee",
       })
     ).rejects.toThrow(new Error("request_backward_move requires issue"));
+    for (const commit of [{}, { commit: " " }]) {
+      await expect(
+        executePhaseOp(runtimeFor(architect), {
+          op: "request_backward_move",
+          to: "testing",
+          reason: "the proof is thin",
+          issue: "LEGION-210",
+          ...commit,
+        })
+      ).rejects.toThrow(new Error("request_backward_move requires commit"));
+    }
   }
   // A phase worker leaves the issue out, or names its own; another issue is refused before any
-  // request, as the daemon would refuse it (ISSUE_NOT_GRANTS).
+  // request, as the daemon would refuse it (ISSUE_NOT_GRANTS). Its move is no verdict, so it names
+  // no head.
   const before = posted.length;
   await expect(
     executePhaseOp(runtimeFor(implementer), {
@@ -1366,6 +1652,18 @@ test("request_backward_move names the issue an architect returns from accepting,
     })
   ).rejects.toThrow(
     new Error("a phase worker moves only its own issue LEGION-208, not LEGION-209")
+  );
+  await expect(
+    executePhaseOp(runtimeFor(implementer), {
+      op: "request_backward_move",
+      to: "implementing",
+      reason: "test failed",
+      commit: "c0ffee",
+    })
+  ).rejects.toThrow(
+    new Error(
+      "a phase worker's request_backward_move names no commit: only the architect that owns an issue in accepting names the head it sends back"
+    )
   );
   expect(posted).toHaveLength(before + 4);
 });

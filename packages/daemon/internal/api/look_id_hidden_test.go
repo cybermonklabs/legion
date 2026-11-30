@@ -668,6 +668,7 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		"POST /legion/v1/project/p0-bound/clear":       {notRead: "clears the project's P0 bound and returns only the bound"},
 		"POST /legion/v1/pull-request-reviewer":        {notRead: "records the controller's side reviewer of a pull request no Legion issue owns and answers an empty object or refusal"},
 		"POST /legion/v1/pull-request-verdict":         {notRead: "records the verdict the controller relays from a side reviewer and answers an empty object or refusal"},
+		"POST /legion/v1/review-verdict":               {notRead: "records a review step's verdict past review and answers an empty object or refusal"},
 		"POST /legion/v1/operator/claims/{token}/close": {
 			search: func(t *testing.T) {
 				// Refusal on a non-root workflow claim carrying a pending look task.

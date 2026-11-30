@@ -22,9 +22,9 @@ import (
 // The two sentences are the task's last two whatever the row holds, so no text of the task can
 // stand where one of the daemon's sentences stands: a retry's reason or a title that ends with the
 // words ` Last reviewed commit: <sha>.` is followed by the daemon's own sentence, `none` where the
-// row holds no commit. A `none` changes nothing a review can move: the commit moves only for a
-// review of the reviewer's own whose footer names the entry its row stands at while the row holds
-// that entry's task (reviewedCommitStays), which reads the row, never the task.
+// row holds no commit. A `none` changes nothing a verdict can move: the commit moves only for the
+// reviewer's verdict while its row holds an entry's task (handoff), which reads the row, never the
+// task.
 //
 // It is one of the two places the sentences enter a task, and its two callers are the places every
 // reviewer's task this release composes passes: the queue, for every task it queues (queuedRow,

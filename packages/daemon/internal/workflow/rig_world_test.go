@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -434,16 +433,12 @@ func (w rigWalk) givePlan(subject record.Issue) {
 		Plan: plan.Plan{ArtifactID: "rig-plan-" + subject.Key, Version: 2, Tasks: []plan.Task{{ID: w.req.Plan.Task, Steps: steps, Text: w.req.Plan.Text}}}})
 }
 
-// rigReviewerSession is the session the reviewer's claim records, which its review's footer names.
+// rigReviewerSession is the session the reviewer's claim records.
 const rigReviewerSession = "rig-reviewer-session"
 
 // pass passes earlier step position by its facts: every step's completion with its record, version
-// and commit, and a reviewer's then by the review App's approval of the pull request's head, its
-// footer naming the reviewer's session and the entry of its round (review_test.go's footer). The
-// reviewer's completion comes first, as a reviewer's agent completes once it has posted its review:
-// the completion records the reviewer's handoff and moves nothing, and the review decides when it
-// lands, so the next step's start names the reviewer's report. A review that landed first would move
-// the task on before any report of the reviewer's was recorded.
+// and commit, and a reviewer's with its approve of the pull request's head, the verdict that
+// decides its round (workflow's handoff), so the next step's start names the reviewer's report.
 func (w rigWalk) pass(position int, step rigWorldStep) {
 	w.t.Helper()
 	subject := issueOf(w.t, w.pool, w.engine, w.req.Subject)
@@ -452,16 +447,15 @@ func (w rigWalk) pass(position int, step rigWorldStep) {
 	if step.Verdict != nil {
 		verdict = *step.Verdict
 	}
-	reviewed, entry := role == claim.RoleReviewer, int64(0)
-	if reviewed {
+	commit := step.Commit
+	if role == claim.RoleReviewer {
 		if w.req.PullRequest == nil {
 			w.t.Fatalf("earlier step %d is a review, and the world request names no pull request", position)
 		}
 		if verdict != "" && verdict != "approved" {
 			w.t.Fatalf("earlier step %d is a review with the verdict %q: this test passes a review by an approval alone", position, verdict)
 		}
-		verdict = ""
-		entry = roleRowOf(w.t, w.pool, w.engine, subject.Key, role).Entry
+		verdict, commit = "approve", w.req.PullRequest.Head
 		if _, err := w.pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 			values ($1, $2, $3, $4, 'reviewer', $5, $6, '', 'working', 0, 0, 0, 0)
@@ -472,14 +466,7 @@ func (w rigWalk) pass(position int, step rigWorldStep) {
 	}
 	w.apply(fmt.Sprintf("rig-step-%d", position), intake.HandoffComplete{Issue: subject.Key, Role: role, Claim: w.token(subject.Key, role),
 		Generation: subject.Generation, Summary: fmt.Sprintf("Step %d (%s) is done: see its handoff record.", position, role), Verdict: verdict,
-		Commit: step.Commit, HandoffRecord: step.HandoffRecord, HandoffVersion: step.HandoffVersion})
-	if reviewed {
-		pr := w.req.PullRequest
-		w.apply(fmt.Sprintf("rig-review-%d", position), intake.PullRequestReview{Repo: w.req.Repository, Number: pr.Number, ID: int64(position),
-			State: "approved", CommitID: pr.Head, HeadSHA: pr.Head, Author: w.engine.cfg.ReviewAppLogin,
-			Body:        reviewBodyOfEntry("Approved.", rigReviewerSession, pr.Head, entry),
-			SubmittedAt: w.engine.cfg.Clock().Add(5 * time.Second)})
-	}
+		Commit: commit, HandoffRecord: step.HandoffRecord, HandoffVersion: step.HandoffVersion})
 }
 
 // owner brings the subject to its owner's moment: a tree root at admission gets the start its

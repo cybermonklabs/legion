@@ -322,8 +322,6 @@ func newReadRig(t *testing.T, seed func(*testing.T, *store.Pool), answer func(re
 			status, body := graphQLAnswerOf(t, answer(rig.reads.Add(1)), asked)
 			w.WriteHeader(status)
 			_, _ = io.WriteString(w, body)
-		case "/repos/acme/widgets/pulls/86/reviews":
-			_, _ = io.WriteString(w, `[]`)
 		case "/repos/acme/widgets/rules/branches/main":
 			_, _ = io.WriteString(w, `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"lint"},{"context":"pr-checks-result"}]}}]`)
 		case "/repos/acme/widgets/branches/main":

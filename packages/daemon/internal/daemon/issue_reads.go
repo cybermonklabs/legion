@@ -21,22 +21,24 @@ import (
 )
 
 // issueRead bounds one GitHub read the per-issue read makes: the pull request itself, the list of
-// the issue's branch when the record holds none, the reviews, and the compare of an approved head
-// with the head. Each is a single answer that comes in well under a second, so a read that runs
-// this long holds a request GitHub never answered.
+// the issue's branch when the record holds none, and the compare of an approved head with the
+// head. Each is a single answer that comes in well under a second, so a read that runs this long
+// holds a request GitHub never answered.
 const issueRead = 30 * time.Second
 
 // readIssuePullRequest reads one issue's pull request from GitHub and applies what it shows, as the
-// webhook would have: the head GitHub holds it at (followHead, and the pushes that reached it),
+// webhook would have: the head GitHub holds it at (followHead, and the pushes that reached it), and
 // whether that head can be merged into its base and GitHub's own merge state (applyMergeability),
-// and a deciding review the daemon has not recorded (readReviews), in that order. An issue
-// whose record holds no open pull request is looked up by its branch instead (openPullRequestOn),
-// and the opened its webhook would have carried is applied first, so the reads that follow judge
-// the pull request that leaves.
+// in that order. An issue whose record holds no open pull request is looked up by its branch
+// instead (openPullRequestOn), and the opened its webhook would have carried is applied first, so
+// the reads that follow judge the pull request that leaves. It reads no list of the pull request's
+// reviews: a review GitHub lists decides nothing on a Legion head, whose review steps send their
+// verdicts to the daemon, and GitHub's list gives each review the pull request's current commit_id,
+// so it says nothing of the code the review read.
 //
 // It is the backstop for a webhook that never arrived: GitHub can fail to deliver one, and
-// Dispatch's redelivery sweep gives up after five attempts, which leaves the record holding a head,
-// a review or a mergeability GitHub has moved past, and every later decision judged against it.
+// Dispatch's redelivery sweep gives up after five attempts, which leaves the record holding a head
+// or a mergeability GitHub has moved past, and every later decision judged against it.
 //
 // It runs at two moments and at no other: as the workflow runtime starts (readIssuesAtStart), which
 // covers the deliveries made while the daemon was down, and once an agent's handoff has been
@@ -56,8 +58,6 @@ const issueRead = 30 * time.Second
 // (answerIncomplete: `unknown`, or `blocked` missing part of what the round decides it on). The
 // start read queues a ladder of reads for such an issue (readIssuesAtStart), which a handoff's
 // read does not.
-// A read whose reviews read must stop - ctx ended, or GitHub's rate limit, which the ladder's reads
-// would meet as well - answers false.
 func (w *workflowRuntime) readIssuePullRequest(ctx context.Context, issue string) (bool, error) {
 	ctx = githubrate.WithCaller(ctx, callerPullRequestReads)
 	recorded, err := w.issuePullRequest(ctx, issue)
@@ -84,17 +84,10 @@ func (w *workflowRuntime) readIssuePullRequest(ctx context.Context, issue string
 		w.log.Warn("follow the head GitHub shows for an issue's pull request; this read judges it at the recorded head",
 			"repo", pr.Repo, "pullRequest", pr.Number, "issue", pr.Issue, "recorded", pr.HeadSHA, "head", pull.Head.SHA, "error", err)
 	}
-	// The reads after the head start their bound only now: following a head waits on the fact lock,
-	// which the GitHub consumer's backlog can hold for a while.
-	prCtx, cancelReads := context.WithTimeout(ctx, issueRead)
-	defer cancelReads()
 	fact, err := w.applyMergeability(ctx, github, pr, pull, answeredAt, w.mergeabilityEventID(pr, answeredAt))
 	if err != nil && ctx.Err() == nil {
 		w.log.Warn("apply whether a pull request's head can be merged into its base; the issue's next read applies it again",
 			"issue", pr.Issue, "repo", pr.Repo, "pullRequest", pr.Number, "head", pull.Head.SHA, "error", err)
-	}
-	if w.readReviews(ctx, prCtx, github, pr) {
-		return false, nil
 	}
 	return pull.State == "open" && (pull.mergeability() == record.MergeabilityUnknown || answerIncomplete(fact)), nil
 }
@@ -132,8 +125,7 @@ func (w *workflowRuntime) issuePullRequest(ctx context.Context, key string) (*re
 	}
 	repo := w.heardSpelling(issue.GitHubRepo)
 	// The opened this read applies carries GitHub's updated_at and nothing of when the head
-	// arrived: a listed review names the head it read in its own Legion footer
-	// (intake.PullRequestReview), so no clock of this read is weighed against a review's.
+	// arrived, as the opened its webhook would have.
 	w.log.Warn("workflow: GitHub holds an open pull request for an issue the daemon records none for; applying the opened its webhook would",
 		"repo", repo, "pullRequest", pull.Number, "issue", key, "head", pull.Head.SHA, "updated_at", pull.UpdatedAt)
 	// The base the list answer names goes with it, so a record found this way has the base its

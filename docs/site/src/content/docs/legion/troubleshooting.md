@@ -1920,88 +1920,38 @@ These arrive as messages on the Dispatch issue:
   of the issue's current phase and the implementer, and judges none of them. Re-run a check that
   failed on itself, have the implementer fix code that is at fault, or leave it to GitHub, which
   holds the merge under the base branch's own required checks.
-- **A review round that no review decides.** Legion's reviewer must approve the head or request
-  changes; a plain comment leaves the issue in `needs_review`, and the architect asks the reviewer
-  for the decision. Only the review App or an account with write access to the repository decides a
-  round, so an approval or request for changes from anyone else leaves it undecided too. A review
-  from the review App decides a round only when it comes from the reviewer's own session: the
-  daemon reads the review's Legion footer
-  (`<!-- legion: {"session":"…","phase":"review","head":"…","entry":"…"} -->`) and requires the
-  session it names to match the session recorded on the reviewer's claim. That footer also names
-  the head the
-  review read, and a review the review App submitted decides the round only when that head is the
-  pull request's current head, compared exactly, whether the daemon heard of the review from its
-  webhook or read it from GitHub's list. GitHub rewrites a review's `commit_id` to the current
-  head, so its record of a review can name a head the review never saw, and no clock tells a force
-  push that puts an earlier head back from the arrival of that head the first time; the footer is
-  the review's own word for the code it read. A review-App review whose footer names another head,
-  or none, is set aside and decides nothing, logged at warn as `workflow: a review decides nothing:
-  footer names <sha>, not the head <sha>` or `… footer names no head`, with `footer_head` and
-  `head`; the reason is kept on the reviewer's row and named in the stuck notice the architect
-  gets, and the remedy is the reviewer submitting again at the head it read, which it takes from
-  `gh pr view <n> --json headRefOid`. A person's review decides by its webhook on the `commit_id`
-  that event carried; read from GitHub's list, where that id has moved, it decides nothing, logged
-  as `workflow: a review decides nothing: a person's review read from the list`. A person's
-  approval leaves the issue in `needs_review` until the reviewer completes its round, since an
-  agent can approve on a person's account: a review the reviewer submits after it decides the
-  round instead, and the reviewer's completion at the approved head with no review of its own ends
-  the round on the person's approval. A completion at another head, or at none, leaves the round
-  stuck, and the stuck notice names both heads: the reviewer has not read the approved code, and
-  its review of the head ends the round. A review-App
-  review with no footer at all, whose footer is not valid JSON (an unquoted placeholder left in
-  it, say), or whose
-  footer names another session (the controller's, an architect's), is set aside and decides
-  nothing, logged at warn as `workflow: a review decides nothing: the review App submitted it from
-  a session that is not the reviewer's`, with `footer_session`, `reviewer_session` and
-  `body_truncated`. The reviewer's session is the one the claims record holds for the claim the
-  daemon starts the reviewer under, in its first round as in every later one: recorded when the
-  reviewer's agent registers, it stays on the claim through later rounds, releases and relaunches.
-  While that claim records no session, or has no row - from the creation of the reviewer's claim
-  until its agent registers, and again after its session is forgotten until the next one
-  registers - a review-App review decides nothing and moves no commit, whoever submitted it,
-  logged at warn as `workflow: a review of the review App waits: the reviewer's claim records
-  no session, so the next read of the pull request's reviews judges it again`. That read, which
-  the daemon makes when a role of the issue hands off and when it starts, judges the review again
-  by the session recorded then.
-  Envoy caps review bodies at 2048 runes, so the daemon restores a truncated review-App body from
-  GitHub before reading its footer; a review it cannot restore (no review id) stays set aside with
-  `body_truncated=true`. The remedy for this stall: the reviewer re-submits its review with the
-  footer naming its own session. The daemon reads the author's permission from GitHub before it
-  applies the review: an account GitHub answers `404` for, or a `403` that is not its rate limit,
-  has no write access, and stands so for five minutes; write access is read again for every review.
-  Any other failed read is retried, a rate limit once the wait GitHub names has passed, and while
-  that wait stands the daemon reads nothing from GitHub. The daemon logs each review that decides
-  nothing for permission reasons as `workflow: a review decides nothing: its author is neither the
-  review App nor an account with write access to the repository`, with the author's login, and logs
-  a permission it read as no write access with GitHub's own answer. A `403` that is not a rate limit
-  is logged at error as `workflow: GitHub refuses the review App's installation a review author's
-  repository permission`, naming the installation's owner: the review App's installation cannot
-  read the repository's collaborators, so until it can, no review but the review App's decides a
-  round.
+- **A review round that no verdict decides.** Legion's reviewer decides its round by its verdict,
+  `approve` or `changes` on the head it reviewed, sent with its completion of reviewing; the daemon
+  refuses a verdict that is another word (`REVIEWER_VERDICT_REQUIRED`) or names no head
+  (`VERDICT_COMMIT_REQUIRED`), and takes the verdict only from the claim the reviewer's step record
+  names (`VERDICT_CALLER_FORBIDDEN`). A completion of reviewing with no verdict is the reviewer's
+  technical handoff: at a confirmed conflict it has the daemon ask the implementer to merge the
+  base, and anywhere else it leaves the issue in `needs_review`, and the architect asks the
+  reviewer for a verdict. No GitHub review
+  decides a round of a pull request Legion owns but a person's request for changes, delivered by
+  its webhook; a person is an account of type `User` with write access to the repository. A review
+  of the review App and a person's approval decide nothing, logged as `workflow: a review decides
+  nothing: …` with the reason, and a `COMMENT` decides nothing and is not logged. The daemon
+  reads a request for changes' author's permission from GitHub before it applies it: an account
+  GitHub answers `404` for, or a `403` that is not its rate limit, has no write access, and stands
+  so for five minutes; an account GitHub names of another type than `User`, a bot or an
+  organization, is no person, whatever access it holds. Any other failed read is retried, a rate
+  limit once the wait GitHub names has passed, and while that wait stands the daemon reads nothing
+  from GitHub. A `403` that is not a rate limit is logged at error as `workflow: GitHub refuses the
+  review App's installation a review author's repository permission`, naming the installation's
+  owner: until it can read the repository's collaborators, no person's request for changes decides
+  a round.
 - **A review round stuck on an approval of an earlier head.** The architect is told `the reviewer
-  approved <sha> on pull request #<n>, which does not approve head <sha>: a push since may have
-  changed code, so only an APPROVE of <head> or a REQUEST_CHANGES ends the round`. The approval
-  counts for the head it names and no other, since any push may change code, and a push on its way
-  from that head leaves it undecided until the new head arrives. The remedy is the reviewer's
-  approval of the head itself, which ends the round once the record reaches that head and GitHub
-  reports that head one the issue may advance on.
+  approved <sha> on pull request #<n>, which does not approve head <sha>`. The approval counts for
+  the head it names and no other, since any push may change code, and a push on its way from that
+  head leaves it undecided until the new head arrives. The remedy is the reviewer's verdict on the
+  head itself, with a `review` handoff written since, which ends the round once the record reaches
+  that head and GitHub reports that head one the issue may advance on.
 - **A later review round reads the whole change, or from an older commit.** The reviewer's task of
-  a later round names `Last reviewed commit: <sha>`, and the reviewer reads the difference from that
-  commit to the head. A review moves that commit only when it is the reviewer's own (its Legion
-  footer names the session the reviewer's claim records), the reviewer's phase row holds the task of
-  an entry, and the footer's `entry` is the entry on that row. Each task the reviewer gets in its
-  round ends with that entry, `Review entry: <n>.`, the task of a wake that brought its pod back
-  included, and the reviewer writes the number of the newest such sentence of its session into the
-  footer in quotes, `"entry":"<n>"`. The daemon reads a positive whole number written as a JSON
-  number (`"entry":7`) or as a string of digits (`"entry":"7"`); any other value, such as an
-  unfilled `"<entry>"`, an empty string, zero or `null`, reads as no entry and costs nothing else,
-  since the footer's session and head are still read. A review whose footer names no entry, or
-  another one, such as a review of a round before a new generation or a carried hand-over's
-  promotion entered the reviewer again, decides its round as any other and leaves the commit where
-  it stands; so does a person's review. The next round then reads from an older commit, or the
-  whole change where none stands, and a new generation clears the commit, so its first round reads
-  the whole change. The footer of the reviewer's newest deciding review on GitHub shows which case
-  holds.
+  a later round names `Last reviewed commit: <sha>`, the commit the reviewer's newest verdict that
+  decided its round named while its phase row held the task of an entry, and the reviewer reads
+  the difference from that commit to the head. A person's review leaves it where it stands. A new
+  generation clears the commit, so its first round reads the whole change.
 - **The merger merges nothing.** It merges nothing while the head conflicts with its base, which
   GitHub can neither merge nor start pull-request CI for: the merger merges the base forward itself
   while the issue stays in `merging`, and it merges the new head once the checks the repository
@@ -2321,7 +2271,7 @@ While a GitHub event waits, or was lost on its way, nothing comes round to make 
 timer. The daemon's read of an issue's pull request
 ([Running Legion](/legion/legion/running-legion/#the-github-apps)) is the backstop, and it runs
 at the daemon's start and after every handoff: it records the open pull request GitHub lists on
-the issue's branch, and applies a head, a review or an approval-carrying push GitHub shows. An
+the issue's branch, and applies a head or an approval-carrying push GitHub shows. An
 event that waits for a phase no handoff is coming for waits for the consumer to catch up. An event
 the daemon gave up waits for a replay ([A message the intake gave up](#a-message-the-intake-gave-up)).
 
@@ -2335,14 +2285,13 @@ minutes. When GitHub's rate limit names a longer wait, the daemon waits that lon
 writes one warning, which carries the failure's `error`, the wait (`retry_in`), JetStream's count
 of the message's deliveries (`delivered`), and the message's `subject` and `stream_seq`. Search for
 `retry_in` and `delivered` together to find every one of them, because the warning's message is
-the step that failed. Six name a step of the handling: the first five are the reads and
+the step that failed. Five name a step of the handling: the first four are the reads and
 preparations the daemon makes before the event's database transaction, and the last is that
 transaction:
 
 - `read whether the pull request is recorded`
 - `prepare the issue's repository`
 - `prepare the review's issue`
-- `restore the review's truncated body`
 - `read the reviewer's repository permission`
 - `retryable intake processing failure`
 
@@ -2351,7 +2300,7 @@ delivery rather than being given up: `record the give-up of a message that does 
 `a message that does not decode has no metadata to record it under` and `give up a message whose
 delivery did not end`. A record write that fails after a failed handling writes the warning
 `intake: the give-up record of a delivery was not written; the delivery goes on without it`, then
-that handling's own line from the six above.
+that handling's own line from the five above.
 
 From the first failure the daemon keeps the whole message in its database, with the error of the
 last failure.
