@@ -51,8 +51,7 @@ import (
 // identityFields is the providers' own fields of GET /v1/settings, built from the environment a
 // broker that lists a machine fleet sets, through the identity registry the broker itself opens.
 // They are read from the registry rather than written out here so that a provider that stopped
-// answering its field, or renamed it, drops the field from this body and fails this test, which
-// is what main's api.Deps.GoogleExchangeAudience held before the identity code moved.
+// answering its field, or renamed it, drops the field from this body and fails this test.
 func identityFields(t *testing.T) map[string]string {
 	t.Helper()
 	env := map[string]string{

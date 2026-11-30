@@ -66,9 +66,9 @@ type entry struct {
 	rank int
 	// listingRank is the order this provider's listed identities join the exchange's policy,
 	// which is the order the broker has always composed them in: a pod's account entries and
-	// read entries, then a workflow's, then a machine's. It decides which of two entries that
-	// fix one session name a refusal names first, so it is the provider's settings order (rank)
-	// only by coincidence: config read the Google settings before the GitHub ones and composed
+	// read entries, then a workflow's, then a machine's. It is also the order the providers are
+	// built in, and decides which of two entries that fix one session name a refusal names
+	// first. It is not rank: config read the Google settings before the GitHub ones and composed
 	// the GitHub listings before the Google ones.
 	listingRank         int
 	zero                func() identity.ProviderConfig
@@ -107,10 +107,10 @@ func Kinds() []identity.Kind {
 // with; the first provider that refuses stops the load, so a configuration with faults of two
 // kinds is refused for the kubernetes one, then the google one, then github's.
 //
-// That order is the providers', not config.Load's before the move, which read the providers'
-// settings interleaved: so when a configuration holds two faults owned by different providers, a
-// different one of them may be refused first than before, and every sentence printed is still
-// one the broker has always given (TestTwoProvidersFaultsAreRefusedInMainsWords).
+// That order is the providers', each read as one unit: so when a configuration holds two faults
+// owned by different providers, which of them is refused first follows the providers' order, and
+// every sentence printed is one the broker has always given for its fault
+// (TestTwoProvidersFaultsAreRefusedInMainsWords).
 func Load(getenv func(string) string) (Settings, error) {
 	s := Settings{configs: make(map[identity.Kind]identity.ProviderConfig, len(entries))}
 	for _, e := range entries {

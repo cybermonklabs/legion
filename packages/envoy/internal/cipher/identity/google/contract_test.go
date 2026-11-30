@@ -88,7 +88,7 @@ func TestThePersonTypesAreConfiguredOnlyWithAPersonAudience(t *testing.T) {
 
 // TestACallerTokenNamingNoVerifiedAccountNamesNoCaller: a sound Google identity token is a
 // caller only by its verified email address; one naming none, or an unverified one, is refused
-// with the sentence the API answered before, and a token of another issuer is oidc.ErrIssuer,
+// with the API's own sentence, and a token of another issuer is oidc.ErrIssuer,
 // which a reader of several verifiers takes as "not mine".
 func TestACallerTokenNamingNoVerifiedAccountNamesNoCaller(t *testing.T) {
 	ctx := context.Background()

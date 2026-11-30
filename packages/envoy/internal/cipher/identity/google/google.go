@@ -43,8 +43,9 @@ var googleAccountPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._%+-]*@[a-z0-9][
 
 // Config is the issuer this provider trusts, the audiences it holds tokens to, the Workspace a
 // signing-in person belongs to, and the fleets the exchange lists, as LoadConfig reads them from
-// the broker's environment. SignInDomain is the one field no variable of this provider's holds:
-// BROKER_SIGNIN_DOMAIN is the broker's own sign-in setting, which config hands over.
+// the broker's environment. Three fields hold no variable of this provider's: SignInDomain and
+// NamedAsCaller, which the broker's own settings hand over (WithShared), and Keys, which Open
+// reads from the issuer.
 type Config struct {
 	// BROKER_GOOGLE_OIDC_ISSUER: the issuer of the Google identity tokens machines present,
 	// https://accounts.google.com when unset, which is where every real one comes from. It is a

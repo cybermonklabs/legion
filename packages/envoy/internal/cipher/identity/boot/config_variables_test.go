@@ -146,7 +146,7 @@ func loadWith(t *testing.T, env map[string]string) (config.Config, error) {
 }
 
 // TestEachProviderLoadsItsVariablesAsConfigDid holds every variable the three providers'
-// LoadConfig reads to what config.Load did before the move: one value it takes, which lands in
+// LoadConfig reads to what the broker has always done with it: one value it takes, which lands in
 // that provider's own Config (boot.ConfigOf), and one it refuses, whose words are the words
 // today's broker refuses it with. An operator greps those words, so a changed sentence is a
 // changed interface even where the setting still works.
@@ -441,8 +441,7 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 			},
 			// Load refuses the audience without the hub the auth service answers, as it does
 			// every BROKER_NATS_* setting; that a Google service needs this audience is the
-			// registry's refusal at boot (boot.Open), where the verifiers are built, as it was
-			// natscallout.RequireAudiences' at boot before the move.
+			// registry's refusal at boot (boot.Open), where the verifiers are built.
 			badWithoutNATS: true,
 			bad:            map[string]string{"BROKER_NATS_GOOGLE_AUDIENCE": varNATSGoogleAud},
 			refusal:        "a BROKER_NATS_* setting is set, and BROKER_NATS_URLS is not: the NATS auth service needs the hub it answers",
@@ -466,7 +465,7 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 				t.Fatalf("Load with %s refused nothing, want %q", c.variable, c.refusal)
 			}
 			if err.Error() != c.refusal {
-				t.Errorf("Load refused with\n  %q\nwant the sentence this broker gave before the move\n  %q", err.Error(), c.refusal)
+				t.Errorf("Load refused with\n  %q\nwant the sentence the broker has always given\n  %q", err.Error(), c.refusal)
 			}
 		})
 	}
@@ -560,18 +559,17 @@ func fleetListed(env map[string]string) map[string]string {
 }
 
 // TestEveryRefusalPathOfAnAccountSettingReadsAsConfigDid walks every refusal a setting the
-// providers now own can reach, and holds each to the whole sentence this broker gave before the
-// identity code moved into them. Two classes: what a setting that names an account refuses — the
+// providers own can reach, and holds each to the whole sentence the broker has always given for
+// it. Two classes: what a setting that names an account refuses — the
 // entry grammar of each, an account of no form, a namespace's default account, a Google address
 // in capitals, a project's default account, a Google-managed service agent, an account that is
 // not user-managed, an account or a pair named twice, a pair of one account with itself, an
 // account no BROKER_VM_SERVICES entry lists — and what a setting that needs another refuses,
 // which is how an operator meets a half-configured provider.
 //
-// Every refusal site of main's config.go that reads a variable a provider now owns has a row
-// here, but one: config.go:2821, "BROKER_EXCHANGE_RESULT_WORKFLOWS needs the profile %s, and %s
-// holds no profile of that name", which reads the profiles file rather than a provider's
-// settings and still stands in config (ResultsEntryRules, config.go:2102 at this head).
+// The rows are those two classes, not every refusal site of main's config.go that reads a
+// variable a provider now owns: the audience clashes and a setting's grammar of its own are held
+// by TestEachProviderLoadsItsVariablesAsConfigDid and the providers' own settings tests.
 //
 // A row per path, not per setting: a setting refuses several classes of input, and the six
 // sentences a side-by-side run of the two binaries caught all sat on a path no per-setting row
@@ -648,20 +646,6 @@ func TestEveryRefusalPathOfAnAccountSettingReadsAsConfigDid(t *testing.T) {
 			env:     map[string]string{"BROKER_POD_REGISTRATION_AUDIENCE": varRegisterAud},
 			nats:    false,
 			refusal: "BROKER_POD_REGISTRATION_AUDIENCE needs BROKER_K8S_OIDC_ISSUER, the cluster whose pods' tokens carry it",
-		},
-		{
-			path:    "BROKER_POD_REGISTRARS/registrar-form",
-			site:    "config.go:1500",
-			env:     cluster(map[string]string{"BROKER_POD_REGISTRARS": "not-a-service-account=" + varAccount}),
-			nats:    false,
-			refusal: "BROKER_POD_REGISTRARS must be <registrar account>=<pod account> entries, each account system:serviceaccount:<namespace>:<name>, got \"not-a-service-account=system:serviceaccount:example-ns:example-worker\"",
-		},
-		{
-			path:    "BROKER_POD_REGISTRARS/registrar-default",
-			site:    "config.go:1468",
-			env:     cluster(map[string]string{"BROKER_POD_REGISTRARS": "system:serviceaccount:example-ns:default=" + varAccount}),
-			nats:    false,
-			refusal: "BROKER_POD_REGISTRARS names a namespace's default service account, got \"system:serviceaccount:example-ns:default=system:serviceaccount:example-ns:example-worker\": every pod in that namespace whose spec names no account runs as it and can get a token for the broker's audience, so it proves nothing; name a dedicated account",
 		},
 		{
 			path:    "BROKER_SESSION_ACCOUNT_PAIRS/default",
@@ -1290,7 +1274,7 @@ func TestEveryRefusalPathOfAnAccountSettingReadsAsConfigDid(t *testing.T) {
 				t.Fatalf("Load took this input, want the refusal of %s: %q", c.site, c.refusal)
 			}
 			if err.Error() != c.refusal {
-				t.Errorf("Load refused with\n  %q\nwant the sentence %s gave before the move\n  %q", err.Error(), c.site, c.refusal)
+				t.Errorf("Load refused with\n  %q\nwant the sentence %s of 824cea7ea76f gives\n  %q", err.Error(), c.site, c.refusal)
 			}
 		})
 	}

@@ -134,7 +134,7 @@ func TestOpenReadsNoIssuerItIsNotTold(t *testing.T) {
 // TestOpenAnswersTheGoogleExchangeAudienceOnlyWhereAMachineIsListed: the google provider adds
 // google_exchange_audience to GET /v1/settings, BROKER_GOOGLE_OIDC_AUDIENCE where an entry lists a
 // machine the exchange may mint a credential for, and nothing where the audience is set for an API
-// caller alone, as cipherd's googleExchangeAudience answered before.
+// caller alone: a client that read it then would mint a token the exchange refuses.
 func TestOpenAnswersTheGoogleExchangeAudienceOnlyWhereAMachineIsListed(t *testing.T) {
 	i := newIssuers(t)
 	listed := everyIssuer(i)
@@ -432,8 +432,8 @@ func TestTwoEntriesFixingOneSessionAreRefusedAsConfigNamedThem(t *testing.T) {
 // TestTwoProvidersFaultsAreRefusedInMainsWords: a configuration with two faults owned by
 // different providers is refused with one of the two sentences the broker has always given for
 // them, and never with a third. Which of the two comes first is not held: the broker reads each
-// provider's settings, and builds each provider, as one unit, while config.Load before the move
-// read them interleaved, so no single order of providers reproduces its order for every pair.
+// provider's settings, and builds each provider, as one unit, so the order follows the
+// providers', where 824cea7ea76f's config.Load read them interleaved.
 // The pair is a Google entry and a workflow entry that each fix the session name "*"; main
 // refused the workflow entry (exchange.NewSet checked workflows before machines), and its two
 // sentences below were read from main's exchange.NewSet over the entries main's config.Load built.

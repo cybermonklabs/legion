@@ -101,16 +101,15 @@ const (
 	fixedJobMachinePrincipal  = "google:" + fixedJobMachineAccount
 )
 
-// listedSet is the set every provider's entries compose, with each provider's decision beside
-// it, so a test reads a decision and the set it was listed in side by side, as the exchange does.
+// listedSet is the set every provider's entries compose, with the registry it was composed by, so
+// a test reads a decision and the set it was listed in side by side.
 type listedSet struct {
 	*exchange.Set
 	registry *identity.Registry
 }
 
-// decide is the claims the provider of that token type answers, read the way the broker reads
-// one: the registry names the provider from the type, so these tests reach a decision as the
-// exchange does and no per-kind method of the set survives here.
+// decide is the claims the provider of the trade's token type answers, the registry naming the
+// provider from the type, so no per-kind method of the set survives here.
 func (l listedSet) decide(trade identity.Trade) (exchange.Claims, error) {
 	_, provider, ok := l.registry.TokenType(trade.TokenType)
 	if !ok {

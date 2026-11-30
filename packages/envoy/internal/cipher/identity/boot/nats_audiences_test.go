@@ -17,14 +17,13 @@ const (
 	natsMeasureAccount = "example-measure@example-project.iam.gserviceaccount.com"
 )
 
-// TestEveryListedNATSServiceNeedsItsKindsAudience holds the boot to what
-// natscallout.RequireAudiences held the broker to before the audiences moved into the providers:
-// every service the NATS auth service answers needs its own kind's NATS audience, a service of
+// TestEveryListedNATSServiceNeedsItsKindsAudience: every service the NATS auth service answers
+// needs its own kind's NATS audience, held for a service of
 // each kind, an edge listener of each kind, both audiences together, and a broker that lists no
 // service at all.
 //
-// It drives boot.Open with the listed services, so the check this slice moved into the boot (the
-// loop over Shared.NATSServices) is what answers: taking that loop out fails these rows, where a
+// It drives boot.Open with the listed services, so the boot's own check (the loop over
+// Shared.NATSServices) is what answers: taking that loop out fails these rows, where a
 // test calling Settings.Serves by hand would still pass.
 func TestEveryListedNATSServiceNeedsItsKindsAudience(t *testing.T) {
 	i := newIssuers(t)

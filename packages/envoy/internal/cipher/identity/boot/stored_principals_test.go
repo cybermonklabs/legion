@@ -78,8 +78,8 @@ const (
 	storedFleet        = "example-fleet"
 	storedPodService   = "legion-daemon"
 	storedProject      = "ACME"
-	// recordedBase is the commit the fixture was recorded at: the last of main before the
-	// identity code moved into the providers. A new record moves this line and the file together,
+	// recordedBase is the commit the fixture was recorded at, whose spellings are the ones every
+	// deployment's database holds. A new record moves this line and the file together,
 	// which is what makes the pair evidence of where the values came from.
 	recordedBase = "824cea7ea76f9c1e580ba168b2110aa0af98d4cb"
 	// recordedBy is how the record is made again, on the commit whose spellings it records.

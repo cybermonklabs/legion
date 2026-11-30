@@ -2823,8 +2823,7 @@ func Load(getenv func(string) string) (Config, error) {
 	// kind, and the github provider's, that its result entries need the profiles file whose
 	// profile makes their placeholder a write. They run after the sign-in client is read, so a
 	// configuration with a fault in a setting read above and one these checks find is refused
-	// for the setting read above, where the broker before the move refused the check's; each
-	// sentence is the broker's own.
+	// for the setting read above; each sentence is the broker's own.
 	cfg.Identity = cfg.Identity.WithShared(identity.Shared{
 		Callers: callerKinds, NATSServices: natsServices, ProfilesFile: cfg.ProfilesFile, SignInDomain: cfg.SignIn.Domain,
 	})

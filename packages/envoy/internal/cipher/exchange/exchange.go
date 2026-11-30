@@ -388,8 +388,8 @@ func NewSet(listings []Listing) (*Set, error) {
 }
 
 // Reservations are the session names the listings fix, each with the principal it belongs to, in
-// the order the listings were given: the providers in rank order, and each provider's entries in
-// its own order. The slice is the caller's own, so the set stays immutable.
+// the order the listings were given: the registry's providers in the order it was given them, and
+// each provider's entries in its own order. The slice is the caller's own, so the set stays immutable.
 func (s *Set) Reservations() []Reservation {
 	return slices.Clone(s.reservations)
 }
