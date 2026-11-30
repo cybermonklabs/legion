@@ -413,7 +413,7 @@ func (r *controllerSandboxRig) runtimeFor(cfg config.Config) runtimeFactory {
 		}
 		opts.Conns, opts.StreamURL, opts.Store = listener, address, st
 		opts.Tokens = idleRigTokens{}
-		opts.GitHubCredential = func(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+		opts.GitHubBundles = appauth.BundlesOf(func(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 			app, err := appauth.AppRoleFor(role, nil)
 			if err != nil {
 				return ghconfig.Bundle{}, err
@@ -421,7 +421,7 @@ func (r *controllerSandboxRig) runtimeFor(cfg config.Config) runtimeFactory {
 			rendered := ghconfig.Render("ghs_controller_sandbox", string(app), time.Now().Add(time.Hour))
 			owner := strings.ToLower(repo.Owner())
 			return ghconfig.Bundle{Default: owner, Dirs: map[string]ghconfig.Rendered{owner: rendered}}, nil
-		}
+		}, nil)
 		opts.ControllerCredential = func(_ context.Context, defaultOwner string) (ghconfig.Bundle, error) {
 			rendered := ghconfig.Render("ghs_controller_sandbox", string(appauth.Review), time.Now().Add(time.Hour))
 			owner := controllerSandboxOwner

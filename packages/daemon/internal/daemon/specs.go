@@ -92,9 +92,8 @@ type specs struct {
 	// before it asks identity; nil for a daemon with no workflow and in a test whose specs literal
 	// leaves it out, whose launches read every identity through identity.
 	knownIdentity func(role claim.Role) (runtime.GitIdentity, bool)
-	// deployed is each role the deployment defines with the App it acts as, the plan's one map
-	// (plan.deploymentApps), which a launch's role identities read the claim's own App over
-	// (roleIdentities), as identity reads it (workflowRuntime.deployed).
+	// deployed is plan.deploymentApps, which a launch's role identities read the claim's own App
+	// over (roleIdentities).
 	deployed appauth.DeploymentApps
 	// log is where a launch says what it carries less of than it would (roleIdentities); nil logs
 	// to slog.Default, as a test's specs literal does.

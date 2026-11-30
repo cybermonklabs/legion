@@ -989,7 +989,7 @@ func (r *liveRig) runtimeOptions(address string, ln *stream.Listener) Options {
 		ProbeInterval:         liveProbeInterval,
 		SlowCommandTimeout:    liveAdoptTimeout,
 		Tokens:                r.tokens,
-		GitHubCredential:      r.tokens.Credential,
+		GitHubBundles:         bundlesOf(r.tokens.Credential),
 		ControllerCredential:  r.tokens.ControllerCredential,
 		GitHubDirs:            r.tokens.ProjectDirs,
 		Contracts:             Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor, FirstFloor: api.DaemonAPIFirstFloor},

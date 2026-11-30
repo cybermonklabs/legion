@@ -115,7 +115,7 @@ func testOptions() Options {
 		GitHubRefreshInterval: time.Duration(math.MaxInt64),
 		SlowCommandTimeout:    testSlowCommandTimeout,
 		Tokens:                staticTokens{},
-		GitHubCredential:      staticCredential,
+		GitHubBundles:         bundlesOf(staticCredential),
 		ControllerCredential:  staticControllerCredential,
 		GitHubDirs:            func(ghrepo.Repository, []appauth.AppRole) []string { return staticDirs },
 		Conns:                 fake.NewConns(),
@@ -139,6 +139,12 @@ func (staticTokens) Token(_ context.Context, repo ghrepo.Repository) (string, er
 
 // staticCredentialExpiry is the lease expiry every rendered test credential carries.
 var staticCredentialExpiry = time.Date(2026, 10, 8, 13, 0, 0, 0, time.UTC)
+
+// bundlesOf is the bundle source over credential for a deployment that defines no role of its own
+// (appauth.BundlesOf), as a rig's own credential answers for none.
+func bundlesOf(credential runtime.GitHubCredential) func() *appauth.Bundles {
+	return appauth.BundlesOf(credential, nil)
+}
 
 // appOf is the App a role of Legion's acts as (appauth.AppRoleFor, under a deployment that
 // defines no role of its own); a role it does not define fails the test.
@@ -174,10 +180,11 @@ func staticOwnerToken(role claim.Role, owner string) string {
 	return "ghs_" + string(legionApp(role)) + "_lease_" + owner
 }
 
-// staticCredential is the runtime's GitHubCredential in every test: a bundle of repo's owner —
-// sjawhar when repo is the zero Repository, which is how staticControllerCredential builds the
-// controller's — holding the role's App's token for that owner (appauth.AppRoleFor), and acme
-// holding acme's own, rendered as gh's files with a fixed expiry; repo's owner is the default.
+// staticCredential is the credential of the runtime's bundles in every test (bundlesOf): a bundle
+// of repo's owner — sjawhar when repo is the zero Repository, which is how
+// staticControllerCredential builds the controller's — holding the role's App's token for that
+// owner (appauth.AppRoleFor), and acme holding acme's own, rendered as gh's files with a fixed
+// expiry; repo's owner is the default.
 func staticCredential(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 	app, err := appauth.AppRoleFor(role, nil)
 	if err != nil {
@@ -248,7 +255,7 @@ func servingAddedOwner(o *Options) {
 		bundle.Dirs[addedOwner] = ghconfig.Render(staticOwnerToken(role, addedOwner), string(legionApp(role)), staticCredentialExpiry)
 		return bundle, nil
 	}
-	o.GitHubCredential = credential
+	o.GitHubBundles = bundlesOf(credential)
 	o.ControllerCredential = func(ctx context.Context, defaultOwner string) (ghconfig.Bundle, error) {
 		bundle, err := credential(ctx, claim.RoleController, ghrepo.Repository{})
 		if err != nil || defaultOwner == "" {
@@ -325,7 +332,7 @@ func servingRenamed(repos ...ghrepo.Repository) func(*Options) {
 		apps := sourceOf(&namedLeases{}, installedOnServed{repos: listed})
 		o.CacheRepositories = listed
 		o.Tokens = servingTokens{served: served, renames: renames}
-		o.GitHubCredential = appauth.GitHubCredential(apps, served, renames, installed, left, nil, nil)
+		o.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, nil, nil)
 		o.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, nil)
 		o.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
 			return appauth.GitHubDirs(served, renames, installed, left, roles, repo)

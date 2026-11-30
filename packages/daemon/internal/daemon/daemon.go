@@ -602,8 +602,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// seams see them and each confirmation of a task. Nothing applies a fact before this line.
 		workflow.totalsClock, workflow.totalsRead = plan.totalsClock, o.totalsRead
 		workflow.taskConfirmedApplied = o.taskConfirmedApplied
-		// The git identity reads each role's App over the deployment's roles, the plan's one map,
-		// set before the plan lends it below: nothing asks it while openWorkflow runs.
+		// The git identity reads each role's App over plan.deploymentApps, set before the plan
+		// lends it below: nothing asks it while openWorkflow runs.
 		workflow.deployed = plan.deploymentApps
 		plan.identity = workflow.identity
 		plan.knownIdentity = workflow.knownIdentity
@@ -1377,11 +1377,13 @@ type plan struct {
 	// as installed is not.
 	left *appauth.LeftOut
 	// deploymentApps is each role the deployment defines in its settings (`roles`) with the App
-	// its github_app names, the one map every reader of a role's App takes: each runtime's
-	// credential and walk memo (sandbox.Options.DeploymentApps, tmux.Options.DeploymentApps), a
-	// launch's addressing (appOwners) and role identities (specs.deployed), and the workflow's git
-	// identity (workflowRuntime.deployed). The daemon reads no such setting yet, so it is nil: a
-	// role that is none of Legion's acts as no App (appauth.ErrRoleNotDefined).
+	// its github_app names. The daemon reads no such setting yet, so it is nil: a role that is none
+	// of Legion's acts as no App (appauth.ErrRoleNotDefined). It is the one map every reader of a
+	// role's App takes, handed to each runtime's bundle source (appauth.GitHubBundles, in
+	// tmuxRuntime and sandboxRuntime), the Kubernetes runtime's pods' Apps
+	// (sandbox.Options.DeploymentApps, which its drift check reads), a launch's addressing
+	// (appOwners, over sandbox.PodAppRoles) and role identities (specs.deployed), and the workflow's
+	// git identity (workflowRuntime.deployed).
 	deploymentApps appauth.DeploymentApps
 	// phaseHolds, lookHolds, retroWakeHolds, retroAfterCloseHolds, rootHears, rootTask, designNews,
 	// taskText, workingCopy and treeClosable are the workflow's answers to the supervisor's
@@ -1904,7 +1906,7 @@ func launchVariants(st *store.Store, declared []config.Experiment, stateDir stri
 // tmuxRuntime builds the tmux runtime over the worker stream: the listener is its connection
 // directory, and the listener's address is the `--connect` every pane's shim is started with;
 // providerEnvDir, when set, is the `--provider-env-dir` beside it. The workflow's App tokens, when
-// the daemon has them, are every tree pane's gh bundle (appauth.GitHubCredential) and the
+// the daemon has them, are every tree pane's gh bundle (appauth.GitHubBundles) and the
 // controller pane's own (appauth.ControllerCredential), which its refresh asks by the default
 // owner its launch recorded, both built over the owner accounts each App is installed on, which
 // the bundle reads at every build (appauth.Manager.InstalledOwners: from GitHub each time under
@@ -1915,9 +1917,8 @@ func launchVariants(st *store.Store, declared []config.Experiment, stateDir stri
 // (daemonTools), the one each pane's `legion gh` runs, and the repository each claim's issue
 // works (claimRepository over the workflow's repository), which a pane adopted after a restart
 // holds its write token for; a daemon with no GitHub Apps hands the runtime none, and its panes
-// hold no gh files. deployed is the deployment's roles (plan.deploymentApps), which the credential
-// and the refresher's memo of it both read (tmux.Options.DeploymentApps). The private server's
-// environment is scrubbed before anything is launched on it.
+// hold no gh files. deployed is plan.deploymentApps. The private server's environment is scrubbed
+// before anything is launched on it.
 func tmuxRuntime(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile, gh string, served func(ghrepo.Repository) bool, installed *appauth.Installed, left *appauth.LeftOut,
 	deployed appauth.DeploymentApps, log *slog.Logger) runtimeFactory {
 	return func(ctx context.Context, listener *stream.Listener, streamAddress string, tokens appauth.Source,
@@ -1932,8 +1933,7 @@ func tmuxRuntime(cfg config.Config, project string, launchers map[runtime.Backen
 			// projects nothing and nothing compares one against left — a directory left out
 			// of one pane's bundle is left out of the next pane's by the mint, not by a
 			// record — so the addressing is this runtime's one reader of it.
-			opts.GitHubCredential, opts.GH = appauth.GitHubCredential(tokens, served, cfg.RepositoryRenames, installed, left, deployed, log), gh
-			opts.DeploymentApps = deployed
+			opts.GitHubBundles, opts.GH = appauth.GitHubBundles(tokens, served, cfg.RepositoryRenames, installed, left, deployed, log), gh
 			opts.ControllerCredential = appauth.ControllerCredential(tokens, served, cfg.RepositoryRenames, installed, left, log)
 			opts.ClaimRepository = claimRepository(st.ClaimIssue, repository)
 		}

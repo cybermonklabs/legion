@@ -95,9 +95,8 @@ type workflowRuntime struct {
 	// so its own code and its tests hold the narrower type.
 	tokens appauth.Tokens
 	apps   appauth.Source
-	// deployed is each role the deployment defines with the App it acts as, which identity and
-	// knownIdentity read through appauth.AppRoleFor: the plan's one map (plan.deploymentApps), set
-	// once openWorkflow returns.
+	// deployed is plan.deploymentApps, set once openWorkflow returns, which identity and
+	// knownIdentity read each role's App over (appauth.AppRoleFor).
 	deployed appauth.DeploymentApps
 	// forget drops the token source's cached leases for an App and owner, a token GitHub refused
 	// (tokenRefused).

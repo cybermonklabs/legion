@@ -1514,7 +1514,7 @@ func TestAFailedStepOfAnIssuePodsProvisioningReleasesThePodsTurn(t *testing.T) {
 					}
 					return staticCredential(ctx, role, repo)
 				}
-				return withOptions(func(o *Options) { o.GitHubCredential = credential }), func(*rig) runtime.SpawnSpec { return rootSpec(t) }
+				return withOptions(func(o *Options) { o.GitHubBundles = bundlesOf(credential) }), func(*rig) runtime.SpawnSpec { return rootSpec(t) }
 			},
 			want: "write its launcher secrets: write the github credential for " + string(claim.Roles[0]) + ": no installation token",
 		},

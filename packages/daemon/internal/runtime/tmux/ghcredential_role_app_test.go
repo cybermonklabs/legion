@@ -15,15 +15,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
+// appLeaseTokens is leaseTokens with each write lease named for its App as well, so a test reads
+// which App a directory's lease was minted as.
+type appLeaseTokens struct{ leaseTokens }
+
+func (appLeaseTokens) Token(_ context.Context, app appauth.AppRole, owner string) (appauth.Lease, error) {
+	return appauth.Lease{Token: string(app) + "-write-" + owner, ExpiresAt: staticCredentialExpiry}, nil
+}
+
 // A pane whose role names no App — the checker, which the deployment no longer defines — is passed
 // over by the refresher without a word, and its gh files keep what they hold until it expires:
 // the pane launched as the checker keeps the lease its launch wrote, and a pane the runtime
 // adopted, whose role is its claim token's (claim.Token.Role), gets no gh directory. In the same
-// tick the pane of the critic, a role the deployment defines as the review App's, is refreshed as
-// that App's, its root made again. The walk's memo reads each role's App over the deployment's
-// roles the runtime holds (Options.DeploymentApps), the ones the daemon's credential function is
-// built over, and refuses the checker (appauth.ErrRoleNotDefined) before that function is asked.
-// The fault: the refusal logged for each such pane at every tick for the pane's life.
+// tick the pane of the critic, a role the deployment defines as the review App's, is refreshed
+// with the review App's lease, its root made again. The runtime's one bundle source is built as the
+// daemon builds it (appauth.GitHubBundles), over a deployment that defines the critic alone. The
+// fault: the refusal logged for each checker pane at every tick for the pane's life.
 func TestTheRefresherPassesOverAPaneWhoseRoleNamesNoApp(t *testing.T) {
 	ctx := context.Background()
 	const checker, critic claim.Role = "checker", "critic"
@@ -31,15 +38,8 @@ func TestTheRefresherPassesOverAPaneWhoseRoleNamesNoApp(t *testing.T) {
 	repo := ghrepo.MustParse("sjawhar/widgets")
 	r := &Runtime{
 		stateDir: t.TempDir(),
-		// The daemon's function over the same roles renders the critic's bundle as the review
-		// App's (appauth.GitHubCredential's deployed).
-		gitHubCredential: func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-			if role == critic {
-				role = claim.RoleReviewer
-			}
-			return staticCredential(ctx, role, repo)
-		},
-		deploymentApps:       appauth.DeploymentApps{critic: appauth.Review},
+		newGitHubBundles: appauth.GitHubBundles(appLeaseTokens{}, servesOneOf(repo), ghrepo.Renames{}, nil, nil,
+			appauth.DeploymentApps{critic: appauth.Review}, slog.Default()),
 		controllerCredential: staticControllerCredential,
 		claimRepository:      func(context.Context, claim.Token) (ghrepo.Repository, error) { return repo, nil },
 		log:                  slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})),
@@ -86,7 +86,7 @@ func TestTheRefresherPassesOverAPaneWhoseRoleNamesNoApp(t *testing.T) {
 	if _, err := os.Stat(root(adopted)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the refresher made a gh directory for the adopted checker's pane (%v), want none", err)
 	}
-	if got := readHostsToken(t, ghconfig.Dir(root(refreshed), "sjawhar")); got != staticCredentialToken(claim.RoleReviewer) {
-		t.Errorf("the critic's pane's sjawhar hosts.yml holds %q, want the review App's refreshed %q", got, staticCredentialToken(claim.RoleReviewer))
+	if got, want := readHostsToken(t, ghconfig.Dir(root(refreshed), "sjawhar")), "review-write-sjawhar"; got != want {
+		t.Errorf("the critic's pane's sjawhar hosts.yml holds %q, want the review App's refreshed %q", got, want)
 	}
 }

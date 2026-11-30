@@ -83,37 +83,33 @@ type Options struct {
 	// dispatch_url is set.
 	DispatchURL       string
 	DispatchTokenFile string
-	// GitHubCredential is the daemon's function for a role's gh bundle (runtime.GitHubCredential):
-	// one directory of gh files per GitHub owner of the project. A launch calls it for the pane's
-	// role and its repository's owner and writes the bundle under the claim's root
-	// (runtime.GHConfigDir), the pane's LEGION_GH_OWNERS_DIR, whose default owner's directory is the
-	// pane's GH_CONFIG_DIR, and the refresher started by Observe (refreshGitHubCredentials) calls it
-	// again for every tracked tree pane's own repository and rewrites each directory's hosts.yml when
-	// its render changed. The controller's pane is no caller of it at all: its launch and its refresh
+	// GitHubBundles is the daemon's source of a role's gh bundle (appauth.GitHubBundles): each call
+	// is a fresh memo (appauth.Bundles) of one directory of gh files per GitHub owner of the
+	// project. A launch takes one and asks it for the pane's role and its repository's owner, and
+	// writes the bundle under the claim's root (runtime.GHConfigDir), the pane's
+	// LEGION_GH_OWNERS_DIR, whose default owner's directory is the pane's GH_CONFIG_DIR; the
+	// refresher started by Observe (refreshGitHubCredentials) takes one per walk and asks it again
+	// for every tracked tree pane's own repository, and rewrites each directory's hosts.yml when its
+	// render changed. The controller's pane is no caller of it at all: its launch and its refresh
 	// both ask ControllerCredential, since it works no repository; it acts as the review App either
 	// way (appauth.AppRoleFor). Nil is a daemon with no GitHub Apps (Stage 2's, which configures no
 	// workflow): its panes are told no gh variable, hold no gh files, and the refresher does nothing.
-	GitHubCredential runtime.GitHubCredential
-	// DeploymentApps is each role the deployment defines in its settings (`roles`) with the GitHub
-	// App it acts as: the map GitHubCredential is built over (appauth.GitHubCredential's deployed),
-	// which the refresher's memo holds a pane's bundle under the same App by (appauth.NewBundles).
-	// Nil is a deployment that defines no role.
-	DeploymentApps appauth.DeploymentApps
+	GitHubBundles func() *appauth.Bundles
 	// ControllerCredential is the daemon's function for the controller's own gh bundle
 	// (appauth.ControllerCredential). The refresher asks it for the owner the pane's launch
 	// recorded (trackedProcess.ghDefault); a launch asks for none, taking the first owner, which
-	// is the default it then records. Required with GitHubCredential.
+	// is the default it then records. Required with GitHubBundles.
 	ControllerCredential runtime.ControllerCredential
 	// GH is the real gh's absolute path, which the daemon resolves at boot and every pane is told
 	// as LEGION_GH_PATH: the `legion gh` wrapper first on the pane's PATH runs it with the gh
-	// directory of the repository a command names, or of its owner. Required with GitHubCredential.
+	// directory of the repository a command names, or of its owner. Required with GitHubBundles.
 	GH string
 	// ClaimRepository is the repository a claim's issue works, from the daemon's own state (its
 	// claims, then the issue's record, or the project's default repository for an issue the
 	// workflow does not record): the repository whose write token a pane's gh bundle holds, in
 	// its owner's directory. The refresher asks it for a tree pane the runtime adopted after a
 	// restart, whose launch's repository it never saw, and never reads that from the pane's gh
-	// directory, which the pane's own user can write. Required with GitHubCredential.
+	// directory, which the pane's own user can write. Required with GitHubBundles.
 	ClaimRepository func(ctx context.Context, token claim.Token) (ghrepo.Repository, error)
 	// Launchers are how a pane runs each harness the daemon resolved at boot (Launcher), by backend:
 	// a spec whose backend (runtime.Of) has none is refused. At least one, and only backends the
@@ -201,11 +197,9 @@ type Runtime struct {
 	natsURLs         []string
 	dispatchURL      string
 	dispatchToken    string
-	gitHubCredential runtime.GitHubCredential
-	// deploymentApps is Options.DeploymentApps, which the refresher's memo reads.
-	deploymentApps appauth.DeploymentApps
+	newGitHubBundles func() *appauth.Bundles
 	// controllerCredential is the controller pane's bundle by default owner
-	// (Options.ControllerCredential), set with gitHubCredential and nil without it.
+	// (Options.ControllerCredential), set with newGitHubBundles and nil without it.
 	controllerCredential runtime.ControllerCredential
 	gh                   string
 	claimRepository      func(ctx context.Context, token claim.Token) (ghrepo.Repository, error)
@@ -307,12 +301,12 @@ func New(opts Options) (*Runtime, error) {
 	case opts.DispatchTokenFile != "" && !filepath.IsAbs(opts.DispatchTokenFile):
 		// The path is not quoted: a token pasted where dispatch_token_file's path goes would print.
 		return nil, errors.New("tmux runtime: the Dispatch token file's path is not absolute")
-	case opts.GitHubCredential != nil && !filepath.IsAbs(opts.GH):
+	case opts.GitHubBundles != nil && !filepath.IsAbs(opts.GH):
 		return nil, fmt.Errorf("tmux runtime: the real gh a pane's `legion gh` runs is %q, not an absolute path", opts.GH)
-	case opts.GitHubCredential != nil && opts.ClaimRepository == nil:
-		return nil, errors.New("tmux runtime: a GitHub credential function needs the daemon's record of each claim's repository (ClaimRepository)")
-	case opts.GitHubCredential != nil && opts.ControllerCredential == nil:
-		return nil, errors.New("tmux runtime: a GitHub credential function needs the controller's own, which answers by default owner (ControllerCredential)")
+	case opts.GitHubBundles != nil && opts.ClaimRepository == nil:
+		return nil, errors.New("tmux runtime: a GitHub bundle source needs the daemon's record of each claim's repository (ClaimRepository)")
+	case opts.GitHubBundles != nil && opts.ControllerCredential == nil:
+		return nil, errors.New("tmux runtime: a GitHub bundle source needs the controller's own credential, which answers by default owner (ControllerCredential)")
 	case opts.TakeOver != "" && opts.TakeOver != TakeOverKubernetes:
 		return nil, fmt.Errorf("tmux runtime: take_over %q is not a runtime it takes claims over from (%s)", opts.TakeOver, TakeOverKubernetes)
 	}
@@ -371,8 +365,7 @@ func New(opts Options) (*Runtime, error) {
 		natsURLs:                opts.NatsURLs,
 		dispatchURL:             opts.DispatchURL,
 		dispatchToken:           opts.DispatchTokenFile,
-		gitHubCredential:        opts.GitHubCredential,
-		deploymentApps:          opts.DeploymentApps,
+		newGitHubBundles:        opts.GitHubBundles,
 		controllerCredential:    opts.ControllerCredential,
 		gh:                      opts.GH,
 		claimRepository:         opts.ClaimRepository,

@@ -246,7 +246,8 @@ type Options struct {
 	// Pod is the operator's pod configuration, added to every worker pod and to the probe pod.
 	Pod Pod
 	// DeploymentApps is each role the deployment defines in its settings (`roles`) with the
-	// GitHub App it acts as. Nil is a deployment that defines no role.
+	// GitHub App it acts as, which a pod's Apps are read over (podAppRoles, PodAppRoles). Nil is a
+	// deployment that defines no role.
 	DeploymentApps appauth.DeploymentApps
 	// RoleConfigFiles is the operator's `role_config_files`: absolute paths of Oh My Pi settings
 	// overlays a role alone names in PI_CONFIG_FILES, by role, after the operator's own (Pod.Env's
@@ -393,20 +394,19 @@ type Options struct {
 	// it short to see ticks; the test rig's default (testOptions) is out of reach, so a test sees
 	// none it did not ask for.
 	GitHubRefreshInterval time.Duration
-	// GitHubCredential is the daemon's function for a role's gh files
-	// (runtime.GitHubCredential): hosts.yml and config.yml rendered from the role's App token. It
-	// is called for every launcher role when the pod's role Secrets are written
-	// (writeLauncherSecrets), and again for each by the refresher (refreshGitHubCredentials), which
-	// rewrites the Secret when the render changed: every workflow role of an issue pod and the
-	// controller's, which acts as the review App. Required: configure refuses nil as it refuses a
-	// nil Tokens.
-	GitHubCredential runtime.GitHubCredential
+	// GitHubBundles is the daemon's source of a role's gh files (appauth.GitHubBundles): each call
+	// is a fresh memo (appauth.Bundles) of hosts.yml and config.yml rendered from the role's App
+	// token. A launch takes one when the pod's role Secrets are written (writeLauncherSecrets) and
+	// asks it for every launcher role, and the refresher (refreshGitHubCredentials) takes one per
+	// walk and asks it again for each, and rewrites the Secret when the render changed: every
+	// workflow role of an issue pod. Required: configure refuses nil as it refuses a nil Tokens.
+	GitHubBundles func() *appauth.Bundles
 	// ControllerCredential is the daemon's function for the controller's own gh bundle
 	// (appauth.ControllerCredential). The refresher asks it for the owner the Secret holds
 	// (refreshGitHubCredential); a launch asks for none, taking the first owner, which is the
 	// default the Secret then records, and a refresh whose render holds no directory for that
 	// default is refused rather than written. Required: configure refuses nil as it refuses a nil
-	// GitHubCredential.
+	// GitHubBundles.
 	ControllerCredential runtime.ControllerCredential
 	// GitHubDirs are the directories the gh bundle of a pod created now for repo would hold
 	// (appauth.GitHubDirs), sorted: one per GitHub owner the daemon serves, lowercased and with
@@ -424,7 +424,7 @@ type Options struct {
 	// alone for the project controller's, so what a mint of an App the pod does not run found
 	// leaves its answer untouched. It is read on every
 	// drift evaluation, so it must be cheap and must mint nothing. Required: configure refuses
-	// nil as it refuses a nil GitHubCredential.
+	// nil as it refuses a nil GitHubBundles.
 	GitHubDirs func(repo ghrepo.Repository, roles []appauth.AppRole) []string
 	// Conns is the worker stream listener: Suspend's and Release's shutdown frames, and
 	// AdoptWorkingCopy, go through it.

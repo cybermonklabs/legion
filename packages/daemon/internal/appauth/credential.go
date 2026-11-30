@@ -128,17 +128,37 @@ func GitHubCredential(source Source, served func(ghrepo.Repository) bool, rename
 	}
 }
 
+// GitHubBundles is the daemon's source of every role's gh bundle for a runtime
+// (sandbox.Options.GitHubBundles, tmux.Options.GitHubBundles): each call is a fresh memo
+// (Bundles) over GitHubCredential of these arguments, and the memo keys each role over the same
+// deployed. The runtime holds this one value, so the App a walk's memo keys a role by is the App
+// its credential mints that role as.
+func GitHubBundles(source Source, served func(ghrepo.Repository) bool, renames ghrepo.Renames,
+	installed *Installed, left *LeftOut, deployed DeploymentApps, log *slog.Logger) func() *Bundles {
+	return BundlesOf(GitHubCredential(source, served, renames, installed, left, deployed, log), deployed)
+}
+
+// BundlesOf is the source of memos over credential, each keying a role by the App AppRoleFor
+// gives it over deployed, which must be the deployment's roles credential answers for:
+// GitHubBundles pairs the daemon's own, and a test pairs a credential of its own with the roles it
+// answers for.
+func BundlesOf(credential runtime.GitHubCredential, deployed DeploymentApps) func() *Bundles {
+	return func() *Bundles {
+		return &Bundles{credential: credential, deployed: deployed, built: map[bundleKey]ghconfig.Bundle{}}
+	}
+}
+
 // Bundles holds the gh bundles one walk of a runtime has built, so the walk builds each bundle
-// once: a runtime makes one per walk and drops it at the walk's end (sandbox's
-// refreshGitHubCredentials and gitHubBundles, tmux's refreshGitHubCredentials).
+// once: a runtime takes one from its source (GitHubBundles) per walk and drops it at the walk's
+// end (sandbox's refreshGitHubCredentials and gitHubBundles, tmux's refreshGitHubCredentials), and
+// one for each launch's mint of a tmux pane.
 //
 // It is worth having because a bundle is a function of two things and no more: the App role the
-// claim role runs as (AppRoleFor, over the deployment's roles the memo is handed, the map its
-// credential is built over) and the repository it is built for. The six roles of an issue pod are
-// therefore two bundles, and a role of the deployment shares the bundle of its App's roles, where
-// each build opens with a live read of every page of its App's installations under a fresh JWT
-// (GitHubCredential) — the walk of a twenty-pod project made 120 of those reads a minute where 40
-// answer every bundle it needs, and a pod's launch made six serial round trips to GitHub before
+// claim role runs as (AppRoleFor) and the repository it is built for. The six roles of an issue pod
+// are therefore two bundles, and a role of the deployment shares the bundle of its App's roles,
+// where each build opens with a live read of every page of its App's installations under a fresh
+// JWT (GitHubCredential) — the walk of a twenty-pod project made 120 of those reads a minute where
+// 40 answer every bundle it needs, and a pod's launch made six serial round trips to GitHub before
 // its first role could start.
 //
 // It is a memo of one walk and no cache: every walk reads GitHub for what its bundles hold, as
@@ -159,14 +179,6 @@ type Bundles struct {
 type bundleKey struct {
 	app  AppRole
 	repo string
-}
-
-// NewBundles is one walk's memo over credential, the runtime's own bundle function
-// (sandbox.Options.GitHubCredential, tmux.Options.GitHubCredential), and deployed, the
-// deployment's roles that function is built over (GitHubCredential's deployed:
-// sandbox.Options.DeploymentApps, tmux.Options.DeploymentApps).
-func NewBundles(credential runtime.GitHubCredential, deployed DeploymentApps) *Bundles {
-	return &Bundles{credential: credential, deployed: deployed, built: map[bundleKey]ghconfig.Bundle{}}
 }
 
 // Bundle is role's gh bundle for repo, built once per App role and repository of the walk: a role

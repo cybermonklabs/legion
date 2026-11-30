@@ -13,7 +13,7 @@ import (
 )
 
 // gitHubRefreshInterval is how often refreshGitHubCredentials walks the tracked panes. The daemon's
-// function (Options.GitHubCredential) holds each App's lease and re-mints it as the lease nears its
+// bundles (Options.GitHubBundles) hold each App's lease and re-mint it as the lease nears its
 // expiry, so most ticks render the hosts.yml the pane's directory already holds and write nothing;
 // a minute keeps the time a role's gh runs on a token the daemon has already replaced short against
 // an installation token's hour, at one file read per tracked pane.
@@ -60,27 +60,26 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // keeps its last tokens until the next tick. A controller whose project has
 // no GitHub owner to mint for (runtime.ErrNoGitHubOwner) launched with gh acting as nobody, its
 // gh directory empty, and has nothing to refresh: it is passed over without a word, as the
-// sandbox runtime passes over such a controller's pod. A runtime with no credential function
-// (Options.GitHubCredential nil: a daemon with no GitHub Apps) wrote no pane any gh files, so it
+// sandbox runtime passes over such a controller's pod. A runtime with no bundle source
+// (Options.GitHubBundles nil: a daemon with no GitHub Apps) wrote no pane any gh files, so it
 // has nothing to refresh.
 //
 // A pane whose role names no App — a role nothing defines (appauth.ErrRoleNotDefined), of a claim
 // whose pane still runs — is passed over without a word too, and its lease expires without another
-// mint. The walk's memo reads the role's App from the deployment's roles the credential function
-// is built over (Options.DeploymentApps) and refuses such a role before anything asks GitHub;
-// logged, the refusal would recur at every tick for the pane's life.
+// mint; logged, the refusal would recur at every tick for the pane's life.
 //
-// The walk builds each bundle once (appauth.Bundles): the daemon's function answers from the App
-// role the pane's claim role runs as (appauth.AppRoleFor) and the pane's repository alone, and
-// each build opens with a live read of every page of its App's installations under a fresh JWT
-// (appauth.GitHubCredential), so the panes of one issue running as one App cost the tick one
-// read rather than one apiece. The memo is the walk's and is dropped at its end, so every tick
-// reads GitHub for what its bundles hold (INFRA-2543 R2).
+// The walk builds each bundle once: it takes one memo from the daemon's source
+// (Options.GitHubBundles), which answers from the App role the pane's claim role runs as
+// (appauth.AppRoleFor) and the pane's repository alone, and each build opens with a live read of
+// every page of its App's installations under a fresh JWT (appauth.GitHubCredential), so the panes
+// of one issue running as one App cost the tick one read rather than one apiece. The memo is the
+// walk's and is dropped at its end, so every tick reads GitHub for what its bundles hold
+// (INFRA-2543 R2).
 func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
-	if r.gitHubCredential == nil {
+	if r.newGitHubBundles == nil {
 		return
 	}
-	bundles := appauth.NewBundles(r.gitHubCredential, r.deploymentApps)
+	bundles := r.newGitHubBundles()
 	for _, entry := range r.trackedProcesses() {
 		token := entry.locator.Claim
 		role, ok := token.Role()
