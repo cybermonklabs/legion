@@ -1510,6 +1510,7 @@ What the two processes share, and what each keeps to itself:
 
 - Each build's dashboard assets are in the database.
   Every process publishes its web dist's assets at boot, before it listens (`internal/dispatch/dashboard`, migration `0136`), and answers a local miss under `/assets/` from there (Routes, below), so a page of one build served by one process is served its chunks by a process of another build.
+  The published files include the `.br` and `.gz` copy the web build writes beside each JavaScript, CSS and SVG file of at least 1 KiB (`packages/dispatch/web/src/precompressed-assets.ts`).
   A process that cannot publish (the database refuses the write, or the build holds a file over 8 MiB, which CI's `bun run check:asset-sizes` in `packages/dispatch` refuses first) exits before it is ready, so a rolling update keeps the processes it would have replaced.
   A restart on a build already stored writes no bytes.
   The prune after each publish keeps every build a live server process serves and the 20 builds started most recently;
@@ -5652,6 +5653,9 @@ An unknown path under `/api`, `/v1`, `/auth`, `/ws`, or `/healthz`, outside `/ap
 Every server process publishes its dashboard build's assets into the database at boot (Running more than one process, above), so a missing local file under `/assets/` is read whole from the database under the same key (`assets/<file>`) before Dispatch answers, through a cache of at most 64 MiB the process's requests share;
 it never reads `index.html` or a non-asset path from there.
 A path no build published remains `404 {"error":"not found"}` and any other read failure is a 502 with no cache header.
+A hashed JavaScript, CSS or SVG file of at least 1 KiB goes out in brotli (`Content-Encoding: br`) to a request whose `Accept-Encoding` takes `br`, else in gzip to one that takes `gzip`, else as it is: the web build writes the `.br` and `.gz` copy beside the file, and Dispatch sends the copy with the file's own `Content-Type`.
+Every JavaScript, CSS and SVG answer under `/assets/` carries `Vary: Accept-Encoding`, the smaller files that have no copy among them.
+A file of another build is read the same way, with one store read that names its accepted copies and then the file, best first, so a build published before the web build wrote copies is sent as it is, after that one read; the cache keeps the answer under that list of keys.
 The dashboard's pages (`index.html` and the shell served for a browser route) carry `Cache-Control: no-cache` and an `ETag` of their bytes, no `Last-Modified`, and its hashed `/assets` files `public, max-age=31536000, immutable`, so a browser keeps no page from another build.
 
 
@@ -5952,6 +5956,12 @@ Each item below names a path with its method and identity, then its purpose.
   A socket rotates with 4001 at a random age from 30 to 60 minutes, and under `DISPATCH_IDENTITY=iap` also once the IAP assertion its upgrade carried expires (reason `credential expired`, Identity, above);
   it closes with 1012 on restart, 1008 when its caller stops resolving, and 1013 when the hub queue fills.
 
+  - A page that receives an event whose type or payload it cannot read refreshes only what the ids in its JSON name (`unknownEventTargets` in `web/src/api/event-refresh.ts`): every read whose key names its issue or document, the backlink panels whose node is in either, the asks, ask threads, comments and documents whose cached answer belongs to that issue, and the question maps of the issue's documents, where a read the page holds lists that document.
+    When the event names a document, they are instead the asks, ask threads, comments, documents and question maps in that document, whether or not a cached read lists it.
+    An event naming only a project refreshes the reads keyed by that project alone and the project's own reads (`["project", key, …]`), not its issue lists or document summaries; one naming none refreshes nothing.
+    Anything else such an event changed stays stale until the person reloads (`/api/v1/dashboard/builds`, below).
+    Only a reconnect whose replay is incomplete refreshes the whole cache; a complete replay refreshes each event's targets.
+
 - `/api/v1/inbox?project=&assignee=` (GET; cookie, trusted header, or bearer; needs the `person` scope)
 
   List open asks newest-first, including their issue key, title, and assignee.
@@ -6125,7 +6135,8 @@ Each item below names a path with its method and identity, then its purpose.
   `slot` is the index of the slot that the issue holds, or `null`.
   `waiting_line` is `{place, length}`, where `place` counts from 1 in the daemon's waiting line, or `null` when that line does not name the issue.
   `blocked_by` lists the issues that block the issue, in the order the daemon stored them, and is `[]` when no issue blocks it; for a parent in `awaiting_children` it names the open children that the daemon lists it as blocked on, not blocker links.
-  `waiting_on` is the daemon's object exactly as stored, or `null`.
+  `waiting_on` is what the issue waits on from a person, `{kind, ask, artifact_id, gate_version, since, answered_at, answered_by}`: the daemon's `waitingOn` under these names, each member but `kind` absent where the daemon wrote none, and no member of another name.
+  It is `null` when the issue waits on nothing, and when the daemon's stored object does not decode or names no `kind`, which Dispatch logs with the issue's key.
   `read` is the newest read of the daemon, `{at, ok, error}`, or `null` when no read was recorded.
   `runs_revision` counts the tuples of the issue's runs: it is `0` for an issue with no run.
   Each write of a run that stores something new makes it larger, and a write sent again leaves it.
@@ -6227,8 +6238,12 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/dashboard/builds` (GET; cookie, trusted header, or bearer)
 
   Which dashboard builds are served: `{serving, live}`, `serving` the entry chunk (`/assets/index-*.js`) of the build this process serves (`""` when it serves none), `live` the distinct entry chunks of the builds the live server processes serve (the registry of live server processes joined to `dashboard_builds` on the build id), sorted.
-  The dashboard offers "A new version is available" only when `live` holds exactly one entry and it is not the tab's own, so no tab is told to reload while a rolling update or a rollback still runs two builds.
+  The dashboard's build check offers "A new version is available" only when `live` holds exactly one entry and it is not the tab's own, so the check does not ask a tab to reload while a rolling update or a rollback still runs two builds.
   An older process answers `404`, which the dashboard reads as no new version.
+  An event whose type or payload the tab cannot read offers the same Reload notice immediately, without a build check.
+  Dismissing the notice keeps later unknown events from opening it again in that page.
+  The tab never reloads automatically for an unknown event and keeps unsent work.
+  While a rolling update still serves both builds, a Reload can load the old build again, which offers Reload again at the next event it cannot read; nothing is lost.
 
 - `/api/v1/issues?project=&status=&parent=&priority=&advances=&own=&updated_since=&closed_since=&closed_before=&route_status=&moved=&limit=&offset=` (GET; cookie, trusted header, or bearer)
 
@@ -7214,6 +7229,18 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/issues/{key}/handoffs` (GET; cookie, trusted header, or bearer)
 
   List the issue's handoffs, newest first, without their bodies; a closed issue's read too.
+
+- `/api/v1/issues/{key}/handoffs/bodies` (GET; cookie, trusted header, or bearer)
+
+  The bodies of up to `contracts.HandoffBodiesMaxIDs` handoffs of the issue in one answer, each named by its whole uuid in `?ids=<id>,<id>`: `{bodies: [{id, body}], left: [<id>]}`.
+  `bodies` holds one entry for each id answered, in the order asked: `body` is the text as stored, or `null` for an id that is no handoff of this issue, another issue's handoff included.
+  The route adds each entry's size as it is sent to a count: its body as a JSON string, each `<`, `>` and `&` six bytes as the encoder writes them, and its `field_trees` where the answer carries them.
+  It stops before the first entry that would take the count past `contracts.HandoffBodiesMaxBytes`, and `left` names that id and each id after it, in the order asked, for a later request.
+  The first id asked is always answered, so one body made mostly of escaped characters can pass the limit alone.
+  With `Dispatch-Trees: 1` each entry also carries `field_trees`, as `GET /api/v1/handoffs/{id}` does, and they count in the limit; a first entry whose body and trees together pass it is sent with its body and no trees, and the page reads that one text itself.
+  The refusals, in this order: `ids` absent, empty or given twice, an empty id, or an id asked twice, `400 INVALID_QUERY`; more than `contracts.HandoffBodiesMaxIDs` ids, `400 INVALID_QUERY`; an id that is not a uuid, `400 HANDOFF_ID_INPUT`; a key that names no issue, `404 NOT_FOUND`, as `GET /api/v1/issues/{key}` answers it.
+  Before its handler runs, the route refuses as every row of kind no history does: a read-only token that carries a cut with `403 AS_OF_TOKEN_NOT_SERVED`, and `as_of` with `400 AS_OF_NOT_SERVED`.
+  The route writes nothing, reads the issue and the bodies in one read-only transaction, and reads a closed issue's handoffs too.
 
 - `/api/v1/issues/{key}/handoffs/{phase}/latest` (GET; cookie, trusted header, or bearer)
 

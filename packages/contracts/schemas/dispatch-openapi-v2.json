@@ -34830,44 +34830,7 @@
           "waiting_on": {
             "anyOf": [
               {
-                "additionalProperties": true,
-                "description": "what the issue waits on from a person - a question of its tree still with a person (an ask), or a document version no person has reviewed (a gate) - with when the wait began and, once it was answered, when and how",
-                "properties": {
-                  "answeredAt": {
-                    "description": "an RFC3339 timestamp",
-                    "format": "date-time",
-                    "type": "string"
-                  },
-                  "answeredBy": {
-                    "description": "how the wait was answered, once it was, and not always by a person",
-                    "type": "string"
-                  },
-                  "artifactId": {
-                    "description": "for a gate, the id of the document whose version no person has reviewed",
-                    "type": "string"
-                  },
-                  "ask": {
-                    "description": "for an ask, the id of the oldest question of the issue's tree still with a person",
-                    "type": "string"
-                  },
-                  "gateVersion": {
-                    "description": "for a gate, the spec version no person has reviewed",
-                    "type": "integer"
-                  },
-                  "kind": {
-                    "description": "the kind of wait: ask, gate, or a kind a later daemon names",
-                    "type": "string"
-                  },
-                  "since": {
-                    "description": "an RFC3339 timestamp",
-                    "format": "date-time",
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "kind"
-                ],
-                "type": "object"
+                "$ref": "#/components/schemas/LegionIssueWaitingOn"
               },
               {
                 "type": "null"
@@ -34900,6 +34863,38 @@
         "required": [
           "place",
           "length"
+        ],
+        "type": "object"
+      },
+      "LegionIssueWaitingOn": {
+        "additionalProperties": false,
+        "properties": {
+          "answered_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "answered_by": {
+            "type": "string"
+          },
+          "artifact_id": {
+            "type": "string"
+          },
+          "ask": {
+            "type": "string"
+          },
+          "gate_version": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "since": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
         ],
         "type": "object"
       },

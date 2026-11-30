@@ -1091,7 +1091,7 @@ The Envoy client's job (envoy-client).
 
 The shared race job: the closure of `go test -race` over delivery, the Dispatch
 store, the bus, the listener, the registry store, the session cache, kvwatch, natscred,
-the NATS auth service and the sign-in code flow (`go list -deps -test -race` in
+the NATS auth service, the sign-in code flow and the test NATS servers (`go list -deps -test -race` in
 packages/envoy), and every .md file under packages/envoy, which internal/dispatch/store's
 `packages/envoy/internal/dispatch/store/search_text_test.go#TestSearchTextKeepsEveryLexeme` walks (its //ci:reads line declares
 packages/envoy/**/*.md). The
@@ -1634,7 +1634,17 @@ older run's `ci-ok (dispatch)` is required by nothing
 cancelled one blocks no merge. A re-run of an older dispatched run of the branch (`gh run rerun`)
 joins that same group, so it cancels the branch's newer dispatched run, waiting or running, and
 tests the older commit in its place: re-run only the newest dispatch of a branch, or dispatch
-again. A dispatch of main keys on the commit it runs at and is never
+again. A dispatch that names two-builds-previous
+(#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone) adds that input to the key
+(`ci-refs/tags/<tag>-<previous>`; on main, which the scope step refuses, `ci-<commit>-<previous>`),
+so release_publish's run at a release's tag, which names the release before it, and a run a
+person or another workflow starts at that tag beside another release are two groups, and neither
+cancels the other: the deployment repository's move of Dispatch can read a run of either kind.
+Two dispatches of one ref that name the same previous build share a group, and the newer cancels
+the older. Keyed on the ref alone, the second cancelled the first: on 2026-11-29, run 46273103161
+at legion-envoy-v35.60.2, naming legion-envoy-v35.51.1's commit, cancelled that tag's
+release_publish run 46271851086, which named legion-envoy-v35.60.1's. A
+dispatch of main keys on the commit it runs at and is never
 cancelled: each bypass check's run answers for its own push. That one comparison is GitHub's
 `github.ref != 'refs/heads/main'`, which ignores case, so a dispatch of a branch spelled
 refs/heads/Main keys on its commit and is never cancelled either; it errs toward running, and
@@ -1783,7 +1793,7 @@ would run the job again in full, and its own report step would post a failing ci
 dead group's head the moment it failed. .github/scripts/check-ci-filters.sh holds every such
 job to its term. A group is tested once: the queue tests a pull request it removed again
 when it is added again, and a merge-group run `cancel-started` or
-.github/workflows/dequeued.yaml force-cancelled tests a group the queue has thrown away, so
+.github/workflows/merge-group-removed.yaml force-cancelled tests a group the queue has thrown away, so
 a passing re-run of it would put a ci-ok on a head no queue entry waits for. A re-run must
 therefore test nothing and post nothing; the jobs of it that do run are `ci-ok` and
 `pr-title`, neither of which can be skipped without leaving a passing required check behind,
@@ -3188,8 +3198,9 @@ to one area's code can run that area's legs:
   container-backed matrix, the integration suite and the callout check.
 - envoy-go-race's step in six legs: the listener's tests in two, a group each
   (`.github/go-legs/packages/envoy/cmd/listener.yaml`, written by `.github/scripts/go_legs_groups.py`
-  as the daemon's are), the bus with the registry store, the session cache, kvwatch and the NATS
-  credentials, Dispatch's delivery with the NATS auth service and the sign-in code flow, and the
+  as the daemon's are), the bus with the registry store, the session cache, kvwatch, the NATS
+  credentials and the test NATS servers, Dispatch's delivery with the NATS auth service and the
+  sign-in code flow, and the
   Dispatch store's tests in two more, a group each
   (`.github/go-legs/packages/envoy/internal/dispatch/store.yaml`), the last of which also runs the
   forced-order steps.
@@ -3349,7 +3360,9 @@ shows: envoy-go's unit-test step runs without -race (LEGION-499). The lane sits 
 envoy-go because -race runs these packages several times slower, and each job carries a
 package deadline of its own, since go test's ten-minute default is a whole package's.
 envoy-go runs none of these packages plain any more (INFRA-1408) but the NATS auth service,
-whose skips its unit legs count (`.github/go-legs.yaml#twice`): its unit legs leave out every
+whose skips its unit legs count, and the test NATS servers, whose untagged run envoy-go-natslive's
+natslive step takes its -run from (`.github/go-legs.yaml#twice` and
+`.github/scripts/ci_job_reads.py#ENVOY_RACE_AND_PLAIN`): its unit legs leave out every other
 package the lane runs, each package under a tree's directory among them, since
 `.github/scripts/ci_job_reads.py#hold_envoy_legs` refuses a package added under a tree that no
 race leg lists (`unlisted` would otherwise run it plain); and the one other plain run it keeps
@@ -3359,8 +3372,8 @@ rows, the API's issue-list bound and the auth service's storm, alone" (envoy-go-
 run the handful of assertions the detector makes impossible or shrinks and nothing else.
 
 The lane is three jobs: envoy-go-race (delivery, the Dispatch store, the bus, the listener,
-the registry store, the session cache, kvwatch, natscred, the NATS auth service and the sign-in
-code flow), envoy-go-race-api and envoy-go-race-docs, whose notes,
+the registry store, the session cache, kvwatch, natscred, the NATS auth service, the sign-in
+code flow and the test NATS servers), envoy-go-race-api and envoy-go-race-docs, whose notes,
 .github/ci-notes/ci.md#why-the-document-service-runs-alone-under-the-race-detector,
 say why the document service runs alone.
 
@@ -3391,14 +3404,16 @@ runs in the test process (internal/testnats), so no job here needs a container r
 own.
 
 Delivery, the Dispatch store, the bus, the listener, the registry store, the session cache,
-kvwatch, natscred, the NATS auth service and the sign-in code flow share this runner. The
+kvwatch, natscred, the NATS auth service, the sign-in code flow and the test NATS servers share
+this runner. The
 Dispatch store's tests take their databases from
 `packages/envoy/internal/dispatch/store/store_test.go#testDatabaseURL` and delivery's from storetest.Open
 (`packages/envoy/internal/dispatch/store/storetest/storetest.go#Open`), each of which reads
 DISPATCH_TEST_DATABASE_URL and skips without it, and
 `packages/envoy/cmd/listener/dispatch_resolution_test.go#migratedDispatchDatabase` gets its database through internal/testpg, so the
 job carries the lane's Postgres service; the registry store itself is the NATS KV view, and
-natscred's, the auth service's and the code flow's tests open no store, so they need none.
+natscred's, the auth service's, the code flow's and the test NATS servers' tests open no store,
+so they need none.
 
 ## The mention sender's claim model alone, on a runner of its own
 
@@ -3450,6 +3465,15 @@ tests a second time, envoy-go's unit step having run them already, so the -run c
 .github/scripts/go-tagged-tests.sh, which reads the names off the source at run time. The
 assignment is a line of its own: under bash -e it carries the script's exit status, so an
 empty or refused list fails the step instead of running -run "", which matches every test.
+
+The job's second step runs the CI store's memory test the same way, under the same tag and with
+its -run from the same script. The test, in packages/envoy/internal/cistore/heap_bound_test.go,
+fills a CI bucket of 53,232 and then 106,464 records of 116 check runs each, 3.3 GB on disk, on a
+NATS server it runs in a process of its own, and reads the store's live heap and the test
+process's resident memory at each count. Its bucket would hold up envoy-go's unit leg, which runs
+the package's untagged tests in about 25 s, for minutes; its fill fits this job's runner,
+ubuntu-24.04-arm, with 4 CPUs, 16 GB of memory and 14 GB of disk for a public repository, whose
+Dispatch tests have ended by then.
 
 ## The Dispatch server's two-process tests
 
@@ -3848,8 +3872,8 @@ check-pr-text.sh runs check-private-names.sh from its own directory.
 
 The merge queue's cancel act. Main's queue builds each group on top of the group below it,
 so when a group fails, every group built on it can no longer merge: the queue takes that
-pull request out and rebuilds the groups above it. That removal is a dequeue, so
-.github/workflows/dequeued.yaml force-cancels the removed group's own run, and the groups
+pull request out and rebuilds the groups above it. That removal deletes the group's branch, so
+.github/workflows/merge-group-removed.yaml force-cancels the removed group's own run, and the groups
 built on the failed one keep their runners until the queue rebuilds them.
 
 `cancel-started` runs at the start of every merge-group run, with no `needs:` so that it
@@ -3908,7 +3932,8 @@ second group) went red whole when that list answered HTTP 500 once, in job 13870
 still refused after the three attempts fails the job as before. That is the whole of the
 protection, on purpose: from 2026-11-24T22:00Z to 2026-11-27, 1,212 merge-group runs ran, 90
 failed, and cancel-started succeeded in all 90, so the act's refusals are not told apart by
-status, and dequeued.yaml's cancel act keeps its own reads.
+status. The removal act of .github/workflows/merge-group-removed.yaml reads through the same
+ladder, and a read still refused there ends its job red with nothing cancelled.
 
 ## What the cancel-started job checks out
 
