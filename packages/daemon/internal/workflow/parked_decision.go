@@ -424,13 +424,14 @@ func (e *Engine) EnqueueNaming(ctx context.Context, tx pgx.Tx, issue, tree strin
 // ready names every unclaimed decision. A catch-up whose architect's session did not confirm a
 // publish (receipt_timeout) neither tells nor hands over: its row keeps the claims and runs again
 // until a publish is taken, which tells them (the daemon's noticeAnswered,
-// dispatch://INFRA-4131/spec#b-r-never-given-up).
-func HandOverKept(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, from int64, now time.Time) error {
-	trees, err := store.ReleaseKeptClaims(ctx, tx, from)
+// dispatch://INFRA-4131/spec#b-r-never-given-up). It runs in the caller's transaction, over the
+// engine's store and design-gate steps.
+func (e *Engine) HandOverKept(ctx context.Context, tx pgx.Tx, from int64, now time.Time) error {
+	trees, err := e.store.ReleaseKeptClaims(ctx, tx, from)
 	if err != nil || len(trees) == 0 {
 		return err
 	}
-	return CatchUpTheTreesOwed(ctx, tx, store, steps, trees, now)
+	return e.CatchUpTheTreesOwed(ctx, tx, trees, now)
 }
 
 // CatchUpTheTreesOwed writes a fresh catch-up to the architect of each of trees that has one to
@@ -443,28 +444,34 @@ func HandOverKept(ctx context.Context, tx pgx.Tx, store record.Store, steps []re
 // is paced: it answers a person who is waiting, and it reaches an architect the daemon did not
 // wake, so it is due at once (the zero moment QueueCatchUp reads as now). Nor does one carry the
 // sentence of what a relaunch ended, which only a launch's ready knows: the prompt the claim's
-// own machine sends carries that sentence whatever becomes of a catch-up.
-func CatchUpTheTreesOwed(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, trees []string, now time.Time) error {
-	launches, err := store.ArchitectLaunches(ctx, tx, trees)
+// own machine sends carries that sentence whatever becomes of a catch-up. Each catch-up tells the
+// owner its owed acceptance after it by the ready's one rule (tellOwedAfterCatchUp), so a
+// hand-over to a session the owner-step did not reach queues one owner-step with the whole task,
+// and none while an owner-step of the run is queued.
+func (e *Engine) CatchUpTheTreesOwed(ctx context.Context, tx pgx.Tx, trees []string, now time.Time) error {
+	launches, err := e.store.ArchitectLaunches(ctx, tx, trees)
 	if err != nil {
 		return err
 	}
 	for _, key := range trees {
-		root, err := store.Issue(ctx, tx, key)
+		root, err := e.store.Issue(ctx, tx, key)
 		if err != nil {
 			return err
 		}
 		if root == nil {
 			continue
 		}
-		hears, err := ArchitectHears(ctx, tx, store, *root, steps)
+		hears, err := ArchitectHears(ctx, tx, e.store, *root, e.cfg.Steps)
 		if err != nil {
 			return err
 		}
 		if !hears {
 			continue
 		}
-		if err := QueueCatchUp(ctx, tx, store, steps, *root, launches[key], "", now); err != nil {
+		if err := QueueCatchUp(ctx, tx, e.store, e.cfg.Steps, *root, launches[key], "", now); err != nil {
+			return err
+		}
+		if err := e.tellOwedAfterCatchUp(ctx, tx, *root, launches[key], toldByTreeCatchUp); err != nil {
 			return err
 		}
 	}

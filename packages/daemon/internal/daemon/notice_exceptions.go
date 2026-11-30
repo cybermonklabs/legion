@@ -319,7 +319,9 @@ func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, ar
 // notice reports goes to the controller instead (parkDecision), as does a notice of the issue
 // pod's disk (tellControllerOfKeptPod). Those checks read the claim from memory, outside
 // ApplyFact's lock, which the ready handler holds, so a copy can still lose the race to a ready;
-// the notice executor checks again when it runs the row.
+// the notice executor checks again when it runs the row. An owner-step that is not queued again
+// writes no end of its notice here: the row the executor runs ends it as it finishes
+// (finishOwnerStep), and an earlier listener reports a failed forward only after that finish.
 func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reason, recipient string) error {
 	key := record.OutboxKey(reported.row)
 	issue, notice := reported.issue, reported.notice
@@ -426,7 +428,7 @@ func (r *outbox) issueTree(ctx context.Context, issue string) (root string, ling
 // be the architect's only one: a claim relaunching or not yet ready has had no later ready, and
 // one its later ready will write drops the queued copy. The newer catch-up was composed from what
 // nobody claimed, so the superseded one's decisions are its own to hand over rather than leave
-// with its row (the outbox's notice, workflow.HandOverKept).
+// with its row (the outbox's notice, workflow.Engine.HandOverKept).
 func catchUpSuperseded(catchUp record.CatchUp, held supervise.Claim, issue *record.Issue) bool {
 	if supervise.SaidReady(held.State) && held.Generation > catchUp.Launch {
 		return true
