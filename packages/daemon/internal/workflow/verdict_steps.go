@@ -83,10 +83,11 @@ func (e *Engine) reviewSteps(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // worker's claim, stepClaim, and for the owner's acceptance the architect that owns the issue,
 // acceptingAgent). A reviewer's step no start recorded an agent of started under a release before
 // the daemon recorded each step's start, and can still be at work when this release deploys, so
-// its agent is the issue's reviewer claim, the claim that step's role runs under. An acceptance
-// whose start recorded no agent - a run opened where the daemon knew no owner of the issue - has
-// the agent a start of accepting records now, the architect that owns the issue. Any other step no
-// start recorded an agent of has no agent, "", an acceptance not started yet among them.
+// its agent is the issue's reviewer claim, the claim that step's role runs under. An acceptance the
+// issue stands in whose start recorded no agent - a run opened where the daemon knew no owner of
+// the issue, or a record moved into accepting that no start has counted yet - has the agent a
+// start of accepting records now, the architect that owns the issue. Any other step no start
+// recorded an agent of has no agent, "", an acceptance the issue has not reached among them.
 func (e *Engine) stepAgent(ctx context.Context, tx pgx.Tx, issue record.Issue, place record.StepPlace, at phase.Phase) (claim.Token, error) {
 	start, err := e.store.StepStarts(ctx, tx, issue.Key, place)
 	switch {
@@ -94,7 +95,7 @@ func (e *Engine) stepAgent(ctx context.Context, tx pgx.Tx, issue record.Issue, p
 		return claim.Token(start.Agent), err
 	case at == phase.Reviewing:
 		return stepClaim(issue, issue.Key, claim.RoleReviewer)
-	case at == phase.Accepting && start.Starts > 0:
+	case at == phase.Accepting && record.StandsAt(issue) == phase.Accepting:
 		return e.acceptingAgent(ctx, tx, issue)
 	}
 	return "", nil
