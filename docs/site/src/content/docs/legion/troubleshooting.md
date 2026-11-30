@@ -294,7 +294,7 @@ that runs on the signal's context, or once it is ready, and stamps any boot it r
   it. For a launch that keeps failing, see "The daemon-launched controller keeps failing" below.
 - **`legion controller start` is refused: `this daemon launches the project's controller itself
   (controller: daemon), so legion controller start has none to start`.** The daemon runs its own
-  controller as a pod; reach it through Dispatch instead.
+  controller, as a pod in the cluster or a pane under tmux; reach it through Dispatch instead.
 - **The daemon-launched controller keeps failing.** `legion claims list` shows its claim,
   `legion-<project>-controller`, and the daemon logs why each launch failed and when it retries a
   failed one. `kubectl -n <namespace> describe pod legion-<project>-controller` and its logs show the
@@ -2712,10 +2712,11 @@ notice comes once per handoff commit, from whichever read finds it first.
   `repositories.withoutWebhookApp` in `--json`). Dispatch's GitHub App, the Envoy App whose
   webhook carries GitHub's events, is not known to be installed on a repository a live record
   names. With `Dispatch's GitHub App is not installed on <repo>: …`, GitHub sends Legion none of
-  that repository's events and nothing redelivers them. The repository is worked. Its pull
-  requests' changes come in only through the daemon's read of an issue's pull request, at the
-  daemon's start and after every handoff ([GitHub events wait](#github-events-wait)). So an issue
-  that waits on a GitHub event stands still until the next such read. An operator installs
+  that repository's events and nothing redelivers them. The repository is worked. The daemon's
+  read of an issue's pull request, at the daemon's start and after every handoff
+  ([GitHub events wait](#github-events-wait)), still brings in an opened pull request, a new head,
+  the head's mergeability and merge state, and a deciding review. Nothing brings in a merge or a CI
+  settlement, so an issue that waits on one of those does not move. An operator installs
   Dispatch's GitHub App on the repository ([The GitHub Apps](/legion/legion/running-legion/#the-github-apps));
   the daemon asks Dispatch again on its own, 30 s doubling to 10 min, and the line goes at the
   first answer that the App is installed.

@@ -179,6 +179,9 @@ check's bound and the retry of a look nobody reported bring it back.
 The tree lingers for three days (`linger_hours`, 72 by default) in case the work resumes: its
 sessions are kept, and under Kubernetes its pods and their disks go at the close, and a re-admission
 makes them afresh.
+A merged child whose production check opens, and an issue whose retro after the close is open,
+keep their pods past the close. A retro holds its pod until it ends; a check's pod goes when each
+look ends, comes back for the next look, and goes for good when the check closes.
 
 ## Stop, park or rerun
 
