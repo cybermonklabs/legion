@@ -18,6 +18,7 @@ import type { Ask, AskRead, DispatchEvent, InboxRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { stoppedWriteNote } from "../writes/keyed-write";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { AskCard } from "./AskCard";
 import { issueAsk } from "./inbox-fixture";
 
@@ -153,21 +154,29 @@ function thread(ask: Ask): AskRead {
 }
 
 /** The card under the application's key registry, since Escape reaches an open dialog through
- *  it (`KeymapProvider`, `useDialog`) and nothing else. */
+ *  it (`KeymapProvider`, `useDialog`) and nothing else. With `shell`, the shell's Pending changes
+ *  is drawn beside it, and `leave` takes the card away, as leaving its page does, with the shell
+ *  still drawn. */
 function renderCard(
   node: ReactNode,
   queryClient: QueryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  })
+  }),
+  { shell = false }: { readonly shell?: boolean } = {}
 ) {
-  const view = render(
+  const page = (drawn: boolean) => (
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <KeymapProvider>{node}</KeymapProvider>
+        <KeymapProvider>
+          {drawn ? node : null}
+          {shell ? <PendingWritesIndicator /> : null}
+        </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { queryClient, view };
+  const view = render(page(true));
+  const leave = () => view.rerender(page(false));
+  return { leave, queryClient, view };
 }
 
 /** The sheet under the dialog, which a click anywhere on closes it. It is the dialog's own, not
@@ -477,6 +486,56 @@ test("a decline stopped after its dialog closed shows that it may have been made
     realClock();
     view.unmount();
     queryClient.clear();
+  }
+});
+
+// INFRA-5613 R1: the reader closed the dialog while a decline was out and then left the page, so
+// no card is left to show the decline's refusal: the shell's Pending changes shows it, in
+// Dispatch's words, with Retry and Discard. While the decline was inline whether or not the card
+// was drawn (`inline: true`), the store let go of that refusal, and nothing said what became of
+// the decline.
+test("a decline refused once its dialog closed and its card has gone stays in the shell's Pending changes", async () => {
+  const user = userEvent.setup();
+  const open = openAsk();
+  // The decline the server has not answered yet, refused by hand once its card has gone.
+  const out = Promise.withResolvers<Ask>();
+  const { leave, view } = renderCard(
+    <AskCard
+      ask={open}
+      declineAsk={() => out.promise}
+      getAskThread={async () => thread(open)}
+      initialThread={thread(open)}
+    />,
+    undefined,
+    { shell: true }
+  );
+  const page = within(view.container);
+  try {
+    await user.click(await page.findByRole("button", { name: "Decline to answer" }));
+    const dialog = page.getByRole("dialog", { name: "Decline to answer" });
+    await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Declining…" })));
+    await user.keyboard("{Escape}");
+    expect(page.queryByRole("dialog")).toBeNull();
+    leave();
+    expect(page.queryByRole("button", { name: "Declining…" })).toBeNull();
+
+    await act(async () => {
+      out.reject(
+        new ApiError(409, { code: "ASK_NOT_DECLINABLE", error: "This question is already closed." })
+      );
+      await settle();
+    });
+    const pending = await page.findByRole("region", { name: "Pending changes" });
+    await waitFor(() =>
+      expect(pending, "the refusal is shown nowhere").toHaveTextContent(
+        "Not saved: Decline of “Which release path?” — This question is already closed."
+      )
+    );
+    expect(within(pending).getByRole("button", { name: "Retry" })).toBeEnabled();
+    expect(within(pending).getByRole("button", { name: "Discard" })).toBeEnabled();
+  } finally {
+    view.unmount();
   }
 });
 

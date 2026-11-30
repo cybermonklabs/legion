@@ -1,6 +1,6 @@
 import { DISPATCH_EVENT_BODY_MAX, dispatchWritingBox } from "@legion/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { apiErrorMessage, type DeclineAskInput, type WriteBounds } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
@@ -252,7 +252,9 @@ interface DeclinePress extends AskPress {
  * ask is held while the server decides it (`useOutstandingAnswerWrite`): the reading column keeps
  * the question where the reader pressed, and the refusal is shown by the card that wrote it - in
  * the dialog while it is open, and beside Decline to answer once the reader has closed it, which
- * they may do while the decline is out.
+ * they may do while the decline is out. One that comes once the card has gone - the reader left
+ * the page while the decline was out - stays in the shell's Pending changes, with Retry and
+ * Discard.
  * The hold is that shared store rather than a report up to the Inbox, as `SnoozeControl` makes
  * one, for the reason the store exists: this card is drawn on surfaces that take no prop of the
  * Inbox's, a document's own decision block among them. `marks` is the ask body's
@@ -278,14 +280,25 @@ export function DeclineControl({
   const submitGuard = useSubmitGuard();
   const [open, setOpen] = useState(false);
   const question = useQuestionLabel(ask);
-  // The card shows a refused decline itself - the dialog over the note it keeps, or the card
-  // beside Decline to answer once the dialog is closed - so the write is inline: the shell's
-  // indicator carries it only while it is out. Each press carries the ask it declines
+  /** Whether the card is still drawn, as a decline's refusal reads it: the reader may leave the
+   *  page while the decline is out, and the decline goes on past that. */
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  // While the card is drawn it shows a refused decline itself - the dialog over the note it
+  // keeps, or the card beside Decline to answer once the dialog is closed - so the write is
+  // inline then: the shell's indicator carries it only while it is out. One refused once the card
+  // has gone is the shell's Pending changes' to show. Each press carries the ask it declines
   // (`AskPress`), so its landing reads again the ask it was made on, whichever ask the card is
   // drawn for by then. Its label holds the question's plain-text projection, the words the card
   // draws: the reading list's `write-label` (`DISPATCH_READING_SURFACES`) says why. The press
   // carries that line as it reads at the press, so it names its own ask's question too.
   const write = useOutstandingAnswerWrite({
+    inline: () => mounted.current,
     label: (press: DeclinePress) => `Decline of “${press.questionWords}”`,
     method: "POST",
     write: (press: DeclinePress, bounds) => decline(press.ask.id, press.input, bounds),
@@ -324,9 +337,9 @@ export function DeclineControl({
       </button>
       {/* A refusal that came once the reader closed the dialog - Dispatch's, or the note of the
           decline they stopped at the shell's indicator - is shown here, beside Decline to
-          answer, in the dialog's words: the write is inline, so no other surface shows it. The
-          dialog shows it in its place while it is open, and it goes once the reader declines
-          again or closes the dialog with nothing out (`reset`). */}
+          answer, in the dialog's words: while the card is drawn the write is inline, so no other
+          surface shows it. The dialog shows it in its place while it is open, and it goes once
+          the reader declines again or closes the dialog with nothing out (`reset`). */}
       {open || !write.isError ? null : (
         <p className={`mt-2 text-sm ${TONES[palette].failed}`} role="alert" {...marks?.authorText}>
           {declineRefusal(write.error)}
