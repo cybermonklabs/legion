@@ -11,7 +11,7 @@ import (
 )
 
 // A member of the tree whose holder row owes the gate's opening and no item is told by a task of
-// its own: record.OwedNews at main 8966cf45^2 (record/design_news.go) owes it "that opening, with
+// its own: record.OwedNews on main (record/design_news.go) owes it "that opening, with
 // no item where it is owed none", since "no role message told this opening, and a task of its own
 // does (MemberNews with no Items)". Main's summary said of such a member only what was true,
 // "owed news of the approved design" (workflow/design_news.go, memberWords). dispatch://INFRA-175's

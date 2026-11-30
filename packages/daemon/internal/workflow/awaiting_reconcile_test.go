@@ -602,7 +602,7 @@ func TestTheResumeTaskOfAStepOnAnAncestorsApproval(t *testing.T) {
 			gate:    &reopened,
 			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActApproved, Document: spec, Version: 4, DocumentVersion: 4,
 				GateOpen: new(true), GateArmed: new(true), Basis: texts.BasisOpened, BasisDocument: ancestor, BasisVersion: 3,
-				StandingBasis: true, StandingDocument: ancestor, StandingVersion: 5},
+				StandingDocument: ancestor, StandingVersion: 5},
 		},
 		{
 			name:    "an opening on an ancestor's approval that a registration on another ancestor's replaced since",
@@ -610,7 +610,7 @@ func TestTheResumeTaskOfAStepOnAnAncestorsApproval(t *testing.T) {
 			gate:    &moved,
 			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActApproved, Document: spec, Version: 4, DocumentVersion: 4,
 				GateOpen: new(true), GateArmed: new(true), Basis: texts.BasisOpened, BasisDocument: ancestor, BasisVersion: 3,
-				StandingBasis: true, StandingDocument: "dispatch://LEGION-90/spec", StandingVersion: 3},
+				StandingDocument: "dispatch://LEGION-90/spec", StandingVersion: 3},
 		},
 		{
 			name:    "a person's answer of a question with the step open on an ancestor's approval",

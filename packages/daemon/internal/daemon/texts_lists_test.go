@@ -15,7 +15,7 @@ import (
 // whole what its reader acts on and counts the rest. The samples are the golden file's
 // (goldenSamples), read through the fields they state (goldenFieldsOf).
 //
-//   - A catch-up, of a root's architect and of a child's own architect (cybermonklabs/legion#4203)
+//   - A catch-up, of a root's architect and of a child's own architect
 //     alike, over a tree of 60 issues: the 20 recorded issues that are not done with their fields
 //     and the 5 children not yet released whole, which are the 25 that are not done; the 35 done
 //     ones by key alone; and the 3 waiting in accepting for this architect's acceptance, in the
@@ -29,9 +29,9 @@ import (
 //     carried one, name the 5 that GitHub skipped in a list of their own under the key that says
 //     a skipped check ran nothing (dispatch://INFRA-4135's R1), and name `gh pr checks` with the
 //     pull request and its repository; the settlement and the wake name the phase. The head also
-//     carries 30 commit statuses (cybermonklabs/legion#4299), 3 of them in state failure or
+//     carries 30 commit statuses, 3 of them in state failure or
 //     error: each text names the 3 with their states and counts the other 27 with the 30 checks
-//     that passed, 57 in all. The head has no awaiting-children notice (#4017): that part lands
+//     that passed, 57 in all. The head has no awaiting-children notice: that part lands
 //     with it.
 //   - An update round ask, and an update-stalled notice of that round, name the image by a short
 //     digest and each of the 30 settings by its key, with no value.

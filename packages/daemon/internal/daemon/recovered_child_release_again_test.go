@@ -12,8 +12,8 @@ import (
 // waveRelease, stall: unrecorded-ancestor), so G stays backlog in Dispatch and its wait is
 // zeta's. Once GitHub answers, the recovery records C, and G, never written todo, is named in a
 // recovered-unrecorded notice with parent_recorded: true. Main's notice gave the step at once:
-// "%s (its parent %s is recorded now: release %s again)" (daemon/repositories.go:tellReleaseWaits
-// at d46ec4e0); only main's let-go notice (tellLetGoWaits) said "release it again once it is
+// "%s (its parent %s is recorded now: release %s again)" (daemon/repositories.go:tellReleaseWaits);
+// only main's let-go notice (tellLetGoWaits) said "release it again once it is
 // todo". INFRA-3686's R2: the notice states that G's parent is recorded now, whatever G's status
 // in Dispatch, where only a release writes G todo.
 func TestARecoveredChildWhoseParentIsRecordedIsNamedWithItsParentRecordedWhateverItsStatus(t *testing.T) {

@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// Main's parked-decision notice (record/parked_decision.go:RelayParkedDecision at d46ec4e0) named
+// Main's parked-decision notice (record/parked_decision.go:RelayParkedDecision) named
 // the decision, the root, where in Dispatch, who and a spec decision's version, and no time:
 // ControllerNotice{Kind: ParkedDecisionNotice, Decision: decision.Decision, Root: root.Key, Ref:
 // decision.Ref, Actor: decision.Actor, Version: version, Reason: reason}. The branch adds `at`.

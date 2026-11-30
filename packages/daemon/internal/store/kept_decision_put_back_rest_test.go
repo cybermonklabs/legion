@@ -15,9 +15,9 @@ import (
 )
 
 // Main's start task named a kept decision by its reference alone and sent the architect to read it
-// (workflow/parked_decision.go:KeptDecisionsTask at d46ec4e0: "While nobody in %s's tree could
+// (workflow/parked_decision.go:KeptDecisionsTask: "While nobody in %s's tree could
 // hear it, a person decided on the tree: %s. Read each before you continue."), and main's
-// putBackARetakenConfirmation (store/kept_decisions.go at d46ec4e0) put a decision back so that
+// putBackARetakenConfirmation (store/kept_decisions.go) put a decision back so that
 // "the resend names them again; a second telling is the worst case, never a loss".
 // dispatch://INFRA-3686's R1 has the texts carry the person's words instead: "It carries up to
 // 4,000 characters of one act ... Above that, it carries the first part, the count of the rest

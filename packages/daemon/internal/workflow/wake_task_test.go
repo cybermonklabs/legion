@@ -224,6 +224,9 @@ func TestACancelledWakeTaskKeepsThePausesWordsOfASettlementOrABackstop(t *testin
 	if got := CancelledWakeTask(pods.WakeChecks, "head1 failed build", WakeTask("LEGION-208", pods.WakeBackstop, "implementer", StoppedByRelease)); got != "" {
 		t.Errorf("CancelledWakeTask(%s, the task of a backstop) = %q, want none: the task is no task of that wake", pods.WakeChecks, got)
 	}
+	if got := CancelledWakeTask(pods.WakeChecks, "head2 failed lint", WakeTask("LEGION-208", pods.WakeChecks, "head1 failed build", StoppedByRelease)); got != "" {
+		t.Errorf("CancelledWakeTask(%s, a detail its task does not name) = %q, want none: the task is no task of that wake", pods.WakeChecks, got)
+	}
 }
 
 // R4 of dispatch://INFRA-3589, the woken role's wake record is true: every retell changes the

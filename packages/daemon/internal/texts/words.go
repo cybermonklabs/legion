@@ -171,9 +171,16 @@ func Block(name string, w Words) string {
 
 // BlockUnder draws w in a block of its own under tag, as Block draws it under the tag it chooses:
 // for a caller that draws one block again in a text it holds and chose the tag against the rest of
-// that text itself (workflow's WithTaskText).
+// that text with BlockTag (workflow's withTaskTextBlock).
 func BlockUnder(tag string, w Words) string {
 	return drawBlock(tag, w)
+}
+
+// BlockTag is the tag a block of w named name takes in a text whose other parts are rest, the
+// parts of the text the block joins that are not the block itself: the one blockTags gives it
+// against rest as the lines before it, so neither a part nor w's words open or close it.
+func BlockTag(name string, w Words, rest ...string) string {
+	return blockTags(rest, []block{{name: name, words: w}})[0]
 }
 
 // block is one block of a text: the name of the field that holds the words, and the words.

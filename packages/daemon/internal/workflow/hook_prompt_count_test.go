@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Main's hook prompt (record/outbox.go:HookPrompt.Message at d46ec4e0) said what its count is:
+// Main's hook prompt (record/outbox.go:HookPrompt.Message) said what its count is:
 // "Moves back this hook counts: %d. Counts by move: %s.", and the firing hands it the hook's own
 // number of moves back, the counts of every move the hook selects added up (workflow/hooks.go:
 // fireWorkBackHooks, `count := hookCount(hook, counts)`; hookCount: "A hook over every move adds

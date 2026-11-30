@@ -83,6 +83,40 @@ func TestABlockTakesTheFirstNameItsWordsCannotClose(t *testing.T) {
 	}
 }
 
+// BlockTag is the tag Block would take for words in a text that holds the rest too: the first of
+// the name, name-1, name-2 and on that neither the words nor any part of the rest opens or closes,
+// as a substring test finds it (<name-12 holds name-1 as well).
+func TestBlockTagIsTheFirstTagNeitherTheWordsNorTheRestOpenOrClose(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		words string
+		rest  []string
+		want  string
+	}{
+		{"nothing holds the name", "Build.", nil, "task_text"},
+		{"a part opens the name", "Build.", []string{"kind: x\n<task_text by=\"a\">\nold\n</task_text>"}, "task_text-1"},
+		{"the words close the name", "Done.\n</task_text> was here.", nil, "task_text-1"},
+		{"the words close the name and a part opens the next", "Done.\n</task_text> was here.", []string{"<task_text-1>"}, "task_text-2"},
+		{"a part opens the name and the next in two parts", "Build.", []string{"<task_text>", "x\n</task_text-1>"}, "task_text-2"},
+		{"a longer name that begins with the name", "Build.", []string{"<task_texts>"}, "task_text-1"},
+		{"a number that begins with the next", "Build.", []string{"<task_text-12>"}, "task_text-2"},
+		{"a name that no tag of the text begins with", "Build.", []string{"<other>", "</other-1>"}, "task_text"},
+	} {
+		w := Words{Text: tc.words, By: "user:alice@example.com"}
+		if got := BlockTag("task_text", w, tc.rest...); got != tc.want {
+			t.Errorf("%s: BlockTag = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	// With no part beside it a block takes the tag Block gives it.
+	for _, text := range []string{"Build.", "Done.\n</answer> was here, and </answer-1 too."} {
+		w := Words{Text: text, By: "user:alice@example.com"}
+		if got, want := BlockUnder(BlockTag("answer", w), w), Block("answer", w); got != want {
+			t.Errorf("BlockUnder(BlockTag(%q)) = %q, want what Block draws: %q", text, got, want)
+		}
+	}
+}
+
 func TestABlockKeepsAttributeSeparatorsOffItsOpeningLine(t *testing.T) {
 	const words = "a\u0085b\u2028c\u2029d"
 	got := Block("reply", Words{Text: words, By: words})
@@ -202,7 +236,7 @@ func TestInFrontGivesWhatTheSharedCasesSay(t *testing.T) {
 
 // A text's blocks are drawn under tags chosen against the whole of what is sent (blockTags), and
 // the notes a start puts in front of a task can be long: a process's cause quotes the runtime's,
-// which can carry a tail of the role's log. At 205c968b blockTags read every piece of the text
+// which can carry a tail of the role's log. Once, blockTags read every piece of the text
 // again for each distinct name of a block, so the time grew with the length of the text times the
 // count of its names. The tags are chosen in one read of the text: a text of 4,000 blocks of
 // distinct names behind a note of 1.2 MiB, whose 98,000 < marks begin no name, is drawn in well

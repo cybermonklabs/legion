@@ -510,7 +510,7 @@ func designLow() []urgencyCase {
 		// phase, which no worker holds (its notice names the hold). Every row this release writes
 		// names its head; a row that names none is an earlier release's, which names no hold either
 		// and may be of a held issue, so it is med in every phase (main's row of an issue held from
-		// testing, workflow's mergeForward at f8a5195a: role, phase and reason alone). pr-merged to
+		// testing, workflow's mergeForward: role, phase and reason alone). pr-merged to
 		// the architect.
 		{texts.ChecksRed, arch, texts.Variant{Phase: phase.Testing, Head: "c0de"}, texts.Low},
 		{texts.ChecksRed, arch, texts.Variant{Phase: phase.Reviewing, Head: "c0de"}, texts.Low},

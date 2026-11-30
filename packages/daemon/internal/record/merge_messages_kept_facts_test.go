@@ -30,7 +30,7 @@ func fieldsOfPublished(t *testing.T, published any) map[string]string {
 	return fields
 }
 
-// Main's merge-queue-removal message (record/outbox.go, MergeQueueRemoval.Message, at d46ec4e0)
+// Main's merge-queue-removal message (record/outbox.go, MergeQueueRemoval.Message)
 // says, read or unread: " The event the daemon received names no reason for the removal. Read the
 // pull request and its removals on GitHub, as step 5 of your role says." dispatch://INFRA-3274's
 // R1 (approved at version 16, done, and main holds it) has that message say it: "The message names
@@ -58,7 +58,7 @@ func TestAMergeQueueRemovalStatesAsFieldsThatTheEventNamesNoReasonAndThatTheMerg
 	}
 }
 
-// Main's merge-forward ask (record/outbox.go, MergeForwardMessage.Message, at d46ec4e0) says "%s: %s
+// Main's merge-forward ask (record/outbox.go, MergeForwardMessage.Message) says "%s: %s
 // at head %s conflicts with its base branch %s, and a second read of GitHub confirmed it", whether
 // or not the record holds the base, and " Then merge as
 // skill://legion-worker/references/conflicts-and-rewrites.md says, and push the issue branch."

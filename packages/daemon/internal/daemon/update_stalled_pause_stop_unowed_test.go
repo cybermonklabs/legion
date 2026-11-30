@@ -15,7 +15,7 @@ import (
 )
 
 // Main's update-stalled notice listed each claim with its state alone (daemon/podupdate.go:
-// waitingOf at d46ec4e0: "Each is marked with whether it has already answered this round") and said
+// waitingOf: "Each is marked with whether it has already answered this round") and said
 // nothing of who suspended a claim. The change marks a suspended claim with who suspended it. Its
 // own pauseStopped says why a claim a project's pause stopped must not be named so: "Named
 // released, such a claim would read as one an idle release suspended, which none did". INFRA-3686's

@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
-// mainGateRow inserts a design_gates row with the columns main's PutGate names (c03d3afe and
-// 93541fc1: issue, step, artifact_id, latest_version, approved_version, ..., ever_opened), so
+// mainGateRow inserts a design_gates row with the columns main's PutGate names (issue, step,
+// artifact_id, latest_version, approved_version, ..., ever_opened), so
 // document_issue stays null, as every row a daemon on main writes on this schema.
 func mainGateRow(t *testing.T, pool *pgxpool.Pool, issue string, step record.DesignStep, artifact string, latest int, approved *int) {
 	t.Helper()
@@ -26,7 +26,7 @@ func mainGateRow(t *testing.T, pool *pgxpool.Pool, issue string, step record.Des
 	}
 }
 
-// backfill runs the update of migration 20261122040952 as its file writes it, over rows main wrote
+// backfill runs the update of migration 20261122040952_design_gate_document_issue as its file writes it, over rows main wrote
 // before the upgrade.
 func backfill(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()

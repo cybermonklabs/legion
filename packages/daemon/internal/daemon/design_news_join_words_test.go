@@ -14,7 +14,7 @@ import (
 )
 
 // A start task that carries news is the start's own record and then the news record, joined by
-// followedBy, and main's renderNews (daemon/design_news_send.go at 8966cf45^2) sends "carried's
+// followedBy, and main's renderNews (daemon/design_news_send.go) sends "carried's
 // own Task, a blank line, then the news". The news record carries another author's words too: the
 // heading of a changed section is the person's own, as Dispatch names it. Here that heading quotes
 // the closing tag of the tester's reason block in the start's record. dispatch://INFRA-3686/spec

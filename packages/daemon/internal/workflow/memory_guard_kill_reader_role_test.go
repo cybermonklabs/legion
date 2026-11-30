@@ -11,7 +11,7 @@ import (
 
 // dispatch://INFRA-3686's R4: "A card for a message from another session, and a card for a daemon
 // notice or role message, carries no reply command, no session id or role of the reader". The
-// memory-guard-kill notice, which main's #4273 added and this branch's merge of main 054cd5ca made
+// memory-guard-kill notice, which main added and this branch made
 // a record, reaches the controller alone, on its project's controller topic, and the card prints
 // each field of the payload the outbox publishes there (record.Notice, the daemon's
 // controllerNotice). Main's notice carried `role: controller` beside its reason; this branch took

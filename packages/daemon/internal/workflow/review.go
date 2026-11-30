@@ -694,7 +694,7 @@ func keptStatuses(pr record.PullRequest, head string) []record.CommitStatus {
 // issue's phase (texts.UrgencyOf): med for the worker of the phase, and for the architect where
 // no worker holds the phase, low for the others. In merging the implementer is not told: the merge
 // and what breaks it are the merger's to decide, and the merger asks the implementer when it needs
-// it (cybermonklabs/legion#4979). A held issue tells the worker of Hold.From (record.StandsAt),
+// it. A held issue tells the worker of Hold.From (record.StandsAt),
 // at the urgency the rule gives it in the held phase, where no worker works: low. A role named
 // twice, the implementer holding the phase, is told once, and a phase no worker holds names none
 // (addressRoles). told is what the settlement standing for the head said before this one

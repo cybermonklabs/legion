@@ -3766,11 +3766,11 @@ Its migration `20261118092930_person_words` adds four columns, three `jsonb` col
   The resume of a root that waited on the person names that person beside the reason of the request.
 
 **The order with the release that merges a conflicting head forward.**
-This release's first two migrations, `20261118092930_person_words` and `20261118101218_update_drift_items`, come before `20261119003157_conflict_reads_and_merge_forward` of cybermonklabs/legion#4464, and its third and fourth, `20261122011615_production_check_reported_at` and `20261122040952_design_gate_document_issue`, come after it.
+This release's first two migrations, `20261118092930_person_words` and `20261118101218_update_drift_items`, come before `20261119003157_conflict_reads_and_merge_forward` of cybermonklabs/legion#4464, and its third, fourth and fifth, `20261122011615_production_check_reported_at`, `20261122040952_design_gate_document_issue` and `20261130180000_children_wait_words`, come after it.
 `Migrate` applies every migration that a database has not recorded, in version order.
-So an upgrade of a database that neither release migrated applies the first two of this release, then that one, then the third and the fourth of this release.
-An upgrade of a database that release migrated finds that one recorded and applies the four of this release, although the versions of the first two are lower.
-None of the five touches what another adds: the four of this release add columns, and the fourth fills its column on some rows, and they touch no `outbox_kind_check`, and that one writes the kind check, which holds every kind this release queues.
+So an upgrade of a database that neither release migrated applies the first two of this release, then that one, then the third, the fourth and the fifth of this release.
+An upgrade of a database that release migrated finds that one recorded and applies the five of this release, although the versions of the first two are lower.
+None of the six touches what another adds: the five of this release add columns, and the fourth fills its column on some rows, and they touch no `outbox_kind_check`, and that one writes the kind check, which holds every kind this release queues.
 A rollback past this release is a roll forward (below).
 A rollback past that release alone, to a daemon that sends a conflicting head back, takes the steps of [its own section](#rolling-back-the-release-that-merges-a-conflicting-head-forward-in-its-phase), which touch none of this release's columns.
 

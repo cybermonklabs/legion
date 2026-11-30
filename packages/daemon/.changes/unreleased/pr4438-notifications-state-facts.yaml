@@ -204,7 +204,8 @@ body: |-
   author's, and gives the words behind it, a review's body or the reason of a move back or of a
   retry, in a `held_words` block by their author at their time; a root's resume of a step that an
   ancestor's approval opened keeps `basis: opened` and names the approval the step stands on now in
-  `standing_basis`, `standing_document` and `standing_version`; and a `resting-root` notice with
+  `standing_document` and `standing_version`, `standing_document` saying that the step stands open
+  on another approval; and a `resting-root` notice with
   `change: ended` is `med`, as `closed` and `left` are.
   A rollback past this release is a roll forward (docs/kubernetes.md, "Rolling back the release that
   carries a person's words in the daemon's texts").

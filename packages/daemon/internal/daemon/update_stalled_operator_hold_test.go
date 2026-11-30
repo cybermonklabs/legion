@@ -15,8 +15,8 @@ import (
 // event has", and R3: "A list in a daemon text names each item its reader acts on, such as ... the
 // claims an `update-stalled` names". Main's notice of an operator's hold named the claims the
 // operator suspended ("An operator suspended tester (suspended). The daemon does not replace the
-// pod until the operator resumes each of them.", podupdate.go's operatorHoldReason at #4547's
-// 19674f67), which the controller's finding ask passes to the operator. Since #4547 the notice's
+// pod until the operator resumes each of them.", podupdate.go's operatorHoldReason), which the
+// controller's finding ask passes to the operator. Since main's later change the notice's
 // list names every claim with a session that has not failed, a claim the daemon suspended among
 // them (noticeClaims). An update-stalled notice of an operator's hold (holds: operator) over a
 // tester the operator suspended and an architect an idle release suspended lists both as

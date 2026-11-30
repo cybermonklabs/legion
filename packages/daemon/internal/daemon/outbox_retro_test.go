@@ -303,8 +303,8 @@ func retroTaskLine(issue record.Issue) string {
 // and names no working directory: main's line named the branch alone ("Working copy: branch %s."),
 // and the field that follows the branch line is the directory.
 func opensAsTheRetroTask(task string, issue record.Issue) bool {
-	_, err := testfield.Read(task, "directory")
-	return strings.HasPrefix(task, retroTaskLine(issue)) && err != nil
+	_, named := testfield.Fields(task)["directory"]
+	return strings.HasPrefix(task, retroTaskLine(issue)) && !named
 }
 
 // heldRetroTask fails unless machine's claim holds the task start row id delivers: the row's own

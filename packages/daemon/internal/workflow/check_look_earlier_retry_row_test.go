@@ -9,10 +9,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Main's endLook (workflow/check.go at d46ec4e0) queues the retry of a look nobody reported as a
+// Main's endLook (workflow/check.go) queues the retry of a look nobody reported as a
 // check_wake row whose reason is "the retry of a look nobody reported: "+cause, and its wokenBy
 // tells the look that row starts as "the wake named at the last look — " + detail. Main's tester
-// prompt (go/tester.md at d46ec4e0) says what that reason is: "`the wake named at the last look —
+// prompt (go/tester.md) says what that reason is: "`the wake named at the last look —
 // <reason>` for a look your own `wake_at` started, the reason being the summary you sent, or for
 // the retry of a look nobody reported, the reason being that retry's sentence". Main never said
 // that the checking role wrote a retry's words.

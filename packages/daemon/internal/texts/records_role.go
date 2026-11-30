@@ -129,7 +129,7 @@ const MemoryKillHeavyWork = "where_deployment_instructions_say"
 
 // MergeForwardAskRecord is the merge-forward ask to the role asked to merge the base forward
 // (record.MergeForwardMessage, its ask; record.MergeForwardAsker): the implementer before merging,
-// and in merging the merger (cybermonklabs/legion#4979), each with the same fields. They are the
+// and in merging the merger, each with the same fields. They are the
 // pull request, the head that conflicts with its base, the base, that the head conflicts with its
 // base (HeadConflictsWithBase, true on every ask), how many of GitHub's reads found it conflicting
 // before the daemon acted (ConflictReads, ConflictReadsConfirmed on every ask), the phase the
@@ -416,7 +416,7 @@ const (
 // IdleReleaseDeclinedRecord is the message to the role an idle release's workspace check read the
 // workspace through, or the check of the close of a pod whose issue left the workflow, that the
 // check found work that no branch or tag on origin holds and so the daemon did not take the pod
-// (internal/daemon's declineFor, cybermonklabs/legion#4869): the issue, whether the working copy
+// (internal/daemon's declineFor): the issue, whether the working copy
 // holds a change (changed) with the commit it sits on where it does (head), the count of the
 // commits on a working copy or a bookmark that origin does not hold (commits), and their ids
 // (commit_ids), the first ones the read names (shimwire.MaxWorkspaceWorkCommits at most), with the

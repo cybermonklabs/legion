@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// Main's WakeTask (workflow/wake.go at d46ec4e0) told a role woken by a message sent to its
+// Main's WakeTask (workflow/wake.go) told a role woken by a message sent to its
 // session: "A message that Envoy or Dispatch stored for your session reaches you in this session.
 // A direct Envoy message that Envoy refused reaches you when its sender sends it again."
 // dispatch://INFRA-3360's R3 (approved v16) has the woken role's task say that "a message stored
@@ -35,7 +35,7 @@ func TestAnAgentMessageWakeGivesTheStoredAndRefusedFactsAsFields(t *testing.T) {
 	}
 }
 
-// Main's WakeTask (workflow/wake.go at d46ec4e0) said a message kept for the role "reaches this
+// Main's WakeTask (workflow/wake.go) said a message kept for the role "reaches this
 // session as an Envoy card that shows kept_at, possibly before this task, unless its hour ended
 // before you came back". dispatch://INFRA-2846's R7 (approved v7, done, held by main) has the role
 // message sentence say the card reaches the woken session "unless its hour ended before the session

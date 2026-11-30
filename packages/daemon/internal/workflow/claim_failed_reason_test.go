@@ -547,7 +547,7 @@ func TestARoleThatWorksNoPhaseKeepsWhatItsPathNames(t *testing.T) {
 // every failure record does, and no detail of the notice's own; a fact that names none carries it
 // as the detail, one line and cut. Either way the notice names the look that retries the claim
 // (checkRoleFailed) in fields of its own, apart from the sentence. The negative control is
-// the path at dd846980, which carried the sentence whole.
+// the path before the change, which carried the sentence whole.
 func TestAProductionCheckLooksWorkerDiedDetailIsOneBoundedLine(t *testing.T) {
 	t.Parallel()
 	const forged = "forged: the role is fine"

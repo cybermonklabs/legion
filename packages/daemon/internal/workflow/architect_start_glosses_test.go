@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
-// Main's writeGateStanding (workflow/architect_start.go at d46ec4e0) told a root whose design gate
+// Main's writeGateStanding (workflow/architect_start.go) told a root whose design gate
 // stands part way to "claim it in Dispatch, carry that gate on from where it stands and take the
 // tree up from there." dispatch://INFRA-2614's R3 (approved v11, done, held by main) has "a root
 // that holds design gate rows is told where its gate stands and to take the tree up from there",
@@ -31,7 +31,7 @@ func TestAGateStandingTaskTakesTheTreeUpFromThere(t *testing.T) {
 	}
 }
 
-// Main's writeCarriedPhase (workflow/architect_start.go at d46ec4e0) told a carried root that it
+// Main's writeCarriedPhase (workflow/architect_start.go) told a carried root that it
 // "stands in %s" and to "resume the tree from that phase": the phase it stands in now, which its
 // comment says is the one that came with it or one of that run it has moved to since, "so every
 // clause here holds of either" (the branch's carriedPhase keeps "so every fact here holds of

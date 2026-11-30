@@ -8,9 +8,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
-// Main's endLook (workflow/check.go at d46ec4e0) queues the retry of a look nobody reported as a
+// Main's endLook (workflow/check.go) queues the retry of a look nobody reported as a
 // check_wake row whose reason is "the retry of a look nobody reported: "+cause, and main's tester
-// prompt (go/tester.md at d46ec4e0) told that reason apart from a pending report's: "for a look
+// prompt (go/tester.md) told that reason apart from a pending report's: "for a look
 // your own `wake_at` started, the reason being the summary you sent, or for the retry of a look
 // nobody reported, the reason being that retry's sentence". Main's checkReported counts a report
 // of the check's current look "however that look ended — its bound came due, an operator's hold met

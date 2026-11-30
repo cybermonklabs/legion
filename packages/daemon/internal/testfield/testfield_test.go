@@ -1,11 +1,44 @@
 package testfield
 
 import (
+	"fmt"
 	"maps"
 	"testing"
 )
 
-func TestReadGivesTheValueOfAFieldAsTheEncoderWroteIt(t *testing.T) {
+// stopped is what a recorder's Fatalf panics with, as a real test's Fatalf ends the test, so that
+// Of's code after the call does not run.
+type stopped struct{}
+
+// recorder is the testing.TB Of fails, which keeps the message of the failure and ends the call.
+type recorder struct {
+	testing.TB
+	message string
+}
+
+func (*recorder) Helper() {}
+
+func (r *recorder) Fatalf(format string, args ...any) {
+	r.message = fmt.Sprintf(format, args...)
+	panic(stopped{})
+}
+
+// failureOf is the message Of fails with for key in text, and whether it failed at all.
+func failureOf(text, key string) (message string, failed bool) {
+	r := &recorder{}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if _, ok := recovered.(stopped); !ok {
+				panic(recovered)
+			}
+			message, failed = r.message, true
+		}
+	}()
+	Of(r, text, key)
+	return "", false
+}
+
+func TestOfGivesTheValueOfAFieldAsTheEncoderWroteIt(t *testing.T) {
 	t.Parallel()
 	text := "kind: worker-died\nissue: LEGION-1\nwhy: \"it said \\\"no\\\"\\nand left\"\nempty: \nother: x: y\n"
 	for _, tc := range []struct {
@@ -16,14 +49,13 @@ func TestReadGivesTheValueOfAFieldAsTheEncoderWroteIt(t *testing.T) {
 		{"empty", ""},
 		{"other", "x: y"},
 	} {
-		got, err := Read(text, tc.key)
-		if err != nil || got != tc.want {
-			t.Errorf("Read(%q) = %q, %v, want %q", tc.key, got, err, tc.want)
+		if got := Of(t, text, tc.key); got != tc.want {
+			t.Errorf("Of(%q) = %q, want %q", tc.key, got, tc.want)
 		}
 	}
 }
 
-func TestFieldsGivesEveryFieldByItsKeyAsReadGivesIt(t *testing.T) {
+func TestFieldsGivesEveryFieldByItsKeyAsOfGivesIt(t *testing.T) {
 	t.Parallel()
 	text := "kind: worker-died\nissue: LEGION-1\nwhy: \"it said \\\"no\\\"\\nand left\"\nempty: \nother: x: y\n" +
 		"steps[2]: \"a b\",c\nissue: LEGION-2\nno colon in this line\n"
@@ -33,13 +65,13 @@ func TestFieldsGivesEveryFieldByItsKeyAsReadGivesIt(t *testing.T) {
 		t.Errorf("Fields = %q, want %q: each key's first line, a quoted string unquoted, an inline list that opens a quote as written, and no entry for a line with no field", got, want)
 	}
 	for key := range want {
-		if read, err := Read(text, key); err == nil && read != Fields(text)[key] {
-			t.Errorf("Read(%q) = %q but Fields gives %q", key, read, Fields(text)[key])
+		if _, failed := failureOf(text, key); !failed && Of(t, text, key) != Fields(text)[key] {
+			t.Errorf("Of(%q) = %q but Fields gives %q", key, Of(t, text, key), Fields(text)[key])
 		}
 	}
 }
 
-func TestReadFailsWhereTheTextHasNoSuchFieldOrAValueIsNoQuotedString(t *testing.T) {
+func TestOfFailsWhereTheTextHasNoSuchFieldOrAValueIsNoQuotedString(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, text, key string
@@ -48,8 +80,10 @@ func TestReadFailsWhereTheTextHasNoSuchFieldOrAValueIsNoQuotedString(t *testing.
 		{"the key only as a prefix of another", "issue_title: a\n", "issue"},
 		{"a value that opens a quote and never closes it", "why: \"never closed\n", "why"},
 	} {
-		if got, err := Read(tc.text, tc.key); err == nil {
-			t.Errorf("%s: Read(%q) = %q, want an error", tc.name, tc.key, got)
+		if message, failed := failureOf(tc.text, tc.key); !failed {
+			t.Errorf("%s: Of(%q) did not fail, want it to fail the test", tc.name, tc.key)
+		} else if message == "" {
+			t.Errorf("%s: Of(%q) failed with no message", tc.name, tc.key)
 		}
 	}
 }

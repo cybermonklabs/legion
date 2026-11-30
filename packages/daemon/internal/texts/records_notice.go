@@ -648,8 +648,8 @@ type DecisionMark struct {
 // HoldChildren; main's notice said such an issue "stays held from" that phase), the base, the
 // head, the pull request, why the daemon acted (record.ConflictWhy's word) and the role asked
 // (Asked, record.MergeForwardAsker): the implementer before merging, and in merging the merger,
-// which main's notice named in its reason ("the %s is asked to merge %s forward",
-// cybermonklabs/legion#4979). A held issue stays in the phase its hold came from, and no worker
+// which main's notice named in its reason ("the %s is asked to merge %s forward"). A held issue
+// stays in the phase its hold came from, and no worker
 // holds that phase (checksRedUrgency). The base is absent where the daemon has not recorded it, as
 // for a pull request recorded before the daemon kept the base (record.PullRequest.Base).
 // Its builder is workflow's ChecksRedNotice.
@@ -766,7 +766,7 @@ const LookupFailed = "failed"
 // LookupFailed), and Oh My Pi did not resume it by that id (ResumedByID, false on every notice of
 // the kind). It is a kind of its own, and not session-lost, because the kind is the notice's
 // one-line message and that session was not lost: nothing of it was deleted, and a store may hold
-// it still. No earlier release decodes the kind, so the way back of migration 20261120042902
+// it still. No earlier release decodes the kind, so the way back of migration 20261120042902_claim_agent_resume_generation
 // deletes its unsent rows.
 // Its builder is workflow's SessionForgottenNotice.
 type SessionForgottenRecord struct {
@@ -913,7 +913,7 @@ type RetroHeldRecord struct {
 // turns. Where that turn ran a prompt of the daemon's, the daemon keeps its task and sends it
 // again, and RetryEvery names how often at most. Where it ran none — a phase reminder, an Envoy
 // message or a background job's result — LastTurnUnprompted says so, and the notice names no
-// RetryEvery: the daemon has no task to send again for that turn. Main's notice (1e54a54b) said
+// RetryEvery: the daemon has no task to send again for that turn. Main's notice said
 // each in its reason ("%d turns in a row%s ended in %s; %s", the last part either "the daemon keeps
 // the task and sends it again every %s at most" or "the last of them ran no prompt of the daemon's
 // (a phase reminder, an Envoy message or a background job's result), so the daemon sends no task
@@ -945,7 +945,7 @@ type ProviderErrorsRecord struct {
 // rule word in its place: bigint-fit, int4-fit, json-encode or pause-stop, a row the store
 // refused before it sent a statement, or other-delivery, a retirement it refused because the
 // claim's row holds another delivery than the one the retirement deletes. A server that named no
-// constraint leaves Constraint absent. Main's notice (c296381d4) said each in its reason ("The
+// constraint leaves Constraint absent. Main's notice said each in its reason ("The
 // daemon did not keep the new state of the %s claim of %s at generation %d, because the store
 // refused the claim write. The store call was %s. The state in the store is %s, and the refused
 // state was %s. The SQLSTATE is %s, and the constraint is %s."), and R8 of dispatch://INFRA-3686

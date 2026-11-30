@@ -5,8 +5,8 @@ package daemon
 // notice of a round whose replacement failed carries the runtime's error as data. The error is a
 // far side's text, which can hold line breaks and words that read as instructions; the controller
 // reads the notice's refusal and publishes it, so the error goes in as one quoted string of the
-// notice, and no line of it can stand as a line of the notice. The Legion reviewer's minor point 5
-// on fa9deb04: a call that failed may have failed after its suspension landed, so the notice states
+// notice, and no line of it can stand as a line of the notice. A call that failed may have failed
+// after its suspension landed, so the notice states
 // the failure as the runtime's own error and the daemon's prompts say what it does if the pod was
 // taken.
 

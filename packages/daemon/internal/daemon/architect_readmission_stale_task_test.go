@@ -14,7 +14,7 @@ import (
 //
 // The path is the one the first stall arm leads to: an architect that took nothing is reported to
 // the controller, and a person parks its root and sets it todo again. Measured on the whole daemon
-// at c28f2ea12f32: the relaunch sent the old task of generation 1 first (outbox:5), and the
+// before the change: the relaunch sent the old task of generation 1 first (outbox:5), and the
 // re-admission's start only after the architect worked that one through a whole turn.
 func TestAReadmittedArchitectIsNotSentTheUnconfirmedTaskOfTheRunBefore(t *testing.T) {
 	t.Parallel()

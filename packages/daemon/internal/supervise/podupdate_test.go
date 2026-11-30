@@ -988,7 +988,7 @@ func TestUpdateTaskNamesTheMomentThePodGoesAndWhatGoesWithIt(t *testing.T) {
 // round's reasons, R7 of #5285, spec v23) does not promise that a read which finds
 // work keeps the pod: no role can keep working in that pod, so the daemon replaces it whatever the
 // read finds, and tells the issue's architect what the read found. Only a volume that the next pod
-// mounts keeps the work on the disk. GPT-6.1 Sol's non-blocking point on #5285 at 0259f8af. The
+// mounts keeps the work on the disk. The
 // ask says so in breaks_pod, whether the round recorded its drift as items or as text alone.
 func TestUpdateTaskOfARoundThatBreaksThePodPromisesNoKeep(t *testing.T) {
 	endsAt := time.Date(2026, 11, 13, 14, 30, 0, 0, time.UTC)

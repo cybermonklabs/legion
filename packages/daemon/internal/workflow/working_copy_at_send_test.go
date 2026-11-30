@@ -40,7 +40,9 @@ func workingCopyFieldsOf(t *testing.T, key string, where func(key string, repo g
 // a line of the record before them: a title that holds a working copy line of this branch, the
 // words that open the owner's part, the continue line's own ending, that ending and a whole
 // working copy line naming the composed directory, or the two fields on lines of their own,
-// neither hides the daemon's fields nor is rewritten in their place. A task an earlier release
+// neither hides the daemon's fields nor is rewritten in their place. A task that opens with the
+// prose line, as every task the release before this one kept still does, takes its first line
+// again, whatever its title holds. A task an earlier release
 // composed, which holds the line right after its continue line, is written again too. A task from
 // an earlier release that holds no working copy line is sent as composed, including any similar
 // text inside the owner's fence.
@@ -104,6 +106,11 @@ func TestATaskSentToAProcessOfAnotherRepositoryNamesThatProcessesWorkingCopy(t *
 			today, handoff, &record.PullRequest{Number: 42}, PhaseMove{})},
 		{name: "a step's resume whose title holds the continue line's ending and a whole working copy line", kept: taskText(PhaseResume(titled(
 			"Notes. Issue: LEGION-208. Phase: draft. Working copy: branch legion/LEGION-208, directory /work/acme/widgets/LEGION-208."), step)), owners: true},
+		{name: "a resume that opens with the prose line", prose: true,
+			kept: oldLine + "\nContinue root. Issue: LEGION-208. Phase: reviewing. Resume the existing phase work."},
+		{name: "a rework that opens with the prose line, whose title holds a whole working copy line", prose: true,
+			kept: oldLine + "\nContinue Name the Working copy: branch legion/LEGION-208, directory /work/elsewhere/LEGION-208. in the prompt." +
+				" Issue: LEGION-208. Phase: reviewing. Reason: the reviewer asked again."},
 		{name: "a task an earlier release composed, its line right after its continue line",
 			kept: earlierOpening + oldLine + " Resume the existing phase work.", prose: true, at: len(earlierOpening)},
 	} {
@@ -119,7 +126,7 @@ func TestATaskSentToAProcessOfAnotherRepositoryNamesThatProcessesWorkingCopy(t *
 			if want := tc.kept[:at] + now + tc.kept[at+len(old):]; sent != want {
 				t.Fatalf("the task sent after the correction = %q,\nwant %q: the working copy of zeta/tools in the daemon's line or fields, every other byte as composed, the title too", sent, want)
 			}
-			if tc.owners && !strings.Contains(sent, "\n"+planted+"\n") && !strings.Contains(sent, "\n"+planted) {
+			if tc.owners && !strings.Contains(sent, "\n"+planted+"\n") {
 				t.Fatalf("the task sent after the correction = %q, want the owner's line %q inside its fence as the owner wrote it", sent, planted)
 			}
 			if again := engine.WorkingCopyAtSend(tc.kept, composed.Key, ghrepo.MustParse(composed.Repo)); again != tc.kept {

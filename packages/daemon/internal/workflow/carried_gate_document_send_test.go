@@ -142,8 +142,8 @@ func sentDocuments(t *testing.T, pool *pgxpool.Pool, key string, read *dispatchR
 // carried root's handed_over_from (which the promotion clears), alike in the architect-start task
 // and the catch-up: from the store's rows on that artifact where the old root's own registration
 // still stands there, and otherwise from Dispatch where the text is sent, with the bare artifact
-// reference where Dispatch does not answer (INFRA-3686 R8 and R2, the architect's ruling on test
-// handoff v13's failures 1 and 2). The second and third cases are the re-admission of the old root,
+// reference where Dispatch does not answer (INFRA-3686 R8 and R2, the architect's ruling). The
+// second and third cases are the re-admission of the old root,
 // which clears its rows (record.Store.ClearTreeGeneration); the fourth is a copy of a copy, one
 // step on the first old root's document and one on a document the middle root registered itself
 // while it was carried in, which the store cannot tell from a copy.

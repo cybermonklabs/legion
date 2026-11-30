@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
-// Main's wokenBy (workflow/check.go at d46ec4e0) told the look that a pending report's wake
+// Main's wokenBy (workflow/check.go) told the look that a pending report's wake
 // started what woke it with that report's summary, whatever its words: `case wakeNamed: return
 // "the wake named at the last look — " + detail`. The branch tells the two wakes a check_wake row
 // can carry apart by the first words of its reason (CheckLook: strings.CutPrefix(detail,

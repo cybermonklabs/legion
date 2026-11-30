@@ -9,8 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Main's tree-stalled notice since cybermonklabs/legion#4622 (admit/stalled.go:stalledTreeReason
-// at 74cb6855) ends "Read the tree and decide what it needs. You can ask a role what it waits on.
+// Main's tree-stalled notice (admit/stalled.go:stalledTreeReason) ends "Read the tree and decide
+// what it needs. You can ask a role what it waits on.
 // You can park the tree.": it no longer tells the controller that it can move an issue back a
 // phase, since no operation of the controller's `legion` tool makes that move
 // (packages/daemon/.changes/unreleased/pr4622-tree-stalled-no-backward-move.yaml). The record

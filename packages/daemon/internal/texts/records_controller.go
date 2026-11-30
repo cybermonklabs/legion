@@ -105,7 +105,7 @@ const (
 // Dispatch event of the approval (ApprovalSeq), the first later event that changed the root's status
 // (StatusChangedSeq), the status Dispatch showed the root at when the daemon read the approval,
 // after that change (Status), that the approval queued nothing (NotQueued), and the issue whose
-// todo brings the root back (SetTodo). Main's notice (40b01992) said each in its reason ("the
+// todo brings the root back (SetTodo). Main's notice said each in its reason ("the
 // approval, at Dispatch event %d, came before a change of %s's status: its status changed after
 // the approval, by event %d, so Legion did not queue %s as the person's handover; set %s to todo
 // to bring it back"), and R8 of dispatch://INFRA-3686 keeps each as a field; the step of setting
@@ -226,7 +226,7 @@ type UpdateWaiting struct {
 // (Decide, TreeStalledChoices): ask a role what it waits on, or move the tree's root to backlog.
 // dispatch://INFRA-2560's R5 has the notice tell the controller to read the tree and decide, and
 // main's notice says it ("Read the tree and decide what it needs. You can ask a role what it waits
-// on. You can park the tree."), which since cybermonklabs/legion#4622 names no move of an issue
+// on. You can park the tree."), which since a later change of main's names no move of an issue
 // back a phase: no operation of the controller's `legion` tool makes that move. R8 of
 // dispatch://INFRA-3686 keeps that step as fields: the read in First, the decision in Decide.
 type TreeStalledRecord struct {
@@ -387,7 +387,7 @@ type PauseActor struct {
 // of its record, the consumer that delivered it and its subject (GiveUps); the controller reads
 // the rest in the state, which counts each consumer's open give-ups. It names no role: the message
 // is the intake's, of no issue an architect runs, and the controller is the notice's one reader,
-// which replays or discards each give-up (dispatch://INFRA-1575). Main's notice (40b01992) carried
+// which replays or discards each give-up (dispatch://INFRA-1575). Main's notice carried
 // its kind, the count and the give-ups under these keys and nothing else, so it gave its reader no
 // sentence and no step; R8 of dispatch://INFRA-3686 keeps each as a field, and the record adds the
 // project key as its issue. Both keys keep main's shape, omitempty, though the outbox refuses a

@@ -6159,8 +6159,8 @@ func TestOneReportPerSweepThatEndsAboveTheLowMarkAndNoneWhenItReachesIt(t *testi
 // the architect's prompt reads the negative freedBytes of the notice the daemon makes of its
 // report (internal/prompts/go/architect-common.md), and neither says the sweep freed a negative
 // number. The case sweeps a volume whose every reading after the interval's own is half a point
-// above it. The negative control is the two lines as they stood at a3f5d0965f3f, which read
-// `40 entries deleted, -250000000 B freed` and `the sweep freed -0.50 points of the volume,
+// above it. The negative control is the two lines as they stood before the change: the first said
+// that a negative number of bytes was freed, the second `the sweep freed -0.50 points of the volume,
 // under 1`.
 func TestTheLineOfASweepTheRolesOutwroteSaysTheVolumeGrew(t *testing.T) {
 	t.Parallel()

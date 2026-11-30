@@ -408,7 +408,7 @@ type PodUpdateOpen struct {
 // branch or tag on origin holds, or that fails, ends the round with no replacement and keeps the
 // pod (R7 of #5285, internal/daemon's roundKeeps), so a round can end with no replacement and the
 // pod then stays, and the pod goes whatever runs in it only at a replacement the daemon makes.
-// That keep has one exception (GPT-6.1 Sol's non-blocking point on #5285 at 0259f8af): a round
+// That keep has one exception: a round
 // over a drift that breaks the pod (runtime.Breaks: its recorded reasons open on
 // runtime.BreakingDrift, which a reason of a kind runtime.DriftDeclarations declares breaks
 // carries, the pod's service account, its exchange identity where a launch is refused and its

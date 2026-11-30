@@ -8,7 +8,7 @@ import (
 )
 
 // Main's note of the memory guard's kill (workflow/engine.go, memoryGuardNote and
-// memoryKillHeavyWork, at d46ec4e0 and c03d3afe) ends: "Heavy work — a build, a whole test suite,
+// memoryKillHeavyWork) ends: "Heavy work — a build, a whole test suite,
 // anything that needs much memory — runs where your deployment's instructions say, not in this pod:
 // read skill://legion-worker/references/tools.md before you run it again." dispatch://INFRA-3557's
 // W4 (done, a child that its parent dispatch://INFRA-2763's spec, approved at version 10, covers in
@@ -44,8 +44,8 @@ func TestAGuardMemoryKillSaysAsAFieldWhereHeavyWorkRuns(t *testing.T) {
 	}
 }
 
-// Main's note of the memory guard's kill (workflow/engine.go, memoryGuardNote, at d46ec4e0 and
-// c03d3afe) says what its two sizes measure: "%s (pid %d) held %s of anonymous memory while the
+// Main's note of the memory guard's kill (workflow/engine.go, memoryGuardNote)
+// says what its two sizes measure: "%s (pid %d) held %s of anonymous memory while the
 // pod's anonymous memory read %s of its %s limit." The kernel's note measures the pod's memory
 // counter instead: "held %s when the pod's memory read %s of its %s limit" (kernelKillLead). The
 // branch's record keeps the numbers (MemoryKillMessage puts the guard's anonymous reading in

@@ -19,6 +19,9 @@ import (
 // It does so at every send, a send with no correction included, and each send of the same task
 // adds the stray path once more.
 //
+// A task that opens with the prose line, which every task the release before this one kept still
+// does (workingCopyLine), is written whole too, from byte 0 to its first line break.
+//
 // A task a record drew holds the working copy as the branch and directory fields, each ending at
 // its line break, and is written whole. A task an earlier release composed, which holds the line
 // after its continue line, is written whole or left as it was kept: nothing says where such a line
@@ -43,19 +46,24 @@ func TestAWorkingCopyDirectoryThatHoldsAFullStopAndASpaceIsWrittenWhole(t *testi
 	for _, tc := range []struct {
 		name string
 		kept string
-		// earlier is whether an earlier release composed the task, which holds the working copy
-		// line in prose at byte at, and which a send may leave as kept.
+		// prose is whether the task holds the working copy line in prose at byte at, and not as
+		// fields.
+		prose bool
+		at    int
+		// earlier is whether an earlier release composed the task, which holds the line after its
+		// continue line, and which a send may leave as kept.
 		earlier bool
-		at      int
 	}{
 		{name: "a start", kept: task(composed, at, record.PhaseRow{}, nil, PhaseMove{})},
 		{name: "a resume", kept: taskText(PhaseResume(composed, at))},
+		{name: "a task that opens with the prose line", prose: true,
+			kept: oldLine + "\nContinue root. Issue: LEGION-208. Phase: reviewing. Resume the existing phase work."},
 		{name: "a task an earlier release composed", kept: earlierOpening + oldLine + " Resume the existing phase work.",
-			at: len(earlierOpening), earlier: true},
+			at: len(earlierOpening), prose: true, earlier: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			old, now, from := oldFields, nowFields, 0
-			if tc.earlier {
+			if tc.prose {
 				old, now, from = oldLine, nowLine, tc.at
 			} else if from = indexOfLine(tc.kept, oldFields); from < 0 {
 				t.Fatalf("the kept task %q, want it to hold the fields %q: the case's own premise", tc.kept, oldFields)

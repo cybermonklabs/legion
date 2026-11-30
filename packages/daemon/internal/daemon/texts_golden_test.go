@@ -82,9 +82,9 @@ func (s goldenSample) id() string {
 // 30 silent workers, a children-first notice of 30 open children, a CI settlement and a
 // review-stuck head of 60 checks with 25 that failed or were cancelled (the head has no skipped
 // conclusion yet, dispatch://INFRA-4135's R1, so none is skipped and the 35 others passed) and of
-// 30 commit statuses with 3 in state failure or error (cybermonklabs/legion#4299), and an
+// 30 commit statuses with 3 in state failure or error, and an
 // update round with a new image and 30 changed settings. The titles and words carry the hostile
-// values of TOON (true, null, -x, #x, 1e5, 0123, 123456e78901, a comma, a colon, a tab, a quote, a
+// values of TOON (true, null, -x, #x, 1e5, 0123, a number with a huge exponent, a comma, a colon, a tab, a quote, a
 // backslash, a character outside the Basic Multilingual Plane, an empty string).
 //
 // It fails on each rule of the check (goldenProblems, goldenPairProblems), on each fact main's
@@ -909,7 +909,7 @@ func goldenSharedRun(a, b string, n int) string {
 }
 
 // goldenFactsOf is a kind's facts that main's builder of it wrote (each id, reference, version,
-// commit, phase and gate state), read from the builder named at b4a566cb, for the variants named
+// commit, phase and gate state), read from the builder each row names, for the variants named
 // (none: every variant). A key is the field path the sample carries the fact at. A link is a
 // Dispatch item, which the sample names by a dispatch:// link and never by a bare id.
 type goldenFactsOf struct {

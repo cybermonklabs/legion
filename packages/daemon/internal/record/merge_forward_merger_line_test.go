@@ -10,11 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
-// The merger's role prompt (prompts/roles/merger.md, #4979's line, kept as main has it) says what a
+// The merger's role prompt (prompts/roles/merger.md, kept as main has it) says what a
 // merge-forward message gives the merger: "the daemon's merge-forward message on your role topic
 // says that two reads found the head conflicting", "When a merge-forward message says instead that
 // the implementer is asked to merge the base forward ... wait for the message that names the new
-// head". Indirect speech names facts, not words (the architect's ruling, round 17): each fact that
+// head". Indirect speech names facts, not words (the architect's ruling): each fact that
 // line says a merge-forward message gives is a field of the record the merger receives, as main's
 // messages gave it ("conflicts with its base branch %s, and a second read of GitHub confirmed it";
 // "The implementer is asked to merge %s forward"; "the new head is %s"). texts.Entries lists the

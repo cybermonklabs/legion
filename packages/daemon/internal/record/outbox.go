@@ -3224,7 +3224,7 @@ func (p MergeForwardMessage) Kind() texts.Kind {
 // pull request as owner/name#n, the head that conflicted, the base where the record holds one, and
 // the phase the issue stays in. The ask and the hold name why the daemon acted; the landed and the
 // review name the head the merge left. The ask goes to the role asked (MergeForwardAsker): the
-// implementer, or in merging the merger (cybermonklabs/legion#4979), each with the same fields. It
+// implementer, or in merging the merger, each with the same fields. It
 // also says that the head conflicts with its base, whether or not the record holds the base, and
 // names the issue branch the role asked pushes the merge to (claim.IssueBranch), which
 // dispatch://INFRA-4374's R0 and R1 have it say; it says that two of GitHub's reads found the head
@@ -3245,8 +3245,8 @@ func (p MergeForwardMessage) Kind() texts.Kind {
 // the reviewer tells (the architect in every phase and, beside it, the worker of the phase the
 // issue stands in: the planner in planning, the tester in testing, the implementer in retro, the
 // merger in merging) - is its prompt's (internal/prompts/go/worker-common.md and the prompt of
-// each role). So is what the merger's ask told the merger beside the implementer's
-// (cybermonklabs/legion#4979): that the merge and its conflict are its own to resolve, and that,
+// each role). So is what the merger's ask told the merger beside the implementer's: that the merge
+// and its conflict are its own to resolve, and that,
 // once its merge lands, the new head needs no new review and the merger merges it once the checks
 // the repository requires pass (internal/prompts/roles/merger.md).
 //

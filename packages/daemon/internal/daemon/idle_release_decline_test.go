@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
 	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -555,12 +556,7 @@ func TestAReleasedCleanPodsWakeTaskNamesTheReleaseAndNoKeptWork(t *testing.T) {
 		and payload->>'op' = 'start' and payload->>'role' = 'implementer' order by id desc limit 1`, rig.issue.Key).Scan(&task); err != nil {
 		t.Fatalf("read the wake's start row: %v", err)
 	}
-	read := map[string]string{}
-	for _, line := range strings.Split(task, "\n") {
-		if key, value, ok := strings.Cut(line, ": "); ok {
-			read[key] = value
-		}
-	}
+	read := testfield.Fields(task)
 	if read["kind"] != string(texts.PodWake) || read["wake"] != pods.WakeRoleMessage || read["stopped_by"] != texts.StoppedByRelease {
 		t.Fatalf("the wake's task = %q, want a %s record of wake %s that names stopped_by %s", task, texts.PodWake, pods.WakeRoleMessage, texts.StoppedByRelease)
 	}

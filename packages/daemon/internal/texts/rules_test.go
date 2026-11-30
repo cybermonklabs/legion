@@ -69,8 +69,8 @@ func TestEachKindHasTheUrgencyItsRuleGives(t *testing.T) {
 	// An issue held from a worker's phase, by that worker's failed claim, by the architect's
 	// escalation, by its stopped task or for the issues beneath it, has no worker at that phase:
 	// med, as the CI settlement of a held issue is. A row an earlier release queued names no head
-	// and no hold, as main's row of an issue held from testing does (workflow's mergeForward at
-	// f8a5195a: phase, role and reason alone): med in every phase, by the architect's ruling that a
+	// and no hold, as main's row of an issue held from testing does (workflow's mergeForward:
+	// phase, role and reason alone): med in every phase, by the architect's ruling that a
 	// row that does not show that the architect's act can wait is med.
 	for p := range workers {
 		for _, hold := range []string{HoldFailure, HoldEscalation, HoldStoppedTask, HoldChildren} {

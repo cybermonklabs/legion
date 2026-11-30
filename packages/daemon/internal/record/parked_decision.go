@@ -381,6 +381,11 @@ const KeptToldSource = "kept-told"
 // case in which it loses the approval.
 const KeptApprovalWithheldSource = "kept-approval-withheld"
 
+// Empty says whether k names nothing: no decision and no approved version of a document.
+func (k KeptDecisions) Empty() bool {
+	return len(k.Decisions) == 0 && k.Approved == 0
+}
+
 func (k KeptDecisions) validate() error {
 	for _, decision := range k.Decisions {
 		if decision.Ref == "" || decision.At.IsZero() {
@@ -390,7 +395,7 @@ func (k KeptDecisions) validate() error {
 	if (k.Approved != 0 || k.Latest != 0) && (k.Approved <= 0 || k.Latest <= k.Approved) {
 		return fmt.Errorf("a kept approval names a version a person approved below the spec's latest version")
 	}
-	if len(k.Decisions) == 0 && k.Approved == 0 {
+	if k.Empty() {
 		return fmt.Errorf("a kept-decisions record names nothing")
 	}
 	return nil

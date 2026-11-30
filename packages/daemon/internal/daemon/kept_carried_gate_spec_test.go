@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// Main's carried-gate-opened reason (workflow/gate.go:applyArtifact at d46ec4e0), which the outbox
+// Main's carried-gate-opened reason (workflow/gate.go:applyArtifact), which the outbox
 // relayed as the parked-decision notice's reason (daemon/parked_decision.go:parkDecision): "a
 // human approved %s's spec document at version %d, which opens the gate %s carried; any child
 // waiting on it starts", the old root first and the carrying issue second. The branch sends

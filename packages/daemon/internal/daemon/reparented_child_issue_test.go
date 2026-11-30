@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// Main's child-status notice of a re-parented root (workflow/adopt.go:tellReparented at d46ec4e0)
+// Main's child-status notice of a re-parented root (workflow/adopt.go:tellReparented)
 // was queued on root.Key, the root of the live tree whose architect reads it, and its reason named
 // the re-parented root first: "%s is now a child of %s in Dispatch, and it stays a tree of its own
 // in Legion: %s, so the tree of %s cannot take it in and no architect of that tree can release

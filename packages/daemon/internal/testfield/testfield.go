@@ -6,27 +6,16 @@
 package testfield
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 	"testing"
 )
 
-// Of is the value of the field key in text, and fails t where text has no such field or where the
-// encoder's quoted value does not unquote.
+// Of is the value of the field key in text: the rest of the first line that begins `key: `,
+// unquoted where it is a quoted string. It fails t where text has no such line, or where the value
+// begins with a quote and is no quoted string.
 func Of(t testing.TB, text, key string) string {
 	t.Helper()
-	value, err := Read(text, key)
-	if err != nil {
-		t.Fatalf("%v:\n%s", err, text)
-	}
-	return value
-}
-
-// Read is the value of the field key in text: the rest of the first line that begins `key: `,
-// unquoted where it is a quoted string. It fails where text has no such line, or where the value
-// begins with a quote and is no quoted string.
-func Read(text, key string) (string, error) {
 	for line := range strings.SplitSeq(text, "\n") {
 		value, ok := strings.CutPrefix(line, key+": ")
 		if !ok {
@@ -34,16 +23,17 @@ func Read(text, key string) (string, error) {
 		}
 		unquoted, err := unquote(value)
 		if err != nil {
-			return "", fmt.Errorf("the text gives %s as %s, which is no quoted string: %w", key, value, err)
+			t.Fatalf("the text gives %s as %s, which is no quoted string: %v:\n%s", key, value, err, text)
 		}
-		return unquoted, nil
+		return unquoted
 	}
-	return "", fmt.Errorf("the text gives no %s field", key)
+	t.Fatalf("the text gives no %s field:\n%s", key, text)
+	return ""
 }
 
 // Fields is every field of text by its key, for a test that compares the fields of a text as a
 // whole or reads one that may be absent (the map gives "" for it): each line `key: value`, cut at
-// its first `: `, with the first line of a key standing for it and its value as Read gives it. A
+// its first `: `, with the first line of a key standing for it and its value as Of gives it. A
 // value that opens a quote and is no quoted string as a whole, as an inline list whose first item
 // is quoted is, stays as the encoder wrote it.
 func Fields(text string) map[string]string {

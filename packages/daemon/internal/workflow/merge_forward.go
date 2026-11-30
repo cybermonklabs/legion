@@ -120,7 +120,7 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 // (record.StandsAt), what holds the issue where it is held (holdWord), the base the head
 // conflicts with (none where pr's record holds no base, record.PullRequest.Base), the head, the
 // pull request, why, and the role asked (record.MergeForwardAsker of that phase: the implementer
-// before merging, and in merging the merger, cybermonklabs/legion#4979). A held issue stays in the
+// before merging, and in merging the merger). A held issue stays in the
 // phase its hold came from, where no worker works, so the hold is what makes the notice med for
 // the architect (texts' checksRedUrgency). That the role asked merges the base forward and that the
 // issue stays in its phase is what every checks-red notice says, so the architect's prompt says it

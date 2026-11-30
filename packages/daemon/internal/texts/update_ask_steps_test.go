@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// The update round ask after cybermonklabs/legion#4556 (dispatch://INFRA-4203, done, its spec
+// The update round ask (dispatch://INFRA-4203, done, its spec
 // covered by the person's approval of dispatch://INFRA-3118, whose R1 says "One approval covers the
 // class"). INFRA-4203's R2: "The steps are in the update message (`supervise.UpdateTask`) and in
 // the role prompts' paragraph on update rounds", step 2 being "let each subagent and background job

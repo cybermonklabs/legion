@@ -9,13 +9,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The architect's ruling on test handoff v17 (dispatch://INFRA-3686/comment/e6303092-ce07-478f-b717-ba1b45cc47aa):
-// a phase-finished notice that moves an issue into accepting is med for the architect, whoever
-// finished, since no worker runs there and the architect's sign-off is the next act.
+// A phase-finished notice that moves an issue into accepting is med for the architect, whoever
+// finished (the architect's ruling), since no worker runs there and the architect's sign-off is the
+// next act.
 //
-// Main writes a phase-finished row with no `to` (workflow's noticeFor at f8a5195a: role, phase,
+// Main writes a phase-finished row with no `to` (workflow's noticeFor: role, phase,
 // summary and verdict, and for a worker's own move back a reason "moved back to <phase> by the
-// <role>: ..."), and main's #5161 already lets an owner's plan put acceptance:owner right after the
+// <role>: ..."), and main already lets an owner's plan put acceptance:owner right after the
 // implementer or the tester. So a row main queued for such a move, still undelivered when this
 // release starts (its architect's pod released, the row held for its next session), is delivered by
 // this release. The head reads the urgency from the row's variant alone (noticeUrgency), and a

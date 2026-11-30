@@ -13,7 +13,7 @@ import (
 // migrate through everything before it whatever lands beside it.
 const updateDriftItemsVersion = 20261118101218
 
-// 20261118101218 adds claims.update_drift, the drift an update round was opened for as items
+// 20261118101218_update_drift_items adds claims.update_drift, the drift an update round was opened for as items
 // (supervise.Claim.UpdateDrift), beside its text (claims.update_reasons). Before it, a write of the
 // column is refused: the column is not there. A claim in a round the release before opened reads
 // back after it with its text and no items, which is what that round recorded, so its ask and its

@@ -51,8 +51,9 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 	migrateThrough(t, store, membersOwedVersion-1)
 	// The seed goes through this release's PutIssue, which writes issues.priority, the resolved
 	// priority's three columns and the held start's words, which the waiting line's issue priority
-	// (20261124060500), the P0 start (20261125181828) and the held start's words (20261130180000) add
-	// above this migration. Those are applied with the seed's schema, and Migrate, which decides each
+	// (20261124060500_issue_priority), the P0 start (20261125181828_p0_bound) and the held start's
+	// words (20261130180000_children_wait_words) add above this migration. Those are applied with the
+	// seed's schema, and Migrate, which decides each
 	// migration on its own row, then applies this one; none reads or writes another's column.
 	all, err := migrations.All()
 	if err != nil {

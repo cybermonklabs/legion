@@ -16,7 +16,7 @@ import (
 // through everything before it whatever lands beside it.
 const personWordsVersion = 20261118092930
 
-// 20261118092930 adds the words of a person's acts to the ask's mirror row (root_asks'
+// 20261118092930_person_words adds the words of a person's acts to the ask's mirror row (root_asks'
 // person_answer_words and person_words, record.RootAsk), to the kept decision
 // (parked_decisions.words, record.ParkedDecision.Words), and the person who made the changes
 // request a gate records as told (design_gates.told_changes_by, record.DesignGate.ToldChangesBy).

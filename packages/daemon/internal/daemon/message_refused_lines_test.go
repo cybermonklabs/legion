@@ -19,12 +19,12 @@ import (
 // the words object counted a final line feed as one unit of rest. The lines of white space alone an
 // asker's words open with are no words either: a close whose reason opens with a line break quoted
 // the daemon's lead sentence as the daemon's own line, and one whose first line is a space quoted
-// that space under the architect's name (test handoff v14's notes), and each quotes the
+// that space under the architect's name, and each quotes the
 // architect's words alone, from their first line that holds a character other than white space. And
 // the cut at 200 UTF-16 units could part a character as its writer wrote it, which quotes a
 // character the asker did not write: the cut backs off to the start of that character. It reads
 // the characters on Go's own Unicode tables (unicode.Version) and on the ranges UAX #29 fixes, the
-// architect's rule for test handoff v14's failure 4, and each rule of it holds here: a letter and
+// architect's rule, and each rule of it holds here: a letter and
 // the combining marks after it, a mark of the newest Unicode version Go's tables hold among them,
 // an emoji and its skin-tone modifier, a flag of a subdivision and its tags, the characters a zero
 // width joiner joins, the two regional indicators of a flag (and not the flags after it), the jamo

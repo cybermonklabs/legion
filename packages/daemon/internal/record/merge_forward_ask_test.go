@@ -53,8 +53,7 @@ func TestAMergeForwardNamesTheRoleItAsks(t *testing.T) {
 // The merger's ask is the merge-forward ask's record, with the facts of the implementer's: the
 // pull request, the head that conflicts with the base, the base, that the head conflicts with it,
 // that two reads of GitHub found it so, the phase the issue stays in, why the daemon acted and the
-// branch the merge is pushed to. What
-// the merger's ask said beside them (cybermonklabs/legion#4979) - that the merge and its conflict
+// branch the merge is pushed to. What the merger's ask said beside them - that the merge and its conflict
 // are its own to resolve, and that, once its merge lands, the new head needs no new review and
 // merges once the checks the repository requires pass - is a step its prompt gives
 // (internal/prompts/go/merger.md), so the record holds neither sentence. An ask of the

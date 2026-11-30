@@ -15,8 +15,7 @@ import (
 // reason against the told reason's head, cannot tell the older request from the one the gate
 // records as told: the older request is relayed and kept in place of the newer one. The gate keeps
 // the told request's place in Dispatch's event log (ToldChangesMark) and each notice names the
-// time of its review, so the two are not the same request (INFRA-3686 tester red test, round 23,
-// class of PRRT_kwDORFy7ds67UiZ5).
+// time of its review, so the two are not the same request.
 func TestAnOlderChangesRequestWhoseReasonSharesTheToldReasonsHeadIsReplaced(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"

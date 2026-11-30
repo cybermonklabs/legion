@@ -10,7 +10,7 @@ import (
 
 // A root that waited on a question before any step of its design gate was registered resumes with
 // no gate row (the step stepInQuestion names is unregistered, so its gate is nil). Main's
-// resumeTask (workflow/awaiting_reconcile.go at d46ec4e0) writes no gate sentence for it (`case gate ==
+// resumeTask (workflow/awaiting_reconcile.go) writes no gate sentence for it (`case gate ==
 // nil:`) and ends " Continue." where nothing is with the person: "A person answered your ask ask-q
 // on LEGION-208, or replied in its thread; read it. Continue." INFRA-3686's R2: "a step that a
 // text gives today goes into the reader's prompt where the prompt does not give it".

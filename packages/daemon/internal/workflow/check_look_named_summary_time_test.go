@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Main's wokenBy (workflow/check.go at d46ec4e0) told the look a pending report's wake_at started
+// Main's wokenBy (workflow/check.go) told the look a pending report's wake_at started
 // that it was "woken by the wake named at the last look — <summary>", the summary of that report.
 // INFRA-3686's R1: "A daemon text … that carries words another author wrote (a person, another
 // session, a worker's summary) puts them in a block of their own after its facts, which names the

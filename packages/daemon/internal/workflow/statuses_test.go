@@ -142,7 +142,7 @@ func TestTheCIMessageNamesEachStatus(t *testing.T) {
 
 // R2 (a fact main's builder gave stays a field) and R3 (a CI settlement counts the checks and
 // statuses that passed): main's settlement of a head on which no check ran said so, "CI settled at
-// <head> reporting no check", beside the head's statuses (review.go's settledChecks at f8a5195a).
+// <head> reporting no check", beside the head's statuses (review.go's settledChecks).
 // Every text that tallies a head's CI counts its checks and its commit statuses apart, so a head
 // with no check run and three successful statuses reads passed: 0, with no check named, and
 // passed_statuses: 3, never the passed: 3 of three checks that passed. The settlement is told to
@@ -217,16 +217,16 @@ func stuckApprovedRound(t *testing.T, pool *pgxpool.Pool) (texts.ApprovedRoundSt
 func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
 	t.Parallel()
 	const earlier = "0000000000000000000000000000000000000abc"
-	// stuckNames holds the one review-stuck notice and the reviewer's approved-round-stuck message
-	// to the statuses that did not pass, statuses, the checks that passed, passed, and the
-	// statuses that passed, passedStatuses.
-	stuckNames := func(t *testing.T, pool *pgxpool.Pool, passed, passedStatuses int, statuses ...texts.StatusState) {
+	// stuckNames holds the one review-stuck notice, which names head, and the reviewer's
+	// approved-round-stuck message to the statuses that did not pass, statuses, the checks that
+	// passed, passed, and the statuses that passed, passedStatuses.
+	stuckNames := func(t *testing.T, pool *pgxpool.Pool, head string, passed, passedStatuses int, statuses ...texts.StatusState) {
 		t.Helper()
 		told := reviewStuckNotices(t, pool)
-		if len(told) != 1 || told[0].Passed == nil || *told[0].Passed != passed || told[0].PassedStatuses != passedStatuses ||
+		if len(told) != 1 || told[0].Head != head || told[0].Passed == nil || *told[0].Passed != passed || told[0].PassedStatuses != passedStatuses ||
 			len(told[0].NotPassed) != 0 || !reflect.DeepEqual(told[0].NotPassedStatuses, statuses) {
-			t.Fatalf("review-stuck notices %+v, want one naming the statuses %+v that did not pass and counting %d checks and %d statuses that passed",
-				told, statuses, passed, passedStatuses)
+			t.Fatalf("review-stuck notices %+v, want one naming the head %s and the statuses %+v that did not pass and counting %d checks and %d statuses that passed",
+				told, head, statuses, passed, passedStatuses)
 		}
 		message, found := stuckApprovedRound(t, pool)
 		if !found || message.Passed != passed || message.PassedStatuses != passedStatuses || len(message.NotPassed) != 0 ||
@@ -243,7 +243,7 @@ func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
 			status("deploy", "success", 1), status("ci", "failure", 1)))
 		apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
 			HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)})
-		stuckNames(t, pool, 1, 1, red("ci", "failure"))
+		stuckNames(t, pool, headOne, 1, 1, red("ci", "failure"))
 	})
 	t.Run("a new head whose settlement names none", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -260,7 +260,7 @@ func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
 			HeadSHA: headTwo, Author: testReviewApp, Body: reviewBody("ship it", headTwo)})
 		apply("behind", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headTwo,
 			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateBehind})
-		stuckNames(t, pool, 1, 0)
+		stuckNames(t, pool, headTwo, 1, 0)
 	})
 	t.Run("a list an earlier release left beside its checked head", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -273,7 +273,7 @@ func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
 		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 		apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
 			HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)})
-		stuckNames(t, pool, 1, 0)
+		stuckNames(t, pool, headOne, 1, 0)
 	})
 }
 

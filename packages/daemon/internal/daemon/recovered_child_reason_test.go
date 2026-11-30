@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
-// Main's recovered-unrecorded notice (daemon/repositories.go:tellReleaseWaits at d46ec4e0) named a
+// Main's recovered-unrecorded notice (daemon/repositories.go:tellReleaseWaits) named a
 // child whose parent is recorded now as "%s (its parent %s is recorded now: release %s again)",
 // and gave no cause. A todo child that a release left to the recovery of its own unread
 // repository (api's enterOnUnreadRepository) was todo already, so the release wrote nothing, and

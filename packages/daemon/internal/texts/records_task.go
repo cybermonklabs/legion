@@ -225,8 +225,8 @@ type PhaseResumeRecord struct {
 // the review asks for no revision now. A step that an ancestor's approval opened and that stands
 // open on another ancestor's approval now, because a registration on another basis came between
 // the answer and the send, keeps Basis opened and the approval that opened it in BasisDocument and
-// BasisVersion, and says that it stands on another (StandingBasis) with that approval's document
-// (StandingDocument) and version (StandingVersion).
+// BasisVersion, and names the approval it stands on now (StandingDocument, with its version in
+// StandingVersion), which is what says that it stands open on another approval.
 //
 // The gate of the step in question now, wherever that step has a gate, whatever the act: its
 // document as a dispatch:// link (Document), its latest version, whether it is open, and whether
@@ -277,7 +277,6 @@ type RootResumeRecord struct {
 	BasisDocument       string    `json:"basis_document,omitempty"`
 	BasisVersion        int       `json:"basis_version,omitempty"`
 	BasisAsk            string    `json:"basis_ask,omitempty"`
-	StandingBasis       bool      `json:"standing_basis,omitempty"`
 	StandingDocument    string    `json:"standing_document,omitempty"`
 	StandingVersion     int       `json:"standing_version,omitempty"`
 	BasisEnded          []string  `json:"basis_ended,omitempty"`

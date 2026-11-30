@@ -16,7 +16,7 @@ import (
 // can migrate through everything before it whatever lands beside it.
 const productionCheckReportedAtVersion = 20261122011615
 
-// 20261122011615 adds production_checks.reported_at, when the daemon recorded the check's latest
+// 20261122011615_production_check_reported_at adds production_checks.reported_at, when the daemon recorded the check's latest
 // pending report (record.ProductionCheck.ReportedAt). Before it, a write of the column is refused:
 // the column is not there. A check the release before recorded, with a pending report's wake
 // standing, reads back after it with every field it held and no report's time, so the look that

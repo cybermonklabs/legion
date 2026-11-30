@@ -8,7 +8,7 @@ import (
 
 // An operator's task (`legion claims deliver --task`) is the operator's own words, which no record
 // drew. Taken back from a turn its process could not finish, it is sent again behind the cut-turn
-// note, and main's Delivery.message (supervise/delivery.go at 8966cf45^2) joins the two as
+// note, and main's Delivery.message (supervise/delivery.go) joins the two as
 // `prefix + text`: the note, then the task word for word. This change joins them by texts.InFront,
 // whose rule, as its handoff states it, is that "an undrawn text (an operator's task) is joined as
 // it is", and the note stays word for word too. An operator's words can hold lines of the form a

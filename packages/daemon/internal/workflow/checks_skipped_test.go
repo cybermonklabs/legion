@@ -41,9 +41,9 @@ func concluded(check, conclusion string) texts.CheckConclusion {
 // names each of them in its list of skipped checks (skipped), never among the checks that passed,
 // and counts the checks that ran and passed - build and lint, which GitHub concluded success, and
 // advice, which it concluded neutral (dispatch://INFRA-4135 R1, and its plan's forward-merge rule
-// for dispatch://INFRA-3686's records). The seven are the ones GitHub concluded skipped at
-// cybermonklabs/legion#3981's head fb63391ff0d3 (`gh api --paginate
-// "repos/cybermonklabs/legion/commits/fb63391ff0d3/check-runs?filter=latest&per_page=100"`). The
+// for dispatch://INFRA-3686's records). The seven are the ones GitHub concluded skipped at the head
+// of a pull request of this repository (`gh api --paginate
+// "repos/cybermonklabs/legion/commits/<head>/check-runs?filter=latest&per_page=100"`). The
 // settlement is the one the decoder reads from the listener's: the seven in its skipped group,
 // and each run with its word.
 func TestASettlementNamesAHeldBackSuiteSkipped(t *testing.T) {
@@ -512,10 +512,10 @@ func TestTheStuckNoticeNamesASkippedCheckSkipped(t *testing.T) {
 	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
 		HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)})
 	told := reviewStuckNotices(t, pool)
-	if len(told) != 1 || told[0].MergeState != string(record.MergeStateBehind) || !slices.Equal(told[0].Skipped, []string{"envoy-go"}) ||
+	if len(told) != 1 || told[0].Head != headOne || told[0].MergeState != string(record.MergeStateBehind) || !slices.Equal(told[0].Skipped, []string{"envoy-go"}) ||
 		len(told[0].NotPassed) != 0 || len(told[0].NotPassedStatuses) != 0 || told[0].Passed == nil || *told[0].Passed != 1 ||
 		told[0].PassedStatuses != 1 {
-		t.Fatalf("review-stuck notices %+v, want one of the behind head naming envoy-go skipped, nothing not passed, 1 check and 1 status passed", told)
+		t.Fatalf("review-stuck notices %+v, want one of the behind head %s naming envoy-go skipped, nothing not passed, 1 check and 1 status passed", told, headOne)
 	}
 	message, found := stuckApprovedRound(t, pool)
 	if !found || !slices.Equal(message.Skipped, []string{"envoy-go"}) || len(message.NotPassed) != 0 || len(message.NotPassedStatuses) != 0 ||

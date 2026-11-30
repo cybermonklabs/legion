@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Main's resumeTask (workflow/awaiting_reconcile.go at d46ec4e0) ends every resume that its last
+// Main's resumeTask (workflow/awaiting_reconcile.go) ends every resume that its last
 // switch sends to `default` with " Continue.": nothing still with the person, and the gate in
 // question absent (`case gate == nil`), open, or closed under a design gate that is not armed. It
 // writes " Continue." after " Waiting on you: %s; read each thread and reply." as well, since that
@@ -60,7 +60,7 @@ func TestARootResumeThatMainEndedWithContinueListsNothingWithThePersonAndNamesAC
 	}
 }
 
-// Main's resumeTask (workflow/awaiting_reconcile.go at d46ec4e0) gives the step to register the
+// Main's resumeTask (workflow/awaiting_reconcile.go) gives the step to register the
 // document at its current version only where the gate in question is closed and not armed: its
 // gate switch writes
 //
@@ -90,7 +90,7 @@ func TestAResumeOfAnOpenGateThatIsNotArmedNamesTheGateOpenAndNotArmed(t *testing
 	}
 }
 
-// Main's resumeTask (workflow/awaiting_reconcile.go at d46ec4e0) says of an approval that answered
+// Main's resumeTask (workflow/awaiting_reconcile.go) says of an approval that answered
 // the wait whether a person approved, from armed alone, whatever gate the step in question holds:
 //
 //	case armed && gateOff: "The design gate on %s was off when your wait was answered, so no person approved your %s %s then; …"

@@ -769,13 +769,12 @@ func atPath(payload any, path string) any {
 	return value
 }
 
-// mainNotice is main's record.Notice at b4a566cb (packages/daemon/internal/record/outbox.go), with
+// mainNotice is main's record.Notice (packages/daemon/internal/record/outbox.go), with
 // its nested types, field for field and tag for tag: the JSON shape that each of its keys keeps.
-// Pause is the key main added at c7e1cbd5, the account of a project-paused or project-resumed
-// notice, and Count and GiveUps the two main added at 40b01992, the count and the names of an
-// intake-gave-up notice, and OwnerStep the key main added at 2099ee27f, the run an owner-step notice
-// tells, and CatchUp's Relaunch the key main added at da1b3f82, the sentence of what the
-// architect's last process ended, each in main's shape.
+// Pause is the account of a project-paused or project-resumed notice, Count and GiveUps are the
+// count and the names of an intake-gave-up notice, OwnerStep is the run an owner-step notice
+// tells, and CatchUp's Relaunch is the sentence of what the architect's last process ended, each
+// in main's shape.
 type mainNotice struct {
 	Kind             string             `json:"kind"`
 	Role             claim.Role         `json:"role,omitempty"`

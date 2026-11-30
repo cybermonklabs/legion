@@ -1475,7 +1475,7 @@ func keptDecisions(kept []byte) []byte {
 	return kept
 }
 
-// updateDriftRecord is what claims.update_drift holds (migration 20261118101218): the items of an
+// updateDriftRecord is what claims.update_drift holds (migration 20261118101218_update_drift_items): the items of an
 // update round's drift (supervise.Claim.UpdateDrift) and the round they were recorded for.
 type updateDriftRecord struct {
 	Round string              `json:"round"`

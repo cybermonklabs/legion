@@ -10,12 +10,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// Main's endLook (workflow/check.go at d46ec4e0) queues the retry of a look nobody reported as a
+// Main's endLook (workflow/check.go) queues the retry of a look nobody reported as a
 // check_wake row whose reason is "the retry of a look nobody reported: "+cause, and main's tester
-// prompt (go/tester.md at d46ec4e0) told such a look apart from the tester's own wake by that
+// prompt (go/tester.md) told such a look apart from the tester's own wake by that
 // reason: "for a look your own `wake_at` started, the reason being the summary you sent, or for
 // the retry of a look nobody reported, the reason being that retry's sentence".
 //
@@ -86,12 +87,7 @@ func TestAnEarlierReleasesRetryRowRunAfterTheLateReportsWakeStaysARetry(t *testi
 		t.Fatalf("the start row = %+v, want look 2 handed to the tester", start)
 	}
 	t.Logf("the look's task:\n%s", start.Task)
-	fields := map[string]string{}
-	for line := range strings.SplitSeq(start.Task, "\n") {
-		if key, value, ok := strings.Cut(line, ": "); ok {
-			fields[key] = value
-		}
-	}
+	fields := testfield.Fields(start.Task)
 	if fields["woken_by"] != "retry" || fields["retry_of"] != "look bound" {
 		t.Errorf("the look the earlier release's retry row started is woken_by %q with retry_of %q, want retry, naming look bound as why: "+
 			"the row came due at %s, before the late report's wake_at %s, and ran after it",

@@ -72,7 +72,7 @@ func storeBeforeTheReviewedHead(t *testing.T) (*store.Store, *pgxpool.Pool) {
 // and this release sends a stored task as it was stored (record.SuperviseRequest.RoundNamed), so
 // the migration that adds the reviewed commit appends the round's two sentences to each task a
 // reviewer's row stores: the commit `none`, since the new column is empty on every row, and the
-// row's entry. The migration is the release that shipped it, cybermonklabs/legion#4328, and
+// row's entry. The migration is the release that shipped it, and
 // writes the sentences after a space, as that release's namingTheReviewRound did: a stored task of
 // that age is prose, where the space form is the one its reader reads. A task this release writes
 // puts them on a line of their own (reviewround.Ending). A reviewer's row that stores no task and

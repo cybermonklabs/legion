@@ -20,6 +20,10 @@ import (
 // sent changes nothing. A task that opens with the prose line of an earlier release but holds no
 // line break is sent as it was kept.
 //
+// A task that opens with the prose line and a line break before its continue line, as every task
+// the release before this one kept still does, is written again the same way, from byte 0 to its
+// first line break (workingCopyLine), whatever the directory holds.
+//
 // A task an earlier release composed holds the line after its continue line and a space, and
 // nothing but the directory marks where such a line ends. A send writes it again whole where the
 // directories hold no full stop followed by a space, and sends it as it was kept where the
@@ -32,6 +36,8 @@ func TestASendWritesTheWorkingCopyFieldsUpToTheirLineBreak(t *testing.T) {
 		fullStopRoot = "/srv/legion v2. state/"
 		continueRoot = "/srv/x. Continue root. Issue: LEGION-208. Phase: reviewing. y/"
 		resume       = " Resume the existing phase work."
+		// afterTheLine is what follows the prose working copy line in a task that opens with it.
+		afterTheLine = "\nContinue root. Issue: LEGION-208. Phase: reviewing."
 	)
 	type dir = func(key string, repo ghrepo.Repository) string
 	under := func(root string) dir {
@@ -94,6 +100,21 @@ func TestASendWritesTheWorkingCopyFieldsUpToTheirLineBreak(t *testing.T) {
 		{name: "a task that opens with the prose line and holds no line break", prose: true,
 			kept:     line(under(plainRoot), left) + " Continue root. Issue: LEGION-208. Phase: reviewing." + resume,
 			composed: line(under(plainRoot), left), send: under(plainRoot), asKept: true},
+		{name: "a task that opens with the prose line, whose directory holds a full stop, a space and the words of a continue line", prose: true,
+			kept:     line(under(continueRoot), left) + afterTheLine,
+			composed: line(under(continueRoot), left), send: under(continueRoot)},
+		{name: "a task that opens with the prose line, whose directory holds a full stop and a space, with news after it", prose: true,
+			kept:     line(under(fullStopRoot), left) + afterTheLine + "\n\nThe approved spec moved from version 4 to 5.",
+			composed: line(under(fullStopRoot), left), send: under(fullStopRoot)},
+		{name: "a task that opens with the prose line, whose directory ends with a full stop, so its own stands right before the line break", prose: true,
+			kept:     line(endsWithAFullStop, left) + afterTheLine + " Reason: the reviewer asked again.",
+			composed: line(endsWithAFullStop, left), send: endsWithAFullStop},
+		{name: "a task that opens with the prose line, sent by a runtime whose directories changed since", prose: true,
+			kept:     line(under(fullStopRoot), left) + afterTheLine,
+			composed: line(under(fullStopRoot), left), send: under(plainRoot)},
+		{name: "a task that opens with the prose line of the branch alone, sent where the runtime names a directory", prose: true,
+			kept:     line(nil, left) + afterTheLine,
+			composed: line(nil, left), send: under(fullStopRoot)},
 		{name: "a task an earlier release composed, whose new directory holds a full stop and a space", prose: true,
 			kept:     earlierOpening + line(under(plainRoot), left) + resume,
 			composed: line(under(plainRoot), left), at: len(earlierOpening), send: under(fullStopRoot), asKept: true},

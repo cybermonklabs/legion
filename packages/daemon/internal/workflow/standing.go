@@ -276,29 +276,21 @@ func earlierWorkingCopy(task, key, opening string) (int, bool) {
 	return start + 1, true
 }
 
-// carriedTaskText is the text of its task's block that a task carries, as the version of the plan
-// gives it: the text of a version an owner gave (record.PlanVersion.Givers), trimmed, and none for
-// a version no owner gave. Version 0 of a default plan holds Legion's text, the same words for
+// CarriedTaskWords is the words of the text of its task's block that a task carries, as the version
+// of the plan gives it: the text of a version an owner gave (record.PlanVersion.Givers), trimmed,
+// named as the block that carries them names them: by the giver the store added last, at the time
+// that giver first gave the version (record.PlanVersion.GivenAt). A version no owner gave carries
+// no words, the zero Words. Version 0 of a default plan holds Legion's text, the same words for
 // every such task, which names its task (defaultTask) and its steps in its fields and is given by
 // no owner, so a run on it carries no text; a later version the owner gave an issue of a group that
 // runs the default steps holds the owner's, which it carries.
-func carriedTaskText(version record.PlanVersion, text string) string {
-	if len(version.Givers()) == 0 {
-		return ""
-	}
-	return strings.TrimSpace(text)
-}
-
-// CarriedTaskWords is the words carriedTaskText gives, as the block that carries them names them:
-// by the giver the store added last (record.PlanVersion.Givers), at the time that giver first gave
-// the version (record.PlanVersion.GivenAt). A version no owner gave carries no words, the zero
-// Words.
 func CarriedTaskWords(version record.PlanVersion, text string) texts.Words {
-	text = carriedTaskText(version, text)
-	if text == "" {
+	givers := version.Givers()
+	text = strings.TrimSpace(text)
+	if len(givers) == 0 || text == "" {
 		return texts.Words{}
 	}
-	words := texts.Words{Text: text, By: string(version.Givers()[0])}
+	words := texts.Words{Text: text, By: string(givers[0])}
 	if !version.GivenAt.IsZero() {
 		words.At = version.GivenAt.UTC()
 	}
@@ -317,31 +309,31 @@ func ownersText(w Walk) *texts.Words {
 }
 
 // WithTaskText is task, a start's task as a store keeps it, with the text of its task's block
-// holding words, the text of the task's block as the plan in force gives it now, with the giver and
-// the time of the version that gives it (CarriedTaskWords), in place of the text it was composed
-// with. It is the one rewrite of a start's task whose task's text a later version of the plan
-// changed while the task ran (plan.RunningChange takes such a version): a task a claim holds,
-// rewritten at its send (the daemon's send-time read of a held task, supervise's Deps.TaskText),
-// which every start task sent after the version passes, the stored task of an owed entry
-// (record.PhaseRow.EntryTask) among them. A task a record drew carries the text in its task_text
-// block (taskTextBlock), added after its last block where the task was composed on text no owner
-// gave (carriedTaskText) and holds none, as every task of a phase worker's plan task does
-// (carriesTaskText), and drawn with the giver and the time words names, as a composing draws it
-// (ownersText); a task an earlier release composed in prose carries it in its owners part
-// (ownersPart), which is written again with today's opening sentence and names no giver or time,
-// so it takes words.Text alone. A task that holds the words already, with the giver and the time,
-// as a task composed after the version does, and a task that holds no such block or part and
-// carries none (HoldsTaskText), are answered as they are, with no copy made.
-func WithTaskText(task string, words texts.Words) string {
-	words.Text = strings.TrimSpace(words.Text)
+// holding text, the text of the task's block as the plan in force gives it now in version, in place
+// of the text it was composed with. It is the one rewrite of a start's task whose task's text a
+// later version of the plan changed while the task ran (plan.RunningChange takes such a version): a
+// task a claim holds, rewritten at its send (the daemon's send-time read of a held task,
+// supervise's Deps.TaskText), which every start task sent after the version passes, the stored task
+// of an owed entry (record.PhaseRow.EntryTask) among them. A task a record drew carries the text in
+// its task_text block (taskTextBlock), added after its last block where the task was composed on
+// text no owner gave (CarriedTaskWords) and holds none, as every task of a phase worker's plan task
+// does (carriesTaskText), and drawn with the giver and the time of the version that gives it
+// (CarriedTaskWords), as a composing draws it (ownersText); a task an earlier release composed in
+// prose carries it in its owners part (ownersPart), which is written again with today's opening
+// sentence and names no giver or time, so it takes the trimmed text alone. A task that holds the
+// words already, with the giver and the time, as a task composed after the version does, and a task
+// that holds no such block or part and carries none (HoldsTaskText), are answered as they are, with
+// no copy made.
+func WithTaskText(task string, version record.PlanVersion, text string) string {
 	if texts.Drawn(task) {
-		return withTaskTextBlock(task, words)
+		return withTaskTextBlock(task, CarriedTaskWords(version, text))
 	}
+	text = strings.TrimSpace(text)
 	before, held, round, ok := ownersPart(task)
-	if !ok || words.Text == held {
+	if !ok || text == held {
 		return task
 	}
-	return before + proseOwnersText(words.Text) + round
+	return before + proseOwnersText(text) + round
 }
 
 // HoldsTaskText says whether task carries, or can carry, the text of its task's block, the text
@@ -404,7 +396,7 @@ func withTaskTextBlock(task string, words texts.Words) string {
 		}
 		tag := block.Tag
 		if block.Words != words.Text {
-			tag = textTag(words.Text, task[:block.Start], task[block.End:])
+			tag = texts.BlockTag(taskTextName, words, task[:block.Start], task[block.End:])
 		}
 		drawn := texts.BlockUnder(tag, words)
 		if task[block.Start:block.End] == drawn {
@@ -417,7 +409,7 @@ func withTaskTextBlock(task string, words texts.Words) string {
 	}
 	body, ending, _ := reviewround.Split(task)
 	at := recordEnd(body)
-	return body[:at] + "\n" + texts.BlockUnder(textTag(words.Text, task), words) + body[at:] + ending
+	return body[:at] + "\n" + texts.BlockUnder(texts.BlockTag(taskTextName, words, task), words) + body[at:] + ending
 }
 
 // recordEnd is where the first record of task, a task a record drew, ends: after its last block,
@@ -428,33 +420,6 @@ func recordEnd(task string) int {
 		return fields
 	}
 	return blocks[len(blocks)-1].End
-}
-
-// textTag is the first of task_text, task_text-1, task_text-2 and on that neither text nor any of
-// rest, the parts of the task the block joins, holds as <tag or </tag, as texts chooses a block's
-// tag, so no line of text closes the block.
-func textTag(text string, rest ...string) string {
-	clash := func(tag string) bool {
-		if holdsTag(text, tag) {
-			return true
-		}
-		for _, part := range rest {
-			if holdsTag(part, tag) {
-				return true
-			}
-		}
-		return false
-	}
-	tag := taskTextName
-	for n := 1; clash(tag); n++ {
-		tag = fmt.Sprintf("%s-%d", taskTextName, n)
-	}
-	return tag
-}
-
-// holdsTag says whether text holds <tag or </tag.
-func holdsTag(text, tag string) bool {
-	return strings.Contains(text, "<"+tag) || strings.Contains(text, "</"+tag)
 }
 
 // ownersOpening is how the owners part of a step's task an earlier release composed in prose

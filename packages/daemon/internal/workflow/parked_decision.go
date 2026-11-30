@@ -122,7 +122,7 @@ func keptOwed(ctx context.Context, tx pgx.Tx, store record.Store, steps []record
 		return nil, nil, err
 	}
 	kept, _ := keptStanding(gates, steps, tree, owed)
-	if len(kept.Decisions) == 0 && kept.Approved == 0 {
+	if kept.Empty() {
 		return nil, gates, nil
 	}
 	return &kept, gates, nil
@@ -190,7 +190,7 @@ func ForgetSuperseded(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 	if keptApprovalStands(gates, steps, tree, owed.KeptApproval) && record.GateOpen(gates[tree][owed.Step.OrSpec()]) {
 		spent.KeptApproval = owed.KeptApproval
 	}
-	if len(spent.Decisions) > 0 || spent.Approved > 0 {
+	if !spent.Empty() {
 		if err := store.ForgetKeptDecisions(ctx, tx, tree, spent, 0); err != nil {
 			return nil, err
 		}
@@ -209,7 +209,7 @@ func ForgetSuperseded(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 // (CatchUpKept).
 func KeptDecisionsTask(gates KeptGates, steps []record.DesignStep, tree string, owed record.KeptDecisions) (string, record.KeptDecisions) {
 	kept, _ := keptStanding(gates, steps, tree, owed)
-	if len(kept.Decisions) == 0 && kept.Approved == 0 {
+	if kept.Empty() {
 		return "", kept
 	}
 	task := KeptDecisionsOf(tree, kept)
@@ -233,7 +233,7 @@ func KeptDecisionsTask(gates KeptGates, steps []record.DesignStep, tree string, 
 func CatchUpKept(gates KeptGates, steps []record.DesignStep, tree string, owed record.KeptDecisions,
 	words map[string]texts.WordsMeta) (*record.KeptDecisions, map[string]texts.WordsMeta) {
 	kept, places := keptStanding(gates, steps, tree, owed)
-	if len(kept.Decisions) == 0 && kept.Approved == 0 {
+	if kept.Empty() {
 		return nil, nil
 	}
 	var told map[string]texts.WordsMeta

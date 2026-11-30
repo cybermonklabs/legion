@@ -13,9 +13,7 @@ import (
 )
 
 // goldenStep is one step this change took out of a daemon text, for one set of its readers: the
-// kind, main's sentence as the Go literal of its builder at b4a566cb, or at 237f31c7, 724196ef,
-// c7e1cbd5, 3d2dddd0, 6d50ef31, a4cd4949, 5f2bf9af, d46ec4e0, c03d3afe, b537812f, 2f7ee6dc,
-// 054cd5ca, 74cb6855, 7cb1f229, 7df64124, f8a5195a, 40b01992, 1e54a54b, 5d64e1b7, b32d942f, 1cc898294, c296381d4, 73fb109d or 2099ee27f for a sentence main wrote since (a format verb, %s, %[1]s or %d, and …
+// kind, main's sentence as the Go literal of its builder, with a format verb (%s, %[1]s or %d, and …
 // stand for any text), and the readers.
 type goldenStep struct {
 	kind     texts.Kind
@@ -29,7 +27,7 @@ type goldenStep struct {
 // a step out of all the same.
 const goldenTurnEnded texts.Kind = "turn ended"
 
-// goldenWorkspaceAfterRelease is main's account of a workspace after an idle release at 5d64e1b7,
+// goldenWorkspaceAfterRelease is main's account of a workspace after an idle release,
 // the one line of its data file workflow/workspace-after-release.txt without the line's newline,
 // which its wake task said (workflow/wake.go:WakeTask) and its plugin's workspace recreated notice
 // said too (packages/pi-shared/src/workspace-recreated.ts).
@@ -77,9 +75,9 @@ var goldenSteps = []goldenStep{
 	{texts.CheckLook, "At that report the daemon stops this process and keeps this session, and your next look resumes it with a task naming the summary you gave as what woke it.", "implementer"},
 	{texts.CheckLook, " Wait for nothing in this session: end the turn with the report.", "tester"},
 	{texts.CheckLook, " Wait for nothing in this session: end the turn with the report.", "implementer"},
-	// This sentence is main's, the tail of the look-id line of #5894 (intake/facts.go:LookIDLine at
-	// 1cc898294, "This look has the look id `<id>`. Your report gives check_opened_at and look_id from
-	// this task."); the report's step in the look task itself is the row of 1cc898294 below.
+	// This sentence is main's, the tail of the look-id line (intake/facts.go:LookIDLine,
+	// "This look has the look id `<id>`. Your report gives check_opened_at and look_id from
+	// this task."); the report's step in the look task itself is the row below.
 	{texts.CheckLook, "Your report gives check_opened_at and look_id from this task.", "tester, implementer"},
 	{texts.RootResume, "Your ask %s on %s was retracted when its decision block left the spec, so no person will answer it. Read the spec as it stands; if you still need the decision, ask again.", "architect (root)"},
 	{texts.RootResume, "Your ask %s on %s was closed by %s, so no person will answer it. Read its thread; if you still need the decision, ask again.", "architect (root)"},
@@ -107,7 +105,7 @@ var goldenSteps = []goldenStep{
 	{texts.ArchitectStart, " Decompose nothing anew.", "architect (root)"},
 	{texts.ArchitectStart, "Re-admission cleared the old generation and its design gate with it. ", "architect (root)"},
 	{texts.ArchitectStart, " Its pull request has merged, so the daemon starts no worker for that phase, and the root stands there until the rest of its tree has left the workflow, when the daemon closes it.", "architect (root)"},
-	// Main's wake after a release at 5d64e1b7 (workflow/wake.go:WakeTask, "..." +
+	// Main's wake after a release (workflow/wake.go:WakeTask, "..." +
 	// WorkspaceAfterRelease + " Your session is as you left it. "), whose middle is main's data
 	// file (goldenWorkspaceAfterRelease).
 	{texts.PodWake, "Your issue's pod had been released while it was idle, and this wake brought it back. %s Your session is as you left it. ", "planner, implementer, tester, reviewer, merger"},
@@ -128,7 +126,7 @@ var goldenSteps = []goldenStep{
 	{texts.PodWake, ". Nothing else asked for you, so take up your phase where you left it.", "planner, implementer, tester, reviewer, merger"},
 	{texts.PodWake, "Your project was paused, and its pause stopped your session. This wake started it again. Your pod, your workspace and any work you had not pushed are as you left them. ", "planner, implementer, tester, reviewer, merger"},
 	{texts.PodWake, "Your project was paused, and its pause stopped your session. This wake started it again. Your pod, your workspace and any work you had not pushed are as you left them. ", "architect"},
-	// Main's message of a declined idle release at 5d64e1b7 (daemon/outbox.go:declineMessage),
+	// Main's message of a declined idle release (daemon/outbox.go:declineMessage),
 	// told to the role the release's check read the workspace through: any role of the issue pod.
 	{texts.IdleReleaseDeclined, "The idle release does not take a pod whose workspace holds such work, so the pod stays and the release waits for your push. The daemon does not push for you.", "planner, implementer, tester, reviewer, merger"},
 	{texts.IdleReleaseDeclined, "The idle release does not take a pod whose workspace holds such work, so the pod stays and the release waits for your push. The daemon does not push for you.", "architect"},
@@ -554,8 +552,8 @@ var goldenSteps = []goldenStep{
 	{texts.PlanNotTaken, "%s is in the variant %s of the experiment %s, whose issues run the project's default steps.", "architect"},
 	{texts.RetroHeld, "A parent is accepted only once no issue beneath it is still in the workflow.", "architect"},
 	{texts.RetroHeld, "Run each one to done, or end it; Legion starts the retro when the last one leaves.", "architect"},
-	// The steps of main's texts at f8a5195a that the first review round found without a row
-	// (PRRT_kwDORFy7ds67LANQ): the look task's wake_at, its defect steps and its report step
+	// The steps of main's texts that a row of its own names: the look task's wake_at, its defect steps
+	// and its report step
 	// (workflow/check.go:checkTask), the update ask's turn (supervise/table.go:UpdateTask), the
 	// relaunch's continue for the controller (supervise/relaunch.go:relaunchSentence), the provider
 	// error's cause for the architect and the controller (supervise/providererror.go:providerErrorTask),
@@ -584,8 +582,7 @@ var goldenSteps = []goldenStep{
 	{texts.RootResume, " Your %s is approved at version %d and the design gate is open: %s, so act on it as on design-approved.", "architect (root)"},
 	{texts.ArchitectStart, " register that spec%s at its current version, which opens the design gate with no approval.", "architect (root)"},
 	{goldenTurnEnded, "Nothing else was touched. Decide whether that call is still worth making, and go on with your work.", "controller"},
-	// The rest of main's start task (workflow/architect_start.go at b4a566cb, whose literals stand
-	// unchanged at 016962aa). The tester found its steps without a row: writeFreshTree's spec and
+	// The rest of main's start task (workflow/architect_start.go). Each of its steps has a row here: writeFreshTree's spec and
 	// decomposition, writeCarriedPhase's resume, writeGateStanding's carry and take-up (its two
 	// literals joined), writeGateOpen's take-up, and writeGateAsk's approval and registration for
 	// one gated document and for several. Its other prose literals had no row either: the label
@@ -625,7 +622,7 @@ var goldenSteps = []goldenStep{
 	{texts.ArchitectStart, "its %s is registered at version %d and a person has asked for changes to it", "architect (root)"},
 	{texts.ArchitectStart, "its %s is registered at version %d and no person has answered it", "architect (root)"},
 	// The sentences of the texts main wrote since, each of which this change made a record of its
-	// kind (b32d942f). The wait on children (workflow/awaiting_children.go:awaitingChildrenNotice,
+	// kind. The wait on children (workflow/awaiting_children.go:awaitingChildrenNotice,
 	// ReturnFromChildren, returnTask, mergedChildren): the rules for ending a child stay word for
 	// word (record.EndChildRule), so the row of ChildrenFirst names them and no row repeats them.
 	{texts.AwaitingChildren, "is in awaiting_children, holding the start of %s: %s. No phase of %s starts while Dispatch shows an open child under it: %s.", "architect"},
@@ -685,7 +682,7 @@ var goldenSteps = []goldenStep{
 	{texts.HookPromptUndelivered, "Legion hook %s's prompt to the %s of %s was not delivered, because %s. ", "architect"},
 	{texts.HookPromptUndelivered, "A message on %s names it with its words, with every other prompt to the %s that ends undelivered before that message posts at %s. ", "architect"},
 	{texts.HookPromptUndelivered, "Give the words to the %s another way if its round still needs them.", "architect"},
-	// The keeps and takes of a pod (daemon/podkeep.go and workspace_check.go at b32d942f:
+	// The keeps and takes of a pod (daemon/podkeep.go and workspace_check.go:
 	// keptMessage, roundKeptMessage, podKeptMessage, workspaceTakenMessage, launchTakenMessage,
 	// readFound, workSentences; daemon/podupdate.go: pushedWorkMessage, keptDiskMessage,
 	// roundOpenedFor), each of which is the fields of its record now.
@@ -758,20 +755,18 @@ var goldenSteps = []goldenStep{
 	{texts.ClaimWriteRefused, "The daemon put the claim back to the row in the store, and it asks the agent for its state. ", "architect, controller"},
 	{texts.ClaimWriteRefused, "Architect: act only if the role stays stuck for more than one probe interval (probe_interval_seconds). Then send the claim and this notice to the controller. ", "architect"},
 	{texts.ClaimWriteRefused, "Controller: treat this as a defect of the daemon. In the daemon's log, find the lines %s and %s for this claim. File the defect with the claim, the SQLSTATE and the constraint.", "controller"},
-	// The sentences of main's texts since f33e1b13 that the merges of main took out, at b32d942f
-	// unless a row names the commit that wrote it (the first review of round 6, 4742257323), for
-	// each reader whose prompt gives the step: the root's resume on an ancestor's approval
-	// (workflow/awaiting_reconcile.go:resumeTask, :891, :895, :904, :965-967), the kept decisions
-	// (workflow/parked_decision.go:KeptDecisionsTask, :238-239), the look task's report
-	// (workflow/check.go:checkTask, :156, :163, and at 1cc898294 the report's look id), the handoff's
-	// correction (workflow/effects.go:task, :1335, :1340) and the retro after a close
-	// (workflow/retro.go:findingsClause, retroAfterCloseTask, :278-279, :295-296), the round a
-	// person's approval leaves stuck (workflow/review.go:personApprovalUnreadReason, :1460), the
-	// silent worker of an issue that waits on another (workflow/silence.go:workerSilentWaitDid, :98,
-	// workerSilentDid, :235), the children-first notice (workflow/children_first_notice.go:52, :55),
-	// the wake after an idle release that did not finish and the two message wakes
-	// (workflow/wake.go:cancelledWakePreamble, :208-209, WakeTask, :276-288) and the stall backstop's
-	// parked launch (daemon/stallbackstop.go:stallBackstopEnds, :511-513).
+	// The sentences of main's texts that the merges of main took out, for each reader whose prompt
+	// gives the step: the root's resume on an ancestor's approval
+	// (workflow/awaiting_reconcile.go:resumeTask), the kept decisions
+	// (workflow/parked_decision.go:KeptDecisionsTask), the look task's report
+	// (workflow/check.go:checkTask, and the report's look id), the handoff's correction
+	// (workflow/effects.go:task) and the retro after a close (workflow/retro.go:findingsClause,
+	// retroAfterCloseTask), the round a person's approval leaves stuck
+	// (workflow/review.go:personApprovalUnreadReason), the silent worker of an issue that waits on
+	// another (workflow/silence.go:workerSilentWaitDid, workerSilentDid), the children-first notice
+	// (workflow/children_first_notice.go), the wake after an idle release that did not finish and
+	// the two message wakes (workflow/wake.go:cancelledWakePreamble, WakeTask) and the stall
+	// backstop's parked launch (daemon/stallbackstop.go:stallBackstopEnds).
 	{texts.RootResume, " Do not request approval of your own %s.", "architect (root)"},
 	{texts.RootResume, " Read that document before you register the %s step again. ", "architect (root)"},
 	{texts.RootResume, "You can register the step on a later version of that document, with register_gate's basis. ", "architect (root)"},

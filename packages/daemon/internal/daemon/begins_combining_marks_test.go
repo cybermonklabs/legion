@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
-// Main's refusedPreview (daemon/outbox.go at d46ec4e0) quoted "the first line of a body a notice
+// Main's refusedPreview (daemon/outbox.go) quoted "the first line of a body a notice
 // quotes, cut to messageRefusedPreview", and its notice said the reason "begins %q". The change
 // cuts the asker's words at 200 UTF-16 units and states its own rule for that cut in the record
 // (texts.MessageRefusedRecord): "Begins holds the first line's head and nothing else, cut where it

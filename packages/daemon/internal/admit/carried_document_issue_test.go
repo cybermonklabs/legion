@@ -23,8 +23,7 @@ import (
 // the copy of its criteria row names none, since the store cannot tell LEGION-208's registration
 // from a copy; the texts name that one from Dispatch where they are sent (workflow's
 // stepDocuments). The carry read the old row's own issue for both before (DocumentOf), which named
-// LEGION-208 for a spec it never held, and a later carry copied that onward (INFRA-3686, test
-// handoff v13's failure 1).
+// LEGION-208 for a spec it never held, and a later carry copied that onward.
 func TestACarryOfACarriedRootsGateNamesTheIssueOfEachDocumentTheStoreHolds(t *testing.T) {
 	pool := migratedPool(t)
 	steps := []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}

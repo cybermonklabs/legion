@@ -150,7 +150,7 @@ func (b *goldenBuild) notices(r goldenRendering) {
 		goldenWant("issue", issue.Key, "role", claim.RoleTester, "phase", issue.Phase, "last_step", r.at(-90), "entry", 4+int64(r.n),
 			"given", 2+int64(r.n)))
 	// The worker of an issue that gave its admission slot back to wait on another issue, found
-	// silent past the wait's bound (workflow's workerSilentWaitDid at b32d942f): no start row.
+	// silent past the wait's bound (workflow's workerSilentWaitDid): no start row.
 	waitSilent := 1500 + r.n
 	b.notice(r, "wait", arch, workflow.WorkerSilentWaitNotice(issue, claim.RoleTester, r.at(-waitSilent), time.Duration(waitSilent)*time.Minute),
 		goldenWant("issue", issue.Key, "role", claim.RoleTester, "phase", issue.Phase, "last_step", r.at(-waitSilent), "sent", texts.SentNone,
@@ -457,8 +457,8 @@ func (b *goldenBuild) notices(r goldenRendering) {
 
 	// checks-red, review-stuck in each cause, status-reasserted, session-lost, session-store-fault.
 	// checks-red, as mergeForward writes it: in a phase a worker holds (low), the implementer asked
-	// in reviewing and the merger in merging, which merges the base forward itself there
-	// (cybermonklabs/legion#4979); of a pull request recorded before the daemon kept the base,
+	// in reviewing and the merger in merging, which merges the base forward itself there;
+	// of a pull request recorded before the daemon kept the base,
 	// which names the head and no base; and of an issue held from testing, by its tester's failed
 	// claim and by its architect's escalation, which no worker holds (med).
 	standing := func(at phase.Phase) record.Issue {
@@ -495,7 +495,7 @@ func (b *goldenBuild) notices(r goldenRendering) {
 		goldenWant("issue", issue.Key, "role", claim.RoleReviewer, "phase", phase.Reviewing, "cause", texts.CauseApprovedOtherCode,
 			"pull_request", stuckRef, "head", stuck.HeadSHA, "approved_head", approvedHead))
 	// A person's approval of a head, which the reviewer has not read: it completed its round at
-	// another head, or at none (workflow's personApprovalUnreadReason at b32d942f).
+	// another head, or at none (workflow's personApprovalUnreadReason).
 	byPerson := workflow.ReviewStuckNotice(issue.Key, stuck, texts.CauseApprovedOtherCode, texts.StuckByCompletion, topic, approvedHead, "")
 	byPerson.ApprovedByPerson, byPerson.CompletedAt = true, []string{r.sha("stuck/completed"), texts.CompletedAtNone}[r.n-1]
 	b.notice(r, "approved-by-person", arch, byPerson,
@@ -1020,7 +1020,7 @@ func (b *goldenBuild) roleMessages(r goldenRendering) {
 	// The messages of a merge forward, as workflow's mergeForward, holdMerger and
 	// mergeForwardLanded queue them, each published as its step's record: the ask to the
 	// implementer (and one of a pull request recorded before the daemon kept the base, which names
-	// the head and no base), the ask to the merger in merging (cybermonklabs/legion#4979), the hold
+	// the head and no base), the ask to the merger in merging, the hold
 	// to the worker of the phase, the hold to a merger that entered merging while the implementer's
 	// merge had not landed, the landed to that worker, and the review past the review.
 	{
@@ -1111,8 +1111,8 @@ func (b *goldenBuild) roleMessages(r goldenRendering) {
 	}
 }
 
-// catchUps adds the catch-up of a root's architect and of a child's own architect
-// (cybermonklabs/legion#4203), each over a tree of 60 issues (goldenTree), queued by
+// catchUps adds the catch-up of a root's architect and of a child's own architect, each over
+// a tree of 60 issues (goldenTree), queued by
 // workflow.QueueCatchUp over a store that holds the tree (goldenStore).
 func (b *goldenBuild) catchUps(r goldenRendering) {
 	for _, variant := range []string{"root", "child"} {

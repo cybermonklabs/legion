@@ -27,8 +27,8 @@ import (
 // message per role to the roles that decide: the worker holding the issue's phase, the
 // implementer, whose code the checks ran on, and the architect that owns the issue, here the
 // root's, since the issue is the tree's root. In merging the implementer is not told: the merge
-// and what breaks it are the merger's, which asks the implementer when it needs it
-// (cybermonklabs/legion#4979). Each message names each check that did not pass with its
+// and what breaks it are the merger's, which asks the implementer when it needs it. Each message
+// names each check that did not pass with its
 // conclusion, counts the passed ones, and goes at the urgency the settlement's rule gives its
 // reader in that phase. A role named twice - the implementer holding the phase, the architect
 // holding admitted or accepting - is told once, and a phase no worker holds names none. Nothing

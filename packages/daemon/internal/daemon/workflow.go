@@ -1968,7 +1968,7 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 	// hold what it no longer says: the write above forgot or released each row the task named and
 	// this send dropped, but for the row of a kept approval that no longer stands.
 	var kept []byte
-	if len(stays.Decisions) > 0 || stays.Approved != 0 {
+	if !stays.Empty() {
 		var err error
 		if kept, err = keptJSON(&stays); err != nil {
 			return "", nil, nil, fmt.Errorf("encode what the task held for %s still names: %w", c.Token, err)

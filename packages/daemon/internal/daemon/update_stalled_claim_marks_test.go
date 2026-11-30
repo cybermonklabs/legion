@@ -42,7 +42,7 @@ func owedAPauseLaunch(r *podUpdateRig, role claim.Role) bool {
 }
 
 // Main's notice of an operator's hold named the claims the hold is of, and only those
-// (daemon/podupdate.go:operatorHoldReason at d46ec4e0, over heldByOperator: "An operator
+// (daemon/podupdate.go:operatorHoldReason, over heldByOperator: "An operator
 // suspended %s. The daemon does not replace the pod until the operator resumes each of them.").
 // heldByOperator counts a claim only where the round asks it (roundAsks), and the round asks no
 // claim that left the round's pod (supervise's Claim.LeftPodRound). R8 of dispatch://INFRA-3686:
@@ -90,7 +90,7 @@ func TestTheOperatorsHoldOverARoundEndsWhenTheClaimsThatHoldTheRoundAreResumed(t
 }
 
 // An update-stalled notice is told only past the round's bound, and past it no answer holds the
-// round (main's daemon/podupdate.go:tellLateRound at d46ec4e0: "past the bound no answer holds
+// round (main's daemon/podupdate.go:tellLateRound: "past the bound no answer holds
 // the round, so the list says what each role said rather than whom the round waits for";
 // roundPodEnds: "Past the bound only the first two hold the pod"). R2 of dispatch://INFRA-3686:
 // the fields are "the state that the reader acts on that its event has"; the notice marks a claim

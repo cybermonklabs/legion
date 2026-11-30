@@ -8,9 +8,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
-// goldenMainFacts is, for each kind, the facts its builder on main (b4a566cb) put in its text:
+// goldenMainFacts is, for each kind, the facts its builder on main put in its text:
 // each id, reference, version, commit, phase and gate state, with the builder each was read from
-// (packages/daemon/internal/ at that commit, or at a later commit of main the row names). A sample
+// (packages/daemon/internal/ at the commit its row names). A sample
 // of the kind must carry each with the value the test gave the builder (goldenFactsOf.problems); a
 // Dispatch item among them is a dispatch:// link. Where main named a pull request by its number
 // alone, the sample names it owner/name#n.
@@ -523,14 +523,14 @@ var goldenMainFacts = []goldenFactsOf{
 }
 
 // goldenStatusKeys is where a sample of a head's CI names the commit statuses that did not pass
-// (cybermonklabs/legion#4299): their count, and the first with its state. main's text at
-// 1cb6615c names every status with its state; the record names those in state failure or error
+// (commit statuses): their count, and the first with its state. main's text
+// names every status with its state; the record names those in state failure or error
 // and counts the others apart from the checks that passed (passed_statuses beside passed).
 var goldenStatusKeys = []string{"not_passed_statuses#", "not_passed_statuses[0].context", "not_passed_statuses[0].state", "passed", "passed_statuses"}
 
 // goldenSkippedKeys is where a sample of a head's CI names the checks GitHub skipped
 // (dispatch://INFRA-4135's R1): their count, the first, and the field that says once that a
-// skipped check ran nothing on the head. main's text at 6d50ef31 names each check by GitHub's
+// skipped check ran nothing on the head. main's text names each check by GitHub's
 // word, a skipped one skipped, and says once that a skipped check ran nothing on this head; the
 // record names the skipped checks in a list of their own, apart from the checks that did not pass
 // and from the count of those that passed, under the key skipped, and says the rest in a field of
@@ -538,7 +538,7 @@ var goldenStatusKeys = []string{"not_passed_statuses#", "not_passed_statuses[0].
 var goldenSkippedKeys = []string{"skipped#", "skipped[0]", "each_skipped_check"}
 
 // goldenCutTurnNote is the cut-turn note of a task taken back, word for word as main's
-// interruptedTask wrote it (supervise/delivery.go and relaunch.go's relaunchSentence at b4a566cb,
+// interruptedTask wrote it (supervise/delivery.go and relaunch.go's relaunchSentence,
 // with a record of a turn and the task's turn cut off, no background work named and no report).
 func goldenCutTurnNote(cause string) string {
 	because := "Your process ended, and the daemon recorded no cause for it."
@@ -552,7 +552,7 @@ func goldenCutTurnNote(cause string) string {
 }
 
 // goldenControllerStart is the controller's start message as main wrote it
-// (daemon/controller.go:ControllerStartMessage at b4a566cb).
+// (daemon/controller.go:ControllerStartMessage).
 const goldenControllerStart = "Legion controller start: follow skill://legion-controller's start procedure now (\"What happened before you started\"), then end the turn."
 
 // goldenKept is what R8 keeps of the daemon's texts, each with the prompt, skill or requirement that
@@ -633,11 +633,11 @@ var goldenKept = []goldenKeptOf{
 			return map[string]string{"evidence": "scratch_files_on_dispatch", "then": "end_turn", "late_background_work": "push_and_answer_again"}
 		}},
 	// The reviewer creates no commit and pushes nothing, so main's ask to it (supervise/table.go:
-	// UpdateTask and createsNoCommit at 7cb1f229: "1. You create no commit, so you push nothing.")
+	// UpdateTask and createsNoCommit: "1. You create no commit, so you push nothing.")
 	// gives no push instruction and asks no commit or push of what its background work made.
 	{kind: texts.UpdateAsk, variants: []string{"reviewer"}, what: "the round's id, the moment the round ends, that every role's answer brings it forward only when no turn or background work runs and no answer delays it, " +
 		"that only the role's own push keeps its work, and what goes with the pod, with no push instruction to a role that creates no commit",
-		keptBy: "dispatch://INFRA-2981's R4, as dispatch://INFRA-4203's R1 and R3 change it, and main's ask to the reviewer (supervise/table.go:createsNoCommit at 7cb1f229)",
+		keptBy: "dispatch://INFRA-2981's R4, as dispatch://INFRA-4203's R1 and R3 change it, and main's ask to the reviewer (supervise/table.go:createsNoCommit)",
 		keys: []string{"round", "ends_at", "answer", "every_answer_brings_it_forward", "no_answer_delays_it", "kept_by_push_only",
 			"goes_with_pod", "restart", "next_task_held"},
 		values: func(want map[string]string) map[string]string {
@@ -646,14 +646,14 @@ var goldenKept = []goldenKeptOf{
 				"goes_with_pod": "turn,subagents,background_jobs,named_services,unpushed_work,test_database,caches", "restart": "same_session", "next_task_held": "true"}
 		}},
 	{kind: texts.UpdateAsk, variants: []string{"reviewer"}, what: "the step of the reviewer's background work before it answers: let each subagent and each background job finish, or stop one that cannot end before the round ends, with no commit or push",
-		keptBy: "dispatch://INFRA-3686's R8 (a step that it has the text give stays as a field), dispatch://INFRA-4203's R2, its step 2, and main's ask to the reviewer (supervise/table.go:createsNoCommit at 7cb1f229)",
+		keptBy: "dispatch://INFRA-3686's R8 (a step that it has the text give stays as a field), dispatch://INFRA-4203's R2, its step 2, and main's ask to the reviewer (supervise/table.go:createsNoCommit)",
 		keys:   []string{"background_work"},
 		values: func(map[string]string) map[string]string {
 			return map[string]string{"background_work": "finish_or_stop"}
 		}},
 	{kind: texts.UpdateAsk, variants: []string{"reviewer"}, what: "the rest of the reviewer's steps in their order: put a scratch file needed as evidence on Dispatch before the answer, end the turn after it, " +
 		"and, where background work ends after the answer, answer again with the same round",
-		keptBy: "dispatch://INFRA-3686's R8 (a step that it has the text give stays as a field), dispatch://INFRA-4203's R2, its steps 3 and 5 and its rule for late background work, and main's ask to the reviewer (supervise/table.go:createsNoCommit at 7cb1f229)",
+		keptBy: "dispatch://INFRA-3686's R8 (a step that it has the text give stays as a field), dispatch://INFRA-4203's R2, its steps 3 and 5 and its rule for late background work, and main's ask to the reviewer (supervise/table.go:createsNoCommit)",
 		keys:   []string{"evidence", "then", "late_background_work"},
 		values: func(map[string]string) map[string]string {
 			return map[string]string{"evidence": "scratch_files_on_dispatch", "then": "end_turn", "late_background_work": "answer_again"}
@@ -733,13 +733,13 @@ var goldenKept = []goldenKeptOf{
 			return map[string]string{"end_child_rule": record.EndChildRule}
 		}},
 	{kind: texts.RetroHeld, what: "the sentence on a status the daemon has not taken yet, word for word as main's retro-held notice gave it (record.StatusNotTakenYet)",
-		keptBy: "dispatch://INFRA-3178's R6, which R8 of dispatch://INFRA-3686 keeps (the architect's ruling), as workflow/retro_hold.go:retroHeldNotice at 7cb1f229 gave it",
+		keptBy: "dispatch://INFRA-3178's R6, which R8 of dispatch://INFRA-3686 keeps (the architect's ruling), as workflow/retro_hold.go:retroHeldNotice gave it",
 		keys:   []string{"status_not_taken_yet"},
 		values: func(map[string]string) map[string]string {
 			return map[string]string{"status_not_taken_yet": record.StatusNotTakenYet}
 		}},
 	{kind: texts.RetroHeld, what: "the eight things a text that tells an architect to end a child says, word for word as main's retro-held notice gave them (record.EndChildRule)",
-		keptBy: "dispatch://INFRA-3178's R6, which R8 of dispatch://INFRA-3686 keeps (the architect's ruling), as workflow/retro_hold.go:retroHeldNotice at 7cb1f229 gave it",
+		keptBy: "dispatch://INFRA-3178's R6, which R8 of dispatch://INFRA-3686 keeps (the architect's ruling), as workflow/retro_hold.go:retroHeldNotice gave it",
 		keys:   []string{"end_child_rule"},
 		values: func(map[string]string) map[string]string {
 			return map[string]string{"end_child_rule": record.EndChildRule}

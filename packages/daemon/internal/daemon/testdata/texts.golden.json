@@ -692,13 +692,13 @@
       "form": "task",
       "urgency": "",
       "issue": "ALPHA-1010",
-      "text": "kind: root-resume\nissue: ALPHA-1010\nact: approved\ndocument: \"dispatch://ALPHA-1010/spec\"\nversion: 5\nbasis: opened\nbasis_document: \"dispatch://ALPHA-1011/spec\"\nbasis_version: 4\nstanding_basis: true\nstanding_document: \"dispatch://ALPHA-1012/spec\"\nstanding_version: 6\ndocument_version: 5\ngate_open: true\ngate_armed: true\nthis resume is your design-approved wake",
+      "text": "kind: root-resume\nissue: ALPHA-1010\nact: approved\ndocument: \"dispatch://ALPHA-1010/spec\"\nversion: 5\nbasis: opened\nbasis_document: \"dispatch://ALPHA-1011/spec\"\nbasis_version: 4\nstanding_document: \"dispatch://ALPHA-1012/spec\"\nstanding_version: 6\ndocument_version: 5\ngate_open: true\ngate_armed: true\nthis resume is your design-approved wake",
       "spans": [
         {
           "part": "kept",
           "kept_by": "skills/legion-architect/references/design-gate.md and prompts/roles/architect-root.md, which name it by its words",
-          "start": 318,
-          "end": 358
+          "start": 297,
+          "end": 337
         }
       ]
     },
@@ -710,13 +710,13 @@
       "form": "task",
       "urgency": "",
       "issue": "BRAVO-2010",
-      "text": "kind: root-resume\nissue: BRAVO-2010\nact: approved\ndocument: \"dispatch://BRAVO-2010/spec\"\nversion: 6\nbasis: opened\nbasis_document: \"dispatch://BRAVO-2011/spec\"\nbasis_version: 5\nstanding_basis: true\nstanding_document: \"dispatch://BRAVO-2012/spec\"\nstanding_version: 7\ndocument_version: 6\ngate_open: true\ngate_armed: true\nthis resume is your design-approved wake",
+      "text": "kind: root-resume\nissue: BRAVO-2010\nact: approved\ndocument: \"dispatch://BRAVO-2010/spec\"\nversion: 6\nbasis: opened\nbasis_document: \"dispatch://BRAVO-2011/spec\"\nbasis_version: 5\nstanding_document: \"dispatch://BRAVO-2012/spec\"\nstanding_version: 7\ndocument_version: 6\ngate_open: true\ngate_armed: true\nthis resume is your design-approved wake",
       "spans": [
         {
           "part": "kept",
           "kept_by": "skills/legion-architect/references/design-gate.md and prompts/roles/architect-root.md, which name it by its words",
-          "start": 318,
-          "end": 358
+          "start": 297,
+          "end": 337
         }
       ]
     },

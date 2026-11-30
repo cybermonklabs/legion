@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -48,7 +47,8 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 	if !workflow.HoldsTaskText(own) {
 		return d.Task, d.News, nil
 	}
-	var words texts.Words
+	var version record.PlanVersion
+	var text string
 	var found bool
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := w.records.Issue(ctx, tx, c.Issue)
@@ -63,13 +63,7 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 		if err != nil {
 			return err
 		}
-		words, found = texts.Words{Text: task.BlockText}, true
-		if texts.Drawn(own) {
-			// A task a record drew carries the text an owner gave and none of Legion's own text of
-			// the task default, named by the giver and the time of the version that gave it
-			// (workflow.CarriedTaskWords).
-			words = workflow.CarriedTaskWords(stored.Version, task.BlockText)
-		}
+		version, text, found = stored.Version, task.BlockText, true
 		return nil
 	}); err != nil {
 		return "", nil, fmt.Errorf("read the text of the task of %s's held task: %w", c.Token, err)
@@ -77,7 +71,7 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 	if !found {
 		return d.Task, d.News, nil
 	}
-	rewritten := workflow.WithTaskText(own, words)
+	rewritten := workflow.WithTaskText(own, version, text)
 	if len(d.News) == 0 {
 		return rewritten, d.News, nil
 	}
