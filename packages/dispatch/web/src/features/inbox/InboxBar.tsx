@@ -72,90 +72,61 @@ function fieldOptions(
   return [...listed, ...chosen.filter((value) => !listed.includes(value))];
 }
 
+/** `filters` with `field` holding `chosen`, and no entry for the field where `chosen` is empty. */
+function withField(
+  filters: InboxFilters,
+  field: InboxFilterField,
+  chosen: readonly string[]
+): InboxFilters {
+  const next: InboxFilters = { ...filters };
+  if (chosen.length === 0) delete next[field];
+  else next[field] = chosen;
+  return next;
+}
+
 /**
- * The one bar above the Inbox's list: **Filter** at the left, **View** at the right end, and
- * beneath them the tokens of whatever the reader narrowed the list by. It is a sibling of the
- * scrolling list rather than an item in it, so it stays put while the list moves.
- *
- * **Filter** opens the five fields the Inbox filters by - priority, urgency, type, project and
- * assignee - each a searchable multi-select whose rows carry how many rows that value holds.
- * Every field's counts are taken under the OTHER four fields' filters, so a value the narrowed
- * list has something for never reads 0 and ticking one never empties the list by surprise.
+ * The tokens of whatever the reader narrowed the list by, each one the way to remove it, and
+ * **Clear filters**: the `?agent=` chip, a token per value of the five fields, and the assignee
+ * tokens. Nothing while the list is not narrowed. Beneath the bar's controls (`InboxBar`'s
+ * `tokens`), and on a phone under the page's one bar rather than inside its options, so a
+ * narrowed list always says it is narrowed.
  */
-export function InboxBar({
+export function InboxFilterTokens({
   agentToken,
   assignees,
   filters,
-  markAll,
   onAssigneesChange,
-  onClearAgent,
+  onClearAll,
   onFiltersChange,
-  onPopoverOpenChange,
-  rows,
-  selection,
-  view,
-  viewer,
 }: {
   /** The `?agent=` chip, as the Inbox draws it (an `AgentName` whose control clears the
-   *  filter, with the agent's live link beside it): one of the tokens, and the only one the
-   *  bar does not build for itself, because naming an agent is `AgentName`'s job. */
+   *  filter, with the agent's live link beside it): one of the tokens, and the only one this
+   *  does not build for itself, because naming an agent is `AgentName`'s job. */
   agentToken: ReactNode;
   /** `?assignee=` as the address carries it: undefined is the default, the reader alone. */
   assignees: readonly string[] | undefined;
   filters: InboxFilters;
-  /** The list's own **Mark all read** (`mark-all.ts`): the bar offers it while there is an
-   *  unread Reply or Agent row to mark, and says so when a press was refused or stopped. */
-  markAll: MarkAllRead;
   onAssigneesChange: (next: readonly string[] | undefined) => void;
-  onClearAgent: () => void;
+  /** Clears the agent with its section, the filter fields and the assignee in one change of the
+   *  address: changes made one after another would each start from the address before the
+   *  others. */
+  onClearAll: () => void;
   onFiltersChange: (next: InboxFilters) => void;
-  /** Which of the bar's popovers is open, or undefined for none. The Inbox's Escape binding
-   *  stands down while one is - one press closes the popover rather than also clearing what
-   *  the reader marked - and the **View** menu's own number is not read until it has been
-   *  opened. */
-  onPopoverOpenChange: (open: InboxPopover | undefined) => void;
-  /** Every row the list could hold before these five fields narrow it: what the counts count. */
-  rows: readonly InboxListRow[];
-  /** Who the list is for, as the assignee filter resolves it (the reader alone by default). */
-  selection: readonly string[];
-  /** Everything the **View** menu shows and changes, which the bar only hands on. */
-  view: Omit<ViewMenuProps, "onOpenChange" | "open">;
-  viewer: string;
 }): ReactNode {
-  const [fieldsOpen, setFieldsOpen] = useState(false);
-  /** Which single popover is open: one of the five fields, the View menu, or none. */
-  const [openControl, setOpenControl] = useState<InboxPopover | undefined>(undefined);
-  const openPopover = (name: InboxPopover, open: boolean) => {
-    setOpenControl(open ? name : undefined);
-    onPopoverOpenChange(open ? name : undefined);
-  };
-
-  /** Whether a row survives every filter but `field`'s own, which is what that field counts
-   *  against: a reader opening Priority is told what each priority holds inside the list they
-   *  have already narrowed. */
-  const matchesOthers = (row: InboxListRow, field: InboxFilterField | "assignee"): boolean =>
-    INBOX_FILTER_FIELDS.every(
-      (other) => other === field || inFieldFilter(row, other, filters[other], viewer)
-    ) &&
-    (field === "assignee" || inAssigneeFilter(row, selection, viewer));
-
-  const chooseField = (field: InboxFilterField, chosen: readonly string[]) => {
-    const next: InboxFilters = { ...filters };
-    if (chosen.length === 0) delete next[field];
-    else next[field] = chosen;
-    onFiltersChange(next);
-  };
-
   const tokens: FilterToken[] = [];
   for (const field of INBOX_FILTER_FIELDS) {
-    for (const value of filters[field] ?? []) {
+    const chosen = filters[field] ?? [];
+    for (const value of chosen) {
       tokens.push({
         key: `${field}:${value}`,
         label: `${DIMENSION_LABELS[field]}: ${dimensionValueLabel(field, value)}`,
         remove: () =>
-          chooseField(
-            field,
-            (filters[field] ?? []).filter((current) => current !== value)
+          onFiltersChange(
+            withField(
+              filters,
+              field,
+              chosen.filter((current) => current !== value)
+            )
           ),
       });
     }
@@ -179,12 +150,99 @@ export function InboxBar({
       });
     }
   }
+  if (agentToken === undefined && tokens.length === 0) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2" data-inbox-filter-tokens="">
+      {agentToken}
+      {tokens.map((token) => (
+        <button
+          aria-label={`Remove filter ${token.label}`}
+          className={`inline-flex min-h-11 shrink-0 items-center gap-1 rounded-full border px-3 text-xs font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas}`}
+          data-inbox-filter-token={token.key}
+          key={token.key}
+          onClick={token.remove}
+          type="button"
+        >
+          {token.label}
+          <span aria-hidden="true">×</span>
+        </button>
+      ))}
+      <button
+        className={`min-h-11 rounded-lg px-2 text-xs font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${textSecondaryOnCanvas}`}
+        data-inbox-clear-filters=""
+        onClick={onClearAll}
+        type="button"
+      >
+        Clear filters
+      </button>
+    </div>
+  );
+}
 
-  const clearAll = () => {
-    onClearAgent();
-    onFiltersChange({});
-    onAssigneesChange(undefined);
+/**
+ * The one bar above the Inbox's list: **Filter** at the left, **View** at the right end, and
+ * beneath them `tokens`, the tokens of whatever the reader narrowed the list by
+ * (`InboxFilterTokens`). It is a sibling of the scrolling list rather than an item in it, so it
+ * stays put while the list moves.
+ *
+ * **Filter** opens the five fields the Inbox filters by - priority, urgency, type, project and
+ * assignee - each a searchable multi-select whose rows carry how many rows that value holds.
+ * Every field's counts are taken under the OTHER four fields' filters, so a value the narrowed
+ * list has something for never reads 0 and ticking one never empties the list by surprise.
+ */
+export function InboxBar({
+  filters,
+  markAll,
+  onAssigneesChange,
+  onFiltersChange,
+  onPopoverOpenChange,
+  rows,
+  selection,
+  tokens,
+  view,
+  viewer,
+}: {
+  filters: InboxFilters;
+  /** The list's own **Mark all read** (`mark-all.ts`): the bar offers it while there is an
+   *  unread Reply or Agent row to mark, and says so when a press was refused or stopped. */
+  markAll: MarkAllRead;
+  onAssigneesChange: (next: readonly string[] | undefined) => void;
+  onFiltersChange: (next: InboxFilters) => void;
+  /** Which of the bar's popovers is open, or undefined for none. The Inbox's Escape binding
+   *  stands down while one is - one press closes the popover rather than also clearing what
+   *  the reader marked - and the **View** menu's own number is not read until it has been
+   *  opened. */
+  onPopoverOpenChange: (open: InboxPopover | undefined) => void;
+  /** Every row the list could hold before these five fields narrow it: what the counts count. */
+  rows: readonly InboxListRow[];
+  /** Who the list is for, as the assignee filter resolves it (the reader alone by default). */
+  selection: readonly string[];
+  /** What stands beneath the controls: the filter tokens, or nothing where the page draws them
+   *  elsewhere. */
+  tokens: ReactNode;
+  /** Everything the **View** menu shows and changes, which the bar only hands on. */
+  view: Omit<ViewMenuProps, "onOpenChange" | "open">;
+  viewer: string;
+}): ReactNode {
+  const [fieldsOpen, setFieldsOpen] = useState(false);
+  /** Which single popover is open: one of the five fields, the View menu, or none. */
+  const [openControl, setOpenControl] = useState<InboxPopover | undefined>(undefined);
+  const openPopover = (name: InboxPopover, open: boolean) => {
+    setOpenControl(open ? name : undefined);
+    onPopoverOpenChange(open ? name : undefined);
   };
+
+  /** Whether a row survives every filter but `field`'s own, which is what that field counts
+   *  against: a reader opening Priority is told what each priority holds inside the list they
+   *  have already narrowed. */
+  const matchesOthers = (row: InboxListRow, field: InboxFilterField | "assignee"): boolean =>
+    INBOX_FILTER_FIELDS.every(
+      (other) => other === field || inFieldFilter(row, other, filters[other], viewer)
+    ) &&
+    (field === "assignee" || inAssigneeFilter(row, selection, viewer));
+
+  const chooseField = (field: InboxFilterField, chosen: readonly string[]) =>
+    onFiltersChange(withField(filters, field, chosen));
 
   return (
     <div className="space-y-2" data-inbox-bar="">
@@ -268,32 +326,7 @@ export function InboxBar({
           />
         </div>
       ) : null}
-      {agentToken === undefined && tokens.length === 0 ? null : (
-        <div className="flex flex-wrap items-center gap-2" data-inbox-filter-tokens="">
-          {agentToken}
-          {tokens.map((token) => (
-            <button
-              aria-label={`Remove filter ${token.label}`}
-              className={`inline-flex min-h-11 shrink-0 items-center gap-1 rounded-full border px-3 text-xs font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas}`}
-              data-inbox-filter-token={token.key}
-              key={token.key}
-              onClick={token.remove}
-              type="button"
-            >
-              {token.label}
-              <span aria-hidden="true">×</span>
-            </button>
-          ))}
-          <button
-            className={`min-h-11 rounded-lg px-2 text-xs font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${textSecondaryOnCanvas}`}
-            data-inbox-clear-filters=""
-            onClick={clearAll}
-            type="button"
-          >
-            Clear filters
-          </button>
-        </div>
-      )}
+      {tokens}
     </div>
   );
 }

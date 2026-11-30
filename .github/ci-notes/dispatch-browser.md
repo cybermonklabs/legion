@@ -25,12 +25,14 @@ the fake-embedder job and the containerised visual review take one each, and one
 joins what the shard and alone legs wrote into a single report and publishes the run's flake
 rate.
 
-Two lanes, one input. `pull-request` runs the projects a pull request is held to - `chromium`,
-`iphone` and the two stubbed ones - over the rows tagged `@pr` and no others, with the
+Two lanes, one input. `pull-request` runs the projects a pull request is held to
+(.github/ci-notes/ci.md#what-the-lane-input-reads) over the rows tagged `@pr` and no others, with the
 fake-embedder job, which holds a check of the pull request it is on; `full` runs every
 parallel project, the three `-alone` ones, the two-process job, the visual review and that
-same embedder job, over every row. So a pull request pays for the rows that answer it, and the
-merge queue, a labelled pull request, a workflow_dispatch and the nightly run pay for the rest,
+same embedder job, over every row. If a pull-request run selects `full`, the router does not
+also select `pull-request`: its rows and embedder already run in `full` on that same head.
+A pull request without that full selection still runs its ordinary `pull-request` lane.
+The merge queue, a labelled pull request, a workflow_dispatch and the nightly run pay for the rest,
 each of which has the wall time for them. A third lane, `references`, is a preview of the
 reference rows on a pull request that gates nothing
 ([its section](#the-third-lane-references)).
@@ -513,10 +515,9 @@ the leg retransmitted during it, so the next stall says whether the connection w
 slow. Its first read stays actions/download-artifact, which reads in seconds on all but about
 one leg in a thousand. The script runs in the step's 2 minutes, with the same directory of
 its own as the action's attempt, and reads the artifact the action reads, `<job>-binaries`,
-given the calling job's id (`${{ inputs.job }}`): callers that share a run - a pull request
-labelled full-ci runs dispatch-browser beside dispatch-browser-pr, and one that changes what the
-reference rows test runs dispatch-references beside it - each read only their own build's
-binaries. A re-run uploads them again under the same name, and the action takes the highest id
+given the calling job's id (`${{ inputs.job }}`). A pull request that changes what the reference
+rows test can run dispatch-references beside dispatch-browser-pr. Each caller reads only its
+own build's binaries. A re-run uploads them again under the same name, and the action takes the highest id
 of the run's artifacts of that name (run 45306887784 held three by its attempt 3, and the highest
 id was not the newest by `created_at`), so the script takes that same one and reads its address,
 size and digest from it.
@@ -629,6 +630,10 @@ is the one implementation of the rule, which the Go tests' SeaweedFS container (
 runs too. The wait script (.github/scripts/dispatch-browser-wait-for-store.sh) runs its
 `prepare` once the S3 port answers and before the first write, and its `check` after the
 readiness object; the step after the browser step runs `check` again over the whole run.
+If the filer does not log the marker that follows its configuration change, `prepare`
+reissues that directory update at each poll within the same wait.
+This wakes a SeaweedFS 3.97 metadata reader that missed the first notification.
+`prepare` still waits for the filer to process the marker before any object is written.
 
 Every request to the store has a bound, and every wait ends by its seconds. Each request goes
 through the script's s3, under curl's --max-time, and one the store took and did not answer

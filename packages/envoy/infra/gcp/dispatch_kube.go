@@ -558,7 +558,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		priorityClassWait = []pulumi.ResourceOption{pulumi.DependsOn([]pulumi.Resource{class})}
 	}
 
-	// deployment registers one of the component's three workloads, and its PodDisruptionBudget
+	// deployment registers a workload and its PodDisruptionBudget
 	// when pdbMinAvailable is set. A pod wears app=<its own name> alone, which its Deployment's
 	// selector, its spreading (dispatchSpread) and its budget match, so Service <hostname>, which
 	// selects app=<hostname>, sends user traffic to the app's pods and to no other workload's.
@@ -643,35 +643,58 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		return err
 	}
 
+	// The merge window's conflict worker, only with mergeWindowImage: one pod of its own
+	// (dispatchMergeWindowPod), its Service, and a policy that admits the app's pods alone, since
+	// the worker's API has no authentication of its own. It holds no Dispatch secret: each request
+	// carries the fetch token it needs.
+	if args.MergeWindowImage != "" {
+		mergeWindowName := dispatchMergeWindowName(s)
+		if _, err := deployment(mergeWindowName, 1, 0, nil, dispatchMergeWindowPod(args.MergeWindowImage), false); err != nil {
+			return dispatchAccountUIDs{}, err
+		}
+		if _, err := service(mergeWindowName, dispatchMergeWindowPort); err != nil {
+			return dispatchAccountUIDs{}, err
+		}
+		if err := policy(mergeWindowName, networkingv1.NetworkPolicyIngressRuleArray{ingressFrom(dispatchMergeWindowPort, networkingv1.NetworkPolicyPeerArray{podPeer(s.hostname)})}); err != nil {
+			return dispatchAccountUIDs{}, err
+		}
+	}
+
 	// The front door, one thing and registered as one: the Tailscale Service svc:<hostname> itself
-	// (newDispatchTailscaleService), the Secret holding the key its pods join the tailnet with, the
-	// children newDispatchFrontDoor builds and renders its pod from (its TLS Secret, its Serve
-	// config, its account and that account's Role and RoleBinding), frontDoorReplicas pods hosting
-	// that Service, the name every reader reaches Dispatch at, the Service the app and the listener
-	// dial their SOCKS5 proxy at without natsInCluster, and the policy fencing that proxy. The
-	// Deployment is recreated at one pod and rolled above it, so by default a roll never leaves the
-	// name to a single pod, and only the auth key's checksum is on its template: a renewed
-	// certificate in its TLS Secret rolls no pod. Without the tailnet inputs none of this is
-	// registered: nothing here has a value to render from, the auth key and the tags the front
-	// door's nodes advertise among them, and readers reach the app inside the cluster instead. The
-	// gate is also what keeps a nil tailnetAuthKey away from refuseDispatchSeedInSecret, which would
-	// dial ToStringOutput on it and take the provider down with it.
+	// (newDispatchTailscaleService), with tailnetAuthKey the Secret holding the key its pods join the
+	// tailnet with, the children newDispatchFrontDoor builds and renders its pod from (its TLS
+	// Secret, its Serve config, its account and that account's Role and RoleBinding),
+	// frontDoorReplicas pods hosting that Service, the name every reader reaches Dispatch at, the
+	// Service the app and the listener dial their SOCKS5 proxy at without natsInCluster, and the
+	// policy fencing that proxy. The Deployment is recreated at one pod and rolled above it, so by
+	// default a roll never leaves the name to a single pod, and only the auth key's checksum is on
+	// its template, none with tailnetIdentity, which joins by a federated identity and needs no
+	// Secret: a renewed certificate in its TLS Secret rolls no pod. Without the tailnet inputs none
+	// of this is registered: nothing here has a value to render from, the credential and the tags
+	// the front door's nodes advertise among them, and readers reach the app inside the cluster
+	// instead. The two gates, the tailnet inputs and tailnetIdentity unset, are also what keep a nil
+	// tailnetAuthKey away from refuseDispatchSeedInSecret, which would dial ToStringOutput on it and
+	// take the provider down with it: the resolver requires the key where both pass.
 	var frontDoorResources []pulumi.Resource
 	if s.frontDoor {
-		authKeyName := s.hostname + "-tailnet-auth-key"
-		authKeySecret, err := corev1.NewSecret(ctx, authKeyName, &corev1.SecretArgs{Metadata: metadata(authKeyName), StringData: pulumi.StringMap{"TS_AUTHKEY": refuseDispatchSeedInSecret(args.TailnetAuthKey, dispatch, "tailnetAuthKey")}}, child...)
-		if err != nil {
-			return dispatchAccountUIDs{}, err
+		var checksums map[string]*corev1.Secret
+		if args.TailnetIdentity == nil {
+			authKeyName := s.hostname + tailnetAuthKeySuffix
+			authKeySecret, err := corev1.NewSecret(ctx, authKeyName, &corev1.SecretArgs{Metadata: metadata(authKeyName), StringData: pulumi.StringMap{"TS_AUTHKEY": refuseDispatchSeedInSecret(args.TailnetAuthKey, dispatch, "tailnetAuthKey")}}, child...)
+			if err != nil {
+				return dispatchAccountUIDs{}, err
+			}
+			checksums = map[string]*corev1.Secret{authKeyName: authKeySecret}
 		}
 		tailscaleService, err := newDispatchTailscaleService(ctx, comp, s, database.waitFor)
 		if err != nil {
 			return dispatchAccountUIDs{}, err
 		}
-		frontDoorPod, frontDoorOpts, err := newDispatchFrontDoor(ctx, s, tailscaleService, database.waitFor, authKeyName, metadata, child)
+		frontDoorPod, frontDoorOpts, err := newDispatchFrontDoor(ctx, s, tailscaleService, database.waitFor, args.TailnetIdentity, metadata, child)
 		if err != nil {
 			return dispatchAccountUIDs{}, err
 		}
-		tailnet, err := deployment(tailnetName, s.frontDoorReplicas, s.disruption.frontDoorPDBMinAvailable, map[string]*corev1.Secret{authKeyName: authKeySecret}, frontDoorPod, false, frontDoorOpts...)
+		tailnet, err := deployment(tailnetName, s.frontDoorReplicas, s.disruption.frontDoorPDBMinAvailable, checksums, frontDoorPod, false, frontDoorOpts...)
 		if err != nil {
 			return dispatchAccountUIDs{}, err
 		}
@@ -782,6 +805,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// front door take neither.
 	appEnv := corev1.EnvVarArray{
 		valueEnv("HOME", "/home/envoy"), secretEnv("DATABASE_URL", dispatchSecretName, "DATABASE_URL"), secretEnv("DISPATCH_AGENT_TOKEN", dispatchSecretName, "DISPATCH_AGENT_TOKEN"), secretEnv("DISPATCH_SIGNING_KEY", dispatchSecretName, "DISPATCH_SIGNING_KEY"),
+	}
+	if args.MergeWindowImage != "" {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_WORKER_URL", dispatchMergeWindowURL(s)))
 	}
 	// The four sign-in variables render together or not at all, in the place they always held, so
 	// a deployment with sign-in on renders what it always rendered (gcp/testdata/dispatch-pod.golden)
@@ -993,6 +1019,12 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		// The profiler binds 127.0.0.1 inside the pod, so no Service or NetworkPolicy changes:
 		// an operator reaches it through kubectl port-forward.
 		appEnv = append(appEnv, valueEnv("DISPATCH_PPROF_PORT", strconv.Itoa(s.pprofPort)))
+	}
+	if s.apiV1End != "" {
+		// The end of /api/v1, which Dispatch holds /api/v1 requests to: a Sunset header while
+		// it is ahead, 410 API_V1_ENDED once it has passed. It renders last, and only when set, so
+		// a deployment that leaves it unset renders the pod it always had.
+		appEnv = append(appEnv, valueEnv("DISPATCH_API_V1_END", s.apiV1End))
 	}
 	// cloud-sql-proxy serves its health endpoints on 9801 (--health-check): /startup once its
 	// listener is up, which gates envoy-dispatch's start, and /liveness while the process answers,

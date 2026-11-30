@@ -3,8 +3,6 @@ import type { Server } from "bun";
 import { loopbackHost } from "./loopback-host";
 import { readStandinBody } from "./standin-body";
 
-// A stand-in as the real-binary harness stands one up: each request's body read here, a refusal
-// answered as it is, and every other request recorded and answered with the body it carried.
 const handed: { readonly path: string; readonly body: Record<string, unknown> }[] = [];
 let server: Server<undefined>;
 let printed: Mock<typeof console.error>;

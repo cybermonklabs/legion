@@ -25,8 +25,8 @@ func TestTheBackendOpensItsFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "memory-secrets.json")
 	writeFile(t, path, `{"secrets": [{"name": "example/agent-secrets/deel-api-key", "tags": {"owner": "shared", "tier": "agent"}, "value": "v"}]}`)
 	b := memory.Backend{}
-	if b.Name() != memory.Name || b.ID() != "memory" || !b.Development() {
-		t.Fatalf("memory.Backend = %s/%s development %t; want memory/memory, the development store", b.Name(), b.ID(), b.Development())
+	if b.Name() != memory.Name || b.ID() != "memory" || !b.Development() || len(b.ServiceSDKs()) != 0 {
+		t.Fatalf("memory.Backend = %s/%s development %t SDKs %v; want memory/memory, the development store, no SDK", b.Name(), b.ID(), b.Development(), b.ServiceSDKs())
 	}
 	if b.RereadBudget() != secretstore.DefaultRereadBudget {
 		t.Fatalf("RereadBudget = %+v, want the default", b.RereadBudget())
@@ -46,7 +46,7 @@ func TestTheBackendOpensItsFile(t *testing.T) {
 	if opened.Credentials != "memory secrets file" {
 		t.Fatalf("Credentials = %q, want memory secrets file", opened.Credentials)
 	}
-	if value, err := opened.Store.Read(context.Background(), memory.Source(prefix+"deel-api-key")); err != nil || value != "v" {
+	if value, err := opened.Store.Read(context.Background(), memory.Source(prefix+"deel-api-key"), secretstore.ReadOptions{}); err != nil || value != "v" {
 		t.Fatalf("the opened store reads %d bytes, %v; want the file's value", len(value), err)
 	}
 }

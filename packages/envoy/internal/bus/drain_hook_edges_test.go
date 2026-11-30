@@ -12,6 +12,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -44,11 +45,40 @@ func watchedBucket(t *testing.T, client *bus.Client, uri, bucket string, logger 
 		t.Fatalf("wait for the watcher: %v", err)
 	}
 	admin := testnats.Connect(t, uri)
-	consumers := func() []string { return consumerNames(t, admin, "KV_"+bucket) }
+	consumers := func() []string { return listedConsumers(t, admin, "KV_"+bucket) }
 	if got := consumers(); len(got) != 1 {
 		t.Fatalf("consumers before the drain = %v, want the watcher's one", got)
 	}
 	return watcher, consumers
+}
+
+// listedConsumers lists the stream's consumers through admin, on a JetStream client whose requests
+// wait until the test's own waits on a server give up (testnats.RequestTimeout): the row needs each
+// listing answered, and t.Context() has no deadline, so jetstream would otherwise end each request
+// at its own five seconds, which a loaded machine can outlast with nothing wrong. The client is made
+// for each listing, since the option measures its span when it is made: a listing sent late in the
+// row still ends at the give-up and not past it. A listing that fails fails the test (jetstream's
+// lister reports its error, where nats.go's older one closes its channel and says nothing), so a
+// listing that read nothing is never taken for a stream that carries nothing.
+func listedConsumers(t *testing.T, admin *natsgo.Conn, stream string) []string {
+	t.Helper()
+	js, err := jetstream.New(admin, testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatalf("admin JetStream: %v", err)
+	}
+	found, err := js.Stream(t.Context(), stream)
+	if err != nil {
+		t.Fatalf("read stream %s: %v", stream, err)
+	}
+	lister := found.ConsumerNames(t.Context())
+	var names []string
+	for name := range lister.Name() {
+		names = append(names, name)
+	}
+	if err := lister.Err(); err != nil {
+		t.Fatalf("list %s's consumers: %v", stream, err)
+	}
+	return names
 }
 
 // A connection lost while the drain hooks run leaves each watcher's consumer delete unsent, or
@@ -101,7 +131,7 @@ func TestADrainHookLosingTheConnectionWarns(t *testing.T) {
 			proxy := startRelayProxy(t, uri)
 			logs := captureBusLogs()
 			clock := clocktest.New(time.Now())
-			client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.WithReplicas(1), bus.WithName(t.Name()), bus.WithLogger(logs.logger), bus.WithClock(clock))
+			client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.Answered(t, bus.WithReplicas(1), bus.WithName(t.Name()), bus.WithLogger(logs.logger), bus.WithClock(clock))...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -146,7 +176,7 @@ func TestASlowDeliveryLeavesTheDrainHooksTheirShare(t *testing.T) {
 	_, uri := testnats.Start(t)
 	start := time.Now()
 	clock := clocktest.New(start)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), bus.WithClock(clock))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(1), bus.WithClock(clock))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -203,7 +233,7 @@ func TestADeliveryKeepsTenSecondsOfTheListenersDrain(t *testing.T) {
 	_, uri := testnats.Start(t)
 	start := time.Now()
 	clock := clocktest.New(start)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), bus.WithClock(clock))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(1), bus.WithClock(clock))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -269,7 +299,7 @@ func TestAStuckDeliveryStillEndsTheKVWatchers(t *testing.T) {
 	logs := captureBusLogs()
 	start := time.Now()
 	clock := clocktest.New(start)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), bus.WithName(t.Name()), bus.WithLogger(logs.logger), bus.WithClock(clock))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(1), bus.WithName(t.Name()), bus.WithLogger(logs.logger), bus.WithClock(clock))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

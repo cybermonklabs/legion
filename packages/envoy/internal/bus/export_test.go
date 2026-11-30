@@ -56,6 +56,25 @@ func EndsOnlyAt[T any](t *testing.T, fake *clocktest.Fake, end time.Time, what s
 	return endsOnlyAt(t, fake, end, what, ended)
 }
 
+// CallOnDialClock is callOnDialClock, for a test outside the package: it makes call, whose connect
+// waits between its tries on dialClock (WithDialClock), on a goroutine of its own, moves dialClock
+// to each wait call arms on it, once armed, until call returns, and returns what call returned. A
+// row whose client takes a fake as its own clock (WithClock) gives the dial clock a second fake,
+// since a move of WithClock's fake would fire a start's read limits and hang guard early.
+func CallOnDialClock[T any](t *testing.T, dialClock *clocktest.Fake, what string, call func() (T, error)) (T, error) {
+	t.Helper()
+	return callOnDialClock(t, dialClock, what, call)
+}
+
+// Answered is answered, for a test outside the package: the row's options with a request wait
+// (WithRequestWait) of the time left to the test's give-up put first, for a client whose JetStream
+// requests the row needs answered, since the bus's ten seconds are a margin a loaded runner can
+// pass, and none under -timeout 0. An option the row names after it, a WithRequestWait of its own
+// among them, wins.
+func Answered(t *testing.T, options ...ConnectOption) []ConnectOption {
+	return answered(t, options...)
+}
+
 // WithReconnectWaitTick runs tick at each pass of the client's wait for a reconnect
 // (ensureConnWithContext), before the pass blocks, and reads a connection event tick causes before
 // the wait looks at its context, so a test outside the package can tell a publish is inside that
