@@ -328,9 +328,12 @@ type Machine struct {
 	// DefaultNarrowingCheckBudget and DefaultNarrowingCheckMint.
 	NarrowingCheckBudget time.Duration
 	NarrowingCheckMint   time.Duration
-	// Clock is what NarrowingCheckBudget and NarrowingCheckMint run on, and the clock of a list's
-	// reads of its reader's own rows (listOwnRowsBound); nil is the wall clock (clock.Real), and a
-	// test hands it a clocktest.Fake it moves past a bound.
+	// Clock is the clock these bounds run on: NarrowingCheckBudget and NarrowingCheckMint, a
+	// list's two clocks (listOwnRowsBound, for the reads of its reader's own rows, and
+	// listFallbackBound, for the pending list's rows that name another person as responsible),
+	// the relayed member-kind read (projectaccess.RelayedReadBound, approvesSecrets) and the read
+	// of a Legion pod's issue's assignee (assigneeBound). nil is the wall clock (clock.Real), and
+	// a test hands it a clocktest.Fake it moves past a bound.
 	Clock clock.Clock
 	// NarrowingChecks bounds, per enrollment, the checks that reach GitHub; nil means
 	// DefaultNarrowingChecks. An enrollment past the bound has the GitHub part of its check

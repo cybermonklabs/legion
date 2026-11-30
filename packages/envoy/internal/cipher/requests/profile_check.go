@@ -86,7 +86,7 @@ func (m *Machine) narrowingCheckMintBound() time.Duration {
 	return cmp.Or(m.NarrowingCheckMint, DefaultNarrowingCheckMint)
 }
 
-// checkTimers is the clock the check's bounds run on: Clock, or the wall clock when it is nil.
+// checkTimers is the clock of every bound Machine.Clock names: Clock, or the wall clock when nil.
 func (m *Machine) checkTimers() clock.Clock {
 	if m.Clock == nil {
 		return clock.Real()

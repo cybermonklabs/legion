@@ -2046,7 +2046,7 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 	own, cancelOwn := m.checkTimers().WithTimeout(ctx, listOwnRowsBound)
 	defer cancelOwn()
 	own = withAccessMemo(own)
-	fallback, cancel := context.WithTimeout(own, listFallbackBound)
+	fallback, cancel := m.checkTimers().WithTimeout(own, listFallbackBound)
 	defer cancel()
 	insteadOf := func(i int) string {
 		if notify := reads[i].notify; notify != "" && notify != record.CanonicalLogin(approver) {

@@ -13,19 +13,29 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
 // slowAccess answers each question takes later, or gives up when its context ends first, as a
-// Dispatch that is slow to answer does. asked, when set, counts the questions it was asked.
+// Dispatch that is slow to answer does. asked, when set, counts the questions it was asked. clock,
+// when set, is the fake that time passes on: each question moves it takes forward and is answered
+// its context's error where that move ended the context, and inner's answer otherwise, so the
+// questions take no time of the wall clock. With no clock each question waits takes on the wall
+// clock.
 type slowAccess struct {
 	inner projectaccess.Access
 	takes time.Duration
 	asked *atomic.Int32
+	clock *clocktest.Fake
 }
 
 func (s slowAccess) wait(ctx context.Context) error {
 	if s.asked != nil {
 		s.asked.Add(1)
+	}
+	if s.clock != nil {
+		s.clock.Advance(s.takes)
+		return ctx.Err()
 	}
 	select {
 	case <-time.After(s.takes):

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -29,17 +30,18 @@ func wantListed(t *testing.T, m *Machine, recordID string, all, want []string) {
 
 // TestOtherPeoplesRowsCostTheListOneBound: a reader with no request of their own reads a list of
 // many people's requests, each naming its own operator as responsible and touching the public
-// TEAM, while Dispatch takes 300 ms to answer each question (slowAccess). Before the fallback
-// none of these rows was on the reader's list, and none asked Dispatch anything. Each now asks
-// whether its own person may see it, but all of them share listFallbackBound: once it is spent,
-// the rest are left off without a question, so the list costs at most the bound's worth of
-// questions, not two per row. The reader's own question about TEAM is the same for every row and
-// is asked once for the list (withAccessMemo), so after the first row each costs one question. It
-// counts the questions Dispatch was asked about projects, not time; the reader's one member-kind
-// read, made before the clock starts (listApprovesSecrets), is answered at once and counted apart
-// (kindApart). Every row the clock left off is off exactly the list it should be off, since its
-// responsible person may see it, so the list writes one line counting them and no line for any one
-// of them.
+// TEAM, while Dispatch takes 300 ms to answer each question (slowAccess), on a clocktest.Fake
+// that is the machine's clock too, so each question moves the list's clocks 300 ms and no time of
+// the wall clock passes. Before the fallback none of these rows was on the reader's list, and none
+// asked Dispatch anything. Each now asks whether its own person may see it, but all of them share
+// listFallbackBound: once it is spent, the rest are left off without a question, so the list costs
+// the bound's worth of questions, not two per row. The reader's own question about TEAM is the
+// same for every row and is asked once for the list (withAccessMemo), so after the first row each
+// costs one question. It counts the questions Dispatch was asked about projects; the reader's one
+// member-kind read, made before the clock starts (listApprovesSecrets), is answered at once and
+// counted apart (kindApart). Every row the clock left off is off exactly the list it should be
+// off, since its responsible person may see it, so the list writes one line counting them and no
+// line for any one of them.
 func TestOtherPeoplesRowsCostTheListOneBound(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	const rows = 20
@@ -53,8 +55,10 @@ func TestOtherPeoplesRowsCostTheListOneBound(t *testing.T) {
 		}
 	}
 	answerFrom(t, m, dispatchRows(publicTeam))
+	fake := clocktest.New(time.Now())
+	m.Clock = fake
 	var asked, kinds atomic.Int32
-	m.Projects = kindApart{slowAccess: slowAccess{inner: m.Projects, takes: takes, asked: &asked}, inner: m.Projects, kinds: &kinds}
+	m.Projects = kindApart{slowAccess: slowAccess{inner: m.Projects, takes: takes, asked: &asked, clock: fake}, inner: m.Projects, kinds: &kinds}
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	listed, err := m.PendingForApprover(t.Context(), insider, PendingStates{})
@@ -66,25 +70,28 @@ func TestOtherPeoplesRowsCostTheListOneBound(t *testing.T) {
 		t.Errorf("the list read %s's member kind %d times; want once", insider, n)
 	}
 	// Without the clock the list asks one question per row and the reader's once (21 here,
-	// 6.3 s). With it, 300 ms questions start at 0, 300, ..., 1800 ms inside 2 s: 7, the last cut
-	// short. A slow box only lowers the count, since every question takes at least its 300 ms. The
-	// test does not read listFallbackBound, so a clock taken away, or one as long as Dispatch's 5 s
-	// wait, fails it.
-	const most = 7
-	if asked.Load() > most {
-		t.Fatalf("the list asked Dispatch %d questions for %d other people's rows; want at most %d", asked.Load(), rows, most)
+	// 6.3 s). With it, the 300 ms questions start at 0, 300, ..., 1800 ms of the fake, and the
+	// seventh, the sixth row's, moves it past the 2 s clock: 7 questions, and no row after the
+	// sixth asks one. The fake moves only as the questions move it, so the count is exact. The
+	// test does not read listFallbackBound, so a clock taken away, or one as long as Dispatch's
+	// 5 s wait, fails it.
+	const asks = 7
+	if asked.Load() != asks {
+		t.Fatalf("the list asked Dispatch %d questions for %d other people's rows; want %d", asked.Load(), rows, asks)
 	}
 	// The first row is read whole in two questions and every later one in one, the reader's
-	// answer kept for the list, so at most most-1 rows were, and the clock left off every other
-	// row, whether in the middle of its read or before it.
+	// answer kept for the list. Rows 7 to 20 start after the clock ended, and are left off before
+	// their read. The sixth row's question is the move of the fake that ends the clock, and its
+	// answer and the clock's end reach the row together, so that row is either read or cut: the
+	// clock left off 14 or 15 rows.
 	wantNoLine(t, capture, rowUnansweredMessage, fallbackUnreadMessage)
 	cut := linesOf(capture, fallbackCutMessage)
 	if len(cut) != 1 {
 		t.Fatalf("the list wrote %d lines counting the rows its clock left off: %v; want one", len(cut), cut)
 	}
 	n, err := strconv.Atoi(cut[0]["rows"])
-	if err != nil || n < rows-(most-1) || n > rows || cut[0]["reader"] != insider || cut[0]["level"] != "WARN" {
-		t.Fatalf("the list's count line = %v; want WARN, reader %s and from %d to %d rows", cut[0], insider, rows-(most-1), rows)
+	if err != nil || n < rows-(asks-1) || n > rows-(asks-2) || cut[0]["reader"] != insider || cut[0]["level"] != "WARN" {
+		t.Fatalf("the list's count line = %v; want WARN, reader %s and %d or %d rows", cut[0], insider, rows-(asks-1), rows-(asks-2))
 	}
 }
 
@@ -233,8 +240,9 @@ func TestTheFallbackFailsClosed(t *testing.T) {
 }
 
 // TestTheReadersOwnRowsAreNotCutByTheClock: twenty other people's rows, under a Dispatch that
-// takes 300 ms a question, spend the fallback's clock before insider's own older row is reached.
-// That row is read on the list's own context, not the clock, and is listed.
+// takes 300 ms a question on a clocktest.Fake that is the machine's clock too, spend the
+// fallback's clock before insider's own older row is reached. That row is read on the list's own
+// context, not the clock, and is listed.
 func TestTheReadersOwnRowsAreNotCutByTheClock(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
@@ -253,7 +261,9 @@ func TestTheReadersOwnRowsAreNotCutByTheClock(t *testing.T) {
 		others = append(others, *req.RecordID)
 	}
 	answerFrom(t, m, dispatchRows(publicTeam))
-	m.Projects = slowAccess{inner: m.Projects, takes: 300 * time.Millisecond}
+	fake := clocktest.New(time.Now())
+	m.Clock = fake
+	m.Projects = slowAccess{inner: m.Projects, takes: 300 * time.Millisecond, clock: fake}
 	listed, err := m.PendingForApprover(t.Context(), insider, PendingStates{})
 	if err != nil {
 		t.Fatal(err)

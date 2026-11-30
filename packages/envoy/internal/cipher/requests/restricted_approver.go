@@ -63,9 +63,10 @@ func (m *Machine) restrictedPerson(ctx context.Context, person string) (bool, er
 // approvesSecrets reports whether login, the person a route Dispatch relays acts for, may stand as
 // a secret's approver: false for a person Dispatch calls a restricted member, and the
 // *projectaccess.MemberKindUncheckable restrictedPerson returns when that cannot be asked. The read
-// runs within projectaccess.RelayedReadBound, and one it cuts short is one Dispatch did not answer.
+// runs within projectaccess.RelayedReadBound on the machine's clock (Machine.Clock), and one it
+// cuts short is one Dispatch did not answer.
 func (m *Machine) approvesSecrets(ctx context.Context, login string) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, projectaccess.RelayedReadBound)
+	ctx, cancel := m.checkTimers().WithTimeout(ctx, projectaccess.RelayedReadBound)
 	defer cancel()
 	restricted, err := m.restrictedPerson(ctx, record.CanonicalLogin(login))
 	if err != nil {

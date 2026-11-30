@@ -17,7 +17,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -81,11 +83,59 @@ func newClaimPod(t *testing.T, m *Machine, claim string) (string, *ecdsa.Private
 // fails t unless the request is pending on record.AnyoneApprover.
 func askShared(t *testing.T, m *Machine, enrollment string, key *ecdsa.PrivateKey) Request {
 	t.Helper()
-	req, err := m.Create(context.Background(), enrollment, signRequest(t, m, key, "need the shared key", "SHARED_KEY"), "")
+	req, err := m.Create(context.Background(), enrollment, signShared(t, m, key), "")
+	requireSharedPending(t, req, err)
+	return req
+}
+
+// signShared is the request object askShared asks with, signed by key.
+func signShared(t *testing.T, m *Machine, key *ecdsa.PrivateKey) string {
+	t.Helper()
+	return signRequest(t, m, key, "need the shared key", "SHARED_KEY")
+}
+
+// requireSharedPending fails t unless req and err, what Create answered for SHARED_KEY, are a
+// request pending on record.AnyoneApprover.
+func requireSharedPending(t *testing.T, req Request, err error) {
+	t.Helper()
 	if err != nil || req.State != "pending" || req.RecordID == nil || req.Approver == nil || *req.Approver != record.AnyoneApprover {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want it pending on %s", req, err, record.AnyoneApprover)
 	}
-	return req
+}
+
+// askSharedPastTheBound is askShared for a Dispatch that never answers the assignee read
+// (assignees blocks), with the machine's clock on fake: Create runs on a goroutine of its own,
+// and once it has asked for ACME-1's assignee and armed the read's bound (assigneeBound), the
+// test moves the fake past that bound, which alone ends the read. Every check runs on the test
+// goroutine.
+func askSharedPastTheBound(t *testing.T, m *Machine, fake *clocktest.Fake, assignees *standInAssignees, enrollment string, key *ecdsa.PrivateKey) Request {
+	t.Helper()
+	signed := signShared(t, m, key)
+	type created struct {
+		req Request
+		err error
+	}
+	ctx := context.Background()
+	start := fake.Now()
+	answered := make(chan created, 1)
+	go func() {
+		req, err := m.Create(ctx, enrollment, signed, "")
+		answered <- created{req: req, err: err}
+	}()
+	testwait.Until(t, "Create to ask Dispatch for ACME-1's assignee", func() ([]string, bool) {
+		asked := assignees.keys()
+		return asked, slices.Contains(asked, "ACME-1")
+	})
+	select {
+	case got := <-answered:
+		t.Fatalf("Create answered %+v, %v before the assignee read's bound passed; want it to wait for that bound", got.req, got.err)
+	default:
+	}
+	fake.AwaitArmedAt(t, "the assignee read's bound", start.Add(assigneeBound))
+	fake.Advance(assigneeBound)
+	got := testwait.Receive(t, "Create's answer once the assignee read's bound has passed", answered)
+	requireSharedPending(t, got.req, got.err)
+	return got.req
 }
 
 // listsFor reports whether GET /v1/pending's list for login holds recordID. It reads both of
@@ -173,13 +223,15 @@ func TestASharedRequestIsListedForTheClaimIssuesAssignee(t *testing.T) {
 
 // TestASharedRequestWithNoResponsiblePersonIsListedForEveryone is case 4: wherever no step names
 // a person, the request is everyone's to see, as it was before, so no request waits where nobody
-// sees it. A Dispatch that does not answer in time names nobody too, and Create does not wait for
-// it much past its bound. A read that failed, ran out of its bound or panicked logs one
-// AssigneeUnreadMessage WARN naming the issue, the enrollment, the error and whether the bound was
-// reached, so an operator sees that the step is off, and the line holds nothing of what the read
-// held; a row that read nothing, or read an issue nobody is assigned to, logs none.
+// sees it. A Dispatch that does not answer in time names nobody too, and Create waits for it no
+// longer than its bound, which runs on the machine's clock, a clocktest.Fake here: the row moves
+// the fake past the bound once the read has been asked, and Create then answers. A read that
+// failed, ran out of its bound or panicked logs one AssigneeUnreadMessage WARN naming the issue,
+// the enrollment, the error and whether the bound was reached, so an operator sees that the step
+// is off, and the line holds nothing of what the read held; a row that read nothing, or read an
+// issue nobody is assigned to, logs none.
 func TestASharedRequestWithNoResponsiblePersonIsListedForEveryone(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (`took > most`).
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	for _, c := range []struct {
 		name      string
 		claim     string
@@ -210,6 +262,8 @@ func TestASharedRequestWithNoResponsiblePersonIsListedForEveryone(t *testing.T) 
 			capture := &logtest.Recorder{}
 			logtest.SetDefault(t, capture)
 			m, _, _, _ := newFixture(t)
+			fake := clocktest.New(time.Now())
+			m.Clock = fake
 			if !c.noReader && c.assignees != nil {
 				m.Assignees = c.assignees
 				if c.assignees.block != nil {
@@ -224,10 +278,11 @@ func TestASharedRequestWithNoResponsiblePersonIsListedForEveryone(t *testing.T) 
 			} else {
 				enrollment, key = newClaimPod(t, m, c.claim)
 			}
-			start := time.Now()
-			req := askShared(t, m, enrollment, key)
-			if took, most := time.Since(start), assigneeBound+3*time.Second; took > most {
-				t.Errorf("Create took %s; want it back within %s, whatever Dispatch does", took, most)
+			var req Request
+			if c.assignees != nil && c.assignees.block != nil {
+				req = askSharedPastTheBound(t, m, fake, c.assignees, enrollment, key)
+			} else {
+				req = askShared(t, m, enrollment, key)
 			}
 			requireListedFor(t, m, *req.RecordID, "", []string{alice, bob}, alice, bob)
 			if c.assignees != nil && (c.claim == "" || c.claim == "legion-acme-controller") {
