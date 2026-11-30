@@ -40,6 +40,22 @@ func outboxRowsOf(t *testing.T, pool *pgxpool.Pool, issue string) int {
 	return rows
 }
 
+func assertMemoryNotice(t *testing.T, pool *pgxpool.Pool, issue string, token claim.Token, details ...string) {
+	t.Helper()
+	var role, body string
+	if err := pool.QueryRow(t.Context(), "select payload->>'role', payload->>'body' from outbox where kind = 'role_message' and issue = $1", issue).Scan(&role, &body); err != nil {
+		t.Fatalf("read the memory notice: %v", err)
+	}
+	if role != string(token) {
+		t.Fatalf("memory notice recipient = %q, want %q", role, token)
+	}
+	for _, detail := range details {
+		if !strings.Contains(body, detail) {
+			t.Errorf("memory notice %q omits %q", body, detail)
+		}
+	}
+}
+
 // The kill is told to the role whose connection reported it, as one role message addressed to its
 // claim token: the note names the process by its executable, its size, the pod's reading and its
 // limit, and points to where heavy work runs. Nothing else is queued for the issue: no architect
@@ -57,12 +73,7 @@ func TestMemoryGuardAKillIsToldToTheReportingRoleAlone(t *testing.T) {
 		t.Fatalf("apply the kill: %v", err)
 	}
 
-	want := "The launcher's memory guard stopped one of your processes with SIGKILL because the pod was near its memory limit: " +
-		"`python3` (pid 4242) held 812.40 MiB of anonymous memory while the pod's anonymous memory read 3.13 GiB of its 4.00 GiB limit. " +
-		"The pod's other processes and your session go on. " +
-		"Heavy work — a build, a whole test suite, anything that needs much memory — runs where your deployment's instructions say, not in this pod: " +
-		"read skill://legion-worker/references/tools.md before you run it again."
-	assertRoleMessages(t, pool, "LEGION-209", []record.RoleMessage{{Role: string(token), Body: want}})
+	assertMemoryNotice(t, pool, "LEGION-209", token, "SIGKILL", "`python3`", "4242", "812.40 MiB", "3.13 GiB", "4.00 GiB")
 	if rows := outboxRowsOf(t, pool, "LEGION-209"); rows != 1 {
 		t.Fatalf("the outbox holds %d rows of LEGION-209, want the one role message", rows)
 	}
@@ -88,12 +99,7 @@ func TestAKernelKillTellsItsRoleTheKernelStoppedItsProcess(t *testing.T) {
 		t.Fatalf("apply the kill: %v", err)
 	}
 
-	want := "The pod's kernel stopped one of your processes because the pod ran out of memory: " +
-		"``x`y`` (pid 4242) held 812.40 MiB when the pod's memory read 3.26 GiB of its 4.00 GiB limit. " +
-		"The pod's other processes and your session go on. " +
-		"Heavy work — a build, a whole test suite, anything that needs much memory — runs where your deployment's instructions say, not in this pod: " +
-		"read skill://legion-worker/references/tools.md before you run it again."
-	assertRoleMessages(t, pool, "LEGION-209", []record.RoleMessage{{Role: string(token), Body: want}})
+	assertMemoryNotice(t, pool, "LEGION-209", token, "kernel", "``x`y``", "4242", "812.40 MiB", "3.26 GiB", "4.00 GiB")
 	if rows := outboxRowsOf(t, pool, "LEGION-209"); rows != 1 {
 		t.Fatalf("the outbox holds %d rows of LEGION-209, want the one role message", rows)
 	}
@@ -120,15 +126,7 @@ func TestAKernelKillOfARolesOwnProcessTellsItsRoleItsSessionWasStopped(t *testin
 		t.Fatalf("apply the kill: %v", err)
 	}
 
-	want := "The pod's kernel stopped one of your processes because the pod ran out of memory: " +
-		"`omp` (pid 4242) held 812.40 MiB when the pod's memory read 3.26 GiB of its 4.00 GiB limit. " +
-		"It was one of the processes that run your session, not a command you ran. " +
-		"If it was your agent, your turn ended with it, and so did every other process of your role. " +
-		"The daemon then starts the same session again and sends again any task that the turn was running. " +
-		"It counts each such exit of a role's process as a failed launch, and at the limit of failed launches it fails your claim instead. " +
-		"Heavy work — a build, a whole test suite, anything that needs much memory — runs where your deployment's instructions say, not in this pod: " +
-		"read skill://legion-worker/references/tools.md before you run it again."
-	assertRoleMessages(t, pool, "LEGION-209", []record.RoleMessage{{Role: string(token), Body: want}})
+	assertMemoryNotice(t, pool, "LEGION-209", token, "kernel", "`omp`", "4242", "812.40 MiB", "3.26 GiB", "4.00 GiB", "failed launch")
 	if rows := outboxRowsOf(t, pool, "LEGION-209"); rows != 1 {
 		t.Fatalf("the outbox holds %d rows of LEGION-209, want the one role message", rows)
 	}

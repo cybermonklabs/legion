@@ -3025,6 +3025,12 @@ dispatch-browser.yaml starts under it. The merge job reads only the jobs named u
 caller, every artifact name starts with the id so callers that share a run share none, and
 the merge job's ci-ok report names it.
 
+A `ci_check` for the `@pr` rows uses `dispatch-browser-pr / <job>`.
+If another check of the issue needs the full lane, use `dispatch-browser / <job>` for all its
+browser checks. Name one lane per issue.
+When `full-ci` alone selected the full lane, the subset check is absent at this head but its
+name is correct. The next ordinary push after the label comes off runs the subset again.
+
 The matrix is in the called workflow and cannot be here. Every leg of a matrix shares one
 job id, and .github/actions/ci-ok-report posts the failing ci-ok of a merge-group run from
 the job whose own result decides that run, as that job's last step: legs written here would

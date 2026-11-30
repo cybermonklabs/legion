@@ -201,7 +201,7 @@ jobs:
             || { echo "::error::the pi-legion tarball's package.json does not declare legion.daemonApiVersion $contract"; exit 1; }
           listing=$RUNNER_TEMP/pi-legion-listing
           tar tzf ../../out/pr-artifacts/*.tgz > "$listing"
-          for shipped in package/dist/legion.js package/dist/THIRD_PARTY_NOTICES package/dist/skills/legion-worker/SKILL.md package/agents/deep-worker.md; do
+          for shipped in package/dist/legion.js package/dist/THIRD_PARTY_NOTICES package/dist/skills/legion-merge-forward/SKILL.md package/dist/skills/legion-required-checks/SKILL.md package/agents/deep-worker.md; do
             grep -qxF "$shipped" "$listing" || { echo "::error::the pi-legion tarball does not ship $shipped"; exit 1; }
           done
           for envoy in package/dist/envoy.js package/dist/skills/dispatch/; do
