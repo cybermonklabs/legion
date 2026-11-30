@@ -50,7 +50,6 @@ import {
   instrument,
   judge,
   judgedByRule,
-  judgedLoads,
   LOGGED,
   type Logged,
   type MeasureWire,
@@ -1219,8 +1218,6 @@ describe("dbTopLines", () => {
       `tab paint db_top ${head} kind=first_paint rank=2 ms=20.0 calls=5 share=0.222 queryid=3 query="select 3"`,
       `tab paint db_top ${head} kind=first_paint rank=3 ms=20.0 calls=5 share=0.222 queryid=7 query="select 7"`,
     ]);
-    // The statement of one call is cut, so the lines name less than the set's whole time.
-    expect(30 + 20 + 20).toBeLessThan(total);
   });
 
   test("fewer than three statements give as many lines, none give none, and a total unread or 0 gives no share", () => {
@@ -1677,27 +1674,6 @@ describe("the driver's CPU and the kernel's throttling of it", () => {
       "tab driver cpu step=paint_load:28d:cold cpu_ms=unread wall_ms=unread cores=unread " +
         "throttled_periods=unread throttled_ms=unread"
     );
-  });
-
-  test("a throttled load is not judged, and a case whose every timed load was throttled has none", () => {
-    const loads = [
-      { name: "first", throttled: true },
-      { name: "second", throttled: false },
-      { name: "third", throttled: null },
-    ];
-    expect(judgedLoads(loads)).toEqual({
-      judged: [loads[1], loads[2]],
-      throttled: [loads[0]],
-    });
-    expect(
-      judgedLoads([{ name: "timed", throttled: cpuThrottled(cpuSpan(before, after)) }])
-    ).toEqual({
-      judged: [],
-      throttled: [{ name: "timed", throttled: true }],
-    });
-    expect(
-      judgedLoads([{ name: "timed", throttled: cpuThrottled(cpuSpan(before, calm)) }]).judged
-    ).toHaveLength(1);
   });
 });
 

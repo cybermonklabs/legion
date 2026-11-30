@@ -34,7 +34,7 @@
 // keeps one profile on disk (launchReader), so a load after two others of the tab runs the code V8
 // stored for the app's scripts, which the load's trace shows (codeCacheOf). Only the both-ways run,
 // which judges nothing, slows a page's CPU (throttle).
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { SQL } from "bun";
@@ -297,11 +297,13 @@ export interface Page {
   close(): Promise<void>;
 }
 
+/** The repository's root, which holds this directory at
+ *  packages/envoy/internal/dispatch/evals/evalbench/tab. */
+export const REPO_ROOT = resolve(import.meta.dir, "../../../../../../..");
+
 /** The directory of packages/dispatch, whose lock names the Playwright the bench drives. */
 function dispatchDir(): string {
-  return (
-    process.env.EVALBENCH_DISPATCH_DIR ?? resolve(import.meta.dir, "../../../../../..", "dispatch")
-  );
+  return process.env.EVALBENCH_DISPATCH_DIR ?? join(REPO_ROOT, "packages", "dispatch");
 }
 
 /** The Playwright packages/dispatch locks, imported by the path packages/dispatch resolves: Bun's
@@ -691,18 +693,6 @@ export function driverCpuLine(step: string, span: CpuSpan): string {
     `tab driver cpu step=${step} cpu_ms=${span.cpuMs === null ? "unread" : ms(span.cpuMs)} ` +
     `wall_ms=${span.wallMs === null ? "unread" : ms(span.wallMs)} cores=${cores} ${throttleFields(span)}`
   );
-}
-
-/** A case's loads split by whether they are judged: a load the kernel throttled the driver during
- *  (cpuThrottled true) is not, and one whose throttling is unread or that ran unthrottled is. A
- *  case all of whose loads were throttled has no judged time, and fails. */
-export function judgedLoads<T extends { throttled: boolean | null }>(
-  loads: readonly T[]
-): { judged: T[]; throttled: T[] } {
-  return {
-    judged: loads.filter((one) => one.throttled !== true),
-    throttled: loads.filter((one) => one.throttled === true),
-  };
 }
 
 /** Slows `page`'s CPU at `rate` before its navigation through a DevTools session, as Lighthouse's
@@ -1936,10 +1926,17 @@ function servedPath(url: string): string | null {
 export function sourceMapsOf(dist: string, maps: string, root: string): SourceLookup {
   const chunks = new Map<string, ((frame: CallFrame) => SourcePlace | null) | null>();
   const chunkOf = (path: string) => {
-    const mapFile = join(maps, `${path}.map`);
-    if (!existsSync(mapFile)) return null;
     try {
-      const map: unknown = JSON.parse(readFileSync(mapFile, "utf8"));
+      let text: string;
+      try {
+        text = readFileSync(join(maps, `${path}.map`), "utf8");
+      } catch (error) {
+        // A chunk with no map is unmapped quietly; any other failure to read one is marked below.
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT" || code === "ENOTDIR") return null;
+        throw error;
+      }
+      const map: unknown = JSON.parse(text);
       const sourceRoot = asRecord(map).sourceRoot;
       const from = resolve(
         join(dist, dirname(path)),
@@ -2086,9 +2083,10 @@ export function profileOf(
     own.set(id, one);
     return one;
   };
-  /** The distinct functions of each sampled node's stack, from the node to the root. */
-  const stacks = new Map<number, ProfileFunction[]>();
-  const stackOf = (id: number): ProfileFunction[] => {
+  /** The distinct functions of each sampled node's stack, from the node to the root, and the
+   *  distinct files they lie in, each read once a node. */
+  const stacks = new Map<number, { functions: ProfileFunction[]; files: ProfileFile[] }>();
+  const stackOf = (id: number) => {
     const held = stacks.get(id);
     if (held !== undefined) return held;
     const stack = new Set<ProfileFunction>();
@@ -2099,7 +2097,11 @@ export function profileOf(
       if (one !== null) stack.add(one);
       at = parents.get(at);
     }
-    const read = [...stack];
+    const stackFunctions = [...stack];
+    const read = {
+      functions: stackFunctions,
+      files: [...new Set(stackFunctions.map((each) => fileOf(each.file)))],
+    };
     stacks.set(id, read);
     return read;
   };
@@ -2132,8 +2134,8 @@ export function profileOf(
     fileOf(one.file).selfMs += held;
     if (unmapped.has(one)) out.unmappedMs += held;
     const stack = stackOf(sample.id);
-    for (const each of stack) each.totalMs += held;
-    for (const file of new Set(stack.map((each) => each.file))) fileOf(file).totalMs += held;
+    for (const each of stack.functions) each.totalMs += held;
+    for (const file of stack.files) file.totalMs += held;
   });
   out.functions = [...functions.values()]
     .filter((one) => one.totalMs > 0)
@@ -3135,12 +3137,7 @@ export function dbTopLines(
   totalMs: number | null
 ): string[] {
   return [...rows]
-    .sort(
-      (a, b) =>
-        b.ms - a.ms ||
-        b.calls - a.calls ||
-        (a.queryid < b.queryid ? -1 : a.queryid > b.queryid ? 1 : 0)
-    )
+    .sort((a, b) => b.ms - a.ms || b.calls - a.calls || compareText(a.queryid, b.queryid))
     .slice(0, DB_TOP)
     .map((one, place) => {
       const text = [...one.query.replace(/\s+/g, " ").trim()].slice(0, DB_TOP_QUERY).join("");

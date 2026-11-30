@@ -347,9 +347,6 @@ function openDocument(page: Page, text: string): readonly Locator[] {
   return [documentEditor(page).filter({ hasText: text }), connectedDot(page)];
 }
 
-/** The timeline fixture's day (`seedDeliveryFixture`). */
-const deliveryWindow = TIMELINE_FIXTURE_QUERY;
-
 function visits(seed: Seeded): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
@@ -628,7 +625,7 @@ function visits(seed: Seeded): readonly Visit[] {
         evalsTab(page),
         evalsSection(page, "timeline").getByTestId("delivery-chart").locator("canvas").first(),
       ],
-      url: `/delivery?${deliveryWindow}`,
+      url: `/delivery?${TIMELINE_FIXTURE_QUERY}`,
     },
     { route: "/pipeline", shows: (page) => [evalsTab(page)], url: "/pipeline" },
     {

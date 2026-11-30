@@ -907,7 +907,8 @@ class SignalSeed {
    *  value, limit and hold, and the switch. */
   oneReading(): { capChanges: CapChange[]; signalChanges: SignalChange[] } {
     const at = this.end - SEEDED_DAYS * DAY_MS - 2 * DAY_MS;
-    const minute = (index: number) => iso(at + index * 60_000 + 500);
+    const minuteAt = (index: number) => at + index * 60_000 + 500;
+    const minute = (index: number) => iso(minuteAt(index));
     const cap = capChange({
       cap: 4,
       capAfter: 4,
@@ -927,7 +928,7 @@ class SignalSeed {
       value: cap.capAfter,
     });
     const signals = VALUE_SIGNALS.flatMap((signal, index) => [
-      this.value(signal, at + (3 * index + 1) * 60_000 + 500),
+      this.value(signal, minuteAt(3 * index + 1)),
       this.entry({
         absent: null,
         at: minute(3 * index + 2),

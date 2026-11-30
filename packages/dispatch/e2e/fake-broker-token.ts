@@ -9,7 +9,7 @@
  *
  *  A caller presents such a token bound to a key of its own (`jkt`, `dpopThumbprint`) with a
  *  fresh proof of that key on every request (`dpopProof`, RFC 9449), as
- *  packages/broker-client/src/dpop.ts signs a real session's. */
+ *  packages/cipher-client/src/dpop.ts signs a real session's. */
 import { randomUUID } from "node:crypto";
 
 /** The one curve and signature every proof is made with: ES256, the only one Dispatch accepts. */
@@ -73,7 +73,7 @@ export async function dpopProof(
 }
 
 /** What a fake token says of itself: the fields of the broker's own answer
- *  (packages/envoy/internal/broker/oauthwire, Introspection) that Dispatch reads. */
+ *  (packages/envoy/internal/cipher/oauthwire, Introspection) that Dispatch reads. */
 export interface FakeIntrospection {
   readonly active: boolean;
   readonly session?: string;

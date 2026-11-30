@@ -173,10 +173,9 @@ function bundleOf(process: DispatchProcess): string {
   return bundle;
 }
 
+/** The measures panel of `process`'s page, read only where that page is a previous build's
+ *  without the Evals tab (`buildHasEvalsTab`), so its bundle is the previous build's. */
 function measuresPanelOf(process: DispatchProcess): MeasuresPanel {
-  if (process === "a" || binaryB === undefined) {
-    return "current";
-  }
   const bundle = bundleOf(process);
   if (bundle.includes("No data for this window")) {
     return "current";
@@ -312,9 +311,6 @@ async function pageWritable(
     page.version >= fleet.maxCreatable
   );
 }
-
-/** The day `seedDeliveryFixture` writes its timeline on. */
-const deliveryWindow = TIMELINE_FIXTURE_QUERY;
 
 // The database reset is the `test` this file imports (e2e/test.ts); the round-robin proxy's log
 // is not in the database, so it is cleared here.
@@ -473,7 +469,7 @@ for (const pageProcess of dispatchProcesses) {
         return live.received.find((frame) => frame.type === "snapshot" && subs.includes(frame.sub));
       };
       if (buildHasEvalsTab(pageProcess)) {
-        await page.goto(evalsTabPath(deliveryWindow));
+        await page.goto(evalsTabPath(TIMELINE_FIXTURE_QUERY));
         await expectEvalsTab(page);
         const cards = evalsSection(page, "cards");
         await expect
@@ -494,7 +490,7 @@ for (const pageProcess of dispatchProcesses) {
         // The Delivery page on the fixture's day: the page's live socket subscribes to the timeline
         // view, the other build's server answers that subscription with a snapshot, and the page
         // renders the answer's measures.
-        await page.goto(`/delivery?${deliveryWindow}`);
+        await page.goto(`/delivery?${TIMELINE_FIXTURE_QUERY}`);
         await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
         await expect
           .poll(() =>
@@ -575,7 +571,7 @@ for (const pageProcess of dispatchProcesses) {
       // explicit null.
       if (server === "a" || binaryB === undefined) {
         const answered = await fetch(
-          new URL(`/api/v1/delivery/measures?${deliveryWindow}`, baseUrl),
+          new URL(`/api/v1/delivery/measures?${TIMELINE_FIXTURE_QUERY}`, baseUrl),
           { headers: { Authorization: `Bearer ${e2eAgentToken}`, ...pinnedTo(server) } }
         );
         const body: unknown = await answered.json();

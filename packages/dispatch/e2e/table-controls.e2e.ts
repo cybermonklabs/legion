@@ -103,9 +103,6 @@ import { assertPageFits } from "./unclipped";
  *  on: one more line of chips, a 44 px control and the row's own 8 px gap. */
 const CHIP_LINE = 52;
 
-/** The window the delivery fixture's two pull requests were merged in, with the list drawn. */
-const DELIVERY_WINDOW = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
-
 /** The seed the Agents and Evals merge timeline surfaces are read over.
  *
  *  The Evals tab's freshness rows are pinned to the verdict a reconcile pass reaches here, as
@@ -125,7 +122,7 @@ async function seedRealStackSurfaces(): Promise<{
     `UPDATE project_deploy_sources
        SET last_error = 'the GitHub App is not installed on acme/widgets'`
   );
-  return { deliveryQuery: DELIVERY_WINDOW, issue, project: "CORE" };
+  return { deliveryQuery: TIMELINE_FIXTURE_QUERY, issue, project: "CORE" };
 }
 
 // SLOW(>=2s): the same two surfaces, each narrowed and opened at each of this project's widths,
@@ -521,7 +518,7 @@ test("the Agents page, the Evals tab and the project List keep the keyboard focu
     // preset, and Enter picks that. The pick hands the focus back to the trigger, so `after`'s
     // poll ends at once; the read still sees the press's result, because `toHaveURL` waits for
     // the commit that wrote the new window.
-    await page.goto(evalsTabPath(`${DELIVERY_WINDOW}&mode=list`));
+    await page.goto(evalsTabPath(`${TIMELINE_FIXTURE_QUERY}&mode=list`));
     await expectEvalsTab(page);
     const windowList = listTrigger(main, "Window");
     await windowList.focus();
@@ -534,7 +531,7 @@ test("the Agents page, the Evals tab and the project List keep the keyboard focu
     // The Evals tab's merge timeline clear brush window: it goes with the brush.
     await page.goto(
       evalsTabPath(
-        `${DELIVERY_WINDOW}&mode=list&ws=2024-06-01T06%3A00%3A00Z&we=2024-06-01T18%3A00%3A00Z`
+        `${TIMELINE_FIXTURE_QUERY}&mode=list&ws=2024-06-01T06%3A00%3A00Z&we=2024-06-01T18%3A00%3A00Z`
       )
     );
     await expectEvalsTab(page);
@@ -660,6 +657,7 @@ async function readColumnFilters(
   expected: Record<string, "picks" | "text">
 ): Promise<void> {
   const headers = scope.getByRole("columnheader");
+  // Each caller waited for the table's first row, so its header row is drawn, and the assertion
   // below fails a read that missed a filter.
   const named = await headers.evaluateAll((cells) =>
     cells.map((cell) => ({
@@ -760,7 +758,7 @@ test("every column that narrows does it from its own header, and no page draws a
   await seedDeliveryFixture();
   const delivery = await openSurface(page, "Evals merge timeline", {
     ...scene,
-    deliveryQuery: DELIVERY_WINDOW,
+    deliveryQuery: TIMELINE_FIXTURE_QUERY,
   });
   await expect(delivery.firstRow).toBeVisible();
   await readColumnFilters(
@@ -871,7 +869,7 @@ test("the Evals tab's merge timeline facet parameters open the pull requests the
   await page.setViewportSize({ height: 900, width: 1600 });
   await seedDeliveryFixture();
   const listed = async (query: string): Promise<string[]> => {
-    const timeline = await openEvalsTimeline(page, `${DELIVERY_WINDOW}&mode=list&${query}`);
+    const timeline = await openEvalsTimeline(page, `${TIMELINE_FIXTURE_QUERY}&mode=list&${query}`);
     await expect(timeline.locator("table")).not.toHaveCount(0);
     return timeline
       .locator("[data-pr-row]")
@@ -914,7 +912,7 @@ test("the Evals tab's merge timeline facet parameters open the pull requests the
   ] as const) {
     // The count is the answer's for the address (`counted`), so the rows read after it are
     // Dispatch's answer, not a table drawn before one came.
-    const timeline = await openEvalsTimeline(page, `${DELIVERY_WINDOW}&mode=list&${query}`);
+    const timeline = await openEvalsTimeline(page, `${TIMELINE_FIXTURE_QUERY}&mode=list&${query}`);
     await expect(
       timeline.getByText("0 PRs in current filter/window"),
       `?${query} alone`
@@ -929,7 +927,7 @@ test("the Evals tab's merge timeline facet parameters open the pull requests the
   // without `mode=list` there is no table at all.
   const sevenDays = await openEvalsTimeline(page, "window=7d&mode=list");
   await expect(sevenDays.locator("[data-pr-row]")).toHaveCount(0);
-  const chartMode = await openEvalsTimeline(page, DELIVERY_WINDOW);
+  const chartMode = await openEvalsTimeline(page, TIMELINE_FIXTURE_QUERY);
   await expect(chartMode.locator("[data-pr-row]")).toHaveCount(0);
 });
 
@@ -2074,7 +2072,7 @@ test("a table that holds the keyboard focus scrolls freely, and the focus moves 
             1, 1, false, null, ARRAY[]::text[], false
        FROM generate_series(1, 120) AS n`
   );
-  const timeline = await openEvalsTimeline(page, `${DELIVERY_WINDOW}&mode=list`);
+  const timeline = await openEvalsTimeline(page, `${TIMELINE_FIXTURE_QUERY}&mode=list`);
   const prBox = control(timeline, CONTROL.dataTable);
   const pickedRow = prBox.locator("tbody tr[data-pr-row]").nth(2);
   await expect(pickedRow).toBeVisible();
@@ -2114,7 +2112,7 @@ test("the Evals tab's merge timeline reaches every facet from its row, in both v
 
   // A link naming one of the five column facets, on the Timeline: its chip and its count are in
   // the row, and the chip takes it off.
-  const timeline = await openEvalsTimeline(page, `${DELIVERY_WINDOW}&author=octocat`);
+  const timeline = await openEvalsTimeline(page, `${TIMELINE_FIXTURE_QUERY}&author=octocat`);
   const row = controlRow(timeline);
   const trigger = control(row, CONTROL.panelTrigger);
   const shown = timeline.getByText(/^\d+ PRs in current filter\/window$/);
@@ -2149,33 +2147,30 @@ test("the Evals tab's merge timeline reaches every facet from its row, in both v
   await closeControlPanel(timeline);
 
   // In the List, Author is filtered on its column's header, and what it picks is a chip of the
-  // row, whose press takes it off the header too.
-  const listTimeline = await openEvalsTimeline(page, `${DELIVERY_WINDOW}&mode=list`);
-  const listRow = controlRow(listTimeline);
-  const listTriggerButton = control(listRow, CONTROL.panelTrigger);
-  const prs = listTimeline.locator("tbody tr[data-pr-row]");
+  // row, whose press takes it off the header too. `openEvalsTimeline` answers the same lazy
+  // section locator each time, so `timeline`, `row` and `trigger` read the reopened tab.
+  await openEvalsTimeline(page, `${TIMELINE_FIXTURE_QUERY}&mode=list`);
+  const prs = timeline.locator("tbody tr[data-pr-row]");
   await expect(prs).toHaveCount(3);
-  await listTimeline.getByRole("button", { exact: true, name: "Filter Author" }).click();
+  await timeline.getByRole("button", { exact: true, name: "Filter Author" }).click();
   await page
     .getByRole("listbox", { name: "Author options" })
     .getByRole("option", { name: /^hubot/ })
     .click();
   await page.keyboard.press("Escape");
   await expect(prs).toHaveCount(1);
-  const hubot = listRow.getByRole("button", { exact: true, name: "Remove Author: hubot filter" });
+  const hubot = row.getByRole("button", { exact: true, name: "Remove Author: hubot filter" });
   await expect(hubot, "the List draws no chip for its Author column's filter").toBeVisible();
-  await expect(listTriggerButton).toHaveText("Filter · 1");
+  await expect(trigger).toHaveText("Filter · 1");
   await hubot.click();
   await expect(prs).toHaveCount(3);
-  await expect(
-    listTimeline.getByRole("button", { exact: true, name: "Filter Author" })
-  ).toBeVisible();
+  await expect(timeline.getByRole("button", { exact: true, name: "Filter Author" })).toBeVisible();
 
   // Below `xl` the tab scrolls vertically. With the focus on the body, ArrowDown is the page's:
   // it scrolls, and no row takes the focus.
   await page.setViewportSize({ height: 768, width: 1024 });
-  const narrowTimeline = await openEvalsTimeline(page, `${DELIVERY_WINDOW}&mode=list`);
-  await expect(narrowTimeline.locator("tbody tr[data-pr-row]")).toHaveCount(3);
+  await openEvalsTimeline(page, `${TIMELINE_FIXTURE_QUERY}&mode=list`);
+  await expect(prs).toHaveCount(3);
   await page.evaluate(() => window.scrollTo(0, 0));
   await focusThePage(page);
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
@@ -2636,26 +2631,30 @@ test("Save delivery settings keeps the keyboard focus through a save whose re-re
   }
 });
 
-// SLOW(>=2s): the Delivery page opened eight times, at two widths, by two presses, with its Window
-// control scrolled wholly out of sight and left wholly in sight.
+// SLOW(>=2s): the Evals tab opened eight times, at two widths, by two presses, with its merge
+// timeline toggle scrolled wholly out of sight and left wholly in sight.
 // INFRA-3135, round 22 (the tester's, measured in builds Jobs infra-3135-p3g-h and -p3g-b at
-// da0804df and a1c78223, and this row in -p3-red-h at da0804df): with a brush window set - the
-// address's `ws` and `we`, as a drag along the chart's time axis sets them - the Delivery page's
-// header draws "clear brush window" in its generated line. Its press takes the button away with
-// the brush, and the header's hand-off (`useFocusPlace` in DeliveryPage.tsx), finding no other
-// control in that line, focuses the Window control on the line above with the browser's own
-// scroll. With the page scrolled so that the select stands wholly above the window and the button
-// wholly in it, the page scrolls back to the select, by Enter and by a click. With the select's
-// foot 8 px above the window it scrolls 153 px in Chromium and Firefox and 52 px in WebKit at
-// 390, and 62, 62 and 68 px at 1440, at da0804df and at a1c78223 alike; with its foot 2 px above,
-// as this row places it, 147, 147 and 46 px at 390 and 56, 56 and 62 px at 1440 at da0804df, in
-// both runs of each. The architect's ruling of 2026-11-21 12:25Z: a walk-back never scrolls to
-// reach a control out of sight; it passes over those and lands on the region's own stop where
-// none is in sight, and only a landing partly in sight may be scrolled, the least distance that
-// shows it whole. With the select wholly in sight the focus lands on it and nothing scrolls. A
-// focused control taken away, for which Firefox and WebKit fire no `focusout`, and each engine's
-// own scroll of a focused control into view: the clause of the `webkit` and `firefox` projects
-// that names the page-own focus row (e2e/playwright.config.ts).
+// da0804df and a1c78223, and this row in -p3-red-h at da0804df, on the Delivery page the Evals
+// tab replaced): with a brush window set - the address's `ws` and `we`, as a drag along the
+// chart's time axis sets them - the page's header drew "clear brush window", and its press, which
+// takes the button away with the brush, handed the focus to the Window select on the line above
+// with the browser's own scroll. With the select's foot 8 px above the window it scrolled 153 px
+// in Chromium and Firefox and 52 px in WebKit at 390, and 62, 62 and 68 px at 1440, at da0804df
+// and at a1c78223 alike; with its foot 2 px above, 147, 147 and 46 px at 390 and 56, 56 and 62 px
+// at 1440 at da0804df, in both runs of each. The architect's ruling of 2026-11-21 12:25Z: a
+// walk-back never scrolls to reach a control out of sight; it passes over those and lands on the
+// region's own stop where none is in sight, and only a landing partly in sight may be scrolled,
+// the least distance that shows it whole. On the Evals tab the merge timeline's header draws
+// "clear brush window" in its brush line, and the section's hand-off (`useFocusPlace` in
+// web/src/features/evals/TimelineSection.tsx), finding no other control in that line, hands the
+// focus to the merge timeline toggle on the line above while any part of it is in sight, else to
+// the main content's own stop with no scroll. This row scrolls the toggle's foot 2 px above the
+// visible top, or its top 240 px under it, with the button wholly in sight, and presses the
+// button by Enter and by a click: the page scrolls no more than the cleared brushed-days lines
+// above shift it, and the focus lands on the toggle when it is in sight and on no control out of
+// sight. A focused control taken away, for which Firefox and WebKit fire no `focusout`, and each
+// engine's own scroll of a focused control into view: the clause of the `webkit` and `firefox`
+// projects that names the page-own focus row (e2e/playwright.config.ts).
 test("clear brush window pressed with the merge timeline toggle scrolled out of sight scrolls the Evals tab nothing and hands the focus to no control out of sight @firefox @webkit", async ({
   page,
 }) => {
@@ -3645,12 +3644,12 @@ test("the Evals tab's merge timeline Filter panel draws no count beside a verdic
     if (mode === "closed") void socket.close({ code: 1011, reason: "test network drop" });
   });
   // The control: the tab with its socket open reads the fixture's own counts.
-  const opened = await openEvalsTimeline(page, DELIVERY_WINDOW);
+  const opened = await openEvalsTimeline(page, TIMELINE_FIXTURE_QUERY);
   await expect(opened.getByRole("img", { name: /^Delivery timeline/ })).toBeVisible();
   expect(await verdicts(opened, "Rework", 2)).toEqual(["value, 1 PR", "rework, 1 PR"]);
   for (const how of ["held", "closed"] as const) {
     mode = how;
-    await page.goto(evalsTabPath(DELIVERY_WINDOW));
+    await page.goto(evalsTabPath(TIMELINE_FIXTURE_QUERY));
     await expectEvalsTab(page);
     const section = evalsSection(page, "timeline");
     await section.getByRole("button", { name: "Show the merge timeline" }).click();

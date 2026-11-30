@@ -118,6 +118,9 @@ if [ "$mode" = base ] && [ -z "${EVALBENCH_BASE:-}" ]; then
   exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd)
+# cpu_stat and driver_cpu, which run.sh reads too.
+# shellcheck source=cpu-stat.sh
+. "$here/cpu-stat.sh"
 source_dir=${EVALBENCH_SOURCE:-$(cd "$here/../../../../../.." && pwd)}
 # Absolute, since the supervisors run what job.sh and run.sh name from directories of their own.
 mkdir -p "$EVALBENCH_WORK"
@@ -131,38 +134,6 @@ if [ -z "${PGBIN:-}" ]; then
 fi
 mkdir -p "$work/bin" "$work/pglog" "$work/sock"
 mark() { echo "MARK $(date -u +%FT%TZ) $*"; }
-# cpu_stat and driver_cpu are run.sh's: a reading of the driver container's cgroup v2 cpu.stat
-# (`<usage_usec> <nr_throttled> <throttled_usec> <ms since the epoch>`, `-` where unread), and a
-# step's `RESULT tab driver cpu` line from such a reading to now (tab/lib.ts's driverCpuLine).
-cpu_stat() {
-  local usage=- throttled=- throttled_us=- key value
-  if [ -r /sys/fs/cgroup/cpu.stat ]; then
-    while read -r key value; do
-      case "$key" in
-      usage_usec) usage=$value ;;
-      nr_throttled) throttled=$value ;;
-      throttled_usec) throttled_us=$value ;;
-      esac
-    done </sys/fs/cgroup/cpu.stat
-  fi
-  echo "$usage $throttled $throttled_us $(($(date +%s%N) / 1000000))"
-}
-driver_cpu() {
-  local usage0 throttled0 us0 wall0 usage1 throttled1 us1 wall1
-  read -r usage0 throttled0 us0 wall0 <<<"$2"
-  read -r usage1 throttled1 us1 wall1 <<<"$(cpu_stat)"
-  local wall=$((wall1 - wall0)) cpu=unread cores=unread periods=unread throttled_ms=unread
-  if [ "$usage0" != - ] && [ "$usage1" != - ]; then
-    cpu=$(((usage1 - usage0) / 1000))
-    if [ "$wall" -gt 0 ]; then
-      local hundredths=$((cpu * 100 / wall))
-      cores=$((hundredths / 100)).$(printf '%02d' $((hundredths % 100)))
-    fi
-  fi
-  if [ "$throttled0" != - ] && [ "$throttled1" != - ]; then periods=$((throttled1 - throttled0)); fi
-  if [ "$us0" != - ] && [ "$us1" != - ]; then throttled_ms=$(((us1 - us0) / 1000)); fi
-  echo "RESULT tab driver cpu step=$1 cpu_ms=$cpu wall_ms=$wall cores=$cores throttled_periods=$periods throttled_ms=$throttled_ms"
-}
 one_project=${EVALBENCH_ONE_PROJECT:-0}
 if [ "$one_project" = 1 ] && [ "$mode" != head ] && [ "$mode" != base ]; then
   echo "job.sh: $mode measures the full fixture; EVALBENCH_ONE_PROJECT is for head and base" >&2

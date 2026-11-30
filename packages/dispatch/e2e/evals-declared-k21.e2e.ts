@@ -10,7 +10,9 @@ import { join } from "node:path";
 
 import type { EvalItemRow } from "../web/src/api/types";
 import { DAY_MS, MAX_WINDOW_DAYS } from "../web/src/features/delivery/lib/window";
+import type { ChartRead } from "../web/src/features/evals/charts/kind";
 import { stepReads } from "../web/src/features/evals/charts/plot";
+import { chartKinds } from "../web/src/features/evals/charts/registry";
 import { compareTimestamps } from "../web/src/lib/timestamps";
 import { registerEval } from "./api";
 import {
@@ -227,21 +229,25 @@ async function writeReadings(slug: string, readings: readonly ReadingInput[]): P
 // ---------------------------------------------------------------------------------------------
 // The reference: what the readings alone say each chart draws.
 
-/** Every reading the items route answers of `slug`'s `series` (every series where empty) over
- *  `window`, readings alone, page by page: the window's, and each group's newest before it that a
- *  step chart starts at (`before_window`, plan D20). */
+/** Every reading the items route answers of `slug`'s `read` over `window` (every reading where it
+ *  names neither a series nor a row kind), readings alone, page by page: the window's, and each
+ *  group's newest before it that a step chart starts at (`before_window`, plan D20). */
 async function readingsOf(
   slug: string,
   window: { from: string; to: string },
-  series: string
+  read: ChartRead
 ): Promise<EvalItemRow[]> {
+  const narrowing = [
+    read.series === undefined ? "" : `&series=${encodeURIComponent(read.series)}`,
+    read.rowKind === undefined ? "" : `&row_kind=${encodeURIComponent(read.rowKind)}`,
+  ].join("");
   const rows: EvalItemRow[] = [];
   for (let offset = 0; ; ) {
     const page = await listReadings(
       DECLARED,
       slug,
       window,
-      `limit=200&offset=${offset}${series === "" ? "" : `&series=${encodeURIComponent(series)}`}`
+      `limit=200&offset=${offset}${narrowing}`
     );
     const items = page.items ?? [];
     rows.push(...items);
@@ -355,25 +361,11 @@ function keptValues(
   ].sort();
 }
 
-/** Every series `spec` reads: each `series` field at any depth of it (its `y`, `x`, each of its
- *  `y_options` and `panels`, its `items`), a string or a list of strings, each once. */
-function specSeries(spec: unknown): string[] {
-  const names = new Set<string>();
-  const walk = (part: unknown): void => {
-    if (Array.isArray(part)) {
-      for (const item of part) walk(item);
-      return;
-    }
-    if (typeof part !== "object" || part === null) return;
-    for (const [key, value] of Object.entries(part)) {
-      if (key === "series" && typeof value === "string") names.add(value);
-      else if (key === "series" && Array.isArray(value)) {
-        for (const name of value) if (typeof name === "string") names.add(name);
-      } else walk(value);
-    }
-  };
-  walk(spec);
-  return [...names];
+/** The items views the tab reads for `spec`: its kind's `reads`, as `DeclaredEval.tsx`'s `readsOf`
+ *  subscribes them through `chartKinds`, and none for a kind the tab does not draw. */
+function chartReads(spec: ChartSpec): readonly ChartRead[] {
+  const kind = typeof spec.kind === "string" ? spec.kind : "";
+  return Object.hasOwn(chartKinds, kind) ? chartKinds[kind].reads(spec) : [];
 }
 
 // SLOW(>=2s): writes four evals' charts and readings and compares every chart with its readings.
@@ -391,13 +383,25 @@ test("each declared chart of the four evals draws what their readings hold @eval
 
   for (const staged of evals) {
     const window = windowOf(staged.readings);
+    // Each items read of this eval, read once and kept: nothing writes its readings after the
+    // writes above, and no reader below changes the rows it answers.
+    const cached = new Map<string, Promise<EvalItemRow[]>>();
+    const readingsOfRead = (read: ChartRead): Promise<EvalItemRow[]> => {
+      const key = `${read.series ?? ""}\n${read.rowKind ?? ""}`;
+      let rows = cached.get(key);
+      if (rows === undefined) {
+        rows = readingsOf(staged.slug, window, read);
+        cached.set(key, rows);
+      }
+      return rows;
+    };
     const record = recordLive(page);
     try {
       await openTab(page, DECLARED, `${windowQuery(window)}&compare=off`);
       const logged = await paintedSection(page, "logged");
       const declared = logged.locator(`[data-declared="${staged.slug}"]`);
       await expect(declared, staged.slug).toBeVisible();
-      const every = numbersOf(await readingsOf(staged.slug, window, ""));
+      const every = numbersOf(await readingsOfRead({}));
       // The eval's answer, the read's `answer_so_far` the Job stages with its charts, draws above
       // its charts (k21): the paragraph holds it, and comes before the first chart in the page.
       const answer = staged.register.answer;
@@ -424,11 +428,13 @@ test("each declared chart of the four evals draws what their readings hold @eval
         const figure = section.locator("figure[data-chart]").first();
         await expect(figure, what).toBeVisible();
         const graph = await graphValues(figure);
-        // A chart whose series hold a value in the window draws one, else it would pass every
-        // check of what it draws below; one whose series hold none there rightly draws none.
+        // A chart whose reads hold a value in the window draws one, else it would pass every check
+        // of what it draws below; one whose reads hold none there rightly draws none. Its reads
+        // are the items views the tab subscribes for it (`chartReads`), whatever spec keys name
+        // their series and row kinds.
         const held: EvalItemRow[] = [];
-        for (const name of specSeries(spec)) {
-          held.push(...(await readingsOf(staged.slug, window, name)));
+        for (const read of chartReads(spec)) {
+          held.push(...(await readingsOfRead(read)));
         }
         if (numbersOf(held.filter((row) => row.before_window !== true)).size > 0) {
           expect(graph.length, `${what}: draws a value`).toBeGreaterThan(0);
@@ -482,7 +488,7 @@ test("each declared chart of the four evals draws what their readings hold @eval
               .toBe(true);
             const bounded = boundedView(record, staged.slug, series);
             kept = keptValues(
-              await readingsOf(staged.slug, window, series),
+              await readingsOfRead({ series }),
               window,
               Number(bounded?.query.get("buckets")),
               bounded?.query.get("group") ?? "col",

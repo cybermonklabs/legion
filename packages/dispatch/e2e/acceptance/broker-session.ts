@@ -5,7 +5,7 @@
  *  (packages/envoy/internal/ciphertoken). The harness's broker is e2e/fake-broker.ts, which calls
  *  a token minted by e2e/fake-broker-token.ts live with the answer it carries, so this mints one
  *  bound to a key of its own and signs each request's proof with that key (`dpopProof`, as
- *  packages/broker-client/src/dpop.ts signs a real session's).
+ *  packages/cipher-client/src/dpop.ts signs a real session's).
  *
  *    mint KEY SESSION PERSON PROJECT
  *        makes a P-256 key and writes it to the file KEY, readable by its owner alone, and prints

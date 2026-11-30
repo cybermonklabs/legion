@@ -341,8 +341,8 @@ function anchoredSpecPattern(names: readonly string[]): RegExp {
 
 /** The files the NATS project selects, which is its `testMatch` in `e2e/playwright.config.ts` and
  *  the `testIgnore` of the four parallel projects that would otherwise see them - `chromium`,
- *  `iphone`, `webkit` and `firefox` - built from `natsSpecNames` as `clockSpecPattern` is built
- *  from its list (`anchoredSpecPattern`). */
+ *  `iphone`, `webkit` and `firefox` - built from `natsSpecNames` by `anchoredSpecPattern`, as
+ *  `clockSpecPattern` is built from its list, but anchored at a path separator. */
 export const natsSpecPattern = anchoredSpecPattern(natsSpecNames);
 
 /** The project whose rows read the documents of check k21 that a build-farm Job stages in
@@ -361,8 +361,8 @@ export const k21SpecNames: readonly string[] = ["evals-declared-k21"];
 
 /** The files the k21 project selects, which is its `testMatch` in `e2e/playwright.config.ts` and
  *  the `testIgnore` of the four parallel projects that would otherwise see them - `chromium`,
- *  `iphone`, `webkit` and `firefox` - built from `k21SpecNames` as `natsSpecPattern` is built
- *  from its list (`anchoredSpecPattern`). */
+ *  `iphone`, `webkit` and `firefox` - built from `k21SpecNames` by `anchoredSpecPattern`, as
+ *  `natsSpecPattern` is built from its list. */
 export const k21SpecPattern = anchoredSpecPattern(k21SpecNames);
 
 /** The wall-clock spec file a Playwright command names as a positional filter while naming no

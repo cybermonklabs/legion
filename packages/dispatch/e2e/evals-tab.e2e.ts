@@ -1152,6 +1152,10 @@ const BOXED_SECTIONS = ["legion", "ci", "deploys", "logged"] as const;
  *  screen's, two boxes a grid row. */
 const BOX_WIDTHS = [360, 1440] as const;
 
+/** What the init script below records of each section, by its id: its box's height, its
+ *  drawing's, and the heights of the parts it first drew. */
+type SectionHeights = Record<string, { box?: number; drawn?: number; parts?: [string, number][] }>;
+
 // The architect's (c) (dispatch://INFRA-2918/comment/507a422f-1677-45c9-aa32-4be4ed45b6d1):
 // each section below the target cards shows one element of its drawn height before it draws
 // (`sectionBoxes.tsx`, `sectionSizes.ts`), its words' lines counted on a canvas in their own faces
@@ -1164,12 +1168,18 @@ test("each section below the target cards draws at the height of the box it show
   page,
 }) => {
   await page.addInitScript(() => {
-    const heights: Record<string, { box?: number; drawn?: number; parts?: [string, number][] }> =
-      {};
+    const heights: SectionHeights = {};
     // The size functions write each part's figure of a section's box here (`sectionSizes.ts`'s
     // `traceSection`), and the init script each part's height as the section first draws.
     Object.assign(window, { __evalsBoxHeights: heights, __evalsBoxParts: {} });
     const tall = (element: Element | undefined) => element?.getBoundingClientRect().height ?? 0;
+    /** A drawn figure's child, by the name the size functions trace it under. */
+    const partName = (child: Element, index: number): string => {
+      if (index === 0) return "caption";
+      if (child.hasAttribute("data-window-series")) return "figures";
+      if (child.hasAttribute("data-compare-legend")) return "legend";
+      return "graph";
+    };
     /** The parts of a drawn section, by the names the size functions trace them under. */
     const partsOf = (section: Element): [string, number][] => {
       const parts: [string, number][] = [];
@@ -1188,15 +1198,7 @@ test("each section below the target cards draws at the height of the box it show
           parts.push(["nodata", first && last ? last.bottom - first.top : 0]);
         } else {
           for (const [index, child] of [...figure.children].entries()) {
-            const name =
-              index === 0
-                ? "caption"
-                : child.hasAttribute("data-window-series")
-                  ? "figures"
-                  : child.hasAttribute("data-compare-legend")
-                    ? "legend"
-                    : "graph";
-            parts.push([name, tall(child)]);
+            parts.push([partName(child, index), tall(child)]);
           }
           parts.push([`figure ${figure.getAttribute("data-chart") ?? ""}`, tall(figure)]);
           for (const child of own)
@@ -1260,10 +1262,7 @@ test("each section below the target cards draws at the height of the box it show
     const recorded: unknown = await page.evaluate(() =>
       "__evalsBoxHeights" in window ? window.__evalsBoxHeights : null
     );
-    const heights = recorded as Record<
-      string,
-      { box?: number; drawn?: number; parts?: [string, number][] }
-    > | null;
+    const heights = recorded as SectionHeights | null;
     const of = (side: "box" | "drawn") =>
       Object.fromEntries(BOXED_SECTIONS.map((id) => [id, heights?.[id]?.[side] ?? null]));
     // Where a section is not its box's height, each part that differs: its figure in the box's

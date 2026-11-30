@@ -309,13 +309,13 @@ test("a second version of charts and answer stands beside the first @evals k21",
  *  `headers`' credential: its status and body. */
 async function postRegister(
   body: object,
-  headers: Readonly<Record<string, string>> = {}
+  headers?: Readonly<Record<string, string>>
 ): Promise<{ status: number; body: { code?: string; field?: string } }> {
   const written = await fetch(new URL(`/api/v1/projects/${DECLARED}/evals`, baseUrl), {
     body: JSON.stringify(body),
     headers: {
       "Content-Type": "application/json",
-      ...(Object.keys(headers).length === 0 ? await userHeaders("alice") : headers),
+      ...(headers ?? (await userHeaders("alice"))),
     },
     method: "POST",
   });

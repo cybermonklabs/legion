@@ -362,11 +362,11 @@ const parallelProjects = [
   // A focused control taken away, itself or with a parent, which the HTML spec's focus fixup
   // does with no `focusout`: `table-controls`'s row whose focused row a live update takes away,
   // its row that a date the reader gives the search bar's Updated since is their press, whose box
-  // the date takes away, its row that clear brush window pressed with the Window control scrolled
-  // out of sight scrolls the Delivery page nothing, whose button the cleared brush takes away and
-  // whose landing each engine scrolls into view its own way, its row that a bulk action that takes
-  // the marked rows out of the project List's view hands the focus to the row now at their place,
-  // whose bar and rows the action takes away, its row that Unpin on a pinned agent keeps the
+  // the date takes away, its row that clear brush window pressed with the merge timeline toggle
+  // scrolled out of sight scrolls the Evals tab nothing, whose button the cleared brush takes away
+  // and whose landing each engine scrolls into view its own way, its row that a bulk action that
+  // takes the marked rows out of the project List's view hands the focus to the row now at their
+  // place, whose bar and rows the action takes away, its row that Unpin on a pinned agent keeps the
   // keyboard focus on a control in sight, whose row the unpin moves to its new place, its two rows
   // that a control held under the reader's press keeps the keyboard focus - a references Retry on
   // the Artifacts tab and a group card's Rename in the Session groups dialog - which a native
@@ -382,11 +382,11 @@ const parallelProjects = [
   // WebKit writes each space of the name it read from `filename*` as `_`, which the row of a name
   // with spaces reads.
   // The rows INFRA-3135's round-25 tester pinned, each measured in this engine: `table-controls`'s
-  // rows that the Delivery page's Filter panel draws no count before the read it counts answers,
-  // and that a Move with only closed issues marked keeps no press live.
+  // rows that the Evals tab's merge timeline Filter panel draws no count before the read it counts
+  // answers, and that a Move with only closed issues marked keeps no press live.
   // The rows INFRA-3135's round-26 tester pinned, each measured in this engine: `table-controls`'s
   // rows that the shared list keeps the option it marks active inside its box when Enter ticks a
-  // value, that the Delivery page's session-groups editor and the project List's Claimed by and
+  // value, that the Evals tab's session-groups editor and the project List's Claimed by and
   // header filters draw no count before the read they count answers, that a double click on a
   // marked row's held control and the List bar's partly cut landing leave the focus where it
   // belongs, and that a Board move whose dry run is out leaves the focus where the reader's click
@@ -491,11 +491,11 @@ const parallelProjects = [
   // `Content-Disposition`, and whether it asks the server again for a download address it holds,
   // where an older version's name changes once a newer one exists: `download-names`'s six rows.
   // The rows INFRA-3135's round-25 tester pinned, each measured in this engine: `table-controls`'s
-  // rows that the Delivery page's Filter panel draws no count before the read it counts answers,
-  // and that a Move with only closed issues marked keeps no press live.
+  // rows that the Evals tab's merge timeline Filter panel draws no count before the read it counts
+  // answers, and that a Move with only closed issues marked keeps no press live.
   // The rows INFRA-3135's round-26 tester pinned, each measured in this engine: `table-controls`'s
   // rows that the shared list keeps the option it marks active inside its box when Enter ticks a
-  // value, that the Delivery page's session-groups editor and the project List's Claimed by and
+  // value, that the Evals tab's session-groups editor and the project List's Claimed by and
   // header filters draw no count before the read they count answers, and that a double click on a
   // marked row's held control and the List bar's partly cut landing leave the focus where it
   // belongs.

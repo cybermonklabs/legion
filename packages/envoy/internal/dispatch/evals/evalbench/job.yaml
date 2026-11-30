@@ -119,7 +119,8 @@
 # Example:
 #   export COMMIT=<pushed sha> BASE=$(git merge-base <pushed sha> origin/main) MODE=k14 SCALE=1 TEN_TIMES=0 JOB_NAME=<prefix> OWNER=<owner> BRANCH=<branch>
 #   export OMP_SESSION=<id> OMP_SESSION_TITLE=<title> LABEL_DOMAIN=<domain>
-#   export COMPUTE_CLASS=<class> GATING_CLASS=<class> COST_USD=<price>   (and any size above to set it otherwise)
+#   # Any size above may be exported here too, to set it otherwise.
+#   export COMPUTE_CLASS=<class> GATING_CLASS=<class> COST_USD=<price>
 #   python3 render-job.py < job.yaml > "$TMPDIR/job.yaml"
 #   kubectl -n builds create --dry-run=server -f "$TMPDIR/job.yaml" && kubectl -n builds create -f "$TMPDIR/job.yaml"
 apiVersion: batch/v1
@@ -218,8 +219,8 @@ spec:
           esac
           echo "MARK checkout $(git rev-parse HEAD)"
         resources:
-          requests: {cpu: "500m", memory: 512Mi, ephemeral-storage: 1Gi}
-          limits: {cpu: "500m", memory: 512Mi, ephemeral-storage: 1Gi}
+          requests: {cpu: "1", memory: 512Mi, ephemeral-storage: 1Gi}
+          limits: {cpu: "1", memory: 512Mi, ephemeral-storage: 1Gi}
       containers:
       # The server, at the size of the deployment this judges, and nothing else in it.
       - name: server

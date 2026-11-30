@@ -41,8 +41,8 @@
 // cpuSpan), and each load's line states the periods the kernel throttled the driver in and how
 // long (`throttled_periods`, `throttled_ms`, `unread` where the file cannot be read). A load whose
 // count moved is not judged (lib.ts's cpuThrottled): its judged times are none, and a `THROTTLED
-// tab paint` line names it; a case whose every timed load was throttled fails by name (lib.ts's
-// judgedLoads), so a throttled run never passes. A load whose throttling is unread is judged as
+// tab paint` line names it; a case whose every timed load was throttled fails by name, so a
+// throttled run never passes. A load whose throttling is unread is judged as
 // before. Each load also prints a `RESULT tab driver cpu step=paint_load:<case>:<load>` line, the
 // driver's CPU time over the load, its wall time and the cores it kept busy on average
 // (lib.ts's driverCpuLine); run.sh and job.sh print the same line for each case, the recompute
@@ -259,7 +259,7 @@
 // split's, the payload split's, the narrowed read's, the db_top, the recomputes, the dom and the
 // RECORD lines' fields judge nothing.
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 
 import {
   apiReadsBefore,
@@ -297,7 +297,6 @@ import {
   judge,
   judgedByRule,
   judgedFields,
-  judgedLoads,
   LiveLog,
   LOGGED,
   type Logged,
@@ -322,6 +321,7 @@ import {
   profileSpans,
   queryOf,
   REFERENCE_INDEX,
+  REPO_ROOT,
   type Rect,
   readCpu,
   readCpuStat,
@@ -392,7 +392,7 @@ if (webDist !== undefined && !split)
 const sourceLookup: SourceLookup =
   webDist === undefined || sourceMaps === undefined
     ? () => null
-    : sourceMapsOf(webDist, sourceMaps, resolve(import.meta.dir, "../../../../../../.."));
+    : sourceMapsOf(webDist, sourceMaps, REPO_ROOT);
 const node = given.get("node") ?? "";
 const instanceType = given.get("instance-type") ?? "";
 /** The measure command, whose `deflate` counts the first payload's bytes on the wire (the header). */
@@ -464,14 +464,19 @@ function screenOf(page: Page): Promise<Screen> {
   );
 }
 
+/** A reader of a moment of `record`'s page as the time from the navigation's start (its `start`),
+ *  null for a moment not yet read. */
+function sinceStart(record: Instrumented): (at: number | null | undefined) => number | null {
+  return (at) => (at === null || at === undefined ? null : at - record.start);
+}
+
 /** The times of a page's paint, each from the navigation's start (performance.timeOrigin) to its
  *  presentation: each section's box and drawing, its CI job lists' drawing counted in its own, and
  *  whether it lies in the first screen (`perSection`); each CI job list's (`listTimes`); and the
  *  first paint and the moment every section was drawn (lib.ts's screenPaint), null while one of
  *  them has not been presented. */
 function paintTimes(record: Instrumented, screen: Screen | null) {
-  const since = (at: number | null | undefined) =>
-    at === null || at === undefined ? null : at - record.start;
+  const since = sinceStart(record);
   const listTimes = Object.entries(record.jobLists).map(
     ([id, one]) => [id, since(one.painted), one.failed] as const
   );
@@ -496,8 +501,7 @@ function paintTimes(record: Instrumented, screen: Screen | null) {
  *  presented the Inbox's first screen (lib.ts's inboxPaint), and no section, job list or moment
  *  of every section's drawing, since `/` draws none. */
 function inboxTimes(record: Instrumented): ReturnType<typeof paintTimes> {
-  const since = (at: number | null | undefined) =>
-    at === null || at === undefined ? null : at - record.start;
+  const since = sinceStart(record);
   return {
     listTimes: [],
     perSection: [],
@@ -625,13 +629,13 @@ if (speed === null)
   );
 
 /** What one load's navigation read: when the step called it and when it saw every section drawn
- *  (0 where they did not all draw), where `readDatabase` the database's statements then and once
- *  the narrowed cards drew (none for a load that reads no database), the instrument's record and
- *  the screen, from the load's trace its main thread and its compiles, with the CPU throttling the
- *  page ran under (`throttled`, null where it ran with none), where it was profiled V8's CPU
- *  profile of its main thread (`cpuProfile`, null where it was not or Chromium answered none), and
- *  the driver's CPU and the kernel's throttling of it from just before the navigation to just
- *  after the load's last moment (`cpu`, lib.ts's cpuSpan). */
+ *  (0 where they did not all draw), for the timed load the database's statements then and once
+ *  the narrowed cards drew (none for another load, which reads no database), the instrument's
+ *  record and the screen, from the load's trace its main thread and its compiles, with the CPU
+ *  throttling the page ran under (`throttled`, null where it ran with none), where it was profiled
+ *  V8's CPU profile of its main thread (`cpuProfile`, null where it was not or Chromium answered
+ *  none), and the driver's CPU and the kernel's throttling of it from just before the navigation
+ *  to just after the load's last moment (`cpu`, lib.ts's cpuSpan). */
 interface Navigation {
   called: number;
   paintedAt: number;
@@ -649,19 +653,18 @@ interface Navigation {
 
 /** Navigates `page` of `one` to the tab, traced (lib.ts's TRACE_CATEGORIES) from just before its
  *  navigation until every section is drawn and, in the author case, the narrowed cards; where
- *  `profiled` (a split run's timed load, the header), with V8's CPU profile of its main thread
- *  from before its tracing began until every section is drawn and the paint's statements are read.
+ *  `timedLoad` in a split run (the header), with V8's CPU profile of its main thread from before
+ *  its tracing began until every section is drawn and the paint's statements are read.
  *  `whose` names the load in what `missed` prints where a wait ran out. */
 async function navigate(
   one: Reader,
   page: Page,
   whose: string,
   missed: (line: string) => void,
-  readDatabase: boolean,
-  throttled: number | null,
-  profiled: boolean
+  timedLoad: boolean,
+  throttled: number | null
 ): Promise<Navigation> {
-  const profiler = profiled ? await startProfile(one.context, page) : null;
+  const profiler = timedLoad && split ? await startProfile(one.context, page) : null;
   await one.browser.startTracing(page, { categories: TRACE_CATEGORIES, screenshots: false });
   // The driver's cpu.stat right before the load starts and right after its last moment (the
   // header): whether the kernel throttled the driver during it.
@@ -685,7 +688,7 @@ async function navigate(
     );
   }
   const paintReadAt = Date.now();
-  const atPaint = readDatabase ? await counted(db) : [];
+  const atPaint = timedLoad ? await counted(db) : [];
   // Stopped after that reading, which it does not delay; the first paint's samples alone count
   // (lib.ts's profileOf).
   const cpuProfile = profiler === null ? null : await stopProfile(profiler);
@@ -698,7 +701,7 @@ async function navigate(
         undefined,
         { polling: 25, timeout: timeoutMs }
       );
-      atNarrowed = readDatabase ? await counted(db) : [];
+      atNarrowed = timedLoad ? await counted(db) : [];
     } catch (error) {
       missed(
         `tab paint case=${which} rate=${rate}: ${whose} narrowed cards did not draw within ${timeoutMs} ms of every section's drawing: ${String(error).slice(0, 200)}`
@@ -790,15 +793,7 @@ async function recordLoad(
   missed: (line: string) => void
 ): Promise<RecordedLoad> {
   await Bun.sleep(quietMs);
-  const navigation = await navigate(
-    one,
-    page,
-    `the ${name} load's`,
-    missed,
-    false,
-    throttled,
-    false
-  );
+  const navigation = await navigate(one, page, `the ${name} load's`, missed, false, throttled);
   const bundle = await bundleOf(page);
   await page.close();
   const moments = momentsOf(navigation);
@@ -906,7 +901,7 @@ result(
 // profiles it (the header).
 const logFrom = serverLog === undefined ? 0 : logSize(serverLog);
 await resetStatements(db);
-const timed = await navigate(hot, page, "the", fail, true, null, split);
+const timed = await navigate(hot, page, "the", fail, true, null);
 const { called, paintedAt, paintReadAt, atPaint, atNarrowed, record, screen, main } = timed;
 const hotBundle = await bundleOf(page);
 const boot = await bootOf(page);
@@ -1497,11 +1492,10 @@ function judgedBound(what: string, raw: number | null, moment: Judged | null, bu
       `tab paint case=${which} rate=${rate}: ${what} took ${ms(moment.judged)} ms judged (${ms(moment.raw)} ms raw, ${ms(moment.scaled)} ms scaled), over its ${budget} ms`
     );
 }
-// The case's timed loads, each judged unless the kernel throttled the driver during it (the
-// header, lib.ts's judgedLoads): a case whose every timed load was throttled has no judged time,
-// and fails by name, so a throttled run never passes.
-const timedLoads = judgedLoads([{ throttled: cpuThrottled(timed.cpu) }]);
-if (timedLoads.judged.length === 0)
+// The case's timed load, judged unless the kernel throttled the driver during it (the header,
+// lib.ts's cpuThrottled): a case whose every timed load was throttled has no judged time, and
+// fails by name, so a throttled run never passes.
+if (cpuThrottled(timed.cpu) === true)
   fail(
     `tab paint case=${which} rate=${rate}: every timed load ran while the kernel throttled the driver at its CPU limit ` +
       `(${throttleFields(timed.cpu)}), so no time of the case is judged (ruling 75af800e, point B)`
