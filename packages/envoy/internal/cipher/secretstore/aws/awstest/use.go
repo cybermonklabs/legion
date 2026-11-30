@@ -3,11 +3,14 @@ package awstest
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 
 	awsstore "github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
@@ -50,11 +53,34 @@ func UseSources(o *awsstore.Options, sources []aws.CredentialSource) {
 	}
 }
 
-// UseSDKLoading makes o load the AWS SDK's own sign-in, the production default, for a test of that
-// loading itself, which points every service the SDK reaches at a stand-in through its environment.
-// It is the one way a test reaches the default, by name.
+// UseSDKLoading makes o load the AWS SDK's own sign-in, for a test of that loading itself, which
+// points every service the SDK reaches at a stand-in through its environment: the production
+// default, with the pause between the attempts of the SDK's container-credentials endpoint client
+// taken away (endpointRetryer, given as awsstore.Options.CredentialsEndpointRetryer), and every
+// other client on the SDK's own retryer. Of the rows of cmd/cipher's
+// TestTheAWSSDKsSignInFailurePrintsNoSetting (secret_aws_printed_test.go) that set an
+// AWS_CONTAINER_* variable, only "AWS_CONTAINER_CREDENTIALS_FULL_URI with a token in its query"
+// sends that client a request: its address drops each connection, so the client makes all its
+// attempts, which the SDK's own backoff would hold seconds apart.
+// "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE names no file" builds the client but fails reading the
+// token file before any request, and "AWS_CONTAINER_CREDENTIALS_FULL_URI that does not parse"
+// fails before the SDK builds it.
 func UseSDKLoading(o *awsstore.Options) {
-	o.Clients = awsstore.Options{}.WithDefaults().Clients
+	o.Clients = awsstore.Options{CredentialsEndpointRetryer: endpointRetryer}.WithDefaults().Clients
+}
+
+// endpointRetryer is the retryer the AWS SDK's container-credentials endpoint client builds for
+// itself where it is given none (credentials/endpointcreds/internal/client.New): the standard
+// retryer, its attempts and retryable errors, 429 among them, with no backoff between attempts.
+func endpointRetryer() aws.Retryer {
+	return retry.NewStandard(func(o *retry.StandardOptions) {
+		o.Retryables = append(o.Retryables, retry.RetryableHTTPStatusCode{
+			Codes: map[int]struct{}{
+				http.StatusTooManyRequests: {},
+			},
+		})
+		o.Backoff = retry.BackoffDelayerFunc(func(int, error) (time.Duration, error) { return 0, nil })
+	})
 }
 
 // Failing are options whose every collaborator fails t on first use, as a test's defaults: a writer
