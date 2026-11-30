@@ -111,7 +111,7 @@ export function ActivityLine({
         <>
           <span>
             <SentenceParts parts={description} />
-          </span>
+          </span>{" "}
           <Link
             className={`dispatch-inline-link underline ${linkText}`}
             to={buildIssuePath({ id: event.payload.id, key: issueKey, kind: "comment" })}
