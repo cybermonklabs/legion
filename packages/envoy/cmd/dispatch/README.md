@@ -5289,7 +5289,8 @@ Each item below names a field of the line, then what it holds.
 
 - `search_fallback`
 
-  `keyword` when a canceled meaning statement caused a bounded keyword read. `search_shape` keeps the original meaning statement's shape, even when the fallback returns hits.
+  `keyword` when a canceled meaning statement caused a bounded keyword read.
+  `search_shape` keeps the original meaning statement's shape, even when the fallback returns hits.
 
 - `aborted`
 
