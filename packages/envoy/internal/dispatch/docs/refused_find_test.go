@@ -11,47 +11,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A refused find's refusal names the find that covers the very text the find named, selects as it
-// does and is taken there, which the caller sends in its place, with the occurrence at which it
-// matches that text, so the edit removes what the refused one would have. The table is each shape
-// of a find that spells a link with another URL or title - the whole link, untitled or titled;
-// part of it; the whole link with text before or after it; part of it with text before or after
-// it; a bare link, alone and in a longer find - by a delete and a replace (with `NEW`); then each
-// shape of an edit that removes more than its find matched, or could: a delete whose find's list
-// marker selects an item, which removes the whole item; a replace whose find's marker selects an
-// item, which writes over what the find matched alone; a delete of a paragraph's whole text, which
-// removes the paragraph and no text besides; and a replace whose with is blocks, which drops the
-// whitespace beside its find; then each shape of a replace's find across a span's edge: a link's,
-// a code span's, a struck span's, and a bold or an italic span's end and start, cut inside a word
-// or at a space, the find spelling the span's markup over the part it covers or none; then a
-// replace's find inside a bold span that spells its markup, whose with lands outside the span and
-// splits it: at the span's end, between two spaces and at its start, where a part it leaves meets
-// the with at a space, which is refused with the advice to move that space, and cut inside a word
-// at each end, which is taken; and a find past an italic span's end inside a bold span, whose find
-// named leaves the bold span unspelled, so its with lands inside it. A link the
-// edit removes whole must be spelled as it is wherever the find spells it, since the edit would
-// remove a link another writer may have changed, so a find that spells such a link otherwise is
-// refused, even one over part of the link whose edit removes the rest of it. An edit that removes
-// only part of a link changes only the text its find named: its row reads the document it leaves,
-// where exactly that text is deleted or replaced and the rest of the link keeps the document's URL
-// and title. Each refused row reads the refusal's whole text, then sends the operation again with
-// the find the refusal names in the find's place (ErrFindCrossesSpan.Own), with the occurrence it
-// names, and reads the document that leaves: exactly what the refused edit would have removed is
-// deleted or replaced - for a delete whose marker selected an item, that whole item - and the rest
-// is as it was. A find is named only where one of its matches is that text, selected as the
-// refused find selected it, and it is taken there. Where none is, the refusal names none: to move
-// the space out of a bold or italic span where the part the find leaves would meet the written
-// text at a space, which markdown cannot write the span's delimiters beside; for a struck span, to
-// replace inside it and outside it in two operations
-// (TestARefusalNamingNoFindGivesTheAdviceOfTheSpanThatStopsIt holds the spans that stop the find
-// written from the document's text). The rows with a document of their own show where the find
-// named matches at another occurrence than the refused find did: the text stands inside another
-// word before the link, or bare before it, or in a second link, or in a link before it with no bold
-// run; the link holds a bold run; or the selected item's link stands in a paragraph before the list
-// too, or in the item before it, where the find named counts only the items it selects. One more
-// is a link whose text starts on a space, which a with of blocks drops before the find.
-func TestARefusedFindNamesTheFindThatKeepsItsRange(t *testing.T) {
-	t.Parallel()
+type refusedFindCase struct {
+	shape, name, markdown, op, find string
+	occurrence                      *int
+	// with is what a replace writes, NEW where the row names none.
+	with string
+	// takes is the document a find that is taken leaves; refusal is the refusal's whole text
+	// after the operation's index, and leaves the document the find it names leaves, "" where
+	// it names none.
+	takes, refusal, leaves string
+}
+
+func refusedFindCases() []refusedFindCase {
 	const (
 		plain   = "I wrote [one two](https://a.example/1) today.\n"
 		titled  = "I wrote [one two](https://a.example/1 \"Spec\") today.\n"
@@ -65,16 +36,7 @@ func TestARefusedFindNamesTheFindThatKeepsItsRange(t *testing.T) {
 		replaces = ", which then replaces the markup too, so with decides that formatting"
 	)
 	occurrence := func(index int) *int { return &index }
-	for _, test := range []struct {
-		shape, name, markdown, op, find string
-		occurrence                      *int
-		// with is what a replace writes, NEW where the row names none.
-		with string
-		// takes is the document a find that is taken leaves; refusal is the refusal's whole text
-		// after the operation's index, and leaves the document the find it names leaves, "" where
-		// it names none.
-		takes, refusal, leaves string
-	}{
+	return []refusedFindCase{
 		{
 			shape: "the whole link", name: "spelled with another URL", markdown: plain, op: "delete", find: "[one two](https://b.example/2)",
 			refusal: `find "[one two](https://b.example/2)" ` + another + `write the link as it is in find ("[one two](https://a.example/1)")`,
@@ -299,7 +261,7 @@ func TestARefusedFindNamesTheFindThatKeepsItsRange(t *testing.T) {
 			refusal: `find "[one](https://b.example/2)" covers part of the link "one ", whose rest is whitespace beside find that a with of blocks drops, ` +
 				`so the replace removes the link whole, and find spells that link with another URL or title than the one it has; ` +
 				`write the link as it is in find ("[one](https://a.example/1)")` + replaces,
-			leaves: "I wrote\n\n- x\n- y\n\n&#32;today.\n",
+			leaves: "I wrote\n\n- x\n- y\n\ntoday.\n",
 		},
 		{
 			// The finder matches the find's text without the space it ends on.
@@ -308,7 +270,7 @@ func TestARefusedFindNamesTheFindThatKeepsItsRange(t *testing.T) {
 			refusal: `find "[one ](https://b.example/2)" covers part of the link "one ", whose rest is whitespace beside find that a with of blocks drops, ` +
 				`so the replace removes the link whole, and find spells that link with another URL or title than the one it has; ` +
 				`write the link as it is in find ("[one](https://a.example/1)")` + replaces,
-			leaves: "I wrote\n\n- x\n- y\n\n&#32;today.\n",
+			leaves: "I wrote\n\n- x\n- y\n\ntoday.\n",
 		},
 		{
 			// A with of one paragraph is written over the find alone, which leaves the link its
@@ -478,7 +440,51 @@ func TestARefusedFindNamesTheFindThatKeepsItsRange(t *testing.T) {
 				`spell the italic span's markup over the part of it find covers ("*it* b")` + replaces,
 			leaves: "**a NEW** now.\n",
 		},
-	} {
+	}
+}
+
+// A refused find's refusal names the find that covers the very text the find named, selects as it
+// does and is taken there, which the caller sends in its place, with the occurrence at which it
+// matches that text, so the edit removes what the refused one would have. The table is each shape
+// of a find that spells a link with another URL or title - the whole link, untitled or titled;
+// part of it; the whole link with text before or after it; part of it with text before or after
+// it; a bare link, alone and in a longer find - by a delete and a replace (with `NEW`); then each
+// shape of an edit that removes more than its find matched, or could: a delete whose find's list
+// marker selects an item, which removes the whole item; a replace whose find's marker selects an
+// item, which writes over what the find matched alone; a delete of a paragraph's whole text, which
+// removes the paragraph and no text besides; and a replace whose with is blocks, which drops the
+// whitespace beside its find; then each shape of a replace's find across a span's edge: a link's,
+// a code span's, a struck span's, and a bold or an italic span's end and start, cut inside a word
+// or at a space, the find spelling the span's markup over the part it covers or none; then a
+// replace's find inside a bold span that spells its markup, whose with lands outside the span and
+// splits it: at the span's end, between two spaces and at its start, where a part it leaves meets
+// the with at a space, which is refused with the advice to move that space, and cut inside a word
+// at each end, which is taken; and a find past an italic span's end inside a bold span, whose find
+// named leaves the bold span unspelled, so its with lands inside it. A link the
+// edit removes whole must be spelled as it is wherever the find spells it, since the edit would
+// remove a link another writer may have changed, so a find that spells such a link otherwise is
+// refused, even one over part of the link whose edit removes the rest of it. An edit that removes
+// only part of a link changes only the text its find named: its row reads the document it leaves,
+// where exactly that text is deleted or replaced and the rest of the link keeps the document's URL
+// and title. Each refused row reads the refusal's whole text, then sends the operation again with
+// the find the refusal names in the find's place (ErrFindCrossesSpan.Own), with the occurrence it
+// names, and reads the document that leaves: exactly what the refused edit would have removed is
+// deleted or replaced - for a delete whose marker selected an item, that whole item - and the rest
+// is as it was. A find is named only where one of its matches is that text, selected as the
+// refused find selected it, and it is taken there. Where none is, the refusal names none: to move
+// the space out of a bold or italic span where the part the find leaves would meet the written
+// text at a space, which markdown cannot write the span's delimiters beside; for a struck span, to
+// replace inside it and outside it in two operations
+// (TestARefusalNamingNoFindGivesTheAdviceOfTheSpanThatStopsIt holds the spans that stop the find
+// written from the document's text). The rows with a document of their own show where the find
+// named matches at another occurrence than the refused find did: the text stands inside another
+// word before the link, or bare before it, or in a second link, or in a link before it with no bold
+// run; the link holds a bold run; or the selected item's link stands in a paragraph before the list
+// too, or in the item before it, where the find named counts only the items it selects. One more
+// is a link whose text starts on a space, which a with of blocks drops before the find.
+func TestARefusedFindNamesTheFindThatKeepsItsRange(t *testing.T) {
+	t.Parallel()
+	for _, test := range refusedFindCases() {
 		t.Run(test.op+" of "+test.shape+", "+test.name, func(t *testing.T) {
 			with := test.with
 			if with == "" {
@@ -623,31 +629,19 @@ func TestARefusalNamingNoFindGivesTheAdviceOfTheSpanThatStopsIt(t *testing.T) {
 	})
 }
 
-// A replace's or a delete's find that covers part of a link written as its own text - a bare URL,
-// an autolink, a www link or an email address - is refused, whatever else it covers, and the
-// document is left as it was: the rest of the link would keep the address its text no longer
-// shows, so `docs/2` over `docs/1` in `https://a.example/docs/1` would write
-// `[https://a.example/docs/2](https://a.example/docs/1)`, and `bob` over `ada` in
-// `ada@example.com` would write `[bob@example.com](mailto:ada@example.com)`. The rows cut each kind
-// of link inside it, then a bare URL and an email address across their start and their end, then
-// a bare URL in a list item a replace's list marker selects. The refusal names the whole link text
-// as the find to send, with the text outside the link the refused find covered and the list marker
-// that selected its item; each refused row reads the refusal's whole text, then sends the find it
-// names - a replace's with the whole new address - and reads the document that leaves. A delete
-// whose list marker selects the item holding such a link removes the link whole, and is taken.
-// Then the find crosses another span besides the link, which is the first span it crosses: an
-// italic span over the bare URL, a bold span before it, and a second bare URL, the find cutting
-// both. The refusal is for the links all the same, and names the find over the whole of each, a
-// replace's spelling the markup of the span its text would cross, which then replaces that markup
-// too; the row sends it with `X`. A bare URL under a bold span inside an italic span that the find
-// ends with: the find named spells the bold span and not the italic span, whose markup the find
-// does not spell, so `X` lands inside the italic span, written with no character reference. Then
-// the find spells a link before the bare URL, or after it, with another URL, which the edit
-// removes whole: the refusal says so beside the cut, and names the find that writes that link as
-// it is over the whole bare URL, never the text alone, which would remove a link the caller took
-// for another; the row sends it, a replace's with `X`, and reads the document that leaves.
-func TestAFindOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *testing.T) {
-	t.Parallel()
+type cutLinkWrittenAsItsTextCase struct {
+	name, markdown, op, find string
+	// with is what the refused replace writes. link is the text of the link the find cuts, and
+	// named the find its refusal names, which the row sends, a replace's with whole, leaving
+	// the document leaves. takes is the document a find that is taken leaves.
+	with, link, named, whole, leaves, takes string
+	// refusal is the refusal's whole text where the find named spells another span's markup,
+	// the find cuts two links or spells another link with another URL, and "" where it is the
+	// one of a find that cuts one link.
+	refusal string
+}
+
+func cutLinkWrittenAsItsTextCases() []cutLinkWrittenAsItsTextCase {
 	const (
 		bare          = "See https://a.example/docs/1 for it.\n"
 		autolink      = "See <https://a.example/docs/1> for it.\n"
@@ -661,18 +655,7 @@ func TestAFindOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *testing.T) {
 		bareThenLink  = "See https://b.example/docs/1 and [one](https://a.example/x) now.\n"
 		spellsAnother = ", and find spells the link \"one\" with another URL or title than the one it has, which the "
 	)
-	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-	for _, test := range []struct {
-		name, markdown, op, find string
-		// with is what the refused replace writes. link is the text of the link the find cuts, and
-		// named the find its refusal names, which the row sends, a replace's with whole, leaving
-		// the document leaves. takes is the document a find that is taken leaves.
-		with, link, named, whole, leaves, takes string
-		// refusal is the refusal's whole text where the find named spells another span's markup,
-		// the find cuts two links or spells another link with another URL, and "" where it is the
-		// one of a find that cuts one link.
-		refusal string
-	}{
+	return []cutLinkWrittenAsItsTextCase{
 		{
 			name: "inside a bare URL", markdown: bare, op: "replace", find: "docs/1", with: "docs/2", link: "https://a.example/docs/1",
 			named: "https://a.example/docs/1", whole: "https://a.example/docs/2", leaves: "See https://a.example/docs/2 for it.\n",
@@ -808,7 +791,36 @@ func TestAFindOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *testing.T) {
 				`write the whole link in find, and the link "one" as it is ("https://b.example/docs/1 and [one](https://a.example/x)")` +
 				`, which then replaces the markup too, so with decides that formatting, and the whole new address in with`,
 		},
-	} {
+	}
+}
+
+// A replace's or a delete's find that covers part of a link written as its own text - a bare URL,
+// an autolink, a www link or an email address - is refused, whatever else it covers, and the
+// document is left as it was: the rest of the link would keep the address its text no longer
+// shows, so `docs/2` over `docs/1` in `https://a.example/docs/1` would write
+// `[https://a.example/docs/2](https://a.example/docs/1)`, and `bob` over `ada` in
+// `ada@example.com` would write `[bob@example.com](mailto:ada@example.com)`. The rows cut each kind
+// of link inside it, then a bare URL and an email address across their start and their end, then
+// a bare URL in a list item a replace's list marker selects. The refusal names the whole link text
+// as the find to send, with the text outside the link the refused find covered and the list marker
+// that selected its item; each refused row reads the refusal's whole text, then sends the find it
+// names - a replace's with the whole new address - and reads the document that leaves. A delete
+// whose list marker selects the item holding such a link removes the link whole, and is taken.
+// Then the find crosses another span besides the link, which is the first span it crosses: an
+// italic span over the bare URL, a bold span before it, and a second bare URL, the find cutting
+// both. The refusal is for the links all the same, and names the find over the whole of each, a
+// replace's spelling the markup of the span its text would cross, which then replaces that markup
+// too; the row sends it with `X`. A bare URL under a bold span inside an italic span that the find
+// ends with: the find named spells the bold span and not the italic span, whose markup the find
+// does not spell, so `X` lands inside the italic span, written with no character reference. Then
+// the find spells a link before the bare URL, or after it, with another URL, which the edit
+// removes whole: the refusal says so beside the cut, and names the find that writes that link as
+// it is over the whole bare URL, never the text alone, which would remove a link the caller took
+// for another; the row sends it, a replace's with `X`, and reads the document that leaves.
+func TestAFindOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *testing.T) {
+	t.Parallel()
+	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	for _, test := range cutLinkWrittenAsItsTextCases() {
 		t.Run(test.op+" "+test.name, func(t *testing.T) {
 			edit := func(find, with string) []model.EditOp {
 				if test.op == "delete" {
@@ -917,4 +929,221 @@ func TestAFindOverTheWholeTextOfALinkWrittenAsItsOwnTextWritesTheNewLink(t *test
 			}
 		})
 	}
+}
+
+type documentLink struct {
+	text, href, title string
+	span              pmdoc.Range
+}
+
+type linkIdentity struct {
+	text, href, title string
+}
+
+// documentLinks collects every link span in tree with its rendered text, URL, title and
+// ProseMirror range, grouping adjacent runs under the same link mark as one link.
+func documentLinks(tree *pmdoc.Node) []documentLink {
+	var links []documentLink
+	var walk func(node *pmdoc.Node, pos int)
+	walk = func(node *pmdoc.Node, pos int) {
+		if node == nil || node.Type == "text" {
+			return
+		}
+		childPos := pos + 1
+		if node.Type == "doc" {
+			childPos = pos
+		}
+		if node.Type == "paragraph" || node.Type == "heading" {
+			children := node.Children
+			for index := 0; index < len(children); {
+				first, from := index, childPos
+				var href, title string
+				hasLink := false
+				for _, mark := range children[index].Marks {
+					if mark.Type == "link" {
+						href, _ = mark.Attrs["href"].(string)
+						title, _ = mark.Attrs["title"].(string)
+						hasLink = true
+						break
+					}
+				}
+				childPos += pmdoc.Size(children[index])
+				index++
+				if !hasLink {
+					continue
+				}
+				for index < len(children) {
+					same := false
+					for _, mark := range children[index].Marks {
+						if mark.Type == "link" {
+							nextHref, _ := mark.Attrs["href"].(string)
+							nextTitle, _ := mark.Attrs["title"].(string)
+							same = nextHref == href && nextTitle == title
+							break
+						}
+					}
+					if !same {
+						break
+					}
+					childPos += pmdoc.Size(children[index])
+					index++
+				}
+				links = append(links, documentLink{
+					text:  pmdoc.TextContent(&pmdoc.Node{Type: "paragraph", Children: children[first:index]}),
+					href:  href,
+					title: title,
+					span:  pmdoc.Range{From: from, To: childPos},
+				})
+			}
+			return
+		}
+		for _, child := range node.Children {
+			walk(child, childPos)
+			childPos += pmdoc.Size(child)
+		}
+	}
+	walk(tree, 0)
+	return links
+}
+
+// Every find a FIND_CROSSES_SPAN refusal names across the tables of this file is taken when sent
+// back with the same operation, writes no character reference where the document before held none,
+// spells as it is any link the refused find spelled with another URL or title that the edit removes
+// whole, and keeps every link lying wholly outside the named find's match with its own text, URL
+// and title.
+func TestEveryFindARefusalNamesIsTakenWithNoCharacterReferenceAndKeepsUnnamedLinks(t *testing.T) {
+	t.Parallel()
+	type row struct {
+		name, markdown, op, find, with string
+		occurrence                     *int
+	}
+	var rows []row
+	for _, tc := range refusedFindCases() {
+		if tc.takes != "" {
+			continue
+		}
+		with := tc.with
+		if with == "" && tc.op == "replace" {
+			with = "NEW"
+		}
+		rows = append(rows, row{
+			name:       "refusedFind/" + tc.op + " of " + tc.shape + ", " + tc.name,
+			markdown:   tc.markdown,
+			op:         tc.op,
+			find:       tc.find,
+			with:       with,
+			occurrence: tc.occurrence,
+		})
+	}
+	for _, tc := range cutLinkWrittenAsItsTextCases() {
+		if tc.takes != "" {
+			continue
+		}
+		rows = append(rows, row{
+			name:     "cutLink/" + tc.op + " " + tc.name,
+			markdown: tc.markdown,
+			op:       tc.op,
+			find:     tc.find,
+			with:     tc.with,
+		})
+	}
+
+	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	checked, skipped := 0, 0
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			edit := func(find string, occurrence *int) []model.EditOp {
+				if tc.op == "delete" {
+					return []model.EditOp{{Op: "delete", Find: find, Occurrence: occurrence}}
+				}
+				return []model.EditOp{{Op: "replace", Find: find, With: tc.with, Occurrence: occurrence}}
+			}
+			service, artifactID := newTestService(t)
+			seedServiceText(t, service, artifactID, tc.markdown)
+			beforeText, err := service.Text(context.Background(), artifactID)
+			if err != nil {
+				t.Fatalf("read document before: %v", err)
+			}
+			beforeTree := liveTree(t, service, artifactID)
+			_, err = joinedApplyOps(service, artifactID, edit(tc.find, tc.occurrence), actor, nil)
+			var crossed *ErrFindCrossesSpan
+			if !errors.As(err, &crossed) {
+				t.Fatalf("%s %q in %q = %v, want *ErrFindCrossesSpan", tc.op, tc.find, tc.markdown, err)
+			}
+			if crossed.Own.Quote == "" {
+				skipped++
+				return
+			}
+			checked++
+
+			beforeBatch := newBatchTree(beforeTree)
+			origRange, origSpelled, origByMarker, err := resolveEditQuote(beforeBatch, "find", tc.find, tc.occurrence)
+			if err != nil {
+				t.Fatalf("resolve refused find %q in %q: %v", tc.find, tc.markdown, err)
+			}
+			origAt, _ := pmdoc.ContainingTextblock(beforeTree, origRange.From)
+			origRemoved := removedText(origAt, origRange, tc.op == "replace", origByMarker)
+			if tc.op == "replace" {
+				if read, err := readReplacementWith(beforeBatch, origAt, origRange, edit(tc.find, tc.occurrence)[0], origByMarker); err == nil && read.blocks {
+					if beside, err := blockReplacementRemoves(origAt, origRange); err == nil {
+						origRemoved = beside
+					}
+				}
+			}
+			matchRange, ownSpelled, ownByMarker, err := resolveEditQuote(beforeBatch, "find", crossed.Own.Quote, crossed.Own.Occurrence)
+			if err != nil {
+				t.Fatalf("resolve named find %+v in %q: %v", crossed.Own, tc.markdown, err)
+			}
+			if another, found := origAt.AnotherLink(origRange, origRemoved, origSpelled); found {
+				matchRemoved := removedText(origAt, matchRange, tc.op == "replace", ownByMarker)
+				if tc.op == "replace" {
+					if read, err := readReplacementWith(beforeBatch, origAt, matchRange, edit(crossed.Own.Quote, crossed.Own.Occurrence)[0], ownByMarker); err == nil && read.blocks {
+						if beside, err := blockReplacementRemoves(origAt, matchRange); err == nil {
+							matchRemoved = beside
+						}
+					}
+				}
+				if _, stillAnother := origAt.AnotherLink(matchRange, matchRemoved, ownSpelled); stillAnother {
+					t.Errorf("%s named find %+v (from %q) in %q still spells link %q with another URL or title", tc.op, crossed.Own, tc.find, tc.markdown, another.Text)
+				} else if another.Range.From <= matchRange.From && matchRange.To <= another.Range.To {
+					if remaining := pmdoc.WithoutWholeLinkWrittenAsItsText(beforeTree, pmdoc.WithoutQuotedMarkup([]pmdoc.Mark{another.Mark}, ownSpelled), matchRange); len(remaining) > 0 {
+						t.Errorf("%s named find %+v (from %q) in %q does not spell link %q as it is", tc.op, crossed.Own, tc.find, tc.markdown, another.Text)
+					}
+				} else if span, crossing := origAt.CrossedSpan(matchRange, matchRemoved, ownSpelled, true); crossing != pmdoc.CrossesNoSpan && span.Range == another.Range {
+					t.Errorf("%s named find %+v (from %q) in %q does not spell link %q as it is (%v)", tc.op, crossed.Own, tc.find, tc.markdown, another.Text, crossing)
+				}
+			}
+			outsideBefore := make(map[linkIdentity]int)
+			for _, link := range documentLinks(beforeTree) {
+				if link.span.To <= matchRange.From || link.span.From >= matchRange.To {
+					outsideBefore[linkIdentity{text: link.text, href: link.href, title: link.title}]++
+				}
+			}
+
+			if _, err := joinedApplyOps(service, artifactID, edit(crossed.Own.Quote, crossed.Own.Occurrence), actor, nil); err != nil {
+				t.Fatalf("%s named find %+v (from %q) in %q: %v, want it taken", tc.op, crossed.Own, tc.find, tc.markdown, err)
+			}
+			afterText, err := service.Text(context.Background(), artifactID)
+			if err != nil {
+				t.Fatalf("read document after: %v", err)
+			}
+			if !strings.Contains(beforeText, "&#") && strings.Contains(afterText, "&#") {
+				t.Errorf("%s named find %+v (from %q) in %q wrote character reference:\n%s", tc.op, crossed.Own, tc.find, tc.markdown, afterText)
+			}
+			afterCounts := make(map[linkIdentity]int)
+			for _, link := range documentLinks(liveTree(t, service, artifactID)) {
+				afterCounts[linkIdentity{text: link.text, href: link.href, title: link.title}]++
+			}
+			for key, want := range outsideBefore {
+				if got := afterCounts[key]; got < want {
+					t.Errorf("%s named find %+v (from %q) in %q lost unnamed link %+v: have %d, want at least %d\nafter:\n%s",
+						tc.op, crossed.Own, tc.find, tc.markdown, key, got, want, afterText)
+				}
+			}
+		})
+	}
+	if checked == 0 {
+		t.Fatalf("checked 0 named finds (%d skipped)", skipped)
+	}
+	t.Logf("checked %d named finds, skipped %d refusals naming no find", checked, skipped)
 }

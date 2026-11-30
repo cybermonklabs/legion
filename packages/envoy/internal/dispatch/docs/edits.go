@@ -3680,11 +3680,10 @@ func splitHalves(next *pmdoc.Node, found matchBlocks, held string) []*pmdoc.Node
 
 // trimSplitEdges cuts what removed holds beyond r off the inner edge of each half the split left:
 // the end of the part before the match, and the start of the part after it. That is the whitespace
-// blockReplacementRemoves reads at the end of the last text run before r and at the start of the
-// first one after it, which the splice wrote as that half's last and first run. removed reaches
-// past r only where text stands beside it, so it reaches before r only where a part before the
-// match is left, which is then the first half, and after r only where a part after it is left,
-// the last half.
+// blockReplacementRemoves reads across adjacent text runs before r and after r, which the splice
+// wrote as that half's trailing and leading runs. removed reaches past r only where text stands
+// beside it, so it reaches before r only where a part before the match is left, which is then the
+// first half, and after r only where a part after it is left, the last half.
 func trimSplitEdges(halves []*pmdoc.Node, r, removed pmdoc.Range) {
 	if len(halves) == 0 {
 		return
@@ -3697,38 +3696,50 @@ func trimSplitEdges(halves []*pmdoc.Node, r, removed pmdoc.Range) {
 	}
 }
 
-// trimTextEnd cuts units UTF-16 units off the end of a textblock's last run, and the run itself
-// where nothing is left of it. The run is the splice's own, written from the text it kept
-// (pmdoc's inlineRange), so changing it changes no node of the tree the write started from.
+// trimTextEnd cuts units UTF-16 units off the end of a textblock's trailing text runs, dropping
+// each run that empties. The runs are the splice's own, written from the text it kept (pmdoc's
+// inlineRange), so changing them changes no node of the tree the write started from.
 func trimTextEnd(textblock *pmdoc.Node, units int) {
 	children := textblock.Children
-	last := children[len(children)-1]
-	for ; units > 0 && last.Text != ""; units-- {
-		char, size := utf8.DecodeLastRuneInString(last.Text)
-		last.Text = last.Text[:len(last.Text)-size]
-		if char > 0xFFFF {
-			units--
+	for units > 0 && len(children) > 0 {
+		last := children[len(children)-1]
+		if last.Type != "text" {
+			break
+		}
+		for ; units > 0 && last.Text != ""; units-- {
+			char, size := utf8.DecodeLastRuneInString(last.Text)
+			last.Text = last.Text[:len(last.Text)-size]
+			if char > 0xFFFF {
+				units--
+			}
+		}
+		if last.Text == "" {
+			children = children[:len(children)-1]
 		}
 	}
-	if last.Text == "" {
-		textblock.Children = children[:len(children)-1]
-	}
+	textblock.Children = children
 }
 
 // trimTextStart is trimTextEnd at a textblock's start.
 func trimTextStart(textblock *pmdoc.Node, units int) {
 	children := textblock.Children
-	first := children[0]
-	for ; units > 0 && first.Text != ""; units-- {
-		char, size := utf8.DecodeRuneInString(first.Text)
-		first.Text = first.Text[size:]
-		if char > 0xFFFF {
-			units--
+	for units > 0 && len(children) > 0 {
+		first := children[0]
+		if first.Type != "text" {
+			break
+		}
+		for ; units > 0 && first.Text != ""; units-- {
+			char, size := utf8.DecodeRuneInString(first.Text)
+			first.Text = first.Text[size:]
+			if char > 0xFFFF {
+				units--
+			}
+		}
+		if first.Text == "" {
+			children = children[1:]
 		}
 	}
-	if first.Text == "" {
-		textblock.Children = children[1:]
-	}
+	textblock.Children = children
 }
 
 // carryReplacedBlockIDs gives held, the id of the textblock the match lay in, to the first block

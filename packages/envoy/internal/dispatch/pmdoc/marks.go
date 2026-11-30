@@ -582,12 +582,12 @@ func (at TextblockAt) TextOver(r Range) (string, error) {
 	return TextContent(&Node{Type: "paragraph", Children: runs}), nil
 }
 
-// SpaceBeside is r and the run of the characters of space beside each of its inner edges in a
-// text run, measured in UTF-16 units as every position is: the end of the run r cuts at its start,
-// where r starts after the textblock's text does, and the start of the run r cuts at its end, where
-// r ends before that text does. That is what a write that splits the textblock at r's edges and
+// SpaceBeside is r and the whole run of the characters of space beside each of its inner edges
+// across adjacent text runs, measured in UTF-16 units as every position is: the trailing space
+// before r where r starts after the textblock's text does, and the leading space after r where r
+// ends before that text does. That is what a write that splits the textblock at r's edges and
 // drops the whitespace the split leaves at them removes: a link whose text beyond r is that
-// whitespace alone goes whole.
+// whitespace alone goes whole, and no adjacent space stays behind at the split edge.
 func (at TextblockAt) SpaceBeside(r Range, space string) (Range, error) {
 	beside := r
 	if r.From > at.Content.From {
@@ -595,9 +595,16 @@ func (at TextblockAt) SpaceBeside(r Range, space string) (Range, error) {
 		if err != nil {
 			return Range{}, err
 		}
-		if last := before[len(before)-1]; last.Type == "text" {
-			trimmed := strings.TrimRight(last.Text, space)
-			beside.From -= len16(last.Text[len(trimmed):])
+		for index := len(before) - 1; index >= 0; index-- {
+			run := before[index]
+			if run.Type != "text" {
+				break
+			}
+			trimmed := strings.TrimRight(run.Text, space)
+			beside.From -= len16(run.Text[len(trimmed):])
+			if trimmed != "" {
+				break
+			}
 		}
 	}
 	if r.To < at.Content.To {
@@ -605,9 +612,15 @@ func (at TextblockAt) SpaceBeside(r Range, space string) (Range, error) {
 		if err != nil {
 			return Range{}, err
 		}
-		if first := after[0]; first.Type == "text" {
-			trimmed := strings.TrimLeft(first.Text, space)
-			beside.To += len16(first.Text[:len(first.Text)-len(trimmed)])
+		for _, run := range after {
+			if run.Type != "text" {
+				break
+			}
+			trimmed := strings.TrimLeft(run.Text, space)
+			beside.To += len16(run.Text[:len(run.Text)-len(trimmed)])
+			if trimmed != "" {
+				break
+			}
 		}
 	}
 	return beside, nil
