@@ -4,12 +4,13 @@ package tools
 
 import (
 	"context"
-	"errors"
-	"io"
-	"log"
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+
+	"github.com/sjawhar/legion/tools/quality/internal/proc"
 )
 
 // output is what a finished command printed, and its exit status.
@@ -18,71 +19,41 @@ type output struct {
 	Exit           int
 }
 
-// command runs name with args in dir, with env added to this process's environment. A command
-// that exits with any status is a result; one that cannot start, or that the context ends, is an
-// error (the context's own error when the context ended).
+// command runs name with args in dir, with env added to this process's environment, through
+// proc.RunCommand: in a process group of its own, its stdout and stderr written into regular
+// files. A command that exits with any status is a result; one that cannot start, or that the
+// context ends, is an error (the context's own error when the context ended), and the context's
+// end ends every process the command started.
 //
-// The child writes its stdout and stderr into regular files, never into pipes: Bun drops what it
-// has not flushed to a pipe when a script exits, so a pipe can return an exact prefix of tsc's
-// file list or diagnostics with exit 0. A write to a regular file completes before it returns.
+// The child's PWD names dir, as exec gives a child that inherits this process's environment:
+// RunCommand passes the environment it is given as it is. A program that is not on PATH is exec's
+// own lookup error, exec.ErrNotFound, where RunCommand's Incomplete names it only as text.
 func command(ctx context.Context, dir string, env []string, name string, args ...string) (output, error) {
-	stdout, err := os.CreateTemp("", "quality-stdout-*")
+	environ := os.Environ()
+	if dir != "" {
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return output{}, fmt.Errorf("%s: directory %s: %w", name, dir, err)
+		}
+		environ = append(environ, "PWD="+abs)
+	}
+	environ = append(environ, env...)
+	r, err := proc.RunCommand(ctx, proc.Command{ID: name, Dir: dir, Env: environ, Args: append([]string{name}, args...)})
 	if err != nil {
 		return output{}, err
 	}
-	defer removeCapture(stdout)
-	stderr, err := os.CreateTemp("", "quality-stderr-*")
-	if err != nil {
-		return output{}, err
-	}
-	defer removeCapture(stderr)
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir = dir
-	if len(env) > 0 {
-		cmd.Env = append(os.Environ(), env...)
-	}
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
-	err = cmd.Run()
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return output{}, ctxErr
 	}
-	var exitErr *exec.ExitError
-	exit := 0
-	switch {
-	case err == nil:
-	case errors.As(err, &exitErr) && exitErr.ExitCode() >= 0:
-		exit = exitErr.ExitCode()
-	default:
-		return output{}, err
+	if r.Incomplete != "" {
+		if filepath.Base(name) == name {
+			if _, lookErr := exec.LookPath(name); lookErr != nil {
+				return output{}, lookErr
+			}
+		}
+		return output{}, fmt.Errorf("%s: %s", name, r.Incomplete)
 	}
-	out := output{Exit: exit}
-	if out.Stdout, err = readCapture(stdout); err != nil {
-		return output{}, err
-	}
-	if out.Stderr, err = readCapture(stderr); err != nil {
-		return output{}, err
-	}
-	return out, nil
-}
-
-// readCapture reads a capture file from its start.
-func readCapture(f *os.File) ([]byte, error) {
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return nil, err
-	}
-	return io.ReadAll(f)
-}
-
-// removeCapture closes and removes a capture file; a failure to remove it changes no result, and
-// is logged.
-func removeCapture(f *os.File) {
-	if err := f.Close(); err != nil {
-		log.Printf("quality: close %s: %v", f.Name(), err)
-	}
-	if err := os.Remove(f.Name()); err != nil {
-		log.Printf("quality: remove %s: %v", f.Name(), err)
-	}
+	return output{Stdout: []byte(r.Stdout), Stderr: []byte(r.Stderr), Exit: r.ExitCode}, nil
 }
 
 // lastLines returns the last n lines of text, without the final newline: the part of a tool's

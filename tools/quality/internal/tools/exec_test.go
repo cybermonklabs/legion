@@ -3,10 +3,13 @@ package tools
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -100,6 +103,114 @@ func TestCommandAddsItsEnvironment(t *testing.T) {
 	}
 	if strings.TrimSpace(string(out.Stdout)) != "seen" {
 		t.Fatalf("stdout %q, want seen", out.Stdout)
+	}
+}
+
+// TestRatchetSemanticsAreUnchanged drives command through each part of its contract the
+// ratchet's adapters read: a status is a result with its outputs exact, env is added to this
+// process's environment, a program that is not there is an error, a context's end is the
+// context's own error and ends every process the command started, and output written at exit
+// is all read.
+func TestRatchetSemanticsAreUnchanged(t *testing.T) {
+	t.Run("an exit status is a result with its outputs exact", func(t *testing.T) {
+		out, err := command(context.Background(), t.TempDir(), nil, "sh", "-c", `printf 'out\n  two'; printf 'err\n' >&2; exit 3`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(out.Stdout) != "out\n  two" || string(out.Stderr) != "err\n" || out.Exit != 3 {
+			t.Fatalf("command = %q, %q, exit %d; want %q, %q, exit 3", out.Stdout, out.Stderr, out.Exit, "out\n  two", "err\n")
+		}
+	})
+	t.Run("env is added to this process's environment", func(t *testing.T) {
+		t.Setenv("QUALITY_RATCHET_PARENT", "inherited")
+		t.Setenv("QUALITY_RATCHET_OVERRIDE", "parent")
+		env := []string{"QUALITY_RATCHET_ADDED=added", "QUALITY_RATCHET_OVERRIDE=added"}
+		out, err := command(context.Background(), t.TempDir(), env, "sh", "-c", `printf '%s %s %s' "$QUALITY_RATCHET_PARENT" "$QUALITY_RATCHET_ADDED" "$QUALITY_RATCHET_OVERRIDE"`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := string(out.Stdout), "inherited added added"; got != want {
+			t.Fatalf("the child saw %q, want %q", got, want)
+		}
+	})
+	t.Run("the child's PWD names its directory", func(t *testing.T) {
+		dir := t.TempDir()
+		out, err := command(context.Background(), dir, nil, "printenv", "PWD")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := string(out.Stdout); got != dir+"\n" {
+			t.Fatalf("the child's PWD is %q, want %q", got, dir+"\n")
+		}
+	})
+	t.Run("a missing program is an error", func(t *testing.T) {
+		_, err := command(context.Background(), t.TempDir(), nil, "quality-no-such-program")
+		if !errors.Is(err, exec.ErrNotFound) {
+			t.Fatalf("err = %v, want exec.ErrNotFound", err)
+		}
+	})
+	t.Run("a context deadline is the context's error and ends the whole process group", func(t *testing.T) {
+		pidFile := filepath.Join(t.TempDir(), "grandchild.pid")
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_, err := command(ctx, t.TempDir(), nil, "sh", "-c", `sleep 30 & echo $! > "$1"; wait`, "sh", pidFile)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+		}
+		data, err := os.ReadFile(pidFile)
+		if err != nil {
+			t.Fatalf("the shell wrote no grandchild pid, so whether it ended is unknown: %v", err)
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+		if err != nil {
+			t.Fatalf("grandchild pid %q: %v", data, err)
+		}
+		if !processEnds(t, pid, "sleep", 5*time.Second) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			t.Fatalf("the grandchild sleep (pid %d) still runs 5s after its command's context ended", pid)
+		}
+	})
+	t.Run("20,000 lines written right before exit are all read", func(t *testing.T) {
+		out, err := command(context.Background(), t.TempDir(), nil, "sh", "-c", "seq 1 20000; seq 1 20000 >&2; exit 0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want strings.Builder
+		for i := 1; i <= 20000; i++ {
+			fmt.Fprintf(&want, "%d\n", i)
+		}
+		if string(out.Stdout) != want.String() || string(out.Stderr) != want.String() {
+			t.Fatalf("command kept %d and %d bytes of stdout and stderr, want %d of each", len(out.Stdout), len(out.Stderr), want.Len())
+		}
+	})
+}
+
+// processEnds reports whether the process pid running the program comm ends, or is a zombie
+// awaiting its parent, within limit. A pid that no longer names comm is a process that ended.
+func processEnds(t *testing.T, pid int, comm string, limit time.Duration) bool {
+	t.Helper()
+	deadline := time.Now().Add(limit)
+	for {
+		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+		if errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+		if err != nil {
+			t.Fatalf("read /proc/%d/stat: %v", pid, err)
+		}
+		stat := string(data)
+		open, end := strings.IndexByte(stat, '('), strings.LastIndexByte(stat, ')')
+		if open < 0 || end < open {
+			t.Fatalf("/proc/%d/stat %q holds no (comm)", pid, stat)
+		}
+		state := strings.Fields(stat[end+1:])
+		if stat[open+1:end] != comm || len(state) > 0 && (state[0] == "Z" || state[0] == "X") {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

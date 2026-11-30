@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -25,6 +24,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
+	"github.com/sjawhar/legion/tools/quality/internal/proc"
 	"github.com/sjawhar/legion/tools/quality/internal/report"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 	"github.com/sjawhar/legion/tools/quality/internal/textout"
@@ -295,15 +295,21 @@ func fetchOne(ctx context.Context, opts Options, b *budget, a listed) error {
 // answer of 400 or more is an UNKNOWN error naming its status, whatever its body: a refusal is
 // never read as an empty list.
 func call(ctx context.Context, gh, path string) (map[string]string, []byte, error) {
-	cmd := exec.CommandContext(ctx, gh, "api", "-i", path)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	runErr := cmd.Run()
-	r := bufio.NewReader(&stdout)
+	res, err := proc.RunCommand(ctx, proc.Command{ID: "gh api " + path, Args: []string{gh, "api", "-i", path}})
+	if err != nil {
+		return nil, nil, fmt.Errorf("UNKNOWN: gh api %s: %w", path, err)
+	}
+	var runErr error
+	switch {
+	case res.Incomplete != "":
+		runErr = errors.New(res.Incomplete)
+	case res.ExitCode != 0:
+		runErr = fmt.Errorf("exit status %d", res.ExitCode)
+	}
+	r := bufio.NewReader(strings.NewReader(res.Stdout))
 	statusLine, err := r.ReadString('\n')
 	if err != nil {
-		return nil, nil, fmt.Errorf("UNKNOWN: gh api %s printed no status line: %v: %s", path, runErr, strings.TrimSpace(stderr.String()))
+		return nil, nil, fmt.Errorf("UNKNOWN: gh api %s printed no status line: %v: %s", path, runErr, strings.TrimSpace(res.Stderr))
 	}
 	fields := strings.Fields(statusLine)
 	status := 0
@@ -326,7 +332,7 @@ func call(ctx context.Context, gh, path string) (map[string]string, []byte, erro
 		return nil, nil, fmt.Errorf("UNKNOWN: %d %s", status, path)
 	}
 	if runErr != nil {
-		return nil, nil, fmt.Errorf("UNKNOWN: gh api %s: %v: %s", path, runErr, strings.TrimSpace(stderr.String()))
+		return nil, nil, fmt.Errorf("UNKNOWN: gh api %s: %v: %s", path, runErr, strings.TrimSpace(res.Stderr))
 	}
 	return header, body, nil
 }
