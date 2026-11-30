@@ -16,7 +16,6 @@ import (
 // implementer and the tester write; a launch whose review clone is missing is refused rather
 // than started in the shared one. Every other role's pane works in the issue's workspace.
 func TestAReviewerPaneWorksInItsOwnClone(t *testing.T) {
-	t.Parallel()
 	stateDir := t.TempDir()
 	r := &Runtime{stateDir: stateDir}
 	spec := testSpec()

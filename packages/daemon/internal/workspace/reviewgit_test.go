@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
@@ -40,7 +41,7 @@ func plantReviewHooks(t *testing.T, dir, markers string) {
 	}
 	for _, name := range []string{"post-checkout", "reference-transaction"} {
 		script := "#!/bin/sh\ntouch '" + filepath.Join(markers, "hook") + "'\n"
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
+		if err := execfile.Write(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -209,7 +210,7 @@ func podGitWrapper(t *testing.T, git string) string {
 	}
 	script = strings.Replace(script, realGit, "real='"+git+"'\n", 1)
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+	if err := execfile.Write(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return bin

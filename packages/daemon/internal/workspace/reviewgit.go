@@ -1,12 +1,15 @@
 package workspace
 
 import (
+	"crypto/rand"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/envoy/programfile"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
@@ -83,27 +86,19 @@ type ReviewGit struct {
 
 // InstallReviewGit writes the reviewer's git shim at dir/bin/git and answers it. Every reviewer
 // launch of the daemon runs it, so a shim a reviewer edited is gone at the next launch. The shim
-// is written to a temporary name and renamed over the old one, so a launch beside a running
-// reviewer never leaves that reviewer half a script.
+// is written to a new temporary name and renamed over the old one, so a launch beside a running
+// reviewer never leaves that reviewer half a script, and it is written under the fork lock
+// (programfile.Write), so no child the daemon starts meanwhile holds it open when a pane runs it.
 func InstallReviewGit(dir string) (ReviewGit, error) {
 	git := ReviewGit{Bin: filepath.Join(dir, "bin")}
 	if err := os.MkdirAll(git.Bin, 0o700); err != nil {
 		return ReviewGit{}, fmt.Errorf("make the reviewer's git directory: %w", err)
 	}
-	staged, err := os.CreateTemp(git.Bin, ".git-*")
-	if err != nil {
-		return ReviewGit{}, fmt.Errorf("write the reviewer's git: %w", err)
-	}
-	defer func() { _ = os.Remove(staged.Name()) }()
-	_, err = staged.WriteString(reviewGitScript(git.Bin))
+	staged := filepath.Join(git.Bin, ".git-"+rand.Text())
+	defer func() { _ = os.Remove(staged) }()
+	err := programfile.Write(staged, os.O_EXCL, 0o700, strings.NewReader(reviewGitScript(git.Bin)))
 	if err == nil {
-		err = staged.Chmod(0o700)
-	}
-	if closeErr := staged.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = os.Rename(staged.Name(), filepath.Join(git.Bin, "git"))
+		err = os.Rename(staged, filepath.Join(git.Bin, "git"))
 	}
 	if err != nil {
 		return ReviewGit{}, fmt.Errorf("write the reviewer's git: %w", err)

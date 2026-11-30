@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
@@ -148,7 +149,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		return err
 	}
 	self := filepath.Join(plan.Mount, "launcher.test")
-	if err := os.WriteFile(self, body, 0o755); err != nil {
+	if err := execfile.Write(self, body, 0o755); err != nil {
 		return err
 	}
 	rolesDir, fixedRoot := filepath.Join(plan.Mount, "roles"), filepath.Join(plan.Mount, "fixed")
