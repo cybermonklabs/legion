@@ -1,0 +1,308 @@
+package api
+
+// merge_order_notice.go sends the one notice an abnormal merge wait gets
+// (dispatch://INFRA-6597, "Receipt reads and one architect notice"). The merge window's posting
+// transaction reserves each notice as a merge_order_attention row with a message id of its own
+// (delivery.RecordIssueMergeReceipts); this sweep stores each due row once, under that id, to the
+// first destination that exists:
+//
+//  1. the closest published architect (issue_role_holders, role architect) of the dependent or of
+//     the nearest issue above it that has one, as a targeted message to that session;
+//  2. else the session that holds the dependent's claim, the same way;
+//  3. else the person the dependent's asks wait on (its assignee, else its project's default
+//     assignee, askedOfPersonExpression), as an open ask on the dependent: a message can target
+//     only a role or a session, and an ask is what puts a question in a person's Inbox.
+//
+// It decides nothing about the merge: the window's check is the one thing that holds it, and this
+// notice wakes no merger. Exactly once means one stored message or ask under the reserved id: a
+// pass that finds one already there - stored by a process that died before it marked the row, or
+// by another process's pass that won the dependent's owner lock - completes the row and stores
+// nothing more.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+// mergeOrderNoticeActor writes every merge order notice: Dispatch's own sweep, which no person or
+// session asked for.
+var mergeOrderNoticeActor = model.Actor{Kind: "system", ID: "merge-order-notice"}
+
+// mergeOrderNoticeBatch bounds the due rows one pass takes, oldest first; a pass that fills it
+// leaves the rest to the next.
+const mergeOrderNoticeBatch = 100
+
+// mergeOrderAttention is one row of merge_order_attention as the sweep reads it.
+type mergeOrderAttention struct {
+	Dependent, Predecessor string
+	RelationCreatedAt      time.Time
+	Reason, Detail         string
+	MessageID              string
+}
+
+// mergeOrderNoticeRecipient is the destination a notice was stored for, as the row records it:
+// {"kind": "session", "id": <session>} for a targeted message, {"kind": "user", "id": <login>}
+// for an ask.
+type mergeOrderNoticeRecipient struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+}
+
+// runMergeOrderAttention is one pass of the sweep (Background.RunMergeOrderAttention): each due
+// row, oldest first, is stored once as a notice (noticeMergeOrder) and its row marked. A row that
+// no destination took counts its try and keeps the reason, and stays due for the next pass. The
+// mark is taken only by a row still due, so two passes at once count one try and one recipient.
+func (s *server) runMergeOrderAttention(ctx context.Context) error {
+	due, err := dueMergeOrderAttention(ctx, s.deps.Store.Pool)
+	if err != nil {
+		return err
+	}
+	for _, row := range due {
+		recipient, noticeErr := s.noticeMergeOrder(ctx, row)
+		if noticeErr != nil {
+			if _, err := s.deps.Store.Pool.Exec(ctx, `
+				update merge_order_attention set attempts = attempts + 1, last_error = $2
+				where message_id = $1::uuid and delivered_at is null
+			`, row.MessageID, noticeErr.Error()); err != nil {
+				return fmt.Errorf("record the failed merge order notice %s: %w", row.MessageID, err)
+			}
+			continue
+		}
+		recorded, err := json.Marshal(recipient)
+		if err != nil {
+			return err
+		}
+		if _, err := s.deps.Store.Pool.Exec(ctx, `
+			update merge_order_attention
+			set attempts = attempts + 1, delivered_at = now(), recipient = $2, last_error = null
+			where message_id = $1::uuid and delivered_at is null
+		`, row.MessageID, recorded); err != nil {
+			return fmt.Errorf("mark the merge order notice %s: %w", row.MessageID, err)
+		}
+	}
+	return nil
+}
+
+// dueMergeOrderAttention reads the due rows, oldest first, at most mergeOrderNoticeBatch.
+func dueMergeOrderAttention(ctx context.Context, q queryer) ([]mergeOrderAttention, error) {
+	rows, err := q.Query(ctx, `
+		select dependent, predecessor, relation_created_at, reason, detail, message_id::text
+		from merge_order_attention where delivered_at is null
+		order by created_at, message_id limit $1
+	`, mergeOrderNoticeBatch)
+	if err != nil {
+		return nil, fmt.Errorf("read the due merge order notices: %w", err)
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergeOrderAttention, error) {
+		var due mergeOrderAttention
+		return due, row.Scan(&due.Dependent, &due.Predecessor, &due.RelationCreatedAt, &due.Reason, &due.Detail, &due.MessageID)
+	})
+}
+
+// noticeMergeOrder stores row's notice under its reserved id and answers where it went, or finds
+// the notice already stored there and answers where that one went. It does not mark the row.
+func (s *server) noticeMergeOrder(ctx context.Context, row mergeOrderAttention) (mergeOrderNoticeRecipient, error) {
+	if recipient, stored, err := s.storedMergeOrderNotice(ctx, row); err != nil || stored {
+		return recipient, err
+	}
+	session, err := mergeOrderNoticeSession(ctx, s.deps.Store.Pool, row.Dependent)
+	if err != nil {
+		return mergeOrderNoticeRecipient{}, err
+	}
+	if session != "" {
+		return s.noticeMergeOrderSession(ctx, row, session)
+	}
+	return s.noticeMergeOrderPerson(ctx, row)
+}
+
+// mergeOrderNoticeSession is the session a notice on dependent goes to: the closest published
+// architect of the dependent or of an issue above it, else the session that holds its claim; ""
+// for neither.
+func mergeOrderNoticeSession(ctx context.Context, q queryer, dependent string) (string, error) {
+	var session string
+	err := q.QueryRow(ctx, `
+		with recursive chain as (
+			select key, parent_key, 0 as depth from issues where key = $1
+			union all
+			select i.key, i.parent_key, c.depth + 1 from issues i join chain c on i.key = c.parent_key
+			where c.depth < `+parentDepthCapSQL+`
+		)
+		select session from (
+			select h.session, c.depth as rank from chain c
+			join issue_role_holders h on h.issue_key = c.key and h.role = 'architect'
+			union all
+			select i.claimed_by->>'id', `+parentDepthCapSQL+` + 1 from issues i
+			where i.key = $1 and i.claimed_by->>'kind' = 'session'
+		) destinations
+		order by rank, session limit 1
+	`, dependent).Scan(&session)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the session a merge order notice on %s goes to: %w", dependent, err)
+	}
+	return session, nil
+}
+
+// noticeMergeOrderSession stores row's notice as a message on the dependent targeted at session,
+// sent in the Aside mode through the stored-message writer, which stores the message and its
+// first pending delivery together and sends it after its commit; the delivery sweep owns any
+// retry.
+func (s *server) noticeMergeOrderSession(ctx context.Context, row mergeOrderAttention, session string) (mergeOrderNoticeRecipient, error) {
+	target, mode := "session:"+session, "aside"
+	input := createMessageInput{Body: mergeOrderNoticeMessage(row), Target: &target, Delivery: &mode}
+	delivery, err := validateCreateMessage(&input)
+	if err != nil {
+		return mergeOrderNoticeRecipient{}, err
+	}
+	dependent := row.Dependent
+	if _, _, err := s.createStoredMessage(ctx, row.MessageID, &dependent, input, delivery, false, mergeOrderNoticeActor); err != nil {
+		return s.mergeOrderNoticeRace(ctx, row, err)
+	}
+	return mergeOrderNoticeRecipient{Kind: "session", ID: session}, nil
+}
+
+// noticeMergeOrderPerson stores row's notice as an open ask on the dependent, waiting on the
+// person its asks wait on. A closed dependent takes no ask, and an ask that would wait on nobody
+// is not opened: either leaves the row due.
+func (s *server) noticeMergeOrderPerson(ctx context.Context, row mergeOrderAttention) (mergeOrderNoticeRecipient, error) {
+	ask, _, err := s.storeAsk(ctx, issueOwner(row.Dependent), createAskInput{
+		Question: mergeOrderNoticeQuestion(row),
+		Options:  mergeOrderNoticeOptions(row),
+		Urgency:  "high",
+	}, askWrite{actor: mergeOrderNoticeActor, chosenID: row.MessageID, requirePerson: true})
+	if err != nil {
+		return s.mergeOrderNoticeRace(ctx, row, err)
+	}
+	return mergeOrderNoticeRecipient{Kind: "user", ID: ask.WaitingOnPerson}, nil
+}
+
+// mergeOrderNoticeRace answers a store that failed: where another pass stored the notice under
+// the same id first (the insert's unique violation), that notice's destination; otherwise the
+// failure, with no destination.
+func (s *server) mergeOrderNoticeRace(ctx context.Context, row mergeOrderAttention, failed error) (mergeOrderNoticeRecipient, error) {
+	if isUniqueViolation(failed) {
+		if recipient, stored, err := s.storedMergeOrderNotice(ctx, row); err != nil || stored {
+			return recipient, err
+		}
+	}
+	return mergeOrderNoticeRecipient{}, fmt.Errorf("no destination took the merge order notice on %s: %w", row.Dependent, failed)
+}
+
+// storedMergeOrderNotice finds the notice already stored under row's reserved id - a message or
+// an ask on the dependent by the sweep's actor - and answers its destination. Anything else under
+// that id is refused.
+func (s *server) storedMergeOrderNotice(ctx context.Context, row mergeOrderAttention) (mergeOrderNoticeRecipient, bool, error) {
+	var kind string
+	var issue, target, askedOf *string
+	var author []byte
+	err := s.deps.Store.Pool.QueryRow(ctx, `
+		select 'message', issue_key, author, target, null::text from messages where id = $1::uuid
+		union all
+		select 'ask', issue_key, author, null::text, asked_of from asks where id = $1::uuid
+	`, row.MessageID).Scan(&kind, &issue, &author, &target, &askedOf)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return mergeOrderNoticeRecipient{}, false, nil
+	}
+	if err != nil {
+		return mergeOrderNoticeRecipient{}, false, fmt.Errorf("read what is stored under the merge order notice %s: %w", row.MessageID, err)
+	}
+	var actor model.Actor
+	if err := json.Unmarshal(author, &actor); err != nil {
+		return mergeOrderNoticeRecipient{}, false, err
+	}
+	if issue == nil || *issue != row.Dependent || actor != mergeOrderNoticeActor {
+		return mergeOrderNoticeRecipient{}, false, fmt.Errorf("%s %s is not the merge order notice on %s", kind, row.MessageID, row.Dependent)
+	}
+	if kind == "message" {
+		session, ok := strings.CutPrefix(stringValue(target), "session:")
+		if !ok {
+			return mergeOrderNoticeRecipient{}, false, fmt.Errorf("the merge order notice %s targets %q, not a session", row.MessageID, stringValue(target))
+		}
+		return mergeOrderNoticeRecipient{Kind: "session", ID: session}, true, nil
+	}
+	person, err := askWaitingOnPerson(ctx, s.deps.Store.Pool, issueOwner(row.Dependent), askedOf)
+	if err != nil {
+		return mergeOrderNoticeRecipient{}, false, err
+	}
+	return mergeOrderNoticeRecipient{Kind: "user", ID: person}, true, nil
+}
+
+// stringValue is *value, "" for nil.
+func stringValue(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
+}
+
+// mergeOrderNoticeWhat says what happened to row's order, naming both issues as links.
+func mergeOrderNoticeWhat(row mergeOrderAttention) string {
+	dependent, predecessor := "dispatch://"+row.Dependent, "dispatch://"+row.Predecessor
+	switch row.Reason {
+	case "closed_unmerged":
+		return fmt.Sprintf("%s, which %s must merge after, was closed without merging, so %s's merge waits for a merge that will not come.", predecessor, dependent, dependent)
+	case "cancelled":
+		return fmt.Sprintf("%s, which %s must merge after, was cancelled, so %s's merge waits for a merge that will not come.", predecessor, dependent, dependent)
+	case "parked":
+		return fmt.Sprintf("%s, which %s must merge after, is parked, so %s's merge waits until it is taken up again.", predecessor, dependent, dependent)
+	case "unreadable":
+		return fmt.Sprintf("The merge window could not read whether %s has merged, so it gives %s's pull request no new success until it can.", predecessor, dependent)
+	case "coverage_lost":
+		return fmt.Sprintf("%s's repository no longer requires the merge window's check, so nothing holds %s's merge until %s has merged.", dependent, dependent, predecessor)
+	case "unenforceable":
+		return fmt.Sprintf("%s and %s share a pull request head, or their orders form a cycle, so one queue entry cannot merge %s first.", dependent, predecessor, predecessor)
+	case "queued_alias":
+		return fmt.Sprintf("A pull request at %s's head stays queued, so the merge window's check cannot hold %s until %s has merged.", dependent, dependent, predecessor)
+	}
+	return fmt.Sprintf("%s's merge order after %s needs attention (%s).", dependent, predecessor, row.Reason)
+}
+
+// mergeOrderNoticeDetail is the window's own words on row, as a sentence, or "".
+func mergeOrderNoticeDetail(row mergeOrderAttention) string {
+	if strings.TrimSpace(row.Detail) == "" {
+		return ""
+	}
+	return "\n\nThe merge window said: " + row.Detail
+}
+
+// mergeOrderNoticeOptions are the three things a reader can do about row's order, with what each
+// costs.
+func mergeOrderNoticeOptions(row mergeOrderAttention) []model.AskOption {
+	return []model.AskOption{
+		{Label: "Turn the order into blocked_by", Description: fmt.Sprintf("%s then waits for %s to be done before it starts, not only before it merges.", row.Dependent, row.Predecessor)},
+		{Label: "Remove the order", Description: fmt.Sprintf("Nothing then holds %s's merge for %s.", row.Dependent, row.Predecessor)},
+		{Label: "Keep it", Description: fmt.Sprintf("The order stays as it is, and %s's merge keeps waiting as described above.", row.Dependent)},
+	}
+}
+
+// mergeOrderNoticeMessage is the notice's body for a session: what happened, the window's words,
+// and the three choices with their cost.
+func mergeOrderNoticeMessage(row mergeOrderAttention) string {
+	var body strings.Builder
+	body.WriteString(mergeOrderNoticeWhat(row))
+	body.WriteString(mergeOrderNoticeDetail(row))
+	body.WriteString("\n\nChoose one:\n")
+	labels := []string{"Turn the order into `blocked_by`", "Remove the order", "Keep it"}
+	for index, option := range mergeOrderNoticeOptions(row) {
+		fmt.Fprintf(&body, "\n- **%s**: %s", labels[index], option.Description)
+	}
+	body.WriteString("\n\nChange the lists with `dispatch issue-update --issue " + row.Dependent + "`, sending both lists and `--expected-sequence`.")
+	return body.String()
+}
+
+// mergeOrderNoticeQuestion is the notice's question for a person: what happened, the window's
+// words, and the question.
+func mergeOrderNoticeQuestion(row mergeOrderAttention) string {
+	return mergeOrderNoticeWhat(row) + mergeOrderNoticeDetail(row) +
+		fmt.Sprintf("\n\nWhat should happen to the order of %s after %s?", "dispatch://"+row.Dependent, "dispatch://"+row.Predecessor)
+}

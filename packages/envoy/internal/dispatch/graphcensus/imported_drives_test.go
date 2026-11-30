@@ -434,8 +434,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindMessage, graphstore.AttributeParties}:    {graphstore.KindMessage},
 		},
 	}, {
-		Name: "api/asks.go#openAsk", Database: r.database,
-		Sites: []string{"api/asks.go#openAsk", "asks/followers.go#queueFollow"},
+		Name: "api/asks.go#storeAsk", Database: r.database,
+		Sites: []string{"api/asks.go#storeAsk", "asks/followers.go#queueFollow"},
 		Drive: func(t *testing.T) {
 			r.ask = decoded[model.Ask](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/asks", map[string]any{
 				"question": "Which store do the writers take?", "actor": sessionActor("ses_asker"),

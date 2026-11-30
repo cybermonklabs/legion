@@ -174,12 +174,12 @@ func issuesShadow(cut string) string {
 }
 
 // issueLinksShadow is each blocked_by and merge_after link the issue's newest payload at the cut
-// names (the table's two kinds, issue_links_kind_check). A write of either list deletes the
-// issue's links of that kind and inserts the new set (writeIssueLinks, api/issue_parent.go), each
-// with the write's now(); so a present row whose created_at is at or before the cut is the row as
-// it stood, and a link whose row was written again since takes the time of the payload's own
-// event, at which it stood. A payload written before merge_after existed names none, which is what
-// the issue held then.
+// names (the table's two kinds, issue_links_kind_check). A write of either list keeps the rows of
+// the links it keeps, deletes the ones it drops and inserts the ones it adds with the write's now()
+// (writeIssueLinks, api/issue_parent.go); so a present row whose created_at is at or before the cut
+// is the row as it stood, and a link whose row was added again since takes the time of the
+// payload's own event, at which it stood. A payload written before merge_after existed names none,
+// which is what the issue held then.
 func issueLinksShadow(cut string) string {
 	arm := func(kind string) string {
 		return `select i.key as issue_key,

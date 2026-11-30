@@ -115,7 +115,7 @@ const SPELLED_TWICE = Object.entries(SCHEMAS)
 /** How many shapes are spelled twice today. A derivation that found none would pass every row
  *  below in silence, so the count is pinned here and moves deliberately: a schema added beside a
  *  generated type raises it, and a shape that stops being the route table's lowers it. */
-const SPELLED_TWICE_COUNT = 40;
+const SPELLED_TWICE_COUNT = 42;
 
 /** The fields one spelling of a pair knows and the other does not, each named by its shape and
  *  by the side that knows it: a count that mixed the two directions would pass a swap across
@@ -284,11 +284,11 @@ const DIFFERENCES = SPELLED_TWICE.map(({ name, declaredName, schema }) =>
  * an issue takes from the nearest issue above it and the issue it takes it from. The server writes
  * both on every issue read, null where there is none, so the document requires them; the bus
  * reads them as optional, because a Dispatch older than that walk sends neither, and a reader of
- * its answers and its retained events must still parse them. `Issue.merge_after` is counted for
- * the same reason: the server writes it on every issue, [] where there is none, and a Dispatch
- * older than merge order sends none.
+ * its answers and its retained events must still parse them. `Issue.merge_after` is not counted:
+ * the document declares it optional too (`omitzero`), since a Dispatch older than merge order
+ * sends none.
  */
-const TOLERATED_ABSENCES = 25;
+const TOLERATED_ABSENCES = 24;
 
 /**
  * How many fields the bus reading requires and the document declares optional. That is the

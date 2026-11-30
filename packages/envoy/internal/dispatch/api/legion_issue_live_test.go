@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -515,4 +516,103 @@ func TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenIts
 	page.step(t, announce(t, rig, "LIVE"), legionIssueBody{configured: true, read: read, state: &legionIssueWant{
 		phase: "planning", since: phased, roles: []wireLegionRole{}, blockedBy: []string{},
 	}}, "state")
+}
+
+// TestAMergeWaitChangeMovesTheIssuesLegionLiveView (dispatch://INFRA-6597): the merge waits an
+// issue's Legion view carries are Dispatch's own receipts, which no daemon read and no run's write
+// announces. So the hub marks the issue's legion_issue view on the events that move them: the
+// window's receipt (issue.merge_wait_changed, quiet), and a write of the issue that changes the
+// merge order the receipt judged (issue.updated), which turns it stale. An event of another issue
+// moves no view of this one, so the second page of the test, on an issue the events do not name,
+// receives nothing.
+func TestAMergeWaitChangeMovesTheIssuesLegionLiveView(t *testing.T) {
+	t.Parallel()
+	rig := newHubRig(t, nil)
+	seedLegionProjects(t, rig.handler, "LIVE")
+	seedLegionIssue(t, rig.database, "LIVE", 1, "The dependent", "a", nil, "")
+	seedLegionIssue(t, rig.database, "LIVE", 2, "Its predecessor", "b", nil, "")
+	seedLegionIssue(t, rig.database, "LIVE", 3, "An issue nothing here writes", "c", nil, "")
+	page := openLegionIssuePage(t, "A", rig, "LIVE-1")
+	bystander := openLegionIssuePage(t, "A", rig, "LIVE-3")
+	if waits := page.answer(t).MergeWaits; waits.State != delivery.MergeWaitsUnknown || waits.Unknown != delivery.MergeWaitsNoReceipt {
+		t.Fatalf("LIVE-1's first merge waits = %+v, want unknown, no_receipt", waits)
+	}
+	rig.waitFor(t, 0, "the hub's listener's first connection", listenerConnected)
+	rig.settle(t)
+
+	// The window posts its receipt: LIVE-1 waits on LIVE-2.
+	ctx := context.Background()
+	pool := rig.database.Pool
+	if _, err := pool.Exec(ctx, `insert into issue_links (issue_key, kind, target_key) values ('LIVE-1', 'merge_after', 'LIVE-2')`); err != nil {
+		t.Fatalf("order LIVE-1 after LIVE-2: %v", err)
+	}
+	dependent := "LIVE-1"
+	if err := delivery.UpsertPullRequestHead(ctx, pool, nil, delivery.PullRequestHead{
+		Repo: mergeWaitsRepo, Number: 71, HeadSHA: mergeWaitsHead, HeadRef: "legion/LIVE-1", BaseRef: "main", State: "open",
+		IssueKey: &dependent, AttributionSource: "branch", AttributionComplete: true, Title: "LIVE-1: the work",
+		URL: "https://github.com/" + mergeWaitsRepo + "/pull/71",
+	}); err != nil {
+		t.Fatalf("open LIVE-1's pull request: %v", err)
+	}
+	digests, err := delivery.MergeOrderRelationDigests(ctx, pool, []string{dependent})
+	if err != nil {
+		t.Fatalf("read LIVE-1's merge order: %v", err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the post: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	changed, err := delivery.RecordIssueMergeReceipts(ctx, tx, rig.deps.Events, mergeWaitsRepo, mergeWaitsHead, 902, "fingerprint", []delivery.IssueMergeReceipt{{
+		IssueKey: dependent, RelationDigest: digests[dependent],
+		Waits: []delivery.MergeWait{{Predecessor: "LIVE-2", Reason: delivery.MergeWaitOrderPending}},
+	}})
+	if err != nil {
+		t.Fatalf("record LIVE-1's receipt: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the post: %v", err)
+	}
+	// The window's posting transaction publishes what it appended once it commits, as every
+	// delivery writer does.
+	if len(changed) != 1 {
+		t.Fatalf("the post appended %d events, want LIVE-1's issue.merge_wait_changed", len(changed))
+	}
+	for _, event := range changed {
+		rig.deps.Events.Publish(event)
+	}
+	posted := mergeWaitDelta(t, page)
+	if waits := posted.MergeWaits; waits.State != delivery.MergeWaitsCurrent || len(waits.Waits) != 1 || waits.Waits[0].Predecessor != "LIVE-2" {
+		t.Fatalf("LIVE-1's merge waits after the post = %+v, want current, waiting on LIVE-2", waits)
+	}
+
+	// A write of LIVE-1's merge order turns the receipt stale: its view moves with the write's
+	// issue.updated.
+	if _, err := pool.Exec(ctx, `delete from issue_links where issue_key = 'LIVE-1' and kind = 'merge_after'`); err != nil {
+		t.Fatalf("remove LIVE-1's order: %v", err)
+	}
+	if retitled := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/LIVE-1",
+		map[string]any{"title": "The dependent, retitled"}, "alice"); retitled.Code != http.StatusOK {
+		t.Fatalf("write LIVE-1: status=%d body=%s", retitled.Code, retitled.Body.String())
+	}
+	stale := mergeWaitDelta(t, page)
+	if waits := stale.MergeWaits; waits.State != delivery.MergeWaitsUnknown || waits.Unknown != delivery.MergeWaitsStaleRelation {
+		t.Fatalf("LIVE-1's merge waits after its order changed = %+v, want unknown, stale_relation", waits)
+	}
+
+	rig.settle(t)
+	rig.requireNothingSent(t, bystander.conn, "LIVE-3's view, which no event of LIVE-1 moves")
+}
+
+// mergeWaitDelta reads page's next delta, which an event moved and so stands behind the event
+// horizon (eventDelta), requires it to set the merge waits alone and to land on the GET body, and
+// answers that body.
+func mergeWaitDelta(t *testing.T, page *legionIssuePage) wireLegionIssue {
+	t.Helper()
+	delta := page.conn.eventDelta(t, page.rig.database, legionIssueSub)
+	if got := slices.Sorted(maps.Keys(delta.Set)); !slices.Equal(got, []string{"merge_waits"}) {
+		t.Fatalf("%s's delta sets %v, want merge_waits alone", page.what(), got)
+	}
+	page.held = requireLandsOnGET(t, page.rig.handler, issueLegionKind, page.held, delta, "")
+	return page.answer(t)
 }

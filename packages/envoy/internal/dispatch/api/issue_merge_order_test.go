@@ -610,3 +610,49 @@ func TestMergeOrderReferencesAndHistory(t *testing.T) {
 		t.Errorf("%s read at the cut lists merge_before=%v blocks=%v, want merge_before=[%s] alone", predecessor.Key, before.MergeBefore, before.Blocks, dependent.Key)
 	}
 }
+
+// A link's created_at is its generation: a write that names a link the issue already holds keeps
+// the row and its time, and only a removal and a later re-add renews it. The merge window's
+// attention outbox keys a notice on that generation (merge_order_attention.relation_created_at), so
+// a write that sends the same list again must not make an order look new.
+func TestIssueLinkGenerationSurvivesARewrite(t *testing.T) {
+	t.Parallel()
+	rig := newMergeOrderRig(t)
+	rig.observe(t, enforcedCoverage(mergeOrderRepo))
+	first := rig.create(t, "CORE", "First", nil)
+	second := rig.create(t, "CORE", "Second", nil)
+	dependent := rig.create(t, "CORE", "Dependent", map[string]any{
+		"merge_after": []string{first.Key}, "blocked_by": []string{second.Key},
+	})
+	generation := func(kind, target string) time.Time {
+		t.Helper()
+		var at time.Time
+		if err := rig.database.Pool.QueryRow(context.Background(), `
+			select created_at from issue_links where issue_key = $1 and kind = $2 and target_key = $3
+		`, dependent.Key, kind, target).Scan(&at); err != nil {
+			t.Fatalf("read the %s link to %s: %v", kind, target, err)
+		}
+		return at
+	}
+	order, start := generation("merge_after", first.Key), generation("blocked_by", second.Key)
+	time.Sleep(5 * time.Millisecond)
+	if response := rig.patch(t, dependent.Key, map[string]any{
+		"merge_after": []string{first.Key, second.Key}, "blocked_by": []string{second.Key},
+	}); response.Code != http.StatusOK {
+		t.Fatalf("rewrite the lists: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if again := generation("merge_after", first.Key); !again.Equal(order) {
+		t.Fatalf("the merge_after link to %s was renewed by a write that kept it: %s, then %s", first.Key, order, again)
+	}
+	if again := generation("blocked_by", second.Key); !again.Equal(start) {
+		t.Fatalf("the blocked_by link to %s was renewed by a write that kept it: %s, then %s", second.Key, start, again)
+	}
+	for _, lists := range []map[string]any{{"merge_after": []string{second.Key}}, {"merge_after": []string{first.Key, second.Key}}} {
+		if response := rig.patch(t, dependent.Key, lists); response.Code != http.StatusOK {
+			t.Fatalf("write %v: status=%d body=%s", lists, response.Code, response.Body.String())
+		}
+	}
+	if renewed := generation("merge_after", first.Key); !renewed.After(order) {
+		t.Fatalf("the merge_after link to %s kept %s across a removal and a re-add, want a later time", first.Key, renewed)
+	}
+}

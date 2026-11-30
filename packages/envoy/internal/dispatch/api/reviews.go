@@ -812,7 +812,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		return
 	}
 	// The person this request reaches, named on the answer as the /api/v1 question create names
-	// it (openAsk in api/asks.go): read here in the read phase, under the owner's lock, through
+	// it (storeAsk in api/asks.go): read here in the read phase, under the owner's lock, through
 	// the rule every read of that person shares, before the insert or the hand-back below is
 	// queued. Neither moves the person: a new request is handed to nobody, and a hand-back
 	// leaves the open request's asked_of, issue and document as they stand. The settled branch

@@ -299,6 +299,18 @@ func (h *deliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now 
 	case "architecture.synced":
 		h.dirtyAllLocked(g, now)
 	}
+	// An issue's legion_issue view carries its merge waits (legionIssueResponse.MergeWaits), which
+	// are Dispatch's own receipts and no daemon's: the window's new receipt announces them
+	// (issue.merge_wait_changed, quiet), and a write of the issue's merge order or a move of its
+	// pull request's attribution turns one stale. None of those is a daemon read or a run's write,
+	// the two notifications that move such a view otherwise (dirtyLegionProject, dirtyLegionIssue),
+	// so the events mark it here. An issue.updated that moved no merge order marks it too: telling
+	// the two apart reads the payload's changed fields for one view's recompute that answers the
+	// same body and sends no delta.
+	switch event.Type {
+	case delivery.MergeWaitChangedEventType, "issue.updated", "issue.pull_request_attribution_changed":
+		h.dirtyLegionIssueLocked(g, issueKey, now)
+	}
 	if event.Actor.Kind == "session" && event.Actor.ID != "" {
 		origin := event.Actor.Origin
 		if origin == nil || origin.SessionTitle == "" {
@@ -319,6 +331,19 @@ func (h *deliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now 
 				}
 				view.heardSessions[event.Actor.ID] = title
 			}
+		}
+	}
+}
+
+// dirtyLegionIssueLocked marks the legion_issue views of issue, under h.mu (dirtyLegionIssue's
+// rule for a notification).
+func (h *deliveryHub) dirtyLegionIssueLocked(g *hubGeneration, issue string, now time.Time) {
+	if issue == "" {
+		return
+	}
+	for _, view := range g.views {
+		if view.spec.issue == issue {
+			h.markDirtyLocked(g, view, now, deliveryCauseChange)
 		}
 	}
 }

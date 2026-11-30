@@ -557,7 +557,7 @@ var indexPasses = map[string]string{
 	// follow answered.
 	"asks/followers.go#queueFollow":    "the ask and the session its caller names",
 	"api/server.go#appendCausingEvent": "the event its caller appends and the facts its caller's write stated before it",
-	"api/asks.go#openAsk":              "the ask the create request opens and the event it appended after the follow",
+	"api/asks.go#storeAsk":             "the ask the create request opens and the event it appended after the follow",
 	// A renewed approval request follows its ask for the requester and moves the node that
 	// follow made onto the last event the renewal appended, or leaves it at the sentinel when
 	// the renewal appended none.

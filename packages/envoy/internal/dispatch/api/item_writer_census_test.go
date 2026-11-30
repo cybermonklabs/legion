@@ -102,7 +102,7 @@ var itemRowWriters = map[string]map[string]string{
 			"transition reads the ask (requireOpenOwner)",
 	},
 	"internal/dispatch/api/asks.go": {
-		"openAsk":   "the owner's lock (requireOpenOwnerStatus)",
+		"storeAsk":  "the owner's lock (requireOpenOwnerStatus)",
 		"rewordAsk": "the ask's owner lock, taken before the document's (requireOpenOwner)",
 	},
 	"internal/dispatch/api/broadcasts.go": {

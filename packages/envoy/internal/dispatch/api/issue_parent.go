@@ -726,7 +726,13 @@ func writeIssueLinks(ctx context.Context, tx pgx.Tx, kind issueLinkKind, issue, 
 	if err := assertNoWaitPath(ctx, tx, from, waitNode{key: issue, phase: kind.waiter}); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `delete from issue_links where issue_key = $1 and kind = $2`, issue, kind.name); err != nil {
+	// A link the write keeps keeps its row, so its created_at stays the time it was first added: a
+	// link's generation, which a removal and a later re-add renews (the merge window's attention
+	// outbox keys a notice on it). Only the links the write drops are deleted, and only the ones it
+	// adds are inserted.
+	if _, err := tx.Exec(ctx, `
+		delete from issue_links where issue_key = $1 and kind = $2 and target_key <> all($3::text[])
+	`, issue, kind.name, targets); err != nil {
 		return err
 	}
 	if len(targets) == 0 {
@@ -735,6 +741,7 @@ func writeIssueLinks(ctx context.Context, tx pgx.Tx, kind issueLinkKind, issue, 
 	_, err := tx.Exec(ctx, `
 		insert into issue_links (issue_key, kind, target_key)
 		select $1, $2, target_key from unnest($3::text[]) as target_key
+		on conflict (issue_key, kind, target_key) do nothing
 	`, issue, kind.name, targets)
 	return err
 }

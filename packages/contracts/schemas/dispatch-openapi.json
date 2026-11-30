@@ -12899,6 +12899,53 @@
         "x-write-scope": "deployment"
       }
     },
+    "/api/v1/projects/{key}/merge-window/issue-waits": {
+      "get": {
+        "description": "Each open issue of the project that holds a merge_after link or a merge-window receipt, sorted by key, with its merge waits as the merge window last posted them: {project, issues: [{issue, state, unknown, repo, head_sha, check_run_id, receipt_seq, posted_at, waits, inherited_rank}]}, issues [] where none. state is current only for a receipt at the head of the issue's open pull request that judged the merge order the issue holds now; otherwise it is unknown, with unknown no_receipt, no_head, stale_head or stale_relation, waits [] and inherited_rank null, since an unread receipt is no empty wait. waits is [{predecessor, reason}], reason order_pending, order_unknown, separate_entry, unenforceable or queued_alias; inherited_rank is null or {ranks, lent_by}. It reads PostgreSQL alone. 404 PROJECT_NOT_FOUND for a project that does not exist, and for a private project a credential naming another project may not see. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "operationId": "getApiV1ProjectsByKeyMergeWindowIssueWaits",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MergeWindowIssueWaits"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any"
+      }
+    },
     "/api/v1/projects/{key}/plans": {
       "get": {
         "description": "Each finished issue of the project, one whose status is done and whose closed_at is set, newest close first, its close within [since, until) where ?since= and ?until= (RFC 3339) name either bound: {project, issues: [{issue, title, closed_at, plan, ratings, started_at, ended_at, duration_seconds, failed_steps, experiment, variant, set_model_steps}]}. plan is the plan of the issue's newest run as the Legion daemon wrote it {id, issue, generation, source, artifact_id, version, tasks: [{id, steps, needs}]}, each task's needs null where the write recorded none, and plan null for an issue with none; ratings is the rating of each of its retros, in the order they ran, {rating, reason, step_id, ended_at}; started_at is the earliest start of its step records, ended_at the latest end and duration_seconds the whole seconds between them, each null where no record holds one, and duration_seconds null too where that end is before that start, a time Dispatch cannot count; failed_steps counts its step records of kind step that failed; experiment and variant are the experiment a draw put the issue in and the variant it drew there, as the step records of its newest run name them, each null where they name none. set_model_steps {on, off, unknown} counts its step records that name an agent, each record in one count. on counts those that name a set model, know their counts and name no other model. off counts those that name a set model, know their counts and name another model. unknown counts every other one. It writes nothing. 404 PROJECT_NOT_FOUND for a project Dispatch does not hold, 400 INVALID_QUERY for a bound that is no RFC 3339 time or a since not before its until. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
@@ -18835,10 +18882,7 @@
             "items": {
               "type": "string"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": "array"
           },
           "number": {
             "type": "integer"
@@ -18924,7 +18968,6 @@
           "labels",
           "parent",
           "blocked_by",
-          "merge_after",
           "advances",
           "advances_revision",
           "assignee",
@@ -24389,6 +24432,33 @@
         ],
         "type": "object"
       },
+      "InheritedRank": {
+        "properties": {
+          "lent_by": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "ranks": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ranks",
+          "lent_by"
+        ],
+        "type": "object"
+      },
       "Issue": {
         "properties": {
           "advances": {
@@ -24484,10 +24554,7 @@
             "items": {
               "type": "string"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": "array"
           },
           "number": {
             "type": "integer"
@@ -24573,7 +24640,6 @@
           "labels",
           "parent",
           "blocked_by",
-          "merge_after",
           "advances",
           "advances_revision",
           "assignee",
@@ -25496,10 +25562,7 @@
             "items": {
               "type": "string"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": "array"
           },
           "merge_before": {
             "items": {
@@ -25634,7 +25697,6 @@
           "labels",
           "parent",
           "blocked_by",
-          "merge_after",
           "advances",
           "advances_revision",
           "assignee",
@@ -25690,6 +25752,63 @@
           "candidates",
           "code",
           "error"
+        ],
+        "type": "object"
+      },
+      "IssueMergeWaits": {
+        "properties": {
+          "check_run_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "head_sha": {
+            "type": "string"
+          },
+          "inherited_rank": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InheritedRank"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "issue": {
+            "type": "string"
+          },
+          "posted_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "receipt_seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "unknown": {
+            "type": "string"
+          },
+          "waits": {
+            "items": {
+              "$ref": "#/components/schemas/MergeWait"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "issue",
+          "state",
+          "waits",
+          "inherited_rank"
         ],
         "type": "object"
       },
@@ -26257,10 +26376,7 @@
             "items": {
               "type": "string"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": "array"
           },
           "moved_at": {
             "format": "date-time",
@@ -26363,7 +26479,6 @@
           "labels",
           "parent",
           "blocked_by",
-          "merge_after",
           "advances",
           "advances_revision",
           "assignee",
@@ -26964,6 +27079,9 @@
           "issue": {
             "type": "string"
           },
+          "merge_waits": {
+            "$ref": "#/components/schemas/IssueMergeWaits"
+          },
           "project": {
             "type": "string"
           },
@@ -27217,6 +27335,42 @@
         },
         "required": [
           "markdown"
+        ],
+        "type": "object"
+      },
+      "MergeWait": {
+        "properties": {
+          "predecessor": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "predecessor",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "MergeWindowIssueWaits": {
+        "properties": {
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/IssueMergeWaits"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "issues"
         ],
         "type": "object"
       },

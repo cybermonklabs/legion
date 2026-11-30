@@ -991,7 +991,9 @@ type Issue struct {
 	// MergeAfter is the keys of the issues whose merge must complete before this issue's merge
 	// enters the queue, of any project, sorted: issue_links of kind merge_after. It holds no start,
 	// which BlockedBy alone holds, and a write of either list leaves the other.
-	MergeAfter []string `json:"merge_after"`
+	// Every read answers the list, [] for none; omitzero leaves it optional in the schema, as a
+	// Dispatch older than merge order sends none and its clients' records carry none.
+	MergeAfter []string `json:"merge_after,omitzero"`
 	// Advances is the priorities this issue advances, its own relations and the ones it
 	// inherits, and AdvancesRevision the seq of the newest tuple the store holds for its own
 	// `advances` relations, 0 when it holds none. A whole-set write carries the revision the
@@ -1103,7 +1105,7 @@ type IssueSummary struct {
 	Parent           *string  `json:"parent"`
 	BlockedBy        []string `json:"blocked_by"`
 	// MergeAfter is Issue's.
-	MergeAfter []string `json:"merge_after"`
+	MergeAfter []string `json:"merge_after,omitzero"`
 	// Advances and AdvancesRevision are Issue's: every listing row answers the same entries and
 	// the same revision the issue's own read answers.
 	Advances         []IssueAdvance `json:"advances"`

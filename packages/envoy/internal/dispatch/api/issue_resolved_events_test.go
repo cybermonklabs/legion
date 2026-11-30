@@ -574,6 +574,7 @@ var issueEventsWithNoIssue = map[string]string{
 	"issue.deployed":                         "its payload is the deploy run that carried the issue's pull request to production (delivery.IssueDeployedEventPayload)",
 	"issue.pull_request_attribution_changed": "its payload is the pull request whose issue changed, with the issue it left and the one it reached (delivery.IssuePullRequestAttributionEventPayload)",
 	"issue.role_holders_changed":             "its payload is the sessions the Legion daemon gave the issue's roles, and the ones before them (issueRoleHoldersChange)",
+	"issue.merge_wait_changed":               "its payload is the merge window's receipt of the issue's merge waits at one head (delivery.IssueMergeWaitChangedEventPayload)",
 }
 
 // TestEveryIssueEventThatCarriesTheIssueCarriesTheResolvedPriority (E3) is the inventory of the

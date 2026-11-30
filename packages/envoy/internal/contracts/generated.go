@@ -425,6 +425,7 @@ var DispatchEventTypes = []string{
 	"issue.closed",
 	"issue.created",
 	"issue.deployed",
+	"issue.merge_wait_changed",
 	"issue.pull_request_attribution_changed",
 	"issue.released",
 	"issue.role_holders_changed",

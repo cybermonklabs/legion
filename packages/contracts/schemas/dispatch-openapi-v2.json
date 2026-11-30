@@ -26952,10 +26952,7 @@
             "items": {
               "type": "string"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": "array"
           },
           "number": {
             "type": "integer"
@@ -27041,7 +27038,6 @@
           "labels",
           "parent",
           "blocked_by",
-          "merge_after",
           "advances",
           "advances_revision",
           "assignee",
@@ -32473,6 +32469,34 @@
         },
         "type": "object"
       },
+      "InheritedRank": {
+        "additionalProperties": false,
+        "properties": {
+          "lent_by": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "ranks": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ranks",
+          "lent_by"
+        ],
+        "type": "object"
+      },
       "Issue": {
         "additionalProperties": false,
         "properties": {
@@ -32569,10 +32593,7 @@
             "items": {
               "type": "string"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": "array"
           },
           "number": {
             "type": "integer"
@@ -32658,7 +32679,6 @@
           "labels",
           "parent",
           "blocked_by",
-          "merge_after",
           "advances",
           "advances_revision",
           "assignee",
@@ -33192,6 +33212,64 @@
         },
         "type": "object"
       },
+      "IssueMergeWaits": {
+        "additionalProperties": false,
+        "properties": {
+          "check_run_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "head_sha": {
+            "type": "string"
+          },
+          "inherited_rank": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InheritedRank"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "issue": {
+            "type": "string"
+          },
+          "posted_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "receipt_seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "unknown": {
+            "type": "string"
+          },
+          "waits": {
+            "items": {
+              "$ref": "#/components/schemas/MergeWait"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "issue",
+          "state",
+          "waits",
+          "inherited_rank"
+        ],
+        "type": "object"
+      },
       "IssueProgress": {
         "additionalProperties": false,
         "properties": {
@@ -33433,10 +33511,7 @@
             "items": {
               "type": "string"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": "array"
           },
           "number": {
             "type": "integer"
@@ -33537,7 +33612,6 @@
           "labels",
           "parent",
           "blocked_by",
-          "merge_after",
           "advances",
           "advances_revision",
           "assignee",
@@ -33731,10 +33805,7 @@
             "items": {
               "type": "string"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": "array"
           },
           "moved_at": {
             "format": "date-time",
@@ -33837,7 +33908,6 @@
           "labels",
           "parent",
           "blocked_by",
-          "merge_after",
           "advances",
           "advances_revision",
           "assignee",
@@ -33959,10 +34029,7 @@
             "items": {
               "type": "string"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": "array"
           },
           "number": {
             "type": "integer"
@@ -34048,7 +34115,6 @@
           "labels",
           "parent",
           "blocked_by",
-          "merge_after",
           "advances",
           "advances_revision",
           "assignee",
@@ -34176,10 +34242,7 @@
             "items": {
               "type": "string"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": "array"
           },
           "number": {
             "type": "integer"
@@ -34265,7 +34328,6 @@
           "labels",
           "parent",
           "blocked_by",
-          "merge_after",
           "advances",
           "advances_revision",
           "assignee",
@@ -34816,6 +34878,9 @@
           },
           "issue": {
             "type": "string"
+          },
+          "merge_waits": {
+            "$ref": "#/components/schemas/IssueMergeWaits"
           },
           "project": {
             "type": "string"
@@ -35479,6 +35544,22 @@
           "scopes",
           "cut",
           "sign_in_required"
+        ],
+        "type": "object"
+      },
+      "MergeWait": {
+        "additionalProperties": false,
+        "properties": {
+          "predecessor": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "predecessor",
+          "reason"
         ],
         "type": "object"
       },

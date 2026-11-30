@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+    The event `issue.merge_wait_changed` and its payload, the Legion issue read's optional
+    `merge_waits`, and the daemon state's optional `mergeWaits` and `mergeWaitsUnread`.
+time: 2026-11-30T05:50:40Z
+custom:
+    Issue: INFRA-6597

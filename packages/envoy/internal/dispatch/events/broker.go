@@ -506,6 +506,12 @@ func Quiet(e model.Event) bool {
 		// Refresh is a document mutation side effect, not a human addressing its
 		// author. Retain it for every stream consumer without waking anyone.
 		return true
+	case "issue.merge_wait_changed":
+		// The merge window's display record of an issue's merge waits (delivery's
+		// RecordIssueMergeReceipts): a page reloads the issue's Legion view on it, and it asks
+		// nobody anything. The window's check settlement stays the only merger wake, and an
+		// abnormal wait reaches a person through its one notice (merge_order_attention).
+		return true
 	case "project.created", "settings.repo_project.updated", "settings.architecture_source.updated",
 		"settings.project_default_assignee.updated",
 		"architecture.synced", "architecture.sync_failed", "user_state.updated", "user_agent_state.updated",

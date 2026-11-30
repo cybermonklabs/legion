@@ -382,14 +382,17 @@ var deliveryLiveKinds = map[string]deliveryLiveClasses{
 	},
 	// One issue's Legion state is as small and whole as the board, and carries no computed time:
 	// every field is sent whole, nothing is left out, and a recompute that finds nothing moved
-	// sends nothing. No Dispatch event moves it, so its read names no issue: a read of its
-	// project's daemon and a write of that project's Legion setting do (legion.StateChannel,
-	// dirtyLegionProject), and so does a write of one of the issue's runs that stores something
-	// new (workflowstore.RunsChannel, dirtyLegionIssue).
+	// sends nothing. Its read names no issue: a read of its project's daemon and a write of that
+	// project's Legion setting move it (legion.StateChannel, dirtyLegionProject), and so does a
+	// write of one of the issue's runs that stores something new (workflowstore.RunsChannel,
+	// dirtyLegionIssue). Its merge waits are Dispatch's own receipts, which three events of the
+	// issue move (applyEventLocked, dirtyLegionIssueLocked): the merge window's new receipt, a write
+	// of the issue's merge order, and a move of its pull request's attribution.
 	legionIssueView: {
 		body: reflect.TypeFor[legionIssueResponse](),
 		whole: map[string][]string{
 			"issue": nil, "project": nil, "configured": nil, "state": nil, "read": nil, "runs_revision": nil,
+			"merge_waits": nil,
 		},
 		reads: viewReadsLegion,
 		parse: parseLegionIssueLiveView,

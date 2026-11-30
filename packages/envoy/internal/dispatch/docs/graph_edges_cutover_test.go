@@ -55,6 +55,7 @@ var graphEdgesArms = []graphEdgesArm{
 	{relation: "refs", fate: "a mention of any node from an item; no child has moved it"},
 	{relation: "issues", fate: "child_of; the change that makes an issue's relations typed edges takes it"},
 	{relation: "issue_links", fate: "blocked_by; the change that makes an issue's relations typed edges takes it"},
+	{relation: "issue_links", fate: "merge_after; the change that makes an issue's relations typed edges takes it"},
 	{relation: "artifacts", fate: "attached_to; no child has moved it"},
 	{relation: "asks", fate: "an ask's anchored_to; the child that moves the inbox, the messages and the read state writes an ask's relations"},
 	{relation: "comments", projects: "comment", renders: "anchored_to", fate: "a comment's anchored_to; the store answers it for a row that carries its node, and " + movedArmsDeletedBy + " deletes this arm"},

@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+    The merge window's receipt of each issue's merge waits: migration 20261130035513 adds
+    `merge_window_issue_receipts`, written only by the window's posting transaction, and
+    `merge_order_attention`, the outbox of one notice per abnormal wait. `GET
+    /api/v1/issues/{key}/legion` carries `merge_waits` whether or not the project names a daemon,
+    `GET /api/v1/projects/{key}/merge-window/issue-waits` lists them for a project, and the quiet
+    `issue.merge_wait_changed` moves the issue's live Legion view. The maintenance sweep sends each
+    notice once: to the nearest architect, else the claim session, else as an ask in the assignee's
+    or the project default assignee's Inbox. A link a write keeps keeps its created_at.
+time: 2026-11-30T05:50:40Z
+custom:
+    Issue: INFRA-6597

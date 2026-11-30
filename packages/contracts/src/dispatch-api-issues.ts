@@ -346,6 +346,43 @@ export type IssueRoleHoldersChangedEventPayload = z.output<
   typeof IssueRoleHoldersChangedEventPayloadSchema
 >;
 
+/** One predecessor a dependent waits on in the merge window's posted verdict, and why: `reason`
+ *  is `order_pending`, `order_unknown`, `separate_entry`, `unenforceable` or `queued_alias`
+ *  (`delivery.MergeWait` in `packages/envoy/internal/dispatch/delivery/merge_order_receipts.go`). */
+export const MergeWaitSchema = z
+  .strictObject({ predecessor: z.string(), reason: z.string() })
+  .readonly();
+
+/** The rank an issue takes from the issues that wait on it, where that exceeds its own: the
+ *  effective rank and the issues lending it (`delivery.InheritedRank`). */
+export const InheritedRankSchema = z
+  .strictObject({ ranks: z.array(z.string()), lent_by: z.array(z.string()) })
+  .readonly();
+
+/**
+ * `issue.merge_wait_changed`: the merge window posted a verdict whose receipt for this issue
+ * differs from the one it replaces at that head (`delivery.RecordIssueMergeReceipts`,
+ * dispatch://INFRA-6597). It names the post (repository, head and check run) and the issue's
+ * waits and inherited rank as that post recorded them. Its actor is the system actor
+ * `merge-window`. Quiet: it wakes nobody, and the window's check settlement stays the only merger
+ * wake; a page reloads the issue's Legion view on it. Strict: the Go writer
+ * (`IssueMergeWaitChangedEventPayload`) emits exactly these six fields.
+ */
+export const IssueMergeWaitChangedEventPayloadSchema = z
+  .strictObject({
+    issue: z.string(),
+    repo: z.string(),
+    head_sha: z.string(),
+    check_run_id: z.number(),
+    waits: z.array(MergeWaitSchema),
+    inherited_rank: InheritedRankSchema.nullable(),
+  })
+  .readonly();
+
+export type IssueMergeWaitChangedEventPayload = z.output<
+  typeof IssueMergeWaitChangedEventPayloadSchema
+>;
+
 /**
  * `issue.deployed`: the delivery timeline's word that the issue's pull request reached production,
  * written once per pull request the moment the timeline first knows the production run that

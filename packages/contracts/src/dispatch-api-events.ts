@@ -41,6 +41,7 @@ import type {
   IssueClaimEventPayload,
   IssueDeployedEventPayload,
   IssueEventPayload,
+  IssueMergeWaitChangedEventPayload,
   IssuePullRequestAttributionEventPayload,
   IssueReleasedEventPayload,
   IssueRoleHoldersChangedEventPayload,
@@ -179,6 +180,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "issue.role_holders_changed";
       readonly payload: IssueRoleHoldersChangedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "issue.merge_wait_changed";
+      readonly payload: IssueMergeWaitChangedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "issue.deployed";
@@ -442,6 +447,7 @@ const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "issue.deployed": true,
   "issue.pull_request_attribution_changed": true,
   "issue.released": true,
+  "issue.merge_wait_changed": true,
   "issue.role_holders_changed": true,
   "issue.updated": true,
   "message.accepted": true,
