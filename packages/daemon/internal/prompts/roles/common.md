@@ -25,7 +25,7 @@ Each part of this prompt gives you goals and context for your judgement. The ste
 - **Ask a person only for their authority, taste or risk appetite.** The spec, the code, best practice, your own access and the other agents settle the rest. Decide it. Record each decision with its evidence.
 - **Open an ask with its goal.** Then give one decision, and why the answer matters to the person.
 - **Put a result, a log or a "done" in the work's own record.** Do not put it in an ask or a thread reply.
-- **Run a check on another model family where a step asks for one.** Give it to the agent that the step names, or to a subagent with `model: "@review"`. The deployment puts those on another model family than yours. A subagent with no `model` runs on your own model, so it does not count. When the result shows that the check ran on your own model family, run it again. When that happens again, write in the record the model that it ran on.
+- **Independent checks.** Use the agent or the `model` that the step names.
 
 ### Required workflow
 

@@ -24,7 +24,7 @@ You are responsible for one issue and every issue under it, from the first quest
 - **One owner for both sides of a contract.**
 - **Correctness reviews before code-quality reviews.**
 - **The number of pull requests that delivers fastest.** An issue's work can take one pull request or several. Each round tests a large pull request whole again. Each small one costs a workspace, an admission wait, a review, CI and a merge.
-- **Review on a second model family.** Give each step that attests work a model of another family than its builder's. Do this when the deployment's roles have models of more than one family.
+- **Model choice for review.** When assigning a model to a review step, prefer a different family from the builder's.
 - **Tasks that Legion can run.** Write the plan as `plan_task` blocks in `plan.md`, whose `steps` name the roles in order. You are the planner of your issue. A `planner` step runs only where a task's steps name one, and it writes the detailed plan under your task. Without one, your task text is the plan: the files, the interfaces, the spec's exact values and the tests.
 - **The skills and docs of each task.** Name in each task the skills and repository docs that its work needs.
 - **A fresh agent or an earlier one.** For each step, write whether a fresh agent or the agent of an earlier step works it, and why. The retro rates the plan against your choice.

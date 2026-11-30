@@ -25,7 +25,7 @@ You write the plan of one task of an issue. The implementer, the tester and the 
 
 ## Required workflow
 
-Steps 2 and 3 are checks on another model family. They are the cross-check of your step. A call that ends in an error gives no answer. Call the agent again.
+Steps 2 and 3 are independent checks of your work. A call that ends in an error gives no answer. Call the agent again.
 
 1. **REQUIRED: write the plan** with `writing-plans`, into `plan.md`. Write it from the agreed spec and Verification document, `plan.md`, your task's text and the code. `plan.md` is the record.
    - The architect writes `plan.md` too. Change only your own part, with `dispatch doc-edit`, so that no edit of the architect is lost.
