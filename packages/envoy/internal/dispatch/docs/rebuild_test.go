@@ -759,9 +759,9 @@ func TestARebuildIsRefusedWhileAnotherProcessHoldsTheRoom(t *testing.T) {
 	// holds query where the test gives up, and requireLiveRebuildRefusal fails the test by name.
 	// Each process's listener hub runs on a held clock (pglisten.Hub.Clock, clocktest.Held), so
 	// its idle wait never ends into a ping whose bound could drop the connection task A's query
-	// crosses: the query has no catch-up after a reconnect (INFRA-3149's ruling on the hubs). On
-	// that clock the LISTEN's bound and the redial's backoff never fire either: a correct run
-	// needs neither, and a LISTEN that never stands fails the test by name at the shared wait.
+	// crosses: the query has no catch-up after a reconnect. On that clock the LISTEN's bound and
+	// the redial's backoff never fire either: a correct run needs neither, and a LISTEN that never
+	// stands fails the test by name at the shared wait.
 	serviceClock := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
 	taskA, _ := newTestServiceInstanceOnClock(t, database, nil, serviceClock)
 	taskB, _ := newTestServiceInstanceOnClock(t, storetest.SecondProcess(t, database), nil, serviceClock)
