@@ -559,21 +559,31 @@ func TestARestoreSurvivesOneReconnect(t *testing.T) {
 		// for a moment after deleteCutRestore: the meta leader answers the confirming delete 10059
 		// while the removal is still in flight (streamAssignmentOrInflight), and lists cc.streams
 		// until the removal is applied, so a list that holds the name is read again, as is a read
-		// that draws no answer or clusterUnavailable. A restore command that skips its last delete
-		// leaves the assignment, so the list keeps the name until the empty stream appears, about
-		// ten seconds after the stall, and the read's STREAM.INFO then fails naming it.
+		// that draws no answer or clusterUnavailable. A list without the name counts only when it
+		// holds every other stream the rig made, each still standing: right after a meta-leader
+		// election a member can answer from an assignment list that does not yet hold streams made
+		// a moment before (requireStreamListed), so a list missing any of them is read again.
+		// A restore command that skips its last delete leaves the assignment, so the list keeps the
+		// name until the empty stream appears, about ten seconds after the stall, and the read's
+		// STREAM.INFO then fails naming it.
+		others := []string{bus.Stream}
+		for _, bucket := range slices.Concat(copiedBuckets, []string{sessionConsumers}, otherProtected) {
+			if bucket != bus.SessionBucket {
+				others = append(others, kvBucket(bucket))
+			}
+		}
 		testwait.Until(t, "the meta leader's STREAM.NAMES to list "+sessions+" no more", func() (string, bool) {
 			info, err := js.StreamInfo(sessions)
 			if err == nil {
 				t.Fatalf("the stopped restore left %s: STREAM.INFO found it, holding %d messages", sessions, info.State.Msgs)
 			}
-			seen := "STREAM.INFO answered " + err.Error()
+			reading := "STREAM.INFO answered " + err.Error()
 			answer, err := requestAnswer(t, adminNC, "$JS.API.STREAM.NAMES", nil)
 			switch {
 			case err != nil:
-				return fmt.Sprintf("%s; STREAM.NAMES drew no answer (%v)", seen, err), false
+				return fmt.Sprintf("%s; STREAM.NAMES drew no answer (%v)", reading, err), false
 			case answer.Error != nil && answer.Error.ErrCode == clusterUnavailable:
-				return fmt.Sprintf("%s; STREAM.NAMES answered %s", seen, answer.raw), false
+				return fmt.Sprintf("%s; STREAM.NAMES answered %s", reading, answer.raw), false
 			case answer.Error != nil:
 				t.Fatalf("STREAM.NAMES, read for the stream the stopped restore left (%s), answered %s", sessions, answer.raw)
 			}
@@ -581,7 +591,13 @@ func TestARestoreSurvivesOneReconnect(t *testing.T) {
 				Streams []string `json:"streams"`
 			}
 			require.NoError(t, json.Unmarshal(answer.raw, &names), "STREAM.NAMES answered %s", answer.raw)
-			return fmt.Sprintf("%s; STREAM.NAMES listed %v", seen, names.Streams), !slices.Contains(names.Streams, sessions)
+			listed := fmt.Sprintf("%s; STREAM.NAMES listed %v", reading, names.Streams)
+			for _, stream := range others {
+				if !slices.Contains(names.Streams, stream) {
+					return listed, false
+				}
+			}
+			return listed, !slices.Contains(names.Streams, sessions)
 		})
 		_, err = js.StreamInfo(sessions)
 		require.ErrorIs(t, err, nats.ErrStreamNotFound, "the stopped restore left %s", sessions)

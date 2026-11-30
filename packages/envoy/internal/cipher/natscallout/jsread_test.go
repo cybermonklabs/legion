@@ -193,7 +193,7 @@ func TestAJSReadServiceReadsStreamStateThroughTheHub(t *testing.T) {
 			// each name as it arrives, so a name that comes before the refusal fails the wait at
 			// once.
 			arrived := make(chan string, 16)
-			listed := make(chan []string, 1)
+			collected := make(chan []string, 1)
 			go func() {
 				var names []string
 				for name := range lister.Name() {
@@ -203,7 +203,7 @@ func TestAJSReadServiceReadsStreamStateThroughTheHub(t *testing.T) {
 					default:
 					}
 				}
-				listed <- names
+				collected <- names
 			}()
 			want := `Permissions Violation for Subscription to "` + nats.InboxPrefix
 			testwait.Until(t, want, func() (string, bool) {
@@ -215,7 +215,7 @@ func TestAJSReadServiceReadsStreamStateThroughTheHub(t *testing.T) {
 				return plain.errs.String(), plain.errs.seen(want)
 			})
 			cancel()
-			names := testwait.Receive(t, "the stream names' lister to end once its context is cancelled", listed)
+			names := testwait.Receive(t, "the stream names' lister to end once its context is cancelled", collected)
 			require.Empty(t, names, "the stream names reached a reader whose replies come under nats.go's own inbox")
 			// The lister ends with its request's error, and a request waiting for its answer ends
 			// with the context's own error once that is cancelled (nats.go v1.55.0,

@@ -257,12 +257,13 @@ func TestRequestsAreEncryptedToTheServiceKey(t *testing.T) {
 				require.ErrorIs(t, err, nats.ErrAuthorization, "the service admitted a session whose request reached it in the clear")
 				// Close waits for the requests in flight, which count their refusals, and then for
 				// the reporter's last report, which writes whatever is counted (close, in
-				// callout.go; reportWhileRunning, in report.go). So the refusal's line is in the log
-				// once Close returns, with no wait for the reporter's 1 s tick, and one read finds it.
+				// callout.go; reportWhileRunning, in report.go). So the refusal's line, at error,
+				// is in the log once Close returns, with no wait for the reporter's 1 s tick, and
+				// one read finds it.
 				service.Close()
 				logged := log.String()
-				require.True(t, strings.Contains(logged, "level=ERROR") && strings.Contains(logged, labelUnsealed+"=1"),
-					"the refusal is not in the broker's log, at error, once the service has closed:\n%s", logged)
+				lines := log.Lines(labelUnsealed + "=1")
+				require.Contains(t, lines, "level=ERROR", "the refusal is not in the broker's log, at error, once the service has closed:\n%s", logged)
 			}
 			request, err := seen.NextMsgWithContext(testwait.Context(t))
 			require.NoError(t, err)

@@ -9,8 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -36,24 +34,10 @@ import (
 // subscription has reached the hub.
 func startReplica(t *testing.T, urls []string, keys testnats.CalloutKeys, services []config.NATSService, deps Deps, decide decideFunc) *Service {
 	t.Helper()
-	dir := t.TempDir()
-	write := func(name, seed string) string {
-		path := filepath.Join(dir, name)
-		require.NoError(t, os.WriteFile(path, []byte(seed+"\n"), 0o600))
-		return path
-	}
-	settings := Settings{
-		URLs:           urls,
-		SeedFile:       write("service.seed", keys.ServiceSeed),
-		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed),
-		XKeySeedFile:   write("xkey.seed", keys.XKeySeed),
-		Services:       services,
-	}
-	service, err := start(t.Context(), settings, deps, decide)
-	require.NoError(t, err)
-	t.Cleanup(service.Close)
-	require.NoError(t, service.Ready(testwait.Context(t)), "the auth service's subscription never reached the hub")
-	return service
+	settings := serviceSettings(t, urls[0], keys)
+	settings.URLs = urls
+	settings.Services = services
+	return startServiceWith(t, settings, deps, decide)
 }
 
 // readUnsignedToken is a stub ServiceToken: the account, issue and expiry an unsigned platform
@@ -302,10 +286,9 @@ func (e *serverErrors) String() string {
 	return strings.Join(e.lines, "\n")
 }
 
+// seen is whether the server sent an error that contains want.
 func (e *serverErrors) seen(want string) bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return slices.ContainsFunc(e.lines, func(line string) bool { return strings.Contains(line, want) })
+	return e.count(want) > 0
 }
 
 // count is how many errors the server sent that contain want.
@@ -508,7 +491,7 @@ func (o *operatorConn) outcome(t *testing.T, subject string, body any) error {
 	got := testwait.Until(t, fmt.Sprintf("a publish violation or answer for %s", subject), func() (reading, bool) {
 		select {
 		case res := <-done:
-			return reading{violations: o.errs.count(want), answered: true, result: res}, true
+			return reading{answered: true, result: res}, true
 		default:
 		}
 		after := o.errs.count(want)

@@ -90,10 +90,10 @@ func TestTheReleasedOperatorReadsAndBacksUp(t *testing.T) {
 	measure := map[string]any{"name": "ENVOY_MEASURE", "subjects": []string{"$JS.API.STREAM.INFO.ENVOY_MEASURE"}, "no_ack": true,
 		"storage": "memory", "num_replicas": 1, "republish": map[string]any{"src": "$JS.API.STREAM.INFO.ENVOY_MEASURE", "dest": measureVictim.subject}}
 	if err := operator.outcome(t, "$JS.API.STREAM.SNAPSHOT."+kvBucket(bus.InterestBucket), snapshot); err != nil {
-		t.Errorf("%v", err)
+		t.Error(err)
 	}
 	if err := operator.outcome(t, "$JS.API.STREAM.CREATE.ENVOY_MEASURE", measure); err != nil {
-		t.Errorf("%v", err)
+		t.Error(err)
 	}
 	require.NoError(t, operator.Publish("$JS.API.STREAM.INFO.ENVOY_MEASURE", []byte("chosen by the released operator")))
 	require.NoError(t, operator.Flush())
@@ -163,10 +163,10 @@ func TestTheMeasureUserMakesNoStream(t *testing.T) {
 	create := map[string]any{"name": "ENVOY_MEASURE", "subjects": []string{"envoy-measure.x"}, "storage": "memory", "num_replicas": 1,
 		"republish": map[string]any{"src": "envoy-measure.x", "dest": victim.subject}}
 	if err := o.outcome(t, "$JS.API.STREAM.CREATE.ENVOY_MEASURE", create); err != nil {
-		t.Errorf("%v", err)
+		t.Error(err)
 	}
 	if err := o.outcome(t, "envoy-measure.x", []byte("chosen by the measurement user")); err != nil {
-		t.Errorf("%v", err)
+		t.Error(err)
 	}
 	victim.checkUnchanged(t, js)
 	if t.Failed() {
