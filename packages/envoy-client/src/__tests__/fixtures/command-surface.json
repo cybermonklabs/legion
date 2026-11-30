@@ -2133,6 +2133,16 @@
             "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            },
             "state": "approved"
           }
         }
