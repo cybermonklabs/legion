@@ -2,9 +2,9 @@
 // that no route's first screen shows. On most addresses it runs with the shell's first commit. On
 // an address whose route holds the boot work as the page starts (the Evals tab's, `main.tsx`), it
 // waits until that route's first screen has painted (dispatch://INFRA-2918): the margin's code,
-// the reference hover card's listeners, the foot inset's measures and the navigation's reads
-// would all run on the main thread before the tab's first render, and none of them draws on its
-// first screen.
+// the code of the parts that load apart from the entry (`later-parts.tsx`), the reference hover
+// card's listeners, the foot inset's measures and the navigation's reads would all run on the
+// main thread before the tab's first render, and none of them draws on its first screen.
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
@@ -17,6 +17,7 @@ import {
 import { holdBackReads } from "../../api/query-client";
 import { credentialPendingQuery } from "../credentials/pending";
 import { laterShellWorkHeld, onLaterShellWork } from "./boot-work";
+import { preloadLaterParts } from "./later-parts";
 
 /**
  * The shell's later reads, each by its query's key: the reads behind the counts and the lists its
@@ -75,12 +76,17 @@ export function holdLaterShellReads(client: QueryClient): void {
  * margin, the reference hover card's host and the live views it keeps mounted). At once, unless a
  * route held the shell's later work when the shell first rendered; then from the moment that
  * route's first screen has painted. Once drawn they stay, whatever holds later: each keeps what
- * the reader left in it. The Evals tab subscribes the narrowing its address sets by the same
- * moment (`useTabScopes`), so that its read runs after the tab's first paint too.
+ * the reader left in it. As they draw, the shell asks for the code of those that load apart from
+ * the entry (`preloadLaterParts`), so it is in before the reader opens one. The Evals tab
+ * subscribes the narrowing its address sets by the same moment (`useTabScopes`), so that its read
+ * runs after the tab's first paint too.
  */
 export function useLaterShellParts(): boolean {
   const [drawn, setDrawn] = useState(() => !laterShellWorkHeld());
   // The hold may have gone between the render and this effect, which then draws them at once.
   useEffect(() => (drawn ? undefined : onceLaterShellWorkGoes(() => setDrawn(true))), [drawn]);
+  useEffect(() => {
+    if (drawn) preloadLaterParts();
+  }, [drawn]);
   return drawn;
 }

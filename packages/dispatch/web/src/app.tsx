@@ -32,7 +32,6 @@ import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
 import { Inbox } from "./features/inbox/Inbox";
 import { InboxDrawer } from "./features/inbox/InboxDrawer";
 import { useInboxCount } from "./features/inbox/useInboxCount";
-import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
 import { useIssuePageChoice } from "./features/issue-page/choice";
 import { IconRail } from "./features/issue-page/IconRail";
@@ -69,7 +68,6 @@ import {
   unknownToShell,
 } from "./features/refs/routes";
 import { useRecordRecents } from "./features/search/recents";
-import { SearchPalette } from "./features/search/SearchPalette";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
 import { KeymapProvider } from "./features/shell/KeymapProvider";
 import {
@@ -78,11 +76,16 @@ import {
   MOD_KEY_LABEL,
   useKeymap,
 } from "./features/shell/keymap";
+import {
+  CreateIssueDialog,
+  LaterPart,
+  SearchPalette,
+  ShortcutHelp,
+} from "./features/shell/later-parts";
 import { useLaterShellParts } from "./features/shell/later-work";
 import { NotFoundPage } from "./features/shell/NotFoundPage";
 import { preloadable } from "./features/shell/preloadable";
 import { RailButton } from "./features/shell/RailButton";
-import { ShortcutHelp } from "./features/shell/ShortcutHelp";
 import { type ShellNavigation, ShellNavigationContext } from "./features/shell/shell-navigation";
 import {
   SIGN_OUT_SETTLE_MS,
@@ -1254,18 +1257,28 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             />
           ) : null}
         </ErrorBoundary>
+        {/* The bar, the keyboard help and the create dialog draw nothing until the reader opens
+            them, and their code loads apart from the entry: each is drawn from its first open,
+            and opens once its code is in, which the shell asked for as it drew its later parts
+            (`features/shell/later-parts.tsx`). */}
         {laterParts ? (
           <>
-            <SearchPalette onClose={() => setBarOpen(false)} open={barOpen} />
+            <LaterPart region="the search bar" shown={barOpen}>
+              <SearchPalette onClose={() => setBarOpen(false)} open={barOpen} />
+            </LaterPart>
             <InboxDrawer onClose={() => setInboxDrawerOpen(false)} open={inboxDrawerOpen} />
-            <ShortcutHelp onClose={() => setHelpSnapshot(null)} snapshot={helpSnapshot} />
+            <LaterPart region="the keyboard help" shown={helpSnapshot !== null}>
+              <ShortcutHelp onClose={() => setHelpSnapshot(null)} snapshot={helpSnapshot} />
+            </LaterPart>
           </>
         ) : null}
         {createOpen ? (
-          <CreateIssueDialog
-            newPage={issuePageChoice === "outline"}
-            onClose={() => setCreateOpen(false)}
-          />
+          <LaterPart region="the create dialog" shown>
+            <CreateIssueDialog
+              newPage={issuePageChoice === "outline"}
+              onClose={() => setCreateOpen(false)}
+            />
+          </LaterPart>
         ) : null}
         {laterParts ? <RefPreviewHost surface="reference-hover-card" /> : null}
       </div>

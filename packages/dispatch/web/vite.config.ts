@@ -241,7 +241,7 @@ export default defineConfig({
   },
   build: {
     outDir: "dist",
-    // The two largest chunks are the entry, 1,178,165 bytes raw, and ECharts (an `index-*.js` of
+    // The two largest chunks are the entry, 1,163,903 bytes raw, and ECharts (an `index-*.js` of
     // 1,134,772 bytes), which the Evals tab's merge timeline loads once it is opened
     // (features/evals/OpenTimeline.tsx, features/delivery/Timeline.tsx), both past Vite's 500 kB
     // default.

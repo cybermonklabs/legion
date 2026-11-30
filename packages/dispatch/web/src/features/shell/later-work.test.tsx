@@ -7,6 +7,7 @@ import { api } from "../../api/client";
 import { inboxQuery, projectsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { firstScreenPainted, holdBootWork, releaseBootWork } from "./boot-work";
+import { LATER_PART_CODE } from "./later-parts";
 import { holdLaterShellReads, useLaterShellParts } from "./later-work";
 
 // The shell's later work (dispatch://INFRA-2918): on an address whose route holds the boot
@@ -44,6 +45,31 @@ test("held as the shell first renders, its later parts draw once the route's fir
     holdBootWork("tab");
   });
   expect(screen.getByText("later parts drawn")).toBeInTheDocument();
+});
+
+/** Spies each later part's code's `preload` (`later-parts.tsx`), which then loads nothing. */
+function spyPreloads(): { mock: { calls: unknown[] } }[] {
+  return LATER_PART_CODE.map((code) => {
+    const spy = spyOn(code, "preload").mockImplementation(() => undefined);
+    spies.push(spy);
+    return spy;
+  });
+}
+
+test("held as the shell first renders, the code of its later parts that load apart from the entry is asked for once the route's first screen has painted, and not before", () => {
+  const preloads = spyPreloads();
+  holdBootWork("tab");
+  render(<Parts />);
+  for (const preload of preloads) expect(preload.mock.calls).toHaveLength(0);
+
+  act(() => firstScreenPainted("tab"));
+  for (const preload of preloads) expect(preload.mock.calls).toHaveLength(1);
+});
+
+test("with no hold the shell asks for its later parts' code as it first commits", () => {
+  const preloads = spyPreloads();
+  render(<Parts />);
+  for (const preload of preloads) expect(preload.mock.calls).toHaveLength(1);
 });
 
 test("held as the page starts, a later read of the shell's asks Dispatch only once the route's first screen has painted; any other read asks at once", async () => {

@@ -1,5 +1,6 @@
 import { createIssue, createProject, getIssue } from "./api";
 import { openBoard, seedBoard } from "./keyboard";
+import { openIssue } from "./keyboard-palette";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -150,6 +151,68 @@ test("Shift+L/H move a focused card to the top of the adjacent status through th
     await page.waitForTimeout(300);
     expect(patches).toEqual([]);
     await expect(golfCard).toBeFocused();
+  } finally {
+    await context.close();
+  }
+});
+
+// The architect's (d) (dispatch://INFRA-2918/comment/b0fc2a92-62d9-46ea-846f-5c30454db472, with
+// the rule of dispatch://INFRA-2918/comment/d51cf341-db7f-4034-a87c-a870771801f3): the bar, the
+// keyboard help and the create dialog load apart from the entry, and the shell asks for their
+// code as it draws its later parts (`web/src/features/shell/later-parts.tsx`). Right after an
+// issue page loads, each opens from its key and works. The bar's code is held back until the row
+// has pressed its key, so the bar opens once that code arrives.
+test("right after an issue page loads, the bar, the keyboard help and the create dialog open from their keys and work, the bar once its held-back code arrives", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Astrolabe shell parts" });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const barAsked = Promise.withResolvers<void>();
+    const barCode = Promise.withResolvers<void>();
+    await page.route(/\/assets\/SearchPalette-[\w-]+\.js$/, async (route) => {
+      barAsked.resolve();
+      await barCode.promise;
+      await route.continue();
+    });
+    await openIssue(page, issue.key, "Astrolabe shell parts");
+    // The shell asked for the bar's code as it drew its later parts, before any key.
+    await barAsked.promise;
+
+    const bar = page.getByRole("dialog", { name: "Search" });
+    await page.keyboard.press("Control+k");
+    await expect(bar).toHaveCount(0);
+    barCode.resolve();
+    await expect(bar).toBeVisible();
+    const input = page.getByRole("combobox", { name: "Search" });
+    await expect(input).toBeFocused();
+    await expect(
+      bar.getByRole("group", { name: "Actions" }).getByRole("option", { name: "Close issue" })
+    ).toBeVisible();
+    await input.fill("astrolabe");
+    await expect(bar.getByRole("option")).toHaveCount(1);
+    await expect(bar.getByRole("option")).toHaveAttribute("id", /^search-option-issue-/);
+    await page.keyboard.press("Escape");
+    await expect(bar).toHaveCount(0);
+
+    await page.keyboard.press("?");
+    const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+    await expect(help).toBeVisible();
+    const filter = help.getByLabel("Filter shortcuts");
+    await expect(filter).toBeFocused();
+    await filter.fill("create issue");
+    await expect(help.getByText("Create issue", { exact: true }).first()).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(help).toHaveCount(0);
+
+    await page.keyboard.press("c");
+    const create = page.getByRole("dialog", { name: "Create issue" });
+    await expect(create).toBeVisible();
+    await expect(create.getByRole("textbox", { name: "Title" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(create).toHaveCount(0);
   } finally {
     await context.close();
   }
