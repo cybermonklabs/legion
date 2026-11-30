@@ -110,38 +110,32 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		mints[key] = token
 		return token
 	}
-	type cacheRead struct {
-		token  string
-		warned bool
-	}
-	cacheReads := map[string]cacheRead{}
+	cacheReads := map[string]string{}
 	secrets := r.kube.CoreV1().Secrets(r.namespace)
 	readCacheToken := func(repo ghrepo.Repository, cache, bootToken string) string {
-		last, read := cacheReads[cache]
 		// A memo hit can leave the cache key alone, but it cannot supply a token to write.
-		if read && (last.token == "" || last.token == bootToken) {
-			return last.token
+		if token, read := cacheReads[cache]; read && (token == "" || token == bootToken) {
+			return token
 		}
 		reading, cancel := call(ctx)
 		secret, err := secrets.Get(reading, cacheSecretName(cache), metav1.GetOptions{})
 		cancel()
-		last.token = ""
+		var token string
 		switch {
 		case err == nil:
-			if token := secret.Data[cacheTokenKey]; cacheBearerShape.Match(token) {
-				last.token = string(token)
+			if bearer := secret.Data[cacheTokenKey]; cacheBearerShape.Match(bearer) {
+				token = string(bearer)
 			} else {
 				err = errors.New("the token is not 64 lowercase hex characters")
 			}
 		case apierrors.IsNotFound(err):
 			err = nil
 		}
-		if err != nil && !last.warned {
+		if err != nil {
 			r.log.Warn("sandbox runtime: repository cache token read failed", "repo", repo.String(), "cache", cache, "err", err)
-			last.warned = true
 		}
-		cacheReads[cache] = last
-		return last.token
+		cacheReads[cache] = token
+		return token
 	}
 	for _, obj := range r.pods.GetStore().List() {
 		pod := obj.(*corev1.Pod)
