@@ -2549,3 +2549,49 @@ test.skip("a thread is one record: a reply sent in Threads is drawn in Conversat
     ).toBeVisible();
   });
 });
+
+// dispatch://INFRA-6626 R3: while Threads' rows read or its marks read is out, the list says it
+// loads the threads, in the place of its rows, and draws its rows once both have answered.
+// SLOW(>=2s): the whole seed, then one load of /threads with two of its reads held until the
+// status line is read.
+test("Threads says it loads the threads while its rows and marks reads are held, then draws the list @dashboard-waits @phone", async ({
+  browser,
+}) => {
+  await phase(browser, seedThreads, async (page, seed) => {
+    await page.setViewportSize(
+      viewportAt(test.info().project.name === "iphone" ? PHONE_WIDTH : DESKTOP_WIDTH)
+    );
+    // One of All's three first pages, the comments', and the events read the marks count from.
+    const issue = `/api/v1/issues/${seed.key}`;
+    const held = Promise.withResolvers<void>();
+    await page.route(
+      (url) =>
+        (url.pathname === `${issue}/comments` &&
+          url.searchParams.get("order") === "activity" &&
+          url.searchParams.get("person") === "in" &&
+          url.searchParams.get("limit") === "20" &&
+          !url.searchParams.has("before") &&
+          !url.searchParams.has("author")) ||
+        (url.pathname === `${issue}/events` &&
+          url.searchParams.get("order") === "desc" &&
+          url.searchParams.get("limit") === "200"),
+      async (route) => {
+        await held.promise;
+        await route.continue();
+      }
+    );
+    await page.goto(threadsPath(seed.key));
+    await expect(issuePage(page), `${threadsPath(seed.key)} drew no [data-issue-page]`).toHaveCount(
+      1
+    );
+    const line = threadsList(page).locator("[data-view-loading]");
+    await expect(line, "Threads says nothing while its rows and marks reads are held").toHaveText(
+      "Loading the threads…"
+    );
+    await expect(line).toHaveAttribute("role", "status");
+    await expect(threadRows(page), "Threads draws rows while its reads are held").toHaveCount(0);
+    held.resolve();
+    await expectRowsDrawn(page, "Threads once its reads answered");
+    await expect(line, "the status line stays beside the rows").toHaveCount(0);
+  });
+});
