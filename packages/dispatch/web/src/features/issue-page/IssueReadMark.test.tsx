@@ -15,9 +15,11 @@ import { dwellOn, installIntersectionObserver } from "../../__tests__/intersecti
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssueStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
+import { issueAskThreadsQuery } from "../../api/queries";
 import type { CommentWithTrees, IssueDetails, UserIssueState, UserState } from "../../api/types";
 import { issueDetails } from "./decisions-filter/decisions-fixtures";
 import { IssueReadMark } from "./IssueReadMark";
+import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 afterEach(() => {
   cleanup();
@@ -36,9 +38,9 @@ function issueState(lastReadSeq: number): UserIssueState {
 /** The reads the outline draws the conversation from, under the keys it reads them by
  *  (`useIssueTree.ts`, and `issueAskThreadsQuery` for the asks), which the end waits on. */
 const OUTLINE_READS = [
-  ["asks", "CORE-1", "thread"],
-  ["comments", "CORE-1"],
-  ["issue-messages", "CORE-1"],
+  ["asks", issueAskThreadsQuery("CORE-1").queryKey],
+  ["comments", issueCommentsQuery("CORE-1").queryKey],
+  ["issue-messages", issueMessagesQuery("CORE-1").queryKey],
 ] as const;
 
 /** Draws the mark for CORE-1 on a page of its own, signed in as alice, and hands back the mark's
@@ -51,8 +53,8 @@ function drawMark(unanswered: readonly (typeof OUTLINE_READS)[number][0][] = [])
   });
   // The mark goes as the person reading.
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  for (const read of OUTLINE_READS) {
-    if (!unanswered.includes(read[0])) client.setQueryData(read, []);
+  for (const [name, queryKey] of OUTLINE_READS) {
+    if (!unanswered.includes(name)) client.setQueryData(queryKey, []);
   }
   const view = render(
     <QueryClientProvider client={client}>
@@ -71,7 +73,6 @@ test("the end on screen for a second writes the mark once, and nothing when it i
     async (): Promise<UserState> => ({ "CORE-1": issueState(stored) })
   );
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issueAt(7));
-  // Reads the mark makes none of: the issue's events, and its asks with no thread.
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   const putIssueState = answerIssueStates().mockImplementation(async (_key, input) =>
