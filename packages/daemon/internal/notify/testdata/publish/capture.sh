@@ -27,20 +27,30 @@
 # Environment:
 #   CAPTURE_RUN   required: what each fixture's run holds, a placeholder for the run that made it
 #                 (job/<capture-job>), which names no host and no private name
-#   CAPTURE_OUT   where the fixtures are written (default: this directory)
+#   CAPTURE_OUT   where the fixtures are written (default: fixtures/ in CAPTURE_WORK); copy them
+#                 into this directory after the run
 #   CAPTURE_WORK  scratch directory, kept with every process's log (default: a new mktemp -d)
 #
-# Each fixture is written whatever the listener answered, and then judged by the rules of
-# ../../publish_answers_test.go, their one copy: the notify test binary, built once from this
-# checkout, runs TestEveryAnswerOfThePublishRouteHasACapturedFixture's subtest of the fixture's id
-# over a directory that holds that fixture alone (judge). The run exits 0 when every fixture
-# passed; 1 when one did not, after it has written every fixture it could; 2 without a listener
-# commit or CAPTURE_RUN; and, when a step of the run fails, 1 where the script stops the run itself
-# (die), else the status of the command that failed (set -e).
+# Each fixture names the checkout's HEAD as the commit the capture program was built at (base),
+# and the program and the notify test binary are built from the checkout's packages/daemon, whose
+# go.mod replaces github.com/sjawhar/envoy with ../envoy. So the script refuses to start when git
+# status shows a change under packages/daemon or packages/envoy, before it builds anything.
+#
+# Each capture removes its fixture from CAPTURE_OUT before it publishes, so a capture that writes
+# no fixture leaves none to judge. Each fixture is written whatever the listener answered, and then
+# judged by the rules of ../../publish_answers_test.go, their one copy: the notify test binary,
+# built once from this checkout, runs TestEveryAnswerOfThePublishRouteHasACapturedFixture's subtest
+# of the fixture's id over a directory that holds that fixture alone, and the fixture passes only
+# where the binary exits 0 and prints the PASS line of that test and of that subtest (judge). The
+# run exits 0 when every fixture passed; 1 when one did not, or a capture wrote none, after it has
+# written every fixture it could; 2 when it refuses to start (no listener commit, no CAPTURE_RUN, or
+# a change under packages/daemon or packages/envoy); and, when a step of the run fails, 1 where the
+# script stops the run itself (die), else the status of the command that failed (set -e).
 set -euo pipefail
 
 usage() {
 	echo "usage: CAPTURE_RUN=<run> capture.sh <listener commit> [<answer id>...]" >&2
+	echo "  writes the fixtures to CAPTURE_OUT, else to fixtures/ in CAPTURE_WORK; copy them into testdata/publish after the run" >&2
 }
 
 die() {
@@ -60,13 +70,19 @@ die() {
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(git -C "$here" rev-parse --show-toplevel)
+changed=$(git -C "$repo" status --porcelain -- packages/daemon packages/envoy)
+[ -z "$changed" ] || {
+	echo "capture.sh: the checkout's packages/daemon and packages/envoy must be as HEAD holds them, since each fixture names HEAD as the commit its capture program was built at; commit or remove these changes first:" >&2
+	printf '%s\n' "$changed" >&2
+	exit 2
+}
 listener_commit=$(git -C "$repo" rev-parse --verify "$1^{commit}") || die "$1 is no commit of $repo"
 shift
 base_commit=$(git -C "$repo" rev-parse HEAD)
 command="capture.sh $listener_commit${*:+ $*}"
 run=$CAPTURE_RUN
-out=${CAPTURE_OUT:-$here}
 work=${CAPTURE_WORK:-$(mktemp -d)}
+out=${CAPTURE_OUT:-$work/fixtures}
 bin=$work/bin
 logs=$work/logs
 mkdir -p "$bin" "$logs" "$work/setup" "$out"
@@ -282,19 +298,23 @@ claim() {
 }
 
 # capture <id> <listener URL> [capture flags...] makes one publish with the capture's bearer and
-# writes its fixture; a -token-file among the flags sends that file's bearer instead.
+# writes its fixture; a -token-file among the flags sends that file's bearer instead. It first
+# removes the fixture of id and its gzipped body from CAPTURE_OUT, so where this publish writes
+# no fixture, judge finds none, and no fixture an earlier run or try wrote passes for it.
 capture() {
 	local id=$1 url=$2
 	shift 2
+	rm -f "$out/$id.json" "$out/$id.request.json.gz"
 	"$bin/capture" -listener "$url" -token-file "$bearer" -answer "$id" -out "$out" \
 		-listener-commit "$listener_commit" -base-commit "$base_commit" -command "$command" -run "$run" "$@"
 }
 
 # setup_publish <listener URL> [capture flags...] makes a publish the state of a later answer
-# needs, its fixture kept with the scratch.
+# needs, its fixture kept with the scratch, removed first as capture removes its own.
 setup_publish() {
 	local url=$1
 	shift
+	rm -f "$work/setup/setup.json" "$work/setup/setup.request.json.gz"
 	"$bin/capture" -listener "$url" -token-file "$bearer" -answer setup -out "$work/setup" "$@" >/dev/null
 	jq -e '.response.status == 200' "$work/setup/setup.json" >/dev/null ||
 		die "a setup publish was answered $(jq -c '.response' "$work/setup/setup.json")"
@@ -302,13 +322,20 @@ setup_publish() {
 
 mismatched=()
 
+# judged_test is the test of ../../publish_answers_test.go that judges each fixture.
+judged_test=TestEveryAnswerOfThePublishRouteHasACapturedFixture
+
 # judge <id> is whether the fixture of id holds the answer id names, as the test judges it: the
-# notify test binary runs TestEveryAnswerOfThePublishRouteHasACapturedFixture's subtest of id over
-# judged/<id>, a directory that holds that fixture and its gzipped body alone, which
-# LEGION_TEST_PUBLISH_FIXTURES names, so a fixture of an id the test's list does not hold is
-# refused too. The test's output goes to logs/<id>.judged.log.
+# notify test binary runs judged_test's subtest of id over judged/<id>, a directory that holds
+# that fixture and its gzipped body alone, which LEGION_TEST_PUBLISH_FIXTURES names, so a fixture
+# of an id the test's list does not hold is refused too, and so is an id with no fixture. The
+# fixture passes only where the binary exits 0 and its -test.v output holds the PASS line of
+# judged_test and of its subtest id: the binary also exits 0 where -test.run matches no test, as
+# after judged_test is renamed, printing neither line, and where it matches judged_test but none
+# of its subtests, as after the subtests are named otherwise, printing judged_test's line alone.
+# The test's output goes to logs/<id>.judged.log.
 judge() {
-	local id=$1 dir=$work/judged/$1
+	local id=$1 dir=$work/judged/$1 log=$logs/$1.judged.log
 	rm -rf "$dir"
 	mkdir -p "$dir"
 	if [ -f "$out/$id.json" ]; then
@@ -317,8 +344,10 @@ judge() {
 	if [ -f "$out/$id.request.json.gz" ]; then
 		cp "$out/$id.request.json.gz" "$dir/"
 	fi
-	LEGION_TEST_PUBLISH_FIXTURES=$dir "$bin/notify.test" \
-		-test.run "^TestEveryAnswerOfThePublishRouteHasACapturedFixture\$/^$id\$" >"$logs/$id.judged.log" 2>&1
+	LEGION_TEST_PUBLISH_FIXTURES=$dir "$bin/notify.test" -test.v \
+		-test.run "^$judged_test\$/^$id\$" >"$log" 2>&1 &&
+		grep -qE "^--- PASS: $judged_test \(" "$log" &&
+		grep -qE "^ +--- PASS: $judged_test/$id \(" "$log"
 }
 
 # expect <id> records whether the fixture of id holds the answer id names (judge), and prints the
@@ -326,9 +355,12 @@ judge() {
 expect() {
 	if judge "$1"; then
 		echo "capture.sh: $1: captured"
-	else
+	elif [ -f "$out/$1.json" ]; then
 		echo "capture.sh: MISMATCH: $1 answered $(jq -c '.response | {status, body}' "$out/$1.json" 2>/dev/null | cut -c1-800)"
 		cut -c1-800 "$logs/$1.judged.log"
+		mismatched+=("$1")
+	else
+		echo "capture.sh: MISMATCH: $1: its capture wrote no fixture"
 		mismatched+=("$1")
 	fi
 }
@@ -800,4 +832,4 @@ if [ ${#mismatched[@]} -gt 0 ]; then
 	echo "capture.sh: not the answers their ids name: ${mismatched[*]} (logs in $logs)" >&2
 	exit 1
 fi
-echo "capture.sh: every answer captured: ${wanted[*]}"
+echo "capture.sh: every answer captured: ${wanted[*]}; the fixtures are in $out, to be copied into $here"

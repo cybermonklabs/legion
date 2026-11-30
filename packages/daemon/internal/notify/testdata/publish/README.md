@@ -10,8 +10,8 @@ The fixtures come from live listeners: every answer the listener at
 the older listener at `d05a4bb416e691aafc56df0016894fd367116e2a`, which waited for its holder's
 receipt: 20 answers, each answer the route's code can give that request (the files and functions
 `capturedAnswerRules` names) except `400-forward-refused`, which the route never gives it (below).
-Each is the answer as the listener gave it, written by `capture.sh` (below) as the program and
-the script of this directory make it.
+Each is the answer as the listener gave it, saved by the capture program
+(`../../publishcapture`) that `capture.sh` in this directory builds and runs (below).
 `TestEveryAnswerOfThePublishRouteHasACapturedFixture`
 (`../../publish_answers_test.go`) holds the fixtures to that list, its `capturedAnswerRules`:
 every answer has its fixture, captured from the listener the list names, and no fixture names
@@ -53,10 +53,10 @@ A fixture holds:
 | `request.headers` | the request's headers as `Publish` set them, with the `Host` it was sent with; `Authorization` keeps its scheme alone (`Bearer <redacted>`) |
 | `request.body` | the JSON body, indented as the fixture is: compacted (`json.Compact`), it is the bytes `request.body_sha256` names |
 | `request.body_gzip` | in place of `request.body`, the name of the file beside the fixture that holds the body gzipped |
-| `request.body_sha256` | the SHA-256 of the body's bytes as they read here, after the names below were replaced: `request.body` compacted, or the bytes the gzipped file holds |
+| `request.body_sha256` | the SHA-256 of the bytes the request carried: `request.body` compacted, or the bytes the gzipped file holds |
 | `response.status` | the answer's status |
-| `response.headers` | every header of the answer but `Date`, each one's values joined by `, `; `Content-Length` is the length of `response.body` as it reads here |
-| `response.body` | the answer's body as it reads here, after the names below were replaced |
+| `response.headers` | every header of the answer but `Date`, each one's values joined by `, `; `Content-Length` is the length of `response.body` |
+| `response.body` | the answer's body as the listener wrote it |
 
 In the body, `payload` is the notice as a JSON document in a string (the listener's
 `listenerwire.MessageBody.Payload`). A test that sends the fixture's request again passes it as
@@ -114,8 +114,10 @@ documentation address `192.0.2.1` (RFC 5737) that `421-host`'s request sends as 
 ## Running capture.sh
 
 Run it in a build Job, never in an issue pod: it compiles the listener, and runs listeners and up
-to five NATS servers. From a checkout of this repository at the commit the fixtures are to be
-made at, with a scratch directory for the fixtures:
+to five NATS servers. Run it from a checkout of this repository at the commit the fixtures are to
+be made at, in which `git status` shows no change under `packages/daemon` or `packages/envoy`,
+with `CAPTURE_OUT` at a scratch directory outside the checkout, and copy the fixtures into this
+directory once both runs passed:
 
 ```sh
 export CAPTURE_RUN='job/<capture-job>' CAPTURE_OUT="$(mktemp -d)"
@@ -138,19 +140,27 @@ Its environment:
 
 - `CAPTURE_RUN` (required): what each fixture's `run` holds, a placeholder for the run that made
   it, such as `job/<capture-job>`, which names no host and no private name.
-- `CAPTURE_OUT`: where the fixtures go, this directory when unset. Point it at a scratch directory,
-  as above, and copy the fixtures here once both runs passed.
+- `CAPTURE_OUT`: where the fixtures go, `fixtures/` in `CAPTURE_WORK` when unset. Keep it outside
+  `packages/daemon`, since a fixture written there is a change the next run refuses, and copy the
+  fixtures into this directory after the run, as above.
 - `CAPTURE_WORK`: its scratch, where every process's log stays, a new `mktemp -d` when unset.
 
 Each fixture's `base` is the checkout's `git rev-parse HEAD`, its `command` the script's command
 line (`capture.sh <listener commit> [<answer id>...]`, with the commit in full), and its `run` the
-value of `CAPTURE_RUN`.
+value of `CAPTURE_RUN`. The capture program and the test binary are built from the checkout's
+`packages/daemon`, whose `go.mod` replaces `github.com/sjawhar/envoy` with `../envoy`, so the
+script refuses to start, before it builds anything, when `git status` shows a change under
+`packages/daemon` or `packages/envoy`: `base` would then not be the code that sent the request.
 
-Each fixture it writes is judged by the test's own rules: the test binary runs
-`TestEveryAnswerOfThePublishRouteHasACapturedFixture`'s subtest of the fixture's id over a
-directory that holds that fixture alone, which `LEGION_TEST_PUBLISH_FIXTURES` names, and writes
-its judgment to `logs/<id>.judged.log` in `CAPTURE_WORK`. The script exits 0 when every fixture
-passed; 1 when one did not, after it has written every fixture it could (a listener that answers
-`400-forward-refused`, an answer the list does not hold, is one); 2 without a listener commit or
-`CAPTURE_RUN`; and, when a step of the run fails, 1 where the script stops the run itself, else
-the status of the command that failed.
+Before each capture the script removes that answer's fixture and gzipped body from `CAPTURE_OUT`,
+so a capture that writes no fixture leaves none to judge. Each fixture it writes is judged by the
+test's own rules: the test binary runs `TestEveryAnswerOfThePublishRouteHasACapturedFixture`'s
+subtest of the fixture's id with `-test.v` over a directory that holds that fixture alone, which
+`LEGION_TEST_PUBLISH_FIXTURES` names, and writes its judgment to `logs/<id>.judged.log` in
+`CAPTURE_WORK`. The fixture passes only where the binary exits 0 and prints the `--- PASS` line
+of the test and of that subtest, so a test renamed, or a subtest filter that matches nothing, fails
+it. The script exits 0 when every fixture passed; 1 when one did not, or a capture wrote none,
+after it has written every fixture it could (a listener that answers `400-forward-refused`, an
+answer the list does not hold, is one); 2 when it refuses to start: no listener commit, no
+`CAPTURE_RUN`, or a change under `packages/daemon` or `packages/envoy`; and, when a step of the run
+fails, 1 where the script stops the run itself, else the status of the command that failed.

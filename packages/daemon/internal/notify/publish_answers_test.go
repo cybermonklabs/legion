@@ -120,29 +120,33 @@ var capturedAnswerRules = map[string]capturedAnswerRule{
 var capturedCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // capturedUnlistedProblems is every file of dir that no answer of the list owns: a fixture that
-// names no answer of the list, and a gzipped request body that is no listed fixture's.
+// names no answer of the list, and a gzipped request body that no listed fixture's body_gzip
+// names, such as one beside a fixture whose body is inline.
 func capturedUnlistedProblems(dir string) []string {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return []string{fmt.Sprintf("read %s: %v", dir, err)}
 	}
-	names := map[string]bool{}
-	for _, entry := range entries {
-		names[entry.Name()] = true
-	}
 	var problems []string
+	named := map[string]bool{}
 	for _, entry := range entries {
 		name := entry.Name()
-		switch {
-		case strings.HasSuffix(name, ".request.json.gz"):
-			id := strings.TrimSuffix(name, ".request.json.gz")
-			if _, listed := capturedAnswerRules[id]; !listed || !names[id+".json"] {
-				problems = append(problems, fmt.Sprintf("%s is the request body of no fixture", name))
-			}
-		case strings.HasSuffix(name, ".json"):
-			if _, listed := capturedAnswerRules[strings.TrimSuffix(name, ".json")]; !listed {
-				problems = append(problems, fmt.Sprintf("%s names no answer of the list", name))
-			}
+		if !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		id := strings.TrimSuffix(name, ".json")
+		if _, listed := capturedAnswerRules[id]; !listed {
+			problems = append(problems, fmt.Sprintf("%s names no answer of the list", name))
+			continue
+		}
+		// A fixture that does not decode names no body; capturedFixtureProblems reports it.
+		if fixture, _, _ := publishfixture.Read(dir, id); fixture.Request.BodyGzip != "" {
+			named[fixture.Request.BodyGzip] = true
+		}
+	}
+	for _, entry := range entries {
+		if name := entry.Name(); strings.HasSuffix(name, ".request.json.gz") && !named[name] {
+			problems = append(problems, fmt.Sprintf("%s is the request body of no fixture", name))
 		}
 	}
 	return problems
@@ -289,5 +293,31 @@ func TestEveryAnswerOfThePublishRouteHasACapturedFixture(t *testing.T) {
 				t.Error(problem)
 			}
 		})
+	}
+}
+
+// A gzipped request body that no fixture's body_gzip names is a file no answer of the list owns,
+// though a fixture of its id stands beside it: here 200-holder.json, whose body is inline, beside
+// a 200-holder.request.json.gz. The gzipped body 413-body.json names is owned, and is no problem.
+func TestAGzippedBodyNoFixtureNamesIsUnlisted(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	copied := func(from, to string) {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(capturedAnswersDir, from))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, to), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	copied("200-holder.json", "200-holder.json")
+	copied("413-body.json", "413-body.json")
+	copied("413-body.request.json.gz", "413-body.request.json.gz")
+	copied("413-body.request.json.gz", "200-holder.request.json.gz")
+	want := []string{"200-holder.request.json.gz is the request body of no fixture"}
+	if got := capturedUnlistedProblems(dir); !slices.Equal(got, want) {
+		t.Errorf("capturedUnlistedProblems = %q, want %q", got, want)
 	}
 }
