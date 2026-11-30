@@ -17,9 +17,6 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 
 - Keys: `useKeymap` (`features/shell/keymap.ts`); list a new scope in `ShortcutHelp.tsx`'s `SCOPE_ORDER` and `SCOPE_LABELS`, or `?` drops it.
 
-- Colour: import a composite from `theme/classes.ts`, or from `theme/shell-classes.ts` for strings of the shell (the rail, the status corner, the page's frame) and those it shares.
-  A new pair is a new static composite, and the pair and its contrast check go in `theme/classes.ts`.
-
 - Truncate inside a flex control with `components/TruncatedText.tsx`.
 
 - One primary per screen, chrome after it; type 22px, 15px, `text-sm`, `text-xs`; spacing in 4px steps; colour means state.
