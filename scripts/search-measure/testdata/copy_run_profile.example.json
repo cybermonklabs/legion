@@ -1,6 +1,7 @@
 {
   "namespace": "builds",
   "service_account": "example-evaluation",
+  "google_account": "evaluation@example-project.iam.gserviceaccount.invalid",
   "job_name_prefix": "example-copy-run-",
   "image": "example.invalid/golang@sha256:1111111111111111111111111111111111111111111111111111111111111111",
   "class_selector_key": "example.invalid/compute-class",

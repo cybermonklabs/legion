@@ -170,7 +170,8 @@ def _validate_rows(rows, name, source):
 
 
 def _validate_build(build, source):
-    _object(build, "build", required=("name", "commit"), optional=("rows", "mark", "production_model", "scripts"))
+    _object(build, "build", required=("name", "commit"), optional=(
+        "rows", "mark", "production_model", "scripts", "cache_upstream"))
     build = {"rows": {}, "mark": False, "production_model": False, "scripts": [], **build}
     name, commit = build["name"], build["commit"]
     _string(name, "build.name")
@@ -199,6 +200,22 @@ def _validate_build(build, source):
     return build | {"scripts": scripts}
 
 
+def _validate_round_trip(options):
+    _object(options, "source.round_trip", optional=("omit_version", "delete_parents", "prepare_vectors"))
+    if "omit_version" in options:
+        _int(options["omit_version"], "source.round_trip.omit_version")
+    if "prepare_vectors" in options and type(options["prepare_vectors"]) is not bool:
+        raise Refused("source.round_trip.prepare_vectors: expected a boolean")
+    parents = options.get("delete_parents", [])
+    if not isinstance(parents, list):
+        raise Refused("source.round_trip.delete_parents: expected an array")
+    for row in parents:
+        _object(row, "source.round_trip.delete_parents entry", required=("table", "id"))
+        if row["table"] not in ("issues", "asks", "comments"):
+            raise Refused("source.round_trip.delete_parents.table: expected issues, asks or comments")
+        _string(row["id"], "source.round_trip.delete_parents.id")
+
+
 def load_spec(path, profile, *, env=None):
     raw = expand(_json(path), profile, os.environ if env is None else env)
     _object(raw, "spec", required=("source", "record_issue"), optional=(
@@ -206,10 +223,15 @@ def load_spec(path, profile, *, env=None):
     spec = {"rates_issue": None, "set": None, "builds": [], "cache": None, "gateway_token": None,
             "test": {}, "probe": None, "gate": None, **raw}
     source = spec["source"]
-    _object(source, "source", required=("kind",), optional=("night", "scale"))
+    _object(source, "source", required=("kind",),
+            optional=("night", "list_only", "scale", "seed_commit", "round_trip"))
     kind = source["kind"]
     if kind == "export":
-        _object(source, "source", required=("kind",), optional=("night",))
+        _object(source, "source", required=("kind",), optional=("night", "list_only"))
+        if "list_only" in source and type(source["list_only"]) is not bool:
+            raise Refused("source.list_only: expected a boolean")
+        if source.get("list_only") and (spec["builds"] or spec["set"] is not None or spec["gate"] is not None):
+            raise Refused("a bucket listing cannot name builds, a set or a gate")
         night = source.get("night")
         if night is not None:
             try:
@@ -219,12 +241,21 @@ def load_spec(path, profile, *, env=None):
             except (TypeError, ValueError):
                 raise Refused("source.night: expected null or a YYYY-MM-DD date") from None
         spec["source"] = source | {"night": night}
-        _string(spec["rates_issue"], "rates_issue")
+        if not source.get("list_only"):
+            _string(spec["rates_issue"], "rates_issue")
     elif kind == "seeded":
-        _object(source, "source", required=("kind", "scale"))
+        _object(source, "source", required=("kind", "scale"), optional=("seed_commit", "round_trip"))
         scale = source["scale"]
         if type(scale) not in (float, int) or not math.isfinite(scale) or scale <= 0:
             raise Refused("source.scale: expected a positive finite number")
+        if "seed_commit" in source:
+            commit = source["seed_commit"]
+            if not isinstance(commit, str) or not (commit in ("main", "head") or SHA.fullmatch(commit)):
+                raise Refused("source.seed_commit: expected main, head or a 40-hex SHA")
+        if "round_trip" in source:
+            _validate_round_trip(source["round_trip"])
+            if source["round_trip"].get("prepare_vectors") and not spec["builds"]:
+                raise Refused("source.round_trip.prepare_vectors needs a build")
     elif kind == "probe":
         _object(source, "source", required=("kind",))
         if spec["builds"] or spec["set"] is not None:
@@ -279,6 +310,12 @@ def load_spec(path, profile, *, env=None):
             parsed = urlsplit(url)
             if parsed.scheme not in ("http", "https") or not parsed.hostname or "@" in parsed.netloc or "?" in url or "#" in url:
                 raise Refused("cache.upstreams: expected an HTTP(S) URL without user info, query or fragment")
+    for build in spec["builds"]:
+        if "{cache_endpoint}" not in build["rows"].values() and "cache_upstream" not in build:
+            continue
+        index = build.get("cache_upstream", 0)
+        if spec["cache"] is None or type(index) is not int or not 0 <= index < len(spec["cache"]["upstreams"]):
+            raise Refused(f"{build['name']}.cache_upstream: expected an index into cache.upstreams")
     return spec
 
 
@@ -361,11 +398,15 @@ def build_run_plan(profile, spec, builds, estimate, *, tool_commit, main_commit,
     for index, (build, charge) in enumerate(zip(builds, estimate.builds, strict=True), 1):
         plan_builds.append(build | {"identity": charge.identity, "vector_set": list(charge.vector_set),
                                    "sentinel_identity": f"copy-run:forced:{index}" if build["mark"] else None})
-    job_profile = {key: profile[key] for key in ("bucket", "export_prefix", "gateway", "azure")}
+    job_profile = {key: profile[key] for key in ("bucket", "export_prefix", "google_account", "gateway", "azure")}
     job_profile["azure"] = profile["azure"] | {"token_path": str(_azure_path(profile))}
-    return {key: spec[key] for key in ("source", "set", "record_issue", "cache", "gateway_token", "test", "probe")} | {
+    source = spec["source"].copy()
+    if "seed_commit" in source:
+        commit = source["seed_commit"]
+        source["seed_commit"] = {"main": main_commit, "head": tool_commit}.get(commit, commit.lower())
+    return {key: spec[key] for key in ("set", "record_issue", "cache", "gateway_token", "test", "probe")} | {
         "builds": plan_builds, "profile": job_profile, "tool_commit": tool_commit, "main_commit": main_commit,
-        "session_id": session_id, "run_id": run_id,
+        "session_id": session_id, "run_id": run_id, "source": source,
     }
 
 
@@ -463,6 +504,8 @@ def build_manifest(profile, spec, plan, estimate, *, set_data=None, entry_script
 def estimate_run(spec, builds, tree, runner, client):
     source = spec["source"]
     kind = source["kind"]
+    if source.get("list_only"):
+        return copy_rates.estimate([], "copy", items=0, restore_seconds=0, rates=None, test=spec["test"])
     if kind == "export":
         items = copy_rates.copy_items(client().get("/api/v1/search/coverage"))
     elif kind == "seeded":

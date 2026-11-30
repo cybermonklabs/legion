@@ -162,6 +162,7 @@ Keep the deployment's JSON profile outside this repository.
   A value of `{session}` becomes the caller's session ID.
   `session_title_annotation` names the title annotation on both objects.
 - `bucket` and `export_prefix` locate the export.
+- `google_account` is the Google service account email that the metadata server must return for an export run.
 - `gateway.audience` and `gateway.url` configure the gateway.
   `gateway.pod_labels` adds pod labels only when the run needs a gateway token.
 - `azure.tenant_id`, `azure.client_id`, and `azure.endpoint` are available to the run spec.
@@ -208,6 +209,23 @@ Other builds run in groups by embedder identity and embedded text version, in or
 A marked build embeds the whole database again.
 Each `scripts` entry contains a repository-relative `path`, optional string array `args`, and optional boolean `starts_server`.
 The command checks the script in the commit of its own build.
+For a build using `{cache_endpoint}`, `cache_upstream` selects a zero-based index in `cache.upstreams`.
+The default is `0`, so two builds can share the first upstream.
+
+A seeded source can select its seed binary with `seed_commit` (`main`, `head`, or a 40-hex SHA).
+Omit it to seed with the tool commit.
+Add `"round_trip": {}` to dump the seed's 27 tables and restore them before serving the builds.
+The restore uses migration files from the run's `main` commit, so use `"seed_commit": "main"` to dump that schema.
+The following options apply only inside a seeded source's `round_trip` object:
+
+- `"prepare_vectors": true` serves the first build on the seed until coverage is current, then stops it before dumping.
+- `"delete_parents": [{"table":"issues","id":"ACME-1"}]` removes the named parent before the dump without deleting its children.
+  The table can be `issues`, `asks`, or `comments`.
+- `"omit_version": 23` removes that schema migration version from the dump.
+  The Job reports versions after restoration and after each build boots.
+
+An export source with `"list_only": true` lists the bucket without restoring it.
+Use it to recover the end inventory when a copy Job ends early.
 
 ### Refusals before Kubernetes
 

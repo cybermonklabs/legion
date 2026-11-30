@@ -6,7 +6,7 @@
   "required": [
     "namespace", "service_account", "job_name_prefix", "image",
     "class_selector_key", "classes", "runtime_class", "storage_class",
-    "labels", "pod_labels", "session_title_annotation", "bucket", "export_prefix",
+    "labels", "pod_labels", "session_title_annotation", "bucket", "export_prefix", "google_account",
     "gateway", "azure", "cloud_logging_project"
   ],
   "properties": {
@@ -37,6 +37,7 @@
       "patternProperties": {"^": {"type": "string"}}
     },
     "session_title_annotation": {"type": "string", "minLength": 1},
+    "google_account": {"type": "string", "minLength": 1},
     "bucket": {"type": "string", "minLength": 1},
     "export_prefix": {"type": "string", "minLength": 1},
     "gateway": {
