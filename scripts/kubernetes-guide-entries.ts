@@ -93,6 +93,7 @@ export const STUBBED: ReadonlySet<string> = new Set([
   "Rolling back the release that keeps the commit a reviewer last read",
   "Rolling back the release that tells the merger of a merge-queue removal",
   "Rolling back the release that asks the merger to merge the base forward",
+  "Rolling back the release that removes the project merge holds",
   "Rolling back the release whose controller acts on agents and whose daemon tells a held role of a merge hold",
   "Rolling back the release that reads a claim again after the store refuses its write",
   "Rolling back the release that merges a conflicting head forward in its phase",

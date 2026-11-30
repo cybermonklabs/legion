@@ -2189,6 +2189,10 @@ This section is a file of its own: [`docs/kubernetes/rollback/rolling-back-the-r
 
 This section is a file of its own: [`docs/kubernetes/rollback/rolling-back-the-release-that-asks-the-merger-to-merge-the-base-forward.md`](kubernetes/rollback/rolling-back-the-release-that-asks-the-merger-to-merge-the-base-forward.md).
 
+#### Rolling back the release that removes the project merge holds
+
+This section is a file of its own: [`docs/kubernetes/rollback/rolling-back-the-release-that-removes-the-project-merge-holds.md`](kubernetes/rollback/rolling-back-the-release-that-removes-the-project-merge-holds.md).
+
 #### Rolling back the release whose controller acts on agents and whose daemon tells a held role of a merge hold
 
 This section is a file of its own: [`docs/kubernetes/rollback/rolling-back-the-release-whose-controller-acts-on-agents-and-whose-daemon-tells-a-held-role-of-a-merge-hold.md`](kubernetes/rollback/rolling-back-the-release-whose-controller-acts-on-agents-and-whose-daemon-tells-a-held-role-of-a-merge-hold.md).
