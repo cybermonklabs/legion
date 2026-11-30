@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The command bar's short-answer stream (`GET /api/v1/going/requests/{id}/stream` and
+  `GET /api/v2/going-requests/{id}/stream`) ends with nothing more written once its server begins
+  to shut down, so a reader of a run another pod answers, or of one whose pod died, holds no
+  rolling deploy's drain for the rest of the run's 20 minutes, and resumes on another pod from
+  its `Last-Event-ID`. One process serves at most 4 streams of one short answer and 20 of one
+  person's short answers, as it does a background run's events, and refuses the next
+  `429 GOING_RUN_READERS_FULL`.

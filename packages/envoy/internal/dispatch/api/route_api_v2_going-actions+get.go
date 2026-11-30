@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 )
 
@@ -8,22 +9,25 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/going-actions", Auth: authAny, Versions: onlyV2,
 		Read: declaredRead("GET " + goingCataloguePath),
-		// The description names no count of the tool specs, as goingCatalogueDescription says.
-		Description: "The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 " +
-			"routes: every tool spec agents operate Dispatch with that writes but dispatch_review and " +
-			"dispatch_project_update, " +
-			"each carried whole - its own name (action), its own description, the arguments it takes (request), each " +
-			"with the bounds its spec states, min and max (a text's length in UTF-16 units, a list's count of items or a " +
-			"number's value, both left out where it states none), with " +
-			"an example call, the /api/v2 rows it writes in the order a call is matched against them (routes), " +
-			"and the graph relations its verbs write. A route's body is the fixed part of " +
-			"the body a call of it sends beside the action's arguments, such as {\"state\": \"resolved\"} on PUT " +
-			"/api/v2/asks/{id}/state; an argument that picks between two routes of one action " +
-			"is sent to neither. " +
-			"A review records an approval or a changes request in a person's name, " +
-			"dispatch_project_update turns a check of a project on or off, and the loop that proposes operations " +
-			"must never propose either. The actions are on one page unless the " +
-			"request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
+		// The description names the count of what it serves, the tools of goingToolRoutesV2,
+		// from that table, so it cannot drift from it; it names no count that a tool spec added
+		// changes, for the reason goingCatalogueDescription gives.
+		Description: fmt.Sprintf("The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 "+
+			"routes: %d tool specs that write, every tool spec agents operated Dispatch with when /api/v2 began that "+
+			"writes but dispatch_review and dispatch_project_update, and no tool spec that writes and was added "+
+			"later. Each is "+
+			"carried whole - its own name (action), its own description, the arguments it takes (request), each "+
+			"with the bounds its spec states, min and max (a text's length in UTF-16 units, a list's count of items or a "+
+			"number's value, both left out where it states none), with "+
+			"an example call, the /api/v2 rows it writes in the order a call is matched against them (routes), "+
+			"and the graph relations its verbs write. A route's body is the fixed part of "+
+			"the body a call of it sends beside the action's arguments, such as {\"state\": \"resolved\"} on PUT "+
+			"/api/v2/asks/{id}/state; an argument that picks between two routes of one action "+
+			"is sent to neither. "+
+			"A review records an approval or a changes request in a person's name, "+
+			"dispatch_project_update turns a check of a project on or off, and the loop that proposes operations "+
+			"must never propose either. The actions are on one page unless the "+
+			"request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.", len(goingToolRoutesV2)),
 		Handler:  s.listGoingActionsV2,
 		Resource: "going-actions", Kind: kindCollection,
 		Query:    goingActionsV2Query{},

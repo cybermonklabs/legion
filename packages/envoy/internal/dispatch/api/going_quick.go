@@ -24,7 +24,8 @@ import (
 //     it with ANSWER_SUPERSEDED, as its author's cancel ends it with ANSWER_STOPPED
 //     (cancelGoingRequest), so a keystroke stops the answer to the words before it and every
 //     reader of that answer's stream is told so at once;
-//   - goingQuickSlots at once in this server: the next waits for a free slot, within its window;
+//   - goingQuickSlots at once in this server: the next waits for a free slot, within its window,
+//     and ends with SERVER_BUSY where that window ends first;
 //   - each model call's stream read through going's 4 MiB limit (answerStreamLimit), past which
 //     that call fails the answer, and Jev's answer through agentloop's own limit of a decision;
 //   - goingQuickTime, 20 minutes from the POST, for the whole loop - every call, search and read

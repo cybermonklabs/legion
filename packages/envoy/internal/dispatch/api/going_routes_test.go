@@ -106,7 +106,13 @@ type askedRun struct {
 // stream reads one run's stream as login, resuming after lastEventID when it is not empty.
 func (rig goingRoutesRig) stream(t *testing.T, id, login, lastEventID string) *httptest.ResponseRecorder {
 	t.Helper()
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/going/requests/"+id+"/stream", nil)
+	return rig.streamAt(t, "/api/v1/going/requests/"+id+"/stream", login, lastEventID)
+}
+
+// streamAt reads the stream at path as login, resuming after lastEventID when it is not empty.
+func (rig goingRoutesRig) streamAt(t *testing.T, path, login, lastEventID string) *httptest.ResponseRecorder {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodGet, path, nil)
 	if login != "" {
 		request.Header.Set("X-Dispatch-User", login)
 	}
@@ -512,8 +518,9 @@ func TestGoingStreamAnswersEveryRunItWillNotServeAlike(t *testing.T) {
 }
 
 // The case no live run can fake: the pod that took the POST is gone, so the run is past its
-// ends_at with no ending stored and nothing is writing it. The reader ends it itself, with the
-// deadline's error, and stores it, so the next reader of that run is answered the same ending.
+// ends_at, and past goingStreamGrace that bounds its own writes, with no ending stored and nothing
+// writing it. The reader ends it itself, with SERVER_RESTARTED, since the server answering it
+// died, and stores it, so the next reader of that run is answered the same ending.
 func TestGoingStreamEndsARunWhosePodIsGone(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
@@ -531,16 +538,16 @@ func TestGoingStreamEndsARunWhosePodIsGone(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("stream: status=%d body=%s", response.Code, response.Body.String())
 	}
-	want := fmt.Sprintf("id: 1\nevent: %s\ndata: {\"code\":\"%s\"}\n\n", contracts.GoingEventError, contracts.GoingErrorAnswerDidNotArrive)
+	want := fmt.Sprintf("id: 1\nevent: %s\ndata: {\"code\":\"%s\"}\n\n", contracts.GoingEventError, contracts.GoingErrorServerRestarted)
 	if response.Body.String() != want {
-		t.Fatalf("the stream wrote %q, want the deadline's error %q", response.Body.String(), want)
+		t.Fatalf("the stream wrote %q, want the error of a server that died %q", response.Body.String(), want)
 	}
 	stored, err := rig.server.readGoingTerminalEvent(context.Background(), id)
 	if err != nil {
 		t.Fatalf("read the stored ending: %v", err)
 	}
 	if stored.Sequence != 1 || stored.Event.Name != contracts.GoingEventError {
-		t.Fatalf("the record holds %+v, want the deadline's error stored as the run's one ending", stored)
+		t.Fatalf("the record holds %+v, want the error of a server that died stored as the run's one ending", stored)
 	}
 	if again := rig.stream(t, id, "alice", ""); again.Body.String() != want {
 		t.Fatalf("reading it again wrote %q, want the stored ending %q", again.Body.String(), want)

@@ -8,7 +8,12 @@ body: |-
   it shut down while the run answered, and `GOING_ERROR_ANSWER_STOPPED` (`ANSWER_STOPPED`,
   `contracts.GoingErrorAnswerStopped`) and `GOING_ERROR_ANSWER_SUPERSEDED` (`ANSWER_SUPERSEDED`,
   `contracts.GoingErrorAnswerSuperseded`), the codes of a run its author stopped and of one a
-  newer question of the same person replaced. `schemas/dispatch-openapi.json` gives
+  newer question of the same person replaced. It declares `GOING_ERROR_SERVER_BUSY` (`SERVER_BUSY`,
+  `contracts.GoingErrorServerBusy`) too, the code of a run Dispatch was too busy to answer, which
+  waited its whole window for a model-call slot and asked no model, and
+  `GOING_ERROR_SERVER_RESTARTED` also names a run whose server died under it, which a reader or
+  the sweep ends once it is past its window. `schemas/dispatch-openapi.json` gives
   `POST /api/v1/going/requests/{id}/cancel` an optional body, `{reason}`, `stopped` or
-  `superseded`. `GOING_EVENT_REPLACE` may now come more than once in one run: also where the
-  model began its answer again after words a finished model call wrote.
+  `superseded`. `GOING_EVENT_REPLACE` voids the answer the frames before it carried, where the
+  server's check refused that answer or where the model began its answer again after words a
+  finished model call wrote, and may come more than once in one run.

@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -34,15 +33,20 @@ import (
 
 // goingStreamPoll is how often an open stream reads the record for frames the run has stored
 // since its last read. The frames are rows, so a reader learns of one by reading: this is the
-// delay a reader may see on a frame, and at a few reads a second over a run's window it is a
-// handful of reads per open stream.
+// delay a reader may see on a frame, and its cost is five reads a second for as long as the
+// stream is open, each one round trip of two statements (readGoingStream): about 6,000 reads for
+// one reader that stays open over a run's whole 20-minute window (goingQuickTime). The readers
+// one process serves are bounded (goingReadersPerRun, goingReadersPerPerson), and so are these
+// reads.
 const goingStreamPoll = 200 * time.Millisecond
 
-// goingStreamGrace is how long past a run's ends_at a stream and the writes of a run may still
-// run: enough for the terminal frame of a run reaching its deadline to be stored and written to
-// whoever is reading, and no more, so neither outlives its run by much. A stream of a run
-// already past its ends_at - the pod that took the POST is gone - gets that grace from now,
-// which is the time this reader needs to end the run itself.
+// goingStreamGrace is how long past a run's ends_at the writes of a run may still run: enough for
+// the terminal frame of a run reaching its deadline to be stored, and no more, so they do not
+// outlive their run by much. A run that has stored no ending by then stored none because its
+// server died, and a reader or the sweep ends it (goingRunState.Abandoned); before then they leave
+// the ending to the run. A stream lives that grace past the moment a reader ends such a run, and
+// a stream of a run already past it - the pod that took the POST is gone - gets that grace from
+// now, which is the time this reader needs to end the run itself.
 const goingStreamGrace = 5 * time.Second
 
 // Answerer generates one answer from what Dispatch holds. It is declared here, with the methods
@@ -77,36 +81,6 @@ type goingContextInput struct {
 	Project string `json:"project"`
 	Issue   string `json:"issue"`
 	Block   string `json:"block"`
-}
-
-// goingCancellation is what the cancel route answers: the run and when it was cancelled, the
-// first cancel's moment for a run cancelled before.
-type goingCancellation struct {
-	ID          string    `json:"id"`
-	CancelledAt time.Time `json:"cancelled_at"`
-}
-
-// goingCancelInput is the cancel route's optional body: why its author stops the run, which
-// names the ending the run stores (goingCancelEndings). No body, {} and an empty reason are the
-// person's stop.
-type goingCancelInput struct {
-	Reason string `json:"reason,omitempty" enum:"stopped,superseded"`
-}
-
-// The reasons a cancel names, and the ending each stores: the person stopped the answer
-// (ANSWER_STOPPED), the default, or asked a newer question, which the bar cancels the older run
-// for on the keystroke before that question's POST (ANSWER_SUPERSEDED).
-const (
-	goingCancelStopped    = "stopped"
-	goingCancelSuperseded = "superseded"
-)
-
-// goingCancelEndings is the ending each reason a cancel may name stores, the empty reason being
-// the person's stop.
-var goingCancelEndings = map[string]string{
-	"":                    contracts.GoingErrorAnswerStopped,
-	goingCancelStopped:    contracts.GoingErrorAnswerStopped,
-	goingCancelSuperseded: contracts.GoingErrorAnswerSuperseded,
 }
 
 // goingContextPathMax and goingContextBlockMax bound the chip's two free-text fields, in UTF-16
@@ -372,10 +346,12 @@ func goingContextFrom(input *goingContextInput) (*goingContext, error) {
 // The run is bounded as going_quick.go says: it is its person's one question in flight until a
 // newer one of theirs takes its turn, which ends it with ANSWER_SUPERSEDED as its author's cancel
 // ends it with ANSWER_STOPPED; it asks a model only in one of the server's slots, which it waits
-// for within its window; its window is goingQuickTime; and the server's shutdown ends it with
-// SERVER_RESTARTED (endGoingRunsAtShutdown). Each of the three stores the run's ending first and
-// then cancels the run with a cause naming that ending (going.Stop), so the answer stops at once
-// and logs the stop as a stop.
+// for within its window and ends with SERVER_BUSY where the window ends first; its window is
+// goingQuickTime; and the server's shutdown ends it with SERVER_RESTARTED (endGoingRunsAtShutdown),
+// as a reader or the sweep does once a run's server died under it. Each of the three stops - the
+// newer question, the cancel and the shutdown - stores the run's ending first and then cancels the
+// run with a cause naming that ending (going.Stop), so the answer stops at once and logs the stop
+// as a stop.
 //
 // Words the fast tier answers - an issue's key, or a hit's own title or name (goingNamedHit) -
 // are answered with that hit and ask no model at all: not the decider, not the answer (R2).
@@ -434,10 +410,11 @@ func (s *server) startGoingRun(ctx context.Context, request goingRequest, start 
 	}
 	release, slotted := s.quick.slot(answering)
 	if !slotted {
-		// Its window ended while it waited for a slot, or a cancel ended it: a run past its
-		// window ends as a reader at its deadline ends it.
+		// Its window ended while it waited for a slot, or a cancel ended it: a run whose window
+		// ended first asked the model nothing, since every slot was another answer's, and ends
+		// with SERVER_BUSY, Dispatch too busy to answer it.
 		if running.Err() == nil {
-			if _, err := s.endGoingRun(storing, request.ID, going.Fault(contracts.GoingErrorAnswerDidNotArrive)); err != nil {
+			if _, err := s.endGoingRun(storing, request.ID, going.Fault(contracts.GoingErrorServerBusy)); err != nil {
 				slog.Warn("dispatch going: end a run that waited out its window for a slot", "request", request.ID, "error", err)
 			}
 		}
@@ -477,30 +454,6 @@ func (g *goingRunning) emit(event going.Event) error {
 		return g.stoppedUnder(err)
 	}
 	return err
-}
-
-// stoppedUnder is emit's error for a frame the record stored none of, refusal: where the run's
-// stored ending is a stop's - its author's cancel, a newer question of its person, or the
-// server's shutdown - refusal wrapped with that stop (going.Stop), which the answer reads on
-// whichever pod writes it, the cancel's own pod or another; otherwise refusal alone. It is
-// pgx.ErrNoRows either way, which goingRunStopped reads as a run whose ending was stored under it.
-func (g *goingRunning) stoppedUnder(refusal error) error {
-	stored, err := g.s.readGoingTerminalEvent(g.storing, g.request.ID)
-	if err != nil || stored.Event.Name != contracts.GoingEventError {
-		return refusal
-	}
-	data, _ := stored.Event.Data.(json.RawMessage)
-	var ending struct {
-		Code string `json:"code"`
-	}
-	if json.Unmarshal(data, &ending) != nil {
-		return refusal
-	}
-	switch ending.Code {
-	case contracts.GoingErrorAnswerStopped, contracts.GoingErrorAnswerSuperseded, contracts.GoingErrorServerRestarted:
-		return fmt.Errorf("%w: %w", refusal, going.Stop{Code: ending.Code})
-	}
-	return refusal
 }
 
 // fastTier answers words the fast tier answers (goingNamedHit) with no model call: the item frame
@@ -696,16 +649,32 @@ func holdGoingV2Frame(held []goingEvent, frame goingEvent) []goingEvent {
 // read; with one, every frame read before the run's ending is handed to it, and the frames it
 // holds are written once the ending is read, just before that ending.
 //
-// A run past its ends_at with no terminal frame stored is ended by this reader, with the
-// deadline's error, and the stream ends on whatever terminal frame that write answers
-// (endGoingRun settles which one). That is how a stream ends when the pod that took the POST is
-// gone: nothing else would ever store that run's ending until the sweep ran. A run given a post
-// that has since been deleted is written goingWithdrawal's frame and nothing else.
+// A run past its ends_at and goingStreamGrace with no terminal frame stored is ended by this
+// reader with SERVER_RESTARTED, and the stream ends on whatever terminal frame that write answers
+// (endGoingRun settles which one): the run's own writes end with that grace, so its server died.
+// That is how a stream ends when the pod that took the POST is gone: nothing else would ever store
+// that run's ending until the sweep ran. Inside that grace the reader leaves the ending to the run,
+// which stores ANSWER_DID_NOT_ARRIVE or SERVER_BUSY at its ends_at. A run given a post that has
+// since been deleted is written goingWithdrawal's frame and nothing else.
+//
+// The server's shutdown ends the stream at its next wait with nothing more written
+// (server.lifetime), as it ends the stream of an agent run: a reader of a run another pod
+// answers, or of a run whose pod is gone, would otherwise hold the shutdown until the run's
+// ends_at, minutes away, and it resumes on another pod from the frame it holds. Past
+// goingReadersPerRun streams of one run, or goingReadersPerPerson of one person's runs
+// (goingQuickPerson), on this process, the next is refused 429 GOING_RUN_READERS_FULL, through
+// the count the stream of an agent run is refused by (goingRunReaders).
 func (s *server) streamGoingFrames(w http.ResponseWriter, r *http.Request, hold goingHold) {
 	request, ok := s.readCallersGoingRequest(w, r)
 	if !ok {
 		return
 	}
+	release, refusal := s.goingAnswerReaders.admit(request.ID, goingQuickPerson(request.Author))
+	if refusal != "" {
+		writeError(w, r, apicode.GoingRunReadersFull, refusal)
+		return
+	}
+	defer release()
 	id := request.ID
 	// after is the last sequence the reader holds, and read the last this reader has read: the
 	// two differ only while a hold keeps frames back, which it writes with the ending.
@@ -723,10 +692,11 @@ func (s *server) streamGoingFrames(w http.ResponseWriter, r *http.Request, hold 
 		return
 	}
 
-	// The stream lives as long as the run and goingStreamGrace, and at least that grace from
-	// now, so a run already past its ends_at has the time this reader needs to end it; the
-	// caller's own going away ends it sooner.
-	until := request.EndsAt.Add(goingStreamGrace)
+	// The stream lives until the moment a reader ends a run its server died under, its ends_at and
+	// goingStreamGrace, and a grace past that, and at least that grace from now, so a run already
+	// past that moment has the time this reader needs to end it; the caller's own going away, or
+	// the server's shutdown, ends it sooner.
+	until := request.EndsAt.Add(2 * goingStreamGrace)
 	if soonest := time.Now().Add(goingStreamGrace); until.Before(soonest) {
 		until = soonest
 	}
@@ -785,9 +755,9 @@ func (s *server) streamGoingFrames(w http.ResponseWriter, r *http.Request, hold 
 			if read >= state.Terminal {
 				return
 			}
-		case state.PastDeadline:
-			if _, err := s.endGoingRun(ctx, id, going.Fault(contracts.GoingErrorAnswerDidNotArrive)); err != nil {
-				slog.Warn("dispatch going: end the run at its deadline", "request", id, "error", err)
+		case state.Abandoned:
+			if _, err := s.endGoingRun(ctx, id, going.Fault(contracts.GoingErrorServerRestarted)); err != nil {
+				slog.Warn("dispatch going: end the run of a server that died", "request", id, "error", err)
 				return
 			}
 			// Read again rather than writing that frame here: the answer may have stored frames
@@ -796,6 +766,8 @@ func (s *server) streamGoingFrames(w http.ResponseWriter, r *http.Request, hold 
 		default:
 			select {
 			case <-ctx.Done():
+				return
+			case <-s.lifetime.Done():
 				return
 			case <-time.After(goingStreamPoll):
 			}
@@ -867,89 +839,6 @@ func (s *server) readCallersGoingRequest(w http.ResponseWriter, r *http.Request)
 		return goingRequest{}, false
 	}
 	return request, true
-}
-
-// cancelGoingRequest cancels one run: POST /api/v1/going/requests/{id}/cancel. The
-// bar sends it on the first keystroke after a run began and when it closes, so a stale answer
-// stops rather than arriving later. Its optional body names why (goingCancelInput): no body, or
-// the reason stopped, is the person's stop, and superseded a newer question of the person's; any
-// other reason is refused 400 INVALID_BODY, naming the two, and stops nothing. Only the run's
-// author may cancel it, and every other caller is answered as the stream answers a stranger. The
-// record marks the run cancelled and stores the reason's ending, the error frame ANSWER_STOPPED or
-// ANSWER_SUPERSEDED (cancelGoingRun), so every reader of the run, on any pod, reads the frames it
-// stored and then that ending, and its stream ends at once; whichever process is answering it
-// stores no further frame and its answer ends at its next delta, and a run this process is
-// answering is stopped at once besides, with a cause naming that ending (going.Stop). Cancelling
-// a run that has already ended keeps its ending, and one cancelled before answers the first
-// cancel's moment.
-func (s *server) cancelGoingRequest(w http.ResponseWriter, r *http.Request) {
-	var input goingCancelInput
-	if !s.decodeOptionalJSON(w, r, &input) {
-		return
-	}
-	ending, known := goingCancelEndings[input.Reason]
-	if !known {
-		writeError(w, r, apicode.InvalidBody, fmt.Sprintf("reason %q is no reason of a cancel: %s (the person stopped the answer, the reason of a cancel that names none) or %s (the person asked a newer question)",
-			input.Reason, goingCancelStopped, goingCancelSuperseded))
-		return
-	}
-	request, ok := s.readCallersGoingRequest(w, r)
-	if !ok {
-		return
-	}
-	cancelled, err := s.cancelGoingRun(r.Context(), request.ID, ending)
-	if errors.Is(err, pgx.ErrNoRows) {
-		// The sweep deleted the run between the read and the cancel: there is nothing left to
-		// stop, and nothing of it to read.
-		writeGoingRequestNotFound(w, r)
-		return
-	}
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if cancel, running := s.goingCancels.Load(request.ID); running {
-		cancel.(context.CancelCauseFunc)(going.Stop{Code: ending})
-	}
-	WriteJSON(w, http.StatusOK, goingCancellation{ID: request.ID, CancelledAt: cancelled})
-}
-
-// endGoingRunsAtShutdown ends every short answer this process is answering as the server shuts
-// down (waitBackground), so that none holds the shutdown for the rest of its window. The runs are
-// ended at once, each on a goroutine of its own with a connection mark of its own
-// (store.ForConcurrentWorker), so a slow database leaves no run to wait for the writes of the
-// runs before it. Each run is ended with the error frame contracts.GoingErrorServerRestarted,
-// stored by the terminal write every other ending makes (endGoingRun), and then its context is
-// cancelled with a cause naming that ending (going.Stop), so its answer stops at once, logs the
-// stop as a stop and stores nothing more: goingAppendEvent stores no frame past a terminal one,
-// and the run's own ending loses to the one stored. A reader of such a run, on any pod, is
-// written the frames the run stored before it and then that error frame, which ends the stream,
-// in place of the end the answer never reached; the record is not marked cancelled, so no reader
-// reads the run as its person's cancel. The writes share one goingStreamGrace; a run whose frame
-// cannot be stored in it is still cancelled, and then ends as its cancel ends it. A run that
-// takes its place after this call, from a POST the HTTP drain left running, ends itself the same
-// way (startGoingRun).
-func (s *server) endGoingRunsAtShutdown() {
-	s.goingStopping.Store(true)
-	ending, done := context.WithTimeout(context.Background(), goingStreamGrace)
-	defer done()
-	var ended sync.WaitGroup
-	s.goingCancels.Range(func(id, cancel any) bool {
-		ended.Go(func() {
-			s.endGoingRunAtShutdown(store.ForConcurrentWorker(ending), id.(string), cancel.(context.CancelCauseFunc))
-		})
-		return true
-	})
-	ended.Wait()
-}
-
-// endGoingRunAtShutdown stores the run's SERVER_RESTARTED ending on ctx, then cancels the run with
-// a cause naming it.
-func (s *server) endGoingRunAtShutdown(ctx context.Context, requestID string, cancel context.CancelCauseFunc) {
-	defer cancel(going.Stop{Code: contracts.GoingErrorServerRestarted})
-	if _, err := s.endGoingRun(ctx, requestID, going.Fault(contracts.GoingErrorServerRestarted)); err != nil {
-		slog.Warn("dispatch going: end a run the server's shutdown stops", "request", requestID, "error", err)
-	}
 }
 
 // writeGoingRequestNotFound is the stream's one refusal; see apicode.GoingRequestNotFound for why

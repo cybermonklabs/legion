@@ -501,6 +501,9 @@ var (
 	CredentialNamesNobody = Condition{"going credential names nobody"}
 	// GoingWordsBlank is a going request whose words are blank.
 	GoingWordsBlank = Condition{"going words blank"}
+	// GoingStreamsFull is a stream of a going request's run past the streams one process serves
+	// of that run, or of its person's runs.
+	GoingStreamsFull = Condition{"going streams full"}
 	// BodyProjectMalformed is a project a request's body names that is no project key: POST
 	// /api/v2/going-requests.
 	BodyProjectMalformed = Condition{"body project malformed"}

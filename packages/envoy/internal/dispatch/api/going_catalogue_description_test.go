@@ -9,13 +9,23 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// The catalogue's descriptions name no count of the tool specs, for the reason
-// goingCatalogueDescription gives.
+// The catalogue's descriptions name no count of the tool specs that a tool spec added changes, for
+// the reason goingCatalogueDescription gives. GET /api/v2/going-actions names its own count, of
+// the tools goingToolRoutesV2 holds, from that table.
 func TestTheCatalogueDescriptionsNameNoCountOfToolSpecs(t *testing.T) {
 	t.Parallel()
-	// goingWriteTools and goingToolRoutesV2 hold one entry each per tool spec that writes, so two
-	// of the three counts can be one number: each is looked for once.
-	counts := slices.Compact(slices.Sorted(slices.Values([]int{len(contracts.DispatchTools), len(goingWriteTools), len(goingToolRoutesV2)})))
+	// The counts a tool spec added changes: the tool specs, the ones that write (goingWriteTools
+	// holds one entry each), and the ones GET /api/v1/going/catalogue serves (those of them
+	// goingWriteTools marks Proposed). goingToolRoutesV2 holds the tools that write of /api/v2's
+	// freeze, and the /api/v2 description names its count, which no tool spec added changes. Two
+	// of the counts can be one number: each is looked for once.
+	proposed := 0
+	for _, tool := range goingWriteTools {
+		if tool.Proposed {
+			proposed++
+		}
+	}
+	counts := slices.Compact(slices.Sorted(slices.Values([]int{len(contracts.DispatchTools), len(goingWriteTools), proposed})))
 	for _, name := range []string{"GET " + goingCataloguePath, "GET /api/v2/going-actions"} {
 		var description string
 		for _, route := range (&server{}).routes() {

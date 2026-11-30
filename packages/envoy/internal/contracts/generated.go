@@ -264,10 +264,11 @@ const GoingEventError = "error"
 // The codes an error frame carries: the run reached its window without an answer, the deployment
 // has no text model configured, the model service refused or failed, a post the run was given was
 // deleted after it, every such post was deleted by a delete call of the run itself, the server
-// shut down while the run answered, its author stopped it, and a newer question of its person
-// replaced it. Generated from GOING_ERROR_ANSWER_DID_NOT_ARRIVE, GOING_ERROR_NO_MODEL_CONFIGURED,
-// GOING_ERROR_ANSWER_FAILED, GOING_ERROR_ANSWER_WITHDRAWN, GOING_ERROR_ANSWER_WITHDRAWN_BY_RUN,
-// GOING_ERROR_SERVER_RESTARTED, GOING_ERROR_ANSWER_STOPPED and GOING_ERROR_ANSWER_SUPERSEDED in
+// shut down while the run answered or died under it, its author stopped it, a newer question of
+// its person replaced it, and it waited its whole window for a model-call slot. Generated from
+// GOING_ERROR_ANSWER_DID_NOT_ARRIVE, GOING_ERROR_NO_MODEL_CONFIGURED, GOING_ERROR_ANSWER_FAILED,
+// GOING_ERROR_ANSWER_WITHDRAWN, GOING_ERROR_ANSWER_WITHDRAWN_BY_RUN, GOING_ERROR_SERVER_RESTARTED,
+// GOING_ERROR_ANSWER_STOPPED, GOING_ERROR_ANSWER_SUPERSEDED and GOING_ERROR_SERVER_BUSY in
 // packages/contracts so the code the server writes and the wording the page keys on it cannot
 // drift apart.
 const GoingErrorAnswerDidNotArrive = "ANSWER_DID_NOT_ARRIVE"
@@ -278,6 +279,7 @@ const GoingErrorAnswerWithdrawnByRun = "ANSWER_WITHDRAWN_BY_RUN"
 const GoingErrorServerRestarted = "SERVER_RESTARTED"
 const GoingErrorAnswerStopped = "ANSWER_STOPPED"
 const GoingErrorAnswerSuperseded = "ANSWER_SUPERSEDED"
+const GoingErrorServerBusy = "SERVER_BUSY"
 
 // GoingSearchTool is the name of the one tool the model is given, another search of Dispatch.
 // Generated from GOING_SEARCH_TOOL in packages/contracts so the name the server declares and the

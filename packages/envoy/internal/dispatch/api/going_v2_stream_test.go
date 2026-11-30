@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -61,14 +62,7 @@ func recordRefusedThenCorrected(t *testing.T, rig goingRoutesRig) goingRequest {
 // not empty.
 func (rig goingRoutesRig) streamV2(t *testing.T, id, login, lastEventID string) *httptest.ResponseRecorder {
 	t.Helper()
-	request := httptest.NewRequest(http.MethodGet, "/api/v2/going-requests/"+id+"/stream", nil)
-	request.Header.Set("X-Dispatch-User", login)
-	if lastEventID != "" {
-		request.Header.Set("Last-Event-ID", lastEventID)
-	}
-	response := httptest.NewRecorder()
-	rig.handler.ServeHTTP(response, request)
-	return response
+	return rig.streamAt(t, "/api/v2/going-requests/"+id+"/stream", login, lastEventID)
 }
 
 // storedFramesText is the stream text of the run's stored frames of the sequences named, in that
@@ -95,17 +89,11 @@ func storedFramesText(t *testing.T, rig goingRoutesRig, id string, sequences ...
 	return text.String()
 }
 
-// v2StreamFrame is one frame a /api/v2 stream wrote: its event name and its data.
-type v2StreamFrame struct {
-	name string
-	data string
-}
-
 // v2StreamFramesOf is each frame of a stream's body, its event name and its data, in order.
-func v2StreamFramesOf(body string) []v2StreamFrame {
-	var frames []v2StreamFrame
+func v2StreamFramesOf(body string) []streamedGoingFrame {
+	var frames []streamedGoingFrame
 	for block := range strings.SplitSeq(body, "\n\n") {
-		var frame v2StreamFrame
+		var frame streamedGoingFrame
 		for line := range strings.SplitSeq(block, "\n") {
 			if name, ok := strings.CutPrefix(line, "event: "); ok {
 				frame.name = name
@@ -211,8 +199,8 @@ func TestTheV2StreamWritesNothingBeforeTheRunsEnding(t *testing.T) {
 	testwait.Receive(t, "the stream's headers (its first flush)", sink.flushed)
 	// The second poll the reader is seen in begins only once the one before it was handled, and
 	// that one read every frame the run holds.
-	awaitGoingStatePoll(t, rig, "a poll")
-	awaitGoingStatePoll(t, rig, "the poll after it")
+	awaitGoingStatePoll(t, rig)
+	awaitGoingStatePoll(t, rig)
 	if got := sink.text(); got != "" {
 		t.Fatalf("before the run's ending the /api/v2 stream wrote %q, want nothing", got)
 	}
@@ -230,7 +218,7 @@ func TestTheV2StreamWritesNothingBeforeTheRunsEnding(t *testing.T) {
 // awaitGoingStatePoll holds going_requests until an open stream's state read waits on it, and
 // then lets that read go: the stream is then in one of its polls, and has handled every frame of
 // the polls before it.
-func awaitGoingStatePoll(t *testing.T, rig goingRoutesRig, what string) {
+func awaitGoingStatePoll(t *testing.T, rig goingRoutesRig) {
 	t.Helper()
 	ctx := context.Background()
 	lock, err := rig.database.Pool.Begin(ctx)
@@ -241,14 +229,5 @@ func awaitGoingStatePoll(t *testing.T, rig goingRoutesRig, what string) {
 	if _, err := lock.Exec(ctx, `lock table going_requests in access exclusive mode`); err != nil {
 		t.Fatalf("lock going_requests: %v", err)
 	}
-	waitUntil(t, "the stream's state read waiting on going_requests ("+what+")", func() bool {
-		var waiting int
-		if err := rig.database.Pool.QueryRow(ctx, `
-			select count(*) from pg_locks where relation = 'going_requests'::regclass and not granted
-			  and database = (select oid from pg_database where datname = current_database())
-		`).Scan(&waiting); err != nil {
-			t.Fatalf("read what is waiting on going_requests: %v", err)
-		}
-		return waiting > 0
-	})
+	storetest.WaitForLockWaiters(t, lock, 1)
 }

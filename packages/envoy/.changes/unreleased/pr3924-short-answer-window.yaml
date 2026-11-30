@@ -7,21 +7,29 @@ body: |-
   whose model service holds a call open and that nobody stopped, with `ANSWER_DID_NOT_ARRIVE`, and
   the card then says "The model did not reply." The window is still each run's
   `going_requests.ends_at`, by which a reader or the maintenance sweep ends a run whose server died.
+  A reader or the sweep ends such a run with `SERVER_RESTARTED` once it is past its `ends_at` and
+  the 5 seconds its own writes have, and a run that waited all of its window for one of the
+  server's 32 model-call slots ends `SERVER_BUSY` ("Dispatch was too busy to answer. Ask again."),
+  a code an `error` frame of `GET /api/v2/going-requests/{id}/stream` can carry as well, so
+  `ANSWER_DID_NOT_ARRIVE` is left for a model that did not reply.
   `DISPATCH_GOING_RUN_WINDOW`, a Go duration, sets a shorter window; unset, it is 20 minutes, and a
   value that does not parse, one at or below zero, or one above 20 minutes refuses boot, naming the
   setting. A run still answering when its server shuts down is ended by that server once the HTTP
   drain is over: it stores the error frame `SERVER_RESTARTED` as the run's ending, after the frames
   the run stored, and stops the answer, so a reader on any pod reads that ending and the shutdown
   waits for no run's window; the card says "Dispatch restarted while it answered. Ask again." The
-  card's Stop, and Esc in the search box, stop an answer that is asked or streams: the run is
-  cancelled on the server, and the card keeps what it drew and says "You stopped this answer."
+  card's Stop, and Esc in the search box, stop the answer to the words in the box while it is asked
+  or streams, also while the card still shows the earlier words' answer: the run is cancelled on
+  the server, and the card keeps what it drew and, once Dispatch took the cancel, says "You
+  stopped this answer."; a cancel that fails is sent once more, and where that fails too the card
+  says "Your stop did not reach Dispatch, so this answer may go on."
   A stop, and a newer question of the same person, each end the run's stream at once with a code
   of its own, `ANSWER_STOPPED` or `ANSWER_SUPERSEDED`, stored as the run's ending, and the server
   logs either as a stop rather than as a run that ran out of time.
-  `POST /api/v1/going/requests/{id}/cancel` takes an optional body `{"reason": "stopped"}` or
-  `{"reason": "superseded"}`, the second storing `ANSWER_SUPERSEDED` for a cancel the bar sends
-  as a newer question is typed, where no body stores `ANSWER_STOPPED` as before, and any other
-  reason is refused `400 INVALID_BODY`.
+  `POST /api/v1/going/requests/{id}/cancel` takes an optional body, `{"reason": "stopped"}` or
+  `{"reason": "superseded"}`: a cancel with no body or with the first stores `ANSWER_STOPPED`, one
+  with the second, which the bar sends as a newer question is typed, stores `ANSWER_SUPERSEDED`,
+  and any other reason is refused `400 INVALID_BODY`.
   `GET /api/v2/going-requests/{id}/stream` writes the frames of an answer once it is final, when
   the run's ending is stored and just before that ending, so a reader is written the answer the
   check let through, whole, never an answer it refused, and only the events it wrote before

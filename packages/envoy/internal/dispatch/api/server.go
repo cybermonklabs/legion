@@ -639,8 +639,11 @@ type server struct {
 	// goingRunEvents wakes the streams of a run's events (going_run_stream.go):
 	// Deps.GoingRunEvents, or a signal of the server's own where it is nil.
 	goingRunEvents *GoingRunEventSignal
-	// goingReaders counts the streams of runs' events this process serves, by run and by person.
-	goingReaders goingRunReaders
+	// goingReaders counts the streams of runs' events this process serves, by run and by person,
+	// and goingAnswerReaders the streams of short answers (streamGoingFrames), by run and by
+	// person (goingQuickPerson).
+	goingReaders       goingRunReaders
+	goingAnswerReaders goingRunReaders
 	// unguardedReplacements counts the document replacements stored naming no token
 	// (noteUnguardedReplacement), and unguardedFileReplacements the file and picture ones
 	// (noteUnguardedFileReplacement); nil, which counts nothing, where Deps.Metrics is nil.
