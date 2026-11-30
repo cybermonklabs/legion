@@ -1100,8 +1100,11 @@ const cutReadings = new WeakMap<DisplayTree, DisplayTree>();
  *  its facts). So a block whose reading is that one node of its own kind (`typedNodeOf`) reads as
  *  the node's own content, as the server's other reads cut a typed block's text to its content,
  *  the same object for the same reading (`cutReadings`). Every other reading is the node's words
- *  as sent. A view's line (`presets.ts`) reads it here too. */
-export function readingOf(node: TreeAnswerNode): DisplayTree | undefined {
+ *  as sent. A view's line (`presets.ts`) reads it here too, and In short the issue read's memo,
+ *  which carries the two members it reads as the memo's node carries them (`spec-summary.ts`). */
+export function readingOf(
+  node: Pick<TreeAnswerNode, "supertag" | "text_tree">
+): DisplayTree | undefined {
   const reading = node.text_tree;
   const content = typedNodeOf(node)?.content;
   if (reading === undefined || !Array.isArray(content)) return reading;
@@ -1116,7 +1119,9 @@ export function readingOf(node: TreeAnswerNode): DisplayTree | undefined {
 /** The one node of `node`'s own kind its reading is, where the read sent a typed block's reading,
  *  which carries the attributes the block's opening line writes (`attrs`); undefined for any
  *  other reading. */
-function typedNodeOf(node: TreeAnswerNode): DisplayTree | undefined {
+function typedNodeOf(
+  node: Pick<TreeAnswerNode, "supertag" | "text_tree">
+): DisplayTree | undefined {
   const content = node.text_tree?.content;
   if (!Array.isArray(content) || content.length !== 1) return undefined;
   const only = content[0] as DisplayTree;

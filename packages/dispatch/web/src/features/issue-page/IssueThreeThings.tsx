@@ -199,8 +199,10 @@ export function IssueThreeThings({
   /** Where it is drawn: the Contents slot, which the pane and the Outline sheet draw alike, or
    *  the Spec view's first group. */
   look: "contents" | "spec";
-  /** The spec's summary node, or undefined for a spec that carries none. */
-  summary: TreeNode | undefined;
+  /** The spec's summary node, or undefined for a spec that carries none: its reading
+   *  (`TreeNode.tree`) is what the sentences are split out of, which the issue read's memo also
+   *  carries (`spec-summary.ts`' `inShortSummary`). */
+  summary: Pick<TreeNode, "tree"> | undefined;
 }): ReactNode {
   const tree = summary?.tree;
   const sentences = useMemo(

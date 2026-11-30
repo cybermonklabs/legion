@@ -16,7 +16,7 @@ import { pageChrome } from "../page-structure";
 import { CONTROL_LABELS } from "../page-words";
 import { presetView } from "../presets";
 import type { SlotProps } from "../slot-props";
-import { specSummary } from "../spec-summary";
+import { inShortSummary, specSummary } from "../spec-summary";
 import { useOlderComments } from "../tree-read/tree-read";
 
 /**
@@ -46,12 +46,18 @@ export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
   const { hash, search } = useLocation();
   const specSlug = primarySpec(issue)?.slug ?? "";
   const address = issueAddress(route, search, hash, specSlug);
-  const { namesHeld, readsHeld, root, warm } = useOutlineReads(issue);
+  const { namesHeld, readsHeld, root, treeHeld, treePending, warm } = useOutlineReads(issue);
   // The sentences are drawn from the summary node's reading (`TreeNode.tree`), which the tree
-  // read carries with the spec's blocks, so until it answers "In short" draws its heading and the
-  // labels of its two rows, with nothing under them. The rows count over the same tree and the
-  // same words filter as the view row does, once it may be counted (`briefCounts`).
+  // read carries with the spec's blocks, and until a tree read answers the issue read carries the
+  // same words (`inShortSummary`), so "In short" draws them in its first drawing; with neither, it
+  // draws its heading and the labels of its two rows, with nothing under them. The rows count over
+  // the same tree and the same words filter as the view row does, once it may be counted
+  // (`briefCounts`).
   const memo = useMemo(() => specSummary(root, specSlug), [root, specSlug]);
+  const summary = useMemo(
+    () => inShortSummary(memo, { root, treeHeld, treePending }, issue),
+    [issue, memo, root, treeHeld, treePending]
+  );
   const counts = useDeferredBriefCounts(
     { namesHeld, readsHeld, root, warm },
     address.filter,
@@ -83,7 +89,7 @@ export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
           issueKey={issue.key}
           lineNames={lineNames}
           look="contents"
-          summary={memo}
+          summary={summary}
         />
       ) : null}
       <ContentsList

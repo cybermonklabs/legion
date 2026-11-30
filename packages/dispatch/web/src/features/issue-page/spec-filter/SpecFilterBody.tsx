@@ -79,7 +79,7 @@ import {
 import { usePressFocus } from "../press-focus";
 import { ROW_TIMING, RowText, rowTiming, useOutOfTabOrder } from "../RowText";
 import { FailedReadLine } from "../slots/failed-read-line";
-import { specSummary } from "../spec-summary";
+import { inShortSummary, specSummary } from "../spec-summary";
 import { treeContext } from "../tree-drafts";
 import { nodeRowSelectorOf, TAB_STOP_ROW } from "../tree-focus";
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
@@ -172,6 +172,7 @@ export function SpecFilterBody({
   request,
   reveal,
   root,
+  treeReads,
   view,
 }: {
   /** The reader's acts since they followed the address: a controller their first act aborts,
@@ -218,6 +219,12 @@ export function SpecFilterBody({
   reveal?: string;
   /** The whole tree, which holds the asks, the decisions and each statement's checks. */
   root: TreeNode;
+  /** Whether the outline read holds its answer and whether it is still read or built
+   *  (`OutlineReads.treeHeld`, `treePending`), which say, with the Spec view's read the tree holds
+   *  (`TreeNode.views`), until when the first group draws the issue read's memo
+   *  (`inShortSummary`); none where the body is drawn without the slot, which then draws it until
+   *  the Spec view's read answers. */
+  treeReads?: Pick<OutlineReads, "treeHeld" | "treePending">;
   /** The tree as the Spec filter leaves it (`presetView`). */
   view: TreeNode;
 }): ReactNode {
@@ -369,7 +376,15 @@ export function SpecFilterBody({
     ]
   );
   const specSlug = spec?.slug ?? "";
-  const summary = useMemo(() => specSummary(root, specSlug), [root, specSlug]);
+  // The first group's three sentences, as In short above the rows draws them: the issue read's
+  // memo until a tree read In short reads it from has answered, the outline's or the Spec view's,
+  // so they are drawn with the group and push nothing under it down (R3, decision 628).
+  const treeHeld = treeReads?.treeHeld ?? false;
+  const treePending = treeReads?.treePending ?? false;
+  const summary = useMemo(
+    () => inShortSummary(specSummary(root, specSlug), { root, treeHeld, treePending }, issue),
+    [issue, root, specSlug, treeHeld, treePending]
+  );
   // From 1024 px up the Contents pane stands beside the view and holds the issue's three
   // sentences, so the view draws no first group of them there, and they are drawn once (R13).
   const paned = useMediaQuery(CONTENTS_PANE_QUERY);

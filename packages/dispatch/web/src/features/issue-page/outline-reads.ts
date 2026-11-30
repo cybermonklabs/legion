@@ -148,6 +148,10 @@ export interface OutlineReads {
   /** The whole tree (`useIssueTree`); the Decisions view's (`decisionsRoot`) where the caller
    *  draws that one (`draftsUnreadDecisions`). */
   readonly root: TreeNode;
+  /** Whether the outline read holds its answer and the tree is built from it
+   *  (`IssueTreeView.blocksHeld`): false before its first answer, and while a read nothing has
+   *  sent yet stays unsent (Conversation's on Spec until a reader sends it). */
+  readonly treeHeld: boolean;
   /** The outline is still being read or built. Its current root cannot yet decide absence. */
   readonly treePending: boolean;
   /** Whether this reader is a standalone slot that builds its tree in the commit that receives a
@@ -395,6 +399,7 @@ export function useOutlineReads(issue: IssueDetails, draftsUnreadDecisions = fal
     readsSettled: own.settled && !pending && !openingViewPending,
     refused,
     root: draftsUnreadDecisions ? decisionsRoot : root,
+    treeHeld: blocksHeld,
     treePending: pending,
     warm,
   };
