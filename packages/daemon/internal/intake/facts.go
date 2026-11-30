@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -1045,6 +1046,71 @@ func (PullRequestReview) namedIssue() (string, bool) { return "", false }
 func (r PullRequestReview) Decides() bool {
 	state := strings.ToLower(r.State)
 	return state == "approved" || state == "changes_requested"
+}
+
+// OutsideReview is a review delivered by webhook of a verdict repository's pull request that no
+// recorded issue owns (ConsumerSpec.VerdictRepositories): the consumer turns a PullRequestReview
+// the record does not hold into one there, and acknowledges it with no transaction on every other
+// repository. Its AuthorCanWrite is read for a review that decides (Decides), an approval as a
+// request for changes, since a person's approval is the verdict of a head no Legion issue owns.
+// The daemon records it with the head it read and writes legion-verdict from it.
+type OutsideReview struct{ PullRequestReview }
+
+func (OutsideReview) namedIssue() (string, bool) { return "", false }
+
+// OutsidePullRequest is one sighting of a pull request on a branch that is no issue's
+// (claim.BranchIssue) at its head: opened, reopened, or moved by a push (decodePullRequest). It is
+// a fact only on a repository the daemon writes legion-verdict on (ConsumerSpec.VerdictRepositories);
+// the consumer acknowledges it with no transaction on every other repository. The daemon records
+// the pull request with its head, since pull_requests holds only a Legion issue's. UpdatedAt is
+// GitHub's clock of the pull request's last change as the event carries it, zero where it carries
+// none, by which a sighting delivered late is ordered among the others.
+type OutsidePullRequest struct {
+	Repo      string
+	Number    int
+	Branch    string
+	HeadSHA   string
+	UpdatedAt time.Time
+}
+
+func (OutsidePullRequest) namedIssue() (string, bool) { return "", false }
+
+// MergeGroup is a merge queue's group of pull request Number of Repo: GitHub's merge_group event as
+// Envoy publishes it, with the number read from the group's head_ref (MergeGroupNumber), and
+// HeadSHA the group's own commit, which the queue waits on every required check of. Action is
+// GitHub's: checks_requested asks for those checks, and the daemon writes legion-verdict on HeadSHA
+// from the pull request's verdict at its head (internal/daemon's mergeGroupHandler); destroyed ends
+// the group, and nothing is written. It is a fact only on a repository the daemon writes
+// legion-verdict on (ConsumerSpec.VerdictRepositories); the consumer acknowledges it with no
+// transaction on every other repository (outsideFact).
+type MergeGroup struct {
+	Repo    string
+	Number  int
+	Action  string
+	HeadSHA string
+}
+
+func (MergeGroup) namedIssue() (string, bool) { return "", false }
+
+// ChecksRequested says whether the group asks for its required checks, legion-verdict among them.
+func (g MergeGroup) ChecksRequested() bool {
+	return g.Action == "checks_requested"
+}
+
+// mergeGroupRef is a merge queue's group branch, refs/heads/gh-readonly-queue/<base>/pr-<number>-
+// <sha>, with the number of the pull request whose group it is; the base may itself hold slashes.
+var mergeGroupRef = regexp.MustCompile(`^refs/heads/gh-readonly-queue/.+/pr-([1-9][0-9]*)-[0-9a-f]+$`)
+
+// MergeGroupNumber is the number of the pull request a merge queue's group ref names, and whether
+// it names one: the merge_group event's head_ref, and each gh-readonly-queue/ branch the writers'
+// sweep lists, are read by this one rule.
+func MergeGroupNumber(ref string) (int, bool) {
+	match := mergeGroupRef.FindStringSubmatch(ref)
+	if match == nil {
+		return 0, false
+	}
+	number, err := strconv.Atoi(match[1])
+	return number, err == nil
 }
 
 // legionFooterMarker opens the Legion footer every Legion role appends to a pull-request review:

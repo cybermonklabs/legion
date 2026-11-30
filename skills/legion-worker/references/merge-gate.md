@@ -81,6 +81,10 @@ Cases 2, 3, 4 and 6 end: tell the architect, do not approve, and wait with a `WA
 
 After a forward merge, read the merge and this change's own commits since your last submitted review's footer `head` (`skill://legion-worker/references/conflicts-and-rewrites.md#reading-a-merge-of-the-base`, which lists your reviews).
 
+## Side reviews
+
+The controller may name you side reviewer of a pull request no Legion tree opened. Review its head as above in a `COMMENT` review, then `envoy_publish` `approve` or `changes`, with the pull request and head, to it (`reply_role`).
+
 ## The production check after the close
 
 - `projects.<KEY>.production_check` in `legion.yaml` is `tester` (the default) or `off`, under which the close opens no check.

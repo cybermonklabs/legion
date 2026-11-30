@@ -153,7 +153,9 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/children/rerun": {none: "its child is out of the workflow, at phase done, which runs no step"},
 		"POST /legion/v1/intake/replay": {none: controller + "; a replay applies the stored message of a far side's event, " +
 			"which no agent's request made, through the intake's own handling (intake.GiveUps)"},
-		"POST /legion/v1/intake/discard": {none: controller + "; " + noFact},
+		"POST /legion/v1/intake/discard":        {none: controller + "; " + noFact},
+		"POST /legion/v1/pull-request-reviewer": {none: controller + "; " + noFact},
+		"POST /legion/v1/pull-request-verdict":  {none: controller + "; " + noFact},
 		"POST /legion/v1/handoff/complete": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
 			seedIssueAt(t, r.h, "LEGION-208", phase.Testing)
 			tester := newLiveClaim(t, r.h, "LEGION-208", claim.RoleTester)

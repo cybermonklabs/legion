@@ -679,8 +679,8 @@ func TestASynchronizeFromAListenerWithoutBeforeNamesNoMove(t *testing.T) {
 // normalizer, packages/envoy/internal/contracts/normalize.go): GitHub's reason for the removal is
 // not one of them. On an issue's branch the event is the pull request and the head it left the
 // queue at. One with no head names no head, so it is no fact, as a synchronize with none is no fact.
-// One on a branch that is no issue's is no fact either, as every pull request event there is
-// (decodePullRequest), so it is acknowledged without a transaction.
+// One on a branch that is no issue's is no fact either: there only an open, a reopen and a push
+// are, the sighting of an outside pull request (decodePullRequest).
 func TestDecodeADequeuedPullRequest(t *testing.T) {
 	t.Parallel()
 	const subject = "notifications.github.sjawhar.legion.pr.42"
@@ -1180,11 +1180,11 @@ func TestConsumePreparesAnIssueEventsRepositoryBeforeApplyingIt(t *testing.T) {
 // with the payload's repository filters on a prefix of the golden's topic and decodes the workflow
 // fact the golden carries: the two sides spell a repository's subject segments alike, a dotted name
 // included. The golden push, which is to main, decodes to the BasePush of that base, and the same
-// push to an issue's branch decodes to its Push. A pull request event decodes to a fact only on an
-// issue's branch, so the golden pull requests, on a branch of their own, decode to none, and the
-// same event on an issue's branch decodes to its fact. The push golden's fact is compared whole
-// with the golden's own payload, so a listener change that stops sending a key the daemon reads
-// fails here.
+// push to an issue's branch decodes to its Push. A golden pull request, on a branch of its own,
+// decodes to the sighting of an outside pull request where it opens, reopens or moves, and to no
+// fact for any other action, and the same event on an issue's branch decodes to its fact. The push
+// golden's fact is compared whole with the golden's own payload, so a listener change that stops
+// sending a key the daemon reads fails here.
 func TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer(t *testing.T) {
 	t.Parallel()
 	goldens, err := filepath.Glob(filepath.Join("..", "..", "..", "contracts", "fixtures", "github-envelopes", "*.json"))
@@ -1244,8 +1244,17 @@ func TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer(t *testing.T) {
 					t.Fatalf("%s's push to an issue's branch decoded %#v, want its push", repository, decoded.Fact)
 				}
 			case "pr":
-				if decoded.Fact != nil {
-					t.Fatalf("%s's pull request on %v decoded %#v, want no fact for a branch that is no issue's", repository, golden.Payload["head_ref"], decoded.Fact)
+				switch action := golden.Payload["action"]; decoded.Fact.(type) {
+				case OutsidePullRequest:
+					if action != "opened" && action != "reopened" && action != "synchronize" {
+						t.Fatalf("%s's pull request %v on %v decoded %#v, want no fact for that action on a branch that is no issue's", repository, action, golden.Payload["head_ref"], decoded.Fact)
+					}
+				case nil:
+					if action == "opened" || action == "reopened" || action == "synchronize" {
+						t.Fatalf("%s's pull request %v on %v decoded no fact, want the outside pull request's sighting", repository, action, golden.Payload["head_ref"])
+					}
+				default:
+					t.Fatalf("%s's pull request on %v decoded %#v, want no issue's fact for a branch that is no issue's", repository, golden.Payload["head_ref"], decoded.Fact)
 				}
 				golden.Payload["head_ref"] = issueBranch
 				decoded = decode()
@@ -1613,13 +1622,14 @@ func TestConsumeAppliesAPushToAnIssuesBranchAndToABase(t *testing.T) {
 	}
 }
 
-// A push to a branch that is legion/ followed by an issue key (claim.BranchIssue) decodes to the
-// Push the workflow applies to the pull request it records there; a push to a branch of any other
-// shape decodes to the BasePush that says a pull request's base may have moved, since that is the
-// shape of a branch pull requests sit on. A push to a ref that is no branch at all decodes to
-// neither. GitHub's deletion of an issue's branch, a push whose after is record.NoCommit, names no
-// head and decodes to no fact; the deletion of a base is still the BasePush that says the base
-// moved.
+// A push to an issue's branch, legion/ followed by an issue key, or to the branch of a task of its
+// plan, legion/<KEY>.<slug> (claim.BranchIssue), decodes to the Push the workflow applies to the
+// pull request it records there; a push to a branch of any other shape, legion/<KEY>. and
+// legion/<KEY>.join among them, decodes to the BasePush that says a pull request's base may have
+// moved, since that is the shape of a branch pull requests sit on. A push to a ref that is no
+// branch at all decodes to neither. GitHub's deletion of an issue's branch, a push whose after is
+// record.NoCommit, names no head and decodes to no fact; the deletion of a base is still the
+// BasePush that says the base moved.
 func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) {
 	t.Parallel()
 	captured := capturedGitHubEnvelope(t, "push.json")
@@ -1634,6 +1644,10 @@ func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) 
 	}{
 		{ref: "refs/heads/legion/LEGION-208", branch: "legion/LEGION-208"},
 		{ref: "refs/heads/legion/ACME-19", branch: "legion/ACME-19"},
+		{ref: "refs/heads/legion/LEGION-208.d", branch: "legion/LEGION-208.d"},
+		{ref: "refs/heads/legion/LEGION-208.d.2", branch: "legion/LEGION-208.d.2"},
+		{ref: "refs/heads/legion/LEGION-208.", base: "legion/LEGION-208."},
+		{ref: "refs/heads/legion/LEGION-208.join", base: "legion/LEGION-208.join"},
 		{ref: "refs/heads/main", base: "main"},
 		{ref: "refs/heads/legion/main", base: "legion/main"},
 		{ref: "refs/heads/legion/legion-208", base: "legion/legion-208"},
@@ -1668,6 +1682,41 @@ func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) 
 				t.Fatalf("fact = %#v, want a push to %s", decoded.Fact, tc.branch)
 			case tc.base != "" && (!isBase || basePush.Branch != tc.base || basePush.After != after):
 				t.Fatalf("fact = %#v, want a base push to %s at %s", decoded.Fact, tc.base, after)
+			}
+		})
+	}
+}
+
+// A pull request on the branch of a task of an issue's plan, legion/<KEY>.<slug>
+// (claim.BranchIssue), is the issue's as one on legion/<KEY> is: its opening decodes to the
+// PullRequestOpened the workflow records for the issue, never to the sighting of an outside pull
+// request, so legion-verdict on its head is decided as a Legion head's. A branch whose part after
+// the key is no task's is no issue's, and its opening is an outside pull request's.
+func TestDecodeAPullRequestOnATaskBranchIsTheIssues(t *testing.T) {
+	t.Parallel()
+	captured := capturedGitHubEnvelope(t, "pr-opened.json")
+	for _, tc := range []struct {
+		branch string
+		issue  bool
+	}{
+		{"legion/LEGION-208.d", true},
+		{"legion/LEGION-208.d.2", true},
+		{"legion/LEGION-208.", false},
+		{"legion/LEGION-208.join", false},
+	} {
+		t.Run(tc.branch, func(t *testing.T) {
+			data := bytes.ReplaceAll(captured, []byte("legion/LEGION-208"), []byte(tc.branch))
+			decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", "CAPTURE", capturedRepositories, data)
+			if err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			opened, isOpened := decoded.Fact.(PullRequestOpened)
+			outside, isOutside := decoded.Fact.(OutsidePullRequest)
+			switch {
+			case tc.issue && (!isOpened || opened.Branch != tc.branch):
+				t.Fatalf("fact = %#v, want the issue's pull request opened on %s", decoded.Fact, tc.branch)
+			case !tc.issue && (!isOutside || outside.Branch != tc.branch):
+				t.Fatalf("fact = %#v, want an outside pull request on %s", decoded.Fact, tc.branch)
 			}
 		})
 	}

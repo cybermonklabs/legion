@@ -189,7 +189,8 @@ type ConsumerSpec struct {
 	Now func() time.Time
 	// ReviewPermission answers whether review's author has write access or higher to its
 	// repository, which is what lets a review decide a review round
-	// (PullRequestReview.AuthorCanWrite). The workflow decides inside a transaction and performs no
+	// (PullRequestReview.AuthorCanWrite), and a person's review be a verdict of a head no Legion
+	// issue owns (OutsideReview). The workflow decides inside a transaction and performs no
 	// I/O, so the answer is read here, before the fact is applied, only for a review that decides
 	// (PullRequestReview.Decides) and has an author, and within AckWait, which bounds this one read
 	// and not the delivery (the delivery mechanism: HandlerLimit's comment above), and
@@ -200,6 +201,14 @@ type ConsumerSpec struct {
 	// with a permission nobody read. No resolver (a test, or a daemon without one) leaves every
 	// review's AuthorCanWrite false, so only the review App's own reviews decide.
 	ReviewPermission func(ctx context.Context, review PullRequestReview) (bool, error)
+	// VerdictRepositories are the repositories the daemon writes the required check
+	// legion-verdict on (config.Config.VerdictRepositories). On them alone a pull request no
+	// recorded issue owns is a fact: its sighting at a head (OutsidePullRequest), and each review of
+	// it (OutsideReview), which recordedPullRequest would otherwise acknowledge unread
+	// (outsideFact); and so is a merge queue's group (MergeGroup). Every other repository's are
+	// acknowledged with no transaction, as before. Each is matched without case, as GitHub matches
+	// names.
+	VerdictRepositories []ghrepo.Repository
 	// ReviewBody restores a review-App review's full body from GitHub when Envoy's normalizer
 	// capped it (PullRequestReview.BodyTruncated), since the capped body can cut the trailing
 	// Legion footer the workflow reads to tell the reviewer's review from any other review-App
@@ -1088,6 +1097,13 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		attributes := append([]any{"event_id", decoded.EventID, "reason", decoded.Refused.reason}, decoded.Refused.settlement.attributes()...)
 		logMessage(spec.Logger, slog.LevelWarn, "intake: a checks settlement was dropped: the decoder refused it", message, attributes...)
 	}
+	// A merge group whose head_ref names no pull request decodes to no fact, so on a verdict
+	// repository, where the queue waits on legion-verdict, its group would wait out its timeout
+	// with nothing to say why: this line says so, naming the ref and the commit.
+	if group := decoded.UnnamedGroup; group != nil && verdictRepository(spec, group.repo) {
+		logMessage(spec.Logger, slog.LevelWarn, unnamedMergeGroupLine, message, "event_id", decoded.EventID, "repository", group.repo,
+			"head_ref", group.ref, "head_sha", group.sha)
+	}
 	if decoded.LegacyName {
 		if count, due := run.names.legacyRead(spec.Now()); due {
 			logMessage(spec.Logger, slog.LevelInfo, "an issue event named in the old form", message, "legacy_count", count)
@@ -1258,7 +1274,9 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 	if err != nil {
 		return nakOutcome("read whether the pull request is recorded", "nak the pull request read", err)
 	}
-	if !recorded {
+	if outside, ok := outsideFact(spec, decoded.Fact); !recorded && ok {
+		decoded.Fact = outside
+	} else if !recorded {
 		log(slog.LevelDebug, "a GitHub event of a pull request the daemon does not record is acknowledged without a fact transaction",
 			"event_id", decoded.EventID)
 		// Each checks settlement of a pull request the daemon does not record is named once at
@@ -1359,7 +1377,10 @@ func consumerOf(metadata *jetstream.MsgMetadata) string {
 
 // recordedPullRequest says whether the daemon records the pull request a review or a checks
 // settlement names (PullRequestReview, PullRequestChecks), by repository and number as the workflow
-// looks it up (record.PullRequestRecorded), and is true for every other fact. It asks under the
+// looks it up (record.PullRequestRecorded), false for an outside pull request's sighting
+// (OutsidePullRequest), whose pull request no issue records, and for a merge group (MergeGroup),
+// which is a fact only on a verdict repository whoever's pull request it holds (outsideFact), and
+// true for every other fact. It asks under the
 // name the fact carries and then, when that finds nothing, under the other name of the pair that
 // names it (ghrepo.Under, ConsumerSpec.Renames), as the workflow reads the row: a pull request
 // already open when its repository was transferred is recorded under the name it moved from,
@@ -1368,8 +1389,9 @@ func consumerOf(metadata *jetstream.MsgMetadata) string {
 // resolveReviewPermission): the workflow applies either fact only to a recorded pull request, so
 // one of any other pull request is acknowledged with no transaction under the fact lock
 // (ApplyFact) and no GitHub read, whatever the number of other pull requests a repository the
-// daemon hears reviews and checks. A pull request recorded after this read, by a later opened,
-// gets its checks and reviews from their next event.
+// daemon hears reviews and checks, but for the outside facts of a verdict repository
+// (outsideFact). A pull request recorded after this read, by a later opened, gets its checks and
+// reviews from their next event.
 func recordedPullRequest(ctx context.Context, spec ConsumerSpec, pool store.TxPool, fact Fact) (bool, error) {
 	var repo string
 	var number int
@@ -1378,6 +1400,8 @@ func recordedPullRequest(ctx context.Context, spec ConsumerSpec, pool store.TxPo
 		repo, number = fact.Repo, fact.Number
 	case PullRequestChecks:
 		repo, number = fact.Repo, fact.Number
+	case OutsidePullRequest, MergeGroup:
+		return false, nil
 	default:
 		return true, nil
 	}
@@ -1389,6 +1413,33 @@ func recordedPullRequest(ctx context.Context, spec ConsumerSpec, pool store.TxPo
 		})
 	})
 }
+
+// outsideFact is the fact to apply for fact of a pull request the daemon does not record, and
+// whether there is one: on a verdict repository (ConsumerSpec.VerdictRepositories), an outside
+// pull request's sighting as it is, a review as an OutsideReview, and a merge group as it is;
+// nothing on any other repository, where nothing writes legion-verdict, and nothing for a checks
+// settlement anywhere, since no verdict reads one.
+func outsideFact(spec ConsumerSpec, fact Fact) (Fact, bool) {
+	switch fact := fact.(type) {
+	case OutsidePullRequest:
+		return fact, verdictRepository(spec, fact.Repo)
+	case PullRequestReview:
+		return OutsideReview{PullRequestReview: fact}, verdictRepository(spec, fact.Repo)
+	case MergeGroup:
+		return fact, verdictRepository(spec, fact.Repo)
+	}
+	return nil, false
+}
+
+// verdictRepository is whether repo is one of spec's verdict repositories, matched without case, as
+// GitHub matches names.
+func verdictRepository(spec ConsumerSpec, repo string) bool {
+	return slices.ContainsFunc(spec.VerdictRepositories, func(r ghrepo.Repository) bool { return strings.EqualFold(r.String(), repo) })
+}
+
+// unnamedMergeGroupLine is what the consumer logs of a merge group of a verdict repository whose
+// head_ref names no pull request (decodedMessage.UnnamedGroup).
+const unnamedMergeGroupLine = "intake: a merge group's head_ref names no pull request, so legion-verdict is not written on its commit"
 
 // prepareRepository runs ConsumerSpec.PrepareRepository for a Dispatch issue fact, within AckWait,
 // and is the fact to apply. Every other fact passes through untouched.
@@ -1415,11 +1466,15 @@ func prepareArtifact(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, e
 }
 
 // resolveReviewPermission fills a review's AuthorCanWrite from ConsumerSpec.ReviewPermission
-// (ResolveAuthorCanWrite), before the fact enters its transaction, within AckWait. Every other fact
-// passes through untouched.
+// (ResolveAuthorCanWrite), before the fact enters its transaction, within AckWait: a
+// PullRequestReview's, and an OutsideReview's, whose author's approval is the verdict of a head no
+// Legion issue owns. Every other fact passes through untouched.
 func resolveReviewPermission(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, error) {
 	review, ok := fact.(PullRequestReview)
-	if !ok {
+	outside, isOutside := fact.(OutsideReview)
+	if isOutside {
+		review = outside.PullRequestReview
+	} else if !ok {
 		return fact, nil
 	}
 	read, cancel := context.WithTimeout(ctx, spec.AckWait)
@@ -1427,6 +1482,9 @@ func resolveReviewPermission(ctx context.Context, spec ConsumerSpec, fact Fact) 
 	review, err := ResolveAuthorCanWrite(read, review, spec.ReviewPermission)
 	if err != nil {
 		return nil, err
+	}
+	if isOutside {
+		return OutsideReview{PullRequestReview: review}, nil
 	}
 	return review, nil
 }

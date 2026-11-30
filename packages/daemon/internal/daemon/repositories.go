@@ -2368,7 +2368,9 @@ func sortedRepositories(named map[string]ghrepo.Repository) []ghrepo.Repository 
 // case-sensitively, whatever spelling a record keeps for its workspace (a backfilled record keeps
 // its clone's): a record's repository as it keeps GitHub's spelling (record.Issue.GitHubRepo), and
 // a partner, for a name no record names, as the pair configures it, so a restart subscribes with
-// no read of GitHub.
+// no read of GitHub. Each repository verdict_repositories names is heard too, whatever the records
+// name, spelled as its entry spells it where no record names it, so the writer of legion-verdict
+// hears its pull requests, its reviews and its merge groups (verdictWriter).
 func (w *workflowRuntime) heardRepositories(ctx context.Context, tx pgx.Tx) ([]ghrepo.Repository, error) {
 	issues, err := w.records.Issues(ctx, tx)
 	if err != nil {
@@ -2377,6 +2379,11 @@ func (w *workflowRuntime) heardRepositories(ctx context.Context, tx pgx.Tx) ([]g
 	heard, err := repositoriesOf(issues)
 	if err != nil {
 		return nil, err
+	}
+	for _, repo := range w.verdicts.repositories() {
+		if _, named := heard[strings.ToLower(repo.String())]; !named {
+			heard[strings.ToLower(repo.String())] = repo
+		}
 	}
 	// One pass over the configured pairs, not over everything heard: a deployment configures no
 	// pair at all nearly always, and this runs at every boot and consumer re-open. A partner is

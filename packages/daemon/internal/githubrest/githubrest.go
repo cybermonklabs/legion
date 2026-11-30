@@ -117,6 +117,13 @@ func (c Client) Post(ctx context.Context, path string, body, into any) error {
 	return c.send(ctx, http.MethodPost, path, body, into)
 }
 
+// Patch sends body, as JSON, to path under the client's API, as Post does, with GitHub's PATCH:
+// what updates a check run (`PATCH /repos/{owner}/{repo}/check-runs/{id}`). An answer other than
+// 2xx is an *Answer.
+func (c Client) Patch(ctx context.Context, path string, body, into any) error {
+	return c.send(ctx, http.MethodPatch, path, body, into)
+}
+
 // send sends body, as JSON, to path under the client's API with method, and reads GitHub's answer
 // into into when into is not nil.
 func (c Client) send(ctx context.Context, method, path string, body, into any) error {

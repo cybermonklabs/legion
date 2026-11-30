@@ -225,6 +225,10 @@ type Config struct {
 	Projects                    map[string]Project
 	Gates                       Gates
 	GitHubApps                  GitHubApps
+	// VerdictRepositories is `verdict_repositories`: the repositories this daemon writes the
+	// required check `legion-verdict` on, in file order; nil while the file names none, and the
+	// daemon then writes it on no repository.
+	VerdictRepositories []VerdictRepository
 	// Linger is how long a finished tree keeps its workspace before it closes (`linger_hours`).
 	Linger time.Duration
 	// ProductionCheckBound is how long a closed issue's production check stays open after the
@@ -507,6 +511,7 @@ type fileConfig struct {
 	Projects                    map[string]Project
 	Gates                       *Gates
 	GitHubApps                  *GitHubApps
+	VerdictRepositories         []VerdictRepository
 	Linger                      *time.Duration
 	ProductionCheckBound        *time.Duration
 	PodUpdateGrace              *time.Duration
