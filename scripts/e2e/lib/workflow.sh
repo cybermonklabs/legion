@@ -739,7 +739,7 @@ merge_when_clean() {
   for flag in "$@"; do [ "$flag" != --delete-branch ] || delete_branch=1; done
   merge_when_clean_by='' merge_when_clean_commit=''
   note "waiting up to ${bound}s for $repo_name#$pr to merge: merged, enqueued or auto-merge armed is left to land; the proof human merges by hand only once it reads CLEAN with nothing armed"
-  while :; do
+  while ((polls == 0 || SECONDS - started < bound)); do
     polls=$((polls + 1))
     merge_when_clean_read "$repo_name" "$pr"
     [ "$pull_request_state" != MERGED ] || break
@@ -753,7 +753,6 @@ merge_when_clean() {
       beat=$SECONDS
       note "still waiting for $repo_name#$pr to merge: poll $polls, $((SECONDS - started))s of ${bound}s, now ${pull_request_state:-unread}${pull_request_merge_state:+ $pull_request_merge_state}${pull_request_armed:+, $pull_request_armed}"
     fi
-    ((SECONDS - started < bound)) || break
     sleep "$poll"
   done
   if [ "$pull_request_state" = MERGED ]; then
@@ -787,7 +786,7 @@ await_merger_merge() {
   local started=$SECONDS beat=$SECONDS polls=0
   merge_when_clean_by='' merge_when_clean_commit=''
   note "waiting up to ${bound}s for the merger of $repo_name#$pr to merge it; nothing merges it by hand"
-  while :; do
+  while ((polls == 0 || SECONDS - started < bound)); do
     polls=$((polls + 1))
     merge_when_clean_read "$repo_name" "$pr"
     [ "$pull_request_state" != MERGED ] || break
@@ -796,7 +795,6 @@ await_merger_merge() {
       beat=$SECONDS
       note "still waiting for the merger to merge $repo_name#$pr: poll $polls, $((SECONDS - started))s of ${bound}s, now ${pull_request_state:-unread}${pull_request_merge_state:+ $pull_request_merge_state}${pull_request_armed:+, $pull_request_armed}"
     fi
-    ((SECONDS - started < bound)) || break
     sleep "$poll"
   done
   [ "$pull_request_state" = MERGED ] || merge_when_clean_timeout "$repo_name" "$pr" "$started" "$polls"
