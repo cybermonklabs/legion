@@ -1,8 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
-import { api, issueStateRequest } from "../../api/client";
-import { issueAsksQuery, userStateQuery } from "../../api/queries";
+import { issueStateRequest } from "../../api/client";
+import { issueAskThreadsQuery, issueQuery, userStateQuery } from "../../api/queries";
 import type { UserState } from "../../api/types";
 import { stateForIssue } from "../issue/pins";
 import { useDwell } from "../shell/useDwell";
@@ -29,23 +29,25 @@ export function IssueReadMark({ issueKey }: { issueKey: string }): ReactNode {
   const queryClient = useQueryClient();
   const state = useQuery(userStateQuery());
   const lastReadSeq = stateForIssue(state.data, issueKey).last_read_seq;
-  // The issue's head: what a dwell on the end marks read.
-  const head = useQuery({
-    queryFn: () => api.getIssueEvents(issueKey, { limit: 1, order: "desc" }),
-    queryKey: ["events", issueKey, "head"],
-  });
-  const headSeq = head.data?.[0]?.seq ?? 0;
+  // The issue's head: what a dwell on the end marks read. It is the issue read's `last_seq`, the
+  // seq of the newest event the issue owns, which every event of the issue moves and refreshes
+  // (`event-refresh.ts`), and which a project list's unread dot compares with the same stored mark
+  // (`UnreadDot.tsx`). The page makes that read (`IssueOutlinePage.tsx`), so the mark sends no
+  // read of the issue's events.
+  const issue = useQuery({ ...issueQuery(issueKey), refetchOnMount: false });
+  const headSeq = issue.data?.last_seq ?? 0;
   // The reads the outline draws the conversation from, under the keys and by the requests it
-  // makes them with (`useIssueTree.ts`), as `outline-reads.ts` holds them. Until each holds an
-  // answer the outline is short of what it will draw - its empty line, or the documents' rows
-  // alone - and the end under it stands on screen with none of the conversation above it, so the
-  // dwell waits on them, as main's Conversation tab draws no end of the conversation before its
-  // reads answer. One whose first read failed holds none, and the issue is not marked read over
-  // rows never drawn. An answer held is enough: a refetch that fails keeps the rows the outline
-  // drew. The outline makes these reads and keeps them fresh, so the mark's mount asks for none
-  // of them again (`refetchOnMount: false`), and one the outline is already making is that same
-  // request, under the same key, not a second one.
-  const asks = useQuery({ ...issueAsksQuery(issueKey), refetchOnMount: false });
+  // makes them with (`useIssueTree.ts`, and `issueAskThreadsQuery` for the asks), as
+  // `outline-reads.ts` holds them. Until each holds an answer the outline is short of what it
+  // will draw - its empty line, or the documents' rows alone - and the end under it stands on
+  // screen with none of the conversation above it, so the dwell waits on them, as main's
+  // Conversation tab draws no end of the conversation before its reads answer. One whose first
+  // read failed holds none, and the issue is not marked read over rows never drawn. An answer held
+  // is enough: a refetch that fails keeps the rows the outline drew. The page makes the issue read
+  // and the outline these, and each keeps its own fresh, so the mark's mount asks for none of them
+  // again (`refetchOnMount: false`), and one already being made is that same request, under the
+  // same key, not a second one. The reader's stored mark is the only other read the mark makes.
+  const asks = useQuery({ ...issueAskThreadsQuery(issueKey), refetchOnMount: false });
   const comments = useQuery({ ...issueCommentsQuery(issueKey), refetchOnMount: false });
   const messages = useQuery({ ...issueMessagesQuery(issueKey), refetchOnMount: false });
   const outlineHeld =
