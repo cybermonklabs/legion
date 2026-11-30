@@ -11,16 +11,19 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 )
 
 // Command is one child process: Args run as they are, or Body run by Shell as a GitHub Actions
-// step runs its `run:`. Env is the child's whole environment; nil is this process's own.
+// step runs its `run:`. Env is the child's whole environment; nil is this process's own. Wrap, when
+// set, runs first with the program and its arguments as its own arguments: a secret broker that
+// hands the program one secret and execs it.
 type Command struct {
 	ID, Dir, Shell, Body string
-	Args, Env            []string
+	Args, Env, Wrap      []string
 	// Timeout of 0 is none.
 	Timeout time.Duration
 }
@@ -126,7 +129,7 @@ func (c Command) argv() ([]string, func(), error) {
 		if len(c.Args) == 0 {
 			return nil, none, fmt.Errorf("command %s names no program", c.ID)
 		}
-		return c.Args, none, nil
+		return append(slices.Clone(c.Wrap), c.Args...), none, nil
 	}
 	if len(c.Args) != 0 {
 		return nil, none, fmt.Errorf("command %s has both a body and arguments", c.ID)
@@ -149,7 +152,7 @@ func (c Command) argv() ([]string, func(), error) {
 		cleanup()
 		return nil, none, err
 	}
-	argv := make([]string, 0, len(template))
+	argv := slices.Clone(c.Wrap)
 	for _, f := range template {
 		argv = append(argv, strings.ReplaceAll(f, "{0}", script))
 	}

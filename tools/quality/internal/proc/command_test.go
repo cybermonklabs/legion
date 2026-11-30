@@ -156,3 +156,15 @@ func TestRunCommandRefusesNoProgram(t *testing.T) {
 		t.Fatal("a command with neither Args nor Body is accepted")
 	}
 }
+
+// Wrap runs before the program, which becomes its arguments: a secret broker that execs it.
+func TestRunCommandWrapRunsTheProgramUnderAPrefix(t *testing.T) {
+	r := runOK(t, Command{ID: "wrap", Wrap: []string{"env", "WRAPPED=yes"}, Shell: "bash", Body: `echo "[$WRAPPED]"`, Env: []string{"PATH=" + os.Getenv("PATH")}})
+	if r.Stdout != "[yes]\n" {
+		t.Fatalf("stdout %q, want [yes]", r.Stdout)
+	}
+	r = runOK(t, Command{ID: "wrap-args", Wrap: []string{"env", "WRAPPED=args"}, Args: []string{"sh", "-c", `echo "[$WRAPPED]"`}})
+	if r.Stdout != "[args]\n" {
+		t.Fatalf("stdout %q, want [args]", r.Stdout)
+	}
+}
