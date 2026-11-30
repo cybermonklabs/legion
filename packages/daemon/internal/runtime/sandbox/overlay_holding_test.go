@@ -486,43 +486,43 @@ func TestAKeptPodsHeldTestReadsItsOwnTemplate(t *testing.T) {
 		optionalKey(t, "k6-optional-key-absent", map[string]string{"other.yml": "acme: true\n"})
 	})
 
-	// Every kind of volume a Kubernetes library declares answers by the table under a directory
-	// mount above the entry, built with nothing set but its kind. A kind the map lacks — one a
-	// later library adds — fails here by name, so the table is read for it before it reaches a
-	// kept pod, and the code answers such a kind unseen meanwhile, as it answers a volume of no
-	// kind at all.
+	// Every kind of volume a Kubernetes library declares answers by the list in volumeHolds' doc
+	// under a directory mount above the entry, built with nothing set but its kind. A kind the map
+	// lacks — one a later library adds — fails here by name, so the list in volumeHolds' doc is
+	// read for it before it reaches a kept pod, and the code answers such a kind unseen meanwhile,
+	// as it answers a volume of no kind at all.
 	t.Run("every-volume-source", func(t *testing.T) {
 		want := map[string]overlayHold{
-			"HostPath":              overlayUnseen, // K10: a hostPath of no type set
-			"EmptyDir":              overlayUnseen, // K10
-			"GCEPersistentDisk":     overlayUnseen, // K10
-			"AWSElasticBlockStore":  overlayUnseen, // K10
-			"GitRepo":               overlayUnseen, // K10
-			"Secret":                overlayUnseen, // K7: no items
-			"NFS":                   overlayUnseen, // K9
-			"ISCSI":                 overlayUnseen, // K10
-			"Glusterfs":             overlayUnseen, // K10
-			"PersistentVolumeClaim": overlayUnseen, // K9
-			"RBD":                   overlayUnseen, // K10
-			"FlexVolume":            overlayUnseen, // K10
-			"Cinder":                overlayUnseen, // K10
-			"CephFS":                overlayUnseen, // K10
-			"Flocker":               overlayUnseen, // K10
-			"DownwardAPI":           overlayUnseen, // K10: no item at the path
-			"FC":                    overlayUnseen, // K10
-			"AzureFile":             overlayUnseen, // K10
-			"ConfigMap":             overlayUnseen, // K7: no items
-			"VsphereVolume":         overlayUnseen, // K10
-			"Quobyte":               overlayUnseen, // K10
-			"AzureDisk":             overlayUnseen, // K10
-			"PhotonPersistentDisk":  overlayUnseen, // K10
-			"Projected":             overlayAbsent, // K8: no source writes the path
-			"PortworxVolume":        overlayUnseen, // K10
-			"ScaleIO":               overlayUnseen, // K10
-			"StorageOS":             overlayUnseen, // K10
-			"CSI":                   overlayUnseen, // K10
-			"Ephemeral":             overlayUnseen, // K10
-			"Image":                 overlayUnseen, // K10
+			"HostPath":              overlayUnseen, // a hostPath of no type set
+			"EmptyDir":              overlayUnseen,
+			"GCEPersistentDisk":     overlayUnseen,
+			"AWSElasticBlockStore":  overlayUnseen,
+			"GitRepo":               overlayUnseen,
+			"Secret":                overlayUnseen, // no items
+			"NFS":                   overlayUnseen,
+			"ISCSI":                 overlayUnseen,
+			"Glusterfs":             overlayUnseen,
+			"PersistentVolumeClaim": overlayUnseen,
+			"RBD":                   overlayUnseen,
+			"FlexVolume":            overlayUnseen,
+			"Cinder":                overlayUnseen,
+			"CephFS":                overlayUnseen,
+			"Flocker":               overlayUnseen,
+			"DownwardAPI":           overlayUnseen, // no item at the path
+			"FC":                    overlayUnseen,
+			"AzureFile":             overlayUnseen,
+			"ConfigMap":             overlayUnseen, // no items
+			"VsphereVolume":         overlayUnseen,
+			"Quobyte":               overlayUnseen,
+			"AzureDisk":             overlayUnseen,
+			"PhotonPersistentDisk":  overlayUnseen,
+			"Projected":             overlayAbsent, // no source writes the path
+			"PortworxVolume":        overlayUnseen,
+			"ScaleIO":               overlayUnseen,
+			"StorageOS":             overlayUnseen,
+			"CSI":                   overlayUnseen,
+			"Ephemeral":             overlayUnseen,
+			"Image":                 overlayUnseen,
 		}
 		const file = "/etc/acme/volume/role.yml"
 		mounts := []corev1.VolumeMount{dirMount("volume", "/etc/acme/volume")}
@@ -532,7 +532,7 @@ func TestAKeptPodsHeldTestReadsItsOwnTemplate(t *testing.T) {
 			declared[field.Name] = true
 			hold, ok := want[field.Name]
 			if !ok {
-				t.Errorf("every-volume-source: corev1.VolumeSource declares %s, which this row has no answer for: read the table for it and add it", field.Name)
+				t.Errorf("every-volume-source: corev1.VolumeSource declares %s, which this row has no answer for: read the list in volumeHolds' doc for it and add it", field.Name)
 				continue
 			}
 			var source corev1.VolumeSource

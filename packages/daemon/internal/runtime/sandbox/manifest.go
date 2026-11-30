@@ -170,11 +170,9 @@ var runtimeOwned = func() map[string]bool {
 // `Env sets <name>, which the runtime sets itself`). A spec's own pair would be a second pair of
 // that name in the process's environment, where the C library's lookup answers with the first, so
 // the value the runtime composed could go unread — and for the spend attributes the runtime's
-// pairs are written last on purpose (runtime.SpendAttributesVariable). The settings overlays are
-// the operator's value with the role's own files and its arms' after it for a launch that builds
-// its pod, and for a launch that keeps one the entries that pod was made with and can be shown to
-// hold, in place of the operator's value (keptPod.told): Oh My Pi refuses to start on an entry
-// whose file is not there, so a spec's own value could start a role on a file its pod lacks.
+// pairs are written last on purpose (runtime.SpendAttributesVariable). Oh My Pi refuses to start
+// on a settings overlay whose file is not there, so a spec's own value could start a role on a
+// file its pod lacks.
 var composed = map[string]string{
 	settingsOverlays:                "the runtime composes in every pod from the operator's own overlays and the role's own (role_config_files)",
 	runtime.SpendAttributesVariable: "the runtime composes in every pod from the operator's own attributes and the launch's issue and role",

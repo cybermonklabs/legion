@@ -101,8 +101,8 @@ func exchangeOf(agentSecrets *AgentSecrets, broker bool) PodExchange {
 // image (ImageEnv), every launch's spec (the role App's git identity, the table of every role's
 // identity, runtime.RoleIdentitiesVariable, which a workflow role's launch alone carries, and each
 // launch secret's `<NAME>_FILE` pointer), the pod baseline, the names this runtime composes for
-// each role out of the operator's own value (roleOperatorEnv: the settings overlays and the spend
-// attributes, each named by the text composed gives it), and the operator's own pod env. The
+// each role out of the operator's own value (roleOperatorEnv builds each value; composed holds the
+// names, each with the text that names its setter here), and the operator's own pod env. The
 // exchange identity's two variables (exchangeOwned) are the runtime's only where exchange carries
 // that identity (ExchangeIdentity or ExchangeAndBroker); otherwise nothing of Legion's sets them,
 // and the operator's pod env may, as it could before the key existed. DISPATCH_TOKEN_BROKER
@@ -133,17 +133,10 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	}
 	add(claudelaunch.SessionVariable, claude, false)
 	add(runtime.SessionExclusiveVariable, "Legion's runtime sets on every launch that resumes a recorded Oh My Pi session, to hold it to that session", false)
-	// The composed names are this runtime's to compose (roleOperatorEnv): the settings overlays
-	// from the operator's own pod env and the role's own files, or in a pod a launch keeps from
-	// the entries that pod was made with and can be shown to hold, and the spend attributes from
-	// the operator's own value and the launch's issue and role (runtime.SpendResourceAttributes):
-	// the operator writes the attributes its whole deployment is billed under, and the runtime
-	// writes the launch's after them, so a pod's attributes name the issue it serves. The operator
-	// sets each in the pod's env, which is where its own value comes from, but a provider key of
-	// such a name would be exported over a value every role's agent already starts with. The names
-	// and their texts come from the registry (composed) rather than from a list here, so a name
-	// added there is covered by this refusal the day it is added rather than left for an
-	// operator's pod to write over.
+	// The operator sets each composed name in the pod's env (roleOperatorEnv builds the value a
+	// role is told from it), and a provider key of that name would be exported over the value
+	// every role's agent starts with. The names and their texts come from composed, so a name
+	// added there is refused the day it is added.
 	for _, name := range slices.Sorted(maps.Keys(composed)) {
 		add(name, composed[name], true)
 	}
