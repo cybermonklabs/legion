@@ -6328,7 +6328,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
   });
 
   test("an owner review is presented to the wrapper gate with its verdict and reason", async () => {
-    const owner = fixtureSecret("review-owner");
+    const owner = fixtureSecret("review");
     const token = "review-owner.token";
     const reason = "review-reason.md";
     fs.writeFileSync(path.join(work, token), owner, { mode: 0o600 });
