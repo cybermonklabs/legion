@@ -1217,7 +1217,7 @@ func (m *sessionRelays) copyRoleFrameToKeptLane(ctx context.Context, sessionID, 
 // with the delay its deliveries earn (relayNakDelayFor), neither sent nor acknowledged, and logs
 // line at WARN with err and any failure of the give-back itself.
 func (m *sessionRelays) giveBackRoleFrame(sessionID, role, eventID string, msg bus.SessionMessage, line string, err error) {
-	nakErr := msg.NakWithDelay(relayNakDelayFor(msg.Delivered))
+	nakErr := msg.NakWithDelay(relayNakDelayFor(m.nakDelay, msg.Delivered))
 	m.logger.Warn(line,
 		slog.String("session_id", sessionID),
 		slog.String("role", role),
