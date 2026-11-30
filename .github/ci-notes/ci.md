@@ -3439,18 +3439,22 @@ packages/envoy has a go.work of its own (`use .`), so every go command run there
 versions packages/envoy/go.mod alone selects. Those commands include each of
 ci-job-envoy-go.yaml's legs, the issue pods' checks, the release builds of envoy-listener and
 agent-secrets (.github/workflows/release-envoy-listener.yaml) and the worker image's
-agent-secrets build (packages/daemon/docker/worker.Dockerfile, `go -C /src/packages/envoy`). The
+agent-secrets build, which runs in packages/envoy (packages/daemon/docker/worker.Dockerfile). The
 server image builds at those versions too: packages/envoy/docker/Dockerfile copies
-packages/envoy, its go.work with it, and no root go.work. In the root go.work the daemon's
-requirements (k8s.io/client-go) raise github.com/gorilla/websocket past the version the pinned
-ygo fork's closing handshake works with. packages/envoy/go.mod keeps that module at the version
-the fork requires, and requires every other module a package of packages/envoy links at least at
-the version the root go.work selects, so no binary built in packages/envoy links a lower version
-of one of them than the root workspace would. packages/envoy/go.work.sum holds every checksum a
-download in this workspace needs, and .github/scripts/check-go-work-sum.sh checks it as it checks
-the root's. packages/daemon builds in the root go.work, which binds packages/envoy for it. An envoy
-test that fails at envoy's own versions is fixed by raising that module in packages/envoy/go.mod,
-never by a return to the root workspace.
+packages/envoy, its go.work with it, and no root go.work. So packages/envoy/go.mod alone decides the
+versions of every binary built in packages/envoy. The root go.work decides only the versions of the
+daemon's builds. A bump in packages/daemon/go.mod therefore changes nothing that a binary built in
+packages/envoy links. Envoy has no reason to follow such a bump. When envoy-listener and
+agent-secrets left the root workspace, packages/envoy/go.mod took each module that a package of
+packages/envoy links at the version the root go.work selected for it then. The one exception is
+github.com/gorilla/websocket, which stays at the version the pinned ygo fork requires. In the root
+go.work the daemon's requirements (k8s.io/client-go) raise it past the version the fork's closing
+handshake works with. So neither binary links a lower version of any other module than it linked
+in the root workspace. packages/envoy/go.work.sum holds every checksum a download in this workspace
+needs, and .github/scripts/check-go-work-sum.sh checks it as it checks the root's. packages/daemon
+builds in the root go.work, which binds packages/envoy for it. An envoy test that fails at envoy's
+own versions is fixed by raising the module it fails on in packages/envoy/go.mod, never by a return
+to the root workspace.
 
 ## The envoy-infra module, its own workspace and its live tests
 

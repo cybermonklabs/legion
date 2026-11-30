@@ -13,8 +13,8 @@
 # workspace"). So every go command run there in workspace mode reads packages/envoy/go.work.sum:
 # CI's envoy jobs, the release builds of envoy-listener and agent-secrets, and the issue pods'
 # checks among them.
-# A hash missing from that file sends each of those commands to sum.golang.org.
-# Go then writes the hash into the tracked file.
+# A hash no committed file holds sends each of those commands that needs it to sum.golang.org.
+# Go then writes the hash into packages/envoy/go.work.sum.
 # This check does not cover downloads that read neither go.work.sum: go install pkg@version
 # outside a module (the go-licenses install in scripts/go-third-party-notices.sh, whose database
 # request failed the listener image's job 138687314598), module-mode downloads such as the listener
