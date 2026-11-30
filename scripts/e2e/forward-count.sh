@@ -18,6 +18,7 @@
 # runs), `--reasons all|none` (default all), `--readings <file>`, `--out <dir>` (default a fresh
 # directory under TMPDIR, kept and printed), and `--github-api-url <url>` (default
 # https://api.github.com).
+# `collect` marks any UTC day that has not ended as unknown, so running early cannot pass.
 #
 # Run `bun install` at the checkout's root. Run the script where you run `dispatch` by hand,
 # with `bun`, `gh` signed in, `jq`, and `tq` on PATH. The transcript store's README says how to

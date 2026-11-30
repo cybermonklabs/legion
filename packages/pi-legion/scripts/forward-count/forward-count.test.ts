@@ -3,17 +3,23 @@
 //
 // No test reaches deployed Dispatch, GitHub or the transcript store. The fixture in `fixtures/`
 // is an entry from a real session. Its header gives the session, line and store load time.
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { StepRecord } from "@legion/contracts";
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import {
   type Answer,
   addStoreOnly,
+  buildReturnLine,
   causeRecords,
   classifyMergeBlocked,
+  collect,
   headOf,
   type MergeBlockedRead,
   namesPersonRequest,
@@ -33,12 +39,52 @@ import {
   statedCauses,
   summaryOf,
   type TranscriptEntry,
-  transcriptAnswers,
+  transcriptReadOf,
 } from "./forward-count";
 
 const HEAD = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
 const OTHER_HEAD = "99887766554433221100ffeeddccbbaa99887766";
 const API_HOSTS = ["api.github.com"];
+const planted = readFileSync(path.join(import.meta.dir, "planted.jsonl"), "utf8")
+  .split("\n")
+  .filter((line) => line.trim() !== "")
+  .map((line) => JSON.parse(line) as PlantedLine);
+
+function plantReadings(reader: Reading["reader"], model = "made/reader"): Reading[] {
+  return planted.map((line) => ({ return: line.id, reader, model, ...line.true }));
+}
+
+function writeRows(file: string, rows: unknown[]): void {
+  writeFileSync(file, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+}
+
+async function runResolve(out: string, readings?: Reading[]) {
+  const args = [
+    process.execPath,
+    path.join(import.meta.dir, "forward-count.ts"),
+    "resolve",
+    "--out",
+    out,
+  ];
+  if (readings !== undefined) {
+    const file = path.join(out, "readings.jsonl");
+    writeRows(file, readings);
+    args.push("--readings", file);
+  }
+  const child = Bun.spawn(args, { stdout: "pipe", stderr: "pipe" });
+  try {
+    return await settled(
+      `resolve ${out} exits`,
+      Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ])
+    );
+  } finally {
+    child.kill("SIGKILL");
+  }
+}
 
 /** A transcript answer: its value, the time it was read, and the head it is about. */
 function transcriptAnswer(value: Answer["value"], at: string | null, head = HEAD): Answer {
@@ -397,7 +443,7 @@ const CONFLICTING = JSON.stringify({
 /** The answers a made session gives, with its `request_backward_move` as the cut. */
 function answersOf(lines: Line[]): Answer[] {
   const parsed = parseSession(session(lines));
-  return transcriptAnswers(parsed.entries, { apiHosts: API_HOSTS });
+  return transcriptReadOf(parsed.entries, { apiHosts: API_HOSTS }).answers;
 }
 
 /** A reason that states `merge-blocked` and a defect of the role's own, as a merger writes one. */
@@ -415,7 +461,7 @@ function returnOfSession(lines: Line[]): ReturnLine {
       timeline: { state: "read", items: [] },
     },
   });
-  return returnOf(facts, { answers });
+  return returnOf(facts);
 }
 
 describe("the source of an answer: made payloads", () => {
@@ -513,7 +559,7 @@ describe("the source of an answer: real daemon asks, word for word", () => {
       // read the ask as an answer would show here.
       const askHead = /\b([0-9a-f]{40})\b/.exec(text)?.[1];
       expect(askHead).toBeDefined();
-      const answers = transcriptAnswers(parsed.entries, { apiHosts: API_HOSTS });
+      const { answers } = transcriptReadOf(parsed.entries, { apiHosts: API_HOSTS });
       expect(answers).toEqual([]);
       const state = classifyMergeBlocked({
         head: askHead as string,
@@ -685,28 +731,18 @@ function made(parts: Partial<ReturnFacts> = {}): ReturnFacts {
 /** The return line facts give, as `collect` writes it. */
 function returnOf(facts: ReturnFacts, parts: Partial<ReturnLine> = {}): ReturnLine {
   return {
-    id: "ACME-9/default/merge/1",
-    project: "ACME",
-    issue: "ACME-9",
-    task: "default",
-    kind: facts.kind,
-    attempt: 1,
-    role: facts.kind === "merge" ? "merger" : "implementer",
-    session: "ses-made-1",
-    at: facts.at,
-    day: facts.at.slice(0, 10),
-    head: facts.head,
-    reason: facts.reason,
-    reasonRead: facts.reasonRead,
-    heldBy: ["steps"],
-    sources: {
-      transcript: facts.mergeBlocked.transcript.state,
-      timeline: facts.mergeBlocked.timeline.state,
-      results: facts.checks === null ? "unread" : "read",
-      coverage: facts.requirementIds === null ? "unread" : "read",
-    },
-    causes: causeRecords(facts),
-    answers: [],
+    ...buildReturnLine(
+      {
+        project: "ACME",
+        issue: "ACME-9",
+        task: "default",
+        attempt: 1,
+        role: facts.kind === "merge" ? "merger" : "implementer",
+        session: "ses-made-1",
+        heldBy: ["steps"],
+      },
+      facts
+    ),
     ...parts,
   };
 }
@@ -1478,17 +1514,16 @@ describe("a return that rests on a person's request", () => {
       exemptReading,
       { ...exemptReading, reader: "2", model: "m2" },
     ];
+    const calibration = [
+      ...plantReadings("1"),
+      ...plantReadings("1", "m"),
+      ...plantReadings("2", "m2"),
+    ];
 
     const run = async (name: string, added: ReturnLine[] = []) => {
       const dir = path.join(scratch, name);
       mkdirSync(dir);
-      const inputs = {
-        "returns.jsonl": [...otherReturns, ...added],
-        "readings.jsonl": [...otherReadings, ...added.map(confirmsRequest)],
-      };
-      for (const [file, rows] of Object.entries(inputs)) {
-        writeFileSync(path.join(dir, file), rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
-      }
+      writeRows(path.join(dir, "returns.jsonl"), [...otherReturns, ...added]);
       writeFileSync(
         path.join(dir, "batch.json"),
         JSON.stringify({
@@ -1502,28 +1537,13 @@ describe("a return that rests on a person's request", () => {
           unknown: [],
         })
       );
-      const child = Bun.spawn(
-        [
-          process.execPath,
-          path.join(import.meta.dir, "forward-count.ts"),
-          "resolve",
-          "--out",
-          dir,
-          "--readings",
-          path.join(dir, "readings.jsonl"),
-        ],
-        { stdout: "ignore", stderr: "pipe" }
-      );
-      try {
-        const [exitCode, stderr] = await settled(
-          `resolve ${name} exits`,
-          Promise.all([child.exited, new Response(child.stderr).text()])
-        );
-        expect(exitCode, stderr).toBe(0);
-        return dir;
-      } finally {
-        child.kill("SIGKILL");
-      }
+      const [exitCode, , stderr] = await runResolve(dir, [
+        ...calibration,
+        ...otherReadings,
+        ...added.map(confirmsRequest),
+      ]);
+      expect(exitCode, stderr).toBe(0);
+      return dir;
     };
 
     baseline ??= run("baseline");
@@ -1814,33 +1834,289 @@ describe("a command that is not one GitHub read", () => {
   });
 });
 
-describe("a request_backward_move the store holds and the step records do not", () => {
-  const step = (parts: Partial<StepRecord> = {}): StepRecord => ({
-    id: "step-1",
-    task: "default",
-    step: 7,
-    kind: "retro",
-    role: "implementer",
-    type: "retro",
-    agent: "worker",
-    session: "ses-retro-1",
-    attempt: 1,
-    started_at: "2026-11-20T09:00:00Z",
-    ended_at: "2026-11-20T11:00:00Z",
-    result: "passed",
-    report: null,
-    answers: null,
-    experiment: null,
-    generation: 1,
-    issue: "ACME-9",
-    model: "",
-    rating: null,
-    rating_reason: null,
-    returned_to: null,
-    set_model: "",
-    variant: null,
-    ...parts,
+const step = (parts: Partial<StepRecord> = {}): StepRecord => ({
+  id: "step-1",
+  task: "default",
+  step: 7,
+  kind: "retro",
+  role: "implementer",
+  type: "retro",
+  agent: "worker",
+  session: "ses-retro-1",
+  attempt: 1,
+  started_at: "2026-11-20T09:00:00Z",
+  ended_at: "2026-11-20T11:00:00Z",
+  result: "passed",
+  report: null,
+  answers: null,
+  experiment: null,
+  generation: 1,
+  issue: "ACME-9",
+  model: "",
+  rating: null,
+  rating_reason: null,
+  returned_to: null,
+  set_model: "",
+  variant: null,
+  ...parts,
+});
+
+describe("collect and resolve with local readers", () => {
+  const scratch = temporaryDirectories("forward-count");
+  const merge = step({
+    kind: "merge",
+    role: "merger",
+    type: "merge",
+    session: "ses-merge-1",
+    result: "failed",
+    report: "handoff-1",
   });
+
+  async function collectFromStandIns(
+    out: string,
+    options: {
+      record?: StepRecord;
+      timeline?: (before: string | undefined) => unknown;
+      tq?: string;
+      runAt?: string;
+    } = {}
+  ) {
+    const record = options.record ?? step();
+    const cursors: (string | undefined)[] = [];
+    const unexpected: string[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const { pathname } = new URL(request.url);
+        switch (pathname) {
+          case "/api/v1/issues":
+            return Response.json([{ key: record.issue }]);
+          case `/api/v1/issues/${record.issue}/steps`:
+            return Response.json({
+              issue: record.issue,
+              tasks: [{ task: record.task, steps: [record] }],
+            });
+          case `/api/v1/issues/${record.issue}/events`:
+            return Response.json([
+              {
+                seq: 1,
+                type: "issue.pull_request_attribution_changed",
+                created_at: record.started_at,
+                payload: { repo: "acme/example", number: 41 },
+              },
+            ]);
+          case `/api/v1/issues/${record.issue}/messages`:
+            return Response.json([
+              {
+                message: {
+                  created_at: record.ended_at,
+                  body: `Legion moved this issue from merging back to implementing at the merger's request: ${BLOCK_AND_DEFECT}`,
+                },
+              },
+            ]);
+          case `/api/v1/issues/${record.issue}/results`:
+            return Response.json({ checks: [] });
+          case "/api/v1/handoffs/handoff-1":
+            return Response.json({ body: JSON.stringify({ head: HEAD }) });
+          case "/graphql": {
+            if (options.timeline === undefined) break;
+            const { query, variables } = (await request.json()) as {
+              query: string;
+              variables: { before?: string };
+            };
+            if (!query.includes("before:$before") || !query.includes("hasPreviousPage startCursor"))
+              break;
+            cursors.push(variables.before);
+            return Response.json({
+              data: {
+                repository: { pullRequest: { timelineItems: options.timeline(variables.before) } },
+              },
+            });
+          }
+        }
+        unexpected.push(pathname);
+        return new Response("unexpected route", { status: 404 });
+      },
+    });
+    const restore = captureEnvironment(["PATH"]);
+    try {
+      if (options.tq !== undefined) {
+        writeFileSync(path.join(out, "tq"), `#!/bin/sh\n${options.tq}\n`, { mode: 0o700 });
+        process.env.PATH = out;
+      }
+      setSystemTime(new Date(options.runAt ?? "2026-11-24T00:00:00Z"));
+      await collect({
+        dispatchUrl: server.url.origin,
+        token: "fake-dispatch",
+        githubApiUrl: server.url.origin,
+        githubToken: "fake-github",
+        projects: ["ACME"],
+        from: "2026-11-09",
+        to: "2026-11-22",
+        transcripts: { kind: options.tq === undefined ? "none" : "tq" },
+        reasons: "all",
+        out,
+      });
+    } finally {
+      setSystemTime();
+      restore();
+      await server.stop(true);
+    }
+    expect(unexpected).toEqual([]);
+    return cursors;
+  }
+
+  function collectedReturn(out: string): ReturnLine {
+    return JSON.parse(readFileSync(path.join(out, "returns.jsonl"), "utf8").trim()) as ReturnLine;
+  }
+
+  const emptyPage = { nodes: [], pageInfo: { hasPreviousPage: false } };
+  const laterPage = {
+    nodes: Array.from({ length: 50 }, (_, minute) => ({
+      __typename: "PullRequestReview",
+      state: "CHANGES_REQUESTED",
+      createdAt: `2026-11-20T12:${String(minute).padStart(2, "0")}:00Z`,
+      commit: { oid: HEAD },
+    })),
+    pageInfo: { hasPreviousPage: true, startCursor: "older" },
+  };
+
+  test("a failed transcript search makes collect then resolve unknown despite a passing step", async () => {
+    const out = scratch();
+    await collectFromStandIns(out, { tq: "printf 'store unavailable\\n' >&2; exit 1" });
+    const [exitCode, stdout, stderr] = await runResolve(out);
+    expect(exitCode, stderr).toBe(0);
+    expect(stdout.split("\n")).toContain("verdict: unknown");
+    const batch = JSON.parse(readFileSync(path.join(out, "batch.json"), "utf8"));
+    expect(batch.lastStepsPassed).toEqual([{ project: "ACME", count: 1 }]);
+    expect(batch.unknown).toHaveLength(14);
+  });
+
+  test("a 14-day window ending tomorrow stays unknown despite a passing step", async () => {
+    const out = scratch();
+    await collectFromStandIns(out, { runAt: "2026-11-21T00:00:00Z" });
+    const [exitCode, stdout, stderr] = await runResolve(out);
+    expect(exitCode, stderr).toBe(0);
+    expect(stdout.split("\n")).toContain("verdict: unknown");
+    const batch = JSON.parse(readFileSync(path.join(out, "batch.json"), "utf8"));
+    expect(batch.lastStepsPassed).toEqual([{ project: "ACME", count: 1 }]);
+    expect(batch.unknown).toEqual([
+      { project: "ACME", day: "2026-11-21" },
+      { project: "ACME", day: "2026-11-22" },
+    ]);
+  });
+
+  test("the timeline pages back to a pre-return removal and stops there", async () => {
+    const out = scratch();
+    const at = "2026-11-20T10:50:00Z";
+    const cursors = await collectFromStandIns(out, {
+      record: merge,
+      timeline: (before) =>
+        before === undefined
+          ? laterPage
+          : {
+              nodes: [
+                {
+                  __typename: "RemovedFromMergeQueueEvent",
+                  createdAt: at,
+                  beforeCommit: { oid: HEAD },
+                },
+                laterPage.nodes[0],
+              ],
+              pageInfo: { hasPreviousPage: true, startCursor: "not-needed" },
+            },
+    });
+    expect(cursors).toEqual([undefined, "older"]);
+    const ret = collectedReturn(out);
+    expect(ret.sources.timeline).toBe("read");
+    expect(ret.answers).toEqual([removal(at)]);
+  });
+
+  test("the timeline is read when paging reaches its start without a pre-return item", async () => {
+    const out = scratch();
+    const cursors = await collectFromStandIns(out, {
+      record: merge,
+      timeline: (before) => (before === undefined ? laterPage : emptyPage),
+    });
+    expect(cursors).toEqual([undefined, "older"]);
+    const ret = collectedReturn(out);
+    expect(ret.sources.timeline).toBe("read");
+    expect(ret.answers).toEqual([]);
+  });
+
+  test("a timeline page without nodes leaves the timeline unread", async () => {
+    const out = scratch();
+    const cursors = await collectFromStandIns(out, {
+      record: merge,
+      timeline: (before) => (before === undefined ? laterPage : { pageInfo: emptyPage.pageInfo }),
+    });
+    expect(cursors).toEqual([undefined, "older"]);
+    expect(collectedReturn(out).sources.timeline).toBe("unread");
+  });
+
+  test("a GitHub result cut before its deciding fields leaves the transcript unread", async () => {
+    const out = scratch();
+    const clear = JSON.stringify({
+      body: "x".repeat(41_000),
+      head: { sha: HEAD },
+      mergeable: true,
+      mergeable_state: "clean",
+    });
+    const resultRow = (id: string, minute: string, result: string) => ({
+      session_id: merge.session,
+      call_id: id,
+      tool: "bash",
+      command: "gh api repos/acme/example/pulls/41",
+      started_at: `2026-11-20 10:${minute}:00`,
+      ended_at: `2026-11-20 10:${minute}:01`,
+      result: result.slice(0, 40_000),
+      result_length: String(Buffer.byteLength(result)),
+    });
+    const rows = [resultRow("blocked", "20", CONFLICTING), resultRow("clear", "40", clear)];
+    await collectFromStandIns(out, {
+      record: merge,
+      timeline: () => emptyPage,
+      tq: `case "$4" in
+  *'substring(text, 1, 40000)'*'length(text)'*) printf '%s\\n' '${rows.map((row) => JSON.stringify(row)).join("\n")}' ;;
+  *'request_backward_move'*) exit 0 ;;
+  *) exit 2 ;;
+esac`,
+    });
+    const ret = collectedReturn(out);
+    expect(ret.answers.map((answer) => answer.value)).toEqual(["blocked"]);
+    expect(ret.sources.transcript).toBe("unread");
+    expect(ret.causes).toEqual([{ cause: "merge-blocked", state: "unread", step: 2 }]);
+  });
+
+  test("resolve refuses each live reader who skips any planted return", async () => {
+    const out = scratch();
+    await collectFromStandIns(out, { record: merge, timeline: () => emptyPage });
+    const ret = collectedReturn(out);
+    const live = [confirming(ret.id, "1"), confirming(ret.id, "2")];
+    const missing = planted.at(-1)?.id;
+    const [exitCode, , stderr] = await runResolve(out, [
+      ...live,
+      ...plantReadings("2").slice(0, -1),
+    ]);
+    expect(exitCode).toBe(1);
+    expect(stderr).toContain(
+      `readings refused: reader 1 (made/reader) did not read planted returns: ${planted.map((line) => line.id).join(", ")}\n`
+    );
+    expect(stderr).toContain(
+      `readings refused: reader 2 (made/reader) did not read planted returns: ${missing}\n`
+    );
+
+    const [accepted, , refusal] = await runResolve(out, [
+      ...live,
+      ...plantReadings("1"),
+      ...plantReadings("2"),
+    ]);
+    expect(accepted, refusal).toBe(0);
+  });
+});
+
+describe("a request_backward_move the store holds and the step records do not", () => {
   const window = { from: "2026-11-10", to: "2026-11-23" };
 
   test("an architect's move, which names its issue, is no return of this count", () => {
@@ -1912,11 +2188,6 @@ describe("a request_backward_move the store holds and the step records do not", 
 });
 
 describe("the planted returns the readers read first", () => {
-  const planted = readFileSync(path.join(import.meta.dir, "planted.jsonl"), "utf8")
-    .split("\n")
-    .filter((line) => line.trim() !== "")
-    .map((line) => JSON.parse(line) as PlantedLine);
-
   test("the readers' copy holds no answer, no note, and the sources of a real line", () => {
     const copy = plantedForReaders(planted)
       .split("\n")
@@ -1983,15 +2254,7 @@ describe("the planted returns the readers read first", () => {
   });
 
   test("a reader that reads each planted return as the key does is refused for none", () => {
-    const readings = planted.map(
-      (line): Reading => ({
-        return: line.id,
-        reader: "1",
-        model: "made/reader",
-        own: line.true.own,
-        confirmed: line.true.confirmed,
-      })
-    );
+    const readings = plantReadings("1");
     expect(plantedFaults(planted, readings)).toEqual([]);
   });
 
