@@ -2,7 +2,7 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { type DispatchWritingBoxRow, dispatchWritingBox } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the keys of an IME composition, which user-event has no form for
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -29,21 +29,49 @@ interface HostKeys {
   readonly fromWindow: string[];
 }
 
-function Host({ keys, writing }: { keys: HostKeys; writing: DispatchWritingBoxRow }): ReactNode {
+/** A host that draws what the field hands it in a later commit: while `holding`, it keeps the
+ *  latest write back, and draws it when the row calls `draw`. Its page has a second box, which a
+ *  reader can press while the write is held. */
+interface HeldWrites {
+  draw?: () => void;
+  holding: boolean;
+}
+
+function Host({
+  held,
+  keys,
+  writing,
+}: {
+  held?: HeldWrites;
+  keys: HostKeys;
+  writing: DispatchWritingBoxRow;
+}): ReactNode {
   const [body, setBody] = useState("");
   return (
-    <MentionField
-      body={body}
-      issueKey="CORE-1"
-      label="Comment"
-      onChange={(change) => setBody(change.body)}
-      onKeyDown={(event) => keys.fromField.push(event.key)}
-      writing={writing}
-    />
+    <>
+      <MentionField
+        body={body}
+        issueKey="CORE-1"
+        label="Comment"
+        onChange={(change) => {
+          if (held?.holding) {
+            held.draw = () => setBody(change.body);
+            return;
+          }
+          setBody(change.body);
+        }}
+        onKeyDown={(event) => keys.fromField.push(event.key)}
+        writing={writing}
+      />
+      {held === undefined ? null : <input aria-label="Elsewhere" defaultValue="elsewhere" />}
+    </>
   );
 }
 
-function renderField(writing = dispatchWritingBox("conversation-composer", "comment")) {
+function renderField(
+  writing = dispatchWritingBox("conversation-composer", "comment"),
+  held?: HeldWrites
+) {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]);
   const getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
     // The issue has a person on it, whom the picker's People rows are read from.
@@ -65,7 +93,7 @@ function renderField(writing = dispatchWritingBox("conversation-composer", "comm
           })
         }
       >
-        <Host keys={keys} writing={writing} />
+        <Host held={held} keys={keys} writing={writing} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -239,72 +267,78 @@ test("a door opens in a link's address, and a party picked there is its bare add
   }
 });
 
-// A reader who types straight after a pick, before the browser draws its next frame, keeps every
-// key where it was typed: the field's caret after the pick lands with the pick's own text, and
-// nothing set later moves a caret the reader has already moved on. Here the frame the browser
-// would draw after the pick is held until two keys are typed, as a loaded machine holds it.
-test("keys typed after a pick and before the next frame stay in the order they were typed", async () => {
-  const user = userEvent.setup();
+// Keys typed straight after a pick, with no wait between them, land right after the mention and
+// in the order typed, though the host's write of the pick's text put the box's caret at the end.
+test("a key typed straight after a pick in the middle of a draft lands right after the mention, and the keys after it follow in the order typed", async () => {
+  const user = userEvent.setup({ delay: null });
   const { restore } = renderField();
-  const held: FrameRequestCallback[] = [];
-  const frames = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
-    held.push(callback);
-    return held.length;
-  });
+  const typed = "Hello [@Planner](dispatch://agent/planner-session) my";
 
   try {
     const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     await user.click(field);
-    await user.paste("ask @");
+    await user.paste(" world");
+    field.setSelectionRange(0, 0);
+    await user.paste("Hello @");
     await screen.findByRole("option", PLANNER_ROW);
-    await user.keyboard("{ArrowDown}{Enter}");
-    await waitFor(() =>
-      expect(field.value).toBe("ask [@Planner](dispatch://agent/planner-session)")
-    );
-    await user.keyboard("{End} w");
-    frames.mockRestore();
-    for (const callback of held.splice(0)) callback(performance.now());
-    await user.keyboard("hich");
-    await waitFor(() =>
-      expect(field.value).toBe("ask [@Planner](dispatch://agent/planner-session) which")
-    );
+    await user.keyboard("{ArrowDown}{Enter} my");
+    expect(field.value).toBe(`${typed} world`);
+    expect(field.selectionStart).toBe(typed.length);
+    expect(field.selectionEnd).toBe(typed.length);
   } finally {
-    frames.mockRestore();
     restore();
   }
 });
 
-// A reader who picks a mention in the middle of a sentence and does not act before the next frame
-// gets the caret right after the pick, not at the end of the field where updating the textarea's
-// value leaves it.
-test("without a reader act before the next frame, a pick places the caret right after the mention", async () => {
+// A reader who presses elsewhere before a host draws the pick's text in a later commit keeps the
+// focus and the caret where the press put them once the host draws it.
+test("a press elsewhere before the host draws the pick's text keeps the focus and the caret where the reader put them", async () => {
+  const user = userEvent.setup();
+  const held: HeldWrites = { holding: false };
+  const { restore } = renderField(dispatchWritingBox("conversation-composer", "comment"), held);
+
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    const elsewhere = screen.getByRole<HTMLInputElement>("textbox", { name: "Elsewhere" });
+    await user.click(field);
+    await user.paste(" world");
+    field.setSelectionRange(0, 0);
+    await user.paste("Hello @");
+    await screen.findByRole("option", PLANNER_ROW);
+    held.holding = true;
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(field.value).toBe("Hello @ world");
+    await user.pointer({ keys: "[MouseLeft]", offset: 2, target: elsewhere });
+    act(() => held.draw?.());
+    expect(field.value).toBe("Hello [@Planner](dispatch://agent/planner-session) world");
+    expect(elsewhere).toHaveFocus();
+    expect(elsewhere.selectionStart).toBe(2);
+    expect(elsewhere.selectionEnd).toBe(2);
+  } finally {
+    restore();
+  }
+});
+
+// A reader who picks a mention in the middle of a draft and acts no more has the caret right after
+// the mention, not at the end of the draft, where the host's write of the pick's text put it.
+test("with no reader act, a pick places the caret right after the mention", async () => {
   const user = userEvent.setup();
   const { restore } = renderField();
-  const held: FrameRequestCallback[] = [];
-  const frames = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
-    held.push(callback);
-    return held.length;
-  });
-  const afterPick = "ask [@Planner](dispatch://agent/planner-session)".length;
+  const afterMention = "Hello [@Planner](dispatch://agent/planner-session)".length;
 
   try {
     const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     await user.click(field);
-    await user.paste(" please");
+    await user.paste(" world");
     field.setSelectionRange(0, 0);
-    await user.paste("ask @");
+    await user.paste("Hello @");
     await screen.findByRole("option", PLANNER_ROW);
     await user.keyboard("{ArrowDown}{Enter}");
-    await waitFor(() =>
-      expect(field.value).toBe("ask [@Planner](dispatch://agent/planner-session) please")
-    );
-    frames.mockRestore();
-    for (const callback of held.splice(0)) callback(performance.now());
-    expect(document.activeElement).toBe(field);
-    expect(field.selectionStart).toBe(afterPick);
-    expect(field.selectionEnd).toBe(afterPick);
+    expect(field.value).toBe("Hello [@Planner](dispatch://agent/planner-session) world");
+    expect(field).toHaveFocus();
+    expect(field.selectionStart).toBe(afterMention);
+    expect(field.selectionEnd).toBe(afterMention);
   } finally {
-    frames.mockRestore();
     restore();
   }
 });

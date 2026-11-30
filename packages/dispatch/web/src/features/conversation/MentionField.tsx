@@ -247,6 +247,11 @@ export function MentionField({
   useEffect(() => {
     onPickerOpenChange?.(open);
   }, [onPickerOpenChange, open]);
+  /** The caret a pick owes the box, held from the pick to the commit that draws the pick's text
+   *  into the box, with the watch that tells whether the reader acted in between. */
+  const owedCaret = useRef<{ acted: AbortController; caret: number; text: string } | undefined>(
+    undefined
+  );
   /** A row taken: the picker says what to write and which stretch of the draft it replaces, and
    *  the field writes it. A party's pick writes the link that names it, which is what the body
    *  is read for; nothing is recorded beside the words. */
@@ -254,20 +259,27 @@ export function MentionField({
     const current = element.current?.value ?? body;
     const after = applyInsertion(current, insertion);
     setCaret(after.caret);
+    // The host's write of the pick's text into the box moves the box's caret to the end of that
+    // text, so the caret this pick owes is set by the layout effect below, in the commit that
+    // draws the text, before the browser handles another event: a key typed straight after the
+    // pick lands right after it. A host that draws the text in a later commit leaves the reader
+    // time to act first (`READER_ACTS`): a reader who pressed elsewhere, or typed, meanwhile has
+    // put the focus and the caret where they want them, and keeps them there. A newer pick owes
+    // its own caret in place of an older one's.
+    owedCaret.current?.acted.abort();
+    owedCaret.current = { acted: abortOnReaderAct(), caret: after.caret, text: after.text };
     onChange({ body: after.text });
-    // The caret goes after the pick a frame on, once the host has drawn the pick's text into the
-    // box: set now, it would be set in the old text, which the host's render of the new one
-    // replaces. A reader who acts before that frame (`READER_ACTS`) - a key typed straight after
-    // the pick, or a press elsewhere - has put the focus and the caret where they want them, and
-    // the words they typed meanwhile are there; a late frame that put the caret back after the
-    // pick would split them, so it does nothing.
-    const acted = abortOnReaderAct();
-    requestAnimationFrame(() => {
-      if (!claimUnacted(acted)) return;
-      element.current?.focus();
-      element.current?.setSelectionRange(after.caret, after.caret);
-    });
   };
+  // The commit that draws a pick's text into the box sets the caret the pick owes (`takePick`),
+  // unless the reader has acted since the pick.
+  useLayoutEffect(() => {
+    const owed = owedCaret.current;
+    if (owed === undefined || owed.text !== body) return;
+    owedCaret.current = undefined;
+    if (!claimUnacted(owed.acted)) return;
+    element.current?.focus();
+    element.current?.setSelectionRange(owed.caret, owed.caret);
+  }, [body]);
   const changed = (value: string, selectionStart: number | null) => {
     const pending = pendingTextEdit.current;
     pendingTextEdit.current = undefined;
