@@ -30,6 +30,23 @@ jobs:
     # Deep allows 350m for the sum of TLC and fuzz bounds (DEEP_JOB_TIMEOUT_MINUTES in
     # tests/models/models.py), below GitHub's 6-hour limit for a GitHub-hosted job.
     timeout-minutes: ${{ inputs.depth == 'deep' && 350 || 25 }}
+    # why: .github/ci-notes/ci.md#what-formal-models-runs
+    services:
+      postgres:
+        # Same PostgreSQL 16 image and settings as daemon-go.
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1000 -c max_prepared_transactions=10
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     env:
       JOB_TIMEOUT_MINUTES: ${{ inputs.depth == 'deep' && 350 || 25 }}
     # The scheduled, standalone manual and router manual deep runs share one group.
@@ -40,12 +57,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - name: Check the Postgres service settings
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: packages/envoy/go.mod
+          # Both modules pin Go 1.27.3. Use the daemon pin, which also selects the cache family.
+          go-version-file: packages/daemon/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # why: .github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg
+      - name: Restore the Go build and module cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
       # The toolchain is architecture-specific. ci-caches.yaml fills this exact key on main.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: elan-cache
@@ -70,8 +101,29 @@ jobs:
           path: ${{ steps.fuzz-cache.outputs.path }}
           key: formal-models-fuzz-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: formal-models-fuzz-${{ runner.os }}-${{ runner.arch }}-
+      # why: .github/ci-notes/ci.md#what-formal-models-runs
+      - name: Start the pinned NATS server
+        run: |
+          module=github.com/nats-io/nats-server/v2
+          module_json=$(go mod edit -json packages/daemon/go.mod)
+          version=$(jq -er --arg module "$module" '.Require[] | select(.Path == $module) | .Version' <<< "$module_json")
+          go run "$module@$version" -a 127.0.0.1 -js -p 14222 -m 18222 -sd "$RUNNER_TEMP/nats" > "$RUNNER_TEMP/nats.log" 2>&1 &
+          pid=$!
+          for ((attempt = 0; attempt < 120; attempt++)); do
+            if curl --fail --silent --max-time 1 http://127.0.0.1:18222/healthz >/dev/null; then
+              exit 0
+            fi
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/nats.log"
+          echo "::error::The pinned NATS server did not become ready"
+          exit 1
       - name: Run the formal models
         env:
+          LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+          LEGION_TEST_NATS_URL: nats://127.0.0.1:14222
+          LEGION_TEST_NATS_MONITOR_URL: http://127.0.0.1:18222
           MODELS_JAVA: '1'
           MODELS_DEPTH: ${{ inputs.depth }}
           MODELS_ALL: ${{ inputs.all-models }}

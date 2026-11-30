@@ -694,19 +694,41 @@ def install_lake(root, env):
     prepend_path(env, home / 'bin')
 
 
-def paths_of(model):
+def go_module_replacements(root, module):
+    directory = (root / module).resolve()
+    command = ['go', 'mod', 'edit', '-json']
+    output = capture(command, directory, dict(os.environ, GOWORK='off'), timeout=30, split_stderr=True)
+    if output.problem or output.code != 0:
+        raise RuntimeError(f"{' '.join(command)} in {module}: {output.problem or output.stderr.strip()}")
+    paths = set()
+    for replacement in json.loads(output.text).get('Replace') or []:
+        target = replacement['New']
+        if target.get('Version'):
+            continue
+        path = Path(target['Path'])
+        if path.is_absolute():
+            raise RuntimeError(f"{module}: local Go replacement must be relative: {path}")
+        try:
+            paths.add((directory / path).resolve().relative_to(root.resolve()).as_posix())
+        except ValueError as err:
+            raise RuntimeError(f"{module}: local Go replacement is outside the repository: {path}") from err
+    return paths
+
+
+def paths_of(model, root=ROOT):
     return [model['dir'], *model['code'], *(f['patch'] for f in model['faults']),
             *(i['path'] for i in model['inputs']),
             *([model['lean']['axioms_script']] if model['kind'] == 'lean' else []),
             *(str(Path(t['module']) / pin) for t in model.get('go_tests', []) for pin in ('go.mod', 'go.sum')),
-            *(str(Path(t['module']) / t['package']) for t in model.get('go_tests', []))]
+            *(str(Path(t['module']) / t['package']) for t in model.get('go_tests', [])),
+            *(path for module in {t['module'] for t in model.get('go_tests', [])}
+              for path in go_module_replacements(root, module))]
 
 
 def go_test_dirs(root, test):
-    """The directories, relative to root, of the packages of a Go test's own module that its test
-    binary compiles: `go list -deps -test` of the test's package, run in its module with GOWORK=off
-    as the go-tests stage runs it. A change to a file of one of them can change what the test does."""
+    """Repository-local package directories the Go test compiles with GOWORK=off."""
     module = (root / test['module']).resolve()
+    repo = root.resolve()
     listed = subprocess.run(['go', 'list', '-deps', '-test', '-f', '{{if not .Standard}}{{.Dir}}{{end}}',
                              './' + Path(test['package']).as_posix() if test['package'] != '.' else '.'],
                             cwd=module, env=dict(os.environ, GOWORK='off'), capture_output=True, text=True,
@@ -716,8 +738,8 @@ def go_test_dirs(root, test):
     dirs = set()
     for line in listed.stdout.splitlines():
         directory = Path(line).resolve() if line else None
-        if directory and (directory == module or module in directory.parents):
-            dirs.add(directory.relative_to(root.resolve()).as_posix())
+        if directory and (directory == repo or repo in directory.parents):
+            dirs.add(directory.relative_to(repo).as_posix())
     if not dirs:
         raise RuntimeError(f"go list named no package of {test['module']} for {test['package']}")
     return dirs
@@ -730,17 +752,16 @@ def select_changed(models, changed, root=ROOT):
     if any(under(path, key) for path in changed for key in GLOBAL_PATHS):
         return models
     selected = []
+    changed_dirs = {Path(path).parent.as_posix() for path in changed}
     for model in models:
-        keys = [Path(path).as_posix() for path in paths_of(model)]
-        if any(under(path, key) or under(key, path) for path in changed for key in keys):
-            selected.append(model)
-            continue
         try:
-            if any(Path(path).parent.as_posix() in go_test_dirs(root, test)
-                   for test in model.get('go_tests', [])
-                   for path in changed):
+            keys = [Path(path).as_posix() for path in paths_of(model, root)]
+            if any(under(path, key) or under(key, path) for path in changed for key in keys):
                 selected.append(model)
-        except (OSError, RuntimeError, subprocess.TimeoutExpired) as err:
+                continue
+            if any(changed_dirs & go_test_dirs(root, test) for test in model.get('go_tests', [])):
+                selected.append(model)
+        except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as err:
             print(f"Selecting {model['id']}: the Go packages its tests compile are unknown: "
                   f"{' '.join(str(err).split())}", file=sys.stderr)
             selected.append(model)
@@ -835,19 +856,18 @@ def write_report(path, results, go_events):
 
 
 def write_summary(path, results):
-    failed = [r for r in results if r.verdict.status in {'FAIL', 'NORESULT'}]
     with path.open('w') as file:
         print('## Formal models\n', file=file)
-        if failed:
-            for r in failed:
-                subject = f'witness `{r.property}`' if r.property_kind == 'witness' else f'`{r.property}`'
-                check = f'{r.check}, fault `{r.fault}` not caught' if r.fault else r.check
-                print(f'- `{r.model}` / {subject} ({check}): **{r.verdict.status}** — {r.verdict.detail}', file=file)
-        elif any(r.verdict.status == 'NOTRUN' for r in results):
-            print('No checks failed, but some checks did not run.', file=file)
-        elif results:
-            print('All selected checks passed.', file=file)
-        else:
+        for r in results:
+            subject = f'witness `{r.property}`' if r.property_kind == 'witness' else f'`{r.property}`'
+            check = r.check
+            if r.fault:
+                check = f'{check}, fault `{r.fault}`'
+                if r.verdict.status in {'PASS', 'FAIL'}:
+                    check += ' caught' if r.verdict.status == 'PASS' else ' not caught'
+            detail = ' '.join(r.verdict.detail.split())
+            print(f'- `{r.model}` / {subject} ({check}): **{r.verdict.status}** — {detail}', file=file)
+        if not results:
             print('No models selected.', file=file)
 
 
@@ -909,7 +929,10 @@ class Runner:
             tree = Path(scratch)
             paths = [model['dir'], *model['code'], *(i['path'] for i in model['inputs'])]
             if go:
-                paths.extend(t['module'] for t in model.get('go_tests', []))
+                modules = sorted({t['module'] for t in model.get('go_tests', [])})
+                paths.extend(modules)
+                for module in modules:
+                    paths.extend(go_module_replacements(self.root, module))
                 if model['kind'] == 'quint':
                     paths.append(TOOL_ROWS)  # The replay harness finds the scratch root and pins here.
             if fault:

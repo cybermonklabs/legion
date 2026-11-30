@@ -5,7 +5,7 @@
       "id": "fixture",
       "kind": "quint",
       "dir": "tests/models/fixture",
-      "code": ["packages/envoy/internal/modelreplay/fixturelock/lock.go"],
+      "code": ["packages/envoy/modelreplay/fixturelock/lock.go"],
       "quint": { "main": "fixture.qnt", "module": "fixture", "tests": ["fixture.qnt"] },
       "properties": [
         { "name": "mutex", "kind": "hold" },
@@ -16,7 +16,7 @@
         {
           "name": "replay",
           "module": "packages/envoy",
-          "package": "./internal/modelreplay/fixturelock",
+          "package": "./modelreplay/fixturelock",
           "run": "^TestTheLockAgreesWithTheFixtureModel$"
         }
       ],

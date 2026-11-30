@@ -20,6 +20,9 @@ GATE = harness("check_ci_filters_test", "Test the CI filter check", f"{SCRIPTS}/
     (f"{SCRIPTS}/ci_ts_programs.py", "the converter's filters step imports it for each filter's listed trees"),
     (".github/ci-gates/*.py", "the derived function's import of ci_job_reads.py loads every gate file"),
     ("tests/models/manifest.json", "the import of ci_job_reads.py loads the formal-models gate, which reads the manifest"),
+    ("tests/models/models.py", "the formal-models gate reads local Go replacements with the model runner"),
+    (f"{SCRIPTS}/go-test-step-expansion.py", "the harness expands the formal-models step into manifest Go checks"),
+    (".github/workflows/ci-job-formal-models.yaml", "the harness reads the formal-models step before expanding it"),
     (".github/workflows/ci-job-typecheck.yaml", "check-ci-filters.test.sh runs its darwin vet step's own run text "
                                                 "over a module with a negated tag"),
     (FORCED_ORDER, "check-ci-filters.test.sh reads its go flags, which must pass -tags odatrace, the one name "

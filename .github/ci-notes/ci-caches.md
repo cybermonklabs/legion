@@ -75,7 +75,7 @@ nothing.
 Nine Go families, each one a restore step of ci.yaml's run names, keyed on the runner's
 architecture and on the Go version the family's own module installs (go-envoy-infra on the hash
 of its module files too, for the reason its job gives): go-notices (lint's notices step),
-go-daemon (typecheck, daemon-go, plugin-pack, step-models-chain and pi-legion), go-envoy
+go-daemon (typecheck, daemon-go, plugin-pack, step-models-chain, pi-legion and formal-models), go-envoy
 (envoy-go-build, envoy-go-checks, listener-server-change, envoy-e2e-local, envoy-session-stall
 and envoy-refill, and the embedder job of .github/workflows/dispatch-browser.yaml), go-envoy-test
 (envoy-go,
@@ -105,13 +105,12 @@ compiled them: an entry an x86_64 runner filled gives an arm64 job its modules a
 objects. So each family is filled on every architecture one of its readers runs on, one matrix
 leg per runner: go-notices and go-envoy-race on ubuntu-24.04-arm alone, where lint and the race
 lane run; go-daemon, go-envoy, go-envoy-test and go-envoy-infra on ubuntu-24.04-arm and on
-ubuntu-24.04 both, since each has a reader on each (typecheck and the envoy lanes but one on the
+ubuntu-24.04 both, since each has a reader on each (typecheck, formal-models and the envoy lanes but one on the
 first; daemon-go, plugin-pack, step-models-chain, pi-legion, envoy-go-build, envoy-go-checks,
 envoy-go-claim-model, the browser lane, the two-build jobs and the release builds on the second);
 and go-envoy-smoke, go-envoy-darwin-vet and go-browser-binaries on ubuntu-24.04 alone, where
-envoy-smoke, envoy-go-build and the binaries job run. A leg builds what that
-runner's readers build and no more: go-daemon's arm64 reader is typecheck alone, so its arm64 leg
-runs typecheck's vet and leaves the test and race builds to the x86_64 leg.
+envoy-smoke, envoy-go-build and the binaries job run. The arm64 go-daemon fill runs typecheck's vet.
+Formal-models restores its modules and any objects its own Go builds can reuse.
 
 go-notices carries the architecture before the OS (go-notices-<arch>-<os>-go<version>) and the
 other eight after it: the go-notices entry holds go-licenses, a program lint's notices step runs,
@@ -165,15 +164,16 @@ says) and builds from nothing.
 ## What the go-daemon fill builds on each leg
 
 go-daemon keys on packages/daemon/go.mod's Go: ci.yaml's typecheck, daemon-go, plugin-pack,
-step-models-chain and pi-legion set Go up from it. One leg per runner, because typecheck runs on
-ubuntu-24.04-arm and the other four on ubuntu-24.04, and the key carries the runner's
-architecture. Each leg builds what its runner's readers build: typecheck's vet on both, and the
-test and race builds on the x86_64 leg alone, since no job that reads the arm64 entry runs them.
+step-models-chain, pi-legion and formal-models set Go up from it. The key carries the runner's architecture.
+Typecheck and formal-models read the arm64 entry. The other four jobs read the x86_64 entry.
+Both legs run typecheck's vet. Only the x86_64 leg warms daemon-go's plain and race test builds.
 Each push fills it again from its newest
 entry (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family).
 
-What typecheck builds is the vet behind the e2e tag. It is the one build of this family an arm64 job
-makes (.github/workflows/ci-job-typecheck.yaml), so both legs run it. typecheck's darwin vet is the
+The daemon leg's arm64 build is typecheck's vet with the e2e tag (.github/workflows/ci-job-typecheck.yaml).
+It does not prebuild the NATS executable or the formal-models test binaries.
+Formal-models can still reuse modules and build objects.
+Typecheck's darwin vet is the
 one build left out: its darwin objects, about 1.65 GB of build cache on a devbox, would ride in an
 entry every job that restores go-daemon downloads, and the step builds them in about two minutes
 (run 43990864191).

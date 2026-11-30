@@ -882,7 +882,10 @@ that run the tests: the chat client and the router.
 
 The gate reads the manifest for each model's directory, modelled code, patches, fixed inputs and Go test packages.
 Go's computed test closures add imported code and test fixtures.
-The gate also covers the runner, its unit tests, the pinned installers, the Lean toolchain pin and test event upload.
+The gate also covers local Go module replacements that the runner copies into its scratch tree.
+It covers the daemon's Go and NATS pins and the script that checks the Postgres service.
+The NATS step builds an external module, so its exact script pin declares no local Go closure.
+The gate covers the runner, its unit tests, the pinned installers, the Lean toolchain pin and test event upload.
 This job has no `full-ci` term: every pull request push that selects it runs the CI bounds.
 
 ## envoy_smoke: Every file packages/envoy/docker/Dockerfile builds from
@@ -3617,11 +3620,16 @@ empty or refused list fails the step instead of running -run "", which matches e
 The job tests the model command and runs the fixed-seed fixture simulation with the same arguments as a pod.
 Then it runs the changed models at the CI bounds, using [the router's base](#the-commit-a-change-is-measured-against): the first parent of the checked-out commit, which the base script fetches.
 A dispatched run runs every model.
-The runner also selects a model when a change touches a package of the Go test's own module that its test binary compiles (`go list -deps -test`), so changing an imported package selects its model.
-If `go list` cannot say, the runner prints why and selects that model.
+The runner selects a model when a change touches its Go tests' local module replacements or an imported package (`go list -deps -test`).
+If the Go tools cannot determine these reads, the runner prints why and selects that model.
 Quint models run their simulations and exhaustive TLC checks, and Lean models build their proofs and check the axioms.
 The job also checks witnesses, planted faults one at a time, and each model's Go comparisons.
-The event artifact retains the individual verdicts and the summary lists failures.
+The event artifact and the step summary retain every verdict, including passes and checks that did not run.
+
+Daemon Go replay tests use the same PostgreSQL 16 service as daemon-go.
+The job starts a loopback NATS server with JetStream at the version in the daemon's module file and waits for its monitoring endpoint.
+It passes the three fixture URLs to the replay tests.
+The job restores the arm64 `go-daemon` build and module cache filled on main and does not save it.
 
 At CI depth, the airlock fuzzes for 120 seconds to limit how long the required check holds the merge queue.
 The separate deep run fuzzes for 1,800 seconds and is the only caller mode that restores and saves the fuzz corpus.

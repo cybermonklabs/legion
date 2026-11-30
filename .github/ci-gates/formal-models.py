@@ -1,10 +1,34 @@
 # The model manifest supplies the job's model inputs and Go test packages.
+import runpy
+
 job = "formal-models"
 manifest = "tests/models/manifest.json"
 command = "tests/models/models.py"
 models = targets(manifest, "models")
 model_run = at(job, "Run the formal models")
 fixture_run = at(job, "Run the fixture simulation as in a pod")
+nats_step = "Start the pinned NATS server"
+replacements_of = runpy.run_path(command)["go_module_replacements"]
+modules = sorted({test["module"] for model in models for test in model.get("go_tests", [])})
+
+# `go run module@version` builds an external package, independent of this tree's Go sources.
+# Pin the shell step without a local Go closure. The daemon module file supplies the version.
+nats_script = """\
+module=github.com/nats-io/nats-server/v2
+module_json=$(go mod edit -json packages/daemon/go.mod)
+version=$(jq -er --arg module "$module" '.Require[] | select(.Path == $module) | .Version' <<< "$module_json")
+go run "$module@$version" -a 127.0.0.1 -js -p 14222 -m 18222 -sd "$RUNNER_TEMP/nats" > "$RUNNER_TEMP/nats.log" 2>&1 &
+pid=$!
+for ((attempt = 0; attempt < 120; attempt++)); do
+  if curl --fail --silent --max-time 1 http://127.0.0.1:18222/healthz >/dev/null; then
+    exit 0
+  fi
+  kill -0 "$pid" 2>/dev/null || break
+  sleep 1
+done
+cat "$RUNNER_TEMP/nats.log"
+echo "::error::The pinned NATS server did not become ready"
+exit 1"""
 
 
 def tree_or_file(path):
@@ -16,7 +40,7 @@ GATE = gate("formal_models", job, runs=[
                f"{model_run}; {fixture_run} uses the same command but skips the Go stage",
                test["module"], [test["package"]], env={"GOWORK": "off", "GOOS": "linux", "GOARCH": "arm64"})
     for model in models for test in model.get("go_tests", [])
-], reads=reads(
+], exact=[pinned_step(job, nats_step, ".", nats_script, [])], reads=reads(
     (manifest, f"{model_run} reads the model manifest"),
     (command, model_run),
     ("tests/models/models_test.py", at(job, "Test the models command")),
@@ -24,6 +48,7 @@ GATE = gate("formal_models", job, runs=[
     (".github/actions/install-elan/**", at(job, "./.github/actions/install-elan")),
     (".github/scripts/edited-migrations-base.sh", f"{model_run} finds the router's base commit through it"),
     (".github/scripts/fetch-depth-if-shallow.sh", "`.github/scripts/edited-migrations-base.sh` uses it to fetch the base commit"),
+    (f"{DAEMON}/go.mod", f"{at(job, nats_step)} reads the nats-server version"),
     (".github/workflows/formal-models-deep.yaml", "the scheduled caller selects this job's deeper bounds"),
     (".github/ci-tools.yaml", "`.github/actions/install-model-tools/install.sh#ci_tools_fetch` reads the pinned model tool rows"),
     (".github/scripts/ci-tools.sh", "`.github/actions/install-model-tools/install.sh#ci_tools_fetch` uses the shared fetch helper"),
@@ -40,4 +65,8 @@ GATE = gate("formal_models", job, runs=[
         ("axioms script", [model["lean"]["axioms_script"]] if model["kind"] == "lean" else []),
     )
     for path in paths
-)) + setup_go(job, f"{ENVOY}/go.mod") + go_test_events(job))
+)) + reads(*(
+    (f"{path}/**", f"{model_run} copies {module}'s local Go replacement")
+    for module in modules for path in sorted(replacements_of(Path.cwd(), module))
+)) + service_settings_reads(job, step="Check the Postgres service settings")
+   + setup_go(job, f"{DAEMON}/go.mod") + go_test_events(job))

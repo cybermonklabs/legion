@@ -102,9 +102,10 @@ The Lean stages are `build`, `axioms`, `go-tests` and `fuzz`.
 The `sim` depth runs only Quint simulation with the requested seed and sample count.
 If `--steps` is absent, `sim` uses the model's `ci` simulation step count or Quint's default of 20.
 `--changed-since` selects models from the diff between the given revision and `HEAD`.
+Go checks also select the model when an import or a local module replacement changes.
 A change to the manifest, runner, tool pins, fetch helper or installer selects every model.
 `--report` writes model verdicts and Go events in `go test -json` format.
-`--summary` writes Markdown that names each failed model and property, each missed fault and each unreached witness.
+`--summary` writes a Markdown line for each check, including its model, property or witness, any planted fault, and the verdict.
 
 | Exit | Meaning |
 | --- | --- |
@@ -118,16 +119,21 @@ A Go package that cannot build and a selected top-level Go test that skips or do
 
 ## Replay a Quint model against Go
 
-Use [`modelreplay.Quint`](../../packages/envoy/internal/modelreplay/quint.go) to generate Informal Trace Format (ITF) traces with a fixed seed and explicit bounds.
+Use [`modelreplay.Quint`](../../packages/envoy/modelreplay/quint.go) from `github.com/sjawhar/envoy/modelreplay` to generate Informal Trace Format (ITF) traces with a fixed seed and explicit bounds.
 The helper fails the test if Quint or its pinned evaluator is missing, or if it cannot read the generated traces.
 Use `modelreplay.Replay` with an adapter that applies each recorded action and compares Go with the resulting model state.
 The adapter can read the state index, action, nondeterministic picks and decoded model variables.
 Replay stops at the first adapter error and reports the state index and action.
 Traces only contain actions the model took, so check refused actions separately if Go could allow more transitions than the model.
-The [lock test](../../packages/envoy/internal/modelreplay/fixturelock/lock_test.go) shows both comparisons.
+The [lock test](../../packages/envoy/modelreplay/fixturelock/lock_test.go) shows both comparisons.
 
 Declare repository files the test reads with `//ci:reads` comments after the package clause.
 In the manifest, name the Go check under `go_tests` and refer to it from a `hold` property's `go_test` field.
+For a daemon replay, name the test `Test<Model>ModelAgreesWithTheCode` and use an exact `^Test…$` pattern in the manifest.
+Add its name to `MODEL_REPLAY_TESTS` in `.github/scripts/ci_job_reads.py`.
+Update both daemon-go `-skip` patterns to match the patterns that list derives.
+Only `formal-models` runs the replay.
+The runner copies the test's module and its repository-local `replace` targets before building with `GOWORK=off`.
 Run just the Go check with `python3 tests/models/models.py run <model> --depth ci --stage go-tests`.
 
 ## Tools and Java

@@ -5,6 +5,7 @@ from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from copy import deepcopy
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import tempfile
@@ -94,6 +95,40 @@ class ManifestTest(unittest.TestCase):
             {'name': 'replay', 'module': self.fixture, 'package': '.', 'run': '^TestReplay$'}
         ]
         self.assert_refused('go_tests', 'each Go test must be named by a property')
+
+    def test_a_daemon_go_test_builds_in_the_scratch_tree(self):
+        daemon, envoy = 'packages/daemon', 'packages/envoy'
+        package = self.root / daemon / 'checks'
+        package.mkdir(parents=True)
+        (self.root / envoy).mkdir()
+        (self.root / daemon / 'go.mod').write_text(
+            'module example.com/daemon\n\ngo 1.18\n\nrequire example.com/envoy v0.0.0\n'
+            'replace example.com/envoy => ../envoy\n'
+            'replace example.com/unused => example.com/other v1.0.0\n')
+        (self.root / envoy / 'go.mod').write_text('module example.com/envoy\n\ngo 1.18\n')
+        (self.root / envoy / 'envoy.go').write_text('package envoy\n\nconst Ready = true\n')
+        (package / 'replay_test.go').write_text(
+            'package checks\n\nimport ("testing"; "example.com/envoy")\n'
+            'func TestFixtureModelAgreesWithTheCode(t *testing.T) {\n'
+            '  if !envoy.Ready { t.Fatal("replacement was not available") }\n'
+            '}\n')
+        test = {'name': 'replay', 'module': daemon, 'package': './checks',
+                'run': '^TestFixtureModelAgreesWithTheCode$'}
+        self.model['go_tests'] = [test]
+        self.model['properties'].append({'name': 'replay', 'kind': 'hold', 'go_test': 'replay'})
+        self.assertEqual(self.validate(), (0, ''))
+
+        tools = {'QUINT': '/test/quint', 'QUINT_VERSION': '0.35.0', 'QUINT_EVALUATOR_VERSION': '0.8.0'}
+        args = ['run', 'fixture', '--depth', 'ci', '--stage', 'go-tests', '--property', 'replay']
+        with patch.dict(os.environ, GOMAXPROCS='1', GOFLAGS='-p=1', GOPROXY='off'):
+            self.assertIn(envoy, models.paths_of(self.model, self.root))
+            self.assertIn(envoy, models.go_test_dirs(self.root, test))
+            with patch.object(models, 'go_test_dirs', return_value=set()):
+                self.assertEqual(models.select_changed([self.model], [f'{envoy}/new-file'], self.root), [self.model])
+            with patch.object(models, 'install_tools', return_value=tools), redirect_stdout(io.StringIO()) as stdout:
+                self.assertEqual(models.main(args, root=self.root), 0, stdout.getvalue())
+        self.assertIn('PASS fixture replay go-tests: Go tests passed: TestFixtureModelAgreesWithTheCode',
+                      stdout.getvalue())
 
     def test_missing_directory_names_dir(self):
         self.model['dir'] = 'tests/models/missing'
@@ -698,19 +733,47 @@ class ReportTest(unittest.TestCase):
         self.assertIn('`fixture` / `mutex` (simulate, fault `unguarded` not caught)', lines[2])
         self.assertIn('`fixture` / witness `bothEntered` (simulate)', lines[3])
 
+    def test_the_summary_names_each_verdict(self):
+        rows = [
+            models.Result('fixture', 'mutex', 'simulate', models.Verdict('PASS', 'invariant holds'), 'quint'),
+            models.Result('fixture', 'bothEntered', 'simulate', models.Verdict('FAIL', 'no trace reached'),
+                          'quint', property_kind='witness'),
+            models.Result('fixture', 'mutex', 'exhaustive', models.Verdict('NOTRUN', 'Java is disabled'), 'tlc'),
+            models.Result('airlock', 'lockAgrees', 'go-tests', models.Verdict('NORESULT', 'build failed'), 'Go'),
+            models.Result('fixture', 'mutex', 'simulate', models.Verdict('PASS', 'counterexample found\nseed 1'),
+                          'quint', fault='unguarded'),
+            models.Result('fixture', 'mutex', 'exhaustive', models.Verdict('NOTRUN', 'Java is disabled'),
+                          'tlc', fault='unguarded'),
+        ]
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / 'summary.md'
+            models.write_summary(path, rows)
+            self.assertEqual(path.read_text().splitlines(), [
+                '## Formal models', '',
+                '- `fixture` / `mutex` (simulate): **PASS** — invariant holds',
+                '- `fixture` / witness `bothEntered` (simulate): **FAIL** — no trace reached',
+                '- `fixture` / `mutex` (exhaustive): **NOTRUN** — Java is disabled',
+                '- `airlock` / `lockAgrees` (go-tests): **NORESULT** — build failed',
+                '- `fixture` / `mutex` (simulate, fault `unguarded` caught): **PASS** — counterexample found seed 1',
+                '- `fixture` / `mutex` (exhaustive, fault `unguarded`): **NOTRUN** — Java is disabled',
+            ])
+
 
 class ChangedSinceTest(unittest.TestCase):
     def setUp(self):
         data = json.loads((models.ROOT / models.MANIFEST).read_text())
         self.catalog = {m['id']: m for m in data['models']}
         compiled = {
-            './internal/modelreplay/fixturelock': {'packages/envoy/internal/modelreplay',
-                                                   'packages/envoy/internal/modelreplay/fixturelock'},
+            './modelreplay/fixturelock': {'packages/envoy/modelreplay',
+                                          'packages/envoy/modelreplay/fixturelock'},
             './checks': {'products/app/checks', 'products/app/library'},
         }
         mock = patch.object(models, 'go_test_dirs', side_effect=lambda root, test: compiled[test['package']])
         mock.start()
         self.addCleanup(mock.stop)
+        replacements = patch.object(models, 'go_module_replacements', return_value=set())
+        replacements.start()
+        self.addCleanup(replacements.stop)
 
     def test_run_selects_the_touched_model(self):
         args = models.arguments(['run', '--all', '--depth', 'ci', '--changed-since', 'base'])

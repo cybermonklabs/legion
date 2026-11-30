@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   The spec files take a second runner beside `go`: `models`, whose selector names a model and one of its properties (`<model id> <property>`), for the formal models that `tests/models/manifest.json` lists and `tests/models/models.py` runs. Its report is a `go test -json` report with one test per property, package `models:<model id>`, which `ReadGoTestJSON` reads as it reads any other. `spec-check tree` refuses a `models` check whose selector names a model or a property that the repository's manifest does not hold, and names the selector; a tree with no `models` check reads no manifest.
-  `internal/modelreplay` replays a model's ITF traces, as `quint run --mbt --out-itf` writes them, against Go code: it refuses an empty trace and one it cannot read, fails a test at the first state where the code and the model differ with the state's number and action, and fails, never skips, a test that runs where the pinned Quint is absent.
+  `github.com/sjawhar/envoy/modelreplay` replays a model's ITF traces, as `quint run --mbt --out-itf` writes them, against Go code: it refuses an empty trace and one it cannot read, fails a test at the first state where the code and the model differ with the state's number and action, and fails, never skips, a test that runs where the pinned Quint is absent.
 time: 2026-11-29T10:08:50Z
 custom:
   Issue: formal-models-runner
