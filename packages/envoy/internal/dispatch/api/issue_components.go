@@ -174,7 +174,7 @@ var issueComponentsTerms = issueComponentsTermsWith(issueComponentsWalk, false)
 //     issueRowStatementAtCut through issueComponentsTermsAtCut) takes it for the reason below. The
 //     read of several issues (issueRowsStatement), the architecture tree and the delivery
 //     timeline's issue facts sort many keys, so that reason does not cover them: they keep the
-//     collated form because this change did not measure them and left them as they were.
+//     collated form, and the byte order is unmeasured on them.
 //   - byteOrder true, the byte-order form, which the listing's statements take (issueListingQuery:
 //     every listing of /api/v1 and /api/v2, pinned or not, paged or not, and at a cut): comp_owner
 //     sorts the keys in byte order (collate "C"), comp_members groups the members of those owners
@@ -185,14 +185,13 @@ var issueComponentsTerms = issueComponentsTermsWith(issueComponentsWalk, false)
 // The answers are the same because the database's collation is deterministic: two keys are equal
 // under it exactly when their bytes are, so each subject's rows of the walk, and so its owner, are
 // the same in either order, and each array still sorts its ids under the collation (`order by
-// m.component_id`). What the order changes is the cost of the sorts. Under production's collation
-// (en_US.UTF8) every comparison of two keys goes through the collation, and those sorts spent about
-// 75 ms of a priority's whole list. Measured in production on 2026-11-30 under both plans, with the
-// same answers, the byte order made the whole list and the open list 20 to 28 ms faster at p50 and
-// the page of 50 no slower, and made the issue read about 1 ms slower: for one issue its plan reads
-// issue_components and issue_component_members whole, where the collated form probes
-// issue_components_pkey, and one issue's few keys gain nothing from cheaper comparisons. So the
-// listing alone takes the byte order (dispatch://INFRA-5609).
+// m.component_id`). What the order changes is the cost of the sorts: under a collation such as
+// en_US every comparison of two keys goes through the collation, and in byte order it compares
+// bytes. The listing's many keys gain from that, so its whole and open lists answer faster under
+// both plans, and its page of 50 no slower. One issue's few keys gain nothing, and for one issue
+// the byte-order form's plan reads issue_components and issue_component_members whole, where the
+// collated form probes issue_components_pkey, so the issue read is slower in it. So the listing
+// alone takes the byte order.
 func issueComponentsTermsWith(chain string, byteOrder bool) string {
 	if !byteOrder {
 		return issueComponentsOwnerTerms(chain, false) + `, comp as (
@@ -204,6 +203,9 @@ func issueComponentsTermsWith(chain string, byteOrder bool) string {
 		group by o.key, o.owner_key, o.mode, o.reason
 	)`
 	}
+	// cm.owner_key carries collate "C" and o.owner_key the database's default collation. Of two
+	// implicit collations Postgres takes the one that is not the default, and only two different
+	// non-default ones conflict, so the join is valid and compares bytes.
 	return issueComponentsOwnerTerms(chain, true) + `, comp_members as (
 		select m.issue_key collate "C" as owner_key,
 		       ` + issueComponentsMemberArrays + `

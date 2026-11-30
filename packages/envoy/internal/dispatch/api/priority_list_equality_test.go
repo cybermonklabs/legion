@@ -126,11 +126,24 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswers(t *testing.T) {
 // explicit: with one to three of the model's components, but every thirty-fifth with none of
 // them, and every fifteenth with a component a re-import retired besides, an `unknown` id. Two of
 // the ids, web-ui and webapp, sort one way in byte order and the other way under a collation that
-// weighs punctuation last, such as glibc's en_US (CI's and production's), so there an array sorted
-// in the wrong order shows. It vacuums and analyzes the five tables it writes, which seedListCorpus
-// settled empty, as settleSpeedCorpus does every table.
+// weighs punctuation last, such as glibc's en_US (CI's and production's), so an array sorted in the
+// wrong order shows. It first reads how the corpus's database sorts the pair, and fails, naming the
+// server's collation, where webapp does not sort first: there the pair cannot show an array sorted
+// in byte order. It vacuums and analyzes the five tables it writes, which seedListCorpus settled
+// empty, as settleSpeedCorpus does every table.
 func attachListCorpusComponents(t *testing.T, corpus listCorpus) {
 	t.Helper()
+	var weighsPunctuationLast bool
+	var collate, provider string
+	if err := corpus.database.Pool.QueryRow(context.Background(), `
+		select 'webapp' < 'web-ui', datcollate::text, datlocprovider::text
+		from pg_database where datname = current_database()`).Scan(&weighsPunctuationLast, &collate, &provider); err != nil {
+		t.Fatalf("read how the corpus's database sorts web-ui and webapp: %v", err)
+	}
+	if !weighsPunctuationLast {
+		t.Fatalf("the corpus's database (datcollate %s, datlocprovider %s) sorts web-ui before webapp, as byte order does, so the pair cannot show an array sorted in byte order", collate, provider)
+	}
+	t.Logf("the corpus's database (datcollate %s, datlocprovider %s) sorts webapp before web-ui, and byte order the other way", collate, provider)
 	for _, statement := range []string{
 		`insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
 			select key, 1, 'acme/' || lower(key), 'main', 1, '{"kind":"system","id":"test"}'::jsonb from projects`,

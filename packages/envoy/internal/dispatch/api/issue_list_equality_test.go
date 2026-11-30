@@ -220,8 +220,8 @@ func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 }
 
 // The four listing statements as main wrote them at 8d354c25, the commit the byte order of the
-// listing's component terms (issueComponentsTermsWith, dispatch://INFRA-5609) is built on: the
-// unpaged text (listIssuesQuery), the paged one (listIssuesPageQuery) and the pinned forms of both
+// listing's component terms (issueComponentsTermsWith) is built on: the unpaged text
+// (listIssuesQuery), the paged one (listIssuesPageQuery) and the pinned forms of both
 // (listPinnedIssuesQuery, listPinnedIssuesPageQuery), each the package's own text at that commit
 // letter for letter (sha256 ac30557e…, 095059c5…, 1222b3a0… and 29101349…), frozen in testdata so
 // no change to the package moves them. They take the arguments today's texts take: $1 to $17, the
@@ -264,16 +264,11 @@ func mainListingText(t *testing.T, sent string) string {
 // held to main's text's answer byte for byte (compareWithMergeBase), and the statement it sent and
 // main's text of the same statement (mainListingText) are each read with the arguments it sent,
 // under the plan made for them and under the generic plan (countSpeedStatement): today's may read
-// no more shared buffers than main's. Each count is the fewest of six reads of one plan, so it
-// repeats exactly while the plan does, and every shape read at most 0.95 times main's buffers when
-// the bound was set (build Job infra-5609-r4-proof-t9kdf, 2026-11-28), so the bound is main's count
-// itself with no allowance. Main's text was f04675be's then; it is 8d354c25's since the listing's
-// component terms took the byte order, and the corpus carries the attachments since then, so the
-// reads of the byte-order terms are counted against those of main's collated terms. It was written
-// against a variant of INFRA-5609 that read each matched issue back by its address, a buffer for
-// each, and did not land: it read production's unfiltered page of 50 at 3.3 times main's buffers
-// (17,754 against 5,421). The shapes are the dashboard's pages (every issue, the open ones, one
-// project's), the unpaged list of open issues, and the three a priority's page sends.
+// no more shared buffers than main's, so the byte-order component terms are counted against main's
+// collated terms over the attachments. Each count is the fewest of six reads of one plan, so it
+// repeats exactly while the plan does, and the bound is main's count itself with no allowance. The
+// shapes are the dashboard's pages (every issue, the open ones, one project's), the unpaged list of
+// open issues, and the three a priority's page sends.
 func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 	t.Parallel()
 	corpus := seedListCorpus(t)
