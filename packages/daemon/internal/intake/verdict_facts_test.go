@@ -92,10 +92,10 @@ func reviewInState(t *testing.T, id, state string) []byte {
 }
 
 // On a repository the daemon writes legion-verdict on (ConsumerSpec.VerdictRepositories), a pull
-// request no recorded issue owns is a fact: its sighting, and each review of it, an approval's
-// author read for write access as a request for changes' is, since a person's approval is that
-// head's verdict. A checks settlement of it is still acknowledged with no transaction, as every
-// pull request event of a repository no verdict entry names is.
+// request no recorded issue owns is a fact: its sighting, a fork's on an issue's branch among them,
+// and each review of it, an approval's author read for write access as a request for changes' is,
+// since a person's approval is that head's verdict. A checks settlement of it is still acknowledged
+// with no transaction, as every pull request event of a repository no verdict entry names is.
 func TestLegionVerdictAnOutsidePullRequestIsAFactOnAVerdictRepositoryAlone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -126,6 +126,17 @@ func TestLegionVerdictAnOutsidePullRequestIsAFactOnAVerdictRepositoryAlone(t *te
 		}
 		return other
 	}
+	// A fork's pull request on LEGION-208's branch: the captured event with another head_repo,
+	// under an event id of its own, so it is no copy of the same event on another branch.
+	forkOnIssueBranch := func(name string) []byte {
+		t.Helper()
+		data := capturedGitHubEnvelope(t, name)
+		fork := bytes.ReplaceAll(data, []byte(`\"head_repo\":\"sjawhar/legion\"`), []byte(`\"head_repo\":\"contributor/legion\"`))
+		if bytes.Equal(fork, data) {
+			t.Fatalf("%s names no head repository to replace", name)
+		}
+		return bytes.ReplaceAll(fork, []byte("task315-"), []byte("fork-task315-"))
+	}
 	const (
 		prSubject     = "notifications.github.sjawhar.legion.pr.42"
 		reviewSubject = "notifications.github.sjawhar.legion.pr.42.review"
@@ -141,6 +152,7 @@ func TestLegionVerdictAnOutsidePullRequestIsAFactOnAVerdictRepositoryAlone(t *te
 		stop := startConsume(t, js, spec, pool, recorder)
 		defer stop()
 		assertAcknowledgedThrough(t, stream, githubConsumerName(spec.Project), publish(t, js, prSubject, onOtherBranch("pr-opened.json")))
+		assertAcknowledgedThrough(t, stream, githubConsumerName(spec.Project), publish(t, js, prSubject, forkOnIssueBranch("pr-opened.json")))
 		assertAcknowledgedThrough(t, stream, githubConsumerName(spec.Project), publish(t, js, reviewSubject, reviewInState(t, "70", "approved")))
 		if facts, reads := seen(); len(facts) != 0 || len(reads) != 0 {
 			t.Fatalf("applied %#v and read the permission of %v, want nothing of an outside pull request there", facts, reads)
@@ -157,6 +169,7 @@ func TestLegionVerdictAnOutsidePullRequestIsAFactOnAVerdictRepositoryAlone(t *te
 			body    []byte
 		}{
 			{prSubject, onOtherBranch("pr-synchronized.json")},
+			{prSubject, forkOnIssueBranch("pr-synchronized.json")},
 			{reviewSubject, reviewInState(t, "71", "approved")},
 			{reviewSubject, reviewInState(t, "72", "changes_requested")},
 			{reviewSubject, reviewInState(t, "73", "commented")},
@@ -165,16 +178,19 @@ func TestLegionVerdictAnOutsidePullRequestIsAFactOnAVerdictRepositoryAlone(t *te
 			assertAcknowledgedThrough(t, stream, githubConsumerName(spec.Project), publish(t, js, event.subject, event.body))
 		}
 		facts, reads := seen()
-		if len(facts) != 4 {
-			t.Fatalf("applied %#v, want the sighting and the three reviews, and no checks settlement", facts)
+		if len(facts) != 5 {
+			t.Fatalf("applied %#v, want the two sightings and the three reviews, and no checks settlement", facts)
 		}
-		if sighting, ok := facts[0].(OutsidePullRequest); !ok || sighting.Repo != "sjawhar/legion" || sighting.Number != 42 || sighting.Branch != "dependabot/go_modules/x" || sighting.HeadSHA == "" {
+		if sighting, ok := facts[0].(OutsidePullRequest); !ok || sighting.Repo != "sjawhar/legion" || sighting.Number != 42 || sighting.Branch != "dependabot/go_modules/x" || sighting.HeadSHA == "" || sighting.Fork {
 			t.Fatalf("the first fact = %#v, want the outside pull request at its head", facts[0])
 		}
+		if sighting, ok := facts[1].(OutsidePullRequest); !ok || sighting.Number != 42 || sighting.Branch != "legion/LEGION-208" || sighting.HeadSHA != "head-captured" || !sighting.Fork {
+			t.Fatalf("the second fact = %#v, want the fork's pull request on the issue's branch at its head", facts[1])
+		}
 		for i, state := range []string{"approved", "changes_requested", "commented"} {
-			review, ok := facts[i+1].(OutsideReview)
+			review, ok := facts[i+2].(OutsideReview)
 			if !ok || review.State != state || review.Number != 42 {
-				t.Fatalf("fact %d = %#v, want the outside review in state %s", i+1, facts[i+1], state)
+				t.Fatalf("fact %d = %#v, want the outside review in state %s", i+2, facts[i+2], state)
 			}
 			if want := state != "commented"; review.AuthorCanWrite != want {
 				t.Fatalf("the %s review's AuthorCanWrite = %v, want %v", state, review.AuthorCanWrite, want)

@@ -102,10 +102,12 @@ func headConclusion(at []verdictDecision) verdict.Conclusion {
 // (verdictTarget.pulls), and its write reads nothing of GitHub for it. Any other write reads
 // GitHub's list of the commit's pull requests once (GET /commits/{sha}/pulls), with the implement
 // App's read token. That list leaves out every fork's, so the forks at head are the outside pull
-// requests the record holds there (store.OutsidePullRequestsAtTx), which every webhook sighting,
-// every read of a pull request no record held (decideVerdict) and each pass of the sweep
-// (recordSwept) record with whether their head is a fork's. A target that is none of them, where
-// there is any, is no pull request at head. A failed read of GitHub is a gitHubReadError.
+// requests the record holds there (store.OutsidePullRequestsAtTx), which every webhook sighting, a
+// fork's on a legion/<KEY> branch among them (decodePullRequest in intake), every read of a pull
+// request no record held (decideVerdict) and each pass of the sweep (recordSwept) record with
+// whether their head is a fork's. A fork whose sighting at head was lost is one of them from the
+// sweep's next pass. A target that is none of them, where there is any, is no pull request at
+// head. A failed read of GitHub is a gitHubReadError.
 func (w *workflowRuntime) pullRequestsAt(ctx context.Context, target verdictTarget, head string) (numbers []int, own bool, err error) {
 	if target.pulls != "" {
 		for _, number := range strings.Split(target.pulls, ",") {
@@ -210,11 +212,11 @@ const currentHead = ""
 // verdict stands at: this daemon holds no step of that issue (otherProjectsHead). Every other pull
 // request is an outside one, decided from its reviews and, where the entry takes them, its side
 // reviewer's verdict (outsideInputs). A pull request no record holds yet - one opened before the
-// daemon heard its repository, or a fork's - is read from GitHub once (GET /pulls/{number}): one
-// GitHub shows closed merges nothing and has no verdict; a Legion head (claim.LegionHead) holds no
-// verdict here, of this project's issue since no record holds it and of another project's as
-// above; and any other is recorded as an outside pull request at the head GitHub shows and decided
-// as one.
+// daemon heard its repository, or one whose sighting was lost - is read from GitHub once (GET
+// /pulls/{number}): one GitHub shows closed merges nothing and has no verdict; a Legion head
+// (claim.LegionHead) holds no verdict here, of this project's issue since no record holds it and of
+// another project's as above; and any other is recorded as an outside pull request at the head
+// GitHub shows and decided as one.
 func (w *workflowRuntime) decideVerdict(ctx context.Context, entry config.VerdictRepository, repository ghrepo.Repository, number int, head string) (verdictDecision, error) {
 	decided, known, err := w.decideRecorded(ctx, entry, repository, number, head)
 	if err != nil || known {

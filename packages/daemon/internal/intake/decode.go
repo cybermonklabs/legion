@@ -46,14 +46,16 @@ type decodedMessage struct {
 	// (consumeMessage).
 	UnnamedGroup *unnamedGroup
 	// ForeignHead is a pull-request event of a heard repository on an issue's branch whose
-	// head_repo names another repository, or none (decodePullRequest sets it). Fact is nil when it
-	// is set, and the consumer logs the drop (consumeMessage).
+	// head_repo names another repository, or none (decodePullRequest sets it). It is no issue's
+	// fact: Fact is the fork's sighting (OutsidePullRequest) where the event gives one, nil
+	// otherwise, and the consumer logs that the event is no issue's (consumeMessage).
 	ForeignHead *foreignHead
 }
 
-// foreignHead is what a dropped pull-request event on an issue's branch gives of itself: the
-// branch, and the head repository it names, "" where it names none (GitHub sends null once a fork
-// is deleted, and a listener before legion-envoy-v29.1.0 sends no head_repo at all).
+// foreignHead is what a pull-request event on an issue's branch whose head is not in the event's
+// repository gives of itself: the branch, and the head repository it names, "" where it names none
+// (GitHub sends null once a fork is deleted, and a listener before legion-envoy-v29.1.0 sends no
+// head_repo at all).
 type foreignHead struct {
 	branch, headRepo string
 }
@@ -830,8 +832,8 @@ func isJSONObject(raw json.RawMessage) bool {
 
 // githubDecoded is what decodeGitHubFact reads of one GitHub event, each part as decodedMessage
 // carries it: the fact, each optional field it could not read (unread), a checks settlement it
-// refused (refused), a pull request on an issue's branch it dropped for its head repository
-// (foreign), and a merge group whose ref names no pull request (unnamed).
+// refused (refused), a pull request on an issue's branch whose head is not in the event's
+// repository (foreign), and a merge group whose ref names no pull request (unnamed).
 type githubDecoded struct {
 	fact    Fact
 	unread  []string
@@ -846,8 +848,8 @@ type githubDecoded struct {
 // checks and whose head_ref names no pull request (decodeMergeGroup): a payload that is no object,
 // names a repository this daemon does not hear, or is of another kind is neither, and is no fact in
 // silence. foreign is set only for a pull-request event on an issue's branch whose head_repo names
-// another repository, which the consumer logs at INFO, or none, which it logs at WARN
-// (decodePullRequest).
+// another repository, which the consumer logs at INFO, or none, which it logs at WARN; its fact is
+// that fork's sighting where the event gives one (decodePullRequest).
 func decodeGitHubFact(subject string, repositories []ghrepo.Repository, payload string) (decoded githubDecoded, err error) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(payload), &raw); err != nil || raw == nil {
@@ -937,9 +939,10 @@ type unnamedGroup struct {
 
 // decodePullRequest decodes a pull request's lifecycle event. On an issue's branch
 // (claim.BranchIssue) whose head is in repository it is the fact of that action (pullRequestFact).
-// On any other branch, a task's branch among them, it is the sighting of an outside pull request at
-// its head (OutsidePullRequest) when it opens, reopens, moves or closes, and no fact for every other
-// action: the daemon records such a pull request only to write legion-verdict on it. The consumer
+// Every other pull request is an outside one, a fork's on an issue's branch and any on another
+// branch, a task's branch among them: its event is the sighting of that pull request at its head
+// (OutsidePullRequest) when it opens, reopens, moves or closes, and no fact for every other action,
+// since the daemon records such a pull request only to write legion-verdict on it. The consumer
 // acknowledges that sighting with no transaction on every repository but a verdict repository
 // (ConsumerSpec.VerdictRepositories), so a repository the daemon hears whose other pull requests
 // open and move many times a minute costs the daemon no transaction under the fact lock (ApplyFact)
@@ -951,21 +954,23 @@ type unnamedGroup struct {
 // GitHub holds the two repositories under as it sends the event, so they are compared without case
 // and with no configured rename: after a transfer, a repository at the name it moved from is
 // another repository. A head_repo that is absent or empty (GitHub sends null once a fork is
-// deleted) names no repository and so not this one either. Such an event on an issue's branch is
-// no fact, and its branch and head_repo are returned (foreignHead) for the consumer to log. The
-// same rule tells a sighting whose head is a fork's (OutsidePullRequest.Fork): one whose head_repo
-// does not name repository, a head_repo that names none among them, as GitHub's REST answer
-// (githubrest.PullRequest.HeadInBase) and GraphQL's isCrossRepository read a deleted fork's.
+// deleted) names no repository and so not this one either. The same rule tells a sighting whose
+// head is a fork's (OutsidePullRequest.Fork): one whose head_repo does not name repository, a
+// head_repo that names none among them, as GitHub's REST answer (githubrest.PullRequest.HeadInBase)
+// and GraphQL's isCrossRepository read a deleted fork's. An event on an issue's branch whose head is
+// not in repository is no issue's whatever its action, so its branch and head_repo are returned
+// too (foreignHead), for the consumer to log.
 func decodePullRequest(repository ghrepo.Repository, raw map[string]json.RawMessage) (Fact, *foreignHead, error) {
 	branch, _ := rawString(raw, "head_ref")
 	headRepo, _ := rawString(raw, "head_repo")
 	inRepository := strings.EqualFold(headRepo, repository.String())
-	if _, isIssueBranch := claim.BranchIssue(branch); isIssueBranch {
-		if !inRepository {
-			return nil, &foreignHead{branch: branch, headRepo: headRepo}, nil
-		}
+	_, isIssueBranch := claim.BranchIssue(branch)
+	switch {
+	case isIssueBranch && inRepository:
 		fact, err := pullRequestFact(repository, branch, raw)
 		return fact, nil, err
+	case isIssueBranch:
+		return outsideSighting(repository, branch, true, raw), &foreignHead{branch: branch, headRepo: headRepo}, nil
 	}
 	return outsideSighting(repository, branch, !inRepository, raw), nil, nil
 }
