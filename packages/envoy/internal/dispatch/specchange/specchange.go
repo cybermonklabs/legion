@@ -356,12 +356,24 @@ func Classify(request Request, approved specgraph.Approved) (changes []Change, s
 	return changes, stale, problems, nil
 }
 
-// VersionNode is the node one approved version of id holds, read from its printed document.
+// VersionNode is the node one approved version of id holds, read from its printed document. A
+// problem of the schema passes, as specgraph's reader of the approved spec passes it: an approved
+// text that breaks a rule of the files, such as a check with no failing example, reads as its node,
+// so a change can name it at its base and change or remove it. Where such a problem can lose the
+// node, the reader did not compare the document with the one Print writes for its node, so this
+// compares them, as specgraph's reader does. Every other problem of the reader fails.
 func VersionNode(id string, version specgraph.ApprovedVersion) (specgraph.Node, error) {
 	tree, problems := specgraph.Parse(map[string][]byte{"approved": []byte(version.Document)})
+	printedFormUnchecked := slices.ContainsFunc(problems, func(p specgraph.Problem) bool { return p.Effect == specgraph.LosesNode })
+	problems = slices.DeleteFunc(problems, func(p specgraph.Problem) bool { return p.Rule == "schema" })
 	nodes := specgraph.Nodes(tree)
 	if len(nodes) != 1 || len(problems) > 0 {
 		return nil, fmt.Errorf("specchange: version %d of the approved node %s holds no one node: %v", version.Version, id, problems)
+	}
+	if printedFormUnchecked {
+		if printed, err := nodes[0].Print(); err != nil || printed != version.Document {
+			return nil, fmt.Errorf("specchange: version %d of the approved node %s is not the document Print writes for its node", version.Version, id)
+		}
 	}
 	return nodes[0], nil
 }
