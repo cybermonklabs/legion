@@ -14,6 +14,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/natsconn"
 )
 
@@ -305,7 +306,8 @@ func options(logger *slog.Logger, name string, urls []string, reconnectCB func(*
 	opts.MaxReconnect = -1
 	// A publish while reconnecting waits for the reconnect (ensureConnWithContext), and so does a
 	// bucket call a caller bounds by its deadline (Bounded), so the wait between attempts is how
-	// long they wait after NATS is back.
+	// long they wait after NATS is back. A test's client may replace it (WithReconnectWait, which
+	// the connection's settings apply after these options).
 	opts.ReconnectWait = time.Second
 	opts.ReconnectBufSize = -1
 	opts.DisconnectedErrCB = func(_ *nats.Conn, err error) {
@@ -413,15 +415,13 @@ const connectTimeout = 5 * time.Second
 // connectRetryWait the wait between two of its dials: a server that is restarting, or a network
 // that dropped a dial, answers within them, and a start that ends after them is restarted by
 // whatever runs the process. A start with WithCredentialWait holds the tries of its own that fail
-// other than by a refusal of the credential to the same two (waitOutCredentialRefusals).
+// other than by a refusal of the credential to the same two (waitOutCredentialRefusals). A connect
+// waits connectRetryWait on the dial clock of its client or Dial (WithDialClock), the real clock
+// unless a test sets one, and never on the client's own clock (WithClock).
 const (
 	connectTries     = 10
 	connectRetryWait = time.Second
 )
-
-func connect(logger *slog.Logger, name string, urls []string, settings nats.Option, dialer *socks5Dialer, reconnectCB func(*nats.Conn), disconnectedCB func(), closedCB func(*nats.Conn), asyncErrCB func(*nats.Conn, error), now func() time.Time) (*nats.Conn, error) {
-	return connectWithContext(context.Background(), logger, name, urls, settings, dialer, reconnectCB, disconnectedCB, closedCB, asyncErrCB, now)
-}
 
 // connectWithContext dials urls with envoy's options, then settings when it is not nil: the NATS
 // credential the environment names (credential), and what the client's options add (connectOpts.connectionSettings,
@@ -429,9 +429,11 @@ func connect(logger *slog.Logger, name string, urls []string, settings nats.Opti
 // end it. When dialer is not nil it dials through the SOCKS5 proxy it names (socks5Proxy): every
 // connection then, the first and each one nats.go dials to reconnect, goes through the proxy,
 // handed the server's host name as the URL spells it. It dials up to connectTries times, waiting
-// connectRetryWait after each dial that fails, the last one included, whatever each dial failed
-// on, a refusal of the credential included, and returns the first connection that connects
-// (connectTrying).
+// connectRetryWait on dialClock, the dial clock of the dialling client or Dial (WithDialClock),
+// after each dial that fails, the last one included, whatever each dial failed on, a refusal of
+// the credential included, and returns the first connection that connects (connectTrying). Dial's
+// connect is one, with no deadline, and a replacement dial (ensureConnWithContext) is another,
+// within its caller's ctx.
 //
 // A connect through a proxy that fails names the setting and the proxy, whatever failed: its ten
 // attempts ran out, the credential was refused, or ctx ended first (a publish's own deadline). A
@@ -441,17 +443,17 @@ func connect(logger *slog.Logger, name string, urls []string, settings nats.Opti
 // or a DNS name. A failed connect prints as its class alone (natsconn.ConnectionError): a
 // dial's error names the server by the host its URL spells, the proxy's among them, and that host
 // can be a piece of a credential (refuseRemoteNATS).
-func connectWithContext(ctx context.Context, logger *slog.Logger, name string, urls []string, settings nats.Option, dialer *socks5Dialer, reconnectCB func(*nats.Conn), disconnectedCB func(), closedCB func(*nats.Conn), asyncErrCB func(*nats.Conn, error), now func() time.Time) (*nats.Conn, error) {
-	return connectTrying(ctx, connectTries, connectRetryWait, logger, name, urls, settings, dialer, reconnectCB, disconnectedCB, closedCB, asyncErrCB, now)
+func connectWithContext(ctx context.Context, logger *slog.Logger, name string, urls []string, settings nats.Option, dialer *socks5Dialer, dialClock clock.Clock, reconnectCB func(*nats.Conn), disconnectedCB func(), closedCB func(*nats.Conn), asyncErrCB func(*nats.Conn, error), now func() time.Time) (*nats.Conn, error) {
+	return connectTrying(ctx, connectTries, connectRetryWait, dialClock, logger, name, urls, settings, dialer, reconnectCB, disconnectedCB, closedCB, asyncErrCB, now)
 }
 
 // connectTrying is connectWithContext dialling up to tries times in place of connectTries, and
-// waiting wait after each dial that fails, the last one included, in place of connectRetryWait:
-// every connect but one dials connectTries times connectRetryWait apart and ends that long after
-// its last failed dial, as it always has. The one is a try of a start that waits out refusals of
-// its credential, which dials once with no wait (tries 1, wait 0) and waits between its tries
-// itself (waitOutCredentialRefusals).
-func connectTrying(ctx context.Context, tries int, wait time.Duration, logger *slog.Logger, name string, urls []string, settings nats.Option, dialer *socks5Dialer, reconnectCB func(*nats.Conn), disconnectedCB func(), closedCB func(*nats.Conn), asyncErrCB func(*nats.Conn, error), now func() time.Time) (_ *nats.Conn, err error) {
+// waiting wait after each dial that fails, the last one included, in place of connectRetryWait,
+// each wait one timer of dialClock (WithDialClock): every connect but one dials connectTries times
+// connectRetryWait apart and ends that long after its last failed dial, as it always has. The one
+// is a try of a start that waits out refusals of its credential, which dials once with no wait
+// (tries 1, wait 0) and waits between its tries itself (waitOutCredentialRefusals).
+func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock clock.Clock, logger *slog.Logger, name string, urls []string, settings nats.Option, dialer *socks5Dialer, reconnectCB func(*nats.Conn), disconnectedCB func(), closedCB func(*nats.Conn), asyncErrCB func(*nats.Conn, error), now func() time.Time) (_ *nats.Conn, err error) {
 	if dialer != nil {
 		defer func() {
 			if err != nil {
@@ -522,12 +524,8 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, logger *s
 			return nil, ctx.Err()
 		}
 		if wait > 0 {
-			timer := time.NewTimer(wait)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return nil, ctx.Err()
-			case <-timer.C:
+			if err := dialClock.Sleep(ctx, wait); err != nil {
+				return nil, err
 			}
 		}
 	}

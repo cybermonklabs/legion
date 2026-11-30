@@ -40,15 +40,40 @@ func openVerifyingStoreWithTTL(t *testing.T, conn *natsgo.Conn, ttl time.Duratio
 	return openStore(t, conn, WithTTL(ttl), WithVerify(true))
 }
 
+// newVerifyWatch is a process's watch of the verify requests (NewVerifyWatch) for a test, which the
+// test's end ends within 5 s.
+func newVerifyWatch(t *testing.T) *VerifyWatch {
+	t.Helper()
+	requests := NewVerifyWatch(logging.New("writer"))
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		requests.End(ctx)
+	})
+	return requests
+}
+
+// writeVerifyRequest writes a verify request of the head sha through s, as the listener's summary
+// loop does (Store.requestVerify), and answers the state it names.
+func writeVerifyRequest(t *testing.T, s *Store, sha string) State {
+	t.Helper()
+	st := State{Owner: "verify", Repo: "requests", Number: "1", SHA: sha}
+	if _, err := s.requestVerify(t.Context(), st.head(), 1); err != nil {
+		t.Fatalf("write a verify request: %v", err)
+	}
+	return st
+}
+
 // dispatchWriter is a writer of the bucket as Dispatch's CI reconcile binds one: a store of its
-// own, with no cache.
+// own, with no cache, and a watch of the verify requests of its own (VerifyWatch), which the test's
+// end ends.
 func dispatchWriter(t *testing.T, conn *natsgo.Conn) *Writer {
 	t.Helper()
 	js, err := conn.JetStream()
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	writer, err := OpenWriter(conn, js, logging.New("writer"))
+	writer, err := OpenWriter(conn, js, logging.New("writer"), newVerifyWatch(t))
 	if err != nil {
 		t.Fatalf("open a writer: %v", err)
 	}
