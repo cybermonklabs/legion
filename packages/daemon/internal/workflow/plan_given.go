@@ -436,54 +436,31 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 			return err
 		}
 	}
-	return e.startReady(ctx, tx, *now, stored, "")
+	return e.startReady(ctx, tx, *now, stored, "", fmt.Sprintf("the owner gave version %d of the plan", fact.Plan.Version))
 }
 
 // SentTask is held, a start's task that a claim holds, as its send gives it on stored, the plan in
 // force of its run: with the text of the block of its own task as stored gives it now, in place of
 // the text it was composed with (withTaskText), the one rewrite of a start's task for a later text
-// (the daemon's send-time read of a held task, supervise's Deps.TaskText). Its own task is the
-// task held names (heldTask), the task of the step it was made for, whatever the plan's count of
-// tasks: a version that changes the text of another task, or that replaces its task with a task of
-// another id, gives it no text of that other task. A task whose own task stored no longer holds
-// keeps the text its step was composed with, and so does a task that holds no owner's part
-// (HoldsTaskText): the task of an issue with no plan rows, of the merge, an operator's own.
-func SentTask(held string, stored *record.StoredPlan) string {
-	id, ok := heldTask(held, stored.Version.Issue)
+// (the daemon's send-time read of a held task, supervise's Deps.TaskText). Its own task is task,
+// the plan task its start named (record.SuperviseRequest.PlanTask, supervise.Delivery.PlanTask),
+// the task of the step it was made for, whatever the plan's count of tasks, so no word of held is
+// read for it: its continue line holds the issue's title, which a person wrote. A version that
+// changes the text of another task, or that replaces its task with a task of another id, gives it
+// no text of that other task. A held task that names no plan task, which a release before this one
+// queued, is of the plan's one task where the plan holds one, as that release read every held
+// task. A task whose own task stored no longer holds keeps the text its step was composed with,
+// and so does a task that holds no owner's part (HoldsTaskText): the task of an issue with no plan
+// rows, of the merge, an operator's own.
+func SentTask(held, task string, stored *record.StoredPlan) string {
+	if task == "" && len(stored.Tasks) == 1 {
+		task = stored.Tasks[0].Task
+	}
+	own, ok := stored.TaskOf(task)
 	if !ok {
 		return held
 	}
-	task, ok := stored.TaskOf(id)
-	if !ok {
-		return held
-	}
-	return withTaskText(held, task.BlockText)
-}
-
-// heldTask is the id of the task that held, a start's task of a step, the retro or the merge of
-// issue key, names: the ` Task: <id>.` line standingText writes first of a planned run's lines,
-// right after the continue line, so the first such line after the first place that line's ending
-// stands (continueEnding), which is where the title ends. It is read from the daemon's lines before
-// the owner's part (ownersPart), so no text of the owner's is read as it; a reason, which a person
-// may write, stands after it. false for a task that holds no owner's part or names no task.
-func heldTask(held, key string) (string, bool) {
-	before, _, _, ok := ownersPart(held)
-	if !ok {
-		return "", false
-	}
-	ending := continueEnding(key)
-	at := strings.Index(before, ending)
-	if at < 0 {
-		return "", false
-	}
-	label := " " + planTaskLabel + ": "
-	rest := before[at+len(ending):]
-	line := strings.Index(rest, label)
-	if line < 0 {
-		return "", false
-	}
-	id, _, ok := strings.Cut(rest[line+len(label):], ".")
-	return id, ok && id != ""
+	return withTaskText(held, own.BlockText)
 }
 
 // endedStop is a stop a version ends: the task of the version it ends on, and the stopped tasks of

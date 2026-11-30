@@ -78,10 +78,17 @@ var addedFields = []string{"Claim", "RefusedPod", "LeaveSession", "OneAgent"}
 // kind: strictly (record.DecodeOutboxPayload's DisallowUnknownFields), into the payload's type as
 // it stood then, which is shape's type without the fields this release added to it (addedFields).
 func decodeAsTheReleaseBefore(payload []byte, shape any) error {
+	return decodeWithout(payload, shape, addedFields)
+}
+
+// decodeWithout decodes payload strictly (record.DecodeOutboxPayload's DisallowUnknownFields) into
+// shape's type without the fields added: the type as a release before the one that added them
+// decodes it.
+func decodeWithout(payload []byte, shape any, added []string) error {
 	of := reflect.TypeOf(shape)
 	var fields []reflect.StructField
 	for i := range of.NumField() {
-		if field := of.Field(i); !slices.Contains(addedFields, field.Name) {
+		if field := of.Field(i); !slices.Contains(added, field.Name) {
 			fields = append(fields, field)
 		}
 	}

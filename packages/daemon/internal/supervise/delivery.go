@@ -149,6 +149,12 @@ type Delivery struct {
 	// (Claim.ServingRetro). The zero value is a task of no retro: every phase task, a look's, an
 	// operator's own, a resume.
 	RetroRun RetroRun
+	// PlanTask is the id of the plan task whose step this task starts, from the start row that
+	// queued it (RequestDeliver.PlanTask, record.SuperviseRequest.PlanTask). The send-time read of
+	// a held task's text reads its own task by it (Deps.TaskText), so no word of the task's text is
+	// read for which task it is. A task of a run with no plan rows, an operator's own, the
+	// daemon's own and one an earlier release queued carry none.
+	PlanTask string
 	Phase    phase.Phase
 	// BringsBack is set only on the delivery a start's judge asks about (startHolds), for a start
 	// that brings a role back and hands it nothing (StartWork.BringsBack): it is judged by its phase
@@ -728,8 +734,8 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	}
 	d := Delivery{ID: id, Task: request.Task, Phase: request.Phase, Generation: request.Generation, Kept: request.Kept,
 		Resume: request.Resume, News: request.News, NewsOnly: request.NewsOnly, Entry: request.Entry,
-		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, QueuedAt: m.deps.Clock.Now(),
-		RoundNamed: request.RoundNamed}
+		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, PlanTask: request.PlanTask,
+		QueuedAt: m.deps.Clock.Now(), RoundNamed: request.RoundNamed}
 	if request.Row > 0 || request.Entry > 0 {
 		// The claim records the row, the entry and its handshake only once the store has them
 		// with the delivery: a write that failed leaves the row undelivered and the entry ungiven,

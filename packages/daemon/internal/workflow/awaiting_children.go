@@ -20,7 +20,8 @@ import (
 // the parent to awaiting_children, where it holds no admission slot and no role of it works, and
 // keeps the start it held for the moment no open child is left (record.Issue.ChildrenWait). This
 // file holds the one move every door takes — the transition's guard (Engine.transition), the
-// release of a hold (retryPhase), the restart of a stopped task (startAtFirstStep) and the admission
+// release of a hold (retryPhase), the restart of a stopped task (startAtFirstStep), the first step
+// of a task that comes due while the run is under way (startReady, holdFirstStep) and the admission
 // pass (StopForChildren) — what the move says, and the return the admission pass makes once no
 // open child is left (ReturnFromChildren).
 
@@ -81,9 +82,10 @@ type childrenHold struct {
 
 // awaitChildren moves the issue of s into awaiting_children in place of the start hold names, and
 // is the one move into that phase: the transition's guard, the release of a hold, the restart of a
-// stopped task at its first step (startAtFirstStep) and the admission pass all write it here. s's
-// walk is where the caller holds its task, after any move of it (moveTask): each door has read it
-// already, so the move reads it no second time. In one transaction it
+// stopped task at its first step (startAtFirstStep), the first step of a task that comes due
+// (holdFirstStep) and the admission pass all write it here. s's walk is where the caller holds its
+// task, after any move of it (moveTask): each door has read it already, so the move reads it no
+// second time. In one transaction it
 //
 //   - writes in_progress where the record shows another status (Engine.status): the parent's
 //     work is under way in its children (dispatch://INFRA-3320 R11). Where that write would
@@ -94,13 +96,14 @@ type childrenHold struct {
 //     for the ones that merged (record.ChildrenWait) — and the moment of the move, which outlives
 //     the phase (record.Issue.ChildrenWaitedAt, leftItsPhase), through the one write of an issue
 //     on s (putScope), which writes an issue with plan rows in awaiting_children over its task
-//     standing at the place of the held start: the transition's guard (holdForChildren) and the
-//     restart of a stopped task (startAtFirstStep) move the task there, and the release of a hold
-//     and the admission pass hold the start of the phase the task already stands at. Where the
-//     plan holds several tasks (waitsByTask), it first writes the held start on s's task, and the
-//     issue's wait is written from the tasks' held starts, the first task's in task id order, the
-//     moment the first of them was held and every child any of them named (heldWait), so each
-//     task keeps its own start for the return to send (ReturnFromChildren);
+//     standing at the place of the held start: the transition's guard (holdForChildren), the
+//     restart of a stopped task (startAtFirstStep) and the first step of a task that comes due
+//     (holdFirstStep) move the task there, and the release of a hold and the admission pass hold
+//     the start of the phase the task already stands at. Where the plan holds several tasks
+//     (waitsByTask), it first writes the held start on s's task, and the issue's wait is written
+//     from the tasks' held starts, the first task's in task id order, the moment the first of them
+//     was held and every child any of them named (heldWait), so each task keeps its own start for
+//     the return to send (ReturnFromChildren);
 //   - marks the issue moved, since this is a phase write (the rule in dispatchIssue);
 //   - cancels every open backstop of the parent's pod, since no role of it has a phase for one to
 //     wake it into (R11), where the engine holds the pod tables (Config.Pods);
@@ -138,7 +141,8 @@ type childrenHold struct {
 // a plan of one task and a run with no plan rows, an issue already in awaiting_children, whose copy
 // stands there. No door passes one — each moves an issue standing in planning through accepting,
 // except startAtFirstStep, whose issue stands in the phase its stopped task's hold is from (its
-// from), the retro or the merge among them, and the admission pass's next look at a parent that
+// from), the retro or the merge among them, and holdFirstStep, whose copy of a task waiting for its
+// first step stands at admitted, and the admission pass's next look at a parent that
 // waits adds any child newly open under it to the wait's children (KeepWaitChildren) and moves
 // nothing — so that test is a defensive one. A parent of several tasks that already waits holding
 // another task's start is no such issue: the copy of s's task stands at its own place while its

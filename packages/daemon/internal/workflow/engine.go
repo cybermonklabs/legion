@@ -3832,7 +3832,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		return e.leave(ctx, tx, written, "done")
 	}
 	if w.State == record.TaskDone {
-		return e.startReady(ctx, tx, written, s.plan, trigger)
+		return e.startReady(ctx, tx, written, s.plan, trigger, fmt.Sprintf("task %s passed its last step", w.Task))
 	}
 	return nil
 }
@@ -4153,7 +4153,7 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase != phase.Admitted {
 		return err
 	}
-	return e.startReady(ctx, tx, issue, stored, TriggerGateOpened)
+	return e.startReady(ctx, tx, issue, stored, TriggerGateOpened, "the design gate opened")
 }
 
 // stopLostRole stops s's task, whose step at lost names a role the engine's deployment no longer

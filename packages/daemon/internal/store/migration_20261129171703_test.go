@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // taskHeldVersion is the version of the migration this file tests, so the test can migrate through
@@ -14,6 +16,11 @@ const taskHeldVersion = 20261129171703
 // taskHeldRelease names the release whose way back the migration's header carries, as a failure to
 // read that block names it.
 const taskHeldRelease = "the release that holds a task where it stands"
+
+// taskHeldAddedFields are the fields the release of this migration added to the outbox payloads
+// the release before decodes: the plan task a start starts the step of
+// (record.SuperviseRequest.PlanTask).
+var taskHeldAddedFields = []string{"PlanTask"}
 
 // 20261129171703 lets a task be held where it stands, for the reason of its hold, and keeps the
 // start of a task that the open Dispatch children of its issue hold on the task's own row. The
@@ -28,19 +35,25 @@ const taskHeldRelease = "the release that holds a task where it stands"
 // task holds a start after the upgrade: LEGION-213, which waits on its children at the upgrade, keeps
 // its wait on the issue alone, where the release before wrote it. The store refuses a hold reason on
 // a task that is not held, a reason that holds no task, a state that is none, a held start of a
-// phase no child holds, and a task or a reason of a held start beside no start. The way back the
-// migration's header gives writes each held task running again with no reason and drops the column
-// of the hold's reason and the three of a task's held start, after LEGION-213's task held a start,
-// and leaves the issue's one wait as it stood: LEGION-213 reads the wait the release before wrote.
-// Migrate then holds the task of each held issue again, and no task holds a start. The way back
-// runs again with no error, as each project's session of a rollback runs it: where the columns are
-// gone, and where plan_tasks is gone, which the way back of 20261117034837 drops.
+// phase no child holds, and a task or a reason of a held start beside no start. It adds
+// pending_task_deliveries.plan_task, unknown before it. The way back the migration's header gives
+// writes each held task running again with no reason and drops the column of the hold's reason and
+// the three of a task's held start, after LEGION-213's task held a start, and leaves the issue's
+// one wait as it stood: LEGION-213 reads the wait the release before wrote. It takes planTask off
+// each queued start that names its plan task, of every project that shares the database, and
+// leaves every other key and a start that names none as they stood, so the release before's strict
+// decode reads each start, and it drops pending_task_deliveries.plan_task. Migrate then holds the
+// task of each held issue again, no task holds a start, and the plan task's column stands again.
+// The way back runs again with no error, as each project's session of a rollback runs it: where
+// the columns are gone, and where plan_tasks is gone, which the way back of 20261117034837 drops.
 //
 // The fault it catches is an upgrade that leaves the running task of a held issue running (its
-// control: the migration without its update, where the task of each held issue reads running), and a
+// control: the migration without its update, where the task of each held issue reads running), a
 // way back that leaves a column of a task's held start standing (its control,
 // p4-children-wayback.patch: the way back without the drop of those columns, where a write of
-// children_wait_start after it finds the column).
+// children_wait_start after it finds the column), and a way back that leaves planTask on a queued
+// start (its control: the way back without its update of the outbox, where the release before's
+// decode of that start refuses the key).
 func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -100,9 +113,16 @@ func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 	if err := exec("update plan_tasks set hold_reason = ''"); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("update plan_tasks set hold_reason before the migration = %v, want the column unknown: the fixture is not the old shape", err)
 	}
+	const planTaskWrite = "update pending_task_deliveries set plan_task = ''"
+	if err := exec(planTaskWrite); err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("a write of pending_task_deliveries.plan_task before the migration = %v, want the column unknown", err)
+	}
 
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through the held task: %v", err)
+	}
+	if err := exec(planTaskWrite); err != nil {
+		t.Fatalf("a write of pending_task_deliveries.plan_task after the migration = %v, want the column to stand", err)
 	}
 	type stands struct {
 		state, reason, kind string
@@ -157,11 +177,40 @@ func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 		}
 	}
 
+	// Three starts this release queued: two name their plan task, one of them a start of another
+	// project that shares the database, and one names none.
+	starts := []struct{ issue, payload string }{
+		{"LEGION-211", `{"op":"start","tree":"LEGION-211","role":"implementer","generation":1,"task":"Build the widget.","planTask":"a"}`},
+		{"ACME-7", `{"op":"start","tree":"ACME-7","role":"tester","generation":2,"task":"Test the widget.","planTask":"b"}`},
+		{"LEGION-208", `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"task":"Build the widget."}`},
+	}
+	startIDs := make([]int64, len(starts))
+	for i, s := range starts {
+		err := decodeWithout([]byte(s.payload), record.SuperviseRequest{}, taskHeldAddedFields)
+		if names := strings.Contains(s.payload, `"planTask"`); names != (err != nil) || names && !strings.Contains(err.Error(), `unknown field "planTask"`) {
+			t.Fatalf("the release before decoding %s's start %s = %v, want the strict decode's refusal of planTask alone", s.issue, s.payload, err)
+		}
+		if err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+			values ('supervise', $1, $2, 0, now(), '', '') returning id`, s.issue, s.payload).Scan(&startIDs[i]); err != nil {
+			t.Fatalf("queue %s's start: %v", s.issue, err)
+		}
+	}
+
 	wayBack := wayBackOf(t, taskHeldVersion, taskHeldRelease)
 	for run := 1; run <= 2; run++ {
 		if err := exec(wayBack); err != nil {
 			t.Fatalf("run %d of the migration's way back: %v", run, err)
 		}
+	}
+	for i, s := range starts {
+		var payload []byte
+		if err := st.Pool().QueryRow(ctx, `select payload from outbox where id = $1`, startIDs[i]).Scan(&payload); err != nil {
+			t.Fatalf("read %s's start after the way back: %v", s.issue, err)
+		}
+		if err := decodeWithout(payload, record.SuperviseRequest{}, taskHeldAddedFields); err != nil {
+			t.Errorf("the release before decoding %s's start after the way back = %v, want it decoded: %s", s.issue, err, payload)
+		}
+		keptAllBut(t, s.issue+"'s start", s.payload, payload, "planTask")
 	}
 	for _, w := range wants {
 		var state string
@@ -188,6 +237,9 @@ func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 			t.Fatalf("a write of plan_tasks.%s after the way back = %v, want the column gone", column, err)
 		}
 	}
+	if err := exec(planTaskWrite); err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("a write of pending_task_deliveries.plan_task after the way back = %v, want the column gone", err)
+	}
 	if got := rowsAsText(t, st, issueWait); !slices.Equal(got, waitBefore) {
 		t.Fatalf("LEGION-213's wait after the way back = %v, want %v, the issue's one wait as the release before wrote it", got, waitBefore)
 	}
@@ -196,6 +248,9 @@ func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 	}
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate again after the way back: %v", err)
+	}
+	if err := exec(planTaskWrite); err != nil {
+		t.Fatalf("a write of pending_task_deliveries.plan_task after the roll forward = %v, want the column to stand again", err)
 	}
 	for _, w := range wants {
 		if got := read(w.key, w.generation); got != w.want {

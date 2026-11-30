@@ -357,7 +357,7 @@ func TestAReadyStartReadsThePlanTwice(t *testing.T) {
 			return err
 		}
 		counting.reads = 0
-		if err := engine.startReady(ctx, tx, issue, stored, ""); err != nil {
+		if err := engine.startReady(ctx, tx, issue, stored, "", "the owner gave version 1 of the plan"); err != nil {
 			return err
 		}
 		reads = counting.reads

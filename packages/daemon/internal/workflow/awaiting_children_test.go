@@ -1234,6 +1234,108 @@ func TestTheReturnFromChildrenStartsNoTaskThatHoldsNoStart(t *testing.T) {
 	}
 }
 
+// The first step of a task that comes due while its parent waits on its open Dispatch children is
+// held as every other start is (startReady over childrenHoldingStart, awaitChildren). LEGION-208
+// runs task a, `implementer:a reviewer`, at its implementer's step, and a Dispatch child of
+// LEGION-208 is open, so a's implementation holds the start of a's review and LEGION-208 waits in
+// awaiting_children. A task whose first step then comes due is held too, its start kept on its own
+// row, and no worker of it starts while the child is open:
+//
+//   - a later version adds f, which needs nothing;
+//   - c, which runs at its one step and does not merge, is done at its implementation, and d, which
+//     needs c, comes due.
+//
+// Once the child is done, the return starts that task's implementer once and a's reviewer once, no
+// task holds a start, and LEGION-208 stands in implementing, where the new task runs, with no wait.
+//
+// The fault it catches is a first step out of a version or out of a task's done that reads no
+// guard of the open children (its control: startReady reading no guard, under which the new
+// task's implementer starts while the child is open and works its step while the parent waits).
+func TestTheFirstStepOfATaskThatComesDueWhileItsParentWaitsIsHeld(t *testing.T) {
+	t.Parallel()
+	a := planTask{id: "a", steps: []string{"implementer:a", "reviewer"}, agents: []claim.Agent{"impl-a", "reviewer"},
+		state: record.TaskRunning, place: stepPlace(1)}
+	for _, tc := range []struct {
+		name  string
+		tasks []planTask
+		task  string
+		due   func(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue)
+	}{
+		{name: "a later version adds a task that needs nothing", task: "f",
+			tasks: []planTask{a, {id: "z", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting}},
+			due: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) {
+				mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
+					keyed(t, "a", "", []string{"implementer:a", "reviewer"}), keyed(t, "f", "", []string{"implementer:f"}),
+					keyed(t, "z", "", []string{"tester"}, "a", "f"))))
+			}},
+		{name: "a running task that does not merge passes its last step", task: "d",
+			tasks: []planTask{a,
+				{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, state: record.TaskRunning, place: stepPlace(1)},
+				{id: "d", steps: []string{"implementer:d"}, agents: []claim.Agent{"impl-d"}, needs: []string{"c"}, state: record.TaskWaiting},
+				{id: "z", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "d"}, state: record.TaskWaiting}},
+			due: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) {
+				taskMoves(t, pool, engine, root.Key, "c", TriggerImplementationReady, "")
+				if done := tasksOf(t, pool, engine, root.Key)["c"]; done.State != record.TaskDone {
+					t.Fatalf("task c after its implementation is %s, want done: it does not merge, and its one step passed", done.State)
+				}
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := definingAgents(returnEngine())
+			root := stepRoot(t, pool, phase.Implementing)
+			seedTasks(t, pool, root.Key, root.Generation, tc.tasks...)
+			mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+			taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+			startsOfTask := func() []record.SuperviseRequest {
+				t.Helper()
+				var starts []record.SuperviseRequest
+				for _, start := range roleStartsOf(t, pool, root.Key, claim.RoleImplementer) {
+					if start.PlanTask == tc.task {
+						starts = append(starts, start)
+					}
+				}
+				return starts
+			}
+
+			tc.due(t, pool, engine, root)
+
+			if starts := startsOfTask(); len(starts) != 0 {
+				t.Fatalf("the implementer's starts of task %s while the child is open = %+v, want none: the child holds its first step", tc.task, starts)
+			}
+			tasks := tasksOf(t, pool, engine, root.Key)
+			assertRuns(t, tasks, tc.task, stepPlace(1))
+			if held := tasks[tc.task].HeldStart.Start; held != phase.Implementing {
+				t.Fatalf("task %s while the child is open holds the start of %q, want implementing, its first step's", tc.task, held)
+			}
+			if waiting := issueOf(t, pool, engine, root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil ||
+				waiting.ChildrenWait.Start != phase.Reviewing {
+				t.Fatalf("%s while the child is open stands in %s holding %+v, want awaiting_children holding reviewing, a's", root.Key, waiting.Phase, waiting.ChildrenWait)
+			}
+
+			returnsFromChildren(t, pool, engine, root.Key)
+
+			if starts := startsOfTask(); len(starts) != 1 || starts[0].Phase != phase.Implementing {
+				t.Fatalf("the implementer's starts of task %s after the return = %+v, want one, of implementing", tc.task, starts)
+			}
+			if reviews := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(reviews) != 1 || reviews[0].PlanTask != "a" {
+				t.Fatalf("the reviewer's starts after the return = %+v, want one, a's", reviews)
+			}
+			tasks = tasksOf(t, pool, engine, root.Key)
+			for _, id := range []string{"a", tc.task} {
+				if held := tasks[id].HeldStart; held != (record.HeldStart{}) {
+					t.Fatalf("task %s after the return holds the start %+v, want none", id, held)
+				}
+			}
+			if back := issueOf(t, pool, engine, root.Key); back.Phase != phase.Implementing || back.ChildrenWait != nil {
+				t.Fatalf("%s after the return stands in %s holding %+v, want implementing, where task %s runs, holding nothing",
+					root.Key, back.Phase, back.ChildrenWait, tc.task)
+			}
+		})
+	}
+}
+
 // The return out of awaiting_children writes Dispatch the status of the phase the parent's tasks
 // put it in once they are back, once (ReturnFromChildren over tasksStanding), and never the status
 // of the phase a task it sends goes back to where its tasks put the parent elsewhere. LEGION-208

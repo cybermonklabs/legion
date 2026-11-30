@@ -89,10 +89,13 @@ func heldTaskOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, ro
 	return held
 }
 
-// sentAt is held as its send gives it on the plan in force of key now (SentTask).
-func sentAt(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, held string) string {
+// sentAt is held, the task role's agent was given at its step's start, as its send gives it on the
+// plan in force of key now (SentTask), for the plan task that start named: the task of the step
+// the role's phases row runs (record.PhaseRow.StepTask), which the start that wrote held wrote.
+func sentAt(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role, held string) string {
 	t.Helper()
-	return SentTask(held, planStandingOf(t, pool, engine, key, issueOf(t, pool, engine, key).Generation).plan)
+	task := roleRowOf(t, pool, engine, key, role).StepTask
+	return SentTask(held, task, planStandingOf(t, pool, engine, key, issueOf(t, pool, engine, key).Generation).plan)
 }
 
 // Check v-text-change, the half of a plan of several tasks. Tasks a and b both run, each at a step
@@ -274,12 +277,41 @@ func TestTheNewTextOfOneOfTwoTasksReachesAFreshAgentAfterALostSession(t *testing
 	holdsText(t, "stored implementer of a", held, aWas, aNow)
 	retextA(t, pool, engine, root, 2)
 
-	sent := sentAt(t, pool, engine, root.Key, held)
+	sent := sentAt(t, pool, engine, root.Key, claim.RoleImplementer, held)
 
 	holdsText(t, "fresh implementer of a", sent, aNow, aWas)
 	if lines := daemonsLines(t, "fresh implementer of a", sent, aNow); lines != daemonsLines(t, "stored implementer of a", held, aWas) {
 		t.Fatalf("the fresh agent's task opens %q, want the lines a's step was composed with, %q", lines, daemonsLines(t, "stored implementer of a", held, aWas))
 	}
+}
+
+// The send of a held task reads which task it is of from the plan task its start recorded
+// (SentTask), never from its text, which holds the issue's Dispatch title, words a person wrote.
+// LEGION-208's title holds the words the lines of a step's task name task b with: ". Issue:
+// LEGION-208. Phase: planning. Task: b.". While a and b run (twoRunning), a version changes only
+// a's text, and the send of the task a's implementer holds gives it a's new text and no text of b.
+//
+// The fault it catches is a send that reads its task off the held task's text (its control:
+// SentTask taking the first ` Task: <id>.` after the first place the continue line's ending
+// stands, which is inside the title, under which a's implementer is sent "Do b.").
+func TestAHeldTaskIsSentTheTextOfItsOwnTaskWhateverItsIssuesTitleSays(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := definingAgents(returnEngine())
+	root := stepRoot(t, pool, phase.Admitted)
+	root.Title = "Widget" + continueEnding(root.Key) + "planning. " + planTaskLabel + ": b. Then the rest"
+	seedIssue(t, pool, root)
+	twoRunning(t, pool, engine, root)
+	held := heldTaskOf(t, pool, engine, root.Key, claim.RoleImplementer)
+	holdsText(t, "stored implementer of a", held, aWas, aNow)
+	if !strings.Contains(held, root.Title) {
+		t.Fatalf("premise: the task a's implementer holds = %q, want it to hold the title %q", held, root.Title)
+	}
+	retextA(t, pool, engine, root, 2)
+
+	sent := sentAt(t, pool, engine, root.Key, claim.RoleImplementer, held)
+
+	holdsText(t, "implementer of a", sent, aNow, "Do b.")
 }
 
 // The new text of one of two running tasks reaches the move back of that task: while b runs at its
@@ -335,7 +367,7 @@ func TestAVersionThatChangesOneTasksTextAndAnotherRunningTasksStepsWritesNothing
 		t.Fatalf("the refused version left the plan %+v (versions %v, %d outbox rows), want it as it stood: %+v (versions %v, %d outbox rows)",
 			after.plan, after.versions, after.outbox, before.plan, before.versions, before.outbox)
 	}
-	if sent := sentAt(t, pool, engine, root.Key, held); sent != held {
+	if sent := sentAt(t, pool, engine, root.Key, claim.RoleImplementer, held); sent != held {
 		t.Fatalf("the send of a's held task after the refused version = %q, want it as its start wrote it, %q", sent, held)
 	}
 }
@@ -363,7 +395,7 @@ func TestADeliveryQueuedBeforeAVersionHoldsTheTextItsStepWasComposedWith(t *test
 	mustTake(t, "the version that changes the texts of b and c", applyFacts(t, pool, engine)("version-2",
 		twoTasks(t, root, 2, aWas, "Do b. In two parts.", bSteps, "Do c. Test both.")))
 
-	if sent := sentAt(t, pool, engine, root.Key, held); sent != held {
+	if sent := sentAt(t, pool, engine, root.Key, claim.RoleImplementer, held); sent != held {
 		t.Fatalf("the send of a's held task after the version = %q,\nwant it as its step was composed, %q", sent, held)
 	}
 }
