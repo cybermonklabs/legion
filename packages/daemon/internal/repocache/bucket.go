@@ -22,11 +22,11 @@ import (
 	"cloud.google.com/go/compute/metadata"
 	"cloud.google.com/go/storage"
 	"golang.org/x/oauth2"
-	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iamcredentials/v1"
 	"google.golang.org/api/iterator"
 	"google.golang.org/api/option"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -422,7 +422,7 @@ func (b *bucket) put(ctx context.Context, name string, local localObject) (uploa
 		return false, fmt.Errorf("read %s in bucket %s: %w", name, b.name, err)
 	}
 	created, err := upload(ctx, object, local)
-	if statusOf(err) == http.StatusPreconditionFailed {
+	if fault.BucketUpload(err) == fault.CallerFault {
 		attrs, err := object.Attrs(ctx)
 		if err != nil {
 			return false, fmt.Errorf("read %s in bucket %s again, after another upload created it first: %w", name, b.name, err)
@@ -577,13 +577,4 @@ func (l localObject) check() error {
 		return fmt.Errorf("%s's SHA-256 %q is not 64 lower-case hex digits", l.Path, l.SHA256)
 	}
 	return nil
-}
-
-// statusOf is the HTTP status of the Google API error err holds, or 0 where it holds none.
-func statusOf(err error) int {
-	var apiErr *googleapi.Error
-	if errors.As(err, &apiErr) {
-		return apiErr.Code
-	}
-	return 0
 }

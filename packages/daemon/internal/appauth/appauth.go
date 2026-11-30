@@ -20,9 +20,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/httpoutage"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -118,7 +118,7 @@ func (m *Manager) answered(response *http.Response, body []byte, err error) *Ans
 // Either way err carries GitHub's answer (answered).
 func (m *Manager) transient(response *http.Response, body []byte, err error) error {
 	refused := m.answered(response, body, err)
-	if httpoutage.Is(response.StatusCode) || refused.Answer.RateLimited {
+	if fault.GitHub(fault.GitHubApp, response.StatusCode, response.Header, string(body)) == fault.Transient {
 		return &TransientError{Err: refused}
 	}
 	return refused
@@ -1036,7 +1036,7 @@ func (m *Manager) listInstallations(ctx context.Context, jwt string) (listed []L
 		if err != nil {
 			return nil, "", &TransientError{Err: fmt.Errorf("GitHub App installation discovery: %w", err)}
 		}
-		if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		if fault.GitHub(fault.GitHubREST, response.StatusCode, nil, "") != 0 {
 			return nil, "", m.transient(response, refusalBody(response), fmt.Errorf("GitHub App installation discovery failed (%d)", response.StatusCode))
 		}
 		body, err := readBody(response, "GitHub App installation discovery", responseBound)
@@ -1164,7 +1164,7 @@ func (m *Manager) botIdentity(ctx context.Context, login, installationToken stri
 	if err != nil {
 		return GitIdentity{}, &TransientError{Err: fmt.Errorf("GitHub App bot identity lookup: %w", err)}
 	}
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+	if fault.GitHub(fault.GitHubREST, response.StatusCode, nil, "") != 0 {
 		return GitIdentity{}, m.transient(response, refusalBody(response), fmt.Errorf("GitHub App bot identity lookup failed (%d)", response.StatusCode))
 	}
 	body, err := readBody(response, "GitHub App bot identity lookup", responseBound)
@@ -1199,7 +1199,7 @@ func (m *Manager) appSlug(ctx context.Context, jwt string) (string, error) {
 	if err != nil {
 		return "", &TransientError{Err: fmt.Errorf("GitHub App identity lookup: %w", err)}
 	}
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+	if fault.GitHub(fault.GitHubREST, response.StatusCode, nil, "") != 0 {
 		return "", m.transient(response, refusalBody(response), fmt.Errorf("GitHub App identity lookup failed (%d)", response.StatusCode))
 	}
 	body, err := readBody(response, "GitHub App identity lookup", responseBound)

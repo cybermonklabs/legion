@@ -4,6 +4,7 @@ package fault
 
 import (
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -111,7 +112,25 @@ type Operation struct {
 	Known     []KnownError
 }
 
+var operations = slices.Concat(postgresOperations(), procOperations(), providerOperations(), dispatchOperations(),
+	githubOperations(), brokerOperations(), bucketOperations(), daemonAPIOperations())
+
 // Operations lists the operations of every boundary. The returned slices belong to the caller.
 func Operations() []Operation {
-	return append(append(postgresOperations(), procOperations()...), providerOperations()...)
+	copy := slices.Clone(operations)
+	for i := range copy {
+		copy[i].Known = slices.Clone(copy[i].Known)
+	}
+	return copy
+}
+
+// RecipientOf returns the destination for a permanent failure of an operation.
+// An unlisted operation has no recipient.
+func RecipientOf(boundary Boundary, op Op) Recipient {
+	for _, row := range operations {
+		if row.Boundary == boundary && row.Op == op {
+			return row.Recipient
+		}
+	}
+	return ""
 }

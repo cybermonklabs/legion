@@ -2753,6 +2753,23 @@ This release adds no migration, so no dump and no `alter table` belong here.
 It records each refusal it told as a row of `processed_events`, whose id is `claim-write-refused:<claim>:<generation>:<SQLSTATE>:<constraint>`.
 An earlier release reads no such row, so the rollback needs no statement for those rows.
 
+#### Rolling back the release that reports a permanent boundary refusal
+
+This release queues a `boundary_refused` notice to an issue's architect or the project's controller.
+An earlier release cannot decode a notice of this kind.
+It retries the notice forever, and the notice can fail reads of the project's state.
+Stop the daemon before you run this statement.
+Run it before you pin the earlier image:
+
+```sql
+delete from outbox where kind in ('notice', 'controller_notice') and payload->>'kind' = 'boundary_refused';
+```
+
+Each deleted row removes one pending notice.
+The refusal stays in the daemon log.
+The release adds no database schema change.
+Leave the deduplication rows in `processed_events` in place.
+
 #### Rolling back the release that merges a conflicting head forward in its phase
 
 This release stops a conflict from sending an issue back to `implementing`.

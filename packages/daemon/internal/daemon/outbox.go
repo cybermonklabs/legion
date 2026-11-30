@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -19,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchblocks"
-	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -616,7 +614,8 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 	var dropsFence bool
 	switch value := payload.(type) {
 	case record.StatusWrite:
-		refusal, _ := dispatch.PermanentRefusal(cause)
+		var refusal *dispatch.Error
+		errors.As(cause, &refusal)
 		r.log.Error("outbox status write refused by Dispatch and dropped; the issue's later writes go on",
 			"row", row.ID, "issue", row.Issue, "status", refusal.Status, "code", refusal.Code, "error", kept)
 		rule, err := ruleFor(value.Kind)
@@ -634,13 +633,8 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			r.log.Error("outbox Dispatch message refused and dropped; its architect is told", "row", row.ID, "issue", row.Issue, "error", kept)
 		}
 	case record.ClaimRelease:
-		// Nobody is told: the claim stands where it was, which is the state the daemon would
-		// have left behind had the row never run. The line is what says the row ended, since
-		// without it a 404 — an issue Dispatch no longer has — would end it in silence. The
-		// issue's record says why the claim stands (refused), so a role reading it learns that
-		// without the log; it names the holder whose release Dispatch refused
-		// (claimReleaseFailure), and none for a read Dispatch refused, which named none.
-		refusal, _ := dispatch.PermanentRefusal(cause)
+		var refusal *dispatch.Error
+		errors.As(cause, &refusal)
 		holder := ""
 		var failure *claimReleaseFailure
 		if errors.As(cause, &failure) {
@@ -654,31 +648,24 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 				"status", refusal.Status, "code", refusal.Code, "error", kept)
 		}
 	case record.DesignGatesPublish:
-		// Nobody is told: the one refusal that ends this row is an issue Dispatch does not know
-		// (permanentRefusal, ISSUE_NOT_FOUND), and no architect of such an issue is there to
-		// hear it. The line is what says this run ended, since without it the end would be
-		// silent, and it names what Dispatch is left holding: whatever set it last took for
-		// that issue, which its write advice goes on reading. A newer set a gate change queued
-		// while this run held the row is not ended with it: the finish frees the row for that set
-		// (record's finishLease) rather than deleting it.
-		refusal, _ := dispatch.PermanentRefusal(cause)
+		// A change queued during this run makes the row due again (finishLease).
+		var refusal *dispatch.Error
+		errors.As(cause, &refusal)
 		told = func() {
 			r.log.Warn("outbox design-gates publish refused by Dispatch and its run ended; the set Dispatch holds for the issue is the last one it took, and a gate change queued during the run runs the row again",
 				"row", row.ID, "issue", row.Issue, "status", refusal.Status, "code", refusal.Code, "error", kept)
 		}
 	case record.RoleHoldersPublish:
-		// Nobody is told, and the line is what says the run ended. Two refusals end it
-		// (permanentRefusal): an issue Dispatch does not know, a WARN, since nothing of this
-		// daemon is wrong; and a 400 that refuses the set, an ERROR, since this daemon read a set
-		// from its own claims that Dispatch will never take. The issue's next ready, end or other
-		// change of a claim queues a fresh publication of the set (roleHoldersChanged, the
+		// A missing issue is a warning; a set read from the daemon's own
+		// claims that Dispatch will never take is an error.
+		// A change of a claim queues a fresh publication of the set (roleHoldersChanged, the
 		// store's putClaim); one that came while this run held the row is not ended with it, since
 		// the finish frees the row for that change (record's finishLease) rather than deleting it.
 		// permanentRefusal ended the run only on a coded *dispatch.Error, so refusal is set.
 		var refusal *dispatch.Error
 		errors.As(cause, &refusal)
 		log := r.log.Warn
-		if refusal.Status == http.StatusBadRequest {
+		if fault.DispatchRoleHoldersRejection(refusal.Status) == fault.CallerFault {
 			log = r.log.Error
 		}
 		told = func() {
@@ -699,17 +686,9 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 				"row", row.ID, "project", row.Issue, "seq", row.StateSeq, "kind", row.Kind, "error", cause)
 		}
 	case record.StepRecord:
-		// Nobody is told: no architect can change an issue Dispatch does not have, a body it will
-		// never take, a writer its route refuses or an id of another issue, and the work the
-		// record is of went on without it. The line stands for two refusals. Where Dispatch
-		// refused the record's own write, the line is what says the record is not in Dispatch,
-		// since nothing else would. Where it refused the variant's write after it took the record
-		// (publishStepExperiment), the record stays in Dispatch with no variant. The line's error
-		// tells the two apart: only the variant's names "write the variant of the step record".
+		// If the experiment write was refused, the record itself stays in Dispatch.
 		told = r.recordDropped(row, "step", value.ID, cause)
 	case record.PlanRecord:
-		// Nobody is told, for the step record's reasons: the plan is history of a run that went
-		// on without it, and the line is what says Dispatch does not hold it.
 		told = r.recordDropped(row, "plan", value.ID, cause)
 	case record.HookPrompt:
 		// The issue is told, since the prompt's words reach nobody otherwise, in one message for
@@ -744,6 +723,11 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 	if err := finish(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if follow != nil {
 			if err := follow(ctx, tx); err != nil {
+				return err
+			}
+		}
+		if op, tell := dispatchBoundaryNoticeOp(row.Kind); tell {
+			if err := r.tellBoundaryRefused(ctx, tx, row.Issue, fault.Dispatch(op, cause)); err != nil {
 				return err
 			}
 		}
@@ -954,45 +938,13 @@ func standingLimit(limits map[githubrest.Budget]rateLimit, kind record.OutboxKin
 	return latest, !latest.until.IsZero()
 }
 
-// permanentRefusal is a row's failure no retry repairs, so the row is finished with its follow-up
-// (finishRefused) rather than retried: a Dispatch status write or message post Dispatch refuses
-// the same way every time (dispatch.PermanentRefusal) — a refused status would hold every later
-// status of its issue behind it, and a refused post, a block over Dispatch's own bound among
-// them, would retry on its backoff for ever and tell nobody. A claim release is the shared
-// Dispatch rule whole: its executor answers both of Dispatch's 409s as waits of its own before
-// this is reached (claimHeldWait, claimContendedWait), and each wraps no *dispatch.Error on
-// purpose, because this is computed before settle tests wait.ErrWaiting and a wait that let the
-// refusal through here would be finished rather than retried. A 404, and every other coded 4xx,
-// stay permanent and end the row. A step record and a plan record end on exactly the refusals
-// their routes make for good (recordRefused), so a credential answer retries. The router's 404 of a
-// Dispatch that has no route for a record's or the role holders' write never reaches this: execute
-// makes it a wait (waitsForTheRoute), which wraps nothing of it. For every other kind it is the
-// coded 404 it says.
+// permanentRefusal decides which failures finish an outbox row rather than retry it.
+// Dispatch refusals are classified by the operation that owns the row.
 func permanentRefusal(row record.OutboxRow, err error) bool {
+	if op, ok := outboxDispatchOp(row.Kind); ok {
+		return fault.Dispatch(op, err).Class == fault.Permanent
+	}
 	switch row.Kind {
-	case record.OutboxKindDispatchStatus, record.OutboxKindDispatchMessage, record.OutboxKindClaimRelease:
-		_, permanent := dispatch.PermanentRefusal(err)
-		return permanent
-	case record.OutboxKindDesignGatesPublish:
-		// Permanent on the route's own 404 ISSUE_NOT_FOUND alone: an issue Dispatch does not know
-		// is one it will not know on the retry either, and nothing an operator does here would
-		// land that set. dispatch.PermanentRefusal is deliberately not used, because it calls
-		// every coded 4xx permanent, which would end every publication against a Dispatch older
-		// than the route: that server's router answers the unknown path 404 under the code
-		// NOT_FOUND, a coded refusal that is not this one. It, a 5xx and a transport failure all
-		// end on their own, and the set is sent again when they do.
-		var refusal *dispatch.Error
-		return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == dispatch.IssueNotFound
-	case record.OutboxKindRoleHoldersPublish:
-		// The design-gates rule, and a 400 that carries Dispatch's code besides: the route refuses
-		// a set it will never store (INVALID_ROLE_HOLDER), and the set is read from the same claims
-		// on the retry, so a retry would send it for as long as the issue lives. A 400 with no code
-		// is from whatever stands in front of Dispatch, and it is retried as an outage.
-		var refusal *dispatch.Error
-		if !errors.As(err, &refusal) || refusal.Code == "" {
-			return false
-		}
-		return refusal.Status == http.StatusBadRequest || (refusal.Status == http.StatusNotFound && refusal.Code == dispatch.IssueNotFound)
 	case record.OutboxKindStateChange, record.OutboxKindStateAdmission, record.OutboxKindStateBoot:
 		// Permanent where the listener answers the same message the same way however often it is
 		// sent: its own NATS grant denies the subject (notify.ErrPublishDenied), which ends a
@@ -1005,8 +957,6 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		var denied notify.ErrPublishDenied
 		var refused notify.ErrMessageRefused
 		return errors.As(err, &denied) || errors.As(err, &refused)
-	case record.OutboxKindStepRecord, record.OutboxKindPlanRecord:
-		return recordRefused(err)
 	case record.OutboxKindHookPrompt:
 		// A prompt whose role will not hold its topic in time (keptRoleMessageEnded): a retry
 		// meets the same answer, and the finish posts the message on the issue that says so.
@@ -1015,6 +965,36 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 	default:
 		return false
 	}
+}
+
+func outboxDispatchOp(kind record.OutboxKind) (fault.Op, bool) {
+	switch kind {
+	case record.OutboxKindDispatchStatus:
+		return fault.DispatchStatus, true
+	case record.OutboxKindDispatchMessage:
+		return fault.DispatchMessage, true
+	case record.OutboxKindClaimRelease:
+		return fault.DispatchRelease, true
+	case record.OutboxKindDesignGatesPublish:
+		return fault.DispatchDesignGates, true
+	case record.OutboxKindRoleHoldersPublish:
+		return fault.DispatchRoleHolders, true
+	case record.OutboxKindStepRecord:
+		return fault.DispatchRecord, true
+	case record.OutboxKindPlanRecord:
+		return fault.DispatchPlan, true
+	default:
+		return "", false
+	}
+}
+
+// Status and message rows have their own refusal notices. Only Dispatch
+// operations with no existing notice use the boundary notice.
+func dispatchBoundaryNoticeOp(kind record.OutboxKind) (fault.Op, bool) {
+	if kind == record.OutboxKindDispatchStatus || kind == record.OutboxKindDispatchMessage {
+		return "", false
+	}
+	return outboxDispatchOp(kind)
 }
 
 // routineWait is a wait nobody has to act on for Legion (routineWaiting): a Dispatch claim release
@@ -1212,7 +1192,7 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 	var refused error
 	if payload.Reason != "" {
 		if err := r.message(ctx, row, record.MessagePost{Body: payload.Reason}); err != nil {
-			if _, permanent := dispatch.PermanentRefusal(err); !permanent {
+			if fault.Dispatch(fault.DispatchMessage, err).Class != fault.Permanent {
 				return err
 			}
 			refused = err
@@ -1280,8 +1260,7 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 		if err == nil {
 			return nil
 		}
-		var refusal *dispatch.Error
-		if !errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED" {
+		if verdict := fault.Dispatch(fault.DispatchStatus, err); verdict.Class != fault.Transient || verdict.Code != fault.DispatchIssueChanged {
 			return fmt.Errorf("set Dispatch issue %s to %s: %w", row.Issue, payload.Status, err)
 		}
 		if read, err = r.dispatch.GetIssue(ctx, row.Issue); err != nil {
@@ -1802,37 +1781,6 @@ func (r *outbox) publishPlanRecord(ctx context.Context, row record.OutboxRow, pa
 	return nil
 }
 
-// recordRefused is whether Dispatch refused a step record, a rating, a variant or a plan in a way
-// no retry changes: an issue it does not have (404 ISSUE_NOT_FOUND), a body it will never take (a
-// coded 400 the shared rule calls final, which leaves out the refusal of a field this daemon added
-// by a Dispatch from before #2461; a refusal naming the rating is no such refusal, since no
-// Dispatch refused the rating by name), a writer its route refuses (403 STEP_WRITER, which the
-// step, the rating, the experiment and the plan routes all answer: the daemon names its own
-// session on every write, so the route's rule and the daemon's disagree) and an id of another
-// issue (409 STEP_OTHER_ISSUE, or PLAN_OTHER_ISSUE for a plan).
-// Everything else retries: a handler's 404 NOT_FOUND, which the code, not the status, tells from
-// ISSUE_NOT_FOUND, an outage, "come back later", a codeless answer and a credential an operator
-// restores. The router's NOT_FOUND of a Dispatch older than the route never reaches it: execute
-// makes that answer a wait.
-func recordRefused(err error) bool {
-	var refusal *dispatch.Error
-	if !errors.As(err, &refusal) {
-		return false
-	}
-	switch refusal.Status {
-	case http.StatusNotFound:
-		return refusal.Code == dispatch.IssueNotFound
-	case http.StatusBadRequest:
-		_, permanent := dispatch.PermanentRefusal(err)
-		return permanent
-	case http.StatusForbidden:
-		return refusal.Code == steprecord.CodeWriter
-	case http.StatusConflict:
-		return refusal.Code == steprecord.CodeOtherIssue || refusal.Code == steprecord.CodePlanOtherIssue
-	}
-	return false
-}
-
 // consumeHandover applies the hand-over to the record once Dispatch shows it: the row's hand-over
 // write just set it, or Dispatch already showed the todo and label (which a write would make no
 // event for). It does not wait for the write's event: a restart between the write and that event's
@@ -1993,7 +1941,9 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 	if err == nil {
 		slug, err = r.dispatch.UploadArtifact(ctx, row.Issue, artifact.Name, artifact.Content)
 	}
-	if refusal, permanent := dispatch.PermanentRefusal(err); permanent {
+	if fault.Dispatch(fault.DispatchArtifact, err).Class == fault.Permanent {
+		var refusal *dispatch.Error
+		errors.As(err, &refusal)
 		r.log.Error("outbox Dispatch message's document refused by Dispatch; the message is posted and says so",
 			"row", row.ID, "issue", row.Issue, "artifact", artifact.Name, "status", refusal.Status, "code", refusal.Code, "error", err)
 		return refusal, nil

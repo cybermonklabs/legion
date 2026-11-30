@@ -795,9 +795,10 @@ func TestAStepRecordThatDispatchRefusesEndsWithAWarning(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newStepRecordRig(t, answersInTurn(tc.err))
 			rig.run()
-			if left := rig.left(); left != 0 {
-				t.Fatalf("rows left after Dispatch refused the record = %d, want none", left)
+			if left := rig.left(); left != 1 {
+				t.Fatalf("rows left after Dispatch refused the record = %d, want only its notice", left)
 			}
+			checkQueuedBoundaryNotices(t, rig.pool, stepIssue, "publish_step_record", tc.err.Code)
 			if puts := rig.client.received(); len(puts) != 1 {
 				t.Fatalf("PUTs of the record = %d, want the one Dispatch refused", len(puts))
 			}

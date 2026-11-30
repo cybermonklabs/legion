@@ -1274,8 +1274,7 @@ func daemonBrokerClient(cfg config.Config, getenv func(string) string, log *slog
 // 429, a DPoP refusal, a pod session it holds no registration for yet, and an identity this pod
 // could not read yet, such as a projected token the kubelet has not written.
 func tradeTransient(err error) bool {
-	var refused *cipherclient.RefusedError
-	return !(errors.As(err, &refused) && refused.Permanent())
+	return fault.BrokerTrade(err).Class == fault.Transient
 }
 
 // checkDaemonCaller refuses a broker token that is not the daemon's own, as GET /api/v1/whoami

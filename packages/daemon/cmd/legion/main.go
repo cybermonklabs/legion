@@ -1520,7 +1520,7 @@ func strandedSuspenders(ctx context.Context, op operator, stranded []api.Strande
 	timed, cancel := context.WithTimeout(ctx, programbound.Of(&requestTimeout))
 	defer cancel()
 	status, answer, err := op.do(timed, http.MethodGet, claimsRoute, nil)
-	if err != nil || status/100 != 2 {
+	if err != nil || fault.DaemonAPI(fault.DaemonSuccess, status, "") != 0 {
 		return nil
 	}
 	var list api.OperatorClaims
@@ -1893,7 +1893,7 @@ func get(ctx context.Context, route string) ([]byte, error) {
 	if err != nil {
 		return nil, refuse(err)
 	}
-	if response.StatusCode != http.StatusOK {
+	if fault.DaemonAPI(fault.DaemonRead, response.StatusCode, "") != 0 {
 		return nil, fmt.Errorf("%s answered %d: %s", shown, response.StatusCode, strings.TrimSpace(string(body)))
 	}
 	return body, nil

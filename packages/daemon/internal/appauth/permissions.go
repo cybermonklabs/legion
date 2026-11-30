@@ -16,6 +16,8 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 // writePermissions is the permission set a role's write token is asked for, one per App role:
@@ -304,10 +306,10 @@ func (m *Manager) grantedPermissions(ctx context.Context, jwt, installation stri
 	if err != nil {
 		return nil, &TransientError{Err: fmt.Errorf("GitHub App installation permissions read: %w", err)}
 	}
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+	if fault.GitHub(fault.GitHubREST, response.StatusCode, nil, "") != 0 {
 		body := refusalBody(response)
 		failed := fmt.Errorf("GitHub App installation permissions read failed (%d): %s", response.StatusCode, strings.TrimSpace(string(body)))
-		if response.StatusCode == http.StatusNotFound {
+		if fault.GitHub(fault.GitHubInstallation, response.StatusCode, nil, "") == fault.Gone {
 			return nil, fmt.Errorf("%w: %w", errInstallationGone, m.answered(response, body, failed))
 		}
 		return nil, m.transient(response, body, failed)

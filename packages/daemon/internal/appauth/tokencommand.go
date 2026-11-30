@@ -51,6 +51,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -628,7 +629,7 @@ func (m *Manager) viewerLogin(ctx context.Context, role AppRole, token string) (
 	if err != nil {
 		return "", &TransientError{Err: fmt.Errorf("read %s: %w", what, err)}
 	}
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+	if fault.GitHub(fault.GitHubREST, response.StatusCode, nil, "") != 0 {
 		return "", m.transient(response, refusalBody(response), fmt.Errorf("read %s failed (%d)", what, response.StatusCode))
 	}
 	body, err := readBody(response, "read "+what, responseBound)
@@ -660,7 +661,7 @@ func (m *Manager) checkAppID(ctx context.Context, role AppRole, slug, appID, tok
 	if err != nil {
 		return &TransientError{Err: fmt.Errorf("read %s: %w", what, err)}
 	}
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+	if fault.GitHub(fault.GitHubREST, response.StatusCode, nil, "") != 0 {
 		return m.transient(response, refusalBody(response), fmt.Errorf("read %s failed (%d)", what, response.StatusCode))
 	}
 	body, err := readBody(response, "read "+what, responseBound)
@@ -738,10 +739,10 @@ func (m *Manager) listInstallation(ctx context.Context, role AppRole, repo ghrep
 		if err != nil {
 			return false, false, &TransientError{Err: fmt.Errorf("%s: %w", what, err)}
 		}
-		if response.StatusCode == http.StatusUnauthorized {
+		if fault.GitHub(fault.GitHubReviewBody, response.StatusCode, nil, "") == fault.CallerFault {
 			return false, true, m.answered(response, refusalBody(response), fmt.Errorf("%s failed (401)", what))
 		}
-		if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		if fault.GitHub(fault.GitHubREST, response.StatusCode, nil, "") != 0 {
 			return false, false, m.transient(response, refusalBody(response), fmt.Errorf("%s failed (%d)", what, response.StatusCode))
 		}
 		body, err := readBody(response, what, responseBound)

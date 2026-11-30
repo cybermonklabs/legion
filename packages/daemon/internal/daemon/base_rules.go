@@ -5,22 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
-	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
-
-// planRefusal is the part of GitHub's 403 message that refuses rulesets to a private repository
-// whose plan has none: "Upgrade to GitHub Pro or make this repository public to enable this
-// feature." on a user's repository, "Upgrade to GitHub Team or ..." on an organization's, each
-// ending with its period inside the JSON `message` (docs/solutions/legion/
-// controller-gate-2-required-checks-live-reads.md). It is matched as a substring of the message,
-// never as its suffix or the whole of it, so either plan's wording and its period match.
-const planRefusal = "make this repository public to enable this feature"
 
 // githubBranchRule is one rule GET /rules/branches/{branch} answers: every rule of every ruleset
 // that applies to the branch, its parameters read only for a `required_status_checks` rule
@@ -152,7 +143,7 @@ func unreadRules(err error) record.BaseRules {
 		Message string `json:"message"`
 	}
 	_ = json.Unmarshal([]byte(answer.Body), &body)
-	if answer.Status == http.StatusForbidden && !answer.RateLimited && strings.Contains(body.Message, planRefusal) {
+	if !answer.RateLimited && fault.GitHub(fault.GitHubBaseRules, answer.Status, nil, answer.Body) == fault.Gone {
 		return record.BaseRules{}
 	}
 	unread := fmt.Sprintf("GitHub answered %s %s with %d", answer.Method, answer.Path, answer.Status)

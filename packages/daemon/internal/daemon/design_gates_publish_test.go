@@ -605,18 +605,24 @@ func TestGatePublicationExecutorSendsTheSetAndRetriesARefusal(t *testing.T) {
 	for _, step := range []struct {
 		what  string
 		rows  int
+		code  string
 		after time.Duration
 	}{
 		{what: "a Dispatch that is down", rows: 1},
 		{what: "the router's 404 NOT_FOUND of a Dispatch with no such route", rows: 1, after: time.Minute},
 		{what: "a 404 with no code at all, from whatever stands in front of Dispatch", rows: 1, after: time.Minute},
 		{what: "the route's own 400 INVALID_ISSUE, which an operator repairs by changing the gate", rows: 1, after: time.Minute},
-		{what: "the 404 that names the issue as unknown", rows: 0, after: time.Minute},
+		{what: "the 404 that names the issue as unknown", rows: 0, code: dispatch.IssueNotFound, after: time.Minute},
 	} {
 		r.ahead += step.after
 		r.wantPublished(step.what, r.published(), sent)
-		if rows := outboxRows(t, r.pool); rows != step.rows {
-			t.Fatalf("after %s the outbox holds %d rows, want %d", step.what, rows, step.rows)
+		var codes []string
+		if step.code != "" {
+			codes = append(codes, step.code)
+		}
+		checkQueuedBoundaryNotices(t, r.pool, issue, "publish_design_gates", codes...)
+		if want := step.rows + len(codes); outboxRows(t, r.pool) != want {
+			t.Fatalf("after %s the outbox holds %d rows, want %d", step.what, outboxRows(t, r.pool), want)
 		}
 	}
 	if answers := len(r.client.answers); answers != 0 {
@@ -629,7 +635,8 @@ func TestGatePublicationExecutorSendsTheSetAndRetriesARefusal(t *testing.T) {
 		return r.records.EnqueueDesignGates(ctx, tx, record.DesignGatesPublish{Issue: issue, Gates: set}, r.clock())
 	})
 	r.wantPublished("a publication queued after the refusal", r.published(), sent)
-	if rows := outboxRows(t, r.pool); rows != 0 {
-		t.Fatalf("the outbox holds %d rows after the publication Dispatch took, want none", rows)
+	checkQueuedBoundaryNotices(t, r.pool, issue, "publish_design_gates", dispatch.IssueNotFound)
+	if rows := outboxRows(t, r.pool); rows != 1 {
+		t.Fatalf("the outbox holds %d rows after the publication Dispatch took, want only the earlier notice", rows)
 	}
 }

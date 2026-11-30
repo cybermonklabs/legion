@@ -20,7 +20,7 @@ import (
 const noticeKindsSource = "../record/outbox.go"
 
 // noticeParagraphOpening is the opening of a kind's paragraph in that doc: the kind, quoted.
-var noticeParagraphOpening = regexp.MustCompile("^`([a-z-]+)` ")
+var noticeParagraphOpening = regexp.MustCompile("^`([a-z_-]+)` ")
 
 // A notice kind's paragraph in the doc of record's validNoticeKinds is the one place that says
 // every meaning that kind of notice carries, and each function of the workflow that writes a
@@ -36,7 +36,7 @@ func TestEveryNoticeWriterIsNamedInItsKindsParagraph(t *testing.T) {
 	t.Parallel()
 	writers := noticeWriters(t)
 	paragraphs := noticeParagraphs(t)
-	for _, kind := range []string{"plan-not-taken", string(record.ClaimWriteRefusedNotice)} {
+	for _, kind := range []string{"plan-not-taken", string(record.ClaimWriteRefusedNotice), string(record.BoundaryRefusedNotice)} {
 		if len(writers[kind]) == 0 || paragraphs[kind] == "" {
 			t.Fatalf("read no writer (%v) or no paragraph (%q) of %s: the reading itself is broken, and a test that read nothing passes nothing",
 				writers[kind], paragraphs[kind], kind)
@@ -59,9 +59,13 @@ func TestEveryNoticeWriterIsNamedInItsKindsParagraph(t *testing.T) {
 // files left out) holding a record.Notice literal that names that kind.
 func noticeWriters(t *testing.T) map[string][]string {
 	t.Helper()
-	files, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatal(err)
+	var files []string
+	for _, pattern := range []string{"*.go", "../daemon/boundary_refused.go"} {
+		matches, err := filepath.Glob(pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, matches...)
 	}
 	constants := recordStringConstants(t)
 	writers := map[string][]string{}

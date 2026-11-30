@@ -567,8 +567,13 @@ func testReleaseClaimAnswers(t *testing.T) {
 				if got := rig.client.releases(); len(got) != tc.deletes {
 					t.Fatalf("claim releases = %v, want %d", got, tc.deletes)
 				}
-				if left := rig.left(); left != 0 {
-					t.Fatalf("rows left = %d, want the release row ended", left)
+				var codes []string
+				if tc.left == record.ClaimLeftRefused {
+					codes = append(codes, "ISSUE_NOT_FOUND")
+				}
+				checkQueuedBoundaryNotices(t, rig.pool, claimIssue, "release_claim", codes...)
+				if left := rig.left(); left != len(codes) {
+					t.Fatalf("rows left = %d, want the release row ended and %d notices", left, len(codes))
 				}
 				for _, settled := range []string{"outbox row waits", "outbox row failed"} {
 					lines := loggedLines(t, rig.logs.String(), settled)

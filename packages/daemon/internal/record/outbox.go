@@ -1235,6 +1235,7 @@ const (
 	ProjectResumedNotice    NoticeKind = "project-resumed"
 	IntakeGaveUpNotice      NoticeKind = "intake-gave-up"
 	ClaimWriteRefusedNotice NoticeKind = "claim-write-refused"
+	BoundaryRefusedNotice   NoticeKind = "boundary_refused"
 )
 
 // ArchitectStallArm names which reading raised an architect-stalled notice. It is part of the
@@ -3925,6 +3926,10 @@ func designReview(decision DecisionKind) bool {
 // no turn of the owner heard it (workflow's tellOwedStep). No earlier release decodes it, so a
 // rollback deletes its unsent rows first (docs/kubernetes.md, "Rolling back below the release
 // whose owner does a step").
+//
+// `boundary_refused` tells an architect that a boundary permanently refused an operation of its
+// issue. The controller's form is a project operation. The daemon's tellBoundaryRefused records
+// each target, boundary, operation and code once, in the same transaction as the notice.
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
 	"pr-blocked", "pr-merged", "pr-closed-unmerged", "pull-request-missing", "message-refused",
@@ -3934,6 +3939,7 @@ var validNoticeKinds = []NoticeKind{
 	"catch-up", "checks-red", "review-stuck", "status-reasserted", VolumeNearFullNotice,
 	"session-lost", "session-forgotten", "session-store-fault", ProviderErrorsNotice,
 	ClaimWriteRefusedNotice,
+	BoundaryRefusedNotice,
 	"task-stopped", "plan-not-taken", "retro-held",
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
 	HookPromptUndeliveredNotice,
@@ -4094,6 +4100,9 @@ func validateNoticeStopper(kind NoticeKind, stoppedBy claim.Token) error {
 // architect's.
 func controllerOnlyNoticeKind(kind NoticeKind) bool {
 	switch kind {
+	case BoundaryRefusedNotice:
+		// The project's form. The issue's form is also valid in a notice row.
+		return true
 	case TriageNotice, SlotFreeNotice, TodoNotice, TickNotice, ParkedDecisionNotice, UpdateStalledNotice, TreeStalledNotice,
 		ArchitectStalledNotice, MemoryGuardKillNotice, ProjectPausedNotice, ProjectResumedNotice, IntakeGaveUpNotice:
 		return true

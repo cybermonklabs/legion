@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
@@ -143,12 +144,14 @@ func (m *Manager) installedOn(ctx context.Context, role AppRole, repo ghrepo.Rep
 		return false, &TransientError{Err: fmt.Errorf("read whether the %s App is installed on %s: %w", role, repo, err)}
 	}
 	body := refusalBody(response)
-	switch {
-	case response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices:
+	op := fault.GitHubInstallation
+	if own {
+		op = fault.GitHubOwnInstallation
+	}
+	switch fault.GitHub(op, response.StatusCode, nil, "") {
+	case 0:
 		return true, nil
-	case response.StatusCode == http.StatusNotFound:
-		return false, nil
-	case own && response.StatusCode >= http.StatusMultipleChoices && response.StatusCode < http.StatusBadRequest:
+	case fault.Gone:
 		return false, nil
 	default:
 		return false, m.transient(response, body, fmt.Errorf("read whether the %s App is installed on %s failed (%d)", role, repo, response.StatusCode))

@@ -3,9 +3,7 @@ package dispatch
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -740,12 +738,11 @@ func (c *HTTPClient) ArtifactChanges(ctx context.Context, artifactID string, fro
 	query.Set("to", fmt.Sprint(to))
 	var changes ArtifactChanges
 	if err := c.request(ctx, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(artifactID)+"/changes?"+query.Encode(), nil, &changes); err != nil {
-		var refusal *Error
+		verdict := fault.Dispatch(fault.DispatchChanges, err)
 		switch {
-		case !errors.As(err, &refusal):
-		case artifactNotFound(refusal):
+		case verdict.Class == fault.Gone:
 			return ArtifactChanges{}, documentNotFound(err)
-		case NoRoute(err), refusal.Status == http.StatusMethodNotAllowed:
+		case verdict.Code == "route_unserved":
 			return ArtifactChanges{}, fmt.Errorf("%w: %w", ErrNoChangesRoute, err)
 		}
 		return ArtifactChanges{}, err
@@ -765,8 +762,7 @@ func (c *HTTPClient) ArtifactChanges(ctx context.Context, artifactID string, fro
 func (c *HTTPClient) ApprovedVersionBefore(ctx context.Context, artifactID string, version int) (int, error) {
 	var reviews []reviewResponse
 	if err := c.request(ctx, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(artifactID)+"/reviews", nil, &reviews); err != nil {
-		var refusal *Error
-		if errors.As(err, &refusal) && artifactNotFound(refusal) {
+		if fault.Dispatch(fault.DispatchReviews, err).Class == fault.Gone {
 			return 0, documentNotFound(err)
 		}
 		return 0, err
@@ -840,7 +836,7 @@ func (c *HTTPClient) request(ctx context.Context, method, path string, body, int
 	if err != nil {
 		return fmt.Errorf("read Dispatch %s %s: %w", method, path, transportFailure(redact.RequestError(dispatchServer, route, err)))
 	}
-	if response.StatusCode/100 != 2 {
+	if !fault.DispatchAccepted(response.StatusCode) {
 		return dispatchError(response.StatusCode, response.Status, payload)
 	}
 	if into == nil {
@@ -852,32 +848,8 @@ func (c *HTTPClient) request(ctx context.Context, method, path string, body, int
 	return nil
 }
 
-// TransportRefusal reports whether err, anywhere in its chain, is a failure of Dispatch's transport
-// that no wait fixes, never an outage: a certificate Go's client refuses to trust (a wrong or
-// missing CA, a hostname mismatch, an expired or otherwise invalid certificate — crypto/tls wraps
-// every one of these as *tls.CertificateVerificationError, never a bare x509 error, since
-// httpClient sets no VerifyPeerCertificate or VerifyConnection of its own), a TLS alert, on the
-// handshake or on a later record (fault.TLSAlert: a front door that demands a client certificate, say,
-// or speaks no TLS version the client does; crypto/tls returns it as a *net.OpError), an https://
-// dispatch_url pointed at a plain-HTTP port (http.ErrSchemeMismatch), or a TLS record the client
-// cannot take (tls.RecordHeaderError, on the handshake or on a later record), most often from a
-// port that answers in neither TLS nor HTTP/1.x, such as an SSH server or a server that answers
-// the client hello as an HTTP/0.9 request (net/http turns the record error into
-// http.ErrSchemeMismatch only when the answer starts with "HTTP/", net/http/client.go).
-// dispatchBase's scheme check (internal/config) catches a typo in the scheme itself before boot,
-// but not a correct https:// whose port does not serve TLS. transportFailure keeps each of these
-// out of TransientError, Unreachable reads it first so it wins over an outage it is joined with,
-// and the boot's catch-up of the roots that run or wait on a person (internal/daemon's
-// catchUpWithRetries) stops the start on one rather than skip the root.
-func TransportRefusal(err error) bool {
-	var certErr *tls.CertificateVerificationError
-	var record tls.RecordHeaderError
-	return errors.As(err, &certErr) || errors.As(err, &record) || fault.TLSAlert(err) ||
-		errors.Is(err, http.ErrSchemeMismatch)
-}
-
 func transportFailure(err error) error {
-	if TransportRefusal(err) {
+	if fault.Dispatch(fault.DispatchTransport, err).Class == fault.Permanent {
 		return err
 	}
 	return &TransientError{Err: err}

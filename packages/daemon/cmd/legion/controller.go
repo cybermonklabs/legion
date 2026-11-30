@@ -23,6 +23,7 @@ import (
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
@@ -527,7 +528,7 @@ func checkControllerRepositories(ctx context.Context, daemonURL string) error {
 	if err != nil {
 		return fmt.Errorf("could not reach the Legion daemon at %s: %v; is the port-forward running? (never falls back to another address)", redact.URL(daemonURL), err)
 	}
-	if status/100 != 2 {
+	if fault.DaemonAPI(fault.DaemonSuccess, status, "") != 0 {
 		return fmt.Errorf("%s/legion/v1/state: the daemon answered %d: %s", redact.URL(daemonURL), status, strings.TrimSpace(string(body)))
 	}
 	var state struct {
@@ -592,14 +593,17 @@ func fetchControllerSecret(ctx context.Context, daemonURL, operatorToken string,
 	if err != nil {
 		return api.ControllerSecretResponse{}, fmt.Errorf("could not reach the Legion daemon at %s: %v; is the port-forward running? (never falls back to another address)", redact.URL(daemonURL), err)
 	}
-	if status/100 != 2 {
+	if fault.DaemonAPI(fault.DaemonSuccess, status, "") != 0 {
 		var refused legionclaim.Refusal
-		if status == http.StatusBadRequest && json.Unmarshal(body, &refused) == nil &&
-			strings.Contains(refused.Message, `unknown field "pluginContract"`) {
+		if json.Unmarshal(body, &refused) != nil {
+			refused.Message = ""
+		}
+		class := fault.DaemonAPI(fault.DaemonControllerSecret, status, refused.Message)
+		if class == fault.CallerFault {
 			return api.ControllerSecretResponse{}, fmt.Errorf("%s%s: the daemon speaks a daemon API contract older than 12, and this legion speaks %d; upgrade the daemon to this legion's release, or start the controller with the legion built with that daemon", daemonURL, route, contract)
 		}
 		hint := ""
-		if status == http.StatusForbidden {
+		if fault.DaemonAPI(fault.DaemonOperatorToken, status, "") == fault.CallerFault {
 			hint = " — the operator token does not match the daemon's operator_token_file"
 		}
 		return api.ControllerSecretResponse{}, fmt.Errorf("%s%s: %s%s", daemonURL, route, refusal(status, body), hint)

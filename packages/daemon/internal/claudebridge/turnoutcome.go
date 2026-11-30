@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -120,8 +121,8 @@ func (r *turnReports) turnEnded(refusal string, status int, prompted bool) {
 		// A number outside the HTTP range is no status the provider answered, and the daemon
 		// takes such a number as no status, with a warning that names it, so the bridge sends the
 		// refusal as one whose status cannot be read and leaves the daemon nothing to warn about.
-		if status >= 100 && status <= 599 {
-			request.HTTPStatus = status
+		if normalized, valid := fault.ProviderReportStatus(status); valid {
+			request.HTTPStatus = normalized
 		}
 	}
 	go r.post(request)
@@ -171,7 +172,7 @@ func (r *turnReports) post(request claim.TurnOutcomeRequest) {
 	defer func() { _ = response.Body.Close() }()
 	answer, decoded := decodeTurnOutcome(ctx, response)
 	switch {
-	case response.StatusCode/100 != 2:
+	case fault.DaemonAPI(fault.DaemonSuccess, response.StatusCode, "") != 0:
 		r.log.Printf("the daemon refused the outcome of turn %d (%s): %s", request.Sequence, request.Outcome, answer)
 	case decoded.Failed:
 		// claim.TurnOutcomeResponse says which report sets Failed.

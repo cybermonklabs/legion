@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 )
@@ -487,7 +488,7 @@ func (r *rateReader) core(ctx context.Context, installation, token string, state
 	repository := state.repository
 	headers, err := githubrest.Client{Token: token, API: githubrest.RepositoryAPI(r.githubAPI, repository)}.GetHeaders(ctx, "/actions/workflows?per_page=1", nil)
 	var refused *githubrest.Answer
-	if errors.As(err, &refused) && refused.Status == http.StatusNotFound {
+	if errors.As(err, &refused) && fault.GitHub(fault.GitHubRepository, refused.Status, nil, "") == fault.Gone {
 		state.repository = ghrepo.Repository{}
 	}
 	core, unread := githubrate.CoreBucket(headers)

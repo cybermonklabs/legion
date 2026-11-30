@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -30,10 +30,6 @@ type limitedRead struct {
 	until  time.Time
 }
 
-// primaryLimitMessage is what GitHub's primary rate limit says in the body of its 403: "API rate
-// limit exceeded for installation ID <id>", or for a user or an address.
-const primaryLimitMessage = "api rate limit exceeded"
-
 // unnamedLimitWait is how long a limit named by its body alone is waited: githubrest's wait for a
 // rate limit whose answer names no wait (its retryAfter), the minute GitHub's REST documentation
 // gives as the least to wait.
@@ -52,7 +48,7 @@ func answerLimit(answer *githubrest.Answer) (time.Duration, bool) {
 	switch {
 	case answer.RateLimited:
 		return answer.RetryAfter, true
-	case answer.Status == http.StatusForbidden && strings.Contains(strings.ToLower(answer.Body), primaryLimitMessage):
+	case fault.GitHub(fault.GitHubRepositoryLimit, answer.Status, nil, answer.Body) == fault.Transient:
 		return unnamedLimitWait, true
 	}
 	return 0, false

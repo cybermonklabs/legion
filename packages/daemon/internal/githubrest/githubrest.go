@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
@@ -386,7 +387,7 @@ func (c Client) exchange(ctx context.Context, through *http.Client, method, targ
 		return "", "", nil, err
 	}
 	defer response.Body.Close()
-	if location := response.Header.Get("Location"); location != "" && redirected(response.StatusCode) {
+	if location := response.Header.Get("Location"); location != "" && fault.GitHubRedirect(response.StatusCode) {
 		// Only a client that follows no redirect gets here: HTTPClient follows each of these.
 		if response.ContentLength == -1 || response.ContentLength <= redirectDrain {
 			_, _ = io.CopyN(io.Discard, response.Body, redirectDrain)
@@ -401,14 +402,14 @@ func (c Client) exchange(ctx context.Context, through *http.Client, method, targ
 	if err != nil {
 		return "", "", response.Header, err
 	}
-	if response.StatusCode == http.StatusNotModified && kept.etag != "" {
+	if fault.GitHubNotModified(response.StatusCode) && kept.etag != "" {
 		// Unchanged since the answer kept for target: that answer is GitHub's answer now.
 		if into == nil {
 			return kept.next, "", response.Header, nil
 		}
 		return kept.next, "", response.Header, json.Unmarshal(kept.body, into)
 	}
-	if response.StatusCode < 200 || response.StatusCode > 299 {
+	if fault.GitHub(fault.GitHubREST, response.StatusCode, nil, "") != 0 {
 		return "", "", response.Header, c.refusal(method, request.URL, response, answer)
 	}
 	next = nextPage(response.Header.Get("Link"))
@@ -426,15 +427,6 @@ func (c Client) exchange(ctx context.Context, through *http.Client, method, targ
 // redirect it follows (net/http's maxBodySlurpSize), ignoring a failed read, so that a small body
 // leaves the connection to be used again.
 const redirectDrain = 2 << 10
-
-// redirected says whether status is a redirect Go's own client follows: 301, 302, 303, 307 or 308.
-func redirected(status int) bool {
-	switch status {
-	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
-		return true
-	}
-	return false
-}
 
 // refusal is response, GitHub's answer other than 2xx to method at target, as the *Answer its
 // caller returns (AnswerOf), naming the path under the client's API (answerPath).
@@ -473,27 +465,13 @@ func PathUnder(api string, target *url.URL) string {
 	return target.Path
 }
 
-// secondaryLimitMessages are what GitHub's secondary rate limit says in the body of the 403 it can
-// answer with instead of a 429: "You have exceeded a secondary rate limit", with the older wording
-// of the same limit, "You have triggered an abuse detection mechanism", beside it. The hyphenated
-// "secondary rate-limit" stands for no GitHub answer this repository holds: the leak guard matched
-// it from #4011 until #4052 moved the guard's reading here without it, and it is kept so that the
-// guard reads no answer as a limit less often than before.
-var secondaryLimitMessages = []string{"secondary rate limit", "secondary rate-limit", "abuse detection mechanism"}
-
 // RateLimited says whether response, whose body is body, is GitHub's rate limit: a 429, or a 403
 // carrying x-ratelimit-remaining: 0 or a retry-after, or one whose body says it is the secondary
 // limit, which GitHub's REST documentation allows with neither header set. Those are the statuses
 // GitHub documents a limit on; a caller that reads another status as an answer of its own asks
 // RateLimitSignals before it does.
 func RateLimited(response *http.Response, body []byte) bool {
-	if response.StatusCode == http.StatusTooManyRequests {
-		return true
-	}
-	if response.StatusCode != http.StatusForbidden {
-		return false
-	}
-	return RateLimitSignals(response, body)
+	return fault.GitHub(fault.GitHubRateLimit, response.StatusCode, response.Header, string(body)) == fault.Transient
 }
 
 // RateLimitSignals says whether response's headers or its body, body, carry GitHub's rate limit,
@@ -509,7 +487,7 @@ func RateLimitSignals(response *http.Response, body []byte) bool {
 // GitHub's rate limit (RateLimitSignals); GraphQL's 200 answers are read through it too
 // (GraphQLErrors.rateLimited).
 func limitSignals(headers http.Header, text string) bool {
-	return headers.Get("X-RateLimit-Remaining") == "0" || headers.Get("Retry-After") != "" || NamesSecondaryLimit(text)
+	return fault.GitHubLimitSignals(headers, text)
 }
 
 // Limit is whether response, whose body is body, is GitHub's rate limit (RateLimited), and the
@@ -522,16 +500,9 @@ func Limit(response *http.Response, body []byte) (bool, Budget) {
 	return true, spent(response.Header, body)
 }
 
-// NamesSecondaryLimit says whether text, a GitHub answer's body or error message, says it is
-// GitHub's secondary rate limit (secondaryLimitMessages).
+// NamesSecondaryLimit reports whether the text names a secondary limit.
 func NamesSecondaryLimit(text string) bool {
-	message := strings.ToLower(text)
-	for _, named := range secondaryLimitMessages {
-		if strings.Contains(message, named) {
-			return true
-		}
-	}
-	return false
+	return fault.GitHubNamesSecondaryLimit(text)
 }
 
 // timeoutMessage is what GitHub says in the body of its answer, a 502, to a GraphQL query that ran

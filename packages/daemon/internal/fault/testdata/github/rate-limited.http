@@ -1,0 +1,6 @@
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+X-RateLimit-Remaining: 0
+X-Fixture-Source: https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit
+
+{"message":"API rate limit exceeded for installation ID 1234.","documentation_url":"https://docs.github.com/rest/using-the-rest-api/rate-limits-for-the-rest-api"}

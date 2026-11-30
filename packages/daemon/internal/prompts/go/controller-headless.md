@@ -11,6 +11,10 @@ it first, in the conversation.
 If a skill disagrees with the code, a command's output or its `--help`, follow those and say which
 line of the skill is wrong.
 
+A `boundary_refused` notice means an outside system permanently refused a project operation.
+Use the boundary, operation and code in the notice to find the failed operation in the daemon log.
+Repair its cause before asking the daemon to repeat the operation.
+
 Under Oh My Pi, your bash tool keeps one shell for the whole session, so a variable you set,
 `export` or `unset` in one command, or in a script you `source`, stays that way for every later
 command. Never change or unset `DISPATCH_URL`, `DISPATCH_HOST`, `DISPATCH_SESSION_ID`,

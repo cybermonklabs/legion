@@ -4,13 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/httpoutage"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 // Client is the Dispatch surface the workflow needs. It deliberately exposes only the reads and
@@ -648,8 +647,9 @@ var ErrDocumentNotFound = errors.New("dispatch holds no such document")
 // spellings change together.
 const ArtifactNotFound = "ARTIFACT_NOT_FOUND"
 
-func artifactNotFound(refusal *Error) bool {
-	return refusal.Status == http.StatusNotFound && refusal.Code == ArtifactNotFound
+// DispatchResponse returns the wire fields unchanged for the boundary policy.
+func (e *Error) DispatchResponse() (int, string, string) {
+	return e.Status, e.Code, e.Message
 }
 
 // Handoff is one phase handoff record Dispatch keeps on an issue, as a phase completion names it:
@@ -697,22 +697,19 @@ type Error struct {
 // Missing says whether a Dispatch call failed because what it asked for is not there, as against
 // a call that failed: the one answer a handler turns into its own 404 rather than a 502.
 func Missing(err error) bool {
-	var refusal *Error
-	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound
+	return fault.Dispatch(fault.DispatchRead, err).Class == fault.Gone
 }
 
 // Claimed is whether err is Dispatch's refusal that the issue's claim is held by someone this
 // caller may not release (409 IssueClaimed).
 func Claimed(err error) bool {
-	var refusal *Error
-	return errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code == IssueClaimed
+	return fault.Dispatch(fault.DispatchClaimHeld, err).Code != fault.UnknownCode && err != nil
 }
 
 // Contended is whether err is Dispatch's answer that the claim changed twice while the request
 // ran, so nothing was applied and nobody's liveness was checked (409 ClaimContended).
 func Contended(err error) bool {
-	var refusal *Error
-	return errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code == ClaimContended
+	return fault.Dispatch(fault.DispatchClaimContended, err).Code != fault.UnknownCode && err != nil
 }
 
 // ParentContended is the code Dispatch answers an issue PATCH with when a concurrent reparent
@@ -754,62 +751,7 @@ const IssueNotFound = "ISSUE_NOT_FOUND"
 // what tells the router's answer apart. No mechanism shares a value between this module and
 // Dispatch's, so the spellings change together.
 func NoRoute(err error) bool {
-	var refusal *Error
-	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == noRouteCode &&
-		strings.HasPrefix(refusal.Message, noRouteMessagePrefix)
-}
-
-const (
-	noRouteCode          = "NOT_FOUND"
-	noRouteMessagePrefix = "no route for "
-)
-
-// PermanentRefusal is a write Dispatch will refuse the same way however many times it is made:
-// the issue is gone, or what it carries is something Dispatch will not take. Only a refusal
-// Dispatch itself made counts, which is a 4xx carrying one of its error codes.
-//
-// Everything else is an outage a caller rides out: every 5xx, every transport failure, "come back
-// later" (408, 429), a codeless 4xx from whatever sits in front of Dispatch, a credential answer
-// (401, 403), and 409 PARENT_CONTENDED. A revoked or expired token says nothing about the write —
-// an operator restores it and the same body is taken — so reading one as permanent would drop the
-// write for good. PARENT_CONTENDED is an issue PATCH that found its parent moved by a concurrent
-// reparent at every attempt to lock it, so nothing was applied and the same body is taken once the
-// reparents stop. So is an older Dispatch refusing a field this daemon added (newerFields): the
-// refusal ends when that Dispatch is upgraded, so the two can deploy in either order.
-func PermanentRefusal(err error) (*Error, bool) {
-	var refusal *Error
-	if !errors.As(err, &refusal) {
-		return nil, false
-	}
-	switch {
-	case refusal.Code == "ISSUE_CHANGED",
-		refusal.Code == "",
-		refusal.Status < 400 || httpoutage.Is(refusal.Status),
-		refusal.Status == http.StatusUnauthorized,
-		refusal.Status == http.StatusForbidden,
-		refusal.Status == http.StatusConflict && refusal.Code == ParentContended,
-		refusal.Status == http.StatusBadRequest && refusal.Code == "INVALID_JSON" && unknownNewerField(refusal.Message):
-		return nil, false
-	}
-	return refusal, true
-}
-
-// newerFields are the request fields this daemon sends that an older Dispatch refused by
-// name: a hand-over's labels_add and expected_sequence. A newer Dispatch ignores a body member
-// it does not declare (decodeJSON in its api package) and refuses no field by name, so this retry
-// serves only a Dispatch from before that change; a field whose loss would change a write ships as
-// a route of its own instead (the record's rating route, HTTPClient.PutStepRating, and its
-// experiment route, HTTPClient.PutStepExperiment). Any other malformed body stays a permanent
-// refusal.
-var newerFields = []string{"labels_add", "expected_sequence"}
-
-func unknownNewerField(message string) bool {
-	for _, field := range newerFields {
-		if strings.Contains(message, `unknown field "`+field+`"`) {
-			return true
-		}
-	}
-	return false
+	return fault.Dispatch(fault.DispatchRoute, err).Class == fault.Gone
 }
 
 // TransientError wraps a Dispatch request failure that is a transport problem — no response at
@@ -825,6 +767,9 @@ type TransientError struct{ Err error }
 func (e *TransientError) Error() string { return e.Err.Error() }
 func (e *TransientError) Unwrap() error { return e.Err }
 
+// DispatchNoAnswer identifies a request that obtained no complete response.
+func (e *TransientError) DispatchNoAnswer() {}
+
 // Unreachable reports whether err means Dispatch is not reachable yet, the same outage
 // PermanentRefusal already rides out rather than drops a queued write over: a TransientError (no
 // answer came back at all), or an *Error whose refusal PermanentRefusal does not call permanent —
@@ -838,19 +783,8 @@ func (e *TransientError) Unwrap() error { return e.Err }
 // as the boot's catch-up joins the reads of one root — so a boot gate stops on it rather than
 // wait it out, as internal/natsauth's Unreachable lets an alert win.
 func Unreachable(err error) bool {
-	if TransportRefusal(err) {
-		return false
-	}
-	var transient *TransientError
-	if errors.As(err, &transient) {
-		return true
-	}
-	var refusal *Error
-	if !errors.As(err, &refusal) {
-		return false
-	}
-	_, permanent := PermanentRefusal(err)
-	return !permanent
+	verdict := fault.Dispatch(fault.DispatchReach, err)
+	return verdict.Class == fault.Transient && verdict.Code != fault.UnknownCode
 }
 
 func (e *Error) Error() string {

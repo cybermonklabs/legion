@@ -10,10 +10,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/httpoutage"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -305,9 +304,9 @@ func (w *workflowRuntime) catchUpWithRetries(ctx context.Context, root catchUpRo
 			return ctx.Err()
 		case err == nil:
 			return nil
-		case dispatch.TransportRefusal(err):
+		case fault.Dispatch(fault.DispatchTransport, err).Class == fault.Permanent:
 			return err
-		case answered && httpoutage.Is(refusal.Status) && attempt < catchUpAttempts:
+		case answered && fault.Dispatch(fault.DispatchCatchUp, err).Class == fault.Transient && attempt < catchUpAttempts:
 			w.log.Warn("boot catch-up reads a root again after Dispatch refused it", "issue", root.issue.Key, "attempt", attempt, "error", err)
 			select {
 			case <-ctx.Done():

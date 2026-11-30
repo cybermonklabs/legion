@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -554,7 +555,7 @@ func (c *claimsCall) suspend(ctx context.Context, token string) int {
 	if !ok {
 		return 1
 	}
-	if status == http.StatusAccepted {
+	if fault.DaemonAPI(fault.DaemonSuspend, status, "") == fault.Transient {
 		if answer, ok = c.awaitSuspended(ctx, op, legionclaim.Token(token)); !ok {
 			return 1
 		}

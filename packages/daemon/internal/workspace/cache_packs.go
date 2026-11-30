@@ -23,6 +23,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
@@ -279,11 +280,11 @@ func askPacks(ctx context.Context, request CacheStream) (PackManifest, error) {
 	switch {
 	case response == nil:
 		return PackManifest{}, &bucketFailure{reasonUnavailable, err}
-	case response.StatusCode == http.StatusNotFound && len(response.Header.Values(CacheRepositoryHeader)) == 0:
+	case fault.Bucket(fault.BucketPackRead, response.StatusCode, len(response.Header.Values(CacheRepositoryHeader)) != 0) == fault.Gone:
 		return PackManifest{}, &bucketFailure{reason: reasonNotServed}
 	case err != nil:
 		return PackManifest{}, OutsideVolume(err)
-	case response.StatusCode != http.StatusOK:
+	case fault.Bucket(fault.BucketRead, response.StatusCode, false) != 0:
 		return PackManifest{}, &bucketFailure{reasonUnavailable, fmt.Errorf("GET %s/packs answered %s", cache, response.Status)}
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, packManifestLimit+1))
@@ -542,7 +543,7 @@ func downloadObject(ctx context.Context, object PackObject, target string) (Buck
 		return failed(reasonDownload, downloadCause(err, object.URL, stream))
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
+	if fault.Bucket(fault.BucketRead, response.StatusCode, false) != 0 {
 		return failed(reasonDownload, fmt.Errorf("the bucket answered %s%s", response.Status, refusalCode(response.Body)))
 	}
 	if response.ContentLength >= 0 && response.ContentLength != object.Size {
