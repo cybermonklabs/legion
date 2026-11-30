@@ -683,8 +683,10 @@ test("an outdent from under a post of a long issue is drawn after the issue's la
 // posts, where the server read it: a callout of the spec, the issue's first child past its
 // conversation. The answer names a sibling past that page, so the server's read does not show its
 // place, and the memo stays where the read holds it: the press draws the outdented row alone
-// elsewhere, and the answer draws no row again. The next page, read from the press, is held out.
-test("a taken answer whose place is past the loaded pages leaves the issue's memo where the read holds it", async () => {
+// elsewhere, and the answer draws no row again. The next page, read from the press, lands after
+// the answer and holds its place: the read the page draws keeps the memo where the server's read
+// holds it, so the page draws its own row above the outdented one and moves no other row.
+test("a taken answer whose place is past the loaded pages leaves the issue's memo where the read holds it, and when the next page lands", async () => {
   const MEMO = "<memo>";
   const long = longIssue();
   const nodes = long.firstPage.nodes ?? [];
@@ -693,7 +695,8 @@ test("a taken answer whose place is past the loaded pages leaves the issue's mem
     ...long.firstPage,
     nodes: [...nodes.slice(0, at), nodeOf(converted, MEMO), ...nodes.slice(at)],
   };
-  answerTreeReads([firstPage], new Promise<void>(() => {}));
+  const page = Promise.withResolvers<void>();
+  answerTreeReads([firstPage, long.secondPage], page.promise);
   const out = Promise.withResolvers<void>();
   const patches = answerPatches({ ...long.answer, gate: out.promise });
   const { client, writes } = mount(firstPage);
@@ -722,6 +725,16 @@ test("a taken answer whose place is past the loaded pages leaves the issue's mem
   });
   expect(outcome, "the outdent was not taken").toEqual({ status: "taken" });
   expect(graphRows(client), "the answer moved the memo, or drew a row again").toEqual(pressed);
+  await act(async () => {
+    page.resolve();
+    await waitFor(() => expect(graphRows(client)).toContain(`2 ${STATEMENT}`));
+  });
+  expect(graphRows(client), "the next page moved the memo, or another row").toEqual([
+    ...issueRows,
+    ...ranked,
+    `2 ${STATEMENT}`,
+    `2 ${ROW}`,
+  ]);
 });
 
 // R2: a taken answer that names the place the press drew changes no drawing: at each change of the
