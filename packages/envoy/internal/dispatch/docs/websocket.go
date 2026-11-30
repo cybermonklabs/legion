@@ -369,11 +369,16 @@ func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room
 }
 
 // appendFailed answers err, a failed append of room's updates made in instance: a refusal for a
-// closed issue (ErrIssueClosed) calls refuseClosedIssueAppend for instance and returns nil, and any
-// other error fails the room and is returned.
+// closed issue (ErrIssueClosed) calls refuseClosedIssueAppend for instance and returns nil, a
+// refusal for a deleted document (ErrDocumentDeleted) calls refuseDeletedDocumentAppend and returns
+// nil, and any other error fails the room and is returned.
 func (s *Service) appendFailed(room string, instance *roomInstance, err error) error {
 	if errors.Is(err, ErrIssueClosed) {
 		s.refuseClosedIssueAppend(room, instance)
+		return nil
+	}
+	if errors.Is(err, ErrDocumentDeleted) {
+		s.refuseDeletedDocumentAppend(room, instance)
 		return nil
 	}
 	s.failRoom(room, err)

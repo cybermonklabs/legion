@@ -3,15 +3,18 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -409,9 +412,12 @@ func TestTheDeleteKeepsTheRowsAndMarksThem(t *testing.T) {
 		insert into comments (issue_key, author, body, anchor)
 		values ($1, '{"kind":"user","id":"alice"}', 'A remark on the design.', jsonb_build_object('artifact_id', $2::text))
 	`, issue, document.ID)
-	seedExec(t, database, "an ask written back as a question block", `
-		insert into asks (issue_key, author, question, block_artifact_id, block_id)
-		values ($1, '{"kind":"user","id":"alice"}', 'Which way?', $2::uuid, 'q1')
+	// Resolved, so the delete, which withdraws an open ask (withdrawDocumentAsks) and reads the
+	// event that opened it, leaves this row, which no ask.opened opened, as it stands.
+	seedExec(t, database, "a resolved ask written back as a question block", `
+		insert into asks (issue_key, author, question, block_artifact_id, block_id, state, resolution)
+		values ($1, '{"kind":"user","id":"alice"}', 'Which way?', $2::uuid, 'q1', 'resolved',
+			'{"kind":"resolved","reason":"Settled.","actor":{"kind":"user","id":"alice"},"at":"2026-11-30T00:00:00Z"}')
 	`, issue, document.ID)
 	seedExec(t, database, "a review of the document", `
 		insert into artifact_reviews (artifact_id, version, state, actor)
@@ -660,6 +666,14 @@ func TestADeletedDocumentsRefusalNamesWhoAndWhenAndTheRestore(t *testing.T) {
 // person who held the room open has their socket closed, no append of either room reaches the
 // database after the delete, and the document's row stays, marked. A build that evicts only on the
 // deleting process fails here.
+//
+// A third process then holds a room of a second document with its notification hub between
+// connections: the announcement reaches that process never, and the room goes when its next
+// LISTEN stands, through the removal lane's own pass, which reads the rows of this process's rooms
+// and finds this one deleted (docs.Service.recheckRemovedRooms). The catch-up lane's sweep closes
+// none here, since the delete keeps the document's stored history. A build whose pass reads a
+// deleted row as a live one keeps a resident room over a deleted document for the rest of that
+// process's life.
 func TestADeletedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -733,6 +747,68 @@ func TestADeletedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 			document.ID, documentAppendCount(t, database, document.ID), appends)
 	}
 	requireDeletedBy(t, database, document.ID, "user", "alice")
+
+	// The third case: every process that holds a room, and not every process listening when the
+	// delete commits. A third process holds a room of a second document while its notification
+	// hub is between connections, so the announcement reaches it never; the removal lane's pass
+	// after its next LISTEN reads the room's row deleted and closes it.
+	second := emptyDocument(t, handler, issue.Key, "Notes a third process holds")
+	thirdStore := storetest.SecondProcess(t, database)
+	third := docs.New(docs.Deps{Store: thirdStore, Identity: headerIdentity(thirdStore), Settle: time.Hour})
+	t.Cleanup(func() { _ = third.Shutdown(context.Background()) })
+	// The hub's first dial fails and every later one waits on through, so this process hears
+	// nothing until the test lets it dial, as TestAnIssueClosedWhileTheListenerWasDownClosesItsRoomsOnTheReconnect
+	// drives the issue-open lane.
+	through := make(chan struct{})
+	var dials atomic.Int32
+	dial := documentListenerDial(thirdStore, third)
+	listening := runDocumentRoomSyncDialing(t, third, func(ctx context.Context) (*pgx.Conn, error) {
+		if dials.Add(1) == 1 {
+			return nil, errors.New("the listener hub has no connection")
+		}
+		select {
+		case <-through:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return dial(ctx)
+	})
+
+	// A person opens the document on the third process, which loads its room there; a cold read
+	// would load none.
+	thirdServer := httptest.NewServer(http.HandlerFunc(third.ServeHTTP))
+	t.Cleanup(thirdServer.Close)
+	thirdConnection, thirdResponse, err := dialLive(t, gws.DefaultDialer,
+		"ws"+strings.TrimPrefix(thirdServer.URL, "http")+"/ws/doc/"+second.ID,
+		http.Header{"X-Dispatch-User": []string{"alice"}})
+	if err != nil {
+		t.Fatalf("open the document on the third process: response=%#v err=%v", thirdResponse, err)
+	}
+	t.Cleanup(func() { _ = thirdConnection.Close() })
+	if _, err := third.Text(ctx, second.ID); err != nil {
+		t.Fatalf("the third process reads the live document: %v", err)
+	}
+	testwait.Until(t, fmt.Sprintf("the third process to hold a room of %s, whose room the delete must close (the rooms it holds)", second.ID),
+		func() ([]string, bool) {
+			rooms := third.ResidentRooms()
+			return rooms, slices.Contains(rooms, second.ID)
+		})
+
+	removedDocument(t, handler, second.ID)
+
+	// The announcement was sent while the third process had no connection, so it reached nobody
+	// there and is never sent again. Its hub is let through, and its LISTEN is waited for: what
+	// closes the room now is the pass that LISTEN runs.
+	close(through)
+	testwait.Receive(t, "the third process's listener hub to listen after the test let its dial through", listening)
+	testwait.Until(t, fmt.Sprintf("the third process, whose hub was between connections when %s was deleted, to close "+
+		"its room of it once its LISTEN stood again: else it holds a resident room over a deleted document (the rooms it holds)",
+		second.ID), func() ([]string, bool) {
+		rooms := third.ResidentRooms()
+		return rooms, !slices.Contains(rooms, second.ID)
+	})
+	waitForDocumentConnectionClose(t, thirdConnection)
+	requireDeletedBy(t, database, second.ID, "user", "alice")
 }
 
 // documentAppendCount is how many stored appends the database holds of a document's room.

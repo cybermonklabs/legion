@@ -55,9 +55,7 @@ var documentRouteXidWindows = []routeXidWindowCase{
 	},
 	{
 		name: "the document delete route", route: "DELETE /api/v1/artifacts/{id} (removeArtifact)",
-		ready: readyArtifactRemoval, window: storetest.XidWindowOf(4,
-			"the update that marks the document deleted, the dispatch_doc_removed notify, the batch appending "+
-				"artifact.removed and the COMMIT ending them"),
+		ready: readyArtifactRemoval, window: storetest.XidBatchedWindow,
 	},
 	{
 		name: "the project file upload route", route: "POST /api/v1/projects/{key}/artifacts on a file it has (storeArtifact)",

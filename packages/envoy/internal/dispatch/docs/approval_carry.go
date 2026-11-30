@@ -393,18 +393,22 @@ func reopenedApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broke
 }
 
 // reopenRestoredSince reports whether every ask of asks, the open rows of a version's blocks, is
-// one an issue's close withdrew before version approved of artifactID was written and the
-// issue's reopen restored after it, with nothing else moving the ask's state: of the ask's state
-// events (ask.opened, ask.answered, ask.resolved), the last before the artifact.version that
-// recorded that version is an ask.resolved of kind withdrawn (model.AskResolutionWithdrawn), which
-// only a close writes, and the one after it is the ask.opened that opened it again, which for a
-// withdrawn ask only the reopen's restore appends (api.recordRestoredAsksTx), at the reopen or the
-// ask repair's restore of one. A settlement's ask fails it: the ask it opens for a block that had
-// none has no event before that version, and the ask it restores had an ask.resolved of kind
-// retracted. The events are the issue's, and every transaction appending one takes the issue's
-// owner lock first and holds it until it ends (events.lockEventOwner), so their ids follow the
-// order those transactions committed in. A version no artifact.version recorded, and the document
-// of no issue, restore nothing.
+// one an issue's close or its document's delete withdrew before version approved of artifactID was
+// written and the issue's reopen or the document's restore opened again after it, with nothing
+// else moving the ask's state: of the ask's state events (ask.opened, ask.answered, ask.resolved),
+// the last before the artifact.version that recorded that version is an ask.resolved of kind
+// withdrawn (model.AskResolutionWithdrawn), which only a close writes, or of kind document_deleted
+// (model.AskResolutionDocumentDeleted), which only a delete writes, and the one after it is the
+// ask.opened that opened it again, which for such an ask only the reopen's restore appends
+// (api.recordRestoredAsksTx), at the reopen or the ask repair's restore of one, or the document's
+// restore (api.restoreDocumentAsks). The carry takes the restore's opening as it takes the
+// reopen's: a delete on an open issue, a close and a restore on the closed issue write the asks'
+// blocks resolved, which a version saves, and the reopen that opens them writes them open again. A
+// settlement's ask fails it: the ask it opens for a block that had none has no event before that
+// version, and the ask it restores had an ask.resolved of kind retracted. The events are the
+// issue's, and every transaction appending one takes the issue's owner lock first and holds it
+// until it ends (events.lockEventOwner), so their ids follow the order those transactions committed
+// in. A version no artifact.version recorded, and the document of no issue, restore nothing.
 //
 // An ask whose restore this transaction has queued (restoredAsksOf, the reopen's follow,
 // FollowClosedIssueVersions) has its ask.opened queued too, after the restore and before
@@ -430,7 +434,7 @@ func reopenRestoredSince(ctx context.Context, tx pgx.Tx, artifactID string, appr
 		select count(*)
 		from unnest($4::text[]) as opened(ask), recorded
 		where (
-			select m.type = 'ask.resolved' and m.kind = '`+model.AskResolutionWithdrawn+`'
+			select m.type = 'ask.resolved' and m.kind in ('`+model.AskResolutionWithdrawn+`', '`+model.AskResolutionDocumentDeleted+`')
 			from moves m where m.ask = opened.ask and m.id < recorded.id
 			order by m.id desc limit 1
 		) and (

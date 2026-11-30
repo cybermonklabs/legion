@@ -2854,11 +2854,12 @@ func (s *Service) issueOpenChanged(ctx context.Context, issueKey string) {
 // the document artifactID was deleted - its row marked (api.deleteArtifactAs) - or, by a release
 // before this one, removed with its row, in a transaction of any process - this one's or
 // another's - whose commit announced it (AnnounceDocumentRemoved). It is what the same lane's pass
-// after a LISTEN calls too, for each room whose row it reads gone (recheckRemovedRooms). A room of
-// a row that has gone is a room over nothing: its next append would meet a foreign key that no
-// longer resolves, and a settlement would commit against a row that is not there. The room is
-// closed, through the same eviction the deleting process runs over its own room after the commit
-// (api.deleteArtifactAs).
+// after a LISTEN calls too, for each room whose row it reads deleted or gone
+// (recheckRemovedRooms). A room of a deleted document takes typing the append gate refuses
+// (gateAppend), and a settlement of it ends without a word (settlement.documentRemoved); a room
+// of a row that has gone is a room over nothing: its next append would meet a foreign key that no
+// longer resolves. The room is closed, through the same eviction the deleting process runs over
+// its own room after the commit (api.deleteArtifactAs).
 //
 // A process holding no room of the document has nothing to close, which is read first
 // (residentLoadedRooms reads residence the same way): every process hears this, the deleting one
@@ -2917,31 +2918,32 @@ func (s *Service) recheckResidentIssues(ctx context.Context) {
 	}
 }
 
-// residentArtifactsStatement reads which of the documents in $1 still have an artifacts row. It
-// reads no kind: a row whose kind changed is no removal, and only a row that has gone is one
+// residentArtifactsStatement reads which of the documents in $1 still have a live artifacts row:
+// one that has gone, removed by a release before this one, and one its delete marked
+// (deleted_at) are each a removal. It reads no kind: a row whose kind changed is no removal
 // (recheckRemovedRooms). $1 holds the resident rooms' own names, which are canonical uuids
 // because the admission refuses a socket whose room is spelled any other way (ServeHTTP): every
 // element is cast to uuid here, and one Postgres could not read as a uuid would error the whole
 // statement, taking the answer for every other room with it.
-const residentArtifactsStatement = `select id::text from artifacts where id = any($1::uuid[])`
+const residentArtifactsStatement = `select id::text from artifacts where id = any($1::uuid[]) and deleted_at is null`
 
-// recheckRemovedRooms is the removal lane's work after each LISTEN stands: a removal notified
+// recheckRemovedRooms is the removal lane's work after each LISTEN stands: a delete notified
 // while the hub had no connection reached nobody, and nothing says it again - the announcement
-// is sent once, and the row it named has gone, so no later read of that document brings it
-// back. This reads the rows of the rooms this process holds, in one statement, and every room
-// the answer leaves out is a document that has gone: it is closed through the lane's own
-// handler (documentRemoved), which reads residence again and logs only a close that failed.
-// A close that succeeds writes no line at all (Evict, evictRoom, forgetEvicted write none), so
-// a room this pass took is a room that left nothing in the log to find. A room left open over a
-// deleted row takes a person's typing that no append can store, the doc_updates foreign key
-// refusing it.
+// is sent once, and no later read of the document opens its room again (issueOpen). This reads the
+// rows of the rooms this process holds, in one statement, and every room the answer leaves out is
+// a document deleted or gone: it is closed through the lane's own handler (documentRemoved),
+// which reads residence again and logs only a close that failed. A close that succeeds writes no
+// line at all (Evict, evictRoom, forgetEvicted write none), so a room this pass took is a room
+// that left nothing in the log to find. A room left open over a deleted document takes a person's
+// typing that the append gate refuses (gateAppend), and one over a row that has gone takes typing
+// the doc_updates foreign key refuses.
 //
-// The catch-up's sweep after the same LISTEN closes such a room too, where the room holds
-// stored updates: the removal took them with the document, so the room stands above the head
-// of an empty history, which reads as a history replaced under it (roomCatchUps.sweep,
-// storedHistoryReplaced). Whichever pass reads the room first closes it. This one closes it
-// for what it is, and it is the only one that closes a room holding nothing stored, which
-// stands at that empty history's head and reads as current.
+// The catch-up's sweep after the same LISTEN closes a room of a row that has gone too, where the
+// room holds stored updates: that removal took them with the document, so the room stands above
+// the head of an empty history, which reads as a history replaced under it (roomCatchUps.sweep,
+// storedHistoryReplaced). Whichever pass reads the room first closes it. This one closes it for
+// what it is, and it is the only one that closes a room holding nothing stored, and a room of a
+// deleted document, whose delete keeps its stored history.
 func (s *Service) recheckRemovedRooms(ctx context.Context) {
 	rooms := s.residentLoadedRooms()
 	if len(rooms) == 0 {
@@ -3050,6 +3052,29 @@ func (s *Service) refuseClosedIssueAppend(room string, instance *roomInstance) {
 			return
 		}
 		s.closeRefusedAppendRoom(ctx, room, instance)
+	}()
+}
+
+// refuseDeletedDocumentAppend answers an append the gate refused because the document is deleted
+// (ErrDocumentDeleted): a room of this process a person held open when the delete committed, which
+// the delete's announcement has not closed yet. It closes the room as that announcement would,
+// through the removal lane's own handler (documentRemoved), once per instance
+// (roomInstance.deleteCloseStarted), on a goroutine of its own: the caller can be ygo's
+// persistence worker, which the close waits for. The refused update is dropped with the room, as
+// the delete drops what a room had not stored before it committed. An update the room's observer
+// recorded no class for carries no instance: it takes no mark, and its close reads the name's
+// residence again (documentRemoved), as every close of the announcement does.
+func (s *Service) refuseDeletedDocumentAppend(room string, instance *roomInstance) {
+	if instance != nil && !instance.deleteCloseStarted.CompareAndSwap(false, true) {
+		return
+	}
+	// Shutdown joins the close, as it does refuseClosedIssueAppend's.
+	tracked := s.addUnlessStopping(&s.evictWG)
+	go func() {
+		if tracked {
+			defer s.evictWG.Done()
+		}
+		s.documentRemoved(store.WithTransactionTracking(context.Background()), room)
 	}()
 }
 
@@ -3712,12 +3737,18 @@ type Queryer interface {
 // connection is the only one it may use, while a room load must read from the pool that owns
 // the load - a writer holding a connection waits for that load, so a load that waits for the
 // shared pool closes the same cycle the transaction rule closes.
+//
+// The row it reads is a live one: a document its delete marked reads as one whose row has gone,
+// an error, so no socket's admission takes it (ServeHTTP answers it not found) and no load of its
+// room does (onLoadDocument), and a write that checks its issue here (allowInject, a comment's
+// anchor) is refused it. The restore's own write into the document is owner-verified and forks
+// the stored document (WriteDocumentAskStates), so it reads nothing here.
 func (s *Service) issueOpen(ctx context.Context, q Queryer, artifactID string) (bool, error) {
 	var open bool
 	if err := q.QueryRow(ctx, `
 		select coalesce(i.closed_at is null, true)
 		from artifacts a left join issues i on i.key = a.issue_key
-		where a.id = $1 and a.kind = 'doc'
+		where a.id = $1 and a.kind = 'doc' and a.deleted_at is null
 	`, artifactID).Scan(&open); err != nil {
 		return false, fmt.Errorf("check document issue: %w", err)
 	}

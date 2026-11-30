@@ -89,9 +89,11 @@ type Ledger struct {
 	// of the same request that reads that markdown again shares the parse (ReadBackOf). Discard
 	// drops them when the request ends: each is a whole parsed tree of its document.
 	readBacks map[string]pmdoc.WrittenReadBack
-	// copies are the documents showing a copy of an ask this transaction answered or resolved,
-	// whose settlement it marked owed (SettleCopiesOf); Commit arms each once it has committed.
-	copies []string
+	// owedSettlements are the documents whose settlement this transaction marked owed, which
+	// Commit arms once it has committed: each document showing a copy of an ask this transaction
+	// answered or resolved (SettleCopiesOf), and a deleted document it restored
+	// (SettleRestoredDocument).
+	owedSettlements []string
 	// announced is, for each document this transaction appended to, the last version it appended,
 	// in the order it first appended to each: what its commit announces to every process, once
 	// per document (announceAppends), rather than once per append (appendUpdateTxClass).
@@ -1055,8 +1057,8 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 	l.publish()
 	l.publishEvents()
 	l.storeVersionTrees(ctx)
-	for _, copy := range l.copies {
-		l.service.scheduleSettle(copy)
+	for _, room := range l.owedSettlements {
+		l.service.scheduleSettle(room)
 	}
 	return nil
 }

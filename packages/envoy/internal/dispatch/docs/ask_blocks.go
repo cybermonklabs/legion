@@ -301,6 +301,14 @@ func closeWithdrawn(ask model.Ask) bool {
 	return ask.State == "resolved" && ask.Resolution != nil && ask.Resolution.Kind == model.AskResolutionWithdrawn
 }
 
+// deleteWithdrawn reports whether ask is resolved as the delete of its document withdrew it
+// (model.AskResolutionDocumentDeleted). That resolution is no decision on the ask's question
+// either: the document's restore opens the ask again (api.restoreDocumentAsks), so the ask is no
+// source of a copy (readCopiedAskSources).
+func deleteWithdrawn(ask model.Ask) bool {
+	return ask.State == "resolved" && ask.Resolution != nil && ask.Resolution.Kind == model.AskResolutionDocumentDeleted
+}
+
 // reconcileAskBlocks makes the asks rows and the ask blocks of tree, the document settlement read,
 // agree. A new block is authored by the update that introduced it (askBlockSources.author), as the
 // room recorded it or, failing that, as the durable record does, which this reads in tx with the

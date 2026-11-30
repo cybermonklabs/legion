@@ -35,6 +35,8 @@ type API interface {
 	SetFormGate(gate FormGate)
 	SettleIssueDocuments(ctx context.Context, issueKey string) error
 	WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, markUnindexed bool) ([]BlockRef, error)
+	WriteDocumentAskStates(ctx context.Context, artifactID string, asks []model.Ask, actor model.Actor) error
+	SettleRestoredDocument(ctx context.Context, artifactID string) error
 	MarkReopenOwedAskDocuments(ctx context.Context, issueKey string) error
 	ClosedIssueVersions(ctx context.Context, issueKey string) ([]ClosedIssueVersion, error)
 	FollowClosedIssueVersions(ctx context.Context, issueKey string, versions []ClosedIssueVersion) error
@@ -43,7 +45,7 @@ type API interface {
 	SetBlockAttributes(ctx context.Context, artifactID, blockID string, attributes map[string]any, actor model.Actor) error
 	SetAskBlockText(ctx context.Context, artifactID, blockID string, edit AskBlockEdit, actor model.Actor) (AskBlockText, error)
 	ScheduleSettlement(artifactID string)
-	SettleCopiesOf(ctx context.Context, ask model.Ask) error
+	SettleCopiesOf(ctx context.Context, asks ...model.Ask) error
 	CopiesOf(ctx context.Context, ask model.Ask) ([]string, error)
 	MarkQuote(ctx context.Context, artifactID string, mark MarkSpec, quote string, occurrence *int) (Anchored, error)
 	VerifyMark(ctx context.Context, artifactID string, kind MarkKind, id string) (Anchored, error)

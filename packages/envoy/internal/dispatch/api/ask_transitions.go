@@ -633,6 +633,17 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 
 // transitionAskTx reads an open ask under its owner's lock and applies a transition inside the
 // caller's transaction; it appends no event.
+//
+// An ask of a deleted document is refused 410 ARTIFACT_DELETED (askDocumentDeletedError) before
+// its state is read: an answer, a change of an answer, a decline and a resolve alike, so the ask
+// and the document stay as they were. An answered ask of a deleted document stays answered, and a
+// change of that answer would write its block into the deleted document (recordAnswer's
+// WriteBlock: docs.SettleCopiesOf, docs.SetBlockAttributes), as a resolve or a decline would
+// (writeClosedBlockState); an ask its delete withdrew is refused for the delete rather than for
+// being resolved. The document's row is read in tx, under the owner's lock the delete and the
+// restore take too (a block ask's owner is its block document's), so the mark read is the mark as
+// it stands. The delete's own withdrawal of the document's asks runs before it writes the mark and
+// through no transition (withdrawDocumentAsks), so nothing here refuses it.
 func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, transition askTransition) (model.Ask, error) {
 	unlockedAsk, err := s.loadAsk(ctx, tx, id)
 	if err != nil {
@@ -643,6 +654,9 @@ func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Le
 	}
 	ask, err := s.readAskForTransition(ctx, tx, id)
 	if err != nil {
+		return model.Ask{}, err
+	}
+	if err := askDocumentDeletedError(ctx, tx, ask); err != nil {
 		return model.Ask{}, err
 	}
 	switch ask.State {

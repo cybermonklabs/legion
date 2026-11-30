@@ -179,7 +179,10 @@ func skipUnreadableSettlement(logger *slog.Logger, room string, err error) bool 
 // reads nothing. It ends there, saying nothing and retrying nothing, so no retry warms a room over
 // the row (documentRemoved). This build's delete removes no row: it keeps the document's versions,
 // its stored updates and its pending-settlement row, and marks the artifacts row
-// (api.deleteArtifactAs).
+// (api.deleteArtifactAs). A settlement of a deleted document ends the same way, saying nothing,
+// and keeps that row for the restore to arm (SettleRestoredDocument): one that has to load the
+// room stops short on the load, and one that holds the room reads the mark once it holds the
+// owner's lock, which the delete takes too, and ends before it reads or writes the document.
 //
 // The settlement runs in stages, each of which answers settleOn where the settlement goes on and
 // the step and outcome it ends on otherwise: it takes the room's live instance (take), reads the
@@ -278,6 +281,11 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	// too, so a close this process has not heard of yet is read here, and no close commits until
 	// this settlement's transaction ends.
 	settle.owner, settle.issueClosed = owner, !open
+	// A delete that committed while this waited for the owner's lock leaves nothing for it to
+	// settle, and its pending row to the restore (documentRemoved).
+	if settle.documentRemoved(ctx) {
+		return settleOutcome{}
+	}
 	if err := lockSettlementFence(ctx, tx, room); err != nil {
 		return settle.stoppedShort(err)
 	}

@@ -521,11 +521,13 @@ func queueAnnounceDocumentChange(b *store.WriteBatch, room, processID string) {
 const announceDocumentRemovedStatement = `select pg_notify('` + documentRemovedChannel + `', $1::text)`
 
 // AnnounceDocumentRemoved tells every envoy-dispatch process to close its room of artifactID, the
-// document whose row tx has just marked deleted. The delete's transaction is package api's
+// document whose row tx marks deleted. The delete's transaction is package api's
 // (deleteArtifactAs), so this is the seam it sends through: a package function taking that
 // transaction, as the other document work a delete or an upload runs inside its own transaction
 // is (MoveApprovalAsk, WriteAskResolution, RecordTaskProgress). It needs no room and no state of
-// this process, which is what the API interface's methods are for.
+// this process, which is what the API interface's methods are for. The notification is a write
+// (write): queued on ctx's ledger when the caller joined one, so it goes in the transaction's write
+// phase in the order the caller made it, beside the mark.
 //
 // Inside that transaction, for the first of the two reasons announceDocumentChange gives:
 // Postgres delivers a notification only if the transaction that sent it commits, so a delete
@@ -538,8 +540,5 @@ const announceDocumentRemovedStatement = `select pg_notify('` + documentRemovedC
 // process is owed. Whichever close runs second finds the name holding no room and closes nothing
 // (Service.documentRemoved).
 func AnnounceDocumentRemoved(ctx context.Context, tx pgx.Tx, artifactID string) error {
-	if _, err := tx.Exec(ctx, announceDocumentRemovedStatement, artifactID); err != nil {
-		return fmt.Errorf("announce the document's removal: %w", err)
-	}
-	return nil
+	return writeExec(ctx, tx, "announce the document's removal", announceDocumentRemovedStatement, artifactID)
 }

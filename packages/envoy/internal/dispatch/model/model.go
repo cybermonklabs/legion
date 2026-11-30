@@ -3282,6 +3282,17 @@ const AskResolutionDeclined = "declined"
 // (docs) read it, and api imports docs, so docs cannot import api.
 const AskResolutionWithdrawn = "withdrawn"
 
+// AskResolutionDocumentDeleted is the AskResolution kind the delete of a document records on each
+// ask it withdraws: the document's open block asks and its open approval requests, and on a closed
+// issue the asks of the document its close withdrew (AskResolutionWithdrawn). Only the server
+// writes it, so the kind alone tells which asks the delete withdrew, apart from the close's: the
+// document's restore opens every ask resolved so (on a closed issue it makes each withdrawn,
+// for the reopen), the issue's reopen and the ask repair, which read AskResolutionWithdrawn alone,
+// leave them closed, and a settlement takes none as the source of a copy. It is a constant of this
+// package for the reason AskResolutionWithdrawn is: the delete and the restore (api) and the
+// settlement and the approval carry (docs) read it.
+const AskResolutionDocumentDeleted = "document_deleted"
+
 // DeclineDispatchWords is what Dispatch writes beside a person's note when they decline to
 // answer: the four sentences the asking agent reads to decide what to do next.
 const DeclineDispatchWords = "The person chose not to answer this question. " +

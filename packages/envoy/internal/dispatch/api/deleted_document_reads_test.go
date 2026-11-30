@@ -319,9 +319,9 @@ func constant(target string) func(*deletedFixture, deletedSubject) string {
 // relatedText is the related-item check's subject, the fixture's search word.
 var relatedText = map[string]any{"title": "The marbled " + deletedSearchWord, "text": "The marbled " + deletedSearchWord + " counts."}
 
-// deletedRoutes is how the walk sends each route of deletedDocumentAnswers but the ask
-// transitions (deletedRoutesSkipped). TestADeletedDocumentAnswersEachRouteOfTheTable holds the two
-// to the map, so a route added there fails until it is sent here.
+// deletedRoutes is how the walk sends each route of deletedDocumentAnswers.
+// TestADeletedDocumentAnswersEachRouteOfTheTable holds the two to each other, so a route added
+// there fails until it is sent here.
 var deletedRoutes = map[string]deletedRoute{
 	"GET /api/v1/artifacts/{id}":                             byID("v1", "", nil),
 	"PATCH /api/v1/artifacts/{id}":                           byID("v1", "", rename),
@@ -468,21 +468,20 @@ var deletedRoutes = map[string]deletedRoute{
 		fixed(map[string]any{"question": "Which store keeps the walk's records, reworded?"})),
 	"PATCH /api/v2/asks/{id}": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v2/asks/" + s.ask },
 		fixed(map[string]any{"question": "Which store keeps the walk's records, reworded again?"})),
+	// The ask transitions are sent to the document's block ask, which the delete withdrew: each is
+	// refused for the deleted document before the ask's state is read (transitionAskTx).
+	"POST /api/v1/asks/{id}/answer": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v1/asks/" + s.ask + "/answer" },
+		fixed(map[string]any{"selected": []string{"Postgres"}, "expected_edited_at": nil})),
+	"POST /api/v1/asks/{id}/decline": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v1/asks/" + s.ask + "/decline" },
+		fixed(map[string]any{"note": "The walk declines it."})),
+	"POST /api/v1/asks/{id}/resolve": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v1/asks/" + s.ask + "/resolve" },
+		fixed(map[string]any{"kind": "resolved", "reason": "The walk resolves it."})),
+	"PUT /api/v2/asks/{id}/state": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v2/asks/" + s.ask + "/state" },
+		fixed(map[string]any{"state": "answered", "selected": []string{"Postgres"}, "expected_edited_at": nil})),
 	"POST /api/v1/issues/{key}/comments": sentAt(issueDocument, issueTarget("v1", "/comments"), anchored(map[string]any{"body": "A comment the walk anchors."})),
 	"POST /api/v2/issues/{key}/comments": sentAt(issueDocument, issueTarget("v2", "/comments"), anchored(map[string]any{"body": "A comment the walk anchors."})),
 	"POST /api/v1/issues/{key}/asks":     sentAt(issueDocument, issueTarget("v1", "/asks"), anchored(walkAsk)),
 	"POST /api/v2/issues/{key}/asks":     sentAt(issueDocument, issueTarget("v2", "/asks"), anchored(walkAsk)),
-}
-
-// deletedRoutesSkipped are the routes of deletedDocumentAnswers the walk does not send yet, with
-// why: an ask's transitions refuse an ask of a deleted document in transitionAskTx, which the
-// asks task of dispatch://INFRA-6655's plan (section 6) adds, and that task sends them here and
-// removes them from this list.
-var deletedRoutesSkipped = map[string]string{
-	"POST /api/v1/asks/{id}/answer":  "the asks task (plan section 6) adds transitionAskTx's 410 for an ask of a deleted document",
-	"POST /api/v1/asks/{id}/decline": "the asks task (plan section 6) adds transitionAskTx's 410 for an ask of a deleted document",
-	"POST /api/v1/asks/{id}/resolve": "the asks task (plan section 6) adds transitionAskTx's 410 for an ask of a deleted document",
-	"PUT /api/v2/asks/{id}/state":    "the asks task (plan section 6) adds transitionAskTx's 410 for an ask of a deleted document",
 }
 
 // The search routes' targets, which deletedRoutes names by a placeholder: each reads the
@@ -628,7 +627,7 @@ func answerOf(response *httptest.ResponseRecorder) deletedReadAnswer {
 // answerListed route leaves the document out, where it listed it before. The routes that read an
 // issue's decisions are driven against its decisions.md marked deleted, since the delete refuses a
 // document that plays a role. A read by filename is refused as one by slug is. The ask
-// transitions are skipped by name (deletedRoutesSkipped), for the asks task to send. The delete
+// transitions are sent to the document's block ask, which its delete withdrew. The delete
 // and the restore themselves (answerDelete, answerRestore) are the writes the walk makes, which
 // artifact_removal_test.go holds to their own answers.
 func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
@@ -637,10 +636,8 @@ func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 		if answer == answerDelete || answer == answerRestore {
 			continue
 		}
-		_, sent := deletedRoutes[route]
-		_, skipped := deletedRoutesSkipped[route]
-		if sent == skipped {
-			t.Errorf("%s is sent by the walk %t and skipped %t; want exactly one of the two", route, sent, skipped)
+		if _, sent := deletedRoutes[route]; !sent {
+			t.Errorf("%s is a route of deletedDocumentAnswers the walk does not send", route)
 		}
 	}
 	for route := range deletedRoutes {
@@ -713,9 +710,6 @@ func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 				t.Errorf("%s is classed %d, which the walk does not send", route, deletedDocumentAnswers[route])
 			}
 		}
-	}
-	for route := range deletedRoutesSkipped {
-		t.Run(route, func(t *testing.T) { t.Skip(deletedRoutesSkipped[route]) })
 	}
 
 	// By filename: the same reads as by slug, which resolve the name to the deleted document.

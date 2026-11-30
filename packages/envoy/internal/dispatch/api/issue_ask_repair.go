@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -68,15 +69,19 @@ func (r *IssueAskRepair) add(other IssueAskRepair) {
 //     it, and its documents the close's final sweep below;
 //   - an open issue holding withdrawn asks gets them restored exactly as a reopen restores them,
 //     attributed to the actor of the event that reopened it last: the first issue.updated after its
-//     latest issue.closed whose status is not done;
-//   - a closed issue one of whose documents owes a settlement marked after markedSince (any, when
-//     it is nil) - a write a room stored after the close's sweep, before its process heard of the
-//     close, or a room of a process of an older build, which never hears of it, leaves one - gets
-//     the close's final sweep: its resolved block asks' blocks and copies, and its answered block
-//     asks' copies, the answer left out, are written again from their rows, and every readable ask
-//     block with no ask row and no source is marked resolved, each one logged, attributed to its
-//     latest closer. The sweep's write arms the document's settlement, which saves what the sweep
-//     wrote whether or not the issue is closed.
+//     latest issue.closed whose status is not done; a withdrawn ask of a deleted document, which a
+//     close by a release before this one can leave, is no such ask (restorableAsk) and stays
+//     closed: the document's restore opens what its delete withdrew;
+//   - a closed issue one of whose live documents owes a settlement marked after markedSince (any,
+//     when it is nil) - a write a room stored after the close's sweep, before its process heard of
+//     the close, or a room of a process of an older build, which never hears of it, leaves one -
+//     gets the close's final sweep: its resolved block asks' blocks and copies, and its answered
+//     block asks' copies, the answer left out, are written again from their rows, and every
+//     readable ask block with no ask row and no source is marked resolved, each one logged,
+//     attributed to its latest closer. The sweep's write arms the document's settlement, which
+//     saves what the sweep wrote whether or not the issue is closed. A deleted document's pending
+//     row is no reason to sweep: no settlement of it runs, and the sweep writes none of its blocks
+//     (docs.issueDocumentIDs).
 //
 // A closed issue's repair writes each of its documents once, the withdrawn asks' blocks beside
 // the sweep's, and counts every unindexed block it marks resolved as swept.
@@ -168,14 +173,14 @@ const issueAskRepairCandidates = `
 			where i.closed_at is null
 				and exists (
 					select 1 from asks a
-					where a.issue_key = i.key and ` + withdrawnAsk + `
+					where a.issue_key = i.key and ` + restorableAsk + `
 				)
 			union all
 			select i.key, 1 from issues i
 			where i.closed_at is not null
 				and exists (
 					select 1 from artifacts d join doc_settlements_pending p on p.artifact_id = d.id
-					where d.issue_key = i.key and d.kind = 'doc'
+					where d.issue_key = i.key and d.kind = 'doc' and d.deleted_at is null
 						and ($1::timestamptz is null or p.marked_at > $1 or i.key = any($2::text[]))
 				)
 		) candidates
@@ -208,7 +213,7 @@ func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, re
 			unrepaired = append(unrepaired, issues[index:]...)
 			break
 		}
-		repair, err := s.repairIssueAsksOf(ctx, issueKey)
+		repair, err := s.repairIssueAsksOf(ctx, issueKey, nil)
 		if err != nil {
 			slog.Error("dispatch: repair the asks of an issue", "issue", issueKey, "error", err)
 			failures = append(failures, fmt.Errorf("%s: %w", issueKey, err))
@@ -224,8 +229,10 @@ func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, re
 }
 
 // repairIssueAsksOf repairs issueKey's asks (RepairIssueAsks) in a transaction of its own, which
-// it commits through the document ledger before publishing the events it appended.
-func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string) (IssueAskRepair, error) {
+// it commits through the document ledger before publishing the events it appended. Where opened is
+// not nil, it receives, once the repair has committed, the ids of the asks its restore opened
+// again, oldest first, which the ask repair's test hook answers (repairIssueAsksHook).
+func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened *[]string) (IssueAskRepair, error) {
 	var repair IssueAskRepair
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -248,16 +255,17 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string) (IssueA
 	if err := tx.QueryRow(ctx, `
 		select
 			count(*) filter (where a.state = 'open'),
-			count(*) filter (where `+withdrawnAsk+`),
+			count(*) filter (where `+restorableAsk+`),
 			exists (
 				select 1 from artifacts d join doc_settlements_pending p on p.artifact_id = d.id
-				where d.issue_key = $1 and d.kind = 'doc'
+				where d.issue_key = $1 and d.kind = 'doc' and d.deleted_at is null
 			)
 		from asks a where a.issue_key = $1
 	`, issueKey).Scan(&open, &withdrawn, &owesSettlement); err != nil {
 		return repair, fmt.Errorf("read the issue's asks: %w", err)
 	}
 	var events []*model.Event
+	var restored []string
 	switch {
 	case closed && (open > 0 || owesSettlement):
 		closer, found, err := latestIssueEventActor(ctx, tx, `
@@ -317,6 +325,10 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string) (IssueA
 		}
 		repair.Restored = len(restore.restored)
 		repair.LeftResolved = len(restore.leftResolved)
+		restored = make([]string, 0, len(restore.restored))
+		for _, ask := range restore.restored {
+			restored = append(restored, ask.ID)
+		}
 	default:
 		return repair, nil
 	}
@@ -324,10 +336,40 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string) (IssueA
 		return IssueAskRepair{}, err
 	}
 	s.publish(ctx, appendedEvents(events...)...)
+	if opened != nil {
+		*opened = restored
+	}
 	if repair.Changed() {
 		slog.Info("dispatch: repaired the asks of an issue", append([]any{"issue", issueKey}, repair.LogArgs()...)...)
 	}
 	return repair, nil
+}
+
+// askRepairHookAnswer is what the ask repair's test hook answers: the ids of the asks the repair
+// opened again, oldest first, an empty list where it opened none.
+type askRepairHookAnswer struct {
+	Opened []string `json:"opened"`
+}
+
+// repairIssueAsksHook answers POST /api/v1/issues/{key}/_test/ask-repair: it runs the ask repair
+// for the issue the path names (repairIssueAsksOf), as the boot's pass and each interval's pass
+// run it for every candidate issue, and answers the asks it opened again. Test-only: mounted by
+// routes() only when Deps.TestHooksEnabled is set, so a driver can hold the repair to its rules
+// for an issue it set up, which no route starts otherwise (RunIssueAskRepair). It runs in this
+// process alone: the repair reads and writes only the database, under the issue's owner lock.
+func (s *server) repairIssueAsksHook(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	var opened []string
+	if _, err := s.repairIssueAsksOf(r.Context(), r.PathValue("key"), &opened); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if opened == nil {
+		opened = []string{}
+	}
+	WriteJSON(w, http.StatusOK, askRepairHookAnswer{Opened: opened})
 }
 
 // latestIssueEventActor reads the actor of the event query selects for issueKey, exactly as the

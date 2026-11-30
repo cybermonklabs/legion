@@ -72,6 +72,11 @@ type roomInstance struct {
 	// a close behind the first finds the room gone, or a room a browser loaded in the gap, and
 	// leaves it standing.
 	issueCloseStarted atomic.Bool
+	// deleteCloseStarted is taken by the first refusal of this instance's updates the gate made
+	// because the document is deleted (ErrDocumentDeleted), and that refusal alone starts the
+	// room's close (Service.refuseDeletedDocumentAppend), for the reason issueCloseStarted saves
+	// one: a goroutine and a close pass per refused keystroke.
+	deleteCloseStarted atomic.Bool
 
 	unstoredMu sync.Mutex
 	unstored   []*queuedClass

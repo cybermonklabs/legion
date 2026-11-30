@@ -74,6 +74,11 @@ func (s *Service) RunSettlementResumption(ctx context.Context, leases duty.Lease
 // takes its own document's row as it commits, so a pass holding its row and waiting on a copy's
 // would wait on a settlement that waits on the pass.
 //
+// A deleted document's row is left as it stands, unpicked and unstamped: its settlement would end
+// without a word (settlement.documentRemoved), and its restore arms the settlement the row names
+// (SettleRestoredDocument). The check reads the document's row through its primary key and locks
+// nothing of it.
+//
 // The rows come back in no order, and none is needed: every document of the pass is armed with
 // the same settle delay.
 func (s *Service) resumeOwedSettlements(ctx context.Context, age time.Duration) error {
@@ -82,6 +87,10 @@ func (s *Service) resumeOwedSettlements(ctx context.Context, age time.Duration) 
 		with picked as (
 			select artifact_id from doc_settlements_pending
 			where marked_at <= now() - make_interval(secs => $1)
+				and not exists (
+					select from artifacts a
+					where a.id = doc_settlements_pending.artifact_id and a.deleted_at is not null
+				)
 			order by tried_at is not null, tried_at, marked_at
 			limit $2
 			for update skip locked
