@@ -3948,8 +3948,8 @@ func designReview(decision DecisionKind) bool {
 // phase the merged issue stands, merging included, before that merge's close or its pr-merged
 // notice. The stacked issue's architect reads it, reached by the walk every notice of that issue
 // takes, which starts at the issue (NoticeStartsAtParent): the architect of stacked work waits in
-// accepting for that merge and is woken by nothing else, and GitHub moves the stacked pull
-// request's base only when the merged branch is deleted. It moves no phase, slot or hold. No
+// accepting for that merge and nothing else tells it of that merge, and GitHub moves the stacked
+// pull request's base only when the merged branch is deleted. It moves no phase, slot or hold. No
 // earlier release decodes it, so a rollback deletes its unsent rows first (docs/kubernetes.md,
 // "Rolling back the release that tells an architect its base merged").
 var validNoticeKinds = []NoticeKind{

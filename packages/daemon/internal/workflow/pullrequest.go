@@ -443,11 +443,10 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // merge that names no head leaves the recorded head and its pushes.
 //
 // It then tells the architect of each open pull request of another issue that the record holds on
-// the merged pull request's branch that its base merged (tellBaseMerged, record.BaseMergedNotice),
-// before the close or the pr-merged notice and in every phase, merging included: the architect of
-// stacked work waits in accepting for this merge and is woken by nothing else, and GitHub moves the
-// base of a pull request stacked on that branch only when the branch is deleted. It tells them once
-// for each merge: a redelivered merge finds the pull request recorded merged and tells nobody again.
+// the merged pull request's branch that its base merged (tellBaseMerged, record.BaseMergedNotice;
+// validNoticeKinds says why), before the close or the pr-merged notice and in every phase, merging
+// included. It tells them once for each merge: a redelivered merge finds the pull request recorded
+// merged and tells nobody again.
 //
 // A merge during a parent's wait on its children leaves the held start where it stands: the
 // return from that wait reads the merge and keeps the path of a merged pull request, back to the
@@ -497,25 +496,24 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	return intake.Result{}, e.reaskRound(ctx, tx, *issue, pr, prior, byMerge)
 }
 
-// tellBaseMerged writes one base-merged notice (record.BaseMergedNotice) on the issue of each open
-// pull request that the record holds on the branch of merged, a pull request whose merge has just
-// been recorded: the notice names both pull requests and their issues, the merge commit and the
-// branch, and reaches that issue's architect by the walk every notice of that issue takes. The
-// pull requests are those the record holds open on that branch under the record's name of the
-// repository, with an exact match (record.Store.OpenPullRequestsOnBase), as a push onto a base is
-// read (basePush), and a pull request of merged's own issue is left out. A pull request whose issue
-// is recorded on another repository is no pull request of this branch (ownPullRequest) and is told
-// nothing, and a branch the record holds no open pull request on tells nobody. It moves no phase,
-// slot or hold: what the merged base means for the stacked work is its architect's to judge.
+// tellBaseMerged writes one base-merged notice (record.BaseMergedNotice; validNoticeKinds says why)
+// on the issue of each open pull request that the record holds on the branch of merged, a pull
+// request whose merge has just been recorded: the notice names both pull requests and their
+// issues, the merge commit and the branch, and reaches that issue's architect by the walk every
+// notice of that issue takes. The pull requests are those the record holds open on that branch
+// under the record's name of the repository, with an exact match
+// (record.Store.OpenPullRequestsOnBase), as a push onto a base is read (basePush). A pull request
+// whose issue is recorded on another repository is no pull request of this branch (ownPullRequest)
+// and is told nothing; ownPullRequest also drops a pull request of another project's issue, since
+// the daemon's store answers no issue of another project (the daemon's projectRecords). A branch
+// the record holds no open pull request on tells nobody. It moves no phase, slot or hold: what the
+// merged base means for the stacked work is its architect's to judge.
 func (e *Engine) tellBaseMerged(ctx context.Context, tx pgx.Tx, merged record.PullRequest) error {
 	stacked, err := e.store.OpenPullRequestsOnBase(ctx, tx, merged.Repo, merged.Branch)
 	if err != nil {
 		return err
 	}
 	for _, open := range stacked {
-		if open.Issue == merged.Issue {
-			continue
-		}
 		own, err := e.ownPullRequest(ctx, tx, &open, merged.Repo)
 		if err != nil {
 			return err

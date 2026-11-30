@@ -51,11 +51,10 @@ const bmBranch = "legion/" + bmY
 //
 // The notice goes to the architect the walk of every notice of its issue reaches: the walk of a
 // base-merged notice starts at the issue itself, not at its parent
-// (record.NoticeStartsAtParent(record.BaseMergedNotice, claim.RoleArchitect) is false). Over the
-// trees as the record holds them, with X's own architect claim holding its role and Z's own not
-// holding it, the walk gives X's notice to X, a tree root whose notices its own architect owns, and
-// Z's to Y, the root above Z, whose architect owns the notices of a child whose own architect does
-// not run (record.OwningIssue).
+// (record.NoticeStartsAtParent(record.BaseMergedNotice, claim.RoleArchitect) is false). The walk
+// read from the record (record.ReadOwnerWalk) gives X's notice to X, since every walk from a tree
+// root ends at the root, and Z's to Y: the record holds no architect claim of Z, so the walk passes
+// over Z's architect to Z's parent Y, the tree root (record.OwningIssue).
 func TestBaseMergedNotice(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -108,9 +107,7 @@ func TestBaseMergedNotice(t *testing.T) {
 					t.Fatalf("the base-merged notices of %s = %+v, want none", key, told)
 				}
 			}
-			if got := baseMergedRows(t, pool); got != len(want) {
-				t.Fatalf("the outbox holds %d base-merged notices after the merge, want %d", got, len(want))
-			}
+			assertNoticeCount(t, pool, record.BaseMergedNotice, len(want))
 
 			if record.NoticeStartsAtParent(record.BaseMergedNotice, claim.RoleArchitect) {
 				t.Fatal("the walk of a base-merged notice starts at the issue's parent, want at the issue")
@@ -119,24 +116,36 @@ func TestBaseMergedNotice(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			xArchitect, err := claim.NewToken(project, bmX, claim.RoleArchitect)
-			if err != nil {
-				t.Fatal(err)
-			}
-			runs := func(token claim.Token) bool { return token == xArchitect }
-			if owner := record.OwningIssue(project, treeRecords(t, pool, bmX), storedIssue(t, pool, bmX), false, runs); owner != bmX {
-				t.Fatalf("X's base-merged notice is owned by %s, want %s", owner, bmX)
-			}
+			// routes is, for each issue told, the root of its tree and the issue whose architect owns
+			// its notice.
+			type route struct{ issue, root, owner string }
+			routes := []route{{issue: bmX, root: bmX, owner: bmX}}
 			if tc.child {
-				if owner := record.OwningIssue(project, treeRecords(t, pool, bmY), storedIssue(t, pool, bmZ), false, runs); owner != bmY {
-					t.Fatalf("Z's base-merged notice is owned by %s, want %s", owner, bmY)
+				routes = append(routes, route{issue: bmZ, root: bmY, owner: bmY})
+			}
+			told := make([]record.Issue, len(routes))
+			for i, r := range routes {
+				told[i] = storedIssue(t, pool, r.issue)
+			}
+			owners := make([]string, len(routes))
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				for i, r := range routes {
+					walk, err := record.ReadOwnerWalk(t.Context(), record.NewStore(), tx, project, r.root)
+					if err != nil {
+						return err
+					}
+					owners[i] = walk.Owner(told[i], record.NoticeStartsAtParent(record.BaseMergedNotice, claim.RoleArchitect))
+				}
+				return nil
+			})
+			for i, r := range routes {
+				if owners[i] != r.owner {
+					t.Fatalf("the base-merged notice of %s is owned by %s, want %s", r.issue, owners[i], r.owner)
 				}
 			}
 
 			applyMerge("merged-again")
-			if got := baseMergedRows(t, pool); got != len(want) {
-				t.Fatalf("the outbox holds %d base-merged notices after the redelivered merge, want the %d of the first", got, len(want))
-			}
+			assertNoticeCount(t, pool, record.BaseMergedNotice, len(want))
 
 			for _, key := range bystanders {
 				if after := bystanderOf(t, pool, key); !reflect.DeepEqual(after, before[key]) {
@@ -158,8 +167,7 @@ func TestBaseMergedNotice(t *testing.T) {
 				if got := issueAt(t, pool, bmY); got != phase.Merging {
 					t.Fatalf("Y stands in %s after its merge, want merging while Z is in the workflow", got)
 				}
-				reason := "pull request #12 merged, and " + bmY + "'s close is waiting for " + bmZ + ", still in the workflow. " +
-					bmY + " closes once the last of them leaves the workflow. " + record.StatusNotTakenYet + " " + record.EndChildRule
+				reason := waitingForTree(bmY, 12, []string{bmZ})
 				if len(merged) != 1 || merged[0].Reason != reason {
 					t.Fatalf("Y's pr-merged notices = %+v, want one reading %q", merged, reason)
 				}
@@ -221,28 +229,4 @@ func bystanderOf(t *testing.T, pool *pgxpool.Pool, key string) bystanderState {
 	t.Helper()
 	issue := storedIssue(t, pool, key)
 	return bystanderState{Phase: issue.Phase, Hold: issue.Hold, Slots: slotCount(t, pool, key)}
-}
-
-// baseMergedRows is how many base-merged notices the outbox holds, on any issue.
-func baseMergedRows(t *testing.T, pool *pgxpool.Pool) int {
-	t.Helper()
-	var got int
-	if err := pool.QueryRow(t.Context(), "select count(*) from outbox where kind = $1 and payload->>'kind' = $2",
-		string(record.OutboxKindNotice), string(record.BaseMergedNotice)).Scan(&got); err != nil {
-		t.Fatalf("count the base-merged notices: %v", err)
-	}
-	return got
-}
-
-// treeRecords is the tree of root as the owner walk reads it: its issues as the record holds them,
-// by key (record.TreeByKey).
-func treeRecords(t *testing.T, pool *pgxpool.Pool, root string) map[string]record.Issue {
-	t.Helper()
-	var members []record.Issue
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		var err error
-		members, err = record.NewStore().TreeIssues(t.Context(), tx, root)
-		return err
-	})
-	return record.TreeByKey(members)
 }
