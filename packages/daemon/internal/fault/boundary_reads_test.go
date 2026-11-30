@@ -2,6 +2,7 @@ package fault_test
 
 import (
 	"go/ast"
+	"go/constant"
 	"go/importer"
 	"go/parser"
 	"go/token"
@@ -17,6 +18,7 @@ import (
 
 const (
 	daemonModule  = "github.com/sjawhar/legion/daemon"
+	faultPath     = daemonModule + "/internal/fault"
 	pgconnPath    = "github.com/jackc/pgx/v5/pgconn"
 	pgerrcodePath = "github.com/jackc/pgerrcode"
 	unixPath      = "golang.org/x/sys/unix"
@@ -37,7 +39,7 @@ var boundaryChecks = []struct {
 	exempt func(*types.Info, []ast.Node, boundaryRead) bool
 }{
 	{name: "PostgreSQL", read: postgresReads},
-	{name: "/proc", read: procErrnoReads, exempt: exemptFileErrno},
+	{name: "/proc", read: procReads, exempt: exemptProcRead},
 	{name: "provider", read: providerReads},
 }
 
@@ -53,7 +55,7 @@ func TestNoCodeOutsideABoundaryPolicyReadsItsCodes(t *testing.T) {
 	fset := token.NewFileSet()
 	imports := importer.ForCompiler(fset, "gc", lookup)
 	t.Run("planted field read", func(t *testing.T) {
-		f, err := parser.ParseFile(fset, "internal/supervise/planted_claim_write.go", `package supervise
+		checkPlantedBoundaryReads(t, fset, imports, "internal/supervise/planted_claim_write.go", `package supervise
 import (
     "errors"
     sys "syscall"
@@ -74,27 +76,59 @@ func plantedClaimWrite(e *pg.PgError, err error, r claim.TurnOutcomeRequest) boo
     switch int((r.HTTPStatus)) { case 500: return true }
     return errors.Is(err, sys.ESRCH) || err == unix.EPERM || r.HTTPStatus == 429
 }
-`, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := daemonModule + "/internal/supervise"
-		pkg, err := testtypes.CheckFiles(fset, imports, path, []*ast.File{f})
-		if err != nil {
-			t.Fatal(err)
-		}
-		rows := readBoundaryCodes(fset, ".", pkg)
-		want := []string{"PostgreSQL: pgconn.PgError.Code", "PostgreSQL: pgconn.ConnectError", "PostgreSQL: pgconn.SafeToRetry",
+`, []string{"PostgreSQL: pgconn.PgError.Code", "PostgreSQL: pgconn.ConnectError", "PostgreSQL: pgconn.SafeToRetry",
 			"PostgreSQL: pgconn.PgError.Code", "/proc: unix.ECHILD", "provider: claim.TurnOutcomeRequest.HTTPStatus",
-			"/proc: syscall.ESRCH", "/proc: unix.EPERM", "provider: claim.TurnOutcomeRequest.HTTPStatus"}
-		if len(rows) != len(want) {
-			t.Fatalf("planted package: got %d reads, want %d:\n%s", len(rows), len(want), strings.Join(rows, "\n"))
-		}
-		for i, row := range rows {
-			if !strings.HasPrefix(row, path+" internal/supervise/planted_claim_write.go:") || !strings.HasSuffix(row, want[i]) {
-				t.Errorf("planted read %d: %s, want %s in %s", i, row, want[i], path)
-			}
-		}
+			"/proc: syscall.ESRCH", "/proc: unix.EPERM", "provider: claim.TurnOutcomeRequest.HTTPStatus"})
+	})
+	t.Run("planted proc reads", func(t *testing.T) {
+		checkPlantedBoundaryReads(t, fset, imports, "internal/supervise/planted_proc.go", `package supervise
+import (
+    "errors"
+    "fmt"
+    file "io/fs"
+    system "os"
+    "path/filepath"
+)
+const proc = "/proc"
+func plantedProcRead(pid int) bool {
+    _, err := system.ReadFile(filepath.Join(proc, fmt.Sprint(pid), "stat"))
+    _ = file.ErrPermission // transport, not a decision
+    return errors.Is(err, file.ErrNotExist) || err == system.ErrNotExist ||
+        system.IsNotExist(err) || errors.Is(err, file.ErrPermission) ||
+        err != system.ErrPermission || system.IsPermission(err)
+}
+func plantedHomeRead() bool {
+    path := filepath.Join(system.Getenv("HOME"), ".legion")
+    f, err := system.Open(path)
+    if err == nil {
+        f.Close()
+    }
+    return errors.Is(err, file.ErrNotExist)
+}
+`, []string{"/proc: fs.ErrNotExist", "/proc: os.ErrNotExist", "/proc: os.IsNotExist",
+			"/proc: fs.ErrPermission", "/proc: os.ErrPermission", "/proc: os.IsPermission"})
+	})
+	t.Run("planted SQLState uses", func(t *testing.T) {
+		checkPlantedBoundaryReads(t, fset, imports, "internal/supervise/planted_sqlstate.go", `package supervise
+import (
+    "fmt"
+    "log"
+    "github.com/sjawhar/legion/daemon/internal/fault"
+)
+func plantedSQLStateDecision(err error) bool {
+    switch string(fault.SQLState(err)) {
+    case "28P01":
+        return true
+    }
+    return "" != (fault.SQLState(err))
+}
+func plantedSQLStateText(err error) string {
+    log.Print(fault.SQLState(err))
+    _ = fmt.Sprintf("SQLSTATE %s", fault.SQLState(err))
+    _ = "SQLSTATE " + fault.SQLState(err)
+    return fault.SQLState(err)
+}
+`, []string{"PostgreSQL: fault.SQLState", "PostgreSQL: fault.SQLState"})
 	})
 
 	cmd := exec.Command("go", "list", "-f", "{{.ImportPath}}\t{{.Dir}}", "../../...")
@@ -127,6 +161,28 @@ func plantedClaimWrite(e *pg.PgError, err error, r claim.TurnOutcomeRequest) boo
 	}
 	if len(rows) != 0 {
 		t.Errorf("%d reads outside the boundary policies:\n%s", len(rows), strings.Join(rows, "\n"))
+	}
+}
+
+func checkPlantedBoundaryReads(t *testing.T, fset *token.FileSet, imports types.Importer, file, source string, want []string) {
+	t.Helper()
+	f, err := parser.ParseFile(fset, file, source, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := daemonModule + "/internal/supervise"
+	pkg, err := testtypes.CheckFiles(fset, imports, path, []*ast.File{f})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := readBoundaryCodes(fset, ".", pkg)
+	if len(rows) != len(want) {
+		t.Fatalf("planted package: got %d reads, want %d:\n%s", len(rows), len(want), strings.Join(rows, "\n"))
+	}
+	for i, row := range rows {
+		if !strings.HasPrefix(row, path+" "+file+":") || !strings.HasSuffix(row, want[i]) {
+			t.Errorf("planted read %d: %s, want %s in %s", i, row, want[i], path)
+		}
 	}
 }
 
@@ -163,14 +219,58 @@ var fileErrnoFunctions = map[string]string{
 	daemonModule + "/internal/workspace.removeCheckoutMarker":         "unlink an optional checkout marker",
 }
 
-func exemptFileErrno(info *types.Info, stack []ast.Node, read boundaryRead) bool {
-	_, code, _ := strings.Cut(read.name, ".")
+func exemptProcRead(info *types.Info, stack []ast.Node, read boundaryRead) bool {
+	pkg, code, _ := strings.Cut(read.name, ".")
+	if pkg == "fs" || pkg == "os" {
+		return !inProcReader(info, stack)
+	}
 	switch code {
 	case "ENOENT", "EACCES", "EPERM":
 		for _, parent := range stack {
 			if decl, ok := parent.(*ast.FuncDecl); ok {
 				fn, _ := info.Defs[decl.Name].(*types.Func)
 				return fn != nil && fileErrnoFunctions[fn.FullName()] != ""
+			}
+		}
+	}
+	return false
+}
+
+// These readers receive the proc root or PID directory rather than naming it.
+// Each checks an error from a process read, not from a file on another volume.
+var procReaderFunctions = map[string]string{
+	daemonModule + "/internal/memoryguard.Scan":                       "read the process identity under the supplied proc root",
+	daemonModule + "/internal/memoryguard.unreadOrEnded":              "handle the failed exe or ns/pid read and reread stat",
+	daemonModule + "/internal/memoryguard.endedSince":                 "reread stat in the supplied PID directory",
+	"(*" + daemonModule + "/internal/memoryguard.Guard).startedSince": "read the new process identity under the guard's proc root",
+	"(*" + daemonModule + "/internal/memoryguard.Guard).assess":       "read the process smaps under the guard's proc root",
+}
+
+// A proc reader has a string constant equal to /proc or starting with /proc/
+// in its function body, or is named in procReaderFunctions. The string is a
+// clue, not error data flow: audit matches for ordinary file operations.
+func inProcReader(info *types.Info, stack []ast.Node) bool {
+	for i := len(stack) - 1; i >= 0; i-- {
+		switch fn := stack[i].(type) {
+		case *ast.FuncDecl:
+			obj, _ := info.Defs[fn.Name].(*types.Func)
+			return obj != nil && procReaderFunctions[obj.FullName()] != "" || hasProcPath(info, fn.Body)
+		case *ast.FuncLit:
+			return hasProcPath(info, fn.Body)
+		}
+	}
+	return false
+}
+
+func hasProcPath(info *types.Info, body *ast.BlockStmt) bool {
+	for n := range ast.Preorder(body) {
+		if expr, ok := n.(ast.Expr); ok {
+			v := info.Types[expr].Value
+			if v != nil && v.Kind() == constant.String {
+				path := constant.StringVal(v)
+				if path == "/proc" || strings.HasPrefix(path, "/proc/") {
+					return true
+				}
 			}
 		}
 	}
@@ -240,8 +340,9 @@ func readBoundaryCodes(fset *token.FileSet, root string, pkg *testtypes.Package)
 	return rows
 }
 
-// postgresReads checks PgError fields, the pgconn retry predicate, a ConnectError
-// target of errors.As, and constants from pgerrcode.
+// postgresReads checks PgError fields and SQLState calls, the pgconn retry
+// predicate, ConnectError type tests, pgerrcode constants, and comparisons of
+// the fault.SQLState result. The latter helper can still supply text or records.
 func postgresReads(info *types.Info, n ast.Node) []boundaryRead {
 	switch n := n.(type) {
 	case *ast.SelectorExpr:
@@ -260,21 +361,55 @@ func postgresReads(info *types.Info, n ast.Node) []boundaryRead {
 			return []boundaryRead{{n.Pos(), "pgconn.SafeToRetry"}}
 		}
 	case *ast.CallExpr:
-		if isFunc(objectOf(info, n.Fun), "errors", "As") && len(n.Args) == 2 {
-			if ptr, ok := types.Unalias(info.TypeOf(n.Args[1])).(*types.Pointer); ok {
-				if target, ok := types.Unalias(ptr.Elem()).(*types.Pointer); ok && namedType(target.Elem(), pgconnPath, "ConnectError") {
-					return []boundaryRead{{n.Args[1].Pos(), "pgconn.ConnectError"}}
-				}
+		fn := objectOf(info, n.Fun)
+		if isFunc(fn, pgconnPath, "SQLState") {
+			if recv := fn.(*types.Func).Signature().Recv(); recv != nil && pointsTo(recv.Type(), pgconnPath, "PgError") {
+				return []boundaryRead{{identifierPos(n.Fun), "pgconn.PgError.SQLState"}}
+			}
+		}
+		if isFunc(fn, "errors", "As") && len(n.Args) == 2 {
+			if ptr, ok := types.Unalias(info.TypeOf(n.Args[1])).(*types.Pointer); ok && isConnectError(ptr.Elem()) {
+				return []boundaryRead{{n.Args[1].Pos(), "pgconn.ConnectError"}}
 			}
 		}
 	case *ast.IndexExpr:
-		if isFunc(objectOf(info, n.X), "errors", "AsType") {
-			if ptr, ok := types.Unalias(info.TypeOf(n.Index)).(*types.Pointer); ok && namedType(ptr.Elem(), pgconnPath, "ConnectError") {
-				return []boundaryRead{{n.Index.Pos(), "pgconn.ConnectError"}}
+		if isFunc(objectOf(info, n.X), "errors", "AsType") && isConnectError(info.TypeOf(n.Index)) {
+			return []boundaryRead{{n.Index.Pos(), "pgconn.ConnectError"}}
+		}
+	case *ast.TypeAssertExpr:
+		if n.Type != nil && isConnectError(info.TypeOf(n.Type)) {
+			return []boundaryRead{{n.Type.Pos(), "pgconn.ConnectError"}}
+		}
+	case *ast.CaseClause:
+		var found []boundaryRead
+		for _, expr := range n.List {
+			if tv := info.Types[expr]; tv.IsType() && isConnectError(tv.Type) {
+				found = append(found, boundaryRead{expr.Pos(), "pgconn.ConnectError"})
 			}
 		}
+		return found
+	case *ast.BinaryExpr, *ast.SwitchStmt:
+		if binary, ok := n.(*ast.BinaryExpr); ok && binary.Op != token.EQL && binary.Op != token.NEQ {
+			return nil
+		}
+		var found []boundaryRead
+		for _, expr := range comparedOperands(n) {
+			if call, ok := boundaryOperand(info, expr).(*ast.CallExpr); ok && isFunc(objectOf(info, call.Fun), faultPath, "SQLState") {
+				found = append(found, boundaryRead{identifierPos(call.Fun), "fault.SQLState"})
+			}
+		}
+		return found
 	}
 	return nil
+}
+
+func isConnectError(typ types.Type) bool {
+	return pointsTo(typ, pgconnPath, "ConnectError")
+}
+
+func pointsTo(typ types.Type, path, name string) bool {
+	ptr, ok := types.Unalias(typ).(*types.Pointer)
+	return ok && namedType(ptr.Elem(), path, name)
 }
 
 // comparedOperands returns the explicit inputs of comparisons and expression
@@ -296,8 +431,8 @@ func comparedOperands(n ast.Node) []ast.Expr {
 	return nil
 }
 
-// boundaryOperand leaves the field or constant under parentheses and explicit
-// type conversions. A function call is not a direct comparison of its input.
+// boundaryOperand unwraps parentheses and explicit type conversions. It
+// leaves function calls intact, not their inputs.
 func boundaryOperand(info *types.Info, expr ast.Expr) ast.Expr {
 	x := ast.Unparen(expr)
 	for call, ok := x.(*ast.CallExpr); ok && len(call.Args) == 1 && info.Types[call.Fun].IsType(); call, ok = x.(*ast.CallExpr) {
@@ -306,29 +441,40 @@ func boundaryOperand(info *types.Info, expr ast.Expr) ast.Expr {
 	return x
 }
 
-// procErrnoReads also checks errno sent to errors.Is. Assigning or
-// constructing an errno does not itself judge it.
-func procErrnoReads(info *types.Info, n ast.Node) []boundaryRead {
+// procReads checks errno and file sentinels used as decision inputs, not as
+// values to carry onward. exemptProcRead limits the file sentinels to proc readers.
+func procReads(info *types.Info, n ast.Node) []boundaryRead {
 	exprs := comparedOperands(n)
-	if n, ok := n.(*ast.CallExpr); ok {
-		if isFunc(objectOf(info, n.Fun), "errors", "Is") {
-			exprs = n.Args
+	errorsIs := false
+	if call, ok := n.(*ast.CallExpr); ok {
+		obj := objectOf(info, call.Fun)
+		switch {
+		case isFunc(obj, "errors", "Is"):
+			exprs, errorsIs = call.Args, true
+		case isFunc(obj, "os", "IsNotExist"), isFunc(obj, "os", "IsPermission"):
+			return []boundaryRead{{identifierPos(call.Fun), "os." + obj.Name()}}
 		}
 	}
 	var found []boundaryRead
-	for _, x := range exprs {
+	for i, x := range exprs {
 		x = boundaryOperand(info, x)
-		obj, ok := objectOf(info, x).(*types.Const)
-		if !ok || !(inPackage(obj, "syscall") || inPackage(obj, unixPath)) {
-			continue
-		}
-		switch obj.Name() {
-		case "EACCES", "ESRCH", "EPERM", "ENOENT", "ECHILD":
-			pos := x.Pos()
-			if sel, ok := x.(*ast.SelectorExpr); ok {
-				pos = sel.Sel.Pos()
+		switch obj := objectOf(info, x).(type) {
+		case *types.Const:
+			if !(inPackage(obj, "syscall") || inPackage(obj, unixPath)) {
+				continue
 			}
-			found = append(found, boundaryRead{pos, obj.Pkg().Name() + "." + obj.Name()})
+			switch obj.Name() {
+			case "EACCES", "ESRCH", "EPERM", "ENOENT", "ECHILD":
+				found = append(found, boundaryRead{identifierPos(x), obj.Pkg().Name() + "." + obj.Name()})
+			}
+		case *types.Var:
+			if errorsIs && i != 1 || !(inPackage(obj, "io/fs") || inPackage(obj, "os")) {
+				continue
+			}
+			switch obj.Name() {
+			case "ErrNotExist", "ErrPermission":
+				found = append(found, boundaryRead{identifierPos(x), obj.Pkg().Name() + "." + obj.Name()})
+			}
 		}
 	}
 	return found
@@ -415,4 +561,12 @@ func objectOf(info *types.Info, expr ast.Expr) types.Object {
 		return info.Uses[x.Sel]
 	}
 	return nil
+}
+
+func identifierPos(expr ast.Expr) token.Pos {
+	x := ast.Unparen(expr)
+	if sel, ok := x.(*ast.SelectorExpr); ok {
+		return sel.Sel.Pos()
+	}
+	return x.Pos()
 }
