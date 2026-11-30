@@ -193,13 +193,24 @@ func TestEnrollThroughTheHelperAnswersTheBrokersOutcomeWhenTheBrokerIsSlow(t *te
 	slow := &slowEnrollments{base: http.DefaultTransport, release: release}
 	h := serveLoginHelper(t, rig.URL, rig.Operator, 5*time.Second, &http.Client{Transport: slow}, func(srv *helper.Server) { srv.Clock = calls })
 	// done closes once cmdEnrollHelper returns, and stays nil until the command starts. Cleanups
-	// run last first, so on a failure before the row lets the held answer go, letGo lets it go,
-	// then this cleanup joins the command, which the helper's answer ends, and only then the
-	// helper's cleanup waits for Serve, which waits for each broker call's answer: the row ends
-	// with its own message rather than at the test binary's deadline.
+	// run last first, so on a failure before the row lets the held answer go, letGo lets it go.
+	// Then this cleanup, where the command has not returned, moves the row's clock on by the
+	// client's 30 s wait, the longest wait the command and the helper's op arm on it, so the move
+	// reaches every deadline they have armed: it ends the command's call context, the helper's
+	// timer at its bound plus 1 s and the drain retry's sleep, after which the retry's deadline has
+	// come and its next answer is its last. So the command returns on every answer or silence of
+	// the helper but one: a helper that answered DRAINING and then never answers the next call,
+	// whose context is armed after the move (no helper of this row drains). The cleanup then joins
+	// the command, and only then the helper's cleanup waits for Serve. On the passing path the
+	// command has already returned and the clock does not move.
 	var done chan struct{}
 	t.Cleanup(func() {
 		if done != nil {
+			select {
+			case <-done:
+			default:
+				calls.Advance(clientWait)
+			}
 			<-done
 		}
 	})
