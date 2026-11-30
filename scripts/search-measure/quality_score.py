@@ -146,10 +146,7 @@ def validate_run_queries(query_set, runs):
             errors.append(f"{label}: answer for query {qid} not in the set")
         missing = sorted(query_ids - answer_ids)
         if missing:
-            details = ", ".join(missing[:20])
-            if len(missing) > 20:
-                details += f" (and {len(missing) - 20} more)"
-            errors.append(f"{label}: missing queries: {details}")
+            errors.append(f"{label}: missing queries: {', '.join(missing)}")
     if errors:
         raise ScoreRefused("\n".join(errors))
 
