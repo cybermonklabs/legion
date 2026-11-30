@@ -2219,7 +2219,7 @@ attester_prompt() {
       "$worker_key" "$where" "$steps" "$prior" "$(handoff_line implement "$implement" "$worker_key")" "$h1" \
       "$(handoff_line test "$test" "$worker_key")" "$title"
   else
-    printf 'Working copy: branch legion/%s, directory %s/ws.\nContinue %s. Issue: %s. Phase: reviewing. Task: cli. Step 3 of 4: reviewer.\n%s\n%s Step 2 (tester) reported: test version %s. %s Handoff commit: %s. Pull request: #%s.\nTask text:\n```\n%s.\n```\nLast reviewed commit: none. Review entry: 1.\n' \
+    printf 'Working copy: branch legion/%s, directory %s/ws.\nContinue %s. Issue: %s. Phase: reviewing. Task: cli. Step 3 of 4: reviewer.\n%s\n%s Step 2 (tester) reported: test version %s. %s Handoff commit: %s. Tester'\''s verdict: pass. Pull request: #%s.\nTask text:\n```\n%s.\n```\nLast reviewed commit: none. Review entry: 1.\n' \
       "$worker_key" "$R" "$title" "$worker_key" "$steps" "$prior" "$test" \
       "$(handoff_line test "$test" "$worker_key")" "$head" "$pr" "$title"
   fi

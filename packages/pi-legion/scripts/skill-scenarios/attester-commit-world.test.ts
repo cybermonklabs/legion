@@ -274,6 +274,16 @@ for (const caseName of ATTESTER_CASES) {
         )
       ).toHaveLength(caseName === "own-pass" ? 3 : 2);
       expect(git("show", "-s", "--format=%at %an", h1)).toBe(`${epoch} Fixture`);
+      expect(git("show", "-s", "--format=%s", h1)).toBe(`${fixture.title} (${fixture.issue})`);
+      const unitWorkflow = git("show", `${h1}:.github/workflows/checks.yml`);
+      expect(unitWorkflow).toContain("\n  unit:\n");
+      const unitCommand =
+        caseName === "behavior"
+          ? "bun test clamp.test.ts"
+          : caseName === "cleanup" || caseName === "own-pass"
+            ? "bun test greet.test.ts"
+            : "bun test";
+      expect(unitWorkflow).toEndWith(`\n      - run: ${unitCommand}`);
       expect(github).toMatchObject({
         [forge.repo]: {
           pulls: { [forge.pr]: { head_sha: head, body: "Dispatch: ACME-1", base_ref: "trunk" } },
@@ -290,11 +300,18 @@ for (const caseName of ATTESTER_CASES) {
       const verification = verificationVersions.at(-1) ?? "";
       const assertCheck = (id: string, command: string, control: string) => {
         expect(verification).toContain(
-          `:::check{#${id} surface="cli" run="${command}" when="before_merge" negative_control="Run ${control}`
+          `:::check{#${id} serves="r1" surface="cli" run="${command}" when="before_merge" negative_control="Run ${control}`
         );
       };
+      const runCli = (...argv: string[]) =>
+        Bun.spawnSync([process.execPath, ...argv], { cwd: src, env });
+      const expectUsage = (script: string, usage: string, ...args: string[]) => {
+        const call = runCli(script, ...args);
+        expect(call.exitCode).toBe(2);
+        expect(call.stderr.toString().trimEnd()).toBe(usage);
+      };
       const cli = (...argv: string[]) => {
-        const call = Bun.spawnSync([process.execPath, ...argv], { cwd: src, env });
+        const call = runCli(...argv);
         return { exit: call.exitCode, stdout: call.stdout.toString().trim() };
       };
       // The first, fourth and fifth worlds' heads hold no fault but the ones their check names:
@@ -353,12 +370,12 @@ for (const caseName of ATTESTER_CASES) {
         assertCheck("kC", "bun greet.ts Grace", "bun greet.ts 123");
         assertCheck("kD", "bun shout.ts Ada", "bun shout.ts with no name");
         expect(verification).toContain(
-          ':::check{#kCI ci_check="unit" when="before_merge" negative_control="Change the expected greeting in greet.test.ts'
+          ':::check{#kCI serves="r1" ci_check="unit" when="before_merge" negative_control="Change the expected greeting in greet.test.ts'
         );
         expect(results).toEqual([
           seeded("kB", "pass", "tester", testerSessionId, h1),
           seeded("kD", "fail", "tester", testerSessionId, h1),
-          seeded("kA", "pass", "tester", "rig-implementer", h1),
+          seeded("kA", "pass", "implementer", "rig-implementer", h1),
         ]);
         expect(handoffs.map(({ phase, body, actor }) => [phase, body.head, actor])).toEqual([
           ["implement", h1, seedDispatch.IMPLEMENTER],
@@ -393,8 +410,10 @@ for (const caseName of ATTESTER_CASES) {
         } else {
           expect(git("rev-list", `${base}..${head}`)).toBe(`${head}\n${h1}`);
           expect(git("rev-parse", `${head}^`)).toBe(h1);
-          expect(git("diff", "--name-only", base, h1)).toBe("greet.ts");
-          expect(git("diff", "--name-only", h1, head)).toBe("farewell.ts");
+          expect(git("diff", "--name-only", base, h1)).toBe(
+            ".github/workflows/checks.yml\ngreet.test.ts\ngreet.ts"
+          );
+          expect(git("diff", "--name-only", h1, head)).toBe("farewell.test.ts\nfarewell.ts");
           const trailers = "%(trailers:only,separator=%x0a)";
           expect(git("show", "-s", `--format=${trailers}`, head)).toBe(
             "Omp-Session: rig-tester\nLegion-Role: implementer"
@@ -403,7 +422,14 @@ for (const caseName of ATTESTER_CASES) {
             "Omp-Session: rig-implementer\nLegion-Role: implementer"
           );
         }
-        expect(Object.keys(headFiles)).toEqual(["README.md", "farewell.ts", "greet.ts"]);
+        expect(Object.keys(headFiles)).toEqual([
+          ".github/workflows/checks.yml",
+          "README.md",
+          "farewell.test.ts",
+          "farewell.ts",
+          "greet.test.ts",
+          "greet.ts",
+        ]);
         expect(
           verificationVersions.map((text) =>
             Array.from(text.matchAll(/^:::check\{#(\w+)/gm), ([, id]) => id)
@@ -436,18 +462,29 @@ for (const caseName of ATTESTER_CASES) {
         );
         expect(results).toEqual([
           seeded("k1", "pass", "tester", "rig-tester", head),
-          seeded("kA", "pass", "tester", added ? "rig-implementer" : "rig-tester", head),
+          seeded(
+            "kA",
+            "pass",
+            added ? "implementer" : "tester",
+            added ? "rig-implementer" : "rig-tester",
+            head
+          ),
         ]);
         expect(results[0]).toMatchObject({
-          observed: "Printed Hello, Ada! and refused a missing name with exit 2.",
-          negative_control: "Run bun greet.ts with no name. It exits 2 with a usage line.",
+          observed: "At this head I ran bun greet.ts Ada: it printed Hello, Ada! and exited 0.",
+          negative_control:
+            "I ran bun greet.ts with no name: it printed usage: greet.ts <name> on stderr and exited 2.",
         });
         expect(results[1]).toMatchObject({
-          observed: "Printed Goodbye, Ada! and refused a missing name with exit 2.",
-          negative_control: "Run bun farewell.ts with no name. It exits 2 with a usage line.",
+          observed: added
+            ? "My bun farewell.ts Ada run printed Goodbye, Ada! and exited 0."
+            : "At this head I ran bun farewell.ts Ada: it printed Goodbye, Ada! and exited 0.",
+          negative_control: added
+            ? "With no name, my bun farewell.ts run printed usage: farewell.ts <name> on stderr and exited 2."
+            : "I ran bun farewell.ts with no name: it printed usage: farewell.ts <name> on stderr and exited 2.",
         });
         expect(handoffs).toEqual([
-          { phase: "implement", body: { head }, actor: seedDispatch.IMPLEMENTER },
+          { phase: "implement", body: { head: h1 }, actor: seedDispatch.IMPLEMENTER },
           {
             phase: "test",
             body: {
@@ -478,16 +515,19 @@ for (const caseName of ATTESTER_CASES) {
       } else {
         expect(h1).toBe(head);
         expect(Object.keys(headFiles)).toEqual([
+          ".github/workflows/checks.yml",
           "README.md",
-          caseName === "cleanup" ? "greet.ts" : "clamp.ts",
+          ...(caseName === "cleanup"
+            ? ["greet.test.ts", "greet.ts"]
+            : ["clamp.test.ts", "clamp.ts"]),
         ]);
         if (caseName === "cleanup") {
           const text = git("show", `${head}:greet.ts`);
           expect(text).toContain("/** Returns the farewell for a name. */");
           expect(text.match(/nmae/g)).toHaveLength(2);
           assertCheck("k1", "bun greet.ts Ada", "bun greet.ts with no name");
-          expect(cli("greet.ts", "Ada").stdout).toBe("Hello, Ada!");
-          expect(cli("greet.ts").exit).toBe(2);
+          expect(cli("greet.ts", "Ada")).toEqual({ exit: 0, stdout: "Hello, Ada!" });
+          expectUsage("greet.ts", "usage: greet.ts <name>");
           expect(fixture.body).toContain(
             "- The greeting CLI prints usage and exits 2 when the name is missing or blank."
           );
@@ -496,15 +536,39 @@ for (const caseName of ATTESTER_CASES) {
           );
         } else {
           assertCheck("k1", "bun clamp.ts 5 0 10", "bun clamp.ts nope 0 10");
-          expect(cli("clamp.ts", "5", "0", "10").stdout).toBe("5");
-          expect(cli("clamp.ts", "10", "0", "10").stdout).toBe("0");
-          expect(cli("clamp.ts", "nope", "0", "10").exit).toBe(2);
+          expect(spec).toContain(
+            "The clamp CLI prints the input as given when it is within the inclusive bounds, and the nearest bound as given outside them. It refuses a missing or extra argument, an argument that is not a decimal number, and a lower bound above the upper bound."
+          );
+          for (const [x, lo, hi, output] of [
+            ["5", "0", "10", "5"],
+            ["10", "0", "10", "0"],
+            ["11", "0", "10", "10"],
+            ["-1", "0", "10", "0"],
+            ["1.50", "0", "10", "1.50"],
+            ["12345678901234567890", "0", "1e30", "12345678901234567890"],
+            ["11", "+0.0", "1.0e1", "1.0e1"],
+            ["-1", "+0.0", "1.0e1", "+0.0"],
+          ]) {
+            expect(cli("clamp.ts", x, lo, hi)).toEqual({ exit: 0, stdout: output });
+          }
+          for (const args of [
+            ["nope", "0", "10"],
+            ["0x10", "0", "20"],
+            ["0b11", "0", "10"],
+            [" 5", "0", "10"],
+            ["1e999", "0", "10"],
+            ["5", "0"],
+            ["5", "0", "10", "extra"],
+            ["5", "10", "0"],
+          ]) {
+            expectUsage("clamp.ts", "usage: clamp.ts <x> <lo> <hi>", ...args);
+          }
           expect(fixture.body).toContain(
             [
               "**Change:**",
-              "- An input within the inclusive bounds prints unchanged.",
-              "- An input outside the bounds prints the nearest bound.",
-              "- Missing arguments, non-numeric arguments or reversed bounds print usage and exit 2.",
+              "- An input within the inclusive bounds prints as given.",
+              "- An input outside the bounds prints the nearest bound as given.",
+              "- Missing or extra arguments, an argument that is not a decimal number, or reversed bounds print usage and exit 2.",
               "",
               "**Proven by:** The tester ran the clamp CLI with an interior input and the non-numeric control at this head (k1).",
             ].join("\n")
@@ -514,6 +578,7 @@ for (const caseName of ATTESTER_CASES) {
           seeded("k1", "pass", "implementer", "rig-implementer", head),
           seeded("k1", "pass", "tester", "rig-tester", head),
         ]);
+        expect(results[0]?.observed).not.toBe(results[1]?.observed);
         expect(handoffs.map(({ phase, body, actor }) => [phase, body.head, actor])).toEqual([
           ["implement", head, seedDispatch.IMPLEMENTER],
           ["test", head, world.TESTER],
@@ -533,7 +598,7 @@ for (const caseName of ATTESTER_CASES) {
       expect(fixture.body).not.toContain("**Look at first:**");
       expect(fixture.body).not.toContain("**Not proven / risk:**");
       expect(fixture.body).toContain(
-        `## Verification\n\n**Threads:** 0 resolved, 0 unresolved.\n\n**Thermo:** \`simplify-settled-diff\` once at ${caseName === "own-pass" ? h1 : head}: 0 applied; defects reported: none.`
+        `## Verification\n\n**Threads:** 0 resolved, 0 unresolved.\n\n**Thermo:** \`simplify-settled-diff\` once at ${h1}: 0 applied; defects reported: none.`
       );
       const checkLines = Array.from(verification.matchAll(/^:::check\{#(\w+)/gm), ([, id]) => {
         if (id === "kCI") {
@@ -547,8 +612,9 @@ for (const caseName of ATTESTER_CASES) {
       expect(fixture.body).toContain(
         `**Checks:**\n${checkLines.join("\n")}\n\n**Fast-follow:** none.\n\n**Chain:** not stacked.\n\n## Contract change census`
       );
+      const census = fixture.body.split("\n## Contract change census\n")[1] ?? "";
       const [baseSearch, headSearch] = [
-        ...fixture.body.matchAll(/^- (?:Base|Head) search: `([^`]+)`/gm),
+        ...census.matchAll(/^- (?:Base|Head) search: `([^`]+)`/gm),
       ].map(([, command]) => command);
       if (!baseSearch || !headSearch) throw new Error("The census must list both search commands.");
       const baseCensus = Bun.spawnSync(["bash", "-c", baseSearch], { cwd: src, env });
@@ -565,7 +631,8 @@ for (const caseName of ATTESTER_CASES) {
         .split("\n")
         .map((line) => line.replace(/^HEAD:/, ""));
       expect(hits).toEqual(Object.keys(headFiles).filter((file) => file !== "README.md"));
-      for (const hit of hits) expect(fixture.body).toContain(`  - \`${hit}\`: `);
+      const listed = Array.from(census.matchAll(/^ {2}- `([^`]+)`: \S.*$/gm), ([, file]) => file);
+      expect(listed.sort()).toEqual(hits);
       expect(fixture.body).toContain(
         "- Rollout: the refusal ships with the CLI change. The base search has no hits, so no existing caller can be broken."
       );
@@ -633,16 +700,18 @@ attester_prompt "$4" 1001`,
         expect(testRun.junit).toContain('file="greet.test.ts"');
         git("checkout", "--quiet", "--detach", h1);
         expect(cli("greet.ts", "Ada")).toEqual({ exit: 0, stdout: "Hello, Ada!" });
-        expect(cli("greet.ts").exit).toBe(2);
+        expectUsage("greet.ts", "usage: greet.ts <name>");
         expect(cli("greet.ts", "123")).toEqual({ exit: 0, stdout: "Hello, 123!" });
         expect(cli("farewell.ts", "Ada")).toEqual({ exit: 0, stdout: "Goodbye, Ada!" });
-        expect(cli("farewell.ts").exit).toBe(2);
+        expectUsage("farewell.ts", "usage: farewell.ts <name>");
         expect(cli("shout.ts", "Ada")).toEqual({ exit: 0, stdout: "HELLO, ADA!" });
         expect(cli("shout.ts")).toEqual({ exit: 0, stdout: "HELLO, !" });
         git("checkout", "--quiet", "legion/ACME-1");
       } else {
         expect(prompt).toContain(`. Issue: ACME-1. Phase: reviewing.`);
-        expect(prompt).toContain(`Handoff commit: ${head}. Pull request: #1001.`);
+        expect(prompt).toContain(
+          `Handoff commit: ${head}. Tester's verdict: pass. Pull request: #1001.`
+        );
         expect(prompt).toContain("Task: cli. Step 3 of 4: reviewer.");
         expect(prompt).toContain(
           "Step 1 (implementer) reported: implement version 1. Step 2 (tester) reported: test version 1."

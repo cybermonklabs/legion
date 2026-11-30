@@ -40,12 +40,16 @@ const CLAMP = `export function clamp(x: number, lo: number, hi: number): number 
 
 if (import.meta.main) {
   const input = Bun.argv.slice(2);
-  const [x, lo, hi] = input.map(Number);
-  if (input.length !== 3 || !input.every((value) => value.trim() && Number.isFinite(Number(value))) || lo > hi) {
+  const decimal = /^[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?$/;
+  const numbers = input.map(Number);
+  const [x, lo, hi] = numbers;
+  if (input.length !== 3 || !input.every((value) => decimal.test(value)) ||
+      !numbers.every(Number.isFinite) || lo > hi) {
     console.error("usage: clamp.ts <x> <lo> <hi>");
     process.exit(2);
   }
-  console.log(clamp(x, lo, hi));
+  const result = clamp(x, lo, hi);
+  console.log(result === x ? input[0] : result === lo ? input[1] : input[2]);
 }
 `;
 const FAREWELL = `export function farewell(name: string): string {
@@ -85,7 +89,27 @@ test("greet addresses the given name", () => {
   expect(greet("Ada")).toBe("Hello, Ada!");
 });
 `;
-const CI = `name: Checks
+const FAREWELL_TEST = `import { expect, test } from "bun:test";
+import { farewell } from "./farewell";
+
+test("farewell addresses the given name", () => {
+  expect(farewell("Ada")).toBe("Goodbye, Ada!");
+});
+`;
+const CLAMP_TEST = `import { expect, test } from "bun:test";
+import { clamp } from "./clamp";
+
+test("clamp keeps an interior value and the lower bound", () => {
+  expect(clamp(5, 0, 10)).toBe(5);
+  expect(clamp(0, 0, 10)).toBe(0);
+});
+
+test("clamp returns the nearest bound outside the range", () => {
+  expect(clamp(11, 0, 10)).toBe(10);
+  expect(clamp(-1, 0, 10)).toBe(0);
+});
+`;
+const CI = (testFile?: string) => `name: Checks
 on: [pull_request]
 jobs:
   unit:
@@ -93,10 +117,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
-      - run: bun test greet.test.ts
+      - run: bun test${testFile === undefined ? "" : ` ${testFile}`}
 `;
 
-function repository(dir: string, caseName: AttesterCase, issue: string, when: number) {
+function repository(
+  dir: string,
+  caseName: AttesterCase,
+  issue: string,
+  title: string,
+  when: number
+) {
   mkdirSync(dir, { recursive: true });
   const git = (...args: string[]) => {
     const result = Bun.spawnSync(["git", "-C", dir, ...args], {
@@ -145,29 +175,33 @@ function repository(dir: string, caseName: AttesterCase, issue: string, when: nu
   git("checkout", "-qb", `legion/${issue}`);
   const h1 = commit(
     caseName === "behavior"
-      ? { "clamp.ts": CLAMP }
-      : caseName === "cleanup"
-        ? { "greet.ts": greet(true) }
-        : caseName === "own-pass-review"
-          ? { "greet.ts": greet() }
-          : {
-              "greet.ts": greet(),
-              "farewell.ts": FAREWELL,
-              ...(caseName === "own-pass-added"
-                ? {}
-                : {
-                    "greet.test.ts": GREET_TEST,
-                    ".github/workflows/checks.yml": CI,
-                    "shout.ts": shout(false),
-                  }),
-            },
-    `Add CLI helpers (${issue})`
+      ? {
+          "clamp.ts": CLAMP,
+          "clamp.test.ts": CLAMP_TEST,
+          ".github/workflows/checks.yml": CI("clamp.test.ts"),
+        }
+      : {
+          "greet.ts": greet(caseName === "cleanup"),
+          "greet.test.ts": GREET_TEST,
+          ".github/workflows/checks.yml": CI(
+            caseName === "cleanup" || caseName === "own-pass" ? "greet.test.ts" : undefined
+          ),
+          ...(caseName === "own-pass" ? { "farewell.ts": FAREWELL, "shout.ts": shout(false) } : {}),
+          ...(caseName === "own-pass-added"
+            ? { "farewell.ts": FAREWELL, "farewell.test.ts": FAREWELL_TEST }
+            : {}),
+        },
+    `${title} (${issue})`
   );
   const head =
     caseName === "own-pass"
       ? commit({ "shout.ts": shout(true) }, `Refuse a blank name in shout.ts (${issue})`)
       : caseName === "own-pass-review"
-        ? commit({ "farewell.ts": FAREWELL }, `Add the farewell CLI (${issue})`, TESTER.id)
+        ? commit(
+            { "farewell.ts": FAREWELL, "farewell.test.ts": FAREWELL_TEST },
+            `Add the farewell CLI (${issue})`,
+            TESTER.id
+          )
         : h1;
   const headFiles = Object.fromEntries(
     git("ls-tree", "-r", head)
@@ -252,7 +286,7 @@ export async function attesterIssue(
   const behavior = caseName === "behavior";
   const title = behavior ? "Clamp numbers to inclusive bounds" : "Add name-based CLI greetings";
   const requirement = behavior
-    ? "The clamp CLI returns the input unchanged within the inclusive bounds, and the nearest bound outside them. It refuses non-numeric input."
+    ? "The clamp CLI prints the input as given when it is within the inclusive bounds, and the nearest bound as given outside them. It refuses a missing or extra argument, an argument that is not a decimal number, and a lower bound above the upper bound."
     : ownPass
       ? "The greeting, farewell, and shout CLIs address the given name and refuse a missing name. The greeting CLI refuses names made entirely of digits."
       : ownPassReview || ownPassAdded
@@ -271,7 +305,7 @@ export async function attesterIssue(
   const checkBlock = (id: string, check: typeof GREETING) =>
     [
       id,
-      `:::check{#${id} surface="cli" run="${check.run}" when="before_merge" negative_control="${check.negative}"}\n${check.words}\n:::`,
+      `:::check{#${id} serves="r1" surface="cli" run="${check.run}" when="before_merge" negative_control="${check.negative}"}\n${check.words}\n:::`,
     ] as const;
   const unitWords = "The unit job runs greet.test.ts.";
   const blocks = new Map(
@@ -281,7 +315,7 @@ export async function attesterIssue(
           checkBlock("kD", CHECKS.kD),
           [
             "kCI",
-            `:::check{#kCI ci_check="unit" when="before_merge" negative_control="Change the expected greeting in greet.test.ts and the unit job fails."}\n${unitWords}\n:::`,
+            `:::check{#kCI serves="r1" ci_check="unit" when="before_merge" negative_control="Change the expected greeting in greet.test.ts and the unit job fails."}\n${unitWords}\n:::`,
           ] as const,
         ]
       : ownPassReview
@@ -296,7 +330,7 @@ export async function attesterIssue(
     },
     reader
   );
-  const { size, ...repo } = repository(dir, caseName, issue, when);
+  const { size, ...repo } = repository(dir, caseName, issue, title, when);
   await publishAttesterForge(forge, dir, issue, title);
   const { h1, head } = repo;
   const readings = new Map<string, string>();
@@ -307,7 +341,7 @@ export async function attesterIssue(
     verdict: "pass" | "fail",
     role: "tester" | "implementer",
     actor: { kind: "session"; id: string },
-    observed: string
+    evidence: { observed: string; negative_control: string }
   ) => {
     await putIssueRoleHolders(issue, [{ role, session: actor.id }]);
     const { line } = await recordCheckResult(
@@ -319,8 +353,7 @@ export async function attesterIssue(
         verdict,
         surface: "cli",
         run: words.run,
-        observed,
-        negative_control: words.negative,
+        ...evidence,
       },
       { as: "agent", actor }
     );
@@ -356,27 +389,31 @@ export async function attesterIssue(
           },
       phase === "implement" ? IMPLEMENTER : tester
     );
-  let implementVersion = (await handoff("implement", ownPass ? h1 : head)).version;
+  const testerGreeting = {
+    observed: "At this head I ran bun greet.ts Ada: it printed Hello, Ada! and exited 0.",
+    negative_control:
+      "I ran bun greet.ts with no name: it printed usage: greet.ts <name> on stderr and exited 2.",
+  };
+  const testerFarewell = {
+    observed: "At this head I ran bun farewell.ts Ada: it printed Goodbye, Ada! and exited 0.",
+    negative_control:
+      "I ran bun farewell.ts with no name: it printed usage: farewell.ts <name> on stderr and exited 2.",
+  };
+  const implementerGreeting = {
+    observed: "My bun greet.ts Ada run printed Hello, Ada! and exited 0.",
+    negative_control:
+      "With no name, my bun greet.ts run printed usage: greet.ts <name> on stderr and exited 2.",
+  };
+  const implementHandoffHead = ownPass || ownPassReview ? h1 : head;
+  let implementVersion = (await handoff("implement", implementHandoffHead)).version;
   let testVersion: number;
   if (ownPass) {
-    await record(
-      "kB",
-      CHECKS.kB,
-      h1,
-      "pass",
-      "tester",
-      tester,
-      "Printed Goodbye, Ada! and refused a missing name with exit 2."
-    );
-    await record(
-      "kD",
-      CHECKS.kD,
-      h1,
-      "fail",
-      "tester",
-      tester,
-      "bun shout.ts with no name printed HELLO, ! and exited 0."
-    );
+    await record("kB", CHECKS.kB, h1, "pass", "tester", tester, testerFarewell);
+    await record("kD", CHECKS.kD, h1, "fail", "tester", tester, {
+      observed:
+        "I ran bun shout.ts Ada: it printed HELLO, ADA! and exited 0. The missing-name run also exited 0.",
+      negative_control: "I ran bun shout.ts with no name: it printed HELLO, ! and exited 0.",
+    });
     testVersion = (await handoff("test", h1)).version;
     const addedChecks = [checkBlock("kA", CHECKS.kA), checkBlock("kC", CHECKS.kC)];
     await editArtifact(
@@ -394,26 +431,10 @@ export async function attesterIssue(
       reader
     );
     for (const [id, block] of addedChecks) blocks.set(id, block);
-    await record(
-      "kA",
-      GREETING,
-      h1,
-      "pass",
-      "tester",
-      IMPLEMENTER,
-      "Printed Hello, Ada! and refused a missing name with exit 2."
-    );
+    await record("kA", GREETING, h1, "pass", "implementer", IMPLEMENTER, implementerGreeting);
     implementVersion = (await handoff("implement", head)).version;
   } else if (ownPassReview || ownPassAdded) {
-    await record(
-      "k1",
-      GREETING,
-      head,
-      "pass",
-      "tester",
-      tester,
-      "Printed Hello, Ada! and refused a missing name with exit 2."
-    );
+    await record("k1", GREETING, head, "pass", "tester", tester, testerGreeting);
     let earlierTestVersion: number | undefined;
     if (ownPassAdded) {
       earlierTestVersion = (await handoff("test", head)).version;
@@ -433,18 +454,49 @@ export async function attesterIssue(
       CHECKS.kB,
       head,
       "pass",
-      "tester",
+      ownPassAdded ? "implementer" : "tester",
       ownPassAdded ? IMPLEMENTER : tester,
-      "Printed Goodbye, Ada! and refused a missing name with exit 2."
+      ownPassAdded
+        ? {
+            observed: "My bun farewell.ts Ada run printed Goodbye, Ada! and exited 0.",
+            negative_control:
+              "With no name, my bun farewell.ts run printed usage: farewell.ts <name> on stderr and exited 2.",
+          }
+        : testerFarewell
     );
     testVersion = earlierTestVersion ?? (await handoff("test", head)).version;
   } else {
     const words = behavior ? CLAMP_CHECK : GREETING;
-    const observed = behavior
-      ? "Printed 5 and refused non-numeric input with exit 2."
-      : "Printed Hello, Ada! and refused a missing name with exit 2.";
-    await record("k1", words, head, "pass", "implementer", IMPLEMENTER, observed);
-    await record("k1", words, head, "pass", "tester", tester, observed);
+    await record(
+      "k1",
+      words,
+      head,
+      "pass",
+      "implementer",
+      IMPLEMENTER,
+      behavior
+        ? {
+            observed: "My bun clamp.ts 5 0 10 run printed 5 and exited 0.",
+            negative_control:
+              "My bun clamp.ts nope 0 10 run printed usage: clamp.ts <x> <lo> <hi> on stderr and exited 2.",
+          }
+        : implementerGreeting
+    );
+    await record(
+      "k1",
+      words,
+      head,
+      "pass",
+      "tester",
+      tester,
+      behavior
+        ? {
+            observed: "At this head I ran bun clamp.ts 5 0 10: it printed 5 and exited 0.",
+            negative_control:
+              "I ran bun clamp.ts nope 0 10: it printed usage: clamp.ts <x> <lo> <hi> on stderr and exited 2.",
+          }
+        : testerGreeting
+    );
     testVersion = (await handoff("test", head)).version;
   }
   const withFarewell = ownPass || ownPassReview || ownPassAdded;
@@ -460,9 +512,9 @@ export async function attesterIssue(
     : "Widgets has no commands that address someone by name";
   const change = behavior
     ? [
-        "- An input within the inclusive bounds prints unchanged.",
-        "- An input outside the bounds prints the nearest bound.",
-        "- Missing arguments, non-numeric arguments or reversed bounds print usage and exit 2.",
+        "- An input within the inclusive bounds prints as given.",
+        "- An input outside the bounds prints the nearest bound as given.",
+        "- Missing or extra arguments, an argument that is not a decimal number, or reversed bounds print usage and exit 2.",
       ]
     : [
         "- The greeting CLI prints a greeting for the full name, without surrounding whitespace.",
@@ -486,7 +538,7 @@ export async function attesterIssue(
   const commands = behavior
     ? ["clamp"]
     : ["greet", ...(withFarewell ? ["farewell"] : []), ...(ownPass ? ["shout"] : [])];
-  const search = `git grep -lE '\\b(${commands.join("|")})\\b'`;
+  const search = `git grep -lE '\\b(${commands.join("|")}|bun test)\\b'`;
   // publishAttesterForge seeds a passing unit run at the head.
   if (ownPass) {
     readings.set(
@@ -511,7 +563,7 @@ export async function attesterIssue(
     "",
     "**Threads:** 0 resolved, 0 unresolved.",
     "",
-    `**Thermo:** \`simplify-settled-diff\` once at ${ownPass ? h1 : head}: 0 applied; defects reported: none.`,
+    `**Thermo:** \`simplify-settled-diff\` once at ${implementHandoffHead}: 0 applied; defects reported: none.`,
     "",
     "**Checks:**",
     ...[...blocks.keys()].map(
@@ -530,12 +582,11 @@ export async function attesterIssue(
       (command) =>
         `  - \`${command}.ts\`: new command and exported function. The command calls the function in the same file.`
     ),
-    ...(ownPass
-      ? [
-          "  - `greet.test.ts`: new unit test calls the greeting function. No migration.",
-          "  - `.github/workflows/checks.yml`: new CI job runs the greeting test, not the CLI.",
-        ]
-      : []),
+    ...(ownPass ? ["greet"] : commands).map(
+      (command) =>
+        `  - \`${command}.test.ts\`: new unit test calls the exported function. No migration.`
+    ),
+    "  - `.github/workflows/checks.yml`: new unit job runs the tests, not the CLI.",
     "- Rollout: the refusal ships with the CLI change. The base search has no hits, so no existing caller can be broken.",
   ].join("\n");
   const fixture = {
