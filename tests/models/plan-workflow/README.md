@@ -55,9 +55,8 @@ each stage.
 | `corpus/` | The corpus of real plans, with its own README. |
 | `plans/` | Generated plan families (`gen/families.ts`). |
 | `gen/` | The scripts that write every generated file, and their tests (`bun test`). |
-| `gen/report.py` | Writes the per-text and per-plan results of `REPORT.md` (`MODELS_JAVA=1`, in a build Job). |
+| `gen/report.py` | Writes the per-text and per-plan results that `report.md` gives (`MODELS_JAVA=1`, in a build Job). |
 | `gen/deadends.py` | The witness of the reductions R1 and R2: the states where no work can happen, counted with and without them (`MODELS_JAVA=1`, in a build Job). |
-| `REPORT.md` | The results: each property, witness and planted fault at each depth, for each text and each corpus plan, with each counterexample's trace. |
 
 ## The plan form
 
@@ -281,7 +280,7 @@ R3 asks the README to say, for each such fault, whether a property is missing or
 - `refuse-joined-key`: the spec does not need the rule: with the refusal dropped, R6's one-step-per-agent serialises
   the two joined steps, and every property holds (the first model's finding 6).
 - `v-late-defect`: it breaks its property by fixed actions (`faults_test.qnt`), and random runs at the ci samples reach
-  it too rarely to put in the manifest (measured rates in REPORT.md).
+  it too rarely to put in the manifest (measured rates in `report.md`).
 
 ## Reductions
 
@@ -321,7 +320,7 @@ R3 asks the README to say, for each such fault, whether a property is missing or
   `nextChange`): dispatch://INFRA-6542/artifact/daemon-moves-md lists each move with its daemon function. A result
   under `all` (the `ci` run) holds for an implementation that commits every reaction as one transaction. A result under
   `chains+uncoded` (the deeper run) assumes only the two chains of today's daemon, and of the moves it has no code for
-  yet, the requirement below. REPORT.md gives the measurement of `REDUCE` narrowed to those two chains.
+  yet, the requirement below. `report.md` gives the measurement of `REDUCE` narrowed to those two chains.
   **What it requires of the daemon's future code:** each of `rejoin`, `tellAttested`, `confirm`, `startFix`, `runFix`,
   `afterFix` and `nextChange` must commit in one transaction with the reaction that starts it. If the code commits one
   of them in a later transaction, the deeper run's reading changes: that move joins `REDUCE_CHAINS_UNCODED`.
@@ -335,7 +334,7 @@ R3 asks the README to say, for each such fault, whether a property is missing or
   unreduced model, with the pass reported just before the step that sets it. `DROP = "reduction-r1"` turns R1 off.
   Witness: `gen/deadends.py` counts, with TLC, the states where no work can happen with R1 and R2 and without them, on
   INFRA-1232 normal and on `plans/ci_shape_1232_sample.qnt`, both texts, with one failed report for each step and every
-  other bound 0, and exits 1 when a count differs or a TLC run gives no count; REPORT.md gives its counts at the head it
+  other bound 0, and exits 1 when a count differs or a TLC run gives no count; `report.md` gives its counts at the head it
   names.
 - **The witness-only flags behind `WITNESS_FLAGS` (R2).** `tookHead`, `joinedReturn` and `nextChanged` record the last
   act for the witnesses `didTakeHead`, `didJoinedReturn` and `didNextChange`, and change only when `WITNESS_FLAGS` is
@@ -362,7 +361,7 @@ step and its run, below ten runs. Every action is bounded by them, so every run 
 
 ### Depths
 
-REPORT.md gives each number of this section with the head and the Job that measured it.
+`report.md` ("Results", below) gives each number of this section with the head and the Job that measured it.
 
 - **`ci`.** On GitHub's runner, at `be044c86`, the `formal-models` job reached its 25-minute limit inside this model's
   exhaustive stage: setup 46 s, the fixture model 23 s, this model's `typecheck` and `test` 1 min 33 s, its `simulate`
@@ -398,13 +397,13 @@ REPORT.md gives each number of this section with the head and the Job that measu
   71 TLC runs, so with a leg of this model's own (dispatch://INFRA-6551, decision 12) each of the 29 runs that are not
   planted faults must end within 21,000 s / 71 = 295 s. In `deep.qnt` the hold run takes 127 s as it stands; with
   INFRA-4681 normal or INFRA-3193 normal added it takes 1,113 s or 1,648 s, and with INFRA-3585 normal it does not end
-  within 3,600 s ("Corpus plans that the deeper run's TLC stage does not hold", below). REPORT.md gives each plan's
+  within 3,600 s ("Corpus plans that the deeper run's TLC stage does not hold", below). `report.md` gives each plan's
   results, and the corpus README each plan's depth and the time of its last measured run.
 
 ## Findings
 
 The model finds these in the approved text; each has a fixed-action test in `workflow_test.qnt` and a counterexample in
-the exhaustive check (REPORT.md has the traces).
+the exhaustive check (`report.md` has the traces).
 
 1. **A return to a later step** (`onlyAllowedStarts`; both texts). In a task whose testing step comes before its
    implementation step (a red test first, plan `stale`), a failed test returns the task to its last implementation step
@@ -433,12 +432,12 @@ the exhaustive check (REPORT.md has the traces).
    failure as a defect of the issue and keeps the pass (F-C).
 
 The variant keeps 1, 2 and 6 and removes 3, 4, 5 and 7. Whether the root's architect takes it to the person is the
-architect's; REPORT.md gives each property's result for each text at each depth.
+architect's; `report.md` gives each property's result for each text at each depth.
 
 ### Corpus plans that the deeper run's TLC stage does not hold
 
 R7 lets the simulator check a corpus plan only when the plan's check does not fit the deeper run. These 13 plans do
-not fit its TLC stage, so `sim_deep.qnt` checks each one (REPORT.md, "Corpus plans in the deeper run's TLC stage",
+not fit its TLC stage, so `sim_deep.qnt` checks each one (`report.md`, "Corpus plans in the deeper run's TLC stage",
 gives every run):
 
 - **INFRA-4681 normal and INFRA-3193 normal.** Added to `deep.qnt` as two setups (both texts, one failed report for
@@ -522,6 +521,7 @@ form of the root spec at version 30 cannot say (dispatch://INFRA-6542/comment/f0
 
 ## Results
 
-[REPORT.md](REPORT.md) gives, for each depth and each text, each property's result with each counterexample's
-trace, each witness, each planted fault, the corpus plans and the measured states and times, each with the head and
-the run it comes from.
+The model's results are not in git. `report.md`, the document dispatch://INFRA-6542/artifact/report-md, gives for each depth
+and each text each property's result with each counterexample's trace, each witness, each planted fault, the corpus
+plans and the measured states and times, each with the head and the build Job it comes from. Each measured head gets a
+new version of it, which names that head.
