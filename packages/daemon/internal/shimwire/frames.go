@@ -973,14 +973,16 @@ type WorkspaceWorkResult struct {
 
 // StartAtBranch asks the shim to start the working copy of the workspace it runs in at Bookmark,
 // the issue's branch, for the issue's next change. Base is the branch the issue's last pull request
-// merged into (workspace.StartAtBranch). The daemon names the two branches and the budget, never a
-// command or a path: the shim works in the one workspace its environment names, with the jj and
-// the git credential its role already works with.
+// merged into, and MergedHead is the commit that pull request merged at (workspace.StartAtBranch).
+// The daemon names the two branches, the merged head and the budget, never a command or a path: the
+// shim works in the one workspace its environment names, with the jj and the git credential its
+// role already works with.
 type StartAtBranch struct {
-	ID        string `json:"id"`
-	Bookmark  string `json:"bookmark"`
-	Base      string `json:"base"`
-	TimeoutMs int    `json:"timeoutMs"`
+	ID         string `json:"id"`
+	Bookmark   string `json:"bookmark"`
+	Base       string `json:"base"`
+	MergedHead string `json:"mergedHead"`
+	TimeoutMs  int    `json:"timeoutMs"`
 }
 
 // StartAtBranchResult answers StartAtBranch: whether the shim started a new working copy on the
@@ -1392,6 +1394,8 @@ func (f StartAtBranch) Validate() error {
 		return fmt.Errorf("%w: start-at-branch carries no id", ErrMalformedFrame)
 	case f.Bookmark == "" || f.Base == "":
 		return fmt.Errorf("%w: start-at-branch names no bookmark or no base", ErrMalformedFrame)
+	case !commitIDShape.MatchString(f.MergedHead):
+		return fmt.Errorf("%w: start-at-branch mergedHead %q is not a commit id", ErrMalformedFrame, cutForError(f.MergedHead))
 	case f.TimeoutMs <= 0:
 		return fmt.Errorf("%w: start-at-branch timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
 	}

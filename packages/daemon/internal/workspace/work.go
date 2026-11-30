@@ -44,15 +44,25 @@ const WorkRevset = `(::(working_copies() | bookmarks()) ~ ::(remote_bookmarks() 
 
 // leftBehindRevset is the work a start of the working copy at the issue's branch would leave
 // behind (StartAtBranch): every commit the working copy reaches that no local bookmark, remote
-// bookmark, tag or other workspace's working copy reaches, less a commit with no change and no
-// description, the exclusions WorkRevset makes. It differs from WorkRevset in two ways. It reaches
-// from this workspace's working copy alone, the one a start moves. And it also subtracts every
-// commit a local bookmark or another workspace's working copy reaches: such work stays counted by
-// the release and the round after the move, through that bookmark or that working copy (WorkRevset),
-// so the start need not refuse it. What this workspace's working copy alone reaches they count only
-// while it is the working copy, so a move would let them take the pod with it. StartAtBranch reads
-// it before its fetch, for the reason its step 1 gives.
-const leftBehindRevset = `(::@ ~ ::(bookmarks() | remote_bookmarks() | tags() | (working_copies() ~ @))) ~ (empty() & description(exact:""))`
+// bookmark, tag, other workspace's working copy, or the merged head reaches, less a commit with no
+// change and no description, the exclusions WorkRevset makes. It differs from WorkRevset in three
+// ways. It reaches from this workspace's working copy alone, the one a start moves. It also
+// subtracts every commit a local bookmark or another workspace's working copy reaches: such work
+// stays counted by the release and the round after the move, through that bookmark or that working
+// copy (WorkRevset), so the start need not refuse it. What this workspace's working copy alone
+// reaches they count only while it is the working copy, so a move would let them take the pod with
+// it. And it subtracts the ancestry of mergedHead, the commit the issue's last pull request merged
+// at: a squash merge's head is a commit the branch no longer reaches, which no bookmark holds once
+// a fetch has moved the branch off it, but its work is on the base and belongs to the merged pull
+// request, not to this workspace, so the start must not name it. mergedHead is a commit id the
+// caller has already validated, named through present() so it is a revset symbol wherever the clone
+// holds it: a fresh pod clone after a release fetches origin's branches, and after a squash merge
+// that deleted or moved the branch no branch holds the merged head, so the clone lacks that commit;
+// a bare ::<mergedHead> would make jj answer `Revision "<id>" doesn't exist` and the read error at
+// every start, while present() answers none for a commit the clone does not hold.
+func leftBehindRevset(mergedHead string) string {
+	return fmt.Sprintf(`(::@ ~ ::(bookmarks() | remote_bookmarks() | tags() | (working_copies() ~ @) | present(%s))) ~ (empty() & description(exact:""))`, mergedHead)
+}
 
 // ReadWork runs the read's two jj commands in the workspace dir with jj, through run, which runs
 // one command and answers its trimmed standard output (RunCommand under the caller's budget and

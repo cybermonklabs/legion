@@ -41,5 +41,5 @@ func (s *shim) runStartAtBranch(request shimwire.StartAtBranch) (runtime.Started
 	}
 	defer done()
 	run := func(args ...string) (string, error) { return opened.run(nil, args...) }
-	return workspace.StartAtBranch(run, opened.jj, opened.dir, request.Bookmark, request.Base)
+	return workspace.StartAtBranch(run, opened.jj, opened.dir, request.Bookmark, request.Base, request.MergedHead)
 }

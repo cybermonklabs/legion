@@ -447,7 +447,7 @@ func (c *Conn) AdoptWorkingCopy(ctx context.Context, identity runtime.GitIdentit
 // own.
 func (c *Conn) StartAtBranch(ctx context.Context, at runtime.StartAt, timeout time.Duration) (runtime.StartedAt, error) {
 	id := rand.Text()
-	frame := shimwire.StartAtBranch{ID: id, Bookmark: at.Bookmark, Base: at.Base, TimeoutMs: int(timeout.Milliseconds())}
+	frame := shimwire.StartAtBranch{ID: id, Bookmark: at.Bookmark, Base: at.Base, MergedHead: at.MergedHead, TimeoutMs: int(timeout.Milliseconds())}
 	if err := frame.Validate(); err != nil {
 		return runtime.StartedAt{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 	}

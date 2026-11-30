@@ -158,8 +158,8 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 		},
 		{
 			"start-at-branch",
-			`{"type":"start-at-branch","id":"s1","bookmark":"legion/ACME-1","base":"main","timeoutMs":120000}`,
-			StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", TimeoutMs: 120_000},
+			`{"type":"start-at-branch","id":"s1","bookmark":"legion/ACME-1","base":"main","mergedHead":"` + strings.Repeat("c", 40) + `","timeoutMs":120000}`,
+			StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: strings.Repeat("c", 40), TimeoutMs: 120_000},
 		},
 		{
 			"start-at-branch-result",
@@ -602,23 +602,25 @@ func TestTheFramesTheShippedCodeValidatesRefuseTheirMalformedForms(t *testing.T)
 // so a malformed one is a bug to name. The answer's two commits come from the role's jj, and the
 // daemon reads each as a commit id and nothing else (runtime.StartedAt).
 func TestStartAtBranchFramesRefuseTheirMalformedForms(t *testing.T) {
-	if err := (StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", TimeoutMs: 1}).Validate(); err != nil {
+	commit := strings.Repeat("c", 40)
+	if err := (StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: commit, TimeoutMs: 1}).Validate(); err != nil {
 		t.Fatalf("StartAtBranch.Validate: %v", err)
 	}
 	for _, tc := range []struct {
 		name  string
 		frame StartAtBranch
 	}{
-		{"no id", StartAtBranch{Bookmark: "legion/ACME-1", Base: "main", TimeoutMs: 1}},
-		{"no bookmark", StartAtBranch{ID: "s1", Base: "main", TimeoutMs: 1}},
-		{"no base", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", TimeoutMs: 1}},
-		{"no timeout", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main"}},
+		{"no id", StartAtBranch{Bookmark: "legion/ACME-1", Base: "main", MergedHead: commit, TimeoutMs: 1}},
+		{"no bookmark", StartAtBranch{ID: "s1", Base: "main", MergedHead: commit, TimeoutMs: 1}},
+		{"no base", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", MergedHead: commit, TimeoutMs: 1}},
+		{"no merged head", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", TimeoutMs: 1}},
+		{"a merged head that is no commit id", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: "main; rm -rf /", TimeoutMs: 1}},
+		{"no timeout", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: commit}},
 	} {
 		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
 			t.Fatalf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
 		}
 	}
-	commit := strings.Repeat("c", 40)
 	for _, good := range []StartAtBranchResult{
 		{ID: "s1", OK: true, Moved: true, From: commit, At: commit},
 		{ID: "s1", Error: "Bookmark legion/ACME-1 is conflicted."},

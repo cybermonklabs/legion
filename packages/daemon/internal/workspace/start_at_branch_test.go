@@ -30,6 +30,10 @@ type branchFixture struct {
 	run                             fixturegit.Runner
 	root, home, remote, seed, clone string
 	ws                              string
+	// mergedHead is the issue's branch head when the fixture was laid out, the commit GitHub's
+	// merge of the issue's last pull request merged at (the daemon's Issue.Merge.Head). Every
+	// start reads it, and leftBehindRevset subtracts its ancestry.
+	mergedHead string
 }
 
 func newBranchFixture(t *testing.T) *branchFixture {
@@ -64,6 +68,7 @@ func newBranchFixture(t *testing.T) *branchFixture {
 	f.run.Run(f.clone, f.jj, "bookmark", "track", "-R", f.clone, "main@origin", nextBranch+"@origin")
 	f.run.Run(f.clone, f.jj, "workspace", "add", "-R", f.clone, "--name", filepath.Base(f.ws), f.ws)
 	f.inWorkspace("new", nextBranch)
+	f.mergedHead = f.read(nextBranch)
 	return f
 }
 
@@ -98,7 +103,7 @@ func (f *branchFixture) start() (runtime.StartedAt, error) {
 // startAt is StartAtBranch of bookmark in the fixture's workspace, as the shim runs it (runner).
 func (f *branchFixture) startAt(bookmark string) (runtime.StartedAt, error) {
 	f.t.Helper()
-	return StartAtBranch(f.runner(), f.jj, f.ws, bookmark, "main")
+	return StartAtBranch(f.runner(), f.jj, f.ws, bookmark, "main", f.mergedHead)
 }
 
 // runner runs one command in the fixture's workspace as the shim does: RunCommand in the workspace,
@@ -293,6 +298,30 @@ func TestStartAtBranchRefusesABranchOriginDoesNotHold(t *testing.T) {
 	})
 }
 
+// An untracked origin row beside a local row is refused whatever the local row, even where the two
+// hold the same commit: a push to a branch jj does not track fails (Non-tracking remote bookmark
+// legion/ACME-1@origin exists), so the switch stops the next change before it starts there, with
+// the jj bookmark track way out. The working copy does not move.
+func TestStartAtBranchRefusesAnUntrackedOriginRow(t *testing.T) {
+	t.Parallel()
+	f := newBranchFixture(t)
+	before := f.workingCopy()
+	f.inWorkspace("bookmark", "untrack", nextBranch+"@origin")
+
+	started, err := f.start()
+	if err == nil {
+		t.Fatalf("StartAtBranch = %+v, want a refusal: origin's row is untracked, so the next push would fail", started)
+	}
+	for _, want := range []string{"Bookmark " + nextBranch + " is not tracked in " + f.ws + ".", "The working copy did not move.", "bookmark track"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal %q does not say %q", err, want)
+		}
+	}
+	if got := f.workingCopy(); got != before {
+		t.Fatalf("the working copy is %s after the refusal, want %s", got, before)
+	}
+}
+
 // A workspace whose working copy already stands on the branch's commit is left as it stands: the
 // second call of one next change, and a fresh workspace, which provisioning starts at the bookmark.
 // No commit is made, and the working copy keeps its commit.
@@ -369,15 +398,14 @@ func TestStartAtBranchRefusesALocalBookmarkThatNeverPushed(t *testing.T) {
 	}
 }
 
-// A conflicted origin row, which only concurrent fetches leave, is refused with its sides and the
-// working copy does not move: parseBookmarkRow accepts such a row with one added commit and one
-// removed, and the switch would otherwise start at that added commit though origin's branch no
-// longer holds it.
+// A conflicted origin row is refused with its sides, and the working copy does not move:
+// parseBookmarkRow accepts such a row with one added commit and one removed, and the switch would
+// otherwise start at that added commit though origin's branch may not hold it.
 //
-// conflictedOriginRun feeds that read a conflicted origin row, the shape concurrent fetches leave
-// (bookmark_test.go:48-92 makes a real one this way), its conflict flag set, adding the merged head
-// and removing the pushed commit, the exact shape bookmarkRowTemplate prints, so the real switch
-// runs on the real parsed row.
+// conflictedOriginRun feeds the real switch a conflicted origin row, its conflict flag set, adding
+// the merged head and removing the pushed commit, the exact shape bookmarkRowTemplate prints, so the
+// real switch runs on the real parsed row. The test feeds the row to exercise the refusal, without
+// depending on the timing of the fetches that could leave one.
 func TestStartAtBranchRefusesAConflictedOriginRow(t *testing.T) {
 	t.Parallel()
 	f := newBranchFixture(t)
@@ -386,7 +414,7 @@ func TestStartAtBranchRefusesAConflictedOriginRow(t *testing.T) {
 	merged := f.squashMerge()
 
 	run := conflictedOriginRun(f.runner(), merged, pushed)
-	started, err := StartAtBranch(run, f.jj, f.ws, nextBranch, "main")
+	started, err := StartAtBranch(run, f.jj, f.ws, nextBranch, "main", f.mergedHead)
 	if err == nil {
 		t.Fatalf("StartAtBranch = %+v, want a refusal: origin's row is conflicted, so origin's branch may not hold %s", started, merged)
 	}
@@ -401,8 +429,7 @@ func TestStartAtBranchRefusesAConflictedOriginRow(t *testing.T) {
 }
 
 // conflictedOriginRun wraps run so the one jj bookmark list StartAtBranch makes answers a conflicted
-// origin row, the conflict jj leaves on a bookmark after concurrent fetches, here adding merged and
-// removing pushed. Every other command runs for real.
+// origin row, here adding merged and removing pushed. Every other command runs for real.
 func conflictedOriginRun(run func(args ...string) (string, error), merged, pushed string) func(args ...string) (string, error) {
 	return func(args ...string) (string, error) {
 		out, err := run(args...)
@@ -419,9 +446,9 @@ func conflictedOriginRun(run func(args ...string) (string, error), merged, pushe
 	}
 }
 
-// Concurrent fetches leave both the local row and the origin row conflicted. StartAtBranch answers
-// the origin refusal, which says to start again: the local refusal's first way out, to set the
-// bookmark to its origin row, fails while that row is conflicted.
+// With both the local row and the origin row conflicted, StartAtBranch answers the origin refusal,
+// which says to start again: the local refusal's first way out, to set the bookmark to its origin
+// row, fails while that row is conflicted.
 func TestStartAtBranchRefusesTheOriginRowFirstWhenBothConflict(t *testing.T) {
 	t.Parallel()
 	f := newBranchFixture(t)
@@ -430,7 +457,7 @@ func TestStartAtBranchRefusesTheOriginRowFirstWhenBothConflict(t *testing.T) {
 	merged := f.squashMerge()
 
 	run := conflictedBothRun(f.runner(), merged, pushed)
-	started, err := StartAtBranch(run, f.jj, f.ws, nextBranch, "main")
+	started, err := StartAtBranch(run, f.jj, f.ws, nextBranch, "main", f.mergedHead)
 	if err == nil {
 		t.Fatalf("StartAtBranch = %+v, want the origin refusal: both rows are conflicted", started)
 	}
@@ -446,8 +473,9 @@ func TestStartAtBranchRefusesTheOriginRowFirstWhenBothConflict(t *testing.T) {
 }
 
 // conflictedBothRun wraps run so the one jj bookmark list StartAtBranch makes answers both rows
-// conflicted, the state concurrent fetches leave before the next command settles it: the local row
-// and origin's each add merged and remove pushed. Every other command runs for real.
+// conflicted: the local row and origin's each add merged and remove pushed. Every other command
+// runs for real. The test feeds the rows to exercise the refusal, without depending on the timing
+// of the fetches that could leave them.
 func conflictedBothRun(run func(args ...string) (string, error), merged, pushed string) func(args ...string) (string, error) {
 	return func(args ...string) (string, error) {
 		out, err := run(args...)
@@ -497,5 +525,114 @@ func TestStartAtBranchMovesPastAnotherWorkspacesWorkingCopy(t *testing.T) {
 	}
 	if counted := f.work(); !slices.Contains(counted, otherWC) {
 		t.Fatalf("the work ReadWork counts after the move is %v, want the other workspace's working copy %s in it", counted, otherWC)
+	}
+}
+
+// After a squash merge the merged head O is a commit the branch no longer reaches once a fetch has
+// moved the branch off it, and no local or remote bookmark holds it. The left-behind read must not
+// name it: a start subtracts the merged head's ancestry (leftBehindRevset). Here a first start
+// refuses after its fetch — origin's row comes back untracked, so the fetch has already moved
+// origin's row off O — and once the role tracks the branch and sets it to origin's new head, a
+// second start moves to that head rather than refusing O as work only the working copy reaches.
+func TestStartAtBranchMovesAfterAFetchLeftTheMergedHeadHeldByNothing(t *testing.T) {
+	t.Parallel()
+	f := newBranchFixture(t)
+	old := f.workingCopy()
+	f.inWorkspace("bookmark", "untrack", nextBranch+"@origin")
+	merged := f.squashMerge()
+
+	if _, err := f.start(); err == nil {
+		t.Fatal("the first StartAtBranch moved, want a refusal: origin's row is untracked after its fetch")
+	} else if want := "Bookmark " + nextBranch + " is not tracked in " + f.ws + "."; !strings.Contains(err.Error(), want) {
+		t.Fatalf("the first refusal %q does not say %q", err, want)
+	}
+	// The role tracks the branch, which jj leaves conflicted, then sets it to origin's new head.
+	f.inWorkspace("bookmark", "track", nextBranch+"@origin")
+	f.inWorkspace("bookmark", "set", nextBranch, "-r", nextBranch+"@origin", "--allow-backwards")
+
+	started, err := f.start()
+	if err != nil {
+		t.Fatalf("the second StartAtBranch: %v", err)
+	}
+	if want := (runtime.StartedAt{Moved: true, From: old, At: merged}); started != want {
+		t.Fatalf("the second StartAtBranch = %+v, want %+v", started, want)
+	}
+	if got := f.read("parents(@)"); got != merged {
+		t.Fatalf("the working copy's parent is %q after the move, want main's head %s", got, merged)
+	}
+}
+
+// GitHub deletes the branch on merge, an earlier fetch deletes the local bookmark with it, and the
+// daemon recreates the branch at the base for the next change and the clone tracks it. The merged
+// head O is held by nothing through all of this, so without subtracting its ancestry the left-behind
+// read would name it and refuse; with it the start moves to the recreated branch's head.
+func TestStartAtBranchMovesWhenTheBranchWasDeletedThenRecreated(t *testing.T) {
+	t.Parallel()
+	f := newBranchFixture(t)
+	old := f.workingCopy()
+	f.writeIn(f.seed, "feature.txt")
+	f.git("add", "-A")
+	f.git("commit", "--quiet", "-m", "feat: the change (#1)")
+	f.git("push", "--quiet", "origin", "main")
+	f.git("push", "--quiet", "origin", "--delete", nextBranch)
+	recreated := f.git("rev-parse", "HEAD")
+	// An earlier fetch deletes the local bookmark the deleted branch tracked.
+	f.inWorkspace("git", "fetch", "--remote", "origin", "--branch", nextBranch, "--branch", "main")
+	// The daemon recreates the branch at the base for the next change, and the clone tracks it.
+	f.git("push", "--quiet", "origin", "main:refs/heads/"+nextBranch)
+	f.inWorkspace("git", "fetch", "--remote", "origin", "--branch", nextBranch, "--branch", "main")
+	f.inWorkspace("bookmark", "track", nextBranch+"@origin")
+
+	started, err := f.start()
+	if err != nil {
+		t.Fatalf("StartAtBranch: %v", err)
+	}
+	if want := (runtime.StartedAt{Moved: true, From: old, At: recreated}); started != want {
+		t.Fatalf("StartAtBranch = %+v, want %+v", started, want)
+	}
+	if got := f.read("parents(@)"); got != recreated {
+		t.Fatalf("the working copy's parent is %q after the move, want the recreated branch's head %s", got, recreated)
+	}
+}
+
+// StartAtBranch needs the merged head to subtract its ancestry, so it is an error, not a start,
+// when the caller names none. The wire holds the frame's mergedHead to a commit id
+// (shimwire.StartAtBranch.Validate), so only a bug reaches the switch without one.
+func TestStartAtBranchErrorsWithoutAMergedHead(t *testing.T) {
+	t.Parallel()
+	f := newBranchFixture(t)
+	before := f.workingCopy()
+	if _, err := StartAtBranch(f.runner(), f.jj, f.ws, nextBranch, "main", ""); err == nil {
+		t.Fatal("StartAtBranch with no merged head did not error")
+	} else if !strings.Contains(err.Error(), "merged head") {
+		t.Errorf("the error %q does not name the missing merged head", err)
+	}
+	if got := f.workingCopy(); got != before {
+		t.Fatalf("the working copy is %s after the error, want %s", got, before)
+	}
+}
+
+// leftBehindRevset must tolerate a merged head the clone does not hold: a fresh pod clone after a
+// release fetches origin's branches, and after a squash merge that deleted or moved the branch no
+// branch holds the merged head, so the clone lacks that commit. Inlining ::<mergedHead> would make
+// jj answer `Revision "<id>" doesn't exist` and the read error at every start; present(<mergedHead>)
+// answers none for a missing commit. Here the merged head is a valid commit id the repository does
+// not hold, and with nothing else in the way the start moves.
+func TestStartAtBranchMovesWhenTheCloneLacksTheMergedHead(t *testing.T) {
+	t.Parallel()
+	f := newBranchFixture(t)
+	old := f.workingCopy()
+	merged := f.squashMerge()
+	absent := strings.Repeat("a", 40)
+	if got := f.read("present(" + absent + ")"); got != "" {
+		t.Fatalf("the repository holds %s, want a commit it does not hold", absent)
+	}
+
+	started, err := StartAtBranch(f.runner(), f.jj, f.ws, nextBranch, "main", absent)
+	if err != nil {
+		t.Fatalf("StartAtBranch: %v", err)
+	}
+	if want := (runtime.StartedAt{Moved: true, From: old, At: merged}); started != want {
+		t.Fatalf("StartAtBranch = %+v, want %+v", started, want)
 	}
 }

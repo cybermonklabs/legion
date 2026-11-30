@@ -19,6 +19,7 @@ func TestStartAtBranchAnswersTheDaemon(t *testing.T) {
 	f := newWorkFixture(t)
 	branch := "legion/" + workIssue
 	old := f.jj(f.ws, "log", "-R", f.ws, "-r", "@", "--no-graph", "-T", "commit_id")
+	mergedHead := f.jjRead(branch)
 	seed := filepath.Join(f.root, "seed")
 	f.writeIn(seed, "merged.txt")
 	f.git(seed, "add", "-A")
@@ -27,7 +28,7 @@ func TestStartAtBranchAnswersTheDaemon(t *testing.T) {
 	f.git(seed, "push", "--quiet", "--force", "origin", "main:refs/heads/"+branch)
 	merged := f.git(seed, "rev-parse", "HEAD")
 
-	got := f.startAt(shimwire.StartAtBranch{ID: "start-1", Bookmark: branch, Base: "main", TimeoutMs: 120_000},
+	got := f.startAt(shimwire.StartAtBranch{ID: "start-1", Bookmark: branch, Base: "main", MergedHead: mergedHead, TimeoutMs: 120_000},
 		shimwire.StartAtBranch{ID: "start-2", Bookmark: branch, TimeoutMs: 120_000})
 	if want := (shimwire.StartAtBranchResult{ID: "start-1", OK: true, Moved: true, From: old, At: merged}); got[0] != want {
 		t.Fatalf("the shim answered %#v, want %#v", got[0], want)

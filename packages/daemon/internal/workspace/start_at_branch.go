@@ -16,22 +16,29 @@ const refusedCommitsShown = 3
 
 // StartAtBranch starts the working copy of workspace, the jj workspace a role of an issue works in,
 // at the commit of bookmark, the issue's branch, for the issue's next change, once the branch moved
-// on origin. base is the branch the issue's last pull request merged into. Its jj commands run
-// through run, which runs one command and answers its trimmed standard output (RunCommand under the
-// caller's budget and environment). The shim runs it for the daemon's start-at-branch request
-// (shimwire.StartAtBranch), which runtime.Runtime.StartAtBranch sends. Its steps:
+// on origin. base is the branch the issue's last pull request merged into, and mergedHead is the
+// commit that pull request merged at, a commit id the switch needs and refuses the start without.
+// Its jj commands run through run, which runs one command and answers its trimmed standard output
+// (RunCommand under the caller's budget and environment). The shim runs it for the daemon's
+// start-at-branch request (shimwire.StartAtBranch), which runtime.Runtime.StartAtBranch sends. Its
+// steps:
 //
 //  1. It reads the working copy's commit and its parents, which snapshots the working copy, and then
-//     without a snapshot the work a move would leave behind (leftBehindRevset). It reads that work
-//     before the fetch: the fetch moves origin's branch off the head GitHub merged, and a squash
-//     merge's head is then a commit no remote bookmark holds, though origin held it until then, so
-//     a read after the fetch would name that head and refuse the start (measured, jj 0.46). An
-//     edit a role writes after this read and before the move of step 6 is not in it.
+//     without a snapshot the work a move would leave behind (leftBehindRevset). leftBehindRevset
+//     subtracts mergedHead's ancestry, so the merged head — a squash merge's head, a commit the
+//     branch no longer reaches and no bookmark holds once a fetch has moved the branch off it — is
+//     not named as work left behind whatever a fetch did to the branch before this read. The read
+//     stays before the fetch, where the working copy it snapshots is the one a role is editing; its
+//     correctness no longer rests on origin still holding the merged head at read time, which any
+//     earlier fetch already broke. An edit a role writes after this read and before the move of
+//     step 6 is not in it.
 //  2. It fetches bookmark and base from origin, with the environment jj runs in, which is the role's
 //     own, so the fetch uses the role's git credential as the role's own fetch does. A tracked local
 //     bookmark that did not move since its last push moves to origin's commit.
 //  3. It reads the bookmark's rows as readBookmark does. A local bookmark in conflict moved locally
 //     and was never pushed, while origin's moved too: it is refused with its sides and its ways out.
+//     A present origin row the clone does not track is refused whatever the local row, since the
+//     next push to it fails ("Non-tracking remote bookmark … exists"), with the way out to track it.
 //     A bookmark with no local row is refused too, and so is a commit origin does not hold: a
 //     bookmark origin has no row of, which the fetch finds nothing of and still exits 0, and a local
 //     bookmark on another commit than origin's, a move never pushed.
@@ -48,7 +55,10 @@ const refusedCommitsShown = 3
 // A refusal leaves the working copy where it was, though the fetch may have moved the bookmark.
 // BehindBase is read from origin's base after the fetch, before anything moves. A base GitHub no
 // longer has answers false: there is nothing of it to merge.
-func StartAtBranch(run func(args ...string) (string, error), jj, workspace, bookmark, base string) (runtime.StartedAt, error) {
+func StartAtBranch(run func(args ...string) (string, error), jj, workspace, bookmark, base, mergedHead string) (runtime.StartedAt, error) {
+	if !commitID.MatchString(mergedHead) {
+		return runtime.StartedAt{}, fmt.Errorf("The start of %s in %s was given %q as the merged head, not a commit id: it needs the commit the issue's last pull request merged at to subtract its ancestry from the work a move would leave behind. The working copy did not move.", bookmark, workspace, mergedHead)
+	}
 	before, err := run(jj, "log", "-r", "@", "--no-graph", "-T", startedAtTemplate, "--color=never", "-R", workspace)
 	if err != nil {
 		return runtime.StartedAt{}, err
@@ -57,7 +67,7 @@ func StartAtBranch(run func(args ...string) (string, error), jj, workspace, book
 	if !ok || !commitID.MatchString(from) {
 		return runtime.StartedAt{}, fmt.Errorf("jj answered %q for the working copy of %s, not its commit and its parents. The working copy did not move.", before, workspace)
 	}
-	left, err := run(jj, "log", "-r", leftBehindRevset, "--no-graph", "-T", `commit_id ++ "\n"`, "--ignore-working-copy", "--color=never", "-R", workspace)
+	left, err := run(jj, "log", "-r", leftBehindRevset(mergedHead), "--no-graph", "-T", `commit_id ++ "\n"`, "--ignore-working-copy", "--color=never", "-R", workspace)
 	if err != nil {
 		return runtime.StartedAt{}, err
 	}
@@ -77,7 +87,7 @@ func StartAtBranch(run func(args ...string) (string, error), jj, workspace, book
 		return runtime.StartedAt{}, originConflictAtBranch(workspace, bookmark, origin)
 	case local.conflict:
 		return runtime.StartedAt{}, conflictAtBranch(workspace, bookmark, local)
-	case !local.present && origin.present && !origin.tracked:
+	case origin.present && !origin.tracked:
 		return runtime.StartedAt{}, fmt.Errorf("Bookmark %s is not tracked in %s. The working copy did not move. Track origin's branch with %s.",
 			bookmark, workspace, wayOut(workspace, "bookmark", "track", originRow(bookmark)))
 	case !local.present:

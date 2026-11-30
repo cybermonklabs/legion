@@ -946,7 +946,7 @@ func TestStartAtBranchAsksTheShimAndReadsItsAnswer(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)
 	conn := h.conn()
-	at := runtime.StartAt{Bookmark: "legion/ACME-1", Base: "main"}
+	at := runtime.StartAt{Bookmark: "legion/ACME-1", Base: "main", MergedHead: strings.Repeat("e", 40)}
 	from, head := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	var started runtime.StartedAt
 	start := func() <-chan error {
@@ -959,7 +959,7 @@ func TestStartAtBranchAsksTheShimAndReadsItsAnswer(t *testing.T) {
 
 	result := start()
 	request := p.expect(shimwire.TypeStartAtBranch).(shimwire.StartAtBranch)
-	if request.Bookmark != at.Bookmark || request.Base != at.Base || request.TimeoutMs != 3000 || request.ID == "" {
+	if request.Bookmark != at.Bookmark || request.Base != at.Base || request.MergedHead != at.MergedHead || request.TimeoutMs != 3000 || request.ID == "" {
 		t.Fatalf("start-at-branch frame = %#v", request)
 	}
 	p.send(shimwire.StartAtBranchResult{ID: request.ID, OK: true, Moved: true, From: from, At: head, BehindBase: true})
