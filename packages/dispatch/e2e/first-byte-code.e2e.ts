@@ -1,14 +1,15 @@
 // The code of the page an address draws as it loads, started at the page's first byte
 // (dispatch://INFRA-2918, the architect's Option A,
 // dispatch://INFRA-2918/comment/3b27ef90-8e40-469b-973c-59af810c339b). The build names in the
-// head each such page's whole import closure, its own chunk and every chunk it imports but the
-// entry (web/vite.config.ts's `firstByteCode`), and the head script, which runs as the document is
-// parsed, starts a module preload of each (web/src/features/shell/first-byte-code.ts). So on an
-// address that draws the Inbox (`/`, `/credentials/<id>`) and on a project's Evals tab, every
-// chunk of the page's code is asked for before the entry has finished evaluating, by a preload
-// that stands in the head before the entry's own script, which only the head script can have put
-// there: a chunk the entry itself asked for (its `preload()` as it runs, main.tsx, or the shell's
-// later parts) is linked after that script.
+// head the entry's chunk and each such page's whole import closure, its own chunk and every chunk
+// it imports but the entry (web/vite.config.ts's `firstByteCode`), and the head script, which runs
+// as the document is parsed, starts a module preload of the entry and then of each of the page's,
+// at low priority (web/src/features/shell/first-byte-code.ts). So on an address that draws the
+// Inbox (`/`, `/credentials/<id>`) and on a project's Evals tab, the entry's request starts
+// before any of the page's code's, and every chunk of the page's code is asked for before the
+// entry has finished evaluating, by a preload that stands in the head before the entry's own
+// script, which only the head script can have put there: a chunk the entry itself asked for (its
+// `preload()` as it runs, main.tsx, or the shell's later parts) is linked after that script.
 import { ENTRY_EVALUATED_MARK } from "../web/src/features/shell/boot-work";
 import { codeMetaName, type FirstByteCode } from "../web/src/features/shell/first-byte-code";
 import { createProject } from "./api";
@@ -24,13 +25,20 @@ interface NamedChunk {
   requestedAt: number | null;
 }
 
-/** What the page holds of `code`: each chunk the build named for it, and when the entry finished
- *  evaluating (its last statement's mark, `ENTRY_EVALUATED_MARK`), both in milliseconds from the
- *  navigation's start. */
+/** What the page holds of `code`: each chunk the build named for it; the entry's own chunk (its
+ *  module script's), when its request began, and the path of the head's first module preload;
+ *  and when the entry finished evaluating (its last statement's mark, `ENTRY_EVALUATED_MARK`),
+ *  each time in milliseconds from the navigation's start. */
 function namedChunks(
   page: Page,
   code: FirstByteCode
-): Promise<{ chunks: NamedChunk[]; entryEvaluatedAt: number | null }> {
+): Promise<{
+  chunks: NamedChunk[];
+  entryEvaluatedAt: number | null;
+  entryPath: string | null;
+  entryRequestedAt: number | null;
+  firstPreload: string | null;
+}> {
   return page.evaluate(
     ({ mark, meta }) => {
       const entry = document.querySelector('script[type="module"][src]');
@@ -41,6 +49,11 @@ function namedChunks(
           ?.split(" ")
           .filter((path) => path !== "") ?? [];
       const requests = performance.getEntriesByType("resource");
+      const startOf = (url: string): number | null =>
+        requests.find((request) => request.name === url)?.startTime ?? null;
+      const entryUrl =
+        entry === null ? null : new URL(entry.getAttribute("src") ?? "", window.location.href);
+      const first = document.head.querySelector<HTMLLinkElement>('link[rel="modulepreload"]');
       const chunks = paths.map((path) => {
         const url = new URL(path, window.location.href).href;
         const link = document.head.querySelector(`link[rel="modulepreload"][href="${path}"]`);
@@ -50,22 +63,29 @@ function namedChunks(
             entry !== null &&
             (link.compareDocumentPosition(entry) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
           path,
-          requestedAt: requests.find((request) => request.name === url)?.startTime ?? null,
+          requestedAt: startOf(url),
         };
       });
       return {
         chunks,
         entryEvaluatedAt: performance.getEntriesByName(mark, "mark")[0]?.startTime ?? null,
+        entryPath: entryUrl?.pathname ?? null,
+        entryRequestedAt: entryUrl === null ? null : startOf(entryUrl.href),
+        firstPreload: first === null ? null : new URL(first.href).pathname,
       };
     },
     { mark: ENTRY_EVALUATED_MARK, meta: codeMetaName(code) }
   );
 }
 
-/** Holds that the page asked for every chunk of `code`, its own chunk (`own`) among them, before
- *  the entry finished evaluating, each through a preload the head script put ahead of the entry. */
+/** Holds that the page asked for the entry's own chunk first, then for every chunk of `code`, its
+ *  own chunk (`own`) among them, before the entry finished evaluating, each through a preload the
+ *  head script put ahead of the entry's script. */
 async function expectAskedAtFirstByte(page: Page, code: FirstByteCode, own: RegExp): Promise<void> {
-  const { chunks, entryEvaluatedAt } = await namedChunks(page, code);
+  const { chunks, entryEvaluatedAt, entryPath, entryRequestedAt, firstPreload } = await namedChunks(
+    page,
+    code
+  );
   expect(entryEvaluatedAt, "the entry's last statement marked the timeline").not.toBeNull();
   expect(
     chunks.some((chunk) => own.test(chunk.path)),
@@ -79,6 +99,20 @@ async function expectAskedAtFirstByte(page: Page, code: FirstByteCode, own: RegE
       chunk.requestedAt >= entryEvaluatedAt
   );
   expect(late, `${code}'s chunks asked for after the first byte`).toEqual([]);
+
+  // The entry's request starts before any of the page's code's: the head's first module preload
+  // is the entry's, so it was asked for first, and no page chunk's request began before it (a
+  // tie is allowed, as the browser coarsens these times).
+  expect(entryPath, "the page loads an entry").not.toBeNull();
+  expect(firstPreload, "the head's first module preload").toBe(entryPath);
+  expect(entryRequestedAt, "the entry's request").not.toBeNull();
+  const before = chunks.filter(
+    (chunk) =>
+      chunk.requestedAt === null ||
+      entryRequestedAt === null ||
+      chunk.requestedAt < entryRequestedAt
+  );
+  expect(before, `${code}'s chunks asked for before the entry`).toEqual([]);
 }
 
 test("the Inbox's code is asked for at the first byte of every address that draws the Inbox as it loads", async ({

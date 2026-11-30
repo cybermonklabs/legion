@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -6,7 +6,15 @@ import { MemoryRouter } from "react-router-dom";
 import { api } from "./api/client";
 import { AuthGate } from "./app";
 import { INBOX_CODE_LOADING, inboxCode } from "./features/inbox/inbox-code";
+// The margin loads lazily in the app, and the row can unmount the app before it has: React then
+// reports the completed import outside `act` in another file's row (app.test.tsx says the same).
+// So it loads before the row mounts the app, with the shared renderer's Markdown engine.
+import "./features/margin/Margin";
+import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 // The Inbox's code loads apart from the entry (dispatch://INFRA-2918, the architect's Option A);
 // an address that draws the Inbox as it loads starts it at its first byte, so it is in by the
 // shell's first render, and the Inbox page then draws the Inbox in that render, with no fallback
