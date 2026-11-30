@@ -326,31 +326,7 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 
 	holders := func() []dispatch.RoleHolder {
 		t.Helper()
-		request, err := http.NewRequest(http.MethodGet, baseURL+"/api/v1/issues/"+url.PathEscape(issue)+"/role-holders", nil)
-		if err != nil {
-			t.Fatalf("build the role-holder read: %v", err)
-		}
-		request.Header.Set("Authorization", "Bearer "+token)
-		response, err := pollClient.Do(request)
-		if err != nil {
-			t.Fatalf("read the role holders of %s: %v", issue, err)
-		}
-		defer response.Body.Close()
-		if response.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(response.Body)
-			t.Fatalf("read the role holders of %s = %s %s", issue, response.Status, body)
-		}
-		var read struct {
-			Issue   string                `json:"issue"`
-			Holders []dispatch.RoleHolder `json:"holders"`
-		}
-		if err := json.NewDecoder(response.Body).Decode(&read); err != nil {
-			t.Fatalf("decode the role holders of %s: %v", issue, err)
-		}
-		if read.Issue != issue {
-			t.Fatalf("the read answered issue %q, want %s", read.Issue, issue)
-		}
-		return read.Holders
+		return scratchRoleHolders(t, baseURL, token, issue)
 	}
 	run := func() {
 		t.Helper()
@@ -613,6 +589,27 @@ func assertEntries(t *testing.T, entries []dispatch.StatusChangeEntry, want ...s
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("changed = %q, want %q", got, want)
 	}
+}
+
+// scratchRoleHolders is the set of role holders the scratch Dispatch at baseURL names on issue, read
+// with the agent token token.
+func scratchRoleHolders(t *testing.T, baseURL, token, issue string) []dispatch.RoleHolder {
+	t.Helper()
+	status, body := dispatchAnswerWith(t, baseURL, http.MethodGet, "/api/v1/issues/"+url.PathEscape(issue)+"/role-holders", nil, bearing(token))
+	if status != http.StatusOK {
+		t.Fatalf("read the role holders of %s = %d %s", issue, status, body)
+	}
+	var read struct {
+		Issue   string                `json:"issue"`
+		Holders []dispatch.RoleHolder `json:"holders"`
+	}
+	if err := json.Unmarshal(body, &read); err != nil {
+		t.Fatalf("decode the role holders of %s %s: %v", issue, body, err)
+	}
+	if read.Issue != issue {
+		t.Fatalf("the read answered issue %q, want %s", read.Issue, issue)
+	}
+	return read.Holders
 }
 
 // A result's stored role is the one its session holds in the set the daemon last published, and a
@@ -1064,27 +1061,33 @@ func (d *scratchDispatch) kill() {
 	<-d.exited
 }
 
-func createScratchDispatchIssue(t *testing.T, baseURL string) string {
+// createScratchDispatchIssue creates the project LEGION on the scratch Dispatch at baseURL and one
+// root issue of it carrying labels, as the person, and answers its key: an issue labelled legion
+// is one Legion runs, whose spec Dispatch lets only a person or an architect it names write.
+func createScratchDispatchIssue(t *testing.T, baseURL string, labels ...string) string {
 	t.Helper()
 	project := asScratchPerson(t, http.MethodPost, baseURL+"/api/v1/projects", map[string]string{"key": "LEGION", "name": "Scratch Legion"})
 	project.Body.Close()
 	if project.StatusCode != http.StatusCreated {
 		t.Fatalf("create scratch project = %s", project.Status)
 	}
-	return createScratchDispatchIssueUnder(t, baseURL, "Crash-safe outbox message", "")
+	return createScratchDispatchIssueUnder(t, baseURL, "Crash-safe outbox message", "", labels...)
 }
 
 // createScratchDispatchIssueUnder files an issue titled title in the project
 // createScratchDispatchIssue made, under the issue parent, or under none when parent is empty,
-// and returns its key. Dispatch files it at triage. The create is forced past Dispatch's
-// near-copy gate (409 POSSIBLE_DUPLICATE), which refuses a title that shares its words with an
-// issue the project holds: a test that files a parent and a child for each of its cases names
-// them alike on purpose.
-func createScratchDispatchIssueUnder(t *testing.T, baseURL, title, parent string) string {
+// carrying labels, and returns its key. Dispatch files it at triage. The create is forced past
+// Dispatch's near-copy gate (409 POSSIBLE_DUPLICATE), which refuses a title that shares its words
+// with an issue the project holds: a test that files a parent and a child for each of its cases
+// names them alike on purpose.
+func createScratchDispatchIssueUnder(t *testing.T, baseURL, title, parent string, labels ...string) string {
 	t.Helper()
 	body := map[string]any{"project": "LEGION", "title": title, "force": true}
 	if parent != "" {
 		body["parent"] = parent
+	}
+	if len(labels) > 0 {
+		body["labels"] = labels
 	}
 	issue := asScratchPerson(t, http.MethodPost, baseURL+"/api/v1/issues", body)
 	defer issue.Body.Close()

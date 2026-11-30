@@ -222,16 +222,47 @@ func (r *startsRig) released(role claim.Role) *supervise.Machine {
 	return machine
 }
 
-// heldWake runs a held message to role's released claim on the root (deliverHeld) once: a merge
-// holds change, for the merger, as its executor delivers it, and for any other role the message
-// deliverHeld is handed.
+// releasedMergerOf creates the merger's claim on issue as an idle release left it: suspended with
+// the source `released`, its session intact, and nothing but a wake to bring its pod back. The
+// claim's row goes into trees too, the store the runner reads, as a daemon's supervisor writes the
+// row of every claim it holds (supervisor.Create, store.Store.AdmitClaim): a delivery wake takes
+// nothing for a claim the record holds no row of (store.Store.TakeDeliveryWake), and the rig's
+// supervisor writes its claims to a store of its own (outboxClaimStore).
+func releasedMergerOf(t *testing.T, sup *supervisor, trees *store.Store, issue string) *supervise.Machine {
+	t.Helper()
+	machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, issue, claim.RoleMerger),
+		Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleMerger, Generation: 1, ServingGeneration: 1,
+		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
+		Session: "ses-merger", SessionFile: t.TempDir() + "/session.jsonl"}, "")
+	if err != nil {
+		t.Fatalf("create the released merger's claim on %s: %v", issue, err)
+	}
+	if held := machine.Claim(); !held.Released() {
+		t.Fatalf("the merger of %s is %s by %s, want it released", issue, held.State, held.SuspendedBy)
+	}
+	if err := trees.PutClaim(context.Background(), machine.Claim()); err != nil {
+		t.Fatalf("record the released merger's claim on %s: %v", issue, err)
+	}
+	return machine
+}
+
+// heldWake runs a held message to role's released claim on the root (deliverHeld) once: a
+// merge-queue removal of the root's open pull request, for the merger, as its executor delivers it
+// (mergeQueueRemoval), and for any other role the message deliverHeld is handed.
 func (r *startsRig) heldWake(role claim.Role) error {
 	r.t.Helper()
+	const number, head = 42, "head"
+	removal := mustOutboxRow(r.t, startsRoot, record.MergeQueueRemoval{Number: number, Head: head}, r.clock)
 	if role == claim.RoleMerger {
-		return r.runner.execute(r.ctx, mustOutboxRow(r.t, startsRoot, record.MergeHoldsChanged{Project: "LEGION"}, r.clock))
+		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return r.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: startsRoot,
+				Repo: "acme/widgets", Number: number, Branch: "legion/" + startsRoot, HeadSHA: head, Failing: []string{}})
+		}); err != nil {
+			r.t.Fatalf("record the open pull request of %s: %v", startsRoot, err)
+		}
+		return r.runner.execute(r.ctx, removal)
 	}
-	row := mustOutboxRow(r.t, startsRoot, record.MergeHoldsChanged{Project: "LEGION"}, r.clock)
-	return r.runner.deliverHeld(r.ctx, row, heldMessage{issue: *readIssue(r.t, r.pool, startsRoot), token: mustClaimToken(r.t, startsRoot, role),
+	return r.runner.deliverHeld(r.ctx, removal, heldMessage{issue: *readIssue(r.t, r.pool, startsRoot), token: mustClaimToken(r.t, startsRoot, role),
 		role: role, what: "the held message of " + startsRoot, message: "a held message", claimEnded: "ended", delivered: "delivered"})
 }
 

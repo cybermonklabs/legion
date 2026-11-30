@@ -129,8 +129,6 @@
   - TestALoopOfPresentRowsIsReadRightAgain
   - TestAMemberInAcceptingIsHeldByItsParentsArchitectWhateverItsCallerHandedOver  # 0.1 s
   - TestAMemberIsNamedByItsRealPhaseWhenItsCallerHandedNoIssueOver  # 0.1 s
-  - TestAMergeHoldsChangeOfAnIssueThatLeftMergingEndsUndelivered  # 0.2 s
-  - TestAMergeHoldsChangeReachesTheArchitectInAcceptingAndTheMergerInMerging  # 0.2 s
   - TestAMergeStateRequestArrivingWhileTheLadderReadsIsNotLost  # 0.2 s
   - TestAMergerReleasedOnAnUnreadHistoryIsSentWhatItsStartAttached  # 0.6 s
   - TestAMergerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening  # 0.5 s
@@ -162,6 +160,8 @@
   - TestAPersonsOwnTodoIssueOnARepositoryNoRecordNamesAsksGitHubNothing  # 0.2 s
   - TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses  # 0.3 s
   - TestAPhaseEndedMessageToAnUnheldRoleWaitsAndReachesItsSessionInsideTheHour  # 0.2 s
+  - TestAPhaseTaskDoesNotWaitOnAWorkerThatHasTakenNoTurnOfItsLaunch
+  - TestAPhaseTaskDoesNotWaitOnBackgroundWorkOfAProcessFoundGone
   - TestAPlanInAnyOrderRunsToDone  # 18.0 s
   - TestAPlanRecordThatDispatchRefusesEndsWithAWarning  # 1.1 s
   - TestAPodGoneFromAKeptVolumeSaysTheWorkStays  # 1.8 s
@@ -358,6 +358,7 @@
   - TestChooseNATSConnectionNamesTheUserTheDaemonConnectsAs  # 1.1 s
   - TestClaimsListPodUpdateLine  # 0.8 s
   - TestCleanSessionStopDeletesARegistrationWrittenBeforeTheProbesMoment  # 0.0 s
+  - TestConflictNoticeWaitsForThePhaseOwner
   - TestDaemonPermissionsOnRealServers  # 7.8 s
   - TestDecisionSendersSeeEveryLoopThatReadsAKeptDecision  # 2.1 s
   - TestDecisionsFollowTheDispatchChain
@@ -799,6 +800,7 @@
   - TestAPhaseEndedMessagePastItsHourEndsWithItsLogLine  # 0.2 s
   - TestAPhaseEndedMessageToARelaunchParkedOverALiveProcessPublishesAtOnce  # 0.1 s
   - TestAPhaseTaskWaitsForASendInFlightOnAnotherClaimOfItsIssue  # 0.0 s
+  - TestAPhaseTaskWaitsOutTheReportOfATurnThatHasJustEnded
   - TestAPodHoldEndsAtTheReadyOfARoleOfThePod  # 0.1 s
   - TestAPodHoldEndsWhenTheIssuesSuspensionDeletesThePod  # 0.3 s
   - TestAPodlessBootRoundWhoseReadKeepsFailingIsToldPastItsBound  # 0.2 s
@@ -807,6 +809,7 @@
   - TestAProductionCheckFollowsAPlan  # 25.4 s
   - TestAProductionCheckLaunchFailureNotifiesTheArchitect  # 0.1 s
   - TestAProjectServingNoRepositoryStartsServingOnceItsAppIsInstalled  # 0.2 s
+  - TestAPublicationQueuedAgainInFlightKeepsItsLeaseSoTheOlderSetNeverLandsLast
   - TestAPullRequestGitHubLeavesOutOfAnAnswerKeepsTheOthersAnswered  # 0.2 s
   - TestAQueuedClosePausedAcrossAStopWritesNothing
   - TestAQueuedRootWhoseArchitectWasQueuedNoEntryIsSentThatEntrysTask  # 0.3 s
@@ -814,6 +817,7 @@
   - TestARateLimitedBaseQueryAsksEachRoundOnce  # 1.1 s
   - TestARateLimitedStartReadHandsEveryHeadLeftToItsBase  # 0.2 s
   - TestAReadGivenUpOnRecordsDispatchsErrorWithItsNULAsAFarSidesErrorAndLogsItWhole  # 0.4 s
+  - TestAReadOfATechnicallyReviewedConflictAsksForItsRollup
   - TestAReadOfOnePullRequestCountsItsOpenReviewRequests  # 0.0 s
   - TestAReadyAndALaterNoticeLeaveThePacedCatchUpWhereTheQueueHoldsIt  # 0.6 s
   - TestAReadyLeavesTheCatchUpThatIsPublishingWhatItNamed  # 0.1 s
@@ -995,6 +999,7 @@
   - TestBootQueuesEveryRecentIssue  # 0.1 s
   - TestBootQueuesEveryRecordedGatePublication  # 0.1 s
   - TestBootReconcileFailsTheListingOnARefusedEventLogRead  # 1.5 s
+  - TestBootServesAfterAdmissionReconcileTakesMoreThanThirtySeconds
   - TestBootSuspendsAStaleClaimWhoseSuspensionIsHeldAtItsTurnsEnd  # 0.0 s
   - TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne  # 0.0 s
   - TestBootsPruneTakesTheGhDirectoriesOfClaimsWithNoProcess  # 0.0 s
@@ -1016,6 +1021,7 @@
   - TestCleanSessionStopSendsNoDeleteWhenTheListenerRefusesTheRead  # 0.0 s
   - TestCleanSessionStopSentAfterTheFinalWaitBeganStillDeletesTheRegistration  # 0.0 s
   - TestClearedGenerationPublishesTheEmptySetPerIssue  # 1.4 s
+  - TestConflictNoticeReplaysWhenTheFirstDeliveryNamesNoHolder
   - TestDAEMONTESTTheSessionTimingRuleHoldsAtTheValuesTheBuildUses  # 0.0 s
   - TestDecisionSendersAllowAnUnaskedKeptLoopOnlyByItsOwnRow  # 15.8 s
   - TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord  # 15.0 s
@@ -1030,6 +1036,7 @@
   - TestEachDoorShortensAClaimsSessionWithAHandoffAndSendsTheOwedTaskOnce  # 1.9 s
   - TestEachKeptFaultSeedReachesTheStateOfItsFault
   - TestEachReadingKindWritesItsBlockers  # 1.2 s
+  - TestEntrySweepExpiresTechnicalReviewWithoutOtherWork
   - TestEveryArchitectIsToldTheProjectsProductionCheck  # 1.1 s
   - TestEveryClaimShapeOfARoleThePauseOwesALaunchIsReadByOneRule  # 10.2 s
   - TestEveryComeBackToReadyGivesAPhaseHolderItsTaskWithinTwoMinutes  # 1.0 s
@@ -1409,7 +1416,6 @@
   - TestABreakingDriftOpensARoundAtOnce  # 1.0 s
   - TestABudgetThatPassesWhileTheProbeRunsStopsItsWholeGroup  # 0.0 s
   - TestABurstReleasedCatchUpWritesAWakeLineThatWaitedNothing  # 0.1 s
-  - TestABusyRecordedTurnEndReleasesTheIssuesHeldTask  # 0.2 s
   - TestACancelOfAnIssueThatLeftTheWorkflowLetsItsCloseDeleteTheSandbox  # 0.5 s
   - TestACancelResumesOnlyTheRolesItsOwnReleaseSuspended  # 0.3 s
   - TestACancelWhileThePausedProjectTellsTheKeptWakeThatThePauseStoppedTheRole  # 0.1 s
@@ -1529,6 +1535,7 @@
   - TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce  # 0.2 s
   - TestAPhaseEndedMessageWaitsOutTheParkedWakeOfItsReleasedPod  # 0.2 s
   - TestAPhaseStartIntoReviewingCarriesTheNewsTheTesterNeverTook  # 0.3 s
+  - TestAPhaseTaskWaitsForBackgroundWorkAClaimOfItsIssueReported
   - TestAPhaseTaskWaitsForTheTurnOfAnotherClaimOfItsIssue  # 0.0 s
   - TestAPlanAndARatingWaitForADispatchThatHasNoRouteForThem  # 0.3 s
   - TestAPlanRecordIsWrittenUnderItsIssueAndItsID  # 0.4 s
@@ -1673,8 +1680,11 @@
   - TestAWorkspaceTakenNoticeTheStoreRefusedGoesOutOnceTheStoreTakesIt  # 0.4 s
   - TestAgentModelRefusalReadsTheProbesAnswer  # 0.4 s
   - TestAnAdmissionsReadOfANameGitHubNeverAnswersIsBounded  # 0.3 s
+  - TestAnAdoptionNoticeDoesNotRepeatAfterARestart
+  - TestAnAgentReportedTurnEndReleasesTheIssuesHeldTask
   - TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds  # 0.8 s
   - TestAnArchitectOnAnUnknownChainKeepsItsGateRootUntilTheChainIsKnown
+  - TestAnArchitectThatReadiesDuringItsIssuesPublicationIsNamedWhenThatPublicationEnds
   - TestAnArchitectsMoveBackOutOfAcceptingNamesTheModelThatAnsweredLast  # 8.5 s
   - TestAnAskOfAnIssueAFollowIsOwedForWaitsTheFollowsClock  # 2.2 s
   - TestAnAskOwedToAClaimThatExitedIsSentAgainAtItsRelaunch  # 0.1 s
@@ -1720,6 +1730,7 @@
   - TestCatchUpAwaitingBoundsEachRootAndResumesAfterTheRootsItFinished  # 3.1 s
   - TestCatchUpReadsAnAdmittedRootsAsksFromItsLastHandout  # 0.1 s
   - TestCheckStartNamesTheAccountOfTheDaemonsServiceToken  # 0.2 s
+  - TestConflictNoticeRequeuesAfterTheSameHeadConflictsAgain
   - TestControllerSetStatusTodoAdmitsAnUnrecordedLabelledIssue
   - TestControllerTickOfABootedWorkflowNamesTheBackgroundStalledWorker  # 0.3 s
   - TestControllerTickOfABootedWorkflowNamesTheSilentWorker  # 0.3 s
@@ -1766,7 +1777,7 @@
   - TestOutboxWritesOneIssuesStatusesInOrderWhenTheOlderFailsFirst  # 0.1 s
   - TestParentWaitsHoldsEveryPhaseStart  # 2.0 s
   - TestPauseHoldsAcrossRestart  # 3.8 s
-  - TestPinnedJJKeepsWhatEverySideOfAMergeHolds  # 0.9 s
+  - TestPinnedJJKeepsWhatEverySideOfAMergeCarries  # 0.9 s
   - TestPodUpdateAbortsTheReplacementForAClaimTheGroupNeverHeld  # 0.3 s
   - TestPodUpdateAskDeliveredAsTheDaemonStopsIsStillMarked  # 0.2 s
   - TestPodUpdateAskNoHolderOfAnOlderRowLeavesOneDeliveredAskOfTheRound  # 0.7 s
@@ -2003,6 +2014,7 @@
   - TestTwoLaunchesThatDeleteOneKeptVolumeTellTheArchitectOnce  # 0.3 s
   - TestTwoLaunchesThatFindOneWorkspaceMissingProvisionItOnce  # 0.1 s
   - TestTwoPromptsThatEndTogetherOpenOneWindow  # 1.0 s
+  - TestUndeliveredConflictNoticeFollowsThePhase
   - TestWorkerBackgroundInsideTheBoundTellsNobodyAndPromptsNobody  # 0.2 s
   - TestWorkerBackgroundOfARoleWhoseCompletionWasAcceptedTellsNobody  # 0.2 s
   - TestWorkerBackgroundStalledIsToldToItsArchitectOnceAndSentNothing  # 0.3 s

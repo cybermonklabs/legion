@@ -213,8 +213,6 @@ func treeEffects(t *testing.T, project, w string, architect claim.Token, artifac
 		// The reconcile of w's news of its approved design, whose row names the tree's root and carries
 		// nothing (record.DesignNewsReconcile).
 		string(record.OutboxKindDesignChanges): {w, record.DesignNewsReconcile{}},
-		// The project's merge-holds change notice to w's merger (record.MergeHoldsChanged, #4065).
-		string(record.OutboxKindMergeHoldsChanged): {w, record.MergeHoldsChanged{Project: project}},
 		// The bound of the retro after a close of w's run (record.RetroBound), as the close queues it
 		// (workflow's openRetroAfterClose): w is at work and has no such retro, so the release before
 		// finishes the row without acting.

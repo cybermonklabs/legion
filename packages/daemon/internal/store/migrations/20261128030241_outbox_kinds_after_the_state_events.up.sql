@@ -26,22 +26,24 @@
 -- its schema version as the newest it recorded (store.SchemaVersion), which each boot's state
 -- event carries (stateevent.Boot). A database main migrated at #5919 records
 -- 20261127204213_design_gate_verdict as its newest, and dispatch://INFRA-4730's migrations stand
--- below it, so without this one the first boot of the merge would announce the schema version the
--- earlier daemon announced; this version stands above 20261127204213 for that reason, and above
--- every other migration that writes the kind check (20261129055642_idle_release_declines_work_key
--- stands above it and writes no kind check). Dispatch reads a daemon whole at a boot whose schema
--- version differs from the one it read last (its state intake's movesSchema), and at no other
--- boot. The earlier daemon's state events named each issue's tree as its record stored it; this
--- release names the tree
--- the Dispatch chain gives (record.ObservedTrees, R22 of dispatch://INFRA-3320). 20261129055642
--- stands above this version and is the schema version the first boot announces, so the first boot
--- still reads whole on every database it upgrades, and Dispatch then holds the chain's trees from
--- that read on.
+-- below it, so without a version above it the first boot of the merge would announce the schema
+-- version the earlier daemon announced; this version stood above 20261127204213 for that reason.
+-- Main's 20261129041016_drop_merge_holds and 20261129140936_pull_request_conflict_notice now stand
+-- above this version and above 20261129055642_idle_release_declines_work_key, and
+-- 20261130080806_outbox_kinds_after_the_merge_holds stands above all of them: it writes the final
+-- kind check without merge_holds_changed and with retention_end, and is the schema version the
+-- first boot announces. Dispatch reads a daemon whole at a boot whose schema version differs from
+-- the one it read last (its state intake's movesSchema), and at no other boot. The earlier
+-- daemon's state events named each issue's tree as its record stored it; this release names the
+-- tree the Dispatch chain gives (record.ObservedTrees, R22 of dispatch://INFRA-3320), so the first
+-- boot still reads whole on every database it upgrades, and Dispatch then holds the chain's trees
+-- from that read on.
 --
 -- It carries no way back: the earlier release writes no kind this list leaves out. A rollback to
--- that release keeps this version and 20261129055642 recorded, so the earlier daemon's boot
--- announces 20261129055642 still and Dispatch reads it whole at no boot; the guide's way back says
--- how its trees are read again (docs/kubernetes.md, "Rolling back the release that stores no tree").
+-- that release keeps this version, 20261129055642 and 20261130080806 recorded, so the earlier
+-- daemon's boot announces 20261130080806 still and Dispatch reads it whole at no boot; the guide's
+-- way back says how its trees are read again (docs/kubernetes.md, "Rolling back the release that
+-- stores no tree").
 alter table outbox drop constraint if exists outbox_kind_check;
 alter table outbox add constraint outbox_kind_check check (kind in (
   'dispatch_status', 'dispatch_message', 'notice', 'controller_notice', 'supervise', 'gate_seed',

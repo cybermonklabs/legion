@@ -10,18 +10,18 @@ import (
 // migrate through everything before it whatever lands beside it.
 const mergeHoldsChangedVersion = 20261126110259
 
-// A merge-holds change is the row that tells the merger of an issue in merging that the project's
-// merge holds document changed (record.MergeHoldsChanged). The outbox refuses a kind its
-// constraint does not name, so the row could not be queued before this migration, and the
-// transaction that applied the document's event would fail with it: the negative control is that
-// refusal, read before the migration, on a database that carries the basis seeds' list
-// (20261122154643), which this version stands above. dispatch://INFRA-4730's 20261122154645, which
-// stands between the two, names the kind as well (its file says why), so the control is read
-// before it. After the migration the row is queued, and so is every kind the constraint already
-// named, thirty-four in all, conflict_confirm, merge_forward, design_changes, phase_ended,
-// pending_basis_seed, reparent_seed and 20261122154645's retention_end among them, since the
-// migration rewrites the list whole and a kind left out would stop its own effect. A kind that is
-// none is still refused, and so is a kind of the merge the daemon no longer submits.
+// A merge-holds change is the row that told the merger of an issue in merging that the project's
+// merge holds document changed. The outbox refuses a kind its constraint does not name, so the row
+// could not be queued before this migration, and the transaction that applied the document's event
+// would fail with it: the negative control is that refusal, read before the migration, on a
+// database that carries the basis seeds' list (20261122154643), which this version stands above.
+// dispatch://INFRA-4730's 20261122154645, which stands between the two, names the kind as well
+// (its file says why), so the control is read before it. After the migration the row is queued,
+// and so is every kind the constraint already named, thirty-four in all, conflict_confirm,
+// merge_forward, design_changes, phase_ended, pending_basis_seed, reparent_seed and
+// 20261122154645's retention_end among them, since the migration rewrites the list whole and a
+// kind left out would stop its own effect. A kind that is none is still refused, and so is a kind
+// of the merge the daemon no longer submits.
 func TestTheOutboxTakesTheMergeHoldsKindWith20261126110259(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -37,9 +37,7 @@ func TestTheOutboxTakesTheMergeHoldsKindWith20261126110259(t *testing.T) {
 		t.Fatalf("queueing a merge_holds_changed row before the migration = %v, want the kind constraint to refuse it: it is the row the migration exists for", err)
 	}
 	t.Logf("before the migration a merge_holds_changed row is refused: %v", err)
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the merge-holds kind: %v", err)
-	}
+	migrateThrough(t, store, mergeHoldsChangedVersion)
 	kinds := []string{
 		"dispatch_status", "dispatch_message", "notice", "controller_notice", "supervise", "gate_seed",
 		"linger_close", "workspace_remove", "issue_branch", "issue_suspend", "check_wake",

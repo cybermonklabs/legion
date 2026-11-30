@@ -13,9 +13,9 @@ const kindsAfterTheStateEventsVersion = 20261128030241
 // The merge's union of the state events and the retention end (20261128030241) writes the kind
 // check again with every kind of 20261126163320's list, and its version stands above every other
 // migration that writes the kind check and above main's design gate verdict (20261127204213), so
-// migrating through it moves the store's schema version (SchemaVersion) past main's newest
-// (20261129055642 stands above it and is the version the first boot announces; 20261128030241's
-// file says why). The negative control is the version read before the migration, 20261127204213's
+// migrating through it moves the store's schema version (SchemaVersion) past main's design gate
+// verdict (20261130080806 stands above 20261129140936 and is the version the first boot announces;
+// 20261130080806's file says why). The negative control is the version read before the migration, 20261127204213's
 // own. A row of each kind, a state row and a retention_end among them, pending before the
 // migration is kept through it, and once those rows are gone (some kinds hold one row per project
 // or issue) every kind is queued after it; a kind that is none is still refused.

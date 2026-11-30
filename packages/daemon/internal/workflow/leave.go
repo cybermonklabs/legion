@@ -79,8 +79,8 @@ import (
 // whatever the record in hand says, because that copy may have been read before the release wrote
 // the mark, and a departure is rare enough that one statement costs nothing.
 //
-// Nor does its pull request keep a merge forward (clearMergeForward): the ask, its landing and
-// the review it asked for are of the work that is leaving, and work that comes back asks about a
+// Nor does its pull request keep a merge forward (clearMergeForward): the ask and its landing
+// are of the work that is leaving, and work that comes back asks about a
 // conflict afresh. Nor does the open production check of an issue that ran again outlive a leave
 // with no merge of the new run (closeCheckOfARunThatLeft): a check that outlived a new run
 // (NewRun) waited on that run, and the run ends here. It closes before any claim of the leave is
