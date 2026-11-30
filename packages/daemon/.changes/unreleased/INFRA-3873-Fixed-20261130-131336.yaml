@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+    An issue pod's launcher packs the loose refs under `refs/jj/` of the issue's clone into
+    `packed-refs`: at its first pass, before it serves a role, and at a clock pass once 64 or more
+    are loose or the pack before failed. jj writes one loose ref for each commit, and nothing
+    packed them: on 2026-11-15, 4,625 loose keep refs on the issue's 9p volume made a push take
+    14.5 to 20 s, since a push reads all refs three times. A pack that outlasts its bound of 30 s
+    gets SIGTERM, then SIGKILL 1 s later, and the launcher removes the files that pack left in the
+    same pass. The git lock sweep and `workspace-init` also remove a `packed-refs.new` that a
+    killed git left, which made every later pack and every delete of a packed ref fail. The leak
+    guard's pre-push read lists only the refs of the remotes it holds, under
+    `refs/remotes/<remote>/`, and no longer every ref of the clone.
+time: 2026-11-30T13:13:36Z
+custom:
+    Issue: INFRA-3873
