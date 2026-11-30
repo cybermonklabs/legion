@@ -714,8 +714,11 @@ With the window off, or for a repository outside it, the delivery intake does no
 
 Two prerequisites come before a repository is named in `DISPATCH_MERGE_WINDOW_REPOS`:
 
-- GitHub sends `merge_group` only to an App that holds the Merge queues read permission and subscribes to the event, and the Envoy App's manifest (`scripts/github-apps/envoy.json`) has neither. Until a person grants both and each installation accepts them, merge groups come only from the reconcile's queue read.
-- The measurement below used a person's `gh` token. Whether the App's installation token can read `mergeQueue`, `stack` and the writers' reviews is not yet measured: measure a complete pass with the App's token first, since a read the token refuses fails every pass at that read.
+- GitHub sends `merge_group` only to an App that holds the Merge queues read permission and subscribes to the event, and the Envoy App's manifest (`scripts/github-apps/envoy.json`) has neither.
+  Until a person grants both and each installation accepts them, merge groups come only from the reconcile's queue read.
+
+- The measurement below used a person's `gh` token.
+  Whether the App's installation token can read `mergeQueue`, `stack` and the writers' reviews is not yet measured: measure a complete pass with the App's token first, since a read the token refuses fails every pass at that read.
 
 Five tables hold the facts, beside `pull_request_heads`, which stays the record of a pull request's current head and branches.
 `pull_request_reviews` holds each reviewer's latest opinion, by submission time then review ID, and whether a writers-only read of GitHub returned it (`write_access`).
