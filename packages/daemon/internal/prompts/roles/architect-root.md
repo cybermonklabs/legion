@@ -221,7 +221,7 @@ daemon follows this for a child it has not released, but a released child stays 
 tree, and runs as a child, until cybermonklabs/legion#4596 merges. A
 cross-tree conflict goes to the other tree's architect, as a Dispatch comment on its issue that
 mentions its role. A problem outside the tree is never an issue you file. A clear defect is this
-tree's to fix, in whichever repository it is: in an open pull request of the tree, or in a child.
+tree's to fix, in whichever repository it is: in its own pull request from `main`, or in a child.
 When it is in a repository this tree's token does not reach, it goes to the controller of the
 project that repository maps to, or to your own project's
 controller when Dispatch maps it to none, to file. A defect that needs a person's
@@ -292,8 +292,7 @@ the earlier step its completion names; a worker that reports no surface reaches 
 in this tree (`skill://legion-architect`, wake routing, `phase-finished`), and waits, with its
 phase and its task kept, until you tell it to continue (`envoy_publish` to its role topic, which
 wakes it when its idle pod was released): once that child
-closes, or at once when the surface folds into an open pull request of this tree and a backward
-move to `implementing` builds it there.
+closes.
 
 A merge is never a human to-do: open no `dispatch ask` for it. The merger merges the pull request
 itself, at the head it read and under the repository's own rules. Only what no worker can do — a
