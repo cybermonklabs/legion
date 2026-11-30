@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -118,58 +119,43 @@ func TestAnAnsweredReadClearsReviewsAWithdrawnApprovalLeftUnread(t *testing.T) {
 // A complete pass due while another session holds the reconcile's lease, as a sibling replica's
 // refresh holds it, stays owed: once the lease is free this process makes the pass, rather than
 // leaving the period with none. The sibling is a second database session holding the lease's
-// advisory lock, by its two keys (duty's lease namespace and the name's hashtext). Negative
-// control: a Run that moved past the tick when its pass was refused would make no pass until the
-// next period, five minutes on, and the wait below, which gives up after a minute, would end first.
+// advisory lock, by its two keys (duty's lease namespace and the name's hashtext). Run's loop runs
+// on the reconcile's fake clock (startWindowRun), and the row moves it to the retry the loop arms
+// after the refused attempt. Negative control: a Run that moved past the tick when its pass was
+// refused would arm its timer for the next period, five minutes on, and make no pass before it.
 func TestAPassDueWhileASiblingHoldsTheLeaseStillRuns(t *testing.T) {
 	t.Parallel()
 	r, _ := newWindowTestReconcile(t, &windowTestCI{present: true})
 	var buffer lockedBuffer
 	r.logger = slog.New(slog.NewJSONHandler(&buffer, nil))
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	sibling, err := pgx.ConnectConfig(ctx, r.pool.Config().ConnConfig)
+	sibling, err := pgx.ConnectConfig(t.Context(), r.pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sibling.Close(context.Background())
 	const leaseNamespace = int32(0x4C4F4F50)
-	if _, err := sibling.Exec(ctx, `select pg_advisory_lock($1, hashtext($2))`, leaseNamespace, windowReconcileLease); err != nil {
+	if _, err := sibling.Exec(t.Context(), `select pg_advisory_lock($1, hashtext($2))`, leaseNamespace, windowReconcileLease); err != nil {
 		t.Fatal(err)
 	}
-	leases, err := r.pool.Leases()
-	if err != nil {
-		t.Fatal(err)
+	run := startWindowRun(t, r, windowReconcileLeaseOf(t, r), nil)
+	retry := run.next(t, "the loop's wait after its refused boot attempt")
+	if next := windowTestStart.Add(WindowReconcileInterval); !retry.Before(next) {
+		t.Fatalf("after the refused boot attempt the loop waits until %s, the next period's due %s: the pass the lease refused is not owed", retry, next)
 	}
-	lease, err := leases.For(windowReconcileLease)
-	if err != nil {
-		t.Fatal(err)
+	if !slices.ContainsFunc(loggedRecords(&buffer), func(record map[string]any) bool { return record["msg"] == "dispatch duty: leased pass skipped" }) {
+		t.Fatal("the boot attempt wrote no skip line: the sibling's lease refused no pass")
 	}
-	done := make(chan struct{})
-	go func() { defer close(done); r.Run(ctx, lease, nil) }()
-	defer func() { cancel(); <-done }()
-	testwait.Until(t, "a refused attempt at the boot pass", func() (bool, bool) {
-		for _, record := range loggedRecords(&buffer) {
-			if record["msg"] == "dispatch duty: leased pass skipped" {
-				return true, true
-			}
-		}
-		return false, false
-	})
-	passes := func() int {
-		var n int
-		if err := r.pool.QueryRow(ctx, `select count(*) from merge_window_repositories`).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	if n := passes(); n != 0 {
+	if n := windowPassesRead(t, r); n != 0 {
 		t.Fatalf("%d repositories read while the sibling held the lease, want none", n)
 	}
-	if _, err := sibling.Exec(ctx, `select pg_advisory_unlock($1, hashtext($2))`, leaseNamespace, windowReconcileLease); err != nil {
+	if _, err := sibling.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, leaseNamespace, windowReconcileLease); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Eventually(t, "the owed pass once the sibling let the lease go", func() bool { return passes() > 0 })
+	run.clock.Set(retry)
+	run.next(t, "the loop's wait after its retry once the sibling let the lease go")
+	if n := windowPassesRead(t, r); n == 0 {
+		t.Fatal("no repository read at the retry once the sibling let the lease go: the owed pass did not run")
+	}
 }
 
 // An event that reaches #7's facts row while the writers-only read of its approval is in flight
@@ -426,10 +412,61 @@ func windowPassesRead(t *testing.T, r *WindowReconcile) int {
 	return n
 }
 
+// windowRunLoop is a Run of a window reconcile on a fake clock only the row moves
+// (WindowReconcile.clock), which stands at windowTestStart as Run begins, so Run's first due is
+// that moment. It keeps, in order, each wait Run's woken loop reports it is about to make
+// (WindowReconcile.waiting, duty.WokenLoop.Waiting): the moment the loop's one timer is armed for,
+// which the loop arms before it reports, so a move of the fake to that moment fires it. A report
+// comes once the attempt before it has returned, so what that attempt wrote is in place when the
+// row reads the report.
+type windowRunLoop struct {
+	clock *clocktest.Fake
+	waits testwait.Stream[time.Time]
+}
+
+// startWindowRun runs r's Run on leases and wake, on a fake clock at windowTestStart, until the
+// row ends, and returns the run.
+func startWindowRun(t *testing.T, r *WindowReconcile, leases duty.Leases, wake <-chan struct{}) *windowRunLoop {
+	t.Helper()
+	run := &windowRunLoop{clock: clocktest.New(windowTestStart)}
+	r.clock = run.clock
+	r.waiting = func(at time.Time, _ bool) { run.waits.Add(at) }
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.Run(ctx, leases, wake)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "Run to return once its context ended", done)
+	})
+	return run
+}
+
+// next waits for the loop's next wait for a moment ahead of the fake's present, and returns that
+// moment. A wait for a moment the fake has already reached is passed over: its timer fired as it
+// was armed, as the boot attempt's does.
+func (run *windowRunLoop) next(t *testing.T, what string) time.Time {
+	t.Helper()
+	return testwait.Next(t, what, &run.waits, func(at time.Time) bool { return at.After(run.clock.Now()) })
+}
+
+// nextGap is next for a wait before Run's second due (windowTestStart plus
+// WindowReconcileInterval), a wake's gap or a retry: the waits for that due, which the loop
+// reports while no wake is owed, are passed over.
+func (run *windowRunLoop) nextGap(t *testing.T, what string) time.Time {
+	t.Helper()
+	second := windowTestStart.Add(WindowReconcileInterval)
+	return testwait.Next(t, what, &run.waits, func(at time.Time) bool { return at.After(run.clock.Now()) && at.Before(second) })
+}
+
 // A failed scheduled pass is followed a gap later by a refresh, with no wake: the approval the
 // failed pass did not reach counts. The pass fails at the approval search, so it records no
-// repository. Negative control: a Run that waited for the next period after a failed pass would
-// make no refresh within this wait.
+// repository. Run's loop runs on the reconcile's fake clock (startWindowRun), and the row moves it
+// to the wait the loop arms after the failed pass. Negative control: a Run that waited for the
+// next period after a failed pass would arm its timer for that period, five minutes on, and make
+// no refresh before it.
 func TestAFailedScheduledPassIsFollowedByARefresh(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -437,37 +474,30 @@ func TestAFailedScheduledPassIsFollowedByARefresh(t *testing.T) {
 	fake.mu.Lock()
 	fake.failSearchOf, fake.direct[7] = "acme/widgets", windowTestPull(7, "main")
 	fake.mu.Unlock()
-	lease := windowReconcileLeaseOf(t, r)
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() { defer close(done); r.Run(ctx, lease, nil) }()
-	defer func() { cancel(); <-done }()
-	testwait.Eventually(t, "the refresh after the failed scheduled pass", func() bool {
-		return slices.Equal(windowReviewLines(t, r), []string{"#7 alice APPROVED"})
-	})
+	run := startWindowRun(t, r, windowReconcileLeaseOf(t, r), nil)
+	retry := run.next(t, "the loop's wait after its failed boot pass")
+	if next := windowTestStart.Add(WindowReconcileInterval); !retry.Before(next) {
+		t.Fatalf("after the failed boot pass the loop waits until %s, the next period's due %s: no refresh follows the failed pass", retry, next)
+	}
+	if got := windowReviewLines(t, r); len(got) != 0 {
+		t.Fatalf("setup: the failed boot pass read reviews %q, want none: its search failed before #7", got)
+	}
+	run.clock.Set(retry)
+	run.next(t, "the loop's wait after the refresh that follows the failed pass")
+	if got, want := windowReviewLines(t, r), []string{"#7 alice APPROVED"}; !slices.Equal(got, want) {
+		t.Fatalf("ReadWindow's reviews after the refresh that follows the failed pass = %q, want %q", got, want)
+	}
 	if n := windowPassesRead(t, r); n != 0 {
 		t.Fatalf("%d repositories recorded after a pass that failed its search, want none", n)
 	}
 }
 
-// windowAwayFromPeriodEnd waits past the end of the current reconcile period when less than ten
-// seconds remain, then answers now: a test that records this period and then starts Run reads
-// Run's first due in the same period.
-func windowAwayFromPeriodEnd() time.Time {
-	for {
-		now := time.Now()
-		left := WindowReconcileInterval - time.Duration(now.UnixNano()%int64(WindowReconcileInterval))
-		if left > 10*time.Second {
-			return now
-		}
-		time.Sleep(left + time.Millisecond)
-	}
-}
-
 // A period another process served lets the pending refresh run at once, with no pass of this
 // process. The sibling is another PostgreSQL pool that serves the period through duty.Exclusive,
-// whose record Run then reads. Negative control: a Run that tries the pass again while that period
-// is served makes no refresh before the period ends, and then a pass reads the queue.
+// due at windowTestStart, the moment Run's first due stands at on the reconcile's fake clock
+// (startWindowRun), whose record Run then reads. Negative control: a Run that tries the pass again
+// while that period is served makes no refresh at its boot attempt: it waits a gap to try the pass
+// again, and #7's approval is absent when it reports that wait.
 func TestAPeriodAnotherProcessServedRunsThePendingRefreshWithoutAPass(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -480,17 +510,14 @@ func TestAPeriodAnotherProcessServedRunsThePendingRefreshWithoutAPass(t *testing
 		t.Fatal(err)
 	}
 	defer siblingLeases.Close()
-	if !duty.Exclusive(t.Context(), r.logger, siblingLeases, windowReconcileLease, windowAwayFromPeriodEnd(), WindowReconcileInterval, func(context.Context) {}) {
+	if !duty.Exclusive(t.Context(), r.logger, siblingLeases, windowReconcileLease, windowTestStart, WindowReconcileInterval, func(context.Context) {}) {
 		t.Fatal("the sibling served no period")
 	}
-	lease := windowReconcileLeaseOf(t, r)
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() { defer close(done); r.Run(ctx, lease, nil) }()
-	defer func() { cancel(); <-done }()
-	testwait.Eventually(t, "the pending refresh after another process served the period", func() bool {
-		return slices.Equal(windowReviewLines(t, r), []string{"#7 alice APPROVED"})
-	})
+	run := startWindowRun(t, r, windowReconcileLeaseOf(t, r), nil)
+	at := run.next(t, "the loop's wait after its boot attempt")
+	if got, want := windowReviewLines(t, r), []string{"#7 alice APPROVED"}; !slices.Equal(got, want) {
+		t.Fatalf("ReadWindow's reviews after the boot attempt in a period another process served, the loop waiting until %s, = %q, want %q: the pending refresh did not run", at, got, want)
+	}
 	fake.mu.Lock()
 	queueReads := fake.queueReads
 	fake.mu.Unlock()

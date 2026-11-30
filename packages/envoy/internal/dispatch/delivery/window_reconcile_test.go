@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -58,6 +59,8 @@ func (c *windowTestCI) set(state cistore.State, present bool, err error) {
 // It answers reviews as GitHub does (windowWritersOnly): a read of reviews with writersOnly:true
 // leaves out every review of an account in readers, which cannot write to the repository. A
 // further page of a pull request's reviews answers nextReviews by number, as the last page.
+// beforeQuery, when set, is called as the fake begins to answer each GraphQL query, outside its
+// lock: the place a row's query takes its time on the reconcile's clock (windowPace.query).
 type windowTestGitHub struct {
 	mu            sync.Mutex
 	pulls         []map[string]any
@@ -69,6 +72,7 @@ type windowTestGitHub struct {
 	failSearchOf  string // a repository whose search GitHub refuses as a whole
 	stackRefused  bool   // the search refuses its first node's stack fields
 	directRefused bool   // GitHub refuses every direct read as a whole
+	beforeQuery   func()
 	beforeQueue   func()
 	beforeDirect  func() // called before the fake answers a direct read, outside its lock
 	queue         []any  // the merge queue's entries; none when nil
@@ -102,9 +106,17 @@ func windowTestPull(number int, base string) map[string]any {
 		}}}
 }
 
+// windowTestStart is where a window reconcile's fake clock stands as a row begins
+// (newWindowTestReconcile, startWindowRun, windowPace): a minute into one of the reconcile's
+// periods, which duty.Exclusive aligns to WindowReconcileInterval from the Unix epoch, so Run's
+// first due, that moment, falls in the period a row's sibling serves at it.
+var windowTestStart = time.Date(2026, 9, 3, 12, 1, 0, 0, time.UTC)
+
 // newWindowTestReconcile is a reconcile of repos (acme/widgets when none is named) against a
 // fake GitHub whose search answers #7, approved at its head, whose head row is seeded as the
-// pull request's events would have written it. It paces nothing.
+// pull request's events would have written it. It paces nothing: its clock is a fake that stands
+// at windowTestStart and that no query moves, so each query takes no time and is followed by a
+// wait of zero, and no deadline of a pass or a refresh passes until the row moves the fake.
 func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*WindowReconcile, *windowTestGitHub) {
 	t.Helper()
 	if len(repos) == 0 {
@@ -129,8 +141,11 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			t.Errorf("the window reconcile read reviews %d times and asked for the writers' alone %d times: %s", reads, writers, body.Query)
 		}
 		state.mu.Lock()
-		beforeQueue, beforeDirect := state.beforeQueue, state.beforeDirect
+		beforeQuery, beforeQueue, beforeDirect := state.beforeQuery, state.beforeQueue, state.beforeDirect
 		state.mu.Unlock()
+		if beforeQuery != nil {
+			beforeQuery()
+		}
 		if beforeQueue != nil && strings.Contains(body.Query, "mergeQueue") {
 			beforeQueue()
 		}
@@ -239,7 +254,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		mustEncode(t, w, []any{})
 	})
 	r := NewWindowReconcile(pool, fake.newTestClient(githubapp.WithLimits(ratelimit.New(pool))), ci, repos, nil)
-	r.wait = func(context.Context, time.Duration) error { return nil }
+	r.clock = clocktest.New(windowTestStart)
 	return r, state
 }
 
@@ -737,7 +752,10 @@ func TestAPrunedMergeGroupDoesNotOpenAgain(t *testing.T) {
 
 // A pull request whose opinionated reviews run past windowReviewPages pages is not read to their
 // end: its reviews are marked unread after that many pages, and the pass reads the rest of the
-// repository. #7's review event came before the pass, so #7 has the facts row the pass marks.
+// repository. #7's review event came before the pass, so #7 has the facts row the pass marks. The
+// pass runs on the shared wait's context: its queries move no time on the reconcile's fake clock,
+// so its own deadline never ends a read that followed the pages to no end, and the shared wait's
+// give-up does, which fails the row.
 func TestTheReviewPagesOfOnePullRequestAreBounded(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -749,9 +767,7 @@ func TestTheReviewPagesOfOnePullRequestAreBounded(t *testing.T) {
 	fake.mu.Lock()
 	fake.pulls, fake.endlessReviews = []map[string]any{pull}, true
 	fake.mu.Unlock()
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
-	if err := r.Pass(ctx); err != nil {
+	if err := r.Pass(testwait.Context(t)); err != nil {
 		t.Fatalf("Pass over a pull request with endless review pages: %v", err)
 	}
 	if got := factsRow(t, r, 7); !strings.Contains(got, " reviews ") {
@@ -898,7 +914,8 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := NewWindowReconcile(pool, fake.newTestClient(), &windowTestCI{present: true}, []string{"cybermonklabs/legion"}, nil)
-	r.wait = func(context.Context, time.Duration) error { return nil }
+	// It paces nothing, as newWindowTestReconcile's reconcile does: no query moves its clock.
+	r.clock = clocktest.New(windowTestStart)
 	if err := r.Pass(ctx); err != nil {
 		t.Fatalf("Pass over the captured answers: %v", err)
 	}

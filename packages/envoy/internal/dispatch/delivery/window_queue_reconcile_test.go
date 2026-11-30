@@ -167,22 +167,17 @@ func TestQueueRefreshReadsCurrentMembership(t *testing.T) {
 		t.Parallel()
 		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 		ctx, cancel := context.WithCancel(t.Context())
-		leases, err := r.pool.Leases()
-		if err != nil {
-			cancel()
-			t.Fatal(err)
-		}
-		lease, err := leases.For(windowReconcileLease)
-		if err != nil {
-			cancel()
-			t.Fatal(err)
-		}
 		hub := &pglisten.Hub{Owner: "window-test", Dial: r.pool.Listener}
 		wake := hub.Wake(MergeWindowRefreshChannel)
-		listenerDone, runnerDone := make(chan struct{}), make(chan struct{})
+		listenerDone := make(chan struct{})
 		go func() { defer close(listenerDone); hub.Run(ctx) }()
-		go func() { defer close(runnerDone); r.Run(ctx, lease, wake) }()
-		t.Cleanup(func() { cancel(); <-runnerDone; <-listenerDone })
+		t.Cleanup(func() {
+			cancel()
+			testwait.Receive(t, "the hub to return once its context ended", listenerDone)
+		})
+		// Run's woken loop waits its gap before each refresh a wake asks for, on the reconcile's
+		// fake clock, and the row moves the fake to the gap's end.
+		run := startWindowRun(t, r, windowReconcileLeaseOf(t, r), wake)
 		readAt := func() (time.Time, bool) {
 			read, err := ReadWindow(ctx, r.pool, "acme/widgets")
 			if err != nil {
@@ -218,9 +213,11 @@ func TestQueueRefreshReadsCurrentMembership(t *testing.T) {
 			}
 		}
 		record(t, r, move("enqueued"))
+		run.clock.Set(run.nextGap(t, "the loop's gap before the refresh the queue move wakes"))
 		waitForRead()
 		record(t, r, move("dequeued"))
 		release <- struct{}{}
+		run.clock.Set(run.nextGap(t, "the loop's gap before the refresh the second move wakes"))
 		waitForRead()
 		if got, want := windowQueueBasis(t, r, 7), `queued=false unread=true basis=""`; got != want {
 			t.Fatalf("read predating the second move recorded %s, want %s", got, want)
@@ -316,28 +313,18 @@ func TestQueueRefreshReadsCurrentMembership(t *testing.T) {
 // a push to one already waiting for the read among them, fold into one read of the queue, that
 // read's query is followed by a wait of twice the query's time, as every query of a complete pass
 // is (githubapp.GraphQLWait at the reconcile's share), and a refresh with no move left to answer
-// asks GitHub nothing.
+// asks GitHub nothing. Each query takes took on the reconcile's clock, a fake the fake GitHub
+// moves that far as it begins to answer it, and each wait is a timer the pace arms on that clock
+// (windowPace).
 func TestAQueueRefreshKeepsTheWindowsGraphQLPace(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 	const took = 1234 * time.Millisecond
-	var mu sync.Mutex
-	clock := time.Now()
-	var waits []time.Duration
-	// Each reading of the clock is one query's time after the one before, so each query, timed
-	// from one reading to the next, takes took.
-	r.now = func() time.Time {
-		mu.Lock()
-		defer mu.Unlock()
-		clock = clock.Add(took)
-		return clock
-	}
-	r.wait = func(_ context.Context, d time.Duration) error {
-		mu.Lock()
-		defer mu.Unlock()
-		waits = append(waits, d)
-		return nil
-	}
+	pace := newWindowPace(t, took)
+	r.clock = pace.clock
+	fake.mu.Lock()
+	fake.beforeQuery = pace.query
+	fake.mu.Unlock()
 	for _, move := range []string{
 		`{"kind":"pr","repo":"acme/widgets","number":"7","action":"enqueued","head_sha":"head-7"}`,
 		`{"kind":"pr","repo":"acme/widgets","number":"8","action":"dequeued","head_sha":"head-8"}`,
@@ -348,10 +335,13 @@ func TestAQueueRefreshKeepsTheWindowsGraphQLPace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	var waits []time.Duration
 	for range 2 {
-		if err := r.Refresh(t.Context()); err != nil {
+		spans, _, err := pace.run(t, func() error { return r.Refresh(t.Context()) })
+		if err != nil {
 			t.Fatalf("Refresh: %v", err)
 		}
+		waits = append(waits, spans...)
 	}
 	var waiting int
 	if err := r.pool.QueryRow(t.Context(), `select count(*) from pull_request_window_facts where queue_request is not null`).Scan(&waiting); err != nil || waiting != 0 {
@@ -360,8 +350,6 @@ func TestAQueueRefreshKeepsTheWindowsGraphQLPace(t *testing.T) {
 	fake.mu.Lock()
 	reads := fake.queueReads
 	fake.mu.Unlock()
-	mu.Lock()
-	defer mu.Unlock()
 	if reads != 1 || !slices.Equal(waits, []time.Duration{2 * took}) {
 		t.Fatalf("two refreshes after three moves read the queue %d times with waits %v, want one read and a wait of %s", reads, waits, 2*took)
 	}
