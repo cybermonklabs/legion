@@ -7026,7 +7026,9 @@ Each item below names a path with its method and identity, then its purpose.
     A named read has no required heads.
     A `before_merge` check there still needs a standing pass at the named commit, with no fail there.
     It answers as a required head at that commit would: `yes`, `no/fail`, `no/no_result` or `unknown/pass_and_fail`.
-    A check that CI proves answers from its run at the named commit, as a required head there would: the runs of heads at other commits do not decide it, though a run at the same commit in another repository counts there as at any head. Its `ci` is the read at the named commit, and a read GitHub did not answer there is `unknown/read_failed`.
+    A check that CI proves answers from its run at the named commit, as a required head there would:
+    the runs of heads at other commits do not decide it, though a run at the same commit in another repository counts there as at any head.
+    Its `ci` is the read at the named commit, and a read GitHub did not answer there is `unknown/read_failed`.
     Where the issue resolves to no repository, that `ci` reads `no_result` for the case `no_head`, and where Dispatch could not resolve it, `unread` for the case `read_failed`.
     Where results decide it, `pass_stands` names their IDs and the named commit.
 

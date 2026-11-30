@@ -336,19 +336,21 @@ function derivedCase(check: CheckBlock, ci: CheckCI, result: CheckResult): strin
   const reads = [ci, ...(check.pass_stands?.subjects ?? []).map((subject) => subject.ci)];
   const own = reads.find((read) => read?.result === result.id);
   if (own !== undefined) return own.case;
-  return ci.commit === undefined || ci.commit === result.commit_sha ? ci.case : undefined;
+  return ci.commit === undefined ? ci.case : undefined;
 }
 
 /** A check CI proves, which Dispatch marks with `ci`: no role records its result, so the check and
  *  its one result read as one line. A derived result names its verdict, its commit, the producer
  *  `ci`, the run and its conclusion at that commit, and where that commit stands, as a recorded
  *  result's line says it; a check the run did not decide says why, in the sentence Dispatch wrote.
- *  A read at a named commit (`at`) headlines the result that commit's `ci` names, or that commit's
- *  `detail` where it names none, not `results[0]`, the newest derived result of any head, which may
- *  be another head's. The check's words end the line. Whether a pass stands follows, from the same
- *  `pass_stands` and in the same words as a recorded check's head line, so the gate reads both kinds
- *  alike, and where it does not stand it names each head that keeps it from standing
- *  (headsWithoutPassText): `ci` is the newest head's read alone, so a check read at two heads can
+ *  A read at a named commit (`at`) headlines the result that commit's `ci` names, or where it names
+ *  none the result `pass_stands` names (the first), then each other result `pass_stands` names on a
+ *  line of its own with its reading, and `ci.detail` where neither names one, never `results[0]`,
+ *  the newest derived result of any head, which may be another head's. The check's words end the
+ *  line. Whether a pass stands follows, from the same `pass_stands` and in the same words as a
+ *  recorded check's head line, so the gate reads both kinds alike, and where it does not stand it
+ *  names each head that keeps it from standing (headsWithoutPassText): `ci` is the newest head's
+ *  read, or on a read at a named commit that commit's read, so a check read at two heads can
  *  pass at one and not the other. The pull-request body line Dispatch wrote for the check follows,
  *  which the implementer copies, and then the run's reading: its conclusion, output and URL. */
 function ciCheckLines(
@@ -359,10 +361,12 @@ function ciCheckLines(
 ): string[] {
   const passStandsLine = `  ${passStandsText(check.pass_stands)}${headsWithoutPassText(check.pass_stands)}.`;
   const pullRequestLine = `  Pull request line: ${ci.line}`;
-  const derived =
-    at === undefined
-      ? check.results?.[0]
-      : check.results?.find((result) => result.id === ci.result);
+  const results = check.results ?? [];
+  const named = at === undefined ? results[0] : results.find((result) => result.id === ci.result);
+  const passStandsResults = (check.pass_stands?.results ?? [])
+    .map((id) => results.find((result) => result.id === id))
+    .filter((result): result is CheckResult => result !== undefined);
+  const derived = at === undefined ? named : (named ?? passStandsResults[0]);
   if (derived === undefined) {
     return [
       `- ${check.block_id} (${check.when}): no result: ${ci.detail} ${check.text}`,
@@ -370,6 +374,8 @@ function ciCheckLines(
       pullRequestLine,
     ];
   }
+  const others =
+    at === undefined ? [] : passStandsResults.filter((result) => result.id !== derived.id);
   const stands = commitStandsText(derived.commit_stands, undefined);
   const outcome = derivedCase(check, ci, derived);
   const runText = outcome === undefined ? `CI run ${ci.run}` : `CI run ${ci.run}, ${outcome}`;
@@ -378,6 +384,7 @@ function ciCheckLines(
     passStandsLine,
     pullRequestLine,
     ...readingLines(derived, brief, "  "),
+    ...others.flatMap((result) => resultLines(check, result, brief, undefined)),
   ];
 }
 
