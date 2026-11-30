@@ -1068,7 +1068,7 @@ function accessChangeTargets(
     return row !== undefined && (mayBeProjects(row) || (typeof count === "number" && count > 0));
   };
   const showsProject = ({ edges, node }: GraphReferences) =>
-    [node, ...edges.map((edge) => edge.node)].some(
+    [node, ...(edges ?? []).map((edge) => edge.node)].some(
       (each) => each.project === project || onProjectIssue(each.issue_key)
     );
   return [

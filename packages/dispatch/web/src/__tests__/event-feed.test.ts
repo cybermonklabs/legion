@@ -164,7 +164,11 @@ const READS = {
   otherSpecBlock: {
     data: {
       edges: [],
-      node: { id: "CORE-1/spec#outro", kind: "block", parent: { id: "artifact-3", kind: "artifact" } },
+      node: {
+        id: "CORE-1/spec#outro",
+        kind: "block",
+        parent: { id: "artifact-3", kind: "artifact" },
+      },
     },
     key: blockQuery("dispatch://CORE-1/spec#b-outro").queryKey,
   },
@@ -207,14 +211,22 @@ const READS = {
   specBlock: {
     data: {
       edges: [],
-      node: { id: "CORE-1/spec#intro", kind: "block", parent: { id: "artifact-3", kind: "artifact" } },
+      node: {
+        id: "CORE-1/spec#intro",
+        kind: "block",
+        parent: { id: "artifact-3", kind: "artifact" },
+      },
     },
     key: blockQuery("dispatch://CORE-1/spec#b-intro").queryKey,
   },
   specBlockPinned: {
     data: {
       edges: [],
-      node: { id: "CORE-1/spec#intro", kind: "block", parent: { id: "artifact-3", kind: "artifact" } },
+      node: {
+        id: "CORE-1/spec#intro",
+        kind: "block",
+        parent: { id: "artifact-3", kind: "artifact" },
+      },
     },
     key: blockQuery("dispatch://CORE-1/spec#b-intro@v2").queryKey,
   },
