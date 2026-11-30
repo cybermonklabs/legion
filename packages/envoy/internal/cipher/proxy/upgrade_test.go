@@ -222,14 +222,12 @@ func TestNoProtocolSwitchIsCarriedOnADecryptedConnection(t *testing.T) {
 // on is state the broker holds for nobody.
 //
 // The window begins when the proxy begins writing the 101: its bytes reach the command, and the
-// command reads them, before that write returns. On a loaded machine the write returned after
-// the row had read the 101 and moved the clock, and a limit that took the 101's time at that
-// return counted the window again from the moved moment, so the connection stayed open until
-// the shared wait gave up. The row makes that order certain: it holds the socket write of the
-// 101 once its bytes have gone, moves the clock half the window, lets the write return, and moves
-// the other half once the join is reading what the command sends, which it starts only after the
-// write has returned through the limit. A fake's move waits for the function of each timer it
-// fires, so the move that ends the window has closed the socket by the time it returns.
+// command reads them, before that write returns. The row makes that order certain: it holds the
+// socket write of the 101 once its bytes have gone, moves the clock half the window, lets the
+// write return, and moves the other half once the join is reading what the command sends, which
+// it starts only after the write has returned through the limit. A fake's move waits for the
+// function of each timer it fires, so the move that ends the window has closed the socket by the
+// time it returns.
 func TestTheIdleLimitEndsAQuietUpgradedConnection(t *testing.T) {
 	const idle = 400 * time.Millisecond
 	fake := fakeClock()
