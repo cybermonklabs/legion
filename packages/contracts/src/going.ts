@@ -40,8 +40,6 @@ export const GOING_EVENT_CHANGED = "changed";
  *  Generated into Go as `contracts.GoingEventNone`. */
 export const GOING_EVENT_NONE = "none";
 
-/** The frame ending a stream that answered, with what the answer came to.
- *  Generated into Go as `contracts.GoingEventEnd`. */
 export const GOING_EVENT_END = "end";
 
 /** The frame ending a stream that failed, carrying one of the `GOING_ERROR_*` codes.
@@ -126,7 +124,6 @@ export interface GoingItemEvent {
   };
 }
 
-/** The answer was cut; `words` is how many words it carries. */
 export interface GoingCutEvent {
   readonly event: typeof GOING_EVENT_CUT;
   readonly data: { readonly words: number };
@@ -139,7 +136,6 @@ export interface GoingChangedEvent {
   readonly data: { readonly dropped: number };
 }
 
-/** The model produced no answer text at all. */
 export interface GoingNoneEvent {
   readonly event: typeof GOING_EVENT_NONE;
   readonly data: Record<string, never>;

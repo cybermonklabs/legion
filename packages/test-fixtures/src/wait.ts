@@ -61,10 +61,6 @@ export async function until<T>(
   }
 }
 
-/**
- * Waits for `promise` to settle, and resolves with its value or rejects with its reason. Past its
- * deadline it fails, naming `what`.
- */
 export async function settled<T>(
   what: string,
   promise: PromiseLike<T>,
@@ -178,7 +174,6 @@ function requireSpan(caller: string, ms: number, why: string): void {
   }
 }
 
-/** Checks what a wait is for and that it may wait, and returns the deadline it ends by. */
 function begin(caller: string, what: string): Deadline {
   if (typeof what !== "string" || what.trim() === "") {
     throw new TypeError(`${caller} needs a what that names the fact it waits for`);
@@ -196,7 +191,6 @@ function refuseSpanPastDeadline(caller: string, ms: number, why: string, deadlin
   );
 }
 
-/** `promise`'s value, or undefined when the deadline passes before it settles. */
 async function beforeDeadline<T>(
   promise: Promise<T>,
   deadline: Deadline

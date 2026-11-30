@@ -156,8 +156,6 @@ function headlessMarksView(doc: ProseMirrorNode, metadata: Record<string, Stored
 }
 
 test("the pinned dependency acts on a split insert's own runs", async () => {
-  // Alice's insert "quick brown" with Bob's insert "lazy " between its runs. Rejecting hers
-  // joined her runs into one range and deleted his text too (EveryInc/proof-sdk#83).
   const { schema } = await createHeadlessProof();
   const suggestion = schema.marks.proofSuggestion;
   if (suggestion === undefined) throw new Error("the editor schema has no proofSuggestion mark");
@@ -204,8 +202,6 @@ test("the pinned dependency lets two people's comments and suggestions cover the
     proofAuthored: true,
   });
 
-  // Bob comments on "quick brown", Alice on "brown": Bob's comment keeps "brown", and deleting
-  // Alice's removes hers only.
   const doc = schema.node("doc", null, [
     schema.node("paragraph", null, [schema.text("The quick brown fox")]),
   ]);
@@ -215,7 +211,6 @@ test("the pinned dependency lets two people's comments and suggestions cover the
   expect(markedText(view.state.doc, bob.id)).toBe("quick brown");
   expect(markedText(view.state.doc, alice.id)).toBe("brown");
 
-  // Written to markdown, the nested spans read back as both comments.
   const reparsed = parseMarkdown(serializeMarkdown(view.state.doc));
   expect(markedText(reparsed, bob.id)).toBe("quick brown");
   expect(markedText(reparsed, alice.id)).toBe("brown");

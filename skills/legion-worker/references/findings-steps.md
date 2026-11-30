@@ -5,6 +5,7 @@ Read this when `skill://legion-worker/references/findings.md` sends you here for
 ## Write by a mention
 
 1. Find the issue: the issue of an open pull request on a `legion/<KEY>` branch that changes that code, or the open issue `dispatch search` finds for it.
+   Read the open pull requests' files as `skill://legion-worker/references/github-reads.md` says, never one `gh` call each.
 2. Walk its `child_of` links up to the tree's root: `dispatch read --issue <KEY>` names each parent under `Links:`.
 3. Post the evidence on that issue, and mention the root's architect. `<project>` is the Legion project that runs the tree; for your own project it is the word after `legion-` in your role token.
 

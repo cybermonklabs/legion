@@ -5,9 +5,8 @@
  * that are editors of their own - a document's body and an agent's live conversation - host the
  * same picker in their own way, so the picker is in every box rather than in the composer
  * alone. This table is what the readers of that fact share: each box reads its own row here at
- * the mount, for whether its write tells a picked party and whose rows its picker lists; a
- * browser row drives each covered box by the name under `reach`; and a box with no picker says
- * here why it has none.
+ * the mount, for whether its write tells a picked party; a browser row drives each covered box
+ * by the name under `reach`; and a box with no picker says here why it has none.
  *
  * A row is one write of one box. A box that makes two - a reply box that answers a comment
  * thread or a message thread, an ask card that answers or asks back - has a row for each,
@@ -129,10 +128,6 @@ export interface DispatchWritingBoxRow {
    *  answer, a spec, a reason and a setting tell nobody they name. A person is never told, and a
    *  person's reference is their name with no link until a person has a page (R5). */
   readonly delivers: boolean;
-  /** Whether the picker here lists the rows that need an issue - the issue's people. A box that
-   *  writes on no issue lists everyone who has signed in instead. For a box whose surface is
-   *  sometimes a project document, this says what it does on an issue. */
-  readonly issueRows: boolean;
   /** Why the box is not covered. Only a row whose `covered` is false carries one. */
   readonly reason?: string;
 }
@@ -150,7 +145,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: true,
     delivers: true,
     files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
-    issueRows: true,
     reach: "Comment",
     write: "comment",
   },
@@ -159,7 +153,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: true,
     delivers: false,
     files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
-    issueRows: true,
     reach: "Comment",
     write: "message-reply",
   },
@@ -168,7 +161,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: true,
     delivers: true,
     files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
-    issueRows: true,
     reach: "Comment",
     write: "comment",
   },
@@ -182,7 +174,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: false,
     delivers: false,
     files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
-    issueRows: true,
     reach: "Comment",
     reason:
       "No reader reaches it: a message's Reply on a phone is answered by the docked conversation composer, and this box opens over a comment thread alone.",
@@ -199,7 +190,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: true,
     delivers: true,
     files: ["packages/dispatch/web/src/features/issue-page/IssueComposer.tsx"],
-    issueRows: true,
     reach: "[data-issue-composer]",
     write: "comment",
   },
@@ -208,7 +198,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: true,
     delivers: false,
     files: ["packages/dispatch/web/src/features/issue-page/IssueComposer.tsx"],
-    issueRows: true,
     reach: "[data-issue-composer]",
     write: "ask",
   },
@@ -217,19 +206,14 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: true,
     delivers: false,
     files: ["packages/dispatch/web/src/features/issue-page/IssueComposer.tsx"],
-    issueRows: true,
     reach: "[data-issue-composer]",
     write: "message-reply",
   },
-  // Only an Edit of the reader's own comment opens the box's edit line, and the page draws no
-  // such control yet, so no reader reaches this write until one is under the box; the row is
-  // covered then, with a driver step through that Edit.
   {
     box: "issue-page-composer",
     covered: false,
     delivers: false,
     files: ["packages/dispatch/web/src/features/issue-page/IssueComposer.tsx"],
-    issueRows: true,
     reach: "[data-issue-composer]",
     reason:
       "No reader reaches it yet: only an Edit opens the box's edit line - part M's in the facts, or part T's on the row of the reader's own comment - and the row is covered, with a driver step through that Edit, once the first of them is under the box.",
@@ -244,7 +228,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: true,
     delivers: true,
     files: ["packages/dispatch/web/src/features/issue-page/threads/CommentBox.tsx"],
-    issueRows: true,
     reach: "Reply",
     write: "comment",
   },
@@ -253,7 +236,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: true,
     delivers: false,
     files: ["packages/dispatch/web/src/features/issue-page/threads/CommentBox.tsx"],
-    issueRows: true,
     reach: "Edit comment",
     write: "comment-edit",
   },
@@ -262,14 +244,11 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: false,
     delivers: false,
     files: ["packages/dispatch/web/src/features/issue-page/threads/MessageBox.tsx"],
-    issueRows: true,
     reach: "Reply",
     reason:
       "A message names its agent by its target, so the box offers no @ and stores no mention (R11 of dispatch://INFRA-5704): it is Threads' own field, which mounts no picker.",
     write: "message-reply",
   },
-  // New thread's box in Threads (R10 of dispatch://INFRA-5704): a root message of the issue to
-  // the agent the chooser above the box names, in Threads' own field, which takes no picker.
   {
     box: "threads-new-thread",
     covered: false,
@@ -278,7 +257,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
       "packages/dispatch/web/src/features/issue-page/threads/MessageBox.tsx",
       "packages/dispatch/web/src/features/issue-page/threads/NewThread.tsx",
     ],
-    issueRows: true,
     reach: "Message",
     reason:
       "A message names its agent by its target, which the chooser above the box picks, so the box offers no @ and stores no mention (R10 and R11 of dispatch://INFRA-5704): it is Threads' own field, which mounts no picker.",
@@ -294,7 +272,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
       "packages/dispatch/web/src/features/dashboard/ThreadItem.tsx",
       "packages/dispatch/web/src/features/inbox/ThreadBody.tsx",
     ],
-    issueRows: true,
     reach: "Reply",
     write: "comment",
   },
@@ -306,7 +283,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
       "packages/dispatch/web/src/features/dashboard/ThreadItem.tsx",
       "packages/dispatch/web/src/features/inbox/ThreadBody.tsx",
     ],
-    issueRows: true,
     reach: "Reply",
     write: "message-reply",
   },
@@ -317,7 +293,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: true,
     delivers: true,
     files: ["packages/dispatch/web/src/features/margin/CommentsTab.tsx"],
-    issueRows: true,
     reach: "Comment",
     write: "comment",
   },
@@ -326,7 +301,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: true,
     delivers: true,
     files: ["packages/dispatch/web/src/features/margin/CommentsTab.tsx"],
-    issueRows: true,
     reach: "Reason",
     write: "suggestion",
   },
@@ -335,7 +309,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: true,
     delivers: false,
     files: ["packages/dispatch/web/src/features/margin/CommentsTab.tsx"],
-    issueRows: true,
     reach: "Question",
     write: "ask",
   },
@@ -344,7 +317,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: true,
     delivers: false,
     files: ["packages/dispatch/web/src/features/margin/ThreadCard.tsx"],
-    issueRows: true,
     reach: "Edit comment",
     write: "comment-edit",
   },
@@ -353,7 +325,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: true,
     delivers: true,
     files: ["packages/dispatch/web/src/features/margin/ThreadCard.tsx"],
-    issueRows: true,
     reach: "Reply",
     write: "comment",
   },
@@ -369,7 +340,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
       "packages/dispatch/web/src/features/doc/DocumentRefPicker.tsx",
       "packages/dispatch/web/src/features/doc/editor.ts",
     ],
-    issueRows: true,
     reach: "Document editor",
     write: "document-text",
   },
@@ -380,7 +350,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: true,
     delivers: false,
     files: ["packages/dispatch/web/src/features/agents/AgentMessageComposer.tsx"],
-    issueRows: false,
     reach: "Comment",
     write: "agent-message",
   },
@@ -389,7 +358,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: true,
     delivers: true,
     files: ["packages/dispatch/web/src/features/agents/AgentMessageComposer.tsx"],
-    issueRows: true,
     reach: "Comment",
     write: "comment",
   },
@@ -400,7 +368,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: true,
     delivers: false,
     files: ["packages/dispatch/web/src/features/agents/AgentMessageComposer.tsx"],
-    issueRows: true,
     reach: "Comment",
     write: "message-reply",
   },
@@ -415,7 +382,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
       "packages/dispatch/web/src/features/agent-view/AgentThread.tsx",
       "packages/dispatch/web/src/features/agent-view/ReferenceTriggers.tsx",
     ],
-    issueRows: false,
     reach: "[data-agent-message]",
     write: "agent-message",
   },
@@ -431,7 +397,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: true,
     delivers: false,
     files: ["packages/dispatch/web/src/features/conversation/MentionComposer.tsx"],
-    issueRows: true,
     reach: "Replacement",
     write: "suggestion",
   },
@@ -441,7 +406,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: true,
     delivers: false,
     files: ["packages/dispatch/web/src/features/conversation/MentionComposer.tsx"],
-    issueRows: true,
     reach: "Option 1 label",
     write: "ask",
   },
@@ -450,7 +414,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: true,
     delivers: false,
     files: ["packages/dispatch/web/src/features/conversation/MentionComposer.tsx"],
-    issueRows: true,
     reach: "Option 1 description",
     write: "ask",
   },
@@ -461,7 +424,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: true,
     delivers: false,
     files: ["packages/dispatch/web/src/features/ask-body/AskBody.tsx"],
-    issueRows: true,
     reach: "[data-ask-answer]",
     write: "ask-answer",
   },
@@ -470,7 +432,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: true,
     delivers: true,
     files: ["packages/dispatch/web/src/features/ask-body/AskBody.tsx"],
-    issueRows: true,
     reach: "[data-ask-answer]",
     write: "ask-back",
   },
@@ -484,7 +445,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: true,
     delivers: false,
     files: ["packages/dispatch/web/src/features/ask-body/DeclineControl.tsx"],
-    issueRows: true,
     reach: "Note (optional)",
     write: "ask-decline",
   },
@@ -493,7 +453,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: true,
     delivers: true,
     files: ["packages/dispatch/web/src/features/inbox/AskThread.tsx"],
-    issueRows: true,
     reach: "Reply",
     write: "comment",
   },
@@ -508,7 +467,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
       "packages/dispatch/web/src/features/decision-card/DecisionCard.tsx",
       "packages/dispatch/web/src/features/issue-page/DecisionActions.tsx",
     ],
-    issueRows: true,
     reach: "Your change",
     write: "comment",
   },
@@ -519,7 +477,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: true,
     delivers: false,
     files: ["packages/dispatch/web/src/features/issue/CreateIssueDialog.tsx"],
-    issueRows: false,
     reach: "Spec (optional)",
     write: "issue-spec",
   },
@@ -528,7 +485,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: true,
     delivers: false,
     files: ["packages/dispatch/web/src/features/doc/ApprovalChip.tsx"],
-    issueRows: true,
     reach: "Reason",
     write: "approval-reason",
   },
@@ -539,7 +495,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: true,
     delivers: false,
     files: ["packages/dispatch/web/src/features/agents/AgentsPage.tsx"],
-    issueRows: false,
     reach: "Broadcast message",
     write: "broadcast",
   },
@@ -548,7 +503,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: true,
     delivers: false,
     files: ["packages/dispatch/web/src/features/architecture/AttachmentLists.tsx"],
-    issueRows: true,
     reach: "Why <ISSUE> is not architectural",
     write: "architecture-reason",
   },
@@ -567,31 +521,23 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
       "packages/dispatch/web/src/features/priorities/PriorityDescription.tsx",
       "packages/dispatch/web/src/features/doc/editor.ts",
     ],
-    issueRows: false,
     reach: "/priorities/<ID>, the Description editor",
     write: "priority-description",
   },
-  // A priority's title, the heading of its own page, which opens into a `textarea` as an issue's
-  // title does, so a long title wraps as the heading does (`InPlaceField`'s `closed="heading"`).
   {
     box: "priority-title",
     covered: false,
     delivers: false,
     files: ["packages/dispatch/web/src/features/priorities/InPlaceField.tsx"],
-    issueRows: false,
     reach: "/priorities/<ID>, the Title heading",
     reason: "A title is one line of text that holds no markup, so the box takes no picker.",
     write: "priority-title",
   },
-  // The new issue page's title, which is its own editor (`IssueTitleRow.tsx`): a `textarea` so
-  // it wraps as the heading it stands over does, where today's page edits the title in an
-  // `<input>`. Neither takes a picker.
   {
     box: "issue-title",
     covered: false,
     delivers: false,
     files: ["packages/dispatch/web/src/features/issue-page/IssueTitleRow.tsx"],
-    issueRows: true,
     reach: "Issue title",
     reason: "A title is one line of text that holds no markup, so the box takes no picker.",
     write: "issue-title",
@@ -602,7 +548,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: false,
     delivers: false,
     files: ["packages/dispatch/web/src/features/delivery/DeliverySettingsForm.tsx"],
-    issueRows: false,
     reach: "Production jobs",
     reason: SETTINGS_REASON,
     write: "delivery-settings",
@@ -612,7 +557,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: false,
     delivers: false,
     files: ["packages/dispatch/web/src/features/delivery/DeliverySettingsForm.tsx"],
-    issueRows: false,
     reach: "Population authors",
     reason: SETTINGS_REASON,
     write: "delivery-settings",
@@ -622,7 +566,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     covered: false,
     delivers: false,
     files: ["packages/dispatch/web/src/features/delivery/DeliverySettingsForm.tsx"],
-    issueRows: false,
     reach: "Excluded repositories",
     reason: SETTINGS_REASON,
     write: "delivery-settings",

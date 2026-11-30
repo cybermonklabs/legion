@@ -34,7 +34,6 @@ const BANNER = [
   "",
 ].join("\n");
 
-/** The upstream modules this package imports, i.e. the surface the declarations must cover. */
 function entryModules(): string[] {
   const specifier = /["']proof-sdk-upstream\/src\/([^"']+)["']/g;
   const found = new Set<string>();

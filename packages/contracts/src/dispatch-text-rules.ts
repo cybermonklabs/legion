@@ -23,7 +23,6 @@ export const SESSION_ID_PATTERN = "[^/?#\\s\\p{Z}\\p{Cc}<>\"'`\\[\\]|]+";
 
 const sessionIdOnly = new RegExp(`^${SESSION_ID_PATTERN}$`, "u");
 
-/** Whether `value` is a session id a reference can name: non-empty and within the pattern. */
 export function isSessionId(value: string): boolean {
   return sessionIdOnly.test(value);
 }
@@ -219,7 +218,6 @@ const PICTURE_TYPES: Readonly<Record<string, true>> = {
   "image/webp": true,
 };
 
-/** Whether a stated MIME type (no parameters) is one of the picture types. */
 export function isPictureType(mime: string): mime is PictureType {
   return PICTURE_TYPES[mime] === true;
 }

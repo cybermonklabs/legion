@@ -9,8 +9,6 @@
 // reads each body here, and answers a body it cannot take with a refusal that names the request,
 // which fails nothing.
 
-/** What `readStandinBody` read of one request: the JSON object its client sent, or the refusal a
- *  stand-in answers a body that is not one with. */
 export type StandinBody =
   | { readonly body: Record<string, unknown>; readonly refusal?: undefined }
   | { readonly body?: undefined; readonly refusal: Response };
@@ -43,12 +41,10 @@ export async function readStandinBody(request: Request): Promise<StandinBody> {
   return { body: parsed };
 }
 
-/** Whether `value`, parsed JSON, is an object: not an array, `null` or a scalar. */
 function isJsonObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** The refusal of `request`, saying `why`, and its line on stderr. */
 function refuse(
   request: Request,
   why: string

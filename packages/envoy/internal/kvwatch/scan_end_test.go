@@ -105,12 +105,12 @@ func TestASubscriptionEndingMidScanDisarmsTheIdleWaitAndReleasesItsContext(t *te
 			timers := &pending{}
 			now := newClock()
 			logger, logged := jsonLogger(t)
-			w := kvwatch.New("test cache", kv, into, kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithNow(now.Now),
-				kvwatch.WithStreamProbeInterval(0), kvwatch.WithLogger(logger))
+			w := kvwatch.New("test cache", kv, into, kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()),
+				kvwatch.WithNow(now.Now), kvwatch.WithStreamProbeInterval(0), kvwatch.WithLogger(logger))
 			t.Cleanup(w.Stop)
 			w.Start()
 			wait(t, held, "the scan's first record")
-			idle := timers.last(t, kvwatch.ScanIdleTimeout)
+			idle := timers.lastIdle(t)
 			eventually(t, "nats.go's delivery to park on the full updates buffer", deliveryBlocked)
 			if natsContextWaits() <= baseline {
 				t.Fatal("no goroutine of nats.go's waits on the running watch's context: the release checked below would prove nothing")

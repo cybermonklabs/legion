@@ -42,7 +42,6 @@ function run(root: string, cmd: string[]) {
   return { code: done.exitCode, stdout, out: `${stdout}${done.stderr.toString()}` };
 }
 
-/** Runs a command that must succeed and answers what it printed on stdout. */
 function must(root: string, cmd: string[]) {
   const done = run(root, cmd);
   if (done.code !== 0) throw new Error(`${cmd.join(" ")} exited ${done.code}: ${done.out}`);

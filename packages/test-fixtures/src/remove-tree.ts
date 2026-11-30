@@ -17,8 +17,6 @@ export async function removeTree(directory: string): Promise<void> {
   await rm(directory, { recursive: true, force: true });
 }
 
-/** `chmod -R u+rwx` on a tree's directories, following no symlink. A path already gone is
- * nothing to do. */
 async function makeWritable(path: string): Promise<void> {
   const entry = await makeSelfWritable(path);
   if (entry === undefined || !entry.isDirectory()) return;
@@ -60,8 +58,6 @@ async function makeSelfWritable(path: string): Promise<Stats | undefined> {
   return entry;
 }
 
-// As a process of its own: remove the one directory it is given, and name it on stderr, exiting
-// 1, when it cannot.
 if (import.meta.main) {
   const directory = process.argv[2] ?? "";
   const leftBehind = (error: unknown): void => {

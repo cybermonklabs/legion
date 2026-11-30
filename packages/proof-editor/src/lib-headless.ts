@@ -88,8 +88,6 @@ export interface HeadlessProofOptions {
   blockId?: BlockIdGenerator;
   /** Typed block schema fetched from the document service before construction. */
   blockSchema?: BlockSchema;
-  /** Draws each typed block's DOM (its node spec's `toDOM`) for a host that serializes the
-   *  parsed document, as the live entry's option of the same name does. */
   renderBlock?: HostBlockRenderer;
   /** Read-only parse, for display: a container directive the block schema refuses is drawn as
    *  its literal fence lines around its formatted content, as is an accepted typed block whose
@@ -118,12 +116,10 @@ export interface HeadlessProofOptions {
  */
 let markOpens = 0;
 
-/** How many marks Milkdown's parser state has opened in this process so far. */
 export function milkdownMarkOpens(): number {
   return markOpens;
 }
 
-/** The parser states whose `openMark` counts into `markOpens`. */
 const markCountingStates = new WeakSet<object>();
 
 /** Makes `state`'s `openMark` count each call, the first time a runner is handed it: ParserState
@@ -139,12 +135,10 @@ function countMarkOpens(state: unknown): void {
   };
 }
 
-/** The parse side of a Milkdown node or mark spec, as this module reads it. */
 type MarkdownParsedSpec = {
   readonly parseMarkdown?: { readonly runner: (...args: never[]) => void };
 };
 
-/** `spec` as the schema holds it: a copy whose parse runner counts the marks it opens. */
 function withCountedRunner<Spec extends MarkdownParsedSpec>(spec: Spec): Spec {
   const parse = spec.parseMarkdown;
   if (parse === undefined) return spec;

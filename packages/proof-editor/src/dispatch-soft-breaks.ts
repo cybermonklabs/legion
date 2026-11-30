@@ -94,7 +94,6 @@ function splitSoftBreaks(node: MdastNode): void {
   node.children = split;
 }
 
-/** remark transformer — the headless parser's `softBreaks: 'line'` policy. */
 export function remarkSoftBreakAsLine() {
   return (tree: MdastNode) => {
     splitSoftBreaks(tree);

@@ -6,9 +6,7 @@ import { spyOn } from "bun:test";
 // the code did not arm at that length is never held, and a row that waits for it to be armed
 // fails at its deadline naming the wait.
 
-/** The deadlines {@link holdDeadlines} holds, in the order the code armed them. */
 export interface HeldDeadlines {
-  /** One controller per deadline held, in the order armed. */
   readonly held: readonly AbortController[];
   /** Ends every deadline held so far, with the reason `AbortSignal.timeout` ends one with; one of
    *  the held length armed after it is held too. */
@@ -22,11 +20,6 @@ export interface HeldDeadlines {
   restore(): void;
 }
 
-/**
- * Holds every deadline of `ms` the code arms with `AbortSignal.timeout` on a signal the row ends
- * itself ({@link HeldDeadlines.end}); a deadline of any other length, or one armed once the row
- * let the hold go ({@link HeldDeadlines.letGo}), is the real one.
- */
 export function holdDeadlines(ms: number): HeldDeadlines {
   const real = AbortSignal.timeout.bind(AbortSignal);
   const held: AbortController[] = [];

@@ -42,7 +42,7 @@ A read GitHub refuses leaves the required set unknown: report it to the architec
 - The newest run of a name (latest `started_at`) decides, and the newest status of a context.
   `--paginate` runs `--jq` per page, so choose over the merged list.
 
-- A required check run `queued`, `requested`, `waiting`, `pending` or `in_progress`, or such a status `pending`: wait, unapproved.
+- A required check run `queued`, `requested`, `waiting`, `pending` or `in_progress`, or such a status `pending`: wait, unapproved, until CI's settlement wakes you; never poll it.
   A run waiting on an environment's approval, another App's check run, or a status left `pending` has no bound: once it outlasts its usual CI time, tell the architect and wait.
 
 - A check the base does not require holds no approval: a red one is a finding if its log shows the change breaks something, else name it in the review body.

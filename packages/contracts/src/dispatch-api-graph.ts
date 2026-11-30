@@ -52,20 +52,12 @@ export type GraphEdgeKind =
 export type IssueReferencesAnswer = Omit<IssueReferences, "links" | "linked_from"> &
   Partial<Pick<IssueReferences, "links" | "linked_from">>;
 
-/** The key that matches a node of one read of the reference graph with a node of another (a row
- *  of the references read, an edge of `GET /api/v1/references`): its ref, or its kind and id
- *  where it has no ref. */
 export function graphNodeKey(node: Pick<GraphNode, "kind" | "id" | "ref">): string {
   return node.ref ?? `${node.kind} ${node.id}`;
 }
 
-/** An issue's one-hop references as a reader shows them, each node once. */
 export interface IssueReferenceSections {
-  /** Every row of `links`, in the answer's order, each marked where its node is in `linked_from`
-   *  too: a node the issue links to and that links to the issue is shown once, here, as one that
-   *  also references the issue. */
   readonly references: readonly { readonly row: ReferenceLink; readonly alsoReferences: boolean }[];
-  /** The rows of `linked_from` whose node is not in `links`, in the answer's order. */
   readonly referencedBy: readonly ReferenceLink[];
 }
 

@@ -953,7 +953,9 @@ The harness's wrapper checks the configured `PassTimeout`; the fake preserves
 `context.DeadlineExceeded`. Pacing tests use the same clock for query durations, request gaps and
 pass deadlines, and check the exact production gaps. Settlement tests wait for a scheduling
 decision from a completed pass that matches each durable record of the pull request's subject,
-then check NATS. Filing alone precedes verify-mode publication and is not an absence witness.
+which the witness lists from the CI stream's subject state (`subjectKeys`: nats.go's `Keys` can
+leave out a key written again while it lists), then check NATS. Filing alone precedes
+verify-mode publication and is not an absence witness.
 These tests run beside the others. One deadline control keeps the real timer and stays serial.
 
 A test stays serial when it, or a helper it calls, changes something the whole test process

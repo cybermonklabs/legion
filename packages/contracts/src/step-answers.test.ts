@@ -4,9 +4,6 @@ import { answeredText, type StepRecordModels, setModelText } from "./step-answer
 
 const ENDED = "2026-11-16T09:40:00Z";
 
-// The five records the route's test writes and reads back: one with only the fields a record held
-// before the set model and the answers, one still running, and three set to the model A, one with
-// no counts, one that A answered 41 times and B 3 times, and one with no call.
 const fiveRecords: readonly StepRecordModels[] = [
   { ended_at: ENDED, set_model: "", answers: null },
   { ended_at: null, set_model: "", answers: null },

@@ -19,9 +19,7 @@ import { onTestFinished } from "bun:test";
 export type RefusedPort = {
   /** The held port, on 127.0.0.1. */
   readonly port: number;
-  /** `http://127.0.0.1:<port>`. */
   readonly origin: string;
-  /** Closes the socket, which frees the port; a second call does nothing. */
   release(): void;
 };
 
@@ -40,7 +38,6 @@ const SOCKET_SYMBOLS = {
   close: { args: [FFIType.i32], returns: FFIType.i32 },
 } as const;
 
-/** One platform's socket calls. */
 interface SocketCalls {
   /** A TCP socket no child the test starts inherits a copy of, or a negative number. */
   open(): number;
@@ -115,10 +112,8 @@ function macCalls(): SocketCalls {
   };
 }
 
-/** Opened on the first hold. */
 let calls: SocketCalls | undefined;
 
-/** This platform's socket calls; where they cannot be opened, a refusal that names the platform. */
 function socketCalls(): SocketCalls {
   try {
     if (process.platform === "linux") return linuxCalls();
@@ -132,11 +127,6 @@ function socketCalls(): SocketCalls {
   }
 }
 
-/**
- * Binds a TCP socket to 127.0.0.1 on a port the kernel chooses and never listens on it, and
- * answers that port. The caller releases it; {@link refusingOrigin} is the form that releases it
- * when the row is done.
- */
 export function holdRefusedPort(): RefusedPort {
   calls ??= socketCalls();
   const held = calls;

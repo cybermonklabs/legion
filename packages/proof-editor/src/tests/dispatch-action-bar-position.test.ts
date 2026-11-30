@@ -223,10 +223,6 @@ function makeView(coords: { from: Box; to: Box }, editor: Box = { top: 0, bottom
 console.log('\n=== dispatch-action-bar positionBar ===');
 
 await test('centers the bar on the selection, above it, on a wide viewport with room on both sides', () => {
-  // A selection from x 379-600 sitting comfortably inside a 1600px viewport —
-  // the gutter-docking branch used to place the bar at a fixed offset past
-  // the editor's right edge regardless of where the selection was; it must
-  // now land near the selection instead.
   const selection: Box = { top: 200, bottom: 220, left: 379, right: 600 };
   const view = makeView({ from: selection, to: selection });
   const bar = makeBar({ width: 120, height: 40 });
@@ -254,11 +250,6 @@ await test('centers the bar on the selection, above it, on a wide viewport with 
 });
 
 await test('never docks in the gutter even when there is ample room past where an editor edge would be', () => {
-  // Previously: spaceRight/spaceLeft measured against view.dom's rect, and a
-  // wide gap on either side triggered docking at editorRect.right/left +
-  // DOCK_GAP. The view here has no dom rect at all — if positionBar tried to
-  // read one, this would throw inside the try/catch and leave bar.style
-  // unset, which the assertions below would catch.
   const selection: Box = { top: 300, bottom: 320, left: 40, right: 90 };
   const view = makeView({ from: selection, to: selection });
   const bar = makeBar({ width: 100, height: 32 });

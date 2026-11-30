@@ -15,7 +15,6 @@ const blockSchemaOutput = resolve(
   "../../envoy/internal/dispatch/pmdoc/schema_generated.go"
 );
 const blockSchemaTypes = resolve(import.meta.dir, "../src/block-schema.generated.ts");
-// The Go copy of the dashboard's pages file, which the server's reader embeds.
 const dashboardPagesCopy = resolve(
   import.meta.dir,
   "../../envoy/internal/dispatch/text/dashboard-pages.json"

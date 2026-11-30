@@ -946,7 +946,8 @@ func TestAStaleEpisodeOutlastsFailedReadsUntilOneCompletes(t *testing.T) {
 	into := newSeen()
 	now := newClock()
 	arm := &armed{}
-	w := kvwatch.New("test cache", kv, into, kvwatch.WithNow(now.Now), kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithStreamProbeInterval(0))
+	w := kvwatch.New("test cache", kv, into, kvwatch.WithNow(now.Now), kvwatch.WithAfterFunc(arm.afterFunc()),
+		kvwatch.WithScanIdleAfterFunc(arm.idleFunc()), kvwatch.WithStreamProbeInterval(0))
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the first read's completion", w.Following)
@@ -1037,7 +1038,7 @@ func TestATimedOutReadIsReadAgainByTheWatcher(t *testing.T) {
 		now := newClock()
 		handle := scripted(kv, append([]watchStep{stallsAfter(1)}, steps...)...)
 		w := kvwatch.New("test cache", handle.handle(), into, kvwatch.WithAfterFunc(arm.afterFunc()),
-			kvwatch.WithNow(now.Now), kvwatch.WithStreamProbeInterval(0))
+			kvwatch.WithScanIdleAfterFunc(arm.idleFunc()), kvwatch.WithNow(now.Now), kvwatch.WithStreamProbeInterval(0))
 		t.Cleanup(w.Stop)
 		w.Start()
 		eventually(t, "the scan's one record", func() bool { return into.has("one") })
@@ -1119,8 +1120,9 @@ func TestAReadThatEndsEarlyCompletesNothing(t *testing.T) {
 	}
 	into := newSeen()
 	into.hold("gone-from-the-bucket")
+	arm := &armed{}
 	w := kvwatch.New("test cache", scripted(kv, endsEarly(1)).handle(), into,
-		kvwatch.WithAfterFunc((&armed{}).afterFunc()))
+		kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithScanIdleAfterFunc(arm.idleFunc()))
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the early end's error", func() bool { return w.Err() != nil })

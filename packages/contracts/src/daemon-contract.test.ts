@@ -16,10 +16,6 @@ afterAll(() => rmSync(scratch, { force: true, recursive: true }));
 const RELEASED = [46, 48, 228, 232];
 const NO_FIELD = { name: "@sjawhar/pi-legion" };
 
-/** A checkout's root under the scratch directory: `released` as the text of its
- *  `released-contracts.json`, and the files `entries` names in `contracts/` beside it, or no
- *  `contracts/` directory at all for null. Answers the directory of a plugin's source in it, the
- *  `from` a test or a linked plugin passes, and the path of `released-contracts.json`. */
 function checkout(name: string, released: unknown, entries: readonly string[] | null) {
   const root = join(scratch, name);
   const fixtures = join(root, "packages", "contracts", "fixtures", "daemon-api");
@@ -46,12 +42,9 @@ test("the manifest's field is the contract, wherever the code runs", () => {
 test("in a checkout a manifest with no field speaks L plus the count of entry fixtures", () => {
   const entries = ["20261124235959_earlier.json", "20261125010101_later-one.json"];
   expect(daemonContract(NO_FIELD, checkout("two-entries", RELEASED, entries).plugin)).toBe(234);
-  // The cutover's tree holds no entry, and so no contracts/ directory: 0 entries.
   expect(daemonContract(NO_FIELD, checkout("no-directory", RELEASED, null).plugin)).toBe(232);
 });
 
-// Only `<14-digit id>_<slug>.json` names an entry fixture. Another name in the directory is no
-// entry, and is not counted; the daemon's TestEveryEntryHasOneFixture refuses it.
 test("a name in contracts/ that is not <14-digit id>_<slug>.json is not counted", () => {
   const entries = [
     "20261125010101_probe.json",

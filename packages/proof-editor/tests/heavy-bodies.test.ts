@@ -57,7 +57,6 @@ const maxQuoteNesting = maxBlockNesting;
 /** How deeply a quote and a list alternating may nest: the two open three blocks a level. */
 const maxAlternatingNesting = Math.floor(maxBlockNesting / 3);
 
-/** `depth` list items nested by indentation, each line opening a list and its item. */
 function nestedItems(depth: number): string {
   const lines: string[] = [];
   for (let level = 0; level < depth; level++) lines.push(`${"  ".repeat(level)}- a`);
@@ -315,7 +314,6 @@ for (const [mode, proofOf] of modes) {
     for (let level = 1; level <= maxListNesting + past; level++) {
       expect(doc.textContent).toContain(`level ${level} words`);
     }
-    // The refused markers are text too, not a marker the reader never sees.
     expect(doc.textContent).toContain(`- level ${maxListNesting + 1} words`);
   });
 
@@ -329,14 +327,12 @@ for (const [mode, proofOf] of modes) {
   });
 }
 
-/** An mdast node, as much of one as the bare processor's tree is read through here. */
 type MdastNode = {
   type: string;
   value?: string;
   children?: MdastNode[];
 };
 
-/** How many nodes of type `type` stand inside one another on `node`'s deepest path. */
 function mdastDepthOf(node: MdastNode, type: string): number {
   let deepest = 0;
   for (const child of node.children ?? []) deepest = Math.max(deepest, mdastDepthOf(child, type));

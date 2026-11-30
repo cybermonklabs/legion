@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  Every role prompt that reads GitHub now forbids waiting on CI by polling: the phase workers'
+  common part, the owners' common part, the controller's part and the interactive subagent's
+  part each say no `gh run watch`, no `gh pr checks --watch` and no loop or `sleep` around a
+  `gh` read. A role reads a head's checks once, reads a check still running as running, and is
+  woken by CI's settlement. The merger's merge-queue watch stays as its step gives it. The
+  reviewer's wait for a running required check is a `WAITING` line before it writes its
+  handoff, until that settlement, no longer a bare "wait". An architect is told that nothing
+  wakes it for a pull request no issue of its tree records, so it names that pull request in its
+  `WAITING` line and reads it once at each later wake. Each check-run, run and jobs list a
+  prompt reads asks for 100 a page with `--paginate`; the reviewer's jobs read had read one
+  page of 30. The prompts also say to read many pull requests in one GraphQL query, their files
+  and diffs from a clone of the role's own, and to name the rule in the task of each subagent
+  that reads GitHub, since a subagent reads no role prompt.
+time: 2026-11-29T21:33:05Z
+custom:
+    Issue: roles-no-poll

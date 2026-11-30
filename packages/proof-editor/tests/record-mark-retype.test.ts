@@ -37,7 +37,6 @@ function marksInDoc(view: EditorView) {
   return marks;
 }
 
-/** The attributes of the first span of the record mark `markId`. */
 function markAttrs(view: EditorView, markId: string): Record<string, unknown> | undefined {
   let attrs: Record<string, unknown> | undefined;
   view.state.doc.descendants((node) => {
@@ -132,8 +131,6 @@ test("retypeMark refuses, changing nothing, a mark the document does not hold an
 
 test("a retype onto text another record's mark of the new kind covers goes through and leaves that mark whole", async () => {
   await withMarksEditor(SENTENCE, ({ view }) => {
-    // Bob's recorded comment covers "quick brown"; Alice asks about "brown" inside it, then
-    // switches her ask to a comment, a suggestion and back to an ask.
     const brown = { from: 11, to: 16 };
     const bob = comment(view, "quick brown", "bob", "", RANGE);
     const alice = createAskMark(view, brown, BY);
@@ -145,7 +142,6 @@ test("a retype onto text another record's mark of the new kind covers goes throu
     const bobs = () => marksInDoc(view).filter((mark) => mark.id === bob.id);
     expect(bobs()).toEqual(bobsSpans);
 
-    // Alice's comment over "brown" sits inside Bob's rather than cutting "brown" out of it.
     const asComment = retypeMark(view, alice.id, "comment", BY);
     if ("refused" in asComment) {
       throw new Error(`the comment retype was refused: ${asComment.refused}`);
@@ -182,7 +178,6 @@ test("removeRecordMark removes a provisional comment the unified marks system ca
   });
 });
 
-/** Every record mark on an inline node - text or an inline image - as `node:markType#id`. */
 function recordMarksOnInline(view: EditorView): string[] {
   const marks: string[] = [];
   view.state.doc.descendants((node) => {
@@ -197,7 +192,6 @@ function recordMarksOnInline(view: EditorView): string[] {
   return marks;
 }
 
-/** Where the first inline image sits in `view`'s document. */
 function imagePosition(view: EditorView): number {
   let image = -1;
   view.state.doc.descendants((node, pos) => {
@@ -208,7 +202,6 @@ function imagePosition(view: EditorView): number {
   return image;
 }
 
-/** Where the first occurrence of `word` in `view`'s document ends. */
 function wordEnd(view: EditorView, word: string): number {
   let end = -1;
   view.state.doc.descendants((node, pos) => {
@@ -254,8 +247,6 @@ test("a retype keeps a mark that starts on an inline image whole", async () => {
 
 test("a retype over an inline image another record's mark of the new kind holds leaves that mark on the image", async () => {
   await withMarksEditor("The quick ![pic](/p.png) brown fox", ({ view }) => {
-    // Bob's recorded comment covers only the image; Alice's ask over "quick [image] brown"
-    // becomes a comment over the image beside his.
     const image = imagePosition(view);
     const bob = comment(view, "\n", "bob", "", { from: image, to: image + 1 });
     const alice = createAskMark(view, { from: 5, to: wordEnd(view, "brown") }, BY);
@@ -276,20 +267,17 @@ test("retypeMark refuses a mark the document holds only on an inline image", asy
   await withMarksEditor("The quick ![pic](/p.png) brown fox", ({ view }) => {
     const image = imagePosition(view);
     const start = comment(view, "quick \n brown", BY, "", { from: 5, to: wordEnd(view, "brown") });
-    // Another reader deletes the marked text on both sides of the image: " brown", then "quick ".
     view.dispatch(view.state.tr.delete(image + 1, wordEnd(view, "brown")));
     view.dispatch(view.state.tr.delete(5, image));
     expect(recordMarksOnInline(view)).toEqual([`image:proofComment#${start.id}`]);
     expect(findRecordMark(view.state.doc, start.id)).toBeNull();
     expect(retypeMark(view, start.id, "ask", BY)).toEqual({ refused: "missing" });
     expect(recordMarksOnInline(view)).toEqual([`image:proofComment#${start.id}`]);
-    // The composer's cancel still takes the mark off the image.
     expect(removeRecordMark(view, start.id)).toBe(true);
     expect(recordMarksOnInline(view)).toEqual([]);
   });
 });
 
-/** The sentence the margin's recovery is measured on, and the words a composer is open over. */
 const PARAGRAPH = "The quick brown fox jumps over the lazy dog.";
 const QUOTE = "jumps over the lazy dog";
 
@@ -308,8 +296,6 @@ function rewriteParagraph(view: EditorView, text: string): void {
   );
 }
 
-/** Another writer deleting the whole paragraph the composer was opened in: the block that held
- *  the mark leaves the document, taking its id with it. */
 function dropParagraph(view: EditorView): void {
   view.dispatch(view.state.tr.delete(0, view.state.doc.child(0).nodeSize));
 }
@@ -364,7 +350,6 @@ test("remarkRecordMark re-marks the text the document still holds the mark on, u
     // retry carries one it has never judged.
     expect(again.markId).not.toBe(start.id);
     expect(again.quote).toBe(QUOTE);
-    // The mark it wrote is placed as the bar's own was, so a second recovery is as well placed.
     expect(again.placement).toEqual(placement);
     expect(marksInDoc(view)).toEqual([
       expect.objectContaining({ type: "proofComment", id: again.markId, ...range }),
@@ -416,7 +401,6 @@ const THREE_READINGS = "Zero the lazy dog. Alpha the lazy dog. Beta the lazy dog
 const LONG_TWO_READINGS = "Alpha the lazy dog sits here. Beta the lazy dog.";
 const LONG_THREE_READINGS = "Zero the lazy dog. Alpha the lazy dog sits here. Beta the lazy dog.";
 
-/** Where the reader's own words sit in `text`, which reads them last. */
 function lastReading(text: string): { from: number; to: number } {
   const at = text.lastIndexOf(REPEATED) + 1;
   return { from: at, to: at + REPEATED.length };
@@ -430,9 +414,6 @@ test("remarkRecordMark keeps the reader's own reading when another writer adds o
     // The cap's worth of text in front of their words, so what the placement keeps of that side
     // is text and nothing about where the block began.
     expect(placement.prefix).toHaveLength(QUOTE_CONTEXT_CHARS);
-    // Another writer's reading of the same words, in front of the reader's and inside their own
-    // block, written in the edit that took the mark: their words are the paragraph's third
-    // reading now, where they were its second.
     rewriteParagraph(view, LONG_THREE_READINGS);
     rebuildEditorState(view);
 
@@ -556,9 +537,6 @@ test("remarkRecordMark marks the one reading of a block that held the quote once
     const start = comment(view, QUOTE, BY, "", quoteRange());
     const placement = placementFor(view, quoteRange(), QUOTE);
     expect(placement.readings).toBe(1);
-    // Another writer rewrote the words in front of the reader's, which took the mark with them.
-    // The block read those words once when the reader selected them and reads them once now, so
-    // there was never another reading there to confuse this one with: it is their passage.
     rewriteParagraph(view, rewritten);
     rebuildEditorState(view);
 
@@ -625,9 +603,6 @@ test("remarkRecordMark refuses when the reader's own block reads the quote nowhe
     rewriteParagraph(view, "The swift red fox naps.");
     rebuildEditorState(view);
 
-    // The reader's own block reads those words nowhere now. Another block still does, among
-    // words the reader never read beside them, so it is a different passage: nothing is marked -
-    // and the words were not deleted either.
     expect(remarkRecordMark(view, start.id, "comment", BY, REPEATED, placement)).toEqual({
       refused: "unplaceable",
     });
@@ -639,8 +614,6 @@ test("remarkRecordMark takes the reading the whole document surrounds as the rea
   await withMarksEditor(`${PARAGRAPH}\n\n${PARAGRAPH}`, ({ view }) => {
     const start = comment(view, QUOTE, BY, "", quoteRange());
     const placement = placementFor(view, quoteRange(), QUOTE);
-    // Another writer deleted the whole paragraph the composer was opened in: the block the
-    // placement names is gone, and the one reading left reads among the reader's own words.
     dropParagraph(view);
     rebuildEditorState(view);
 
@@ -656,8 +629,6 @@ test("remarkRecordMark takes the reading the whole document surrounds as the rea
     dropParagraph(view);
     rebuildEditorState(view);
 
-    // The words read once in the document still, among other words: a sentence of someone
-    // else's that happens to quote them is not the passage the reader selected.
     expect(remarkRecordMark(view, start.id, "comment", BY, QUOTE, placement)).toEqual({
       refused: "unplaceable",
     });
@@ -699,11 +670,6 @@ test("remarkRecordMark refuses a block the reader selected whole once it reads t
       readings: 1,
       suffix: "",
     });
-    // Another writer wrote the line into a sentence and wrote it a second time. Neither reading
-    // opens its block and closes it, as the reader's words did, so neither is theirs to take:
-    // the text around their words changed, and that is what the refusal says. Before the empty
-    // sides stood for the block's edges, both readings answered them and the refusal said the
-    // two read alike with the same text around them, which they plainly do not.
     rewriteParagraph(view, "We said Ship it now. Then: Ship it now. again");
     rebuildEditorState(view);
 
@@ -721,10 +687,6 @@ test("remarkRecordMark refuses an unrelated reading elsewhere once the block the
     const placement = placementFor(view, range, QUOTE);
     expect(placement.prefix).toBe("");
     expect(placement.suffix).toBe("");
-    // Another writer deleted the block the reader selected, and the one reading left sits in
-    // the middle of someone else's sentence. Their words opened and closed a block of their
-    // own; this reading opens and closes nothing, so it is another passage, and a record moved
-    // there is what no refusal would ever tell them about.
     dropParagraph(view);
     rebuildEditorState(view);
 
@@ -793,9 +755,6 @@ test("remarkRecordMark refuses two blocks the document reads the reader's whole 
 test("remarkRecordMark marks the one place the quote reads in the document when nothing was remembered", async () => {
   await withMarksEditor(PARAGRAPH, ({ view }) => {
     const start = comment(view, QUOTE, BY, "", quoteRange());
-    // The mark is gone, the editor was rebuilt around the words it covered, and the composer
-    // kept no placement - a selection no one textblock's text reads as the quote has none. The
-    // quote the composer carries reads in exactly one place.
     dropMark(view, start.id);
     rebuildEditorState(view);
 
@@ -847,11 +806,7 @@ test("remarkRecordMark puts the mark back over a quote that runs across two bloc
     const range = acrossBlocksRange();
     expect(view.state.doc.textBetween(range.from, range.to, "\n", "\n")).toBe(ACROSS_BLOCKS);
     const start = comment(view, ACROSS_BLOCKS, BY, "", range);
-    // No one block's text reads those words, so the bar reports no placement for them and the
-    // quote is the whole of what the composer keeps.
     expect(placementOf(view.state.doc, range, ACROSS_BLOCKS)).toBeNull();
-    // The sweep took the mark while the tab was away, and the document came back as a whole new
-    // one: the words are where they were, and the editor remembers nothing about the mark.
     dropMark(view, start.id);
     rebuildEditorState(view);
 
@@ -859,7 +814,6 @@ test("remarkRecordMark puts the mark back over a quote that runs across two bloc
     if ("refused" in again) throw new Error(`the re-mark was refused: ${again.refused}`);
     expect(again.quote).toBe(ACROSS_BLOCKS);
     expect(again.placement).toBeNull();
-    // The fresh mark covers the same words, a span in each block, as the bar's own did.
     expect(marksInDoc(view)).toEqual([
       expect.objectContaining({
         type: "proofComment",
@@ -920,8 +874,6 @@ test("remarkRecordMark refuses when the words are gone, when the block reads the
   await withMarksEditor(PARAGRAPH, ({ view }) => {
     const start = comment(view, QUOTE, BY, "", quoteRange());
     const placement = placementFor(view, quoteRange(), QUOTE);
-    // The composer ended and the sentence went with it: nothing tracks the mark, and the words
-    // its quote names read nowhere in the document - not even for an id no mark ever had.
     removeRecordMark(view, start.id);
     rewriteParagraph(view, "The swift red fox naps.");
     expect(remarkRecordMark(view, start.id, "comment", BY, QUOTE, placement)).toEqual({

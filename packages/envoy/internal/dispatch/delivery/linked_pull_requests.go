@@ -42,7 +42,8 @@ import (
 // the name's 100 characters and a name that is empty, `.` or `..` once a trailing `.git` is
 // trimmed, is held where a read puts the name into a GitHub path (refs.SplitGitHubRepo).
 //
-// The number is bounded to nine digits so that the cast cannot fail on a link a person typed.
+// The number is bounded to nine digits so that the cast cannot fail on a link a person typed. The
+// pattern is pullRequestURLPattern, which LeaveLinkedHeadsUnread matches too.
 //
 // linked_pulls is materialized: it is the handful of pull requests one issue links, read once,
 // so a join of it to the heads compares each head with a stored name and number, rather than
@@ -55,7 +56,7 @@ func linkedPullRequestTerms(renames refs.Renames) string {
 		from (
 			select parsed.url, lower(parsed.part[1] || '/' || parsed.part[2]) as repo, parsed.part[3]::int as number
 			from (
-				select l.url, regexp_match(l.url, '^https://github\.com/(` + refs.GitHubOwnerPattern + `)/(` + refs.GitHubNamePattern + `)/pull/([1-9][0-9]{0,8})$') as part
+				select l.url, regexp_match(l.url, '` + pullRequestURLPattern + `') as part
 				from issue_external_links l where l.issue_key = $1
 			) parsed
 			where parsed.part is not null and parsed.part[2] not in ('.', '..')
@@ -65,6 +66,16 @@ func linkedPullRequestTerms(renames refs.Renames) string {
 		where not ` + attributionHeld(renames, "link.repo") + `
 	)`
 }
+
+// pullRequestURLPattern is a pull request's own URL as a link names it,
+// https://github.com/<owner>/<repo>/pull/<n>, with the owner and the name held to GitHub's patterns
+// (refs.GitHubOwnerPattern, refs.GitHubNamePattern) and the number to nine digits. PostgreSQL's and
+// Go's regular expressions read its text alike, so linkedPullRequestTerms matches it in SQL and
+// LeaveLinkedHeadsUnread in Go (pullRequestLink) from one text. Each caller decides about case:
+// linkedPullRequestTerms matches a link as written, and LeaveLinkedHeadsUnread matches it
+// lowercased, as the attribution compares a link (attributionCandidates). A name of `.` or `..`
+// matches it and is no repository; each caller refuses those two names.
+const pullRequestURLPattern = `^https://github\.com/(` + refs.GitHubOwnerPattern + `)/(` + refs.GitHubNamePattern + `)/pull/([1-9][0-9]{0,8})$`
 
 // linkedHeadJoin joins each linked_pulls row, l, to the stored head row of the pull request it
 // names, h: the same number in the same repository, compared without case, since a row written

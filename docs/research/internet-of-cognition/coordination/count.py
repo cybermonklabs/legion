@@ -332,20 +332,20 @@ def main():
 
     # ---- one pass over the whole feed, ascending by id
     # each author map holds (kind, id), over rows written before `to`
-    rec_author = {}     # record uuid -> its author
-    art_author = {}     # "<KEY>/<slug>" -> the first author of its first version
-    issue_author = {}   # issue key -> its creator
-    held = set()        # issue keys with an issue.created row written before `to`
-    parent_at = {}      # issue key -> its parent at `to`
-    rows = []           # the window's comments and messages of the project
-    handoffs = []       # the window's handoff.recorded rows: event id, handoff id, issue, actor
-    types = Counter()   # every event type the project wrote inside the window
-    reviews = Counter() # each review of a document, by document name and the actor's kind
-    verdicts = Counter()# each recorded check result, by the role named and the actor's kind
+    rec_author = {}
+    art_author = {}
+    issue_author = {}
+    held = set()
+    parent_at = {}
+    rows = []
+    handoffs = []
+    types = Counter()
+    reviews = Counter()
+    verdicts = Counter()
     extra = {t: [] for t in ("message.answered", "ask.opened", "ask.answered", "ask.resolved", "ask.edited")}
-    doc_versions = {}   # (artifact id, number) -> the window's artifact.version row of a document
+    doc_versions = {}
     file_versions = Counter()
-    doc_created = {}    # (artifact id, 1) -> the window's artifact.created row of a document
+    doc_created = {}
     file_created = Counter()
     first_id = last_id = None
     events = 0
@@ -488,7 +488,7 @@ def main():
 
     # ---- the trees, by walking child_of to the root as it stood at the window's end
     roots = {}
-    visited = set()     # every issue a walk passed through, held or not
+    visited = set()
 
     def root_of(key):
         seen = set()

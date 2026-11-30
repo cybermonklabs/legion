@@ -66,7 +66,6 @@ type Mutual<Written, Declared> = [Written] extends [Declared]
     : false
   : false;
 
-/** Each owned name against the shape the document declares for it. */
 type OwnedAgreements = {
   [Name in SplitOwnedSchemaName]: Mutual<
     z.output<(typeof OWNED_SCHEMAS)[Name]>,
@@ -74,8 +73,6 @@ type OwnedAgreements = {
   >;
 };
 
-/** The assertion. A name whose two readings have drifted makes its property `false`, which this
- *  constraint refuses with the name in the error. */
 type EveryOwnedNameAgrees<Agreements extends Record<SplitOwnedSchemaName, true>> = Agreements;
 
 export type OwnedNamesAgreeWithTheDocument = EveryOwnedNameAgrees<OwnedAgreements>;

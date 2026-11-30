@@ -33,7 +33,6 @@ const word = z.string().min(1);
 const words = z.array(word);
 const valuesByKeyPath = z.record(word, words);
 
-/** What one entry changes of one answer, as `EntryFixture` says. */
 const AnswerChange = z.strictObject({
   answer: word,
   change: z.enum(["add", "remove"]).optional(),
@@ -44,7 +43,6 @@ const AnswerChange = z.strictObject({
   removeValues: valuesByKeyPath.optional(),
 });
 
-/** What one entry changes of one route a plugin calls, as `EntryFixture` says. */
 const RouteChange = z.strictObject({
   route: word,
   change: z.enum(["add", "remove"]).optional(),
@@ -52,7 +50,6 @@ const RouteChange = z.strictObject({
   removeFieldPaths: words.optional(),
 });
 
-/** One row an entry adds to `answers.json`, as `EntryFixture` says. */
 const EntryAnswerRow = z.strictObject({
   id: word,
   routes: words,
@@ -106,14 +103,12 @@ export interface ContractShape {
   readonly domains: Readonly<Record<string, readonly string[]>>;
 }
 
-/** One record of `request-shapes.json`: the field paths one contract's plugin sends one route. */
 export interface RequestShape {
   readonly contract: number;
   readonly route: string;
   readonly fieldPaths: readonly string[];
 }
 
-/** One row of `answers.json` (`internal/api`'s `Answer`). */
 export interface AnswerRow {
   readonly id: string;
   readonly routes: readonly string[];
@@ -162,25 +157,16 @@ function sorted(list: Iterable<string>): string[] {
   return [...list].sort(byString);
 }
 
-/** The words `list` holds twice, sorted: a fixture names each key path, value or route once. */
 function repeated(list: readonly string[]): string[] {
   return sorted(new Set(list.filter((item, at) => list.indexOf(item) !== at)));
 }
 
-/** A mutable record of one answer, while the entries are applied to it. */
 interface AnswerRecord {
   noBody: boolean;
   keyPaths: Set<string>;
   domains: Map<string, Set<string>>;
 }
 
-/**
- * The record of each entry's number, in the order of `entries`: `base`, the record of the contract
- * before the first of them, with the fixture of each entry up to that one applied in turn. It
- * throws on a fixture that breaks the condition of one of its operations, naming the entry and the
- * operation, and on one that says something no operation can mean (an added answer that names no
- * `noBody`, a removed one that names a key path, an answer or a route named twice).
- */
 export function composeEntries(
   base: ContractRecords,
   entries: readonly NumberedEntry[]
@@ -239,7 +225,6 @@ export function composeEntries(
   return composed;
 }
 
-/** `entry`'s answers applied to `answers`, each condition read against the record before it. */
 function applyAnswers(
   entry: NumberedEntry,
   answers: Map<string, AnswerRecord>,
@@ -353,7 +338,6 @@ function applyAnswers(
   }
 }
 
-/** `entry`'s routes applied to `routes`, each condition read against the record before it. */
 function applyRoutes(
   entry: NumberedEntry,
   routes: Map<string, Set<string>>,
@@ -410,7 +394,6 @@ function applyRoutes(
   }
 }
 
-/** `rows` with `entry`'s rows of `answers.json` added, each arriving at the entry's number. */
 function withAnswerRows(
   entry: NumberedEntry,
   rows: readonly AnswerRow[],
@@ -503,7 +486,6 @@ function withEnumeratedRows(
   return after;
 }
 
-/** One entry fixture of a directory, by its name, with its id and slug. */
 export interface EntryFixtureFile {
   readonly name: string;
   readonly id: string;
@@ -511,9 +493,6 @@ export interface EntryFixtureFile {
   readonly fixture: EntryFixture;
 }
 
-/** Every entry fixture of `dir`, in id order, each parsed with `EntryFixture`; none where `dir`
- *  is absent, as it is in a tree that holds no entry. `only` says whether the directory holds
- *  entry fixtures and nothing else, so another file of it is refused. */
 export function entryFixtures(dir: string, only: boolean): EntryFixtureFile[] {
   if (!existsSync(dir)) return [];
   const files: EntryFixtureFile[] = [];
@@ -537,29 +516,16 @@ export function entryFixtures(dir: string, only: boolean): EntryFixtureFile[] {
   return files;
 }
 
-/** The records of the build this checkout is, by `daemonApiRecords`. */
 export interface DaemonApiRecords {
-  /** L, the greatest number of `released-contracts.json`. */
   readonly last: number;
-  /** The build's own number, L plus its count of entries. */
   readonly contract: number;
-  /** Each entry, in id order, with its number. */
   readonly entries: readonly { readonly name: string; readonly number: number }[];
-  /** Every record of `contract-shapes.json`, then the record of each answer at each entry's
-   *  number. */
   readonly records: readonly ContractShape[];
-  /** Every record of `request-shapes.json`, then the record of each route at each entry's
-   *  number. */
   readonly requests: readonly RequestShape[];
-  /** The rows of `answers.json`, then each entry's. */
   readonly answers: readonly AnswerRow[];
-  /** The rows of `enumerated-fields.json`, then each entry's. */
   readonly enumeratedFields: readonly EnumeratedFieldRow[];
 }
 
-/** The records of the build whose daemon API fixtures are `fixtureDir`
- *  (`fixtures/daemon-api`): the frozen records, and those its entry fixtures compose over L's,
- *  ranked by id. */
 export function daemonApiRecords(fixtureDir: string): DaemonApiRecords {
   const read = (name: string): unknown =>
     JSON.parse(readFileSync(path.join(fixtureDir, name), "utf8"));

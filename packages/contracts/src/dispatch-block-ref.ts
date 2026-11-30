@@ -112,12 +112,6 @@ export const DISPATCH_BLOCK_ID_ENCODINGS: readonly { id: string; encoded: string
   { id: "📊", encoded: "%F0%9F%93%8A" },
 ];
 
-/**
- * A block reference as `parseCanonicalBlockReference` reads it: the block's document - `issue`
- * and the document's slug `document` (`spec` for the issue's primary document), or `project` and
- * its document's slug - the block id `block`, decoded, and the pinned version's decimal digits
- * `pin`, when the reference is pinned.
- */
 export interface DispatchBlockReference {
   readonly issue?: string;
   readonly project?: string;

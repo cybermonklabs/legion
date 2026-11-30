@@ -110,7 +110,7 @@ nothing after it is yours (`skill://legion-architect/references/acceptance.md`, 
 - Send the controller a child serving no criterion of the root and a need for admission slots.
   Two trees changing the same code: mention the other tree's architect on its issue (`skill://legion-worker/references/findings.md`).
 
-- Carry a clear defect another role writes to you in this tree, in an open pull request or a child.
+- Carry a clear defect another role writes to you in this tree, in its own pull request from `main`, or in a child.
 
 - An action on an agent is the controller's: ask it in a `dispatch comment` on that agent's issue mentioning its role, never by `envoy_publish`.
 

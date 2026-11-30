@@ -1,8 +1,4 @@
-import {
-  type DispatchWriting,
-  type DispatchWritingBox,
-  dispatchWritingBox,
-} from "@legion/contracts";
+import type { DispatchWriting, DispatchWritingBox } from "@legion/contracts";
 
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { REF_PICKER_WORDS } from "../web/src/features/refs/ref-picker";
@@ -29,7 +25,14 @@ import { replyRowId } from "./inbox-threads";
 import { expectIssuePageDrawn, focusRow } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { openedRecord, recordBox, recordEntry, threadsPath } from "./issue-page-threads";
-import { commentField, pickerRows, pickReference, refPicker } from "./ref-picker";
+import {
+  commentField,
+  expectPickerArrowWalk,
+  highlightedRow,
+  pickerRows,
+  pickReference,
+  refPicker,
+} from "./ref-picker";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 import {
@@ -39,7 +42,7 @@ import {
   DOOR_ROWS,
   expectDeliveryClaim,
   expectDescription,
-  expectIssueRows,
+  expectOffIssuePerson,
   expectSend,
   heldRow,
   heldRows,
@@ -48,6 +51,8 @@ import {
   OFF_ISSUE_PERSON,
   QUERY,
   rowsOfBox,
+  SCROLL_QUERY,
+  SCROLL_ROWS,
   SESSION,
   SESSION_MENTION,
   type SendBox,
@@ -64,9 +69,8 @@ import {
  * the list gains with no way to drive it fails a row of its own and a driver for a box the list
  * no longer holds fails every row. In each box the three doors open over the same rows in each
  * door's own order, the words of a list with no rows are the same, and Enter takes the
- * highlighted row and the pick lands at the caret with the words after it untouched. Which
- * people a box lists is the one thing its own row decides (`issueRows`), and each box is held to
- * its row's answer.
+ * highlighted row and the pick lands at the caret with the words after it untouched.
+ * Each box can find a person outside the issue.
  *
  * The check that delivery is unchanged is held in the same rows: each box whose write delivers is
  * sent through its own send control, which its driver hands to `expectRow`, and the fake Envoy
@@ -88,10 +92,10 @@ import {
 
 test.setTimeout(120_000);
 
-/** The people the box lists and what it does with a picked party, which are what its own row of
- *  the list decides, and its description where its page holds it to words of its own. A row whose
- *  write delivers takes `send`, the box's own send control, and is sent through it
- *  (`expectDeliveryClaim`). */
+/** What the box's own row of the list decides - what it does with a picked party, and its
+ *  description where its page holds it to words of its own - and that it finds a person on no
+ *  issue, as every box does. A row whose write delivers takes `send`, the box's own send control,
+ *  and is sent through it (`expectDeliveryClaim`). */
 async function expectRow(
   page: Page,
   field: Locator,
@@ -100,7 +104,7 @@ async function expectRow(
   send?: SendBox
 ): Promise<void> {
   await expectDescription(page, field, box, write);
-  await expectIssueRows(field, dispatchWritingBox(box, write).issueRows);
+  await expectOffIssuePerson(field);
   await expectDeliveryClaim(field, box, write, send);
 }
 
@@ -195,8 +199,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const field = row.getByRole("textbox", { name: "Comment" });
       await expect(field).toBeVisible();
       await walkBox(field, world);
-      // With no issue picked the write is a message to the session, which names no issue and so
-      // lists everyone who has signed in.
+      // With no issue picked the write is a message to the session, which names no issue.
       await expectRow(page, field, "agents-row-composer", "agent-message");
       await row.getByRole("button", { name: "Choose issue" }).click();
       // The issue pick is the shared list (`components/MultiSelect.tsx`): its options read as the
@@ -261,8 +264,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       // itself is handed the `ask-answer` row (`AskCard.tsx`, `writing={dispatchWritingBox(
       // "ask-answer", "ask-answer")}`), so that row's claim is the one its party list draws.
       await expectRow(page, field, "ask-answer", "ask-answer");
-      // The `ask-back` row's own people, which the same field draws under that write.
-      await expectIssueRows(field, dispatchWritingBox("ask-answer", "ask-back").issueRows);
       // And that row's `delivers`, which no state of the field draws, is driven instead: a
       // question back with a party picked in it is a comment on the ask, so the party is told,
       // and the fake listener takes one frame for it carrying the body the reader wrote.
@@ -421,39 +422,35 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await keyboardOnly(editor);
       await page.keyboard.press("Control+End");
       await page.keyboard.press("Enter");
+      await page.keyboard.type(SCROLL_QUERY);
+      await expectPickerArrowWalk(editor, SCROLL_ROWS);
+      await clearLine();
       for (const door of ["[[", "@", "#"] as const) {
         await page.keyboard.type(`${door}${QUERY}`);
-        await expect
-          .poll(() => pickerRows(list), { message: `the ${door} door's rows` })
-          .toEqual(DOOR_ROWS[door]);
+        if (door === "#") {
+          // This live document can index the search words just typed into its body. The
+          // matching title still comes first, and every row must be an issue.
+          await expect.poll(async () => (await pickerRows(list))[0]).toBe(DOOR_ROWS[door][0]);
+          expect((await pickerRows(list)).every((row) => row.startsWith("Issues: "))).toBe(true);
+        } else {
+          await expect
+            .poll(() => pickerRows(list), { message: `the ${door} door's rows` })
+            .toEqual(DOOR_ROWS[door]);
+        }
         await clearLine();
       }
-      // The editor stores what is typed in it, and the search reads the stored text, so a query
-      // typed here comes back naming this document and its issue once the draft is stored. The
-      // empty state the other boxes show for a query nothing answers is a race in this box (CI
-      // run 44453148990 drew this document's row for `[[zzqqxx`), so the box holds no such probe,
-      // and its people rule is held on the rows the picker draws after the search has answered.
-      // The document belongs to an issue, so the picker offers that issue's people alone.
-      const searched = page.waitForResponse((response) => {
-        const url = new URL(response.url());
-        return (
-          url.pathname === "/api/v1/search/results" &&
-          url.searchParams.get("q") === OFF_ISSUE_PERSON
-        );
-      });
       await page.keyboard.type(`@${OFF_ISSUE_PERSON}`);
-      await searched;
-      // The rule is read from a list that is open: with no list there are no rows to read.
-      await expect(list).toBeVisible();
-      await expect(list.getByTestId("ref-picker-loading")).toHaveCount(0);
-      expect((await pickerRows(list)).filter((row) => row.startsWith("People:"))).toEqual([]);
+      await expect(
+        list.locator('[data-ref-kind="person"]').filter({ hasText: OFF_ISSUE_PERSON })
+      ).toBeVisible();
       await clearLine();
 
       // The pick lands at the caret, written through the editor's own transaction.
       await page.keyboard.type(" then deploy");
       await page.keyboard.press("Home");
       await page.keyboard.type(`Ship after #${QUERY}`);
-      await expect.poll(() => pickerRows(list)).toEqual(DOOR_ROWS["#"]);
+      await expect.poll(async () => (await pickerRows(list))[0]).toBe(DOOR_ROWS["#"][0]);
+      await expect(highlightedRow(list)).toContainText(world.target);
       await page.keyboard.press("Enter");
       const written = `Ship after dispatch://${world.target} then deploy`;
       await expect
@@ -617,10 +614,10 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
     },
   },
   // A priority belongs to no issue, so its box is on the priority's own page rather than the
-  // world's host, and lists everyone who has signed in. The description is drawn in the documents'
-  // editor (`PriorityDescription`), which hosts the picker as a document's body does, so the box
-  // is driven by the keyboard as that body is, and its pick is read in the priority's stored
-  // description. An unwritten description reads as the prompt above the empty editor.
+  // world's host. The description is drawn in the documents' editor (`PriorityDescription`),
+  // which hosts the picker as a document's body does, so the box is driven by the keyboard as
+  // that body is, and its pick is read in the priority's stored description. An unwritten
+  // description reads as the prompt above the empty editor.
   "priority-description": {
     drive: async (page, world) => {
       const priority = await createPriority({ owner: "alice", title: "Keep one build" });
@@ -637,6 +634,9 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       };
       await editor.click();
       await keyboardOnly(editor);
+      await page.keyboard.type(SCROLL_QUERY);
+      await expectPickerArrowWalk(editor, SCROLL_ROWS);
+      await clearLine();
       for (const door of ["[[", "@", "#"] as const) {
         await page.keyboard.type(`${door}${QUERY}`);
         await expect
@@ -649,11 +649,11 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await page.keyboard.type(`[[${NO_MATCH}`);
       await expect(list.getByTestId("ref-picker-empty")).toHaveText(REF_PICKER_WORDS.empty);
       await clearLine();
-      // The box writes on no issue, so the picker lists everyone who has signed in.
+      // A person on no issue is found here, as in every box.
       await page.keyboard.type(`@${OFF_ISSUE_PERSON}`);
       await expect(
-        list.getByRole("option", { name: new RegExp(`^${OFF_ISSUE_PERSON}$`) }),
-        "a box that writes on no issue lists everyone signed in"
+        list.locator('[data-ref-kind="person"]').filter({ hasText: OFF_ISSUE_PERSON }),
+        "the box finds a person on no issue"
       ).toBeVisible();
       await clearLine();
 
@@ -663,6 +663,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await page.keyboard.press("Home");
       await page.keyboard.type(`Ship after #${QUERY}`);
       await expect.poll(() => pickerRows(list)).toEqual(DOOR_ROWS["#"]);
+      await expect(highlightedRow(list)).toContainText(world.target);
       await page.keyboard.press("Enter");
       const written = `Ship after dispatch://${world.target} then deploy`;
       await expect
@@ -723,10 +724,9 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
 
 for (const box of coveredBoxes()) {
   // SLOW(>=2s): each row seeds the world - a project, two issues, a document, a live session and
-  // the threads its box answers - loads the page its box is on, and opens the picker seven times,
-  // each open its own read of the registry, the issue's people and the search route; a box whose
-  // write delivers then sends once and waits for the fake listener's frame.
-  test(`${box}: three doors over the same rows, the same words and a pick at the caret`, async ({
+  // the threads its box answers - loads the page its box is on, and checks the rows each
+  // trigger offers. A box whose write delivers then sends once and waits for the listener.
+  test(`${box}: each trigger offers its own kinds and writes the pick at the caret`, async ({
     browser,
   }) => {
     // Both directions at once: a covered box with no driver fails here, and a driver for a box

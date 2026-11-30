@@ -31,12 +31,6 @@ const ALLOWED_ELEMENTS: ReadonlySet<string> = new Set([
   "style",
 ]);
 
-/**
- * Turns the markup `renderMermaidMarkup` (`@legion/proof-editor/mermaid-render`) returns into an
- * `<svg>` of `document`, sanitized by `sanitizeMermaidSvg` rather than by upstream's private
- * `sanitizeSvg`, with the editor's accessible name. Markup that is not an SVG document throws
- * `Error("Invalid SVG output")`.
- */
 export function mermaidSvgElement(markup: string, document: Document): SVGSVGElement {
   const svg = sanitizeMermaidSvg(markup, document);
   svg.setAttribute("role", "img");

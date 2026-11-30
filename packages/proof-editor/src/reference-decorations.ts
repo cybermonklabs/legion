@@ -277,8 +277,6 @@ function allCandidates(doc: ProseMirrorNode, references: EditorReferences): Deco
   return DecorationSet.create(doc, candidatesBetween(doc, 0, doc.content.size, references));
 }
 
-/** The ranges of the document after `transaction` that its steps wrote: replaced content and the
- *  text a mark step changed. `undefined` when a step's reach is unknown, which re-reads it all. */
 function changedRanges(transaction: Transaction): Array<[number, number]> | undefined {
   const ranges: Array<[number, number]> = [];
   for (const [index, step] of transaction.steps.entries()) {
@@ -296,8 +294,6 @@ function changedRanges(transaction: Transaction): Array<[number, number]> | unde
   return ranges;
 }
 
-/** The distinct references `candidates` name, sorted by key and a key's plain candidate before
- *  its mention (`EditorReferences.onKeys`); `previous` while it names the same ones. */
 function candidateKeys(
   candidates: DecorationSet,
   previous: readonly OfferedReference[]

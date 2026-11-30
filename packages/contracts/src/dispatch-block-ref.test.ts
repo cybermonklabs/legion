@@ -44,8 +44,6 @@ test("a long id is encoded byte for byte and decodes back whole", () => {
   expect(parseBlockFragment(`${encoded}@v3`)).toEqual({ block: longLatin1, pin: "3" });
 });
 
-/** A block id as each of its code points' own UTF-8 bytes write it, the rule `encodeBlockId`
- *  holds to: every byte percent-encoded in upper-case hex save an ASCII letter, digit or `-`. */
 function encodedByCodePoint(id: string): string {
   const encoder = new TextEncoder();
   let encoded = "";
@@ -109,7 +107,6 @@ test.each([
   expect(decodeBlockId(encoded)).toBe(want);
 });
 
-// The `#b-` fragments of DISPATCH_TEXT_REFERENCES' block references, after the `b-`.
 test.each([
   ["ship-it", { block: "ship-it" }],
   ["d%C3%A9cision%3A1", { block: "décision:1" }],
@@ -153,8 +150,6 @@ test("the Go encoder's table is the same table", async () => {
 
 test.each([...DISPATCH_BLOCK_POINTER_VALUES])("decides block[] value %p", (row) => {
   if (row.attribute !== undefined) {
-    // A row of an attribute's own rule holds a well-formed value, which that attribute takes or
-    // refuses with the row's problem.
     const pointers = parseBlockPointerValue(row.value);
     expect(pointers).toBeDefined();
     const problem = parentProblem(row.attribute, pointers ?? []);

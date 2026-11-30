@@ -82,7 +82,6 @@ function resolve(
   });
 }
 
-/** Each drawn title as its link target and its words, in document order. */
 function titles(view: EditorView): Array<{ href: string | undefined; text: string }> {
   return Array.from(view.dom.querySelectorAll<HTMLElement>("a.dispatch-reference"), (link) => ({
     href: link.dataset.dispatchHref,
@@ -90,7 +89,6 @@ function titles(view: EditorView): Array<{ href: string | undefined; text: strin
   }));
 }
 
-/** The stored text each drawn title hides, in document order. */
 function hidden(view: EditorView): string[] {
   return Array.from(
     view.dom.querySelectorAll(".dispatch-reference-text"),
@@ -460,8 +458,6 @@ test("an edit re-reads the text it touched and nothing else", async () => {
     handle.setReferences(host.references);
     expect(host.reads).toEqual(["See CORE-1 here.", "Second paragraph"]);
     resolve(handle, host, { "CORE-1": CORE_1, "CORE-2": null });
-    // Fresh targets say nothing new about the text, and a selection away from every reference
-    // changes nothing at all: neither reads the document again.
     select(view, 14);
     expect(host.reads).toHaveLength(2);
 

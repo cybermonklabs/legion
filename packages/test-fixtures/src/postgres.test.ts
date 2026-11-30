@@ -59,7 +59,6 @@ describe.skipIf(withoutServer)("ownDatabase on the server LEGION_TEST_PG_DSN nam
     } finally {
       await client.close();
     }
-    // The drop is the one that ends a client the test left open: it drops with force.
     const left = new SQL(database.url);
     await left`select 1`;
     await database.drop();

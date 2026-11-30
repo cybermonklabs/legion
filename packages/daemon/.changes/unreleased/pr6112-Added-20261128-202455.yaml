@@ -17,4 +17,4 @@ body: |-
     no `register_plan` calls these pieces yet.
 time: 2026-11-28T20:24:55Z
 custom:
-    Issue: INFRA-4117
+    Issue: pr6112

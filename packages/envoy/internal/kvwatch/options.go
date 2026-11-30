@@ -17,6 +17,51 @@ func WithLogger(log *slog.Logger) Option {
 	return func(w *Watcher) { w.log = log }
 }
 
+// WithKeys watches only the keys matching keys, a KV key pattern whose `*` matches one token and
+// `>` the rest, in place of every key of the bucket (jetstream.AllKeys). Every read and every
+// record this package's docs name is then one of those keys alone: a read delivers each of them the
+// bucket holds, its completion removes from the cache what it did not find among them, and no other
+// key reaches the cache. Dispatch's watch of the CI verify requests watches their keys alone
+// (cistore.VerifyWatch).
+func WithKeys(keys string) Option {
+	return func(w *Watcher) { w.keys = keys }
+}
+
+// Backoff is a wait that grows with each try: First before the first, doubled at each try after
+// it, and never more than Max.
+type Backoff struct {
+	First, Max time.Duration
+}
+
+// Wait is how long to wait before try n, counting from 0.
+func (b Backoff) Wait(n int) time.Duration {
+	wait := b.First
+	for ; n > 0 && wait < b.Max; n-- {
+		wait *= 2
+	}
+	return min(wait, b.Max)
+}
+
+// WithRereadBackoff has every re-read the watcher arms wait by backoff, in place of the fixed
+// rereadDelay (and of no wait at all for a bucket a read of its stream found recreated): the n-th
+// re-read armed since the last read that completed waits backoff.Wait(n). Each re-read of a watcher
+// is a new watch of the bucket's last message on each key, which the server serves by walking the
+// stream from the oldest matching message, so a re-read that keeps failing -- a scan that keeps
+// timing out, a stream that answers a watch's create and not its completion check -- would walk it
+// every few seconds for as long as the failure lasts. A read that completes starts the backoff
+// again. While a re-read of a copy that does not follow its bucket waits, the watcher keeps no
+// subscription (retire), so nats.go makes no consumer for it in that wait. That holds only while a
+// stalled read is retired before nats.go's first check of its consumer's heartbeats, so this option
+// also sets the scan idle timeout, to BackoffScanIdleTimeout. Without this option a watcher
+// re-reads at the fixed delays, and keeps the read it is to re-read running until the re-read
+// replaces it, as the listener's caches do.
+func WithRereadBackoff(backoff Backoff) Option {
+	return func(w *Watcher) {
+		w.rereadBackoff = backoff
+		w.scanIdle = BackoffScanIdleTimeout
+	}
+}
+
 // Timer is a pending wait an AfterFunc armed, which a repair that worked, or a read that made the
 // wait moot, stops. *time.Timer is one.
 type Timer interface{ Stop() bool }
@@ -26,13 +71,23 @@ type AfterFunc func(d time.Duration, f func()) Timer
 
 // WithAfterFunc sets how the watcher arms its waits, time.AfterFunc by default: the unrepairedDelay
 // wait for a repair, the wait before a bucket is read again (rereadDelay after a timed-out scan or
-// a re-read that failed to start, none after a recreate a stream read found), the wait before a
+// a re-read that failed to start, none after a recreate a stream read found, or the re-read
+// backoff's wait in place of either: WithRereadBackoff), the wait before a
 // scheduled read (WithScheduledRead), the wait before the next stream probe, and a read's scan idle
-// wait (the idle timeout, ScanIdleTimeout by default, and what remains of it when it is armed
-// again: idleExpired). The production waits are a minute and seconds, so a test hands in its own,
-// keeps each callback and fires it itself rather than sleeping for it.
+// wait (the idle timeout, ScanIdleTimeout by default and BackoffScanIdleTimeout with a re-read
+// backoff, and what remains of it when it is armed again: idleExpired) unless WithScanIdleAfterFunc
+// arms that one. The production waits are a minute and seconds, so a test hands in its own, keeps
+// each callback and fires it itself rather than sleeping for it.
 func WithAfterFunc(after AfterFunc) Option {
 	return func(w *Watcher) { w.after = after }
+}
+
+// WithScanIdleAfterFunc sets how the watcher arms a read's scan idle wait, in place of the AfterFunc
+// that arms its other waits (WithAfterFunc). It is how a test finds that wait: a fake takes the idle
+// waits through this hook and every other wait through WithAfterFunc, so it tells them apart by what
+// armed them, never by their duration or their order, which the other waits can share.
+func WithScanIdleAfterFunc(after AfterFunc) Option {
+	return func(w *Watcher) { w.idleAfter = after }
 }
 
 // WithNow sets the clock the stale episode (Servable), the age of the latest stream confirmation
@@ -74,8 +129,9 @@ func WithScheduledRead(interval time.Duration) Option {
 	return func(w *Watcher) { w.scheduledInterval = interval }
 }
 
-// WithStaleBound sets the longest stale episode served, in place of the 2-minute default, for
-// tests. A stream with a MaxAge still caps it at half that MaxAge.
+// WithStaleBound sets the longest stale episode served, in place of the 2-minute default: for tests,
+// and for a copy that is safe to follow a bucket unconfirmed for longer (cistore.VerifyWatch). A
+// stream with a MaxAge still caps it at half that MaxAge.
 func WithStaleBound(bound time.Duration) Option {
 	return func(w *Watcher) { w.staleBound = bound }
 }

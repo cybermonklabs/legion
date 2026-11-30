@@ -87,7 +87,6 @@ export interface AgentLiveView {
   /** The session's id, a UUID. */
   readonly session_id: string;
 }
-/** One view a live socket subscription shows. */
 export type LiveView = DeliveryLiveView | EventsLiveView | AgentLiveView;
 
 /** An events view's resume: the decimal id of the last event the page applied. */
@@ -95,7 +94,6 @@ export interface EventsLiveResume {
   readonly since: string;
 }
 
-/** A subscribe frame for a view of type `V`, whose resume is an `R`. */
 interface LiveSubscribeTo<V extends LiveView, R> {
   readonly type: "subscribe";
   /** The page's own id for this subscription, echoed on every frame for it. */
@@ -189,7 +187,6 @@ export interface LiveEventsStart {
    *  replaced), which start at the head and replay nothing the page missed. */
   readonly replay_complete: boolean;
 }
-/** One event of the feed. */
 export interface LiveEventFrame {
   readonly type: "event";
   readonly sub: string;

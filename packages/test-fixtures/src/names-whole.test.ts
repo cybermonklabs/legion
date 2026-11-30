@@ -22,8 +22,6 @@ test("a name that begins or ends with punctuation is bounded by that punctuation
   expect(namesWhole("keep --issues", "--issue")).toBe(false);
 });
 
-// A name is matched as its own text: a character a pattern reads as syntax is escaped first, so a
-// name holding one is found only where the text holds that character.
 test("a | in a name matches only a |, never a choice between two names", () => {
   expect(namesWhole("pass|fail only", "pass|fail")).toBe(true);
   expect(namesWhole("pass only", "pass|fail")).toBe(false);

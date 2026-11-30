@@ -22,8 +22,8 @@ var pidLine = regexp.MustCompile(`^sessionworker: pid=(\d+)$`)
 type child struct {
 	name        string
 	cmd         *exec.Cmd
-	pid         int // the pid exec reported
-	reportedPID int // the pid the process printed
+	pid         int
+	reportedPID int
 	drained     chan struct{}
 	once        sync.Once
 }

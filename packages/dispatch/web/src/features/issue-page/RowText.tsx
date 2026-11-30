@@ -530,7 +530,7 @@ function DrawnText({
 }): ReactNode {
   const box = useRef<HTMLDivElement>(null);
   // What the reading's words cite, read from the reading itself: a block's stored text is an
-  // excerpt, or plain words with its references left out (`TreeNode.text`).
+  // excerpt, or plain words with its link targets left out (`TreeNode.text`).
   const words = useMemo(() => wordsOf(tree), [tree]);
   const issue = source?.issue;
   const { ambiguous, deleted, drawn, edited, issues, names, reads } = useRowNames(words, issue);

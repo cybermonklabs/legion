@@ -15,7 +15,6 @@ describe("goBlankPattern", () => {
   // (packages/envoy/internal/dispatch/text/whitespace_fixture_test.go).
   test("calls blank exactly the scalars the committed list holds", () => {
     const listed = new Set(goUnicodeIsSpace.scalars.map((written) => Number.parseInt(written, 16)));
-    // A code point written twice would make the list shorter than it reads.
     expect(listed.size).toBe(goUnicodeIsSpace.scalars.length);
 
     const blankNotListed: number[] = [];

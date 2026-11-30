@@ -1,12 +1,6 @@
 import { z } from "zod";
 import { ActorOriginSchema, ActorSchema } from "./dispatch-api-core";
 
-/**
- * The shapes several payload families share: what a write moved in the reference graph, whose
- * Replies count it moved, and the block a reply answers. Each is one schema, and each family
- * spreads its fields into its own payload rather than re-typing them.
- */
-
 export const changedReferenceFields = {
   kind: z.enum(["issue", "ask", "artifact", "block"]),
   id: z.string(),

@@ -21,7 +21,6 @@
 
 import { appendFileSync } from "node:fs";
 
-/** Where the preload (`./timer-record-preload`) appends the record, one JSON line a step. */
 export const TIMER_RECORD_FILE = "LEGION_TIMER_RECORD_FILE";
 /** The roots of the program's own code, for the preload: absolute directories, `:`-separated. */
 export const TIMER_RECORD_ROOTS = "LEGION_TIMER_RECORD_ROOTS";
@@ -32,7 +31,6 @@ export const TIMER_RECORD_ROOTS = "LEGION_TIMER_RECORD_ROOTS";
  *  write one. The period sets how soon a wait for a stamp ends, never a verdict. */
 export const TIMER_RECORD_ALIVE_MS = 100;
 
-/** The timer calls the record wraps. */
 const WRAPPED_APIS = ["setTimeout", "setInterval", "Bun.sleep", "AbortSignal.timeout"] as const;
 type WrappedApi = (typeof WRAPPED_APIS)[number];
 /** The ways to a timer the canary goes, by the names it reports them: each wrapped call, and
@@ -55,20 +53,15 @@ export type TimerStep =
   | { readonly alive: number; readonly canary: readonly TimerApi[] }
   | { readonly mark: string };
 
-/** A timer of the record that was armed and fired between two steps of a record it shares. */
 export interface TimerOnTheWay {
   readonly delayMs: number;
   readonly from: string;
 }
 
-/** True while `probeCanary` calls the timer API: a wrap that sees a call then notes it as seen
- *  rather than recording a timer. */
 let canaryCalling = false;
 const canarySeen = new Set<WrappedApi>();
-/** `node:timers/promises`, once the preload's writer has loaded it after the wrap. */
 let timersPromises: { readonly setTimeout: (ms: number) => Promise<unknown> } | undefined;
 
-/** Runs `call` as a canary, and returns the wrapped calls whose wrap saw it. */
 function canaryThrough(call: () => void): ReadonlySet<WrappedApi> {
   canarySeen.clear();
   canaryCalling = true;
@@ -119,11 +112,8 @@ const COMPILED_BUNDLE = "/$bunfs/";
  * automaton checker reads it.
  */
 export const FRAME_PATTERNS = {
-  /** `:line` or `:line:column` at the frame's end, before one `)` and any whitespace. */
   tail: /:(\d+)(?::\d+)?\)?\s*$/,
-  /** The location after `file:`, when its path starts at its third `/`. */
   fileUrlPath: /^\/\/\/[^?]/,
-  /** Where a location's path starts: its first `/` that a character other than `?` follows. */
   pathStart: /\/[^?]/,
 } as const;
 
@@ -142,14 +132,10 @@ function frameLocation(frame: string): { readonly file: string; readonly at: str
   const tail = FRAME_PATTERNS.tail.exec(frame);
   const line = tail?.[1];
   if (tail === null || line === undefined) return undefined;
-  // The location runs to the tail's `:` from the last `(`, `)` or `:` before it: `file:`'s, for a
-  // URL, and `node:`'s, for one of the runtime's own modules.
   const head = frame.slice(0, tail.index);
   const opened = Math.max(head.lastIndexOf("("), head.lastIndexOf(")"), head.lastIndexOf(":"));
   if (head.endsWith("node:", opened + 1)) return undefined;
   const location = head.slice(opened + 1);
-  // Its path starts at the `/` after `file://`, else at the first `/` that `pathStart` finds, and
-  // ends at the query's `?`.
   const start =
     head.endsWith("file:", opened + 1) && FRAME_PATTERNS.fileUrlPath.test(location)
       ? 2
@@ -160,21 +146,12 @@ function frameLocation(frame: string): { readonly file: string; readonly at: str
   return { file, at: `${file}:${line}` };
 }
 
-/** Whether `path`, a file's path below the root it lies under (from that root's `/`), is a
- *  test's rather than the program's. */
 function isTestPath(path: string): boolean {
   return (
     /\.test\.[cm]?[jt]sx?$/.test(path) || path.includes("/__tests__/") || path.includes("/test/")
   );
 }
 
-/**
- * Whose timer the arming `stack` (an `Error`'s `stack`, its first line the message) armed: the
- * program's, with the line that armed it, when the first frame that names a file, past this
- * module and past a compiled bundle's frames, lies under one of `prefixes` (each ending in `/`)
- * and is no test file below it; `"foreign"` when that frame is another's, or when only a compiled
- * bundle's frames name a file (the host's own timer); `"unplaced"` when no frame names a file.
- */
 export function placeArming(
   stack: string,
   prefixes: readonly string[]
@@ -225,8 +202,6 @@ export function recordTimers(
     abortTimeout: AbortSignal.timeout,
   };
   let armed = 0;
-  /** Records the arming running now, when it is the program's or cannot be placed, and returns
-   *  its number. A canary call (`probeCanary`) is noted as seen through `api` and not recorded. */
   const arm = (api: WrappedApi, delay: unknown): number | undefined => {
     if (canaryCalling) {
       canarySeen.add(api);
@@ -279,7 +254,6 @@ export function recordTimers(
   };
 }
 
-/** The preload a process takes the record through, as `BUN_OPTIONS` names it. */
 const PRELOAD_FILE = "timer-record-preload.ts";
 /** The variable a compiled Bun program reads its runtime options from, the preload among them. */
 const BUN_OPTIONS = "BUN_OPTIONS";
@@ -362,17 +336,14 @@ export function recordTimersFromEnvironment(env: Record<string, string | undefin
   }, TIMER_RECORD_ALIVE_MS).unref();
 }
 
-/** Whether `step`, read from a record it may share with other steps, is a timer's arming. */
 function isArming(step: unknown): step is Extract<TimerStep, { timer: number }> {
   return typeof step === "object" && step !== null && "timer" in step && "delayMs" in step;
 }
 
-/** Whether `step` is the arming of a timer the record could not place. */
 function isUnplaced(step: unknown): step is Extract<TimerStep, { unplaced: number }> {
   return typeof step === "object" && step !== null && "unplaced" in step && "delayMs" in step;
 }
 
-/** Whether `step` is a timer's callback starting. */
 function isFiring(step: unknown): step is Extract<TimerStep, { fired: number }> {
   return typeof step === "object" && step !== null && "fired" in step;
 }
@@ -387,7 +358,6 @@ export function markRecord(file: string, mark: string): void {
   appendFileSync(file, `${JSON.stringify({ mark } satisfies TimerStep)}\n`);
 }
 
-/** The index of the mark named `mark` in the record `steps`, or -1 when it holds none. */
 export function markIndex(steps: readonly unknown[], mark: string): number {
   return steps.findIndex(
     (step) => typeof step === "object" && step !== null && "mark" in step && step.mark === mark
@@ -445,11 +415,6 @@ export function timersBetween(
     .map(({ delayMs, from }) => ({ delayMs, from }));
 }
 
-/**
- * The steps of the record `steps` that process `pid`'s writer wrote, and every mark a test wrote
- * into it, in order: what a record shared with another writer says of that one process. A step
- * with no `pid` is none of `pid`'s.
- */
 export function stepsOf(steps: readonly unknown[], pid: number): unknown[] {
   return steps.filter(
     (step) =>

@@ -25,8 +25,6 @@ afterEach(() => {
   uninstall = undefined;
 });
 
-/** A program module under `programRoot`, written for the row, whose timers are the program's own.
- *  It is imported by its path, since the row writes it into a directory made at run time. */
 async function programModule(name: string, source: string): Promise<Record<string, unknown>> {
   const file = join(programRoot, name);
   await Bun.write(file, source);
@@ -105,10 +103,6 @@ test("the canary names node:timers/promises only where the record came before th
   ]);
 });
 
-// A recorded process hands the record to no child: once its preload has read them, the two
-// variables and its own `--preload` are gone from its environment, so a child it starts writes
-// nothing into the record. And every step its writer writes carries its process id, so a reader
-// that takes one process's steps (`stepsOf`) leaves out a child that was handed them anyway.
 test("a recorded process hands the record to no child, and its steps carry its process id", () => {
   const root = makeDirectory("child");
   const program = join(root, "program.ts");
@@ -136,7 +130,6 @@ setTimeout(() => undefined, 5);
     readonly pid: number;
     readonly child: string;
   };
-  // The child sees neither variable, and BUN_OPTIONS without the preload but with what else it held.
   expect(JSON.parse(said.child)).toEqual([null, null, "--smol"]);
   const steps = readFileSync(record, "utf8")
     .split("\n")
@@ -171,7 +164,6 @@ export async function wait(): Promise<void> {
     steps.push(step);
   });
   try {
-    // The waiter is written to a directory this row makes, so its path is known only now.
     const module = (await import(waiter)) as { wait: () => Promise<void> };
     await module.wait();
   } finally {
@@ -310,7 +302,6 @@ test("records an arming whose stack names no file as unplaced, and refuses a win
     { shown: "the message" },
     { fired: 1 },
   ];
-  // Still pending when the message was shown: it delayed nothing on the way.
   expect(timersBetween(steps, 0, 4)).toEqual([{ delayMs: 100, from: "b.ts:2" }]);
   expect(() => timersBetween(steps, 0, 6)).toThrow(/could not place 1 timer/);
 });

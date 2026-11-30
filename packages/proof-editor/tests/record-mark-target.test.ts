@@ -14,7 +14,6 @@ const IN_BROWN = 13;
 
 type Kind = "comment" | "suggestion" | "ask";
 
-/** Marks `range` with a record mark of `kind`, the way the selection bar does, and answers its id. */
 function mark(view: EditorView, kind: Kind, range: MarkRange): string {
   const quote = view.state.doc.textBetween(range.from, range.to);
   if (kind === "comment") return comment(view, quote, "alice", "", range).id;
@@ -48,7 +47,6 @@ for (const kind of ["comment", "suggestion", "ask"] as const) {
         );
 
         expect(markIdAt(view, target)).toBe(narrow);
-        // Text only the wider mark covers names it.
         expect(markIdAt(view, clickTarget(view, 7))).toBe(wide);
       });
     }

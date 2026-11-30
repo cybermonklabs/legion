@@ -10,7 +10,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "The checks of the issue's Verification document in document order, each with its attributes, " +
 			"serves (the references of the statements its " +
 			"block's serves attribute names, each as the block writes it, in the block's order; absent where the block " +
-			"names none), its text - a link's text, never its target - the version " +
+			"names none), its text - a link's text, never its target, and each dispatch:// address as written - the version " +
 			"its words last changed in and their digest, and results, the results recorded against it from any issue, " +
 			"newest first by when the recording transaction began. Each check carries compared_with, the commits and " +
 			"branches its results are compared with: for a before_merge check the pull request heads Dispatch holds " +

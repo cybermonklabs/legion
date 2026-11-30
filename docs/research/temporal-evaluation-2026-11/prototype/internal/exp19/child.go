@@ -29,7 +29,7 @@ type Child struct {
 
 	name        string
 	cmd         *exec.Cmd
-	reportedPID int // the pid the process printed
+	reportedPID int
 	drained     chan struct{}
 	once        sync.Once
 }

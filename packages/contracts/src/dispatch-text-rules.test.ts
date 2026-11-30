@@ -76,9 +76,6 @@ test.each([
   expect(utf8Bytes(value)).toBe(bytes);
 });
 
-// A target id fits at MAX_REFERENCE_TARGET_BYTES UTF-8 bytes and not one byte past, a multi-byte
-// character counted in its bytes whether it fills the target or ends a long ASCII run: `é` (two
-// bytes, one UTF-16 unit), `日` (three, one) or `📊` (four, two).
 test.each([
   ["CORE-1/", (room: number) => "é".repeat(Math.floor(room / 2)) + "x".repeat(room % 2)],
   ["CORE/", (room: number) => "日".repeat(Math.floor(room / 3)) + "x".repeat(room % 3)],

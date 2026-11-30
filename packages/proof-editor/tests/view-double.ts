@@ -3,7 +3,6 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 
 export interface ViewDouble {
   readonly view: EditorView;
-  /** Every transaction dispatched to the view, in order. */
   readonly transactions: readonly Transaction[];
 }
 

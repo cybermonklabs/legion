@@ -138,8 +138,6 @@ export const WrittenMessageEventPayloadSchema = z
 
 export type MessageEventPayload = z.output<typeof WrittenMessageEventPayloadSchema>;
 
-/** What a reader of the bus makes of a `message.*` payload: the fields a renderer shows, each
- *  optional, the author's `kind` an open string, and everything else dropped. */
 export const MessageEventPayloadSchema = z.object({
   id: messageFields.id.optional(),
   body: messageFields.body.optional(),

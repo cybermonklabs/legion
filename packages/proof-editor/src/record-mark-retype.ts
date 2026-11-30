@@ -93,8 +93,6 @@ export const RECORD_MARK_TYPES: ReadonlySet<string> = new Set(Object.values(MARK
 
 export interface RetypedMark {
   readonly markId: string;
-  /** Where the mark sits, for the composer that owns it to keep beside the quote; null when
-   *  there is nothing to keep (`placementOf`). */
   readonly placement: RecordMarkPlacement | null;
   readonly quote: string;
 }
@@ -171,15 +169,10 @@ export function findRecordMark(
 const recordMarkRemoval = new PluginKey("recordMarkRemoval");
 const composerRemoval = Symbol("composer's own record-mark removal");
 
-/** Whether `transaction` is `removeRecordMark`'s removal of a provisional mark the composer
- *  owns, which ./record-mark-history.ts keeps out of undo history. */
 export function isRecordMarkRemoval(transaction: Transaction): boolean {
   return transaction.getMeta(recordMarkRemoval) === composerRemoval;
 }
 
-/** Removes every span of the record mark `markId`, whatever its type, from text and from inline
- *  atoms such as an image alike. Answers whether a span was removed. The transaction is labelled
- *  as the composer's own removal, so it is not an undo step (./record-mark-history.ts). */
 export function removeRecordMark(view: EditorView, markId: string): boolean {
   let transaction = view.state.tr.setMeta(recordMarkRemoval, composerRemoval);
   view.state.doc.descendants((node, pos) => {
@@ -255,11 +248,8 @@ export const QUOTE_CONTEXT_CHARS = 32;
  *  whose sides are both empty. */
 interface Surroundings {
   readonly prefix: string;
-  /** Whether `prefix` is the whole text in front of the words, back to the start of their
-   *  block. */
   readonly prefixAtBlockStart: boolean;
   readonly suffix: string;
-  /** Whether `suffix` is the whole text after the words, on to the end of their block. */
   readonly suffixAtBlockEnd: boolean;
 }
 
@@ -279,9 +269,7 @@ const NO_SURROUNDINGS: Surroundings = {
  *  first two whose surroundings match. A third surrounded reading answers nothing any caller
  *  asks - one of them is the answer and two are the refusal - so none is kept. */
 interface Readings {
-  /** How many readings the text holds, whatever surrounds them. */
   readonly count: number;
-  /** The first reading of the text, or undefined where it holds none. */
   readonly first: MarkRange | undefined;
   /** The first two readings the surroundings answer, in the order the text reads them. */
   readonly surrounded: readonly MarkRange[];
@@ -327,12 +315,9 @@ function surroundedBy(
 ): boolean {
   const prefixAt = at - surroundings.prefix.length;
   if (prefixAt < 0 || !text.startsWith(surroundings.prefix, prefixAt)) return false;
-  // A side remembered whole ran back to the start of the reader's block, so this reading's own
-  // block has to begin where that text begins.
   if (surroundings.prefixAtBlockStart && blockAt(blocks, prefixAt).at !== prefixAt) return false;
   const suffixAt = at + length;
   if (!text.startsWith(surroundings.suffix, suffixAt)) return false;
-  // The same at the other end: a suffix remembered whole ran on to the end of that block.
   const suffixEnd = suffixAt + surroundings.suffix.length;
   if (!surroundings.suffixAtBlockEnd) return true;
   const block = blockAt(blocks, suffixEnd);
@@ -409,8 +394,6 @@ function positionIn(blocks: readonly TextBlock[], at: number): number {
   return block.base + Math.min(at - block.at, block.length);
 }
 
-/** The textblock `blockId` names and where its content starts, or null once the document holds
- *  no such block. */
 function blockWithId(
   doc: ProseMirrorNode,
   blockId: string
@@ -491,8 +474,6 @@ function remarkRange(
       ? null
       : blockWithId(state.doc, placement.blockId);
   if (block !== null) {
-    // The reader's own block, while it still reads their words, read as the selection bar read
-    // the quote out of it. One scan of it answers all three questions below.
     const blockText = textOf(block.block);
     const readings = readingsOf(blockText, quote, surroundings, [
       { at: 0, base: block.base, length: blockText.length },

@@ -42,7 +42,6 @@ beforeAll(() => {
   );
   writeFileSync(join(sourceDir, "package.json"), '{ "name": "proof-sdk" }\n');
   writeFileSync(join(sourceDir, "LICENSE"), "MIT\n");
-  // Neither under src/ nor one of the two named files, so the archive must not hold it.
   writeFileSync(join(sourceDir, "tsconfig.json"), '{ "compilerOptions": {} }\n');
   // 0600, because `writeFileSync` would otherwise leave whatever this process's umask leaves, and
   // the archive must read the same under either: the mode case below has nothing to prove against
@@ -54,7 +53,6 @@ beforeAll(() => {
   packUpstream({ sourceDir, mtime: MTIME, outputPath: second });
 });
 
-/** `tar --list --verbose`'s lines for an archive, one per member, with dates in UTC. */
 function listing(archive: string): string[] {
   const result = spawnSync(
     "tar",
@@ -65,7 +63,6 @@ function listing(archive: string): string[] {
   return result.stdout.trimEnd().split("\n");
 }
 
-/** The mode `tar --list --verbose` records for one member of an archive. */
 function modeOf(archive: string, member: string): string {
   const line = listing(archive).find((entry) => entry.endsWith(` ${member}`));
   if (line === undefined) throw new Error(`${archive} holds no ${member}`);

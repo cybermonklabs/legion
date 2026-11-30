@@ -4,7 +4,6 @@ import { $prose } from "@milkdown/kit/utils";
 
 import { isRecordMarkRemoval, RECORD_MARK_TYPES } from "./record-mark-retype";
 
-/** Transactions this plugin kept out of history, for `appendTransaction` to recognise. */
 const stamped = new WeakSet<Transaction>();
 
 function isRecordMarkStep(step: Step): step is AddMarkStep | RemoveMarkStep {
@@ -19,7 +18,6 @@ interface Span {
   to: number;
 }
 
-/** `spans` sorted, with touching and overlapping spans merged. */
 function merged(spans: readonly Span[]): Span[] {
   const sorted = [...spans].sort((a, b) => a.from - b.from);
   const result: Span[] = [];

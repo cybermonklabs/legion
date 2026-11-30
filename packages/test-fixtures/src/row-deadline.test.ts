@@ -28,7 +28,6 @@ interface Run {
   readonly exitCode: number | null;
 }
 
-/** Writes each file, headed by the imports every one of them uses, and runs `bun test` on them. */
 function runBunTest(files: Readonly<Record<string, string>>, flags: readonly string[]): Run {
   const work = makeDirectory("run");
   for (const [name, body] of Object.entries(files)) {
@@ -44,7 +43,6 @@ import { span, timeLeft, until } from ${WAIT};
   return { output: `${run.stdout.toString()}${run.stderr.toString()}`, exitCode: run.exitCode };
 }
 
-/** Runs a Bun driver (no `bun test`) that waits for its third read, with `deadline` as its env. */
 function runDriver(deadline: string | undefined): string {
   const work = makeDirectory("driver");
   writeFileSync(
@@ -66,7 +64,6 @@ try {
   return `${run.stdout.toString()}${run.stderr.toString()}`;
 }
 
-/** A wait that ended at its row's deadline: its own message, and no word of Bun's timeout. */
 function expectGaveUpBeforeTheGuard(run: Run, what: string): void {
   expect(run.output).toContain(
     `until gave up waiting for ${what}, ${BEFORE_THE_GUARD}; last read: false`
@@ -202,7 +199,6 @@ test("the first file's row", async () => {
     "--preload",
     PRELOAD,
   ]);
-  // The one row that passes is the first file's: the second file's hook fails its row.
   expect(run.output).toContain(" 1 pass\n 1 fail");
   expectGaveUpBeforeTheGuard(run, "the file's fixture");
 });

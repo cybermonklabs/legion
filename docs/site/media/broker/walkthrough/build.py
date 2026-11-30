@@ -61,14 +61,14 @@ OUT = HERE.parents[2] / "public" / "media" / "broker" / "walkthrough.mp4"
 W, H, FPS = 1280, 720, 30
 BACKGROUND = "0x272822"  # agg's monokai background, so a terminal's padding is invisible
 AGG = ["agg", "--font-size", "30", "--theme", "monokai", "--idle-time-limit", "3600", "--last-frame-duration", "0"]
-CAPTURE_TOLERANCE = 0.05  # how far a browser recording may fall outside its wall-clock bounds
+CAPTURE_TOLERANCE = 0.05
 CAST_SLACK = 3.0  # how much shorter a cast may be than its section, which ends at the detach that
 # ends the cast: the recorder's start alone, which a loaded machine stretches to a second and a
 # half.
 # How far before a cast's farewell its `end` mark falls: a clip that ends at the farewell can show
 # its cleared screen on its last frame or two (0.067 s).
 FAREWELL_GUARD = 0.2
-DEAD_AIR = 2.0  # seconds of silence over a frozen frame the video may not hold
+DEAD_AIR = 2.0
 # Silence is below SILENCE_DB; a sound shorter than BLIP (a breath, a click) does not end a silence.
 SILENCE_DB, BLIP = -45, 0.3
 # Every docs video's narration loudness, as docs/site/media/walkthrough.ts sets it

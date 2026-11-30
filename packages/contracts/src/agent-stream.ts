@@ -13,18 +13,14 @@
  * the browser.
  */
 
-/** Subject root of the stream. Outside `notifications.`: see the note above. */
 export const AGENT_STREAM_SUBJECT_PREFIX = "agentstream." as const;
 
-/** Wire version every frame and control message carries. */
 export const AGENT_STREAM_PROTOCOL = 1 as const;
 
-/** Where a session publishes its conversation frames. */
 export function agentStreamFramesSubject(sessionID: string): string {
   return `${AGENT_STREAM_SUBJECT_PREFIX}${sessionID}.frames`;
 }
 
-/** Where a session listens for a viewer's replay request and watch pings. */
 export function agentStreamControlSubject(sessionID: string): string {
   return `${AGENT_STREAM_SUBJECT_PREFIX}${sessionID}.control`;
 }
@@ -36,10 +32,8 @@ export function agentStreamControlSubject(sessionID: string): string {
  */
 export const AGENT_STREAM_WATCH_TTL_MS = 30_000;
 
-/** How often the relay re-arms a watched session. */
 export const AGENT_STREAM_WATCH_INTERVAL_MS = 10_000;
 
-/** Longest a viewer waits for the session's own replay before showing the live stream alone. */
 export const AGENT_STREAM_REPLAY_TIMEOUT_MS = 2_000;
 
 /**
@@ -55,21 +49,14 @@ export const AGENT_STREAM_LIMITS = {
    *  and tool caps above — generous for any real `provider/model` pair, bounding only the
    *  pathological case of a host (or a forged frame) naming something absurd. */
   modelChars: 200,
-  /** Messages the session keeps for replay. */
   historyMessages: 200,
-  /** Bytes of replay the session will answer with, newest first. */
   historyBytes: 512 * 1024,
-  /** Shortest gap between two snapshots of the same streaming message. */
   snapshotIntervalMs: 100,
-  /** Slash commands one `commands` frame lists. */
   commands: 500,
-  /** `AgentStreamCommand.name`, an identifier. */
   commandNameChars: 100,
-  /** `AgentStreamCommand.description`, one line of help. */
   commandDescriptionChars: 200,
 } as const;
 
-/** Marks text a cap cut short. */
 export const AGENT_STREAM_TRUNCATION_SUFFIX = "\n… truncated";
 
 export type AgentStreamPart =
@@ -89,7 +76,6 @@ export interface AgentStreamMessage {
   /** The host's own timestamp for the message, in epoch milliseconds: the conversation order. */
   readonly at: number;
   readonly parts: readonly AgentStreamPart[];
-  /** True while the message is still being produced. */
   readonly streaming: boolean;
   /**
    * The Dispatch message this user message delivered, set when the session matched the user
@@ -204,7 +190,6 @@ export type AgentStreamFrame =
       readonly seq: number;
       readonly result: AgentStreamToolResult;
     }
-  /** The session's model and thinking level; see `AgentStreamSettings`. */
   | AgentStreamSettings
   /**
    * The slash commands the session takes from Dispatch, the whole list each time it changes, and

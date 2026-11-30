@@ -17,8 +17,6 @@ import { withDomWindow } from "./dom-window";
 
 const INWARD = "proof-collab-cursor__label--inward";
 
-/** The width of the box the editor scrolls in, until a step changes it, and of every caret's
- *  label, in px. */
 const BOX_WIDTH = 350;
 const LABEL_WIDTH = 60;
 
@@ -154,9 +152,6 @@ test("a caret label that would pass the end of its box hangs back from the caret
           setTimeout(resolve, 0);
           return promise;
         };
-        // Each pass yields to every task queued so far, rather than waiting out a duration. Each
-        // pass was a `Bun.sleep(0)`, and about once in a hundred runs a hundred of those ended
-        // before y-prosemirror's task had run.
         const yieldUntil = async (drawn: () => boolean, what: string) => {
           for (let task = 0; !drawn(); task++) {
             if (task > 100) throw new Error(`y-prosemirror never drew ${what}`);
@@ -169,8 +164,6 @@ test("a caret label that would pass the end of its box hangs back from the caret
           window.requestAnimationFrame(() => resolve());
           await promise;
         };
-        // Puts each peer's caret at its position and waits until the editor draws it there,
-        // then for the animation frame after that draw.
         const putCarets = async (carets: [Awareness, number][]) => {
           const { mapping } = ySyncPluginKey.getState(view.state).binding;
           for (const [peer, at] of carets) {
@@ -222,10 +215,6 @@ test("a caret label that would pass the end of its box hangs back from the caret
             "carol's label, moved 20 px from the box's end, still hangs toward the line's end"
           ).toBe(true);
 
-          // Room on neither side: carol's caret 29 px from the start of an 80 px box, where her
-          // label would pass its end hanging toward the line's end and its start hanging back,
-          // so it keeps upstream's way, though it hung back before; bob's 59 px from its start,
-          // where hanging back fits.
           boxWidth = 80;
           barAt.bob = 59;
           barAt.carol = 29;
@@ -242,8 +231,6 @@ test("a caret label that would pass the end of its box hangs back from the caret
             "bob's label, with room behind his caret in the 80 px box, still hangs toward its end"
           ).toBe(true);
 
-          // The box resizes with no caret moved: bob's label, which hung back 20 px from the
-          // end of a 350 px box, has room ahead of it once the box is 700 px wide.
           boxWidth = BOX_WIDTH;
           barAt.bob = BOX_WIDTH - 20;
           await putCarets([[bob, textEnd]]);

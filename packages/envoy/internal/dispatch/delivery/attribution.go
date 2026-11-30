@@ -78,15 +78,15 @@ import (
 // AttributionRuleVersion names the rule this build judges a pull request by: the first source, of
 // the five above, that names an issue, and of that source's issues the first whose issue resolves
 // to the repository the pull request is in. pull_request_heads.attribution_rule records the rule
-// that last judged a row, and the reconcile re-judges a merged row once when the rule that judged
-// it is older than this one (ListStalePullRequestHeads, pull_request_heads.go). 0 is what a row
-// written before that column has: the rule that took the first candidate outright, whatever
-// repository its issue resolved to. 1 held every candidate to the pull request's repository and
-// ranked the title and the body first. 2 is the order above, with the two links and the head
-// branch over the title and the body. 6 is the rule of 2, with each merged row's merge commit and
-// merge time stored: raising it offers each merged row stored before once more, and that refresh
-// stores both from GitHub's answer (RefreshPullRequestHead, headRow). It is 6, not 3, because
-// cybermonklabs/legion#4230 numbers its own rules 3 to 5.
+// that last judged a row, and the reconcile re-judges an open or merged row once when the rule
+// that judged it is older than this one (ListStalePullRequestHeads, pull_request_heads.go). 0 is
+// what a row written before that column has: the rule that took the first candidate outright,
+// whatever repository its issue resolved to. 1 held every candidate to the pull request's
+// repository and ranked the title and the body first. 2 is the order above, with the two links and
+// the head branch over the title and the body. 6 is the rule of 2, with each merged row's merge
+// commit and merge time stored: raising it offers each merged row stored before once more, and
+// that refresh stores both from GitHub's answer (RefreshPullRequestHead, headRow). It is 6, not 3,
+// because cybermonklabs/legion#4230 numbers its own rules 3 to 5.
 // 8 is the rule of 6 with a tie between candidates broken by issue key in byte order
 // (collate "C"). It is 8, not 7, because cybermonklabs/legion#4230 numbers its own rule 7.
 // 10 is the rule of 8 with the walk stopped at the first source that names an issue (above): where
@@ -96,11 +96,11 @@ import (
 // 10, not 9, because cybermonklabs/legion#4230 numbers its own rule 9.
 //
 // Raising this is how a later change to the attribution, or to what a merged row stores, reaches
-// the merged rows already stored. Nothing else revisits one — an open row comes round at every
-// reconcile pass of one process, each starting at most five minutes after the one before it
-// ended (PullRequestHeadStaleAfter), but a merged row is read again only by that arm — so a
-// change made without raising it leaves every pull request merged before it judged by the rule
-// of its day for good.
+// the rows already stored. Nothing else revisits one — the reconcile reads an open or merged row
+// a read has stamped again only when a write leaves it unread (ListStalePullRequestHeads), and a
+// merged row is written once more at most — so a change made without raising it leaves every
+// pull request judged before it by the rule of its day until its next event, and a merged one for
+// good.
 const AttributionRuleVersion = 10
 
 // attributionSource names the source a pull request's issue came from.
