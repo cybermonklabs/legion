@@ -4,7 +4,7 @@ import { type ReactNode, useEffect, useRef } from "react";
 
 import { ApiError, api } from "../../../api/client";
 import type { Agent, DeliveryCapability, Message } from "../../../api/types";
-import { heldField, useHeldThroughAnswer } from "../../../components/held-press";
+import { heldField, heldOrDisabled, useHeldThroughAnswer } from "../../../components/held-press";
 import { submitOnModifiedEnter } from "../../../hooks/submitOnModifiedEnter";
 import { useSending } from "../../../hooks/useSending";
 import {
@@ -185,9 +185,8 @@ export function MessageBox({
         />
         <div className={pageComposer.controls}>
           <button
-            aria-disabled={held || undefined}
             className={`${pageSend} refused:opacity-50`}
-            disabled={!held && (words === "" || address === undefined)}
+            {...heldOrDisabled(held, words === "" || address === undefined)}
             type="submit"
             {...pageChrome}
           >

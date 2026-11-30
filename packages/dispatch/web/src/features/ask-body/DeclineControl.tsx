@@ -5,7 +5,7 @@ import { type ReactNode, useId, useRef, useState } from "react";
 import { apiErrorMessage, type DeclineAskInput, type WriteBounds } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import type { Ask, AskRead } from "../../api/types";
-import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
+import { heldOrDisabled, useHeldThroughAnswer } from "../../components/held-press";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
@@ -210,8 +210,8 @@ function DeclineDialog({
             </button>
             <button
               className={`rounded-lg px-3 py-1.5 text-sm font-medium ${tones.decline}`}
-              disabled={!held && left < 0}
-              {...heldPress(held, send)}
+              {...heldOrDisabled(held, left < 0)}
+              onClick={send}
               type="button"
               {...marks?.pageChrome}
             >

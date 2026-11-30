@@ -36,6 +36,18 @@ export function heldPress(
 }
 
 /**
+ * What a button spreads onto itself when it can be held or have nothing to do. The hold
+ * keeps its focus and Tab stop with `aria-disabled`; only an idle button with nothing
+ * to do is `disabled`. The button's own click or submit handler still refuses the press.
+ */
+export function heldOrDisabled(
+  held: boolean,
+  idle: boolean
+): { "aria-disabled": true | undefined; disabled: boolean } {
+  return { "aria-disabled": held || undefined, disabled: !held && idle };
+}
+
+/**
  * What a text field spreads onto itself to be held while a write holds the form it is part of:
  * `aria-disabled`, and read-only, so it takes no typing. It is never disabled, so the field the
  * reader submitted from with Enter keeps the focus, as a held button does (`heldPress`).

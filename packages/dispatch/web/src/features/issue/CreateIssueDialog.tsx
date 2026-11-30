@@ -6,7 +6,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { ApiError, api, type WriteBounds } from "../../api/client";
 import { projectsQuery } from "../../api/queries";
 import type { CreateIssueInput, Issue } from "../../api/types";
-import { heldField, heldPress, useHeldThroughAnswer } from "../../components/held-press";
+import { heldField, heldOrDisabled, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -234,17 +234,16 @@ export function CreateIssueDialog({
             {showCreateAnyway ? (
               <button
                 className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} refused:cursor-not-allowed refused:opacity-50`}
-                disabled={!held && !hasRequiredFields}
-                {...heldPress(held, () => submit(true))}
+                {...heldOrDisabled(held, !hasRequiredFields)}
+                onClick={() => submit(true)}
                 type="button"
               >
                 {held ? "Creating…" : "Create anyway"}
               </button>
             ) : null}
             <button
-              aria-disabled={held || undefined}
               className={`min-h-11 rounded-lg px-3 py-2 text-sm font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
-              disabled={!held && !hasRequiredFields}
+              {...heldOrDisabled(held, !hasRequiredFields)}
               type="submit"
             >
               {held ? "Creating…" : "Create"}

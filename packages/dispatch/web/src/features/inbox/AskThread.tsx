@@ -5,7 +5,7 @@ import { type FormEvent, type ReactNode, useState } from "react";
 
 import { type ArtifactOwner, api, type WriteBounds } from "../../api/client";
 import type { Ask, AskRead, Comment, CommentWithTrees, CreateCommentInput } from "../../api/types";
-import { useHeldThroughAnswer } from "../../components/held-press";
+import { heldOrDisabled, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
@@ -283,9 +283,8 @@ export function AskReplyComposer({
       />
       <DraftUploadStatus upload={upload} />
       <button
-        aria-disabled={held || undefined}
         className={`self-start rounded-lg border px-3 py-1.5 text-sm font-medium ${borderStrong} ${textSecondaryOnSurface} ${enabledCardHoverBorder} refused:cursor-not-allowed refused:opacity-50`}
-        disabled={!held && (body.trim() === "" || uploading)}
+        {...heldOrDisabled(held, body.trim() === "" || uploading)}
         type="submit"
       >
         {held ? "Replying…" : "Reply"}

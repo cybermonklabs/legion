@@ -1,6 +1,6 @@
 import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 
-import { heldField, heldPress, useHeldThroughAnswer } from "../../components/held-press";
+import { heldField, heldOrDisabled, useHeldThroughAnswer } from "../../components/held-press";
 import { inputMethodKey } from "../../lib/input-method-key";
 import {
   backdrop40,
@@ -114,8 +114,8 @@ export function NameVersionDialog({
             </button>
             <button
               className={`rounded-lg px-3 py-1.5 text-sm font-medium ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
-              disabled={!held && trimmed === ""}
-              {...heldPress(held, commit)}
+              {...heldOrDisabled(held, trimmed === "")}
+              onClick={commit}
               type="button"
             >
               {held ? "Saving…" : "Save"}

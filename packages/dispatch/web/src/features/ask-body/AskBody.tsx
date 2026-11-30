@@ -3,7 +3,7 @@ import { type ReactNode, useCallback, useEffect, useRef } from "react";
 
 import type { ArtifactOwner, DeclineAskInput, WriteBounds } from "../../api/client";
 import type { Ask } from "../../api/types";
-import { heldPress } from "../../components/held-press";
+import { heldOrDisabled, heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { Dot, KindBullet } from "../../components/RowMarks";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -416,14 +416,15 @@ export function AskBody({
       <DraftUploadStatus upload={upload} />
     </>
   );
+  // Answer and Ask back stay natively disabled when they had nothing to send or an upload is
+  // still out, even while the form refuses presses.
+  const answerDisabled = cannotAnswer || uploading;
+  const askBackDisabled = nothingToAskBack || uploading;
   const submitButton = (
     <button
-      // While nothing can be sent it is `disabled` alone, on both sides of `NoTooltips`; while the
-      // body refuses, that is read from the form as the refusal found it (`held`).
-      aria-disabled={cannotAnswer || uploading ? undefined : refusing || undefined}
       aria-describedby={submitHint === undefined ? undefined : submitHintId}
       className={`min-h-11 rounded-lg px-3 py-2 text-sm font-semibold ${filledLook}`}
-      disabled={cannotAnswer || uploading}
+      {...heldOrDisabled(!answerDisabled && refusing, answerDisabled)}
       title={tooltips ? submitHint : undefined}
       type="submit"
       {...marks?.pageChrome}
@@ -482,15 +483,9 @@ export function AskBody({
           </button>
         ) : (
           <button
-            // While it has no text to send it is `disabled` alone, on both sides of `NoTooltips`;
-            // while the body refuses, that is read from the form as the refusal found it (`held`),
-            // so the text the landing clears leaves it refused and not `disabled`.
-            aria-disabled={nothingToAskBack || uploading ? undefined : refusing || undefined}
             className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryLook}`}
-            disabled={nothingToAskBack || uploading}
-            onClick={() => {
-              if (!refusing) sendClarification();
-            }}
+            {...heldOrDisabled(!askBackDisabled && refusing, askBackDisabled)}
+            onClick={heldPress(refusing, sendClarification).onClick}
             type="button"
             {...marks?.pageChrome}
           >

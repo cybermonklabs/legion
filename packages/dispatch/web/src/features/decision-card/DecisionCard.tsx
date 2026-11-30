@@ -3,7 +3,7 @@ import { type FormEvent, type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { Actor, DisplayTree } from "../../api/types";
-import { heldPress } from "../../components/held-press";
+import { heldOrDisabled, heldPress } from "../../components/held-press";
 import { PAGE_LOOKS } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
 import type { PageWords } from "../../components/tooltips";
@@ -638,9 +638,8 @@ function ChangeForm({
       )}
       <div className="flex gap-2">
         <button
-          aria-disabled={change.pending || undefined}
           className={tones.filled}
-          disabled={!change.pending && body.trim() === ""}
+          {...heldOrDisabled(change.pending, body.trim() === "")}
           type="submit"
           {...marks?.pageChrome}
         >
