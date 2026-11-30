@@ -161,8 +161,26 @@ go -C packages/daemon vet -tags e2e ./...                    # the live proofs' 
 gofmt -l packages/daemon packages/envoy
 (cd packages/daemon && go build ./cmd/legion)                # then ./legion <command> --help
 go -C tools run ./quality/cmd/quality report --base "$(git merge-base origin/main HEAD)" --head HEAD  # each linter's new and fixed findings on a change, as the lint job's quality report prints them (needs Docker and Bun)
+go -C tools run ./quality/cmd/quality prepush --out /tmp/prepush-$$/result.json  # every check CI selects for this change, on the merge of HEAD into the fetched target (Linux)
 bun run dispatch:local                                       # Dispatch, seeded and signed in
 ```
+
+`quality prepush` runs, before a push, the lint, type, repository-rule, text and document-layout
+checks that CI selects for the change HEAD makes. It fetches the target (`--target`, by default the
+open pull request's base, else `main`), builds the merge of HEAD into it in a tree of its own under
+the checkout's git directory, and reads CI's workflows from that merge: it runs the `changes` job's
+filter generation and the pinned `dorny/paths-filter` to select the jobs, then each selected job's
+steps as CI writes them, with the Go, Bun and Node the steps name and the pinned images' actionlint,
+ShellCheck and sqruff, run from the image's files without Docker. A slow lane CI holds back on the
+pull request runs its checks here too. Every step of a workflow a pull request reaches carries a
+`# prepush:` marker that says what it is to the command (`.github/ci-notes/ci.md#local-runs-before-a-push`);
+tests, builds and publication do not run. It needs Linux, Git, a Go of 1.21 or later to fetch the
+exact toolchain, and the network; `gh` signed in reads the pull request's number and labels and the
+repository's variables, and `agent-secrets` hands the private-name check its term list. On macOS or
+Windows, run it in the Linux checkout you push from over SSH. It exits 0 when every selected check
+passed, 1 when one failed or the run is incomplete (a tool it could not get, a context it could not
+read, a HEAD that moved while it ran), and 2 for a usage error; `--out` writes the result, which no
+run reads back. Tools it fetched are kept in `~/.cache/legion-quality/tools`.
 
 In a Legion issue pod, the issue's roles share one memory limit, and a whole run can fill it for
 every role. `skills/legion-worker/references/tools.md` keeps in the pod the tests and files a role

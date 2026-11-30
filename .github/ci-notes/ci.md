@@ -155,6 +155,47 @@ context.
 A sentence below that says a filter "names" a path, or holds an anchor, describes the committed
 file this computation replaced; what a job reads is its gate's, and the filter follows from it.
 
+## Local runs before a push
+
+`go -C tools run ./quality/cmd/quality prepush` runs on a contributor's machine the checks this
+router selects for a change, from these same workflow files, on the merge of HEAD into the fetched
+target. Each step tells it what the step is by a marker, the comment line right above the step's
+`- `:
+
+- `# prepush: check`: a lint, type, repository-rule, text or document-layout verdict, which it runs.
+- `# prepush: prepare`: a tool setup or an input a check needs, which it runs before its job's
+  checks. For a remote setup action (`actions/setup-go`, `oven-sh/setup-bun`, `actions/setup-node`,
+  `dorny/paths-filter`, `actions/upload-artifact`, `actions/download-artifact`) it runs its own
+  version, with the exact release the step's files name.
+- `# prepush: completion`: a step that joins work earlier steps started in the background and reads
+  its verdict, as `harness-pool.sh wait` does.
+- `# prepush: out-of-scope: <reason>`: a step it does not run. The reasons in use are `transport`
+  (checkouts, caches, uploads for people, the ci-ok report), `behavior` (a product test or build),
+  `reporting`, `merge queue`, `reads pull requests from GitHub` and `reads a product build`.
+
+`TestInventoryClassifiesEveryWorkflowAndCompositeStep` in `tools/quality/internal/prepush` reads
+every workflow a pull request or a merge group starts, the reusable workflows they call and the
+local actions they use. It fails on a step with no marker, with two, with an unknown class or with
+an out-of-scope marker that gives no reason, and on a harness started with no completion after it,
+and its message gives the marker's form. So a change that adds a step adds its marker. When a merge
+of main conflicts beside a marker, keep both sides' steps, each with its own marker line.
+
+A local run differs from CI's run in these ways:
+
+- Every job runs in one tree, the merge under `<git common dir>/quality-prepush/<registration>/tree`.
+  Preparations of different jobs run one at a time, and two jobs' identical preparation runs once.
+- A failed check does not stop its job: the checks after it still run, so one run names every
+  failing check. A failed preparation leaves the checks that need it incomplete.
+- `github.token` and `github.run_id` are empty, since a local run has no workflow token or run.
+- The paths filter detects the change with git from the merge base; CI's lists the same files
+  through GitHub's API.
+- `actions/setup-node` with a major, such as `24`, gets the Node the worker image pins
+  (`packages/daemon/docker/worker.Dockerfile`); CI gets the newest release of that major.
+- `docker run` of an image `.github/ci-images.yaml` pins runs the image's own program from its
+  extracted files, through its loader, without a container: `--cpus` and `--memory` bound nothing.
+- A job with a matrix or a job container is refused as incomplete, and so is a step whose program
+  is not on the machine (exit 127).
+
 ## Why the filters were one file, and the steps they stood in
 
 History: what the filters file was before the changes job computed its filters. The path the
