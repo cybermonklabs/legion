@@ -360,7 +360,12 @@ pane_rig_daemon() {
     # that user must be able to walk down to them. Nothing is opened for reading here: what the
     # launch writes carries the modes boot gives it (paneuser.Modes).
     pane_rig_open_the_way_down "$work"
-    chmod 0755 "$work/bin" "$work/stub" "$legion" "$stub"
+    chmod 0755 "$work/bin" "$work/stub" "$stub"
+    # The legion the panes run: the run's own build, opened like the stub, or the caller's (a sudo
+    # rule names its path), which every user may already run and this run's user may not change.
+    if [ -z "$(find "$legion" -maxdepth 0 -perm -0005)" ]; then
+      chmod 0755 "$legion" || fail "$legion could not be opened for the pane user to run"
+    fi
   fi
 
   # The daemon's whole environment is the outer tmux server's, which is started with nothing of
