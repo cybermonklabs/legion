@@ -186,3 +186,5 @@ unhomed:
     row: "test-value-md 9.17 TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool: delete; INFRA-5796"
   - finding: "variable: packages/envoy/internal/dispatch/store/storetest/teardown_bound_test.go: STORETEST_TEARDOWN_HOLD"
     row: "test-value-md 9.18 TestTheDropsTakeABoundOfTheirOwnNotTheTests and its child: keep, in the envoy-go step that runs storetest with STORETEST_TEARDOWN_HOLD=8s; INFRA-5796"
+  - finding: "variable: tools/quality/internal/tools/exec_test.go: QUALITY_REQUIRE_TOOLS"
+    row: "test-value-md 9.41 the TestIntegration tests of tools/quality/internal/tools: keep in the lint job with QUALITY_REQUIRE_TOOLS=1, only when their own files change; INFRA-5796"
