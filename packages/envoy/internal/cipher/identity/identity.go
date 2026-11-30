@@ -206,17 +206,6 @@ type LauncherProvider interface {
 	ReadSubject(subject string) (Subject, bool)
 }
 
-// CallerProvider is a provider whose tokens authenticate the broker's own callers: a caller of
-// its API (BROKER_API_ACCOUNTS) or a service of the NATS auth service. A provider whose settings
-// name no such caller is not one.
-type CallerProvider interface {
-	Provider
-	// CallerVerifier verifies its tokens of any audience audiences lists, for the API's and
-	// NATS's callers; nil for an empty list, which no token could carry. A setting that names one
-	// audience gives a list of one; the cluster's BROKER_K8S_OIDC_AUDIENCE names one or more.
-	CallerVerifier(audiences []string) CallerVerifier
-}
-
 // PodProvider is the provider whose tokens are pods' own: a pod enrolls and registers its session
 // with them.
 type PodProvider interface {

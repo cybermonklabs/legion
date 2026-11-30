@@ -79,32 +79,16 @@ type entry struct {
 	accountForm         string
 }
 
-// The questions only some providers answer: the broker asks each of a configuration that
-// implements it and passes over one that does not, so a provider declares no answer it does not
-// have. identity.ProviderConfig lists them with what each means.
-type (
-	sharing interface {
-		WithShared(identity.Shared) identity.ProviderConfig
-	}
-	serving interface {
-		Serves(identity.Use, identity.Site) error
-	}
-	podsServing interface{ PodsServed(setting string) error }
-	checking    interface{ Check() error }
-	mentioning  interface {
-		Mentions(identity.Account) []identity.Mention
-	}
-	servicing     interface{ Services() []string }
-	natsAudienced interface{ NATSAudienceSet() bool }
-	resultListing interface{ ResultWorkflows() bool }
-	logging       interface{ LogSettings() }
-)
-
 // entries are the providers of this build, in rank order.
 var entries []entry
 
 // register adds a provider's entry; each per-kind file calls it once from its init.
 func register(e entry) {
+	// A provider whose settings name accounts is asked whether it serves a caller of one
+	// (Settings.Serves); one that names none is never asked.
+	if _, serves := e.zero().(identity.ServingConfig); e.parseAccount != nil && !serves {
+		panic("identity/boot: the " + string(e.kind) + " provider reads accounts and its configuration answers no Serves (identity.ServingConfig)")
+	}
 	entries = append(entries, e)
 	slices.SortStableFunc(entries, func(a, b entry) int { return a.rank - b.rank })
 }
@@ -122,6 +106,11 @@ func Kinds() []identity.Kind {
 // them whole. Each refusal is the provider's own, in the words the broker refuses that setting
 // with; the first provider that refuses stops the load, so a configuration with faults of two
 // kinds is refused for the kubernetes one, then the google one, then github's.
+//
+// That order is the providers', not config.Load's before the move, which read the providers'
+// settings interleaved: so when a configuration holds two faults owned by different providers, a
+// different one of them may be refused first than before, and every sentence printed is still
+// one the broker has always given (TestTwoProvidersFaultsAreRefusedInMainsWords).
 func Load(getenv func(string) string) (Settings, error) {
 	s := Settings{configs: make(map[identity.Kind]identity.ProviderConfig, len(entries))}
 	for _, e := range entries {
@@ -167,7 +156,7 @@ func (s Settings) configOf(kind identity.Kind) identity.ProviderConfig {
 		if !held {
 			cfg = e.zero()
 		}
-		if shares, ok := cfg.(sharing); ok {
+		if shares, ok := cfg.(identity.SharingConfig); ok {
 			cfg = shares.WithShared(s.shared)
 		}
 		return cfg
@@ -185,12 +174,9 @@ func (s Settings) Serves(kind identity.Kind, use identity.Use, site identity.Sit
 		if e.kind != kind {
 			continue
 		}
-		if serves, ok := s.configOf(kind).(serving); ok {
-			return serves.Serves(use, site)
-		}
-		// A provider whose settings name no account of its own serves no caller: nothing can
-		// name such an account, so this refusal says what a site that somehow did would mean.
-		return fmt.Errorf("%s names a %s account, and the %s identity provider verifies no caller of the broker's own", site.Setting, kind, kind)
+		// Only an account a provider reads names a kind here, and register holds every provider
+		// that reads accounts to answer Serves.
+		return s.configOf(kind).(identity.ServingConfig).Serves(use, site)
 	}
 	return fmt.Errorf("%s names a %s account, and this build of cipherd holds no %s identity provider", site.Setting, kind, kind)
 }
@@ -200,7 +186,7 @@ func (s Settings) Serves(kind identity.Kind, use identity.Use, site identity.Sit
 // every setting about pods.
 func (s Settings) PodsServed(setting string) error {
 	for _, e := range entries {
-		if pods, ok := s.configOf(e.kind).(podsServing); ok {
+		if pods, ok := s.configOf(e.kind).(identity.PodsServingConfig); ok {
 			return pods.PodsServed(setting)
 		}
 	}
@@ -211,7 +197,7 @@ func (s Settings) PodsServed(setting string) error {
 // what config owns from its own configuration (WithShared), so this passes nothing.
 func (s Settings) Check() error {
 	for _, e := range entries {
-		checks, ok := s.configOf(e.kind).(checking)
+		checks, ok := s.configOf(e.kind).(identity.CheckingConfig)
 		if !ok {
 			continue
 		}
@@ -228,7 +214,7 @@ func (s Settings) Check() error {
 // variables has one owner: the provider whose tokens it names.
 func (s Settings) NATSAudience() bool {
 	for _, e := range entries {
-		if nats, ok := s.configOf(e.kind).(natsAudienced); ok && nats.NATSAudienceSet() {
+		if nats, ok := s.configOf(e.kind).(identity.NATSAudienceConfig); ok && nats.NATSAudienceSet() {
 			return true
 		}
 	}
@@ -242,7 +228,7 @@ func (s Settings) NATSAudience() bool {
 // answers false.
 func (s Settings) ResultWorkflows() bool {
 	for _, e := range entries {
-		if results, ok := s.configOf(e.kind).(resultListing); ok && results.ResultWorkflows() {
+		if results, ok := s.configOf(e.kind).(identity.ResultWorkflowsConfig); ok && results.ResultWorkflows() {
 			return true
 		}
 	}
@@ -253,7 +239,7 @@ func (s Settings) ResultWorkflows() bool {
 func (s Settings) Mentions(account identity.Account) []identity.Mention {
 	var mentions []identity.Mention
 	for _, e := range entries {
-		if mentions_, ok := s.configOf(e.kind).(mentioning); ok {
+		if mentions_, ok := s.configOf(e.kind).(identity.MentioningConfig); ok {
 			mentions = append(mentions, mentions_.Mentions(account)...)
 		}
 	}
@@ -265,7 +251,7 @@ func (s Settings) Mentions(account identity.Account) []identity.Mention {
 func (s Settings) Services() []string {
 	var services []string
 	for _, e := range entries {
-		if registers, ok := s.configOf(e.kind).(servicing); ok {
+		if registers, ok := s.configOf(e.kind).(identity.ServicingConfig); ok {
 			services = append(services, registers.Services()...)
 		}
 	}
@@ -444,7 +430,7 @@ func Open(ctx context.Context, s Settings, keysFor KeysFunc) (Boot, error) {
 func (s Settings) logExchange() {
 	var logged bool
 	for _, e := range entries {
-		if logs, ok := s.configOf(e.kind).(logging); ok {
+		if logs, ok := s.configOf(e.kind).(identity.LoggingConfig); ok {
 			logs.LogSettings()
 		}
 	}

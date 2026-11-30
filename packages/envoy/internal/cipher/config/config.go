@@ -2760,19 +2760,6 @@ func Load(getenv func(string) string) (Config, error) {
 			natsServices = append(natsServices, identity.NATSService{Kind: entry.Account.Kind, Name: entry.Name()})
 		}
 	}
-	// What the broker's own settings know reaches a provider one way: its configuration carries
-	// it. The sign-in domain is read further down, with the rest of the sign-in client, and the
-	// settings carry the whole of it again there.
-	shared := identity.Shared{Callers: callerKinds, NATSServices: natsServices, ProfilesFile: cfg.ProfilesFile}
-	cfg.Identity = cfg.Identity.WithShared(shared)
-	// The checks that span a provider's settings and the broker's own: the google provider's,
-	// that its audience needs a Google caller of some kind, and the github provider's, that its
-	// result entries need the profiles file whose profile makes their placeholder a write.
-	if err := cfg.Identity.Check(); err != nil {
-		return Config{}, err
-	}
-	// The sign-in domain is read below, with the rest of the sign-in client, and handed over
-	// there: a provider that holds a person to it (google) reads it off the registry at Open.
 	// BROKER_POD_REGISTRARS needs a pod provider that trusts a cluster: its registrars log in
 	// with those tokens and its pods' tokens are verified against the same issuer.
 	// BROKER_POD_REGISTRATION_AUDIENCE is the pod provider's own variable, which its LoadConfig
@@ -2829,8 +2816,21 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	shared.SignInDomain = cfg.SignIn.Domain
-	cfg.Identity = cfg.Identity.WithShared(shared)
+	// What the broker's own settings know reaches a provider one way, written once, here, where
+	// all of it is known: the kinds those settings name as callers, the NATS services, the
+	// profiles file and the sign-in domain. Then the checks that span a provider's settings and
+	// the broker's own: the google provider's, that its audience needs a Google caller of some
+	// kind, and the github provider's, that its result entries need the profiles file whose
+	// profile makes their placeholder a write. They run after the sign-in client is read, so a
+	// configuration with a fault in a setting read above and one these checks find is refused
+	// for the setting read above, where the broker before the move refused the check's; each
+	// sentence is the broker's own.
+	cfg.Identity = cfg.Identity.WithShared(identity.Shared{
+		Callers: callerKinds, NATSServices: natsServices, ProfilesFile: cfg.ProfilesFile, SignInDomain: cfg.SignIn.Domain,
+	})
+	if err := cfg.Identity.Check(); err != nil {
+		return Config{}, err
+	}
 	// A gap of up to leasetime.NotServingSweeps sweeps still reads as a broker serving, so none
 	// of it is given back and a lease that ran out inside it is simply over. Surviving one is
 	// not one wait but the whole retry schedule of whichever renewer holds the lease, each

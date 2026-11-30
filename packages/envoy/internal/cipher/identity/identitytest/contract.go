@@ -29,8 +29,8 @@ type TradeFixture struct {
 // is the issuer's standard claims for Subject and Audience with Claims merged over them, and it
 // verifies to the account Want. Trades are the exchanges it decides, at least one.
 //
-// Want is the account of a provider that verifies the broker's own callers
-// (identity.CallerProvider) and the zero account of one that verifies none, whose Subject and
+// Want is the account of a provider that verifies the broker's own callers (it has a
+// CallerVerifier) and the zero account of one that verifies none, whose Subject and
 // Claims the contract does not read: the contract refuses a fixture that says one and a provider
 // that is the other.
 type Fixture struct {
@@ -42,6 +42,12 @@ type Fixture struct {
 	Claims   map[string]any
 	Want     identity.Account
 	Trades   []TradeFixture
+}
+
+// callerProvider is a provider whose tokens authenticate the broker's own callers: each such
+// provider's configuration builds its verifiers (identity.Opened.Callers) from this method.
+type callerProvider interface {
+	CallerVerifier(audiences []string) identity.CallerVerifier
 }
 
 // contractSession is the session name every trade of the contract asks for.
@@ -70,9 +76,9 @@ func Contract(t *testing.T, f Fixture) {
 		maps.Copy(merged, f.Claims)
 		return issuer.Mint(t, key, merged)
 	}
-	callers, verifiesCallers := p.(identity.CallerProvider)
+	callers, verifiesCallers := p.(callerProvider)
 	if wanted := f.Want != (identity.Account{}); verifiesCallers != wanted {
-		t.Fatalf("identitytest: the provider is an identity.CallerProvider = %v and the fixture names an account to verify to = %v; a provider that verifies the broker's own callers names one, and a provider that verifies none names none", verifiesCallers, wanted)
+		t.Fatalf("identitytest: the provider has a CallerVerifier = %v and the fixture names an account to verify to = %v; a provider that verifies the broker's own callers names one, and a provider that verifies none names none", verifiesCallers, wanted)
 	}
 	verify := func(raw string) (identity.Caller, error) {
 		return callers.CallerVerifier([]string{f.Audience}).VerifyCaller(ctx, raw)

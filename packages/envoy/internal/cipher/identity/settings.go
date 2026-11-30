@@ -54,18 +54,10 @@ type Opened struct {
 // configuration type.
 //
 // Every configuration builds its provider and says what the boot's one token-exchange line shows
-// of it. The questions only some providers answer are optional interfaces, which the broker asks
-// of the configurations that implement them, so a provider declares nothing it has no answer for:
-//
-//	WithShared(Shared) ProviderConfig  the configuration carrying what the broker's settings know
-//	Serves(Use, Site) error            whether it verifies a caller of that use, in its own words
-//	PodsServed(setting string) error   whether it trusts a cluster, for a setting about pods
-//	Check() error                      its own rule against what the broker's settings hold
-//	Mentions(Account) []Mention        every place its settings name that account
-//	Services() []string                the services its entries name
-//	NATSAudienceSet() bool             whether its own NATS audience setting carries a value
-//	ResultWorkflows() bool             whether it lists callers that write only spec-check results
-//	LogSettings()                      the boot lines its own settings turn on
+// of it. The questions only some providers answer are the optional interfaces below, which the
+// broker asks of the configurations that implement them, so a provider declares nothing it has no
+// answer for; a provider's package asserts the ones its configuration implements (var _), so a
+// method that drifts from its interface fails to compile there.
 type ProviderConfig interface {
 	// Open builds the provider from this configuration, reading each issuer's key set through
 	// keys.
@@ -75,4 +67,55 @@ type ProviderConfig interface {
 	Exchanges() bool
 	// ExchangeFields is what the boot's token-exchange line says of this provider.
 	ExchangeFields() []any
+}
+
+// SharingConfig is a configuration that reads what the broker's own settings know: WithShared
+// answers it carrying them.
+type SharingConfig interface {
+	WithShared(shared Shared) ProviderConfig
+}
+
+// ServingConfig is the configuration of a provider whose accounts the broker's settings name as
+// callers: Serves answers nil where it verifies a caller of that use, and its own sentence, naming
+// the variable its tokens need, where it does not.
+type ServingConfig interface {
+	Serves(use Use, site Site) error
+}
+
+// PodsServingConfig is the pod provider's: PodsServed answers nil where it trusts a cluster, and,
+// for a setting about pods, its sentence naming what a pod's token needs where it does not.
+type PodsServingConfig interface {
+	PodsServed(setting string) error
+}
+
+// CheckingConfig holds its own settings to what the broker's settings hold: Check answers its
+// refusal.
+type CheckingConfig interface {
+	Check() error
+}
+
+// MentioningConfig answers every place its settings name an account.
+type MentioningConfig interface {
+	Mentions(account Account) []Mention
+}
+
+// ServicingConfig answers the services its entries register as owners of secrets.
+type ServicingConfig interface {
+	Services() []string
+}
+
+// NATSAudienceConfig reports whether its own NATS audience setting carries a value.
+type NATSAudienceConfig interface {
+	NATSAudienceSet() bool
+}
+
+// ResultWorkflowsConfig reports whether it lists callers whose tokens write only the results of
+// their project's spec checks.
+type ResultWorkflowsConfig interface {
+	ResultWorkflows() bool
+}
+
+// LoggingConfig writes the boot lines its own settings turn on.
+type LoggingConfig interface {
+	LogSettings()
 }

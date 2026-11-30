@@ -428,3 +428,29 @@ func TestTwoEntriesFixingOneSessionAreRefusedAsConfigNamedThem(t *testing.T) {
 		t.Errorf("the refusal reads\n  %q\nwant the sentence the broker has always given", got)
 	}
 }
+
+// TestTwoProvidersFaultsAreRefusedInMainsWords: a configuration with two faults owned by
+// different providers is refused with one of the two sentences the broker has always given for
+// them, and never with a third. Which of the two comes first is not held: the broker reads each
+// provider's settings, and builds each provider, as one unit, while config.Load before the move
+// read them interleaved, so no single order of providers reproduces its order for every pair.
+// The pair is a Google entry and a workflow entry that each fix the session name "*"; main
+// refused the workflow entry (exchange.NewSet checked workflows before machines), and its two
+// sentences below were read from main's exchange.NewSet over the entries main's config.Load built.
+func TestTwoProvidersFaultsAreRefusedInMainsWords(t *testing.T) {
+	const (
+		googleRefusal   = `exchange: google entry 1, "example-fleet@example-project.iam.gserviceaccount.com": a session name is printable, carries no whitespace, '*' or '>', and is at most 200 bytes`
+		workflowRefusal = `exchange: workflow entry 1, "example-org/example-repo/.github/workflows/release.yaml@refs/heads/main": a session name is printable, carries no whitespace, '*' or '>', and is at most 200 bytes`
+	)
+	i := newIssuers(t)
+	env := everyIssuer(i)
+	env["BROKER_VM_EXCHANGE_ACCOUNTS"] = "example-fleet@example-project.iam.gserviceaccount.com=ACME=ada@example.com=*"
+	env["BROKER_EXCHANGE_WORKFLOWS"] = "example-org/example-repo=.github/workflows/release.yaml=refs/heads/main=ACME=ada@example.com=*"
+	_, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}}).keys)
+	if err == nil {
+		t.Fatal("Open took two entries that each fix the session name \"*\", want the refusal")
+	}
+	if got := err.Error(); got != googleRefusal && got != workflowRefusal {
+		t.Errorf("the refusal reads\n  %q\nwant one of main's two sentences\n  %q\n  %q", got, googleRefusal, workflowRefusal)
+	}
+}

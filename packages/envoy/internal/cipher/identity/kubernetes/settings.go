@@ -13,6 +13,16 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
+// The broker's questions this configuration answers (identity.ProviderConfig and the optional
+// interfaces beside it).
+var (
+	_ identity.ProviderConfig     = Config{}
+	_ identity.ServingConfig      = Config{}
+	_ identity.PodsServingConfig  = Config{}
+	_ identity.MentioningConfig   = Config{}
+	_ identity.NATSAudienceConfig = Config{}
+)
+
 // AccountForm is how a Kubernetes account is written wherever the broker's settings name one.
 const AccountForm = "system:serviceaccount:<namespace>:<name>"
 

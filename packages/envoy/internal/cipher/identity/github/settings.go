@@ -13,6 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
+// The broker's questions this configuration answers (identity.ProviderConfig and the optional
+// interfaces beside it).
+var (
+	_ identity.ProviderConfig        = Config{}
+	_ identity.SharingConfig         = Config{}
+	_ identity.CheckingConfig        = Config{}
+	_ identity.ResultWorkflowsConfig = Config{}
+)
+
 // LoadConfig reads this provider's own variables from getenv, in the order config.Load read them:
 // BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE (each needing the other),
 // then BROKER_EXCHANGE_WORKFLOWS and BROKER_EXCHANGE_JOB_WORKFLOWS. The job entries join

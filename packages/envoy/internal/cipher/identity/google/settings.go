@@ -19,6 +19,19 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
+// The broker's questions this configuration answers (identity.ProviderConfig and the optional
+// interfaces beside it).
+var (
+	_ identity.ProviderConfig     = Config{}
+	_ identity.SharingConfig      = Config{}
+	_ identity.ServingConfig      = Config{}
+	_ identity.CheckingConfig     = Config{}
+	_ identity.MentioningConfig   = Config{}
+	_ identity.ServicingConfig    = Config{}
+	_ identity.NATSAudienceConfig = Config{}
+	_ identity.LoggingConfig      = Config{}
+)
+
 // AccountTag opens the account of a setting's entry whose caller presents a Google identity
 // token. A Kubernetes entry already names its own kind — every such subject begins
 // system:serviceaccount: — so tagging this one leaves every entry written today unchanged and

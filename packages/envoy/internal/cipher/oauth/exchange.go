@@ -673,6 +673,15 @@ const holderProofRefused = "The DPoP-Holder proof was refused: a trade sends one
 // and a session narrowed to reading approves nothing.
 const placeholderReadRefused = "A trade for the approve capability's proxy placeholder asks for the scope %s, and a trade narrowed to reading approves nothing: trade for the placeholder without the scope, a cut or a DPoP-Holder proof."
 
+// signIn is whether a trade of this subject token type mints a person's sign-in credential, which
+// the registry's provider of that type declares (identity.LauncherSignIn). The DPoP-Holder rule
+// below follows from it rather than from one provider's type name, so a second sign-in provider
+// is held to the same rule the day it is registered.
+func (p *Provider) signIn(subjectTokenType string) bool {
+	tt, _, known := p.exchange.Registry.TokenType(subjectTokenType)
+	return known && tt.Launcher == identity.LauncherSignIn
+}
+
 // holderKey reads a trade's holder proof (oauthwire.HeaderDPoPHolder) and answers the thumbprint
 // of the key it proves, or "" for a trade that sends none. The proof is verified with the
 // library's own DPoP strategy (Provider.holderProofs) against the request's own method and URL,
@@ -689,15 +698,6 @@ const placeholderReadRefused = "A trade for the approve capability's proxy place
 // Every other read trade may send a holder proof,
 // and one whose proof key holds a launcher credential is refused without one when the token is
 // stored (oauthstore.Store.CreateAccessTokenSession).
-// signIn is whether a trade of this subject token type mints a person's sign-in credential, which
-// the registry's provider of that type declares (identity.LauncherSignIn). The DPoP-Holder rule
-// below follows from it rather than from one provider's type name, so a second sign-in provider
-// is held to the same rule the day it is registered.
-func (p *Provider) signIn(subjectTokenType string) bool {
-	tt, _, known := p.exchange.Registry.TokenType(subjectTokenType)
-	return known && tt.Launcher == identity.LauncherSignIn
-}
-
 func (p *Provider) holderKey(ctx context.Context, r *http.Request, subjectTokenType string, session *oauthstore.ExchangeSession, read bool) (string, error) {
 	proofs := r.Header.Values(oauthwire.HeaderDPoPHolder)
 	switch {

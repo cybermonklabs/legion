@@ -219,7 +219,7 @@ func (p *Provider) Decide(trade identity.Trade) (exchange.Claims, error) {
 // Principal is the principal of a workflow named by its address, <repository>/<path>@<ref>.
 func (p *Provider) Principal(address string) string { return "workflow:" + address }
 
-// This provider verifies no caller of the broker's own (identity.CallerProvider): no setting
+// This provider verifies no caller of the broker's own, so it has no CallerVerifier: no setting
 // names a GitHub account as an API caller or a service of the NATS auth service. A workflow run's
 // token reaches the broker at the token exchange, which verifies it against the issuer and
 // audience its token type names.
