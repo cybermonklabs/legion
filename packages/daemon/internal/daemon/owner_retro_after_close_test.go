@@ -23,8 +23,10 @@ import (
 // retro after a close is told only as an owner-step, with the retro's task id, its place and its
 // run's count of starts, through every path that tells an owner's step, past each one's reading of
 // an issue out of the workflow, and a start of the kept owner only launches its claim. Each rig
-// seeds the plan rows of the plan `tester`, whose retro is the owner's (record.PlaceWorker): no plan
-// this release takes reaches it.
+// runs the plan `tester`, whose retro is the owner's (record.PlaceWorker), a plan this release
+// takes (api's TestEachPlanOfOneTaskTheOwnerWritesIsTaken). The rig seeds the run standing at its
+// retro rather than walking it there from register_plan's give, so it writes, through the store's
+// plan writer (record.Store.PutPlan), the plan rows of a run of that plan standing at its retro.
 
 // retroOwnerRetro is the run of the retro of every rig below: the retro of task a, place 0, run 1.
 var retroOwnerRetro = record.NoticeStep{Task: "a", Kind: record.PlaceRetro, Place: 0, Starts: 1}

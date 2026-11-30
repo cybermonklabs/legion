@@ -1025,8 +1025,9 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 	// record.PlaceWorker names on the run that owes it. Where that agent is the owner, the close
 	// tells it the retro as one owner-step (form (A)) and keeps its claim, and the owner's rated
 	// report, the fact complete_step builds from that owner-step's fields, is taken on the done
-	// issue. Each row seeds its plan rows, since no plan this release takes reaches the owner's
-	// retro or two agents of one role.
+	// issue. Each row runs a plan this release takes, `tester` or `implementer:x reviewer
+	// implementer:y`, and gives it before the run's first step as register_plan's fact records it,
+	// through the store's plan writer (planned, whose file says why not through the route).
 	for _, child := range []bool{true, false} {
 		tree := "a root"
 		if child {
