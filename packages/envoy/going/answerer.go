@@ -445,6 +445,9 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 	if err := filter.Settle(); err != nil {
 		return err
 	}
+	if err := run.citeSources(filter); err != nil {
+		return err
+	}
 	ended = endedAnswered
 	return run.end(outcome, filter.Close)
 }
@@ -1363,6 +1366,40 @@ func (r *answerRun) end(outcome Outcome, terminal func() error) error {
 		}
 	}
 	return terminal()
+}
+
+// citeSources names, as sources the answer rests on (answerFilter.Cite), the source of each read
+// the run made that backs the answer fed to the filter, in the order madeSources gives them: a
+// read that returned a whole number the answer writes and the words do not (answerNumbers,
+// madeRead.counts), or whose rows name an issue key the answer writes (madeRead.keys). So the
+// card links the page the answer's counts came from, and says the answer rests on no source only
+// where no read of the run backs it. An answer that says Dispatch holds no answer rests on no
+// read, and a read with no source (Read.Source) names none.
+func (r *answerRun) citeSources(filter *answerFilter) error {
+	r.mu.Lock()
+	answer := r.fed.String()
+	var sources []Hit
+	if !containsFold([]byte(answer), []byte(noAnswerWords)) {
+		numbers := slices.DeleteFunc(slices.Collect(answerNumbers(answer)), func(number int64) bool {
+			return slices.Contains(r.asked, number)
+		})
+		keys := issueKeys.FindAllString(answer, -1)
+		for _, source := range r.madeSources() {
+			made := r.made[source]
+			if made.answer.Source.Href != "" &&
+				(slices.ContainsFunc(numbers, func(number int64) bool { return made.counts[number] }) ||
+					slices.ContainsFunc(keys, func(key string) bool { return made.keys[key] })) {
+				sources = append(sources, made.answer.Source)
+			}
+		}
+	}
+	r.mu.Unlock()
+	for _, source := range sources {
+		if err := filter.Cite(source); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // estimate is what the next HTTP attempt is charged against the quota before it is made: the

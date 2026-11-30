@@ -32,7 +32,10 @@ export const GOING_EVENT_TEXT = "text";
 
 /** The frame naming one thing the answer cites, so the page can link it. Its `href` is the
  *  cited item's own href, and it is the one link to an item the stream carries: the server
- *  emits the link's visible text as escaped plain text and this frame beside it.
+ *  emits the link's visible text as escaped plain text and this frame beside it. After the
+ *  answer's text, the same frame names the source of each read of the run that backs the answer
+ *  - a read that returned a count the answer writes, or whose rows name an issue key it writes -
+ *  such as a project's progress, and the `end` frame counts it with the rest.
  *  Generated into Go as `contracts.GoingEventItem`. */
 export const GOING_EVENT_ITEM = "item";
 

@@ -187,6 +187,18 @@ func (f *answerFilter) Close() error {
 	return f.emit(End(f.words, len(f.named)))
 }
 
+// Cite names hit as a source the whole answer rests on, once Settle has said what the answer came
+// to: an item frame of its own, after every frame of the answer's text, which the end counts as
+// it counts the items the answer linked. A hit whose href the answer already named is not named
+// again.
+func (f *answerFilter) Cite(hit Hit) error {
+	if f.named[hit.Href] {
+		return nil
+	}
+	f.named[hit.Href] = true
+	return f.emit(Item(hit))
+}
+
 // Settle decides what the model's last span and last word left held, then says what the whole
 // answer came to short of its end: what the server changed, and the absence of an answer. It is
 // what lets a frame that follows the answer's text, such as the block, follow every frame of

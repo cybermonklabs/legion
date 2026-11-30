@@ -41,13 +41,16 @@ const (
 const readMax = 8
 
 // Read is what one read answered: tables of flat records, which a block's spec names by table and
-// field, the facts that are no table (the project read, the roster's source and age), and the
-// items the read named that the answer may link, which join the run's citations as a search's
-// hits do. Every number a block shows is a value of one of these tables.
+// field, the facts that are no table (the project read, the roster's source and age), the items
+// the read named that the answer may link, which join the run's citations as a search's hits do,
+// and its source, the page of Dispatch the read reads, such as a project's progress, which an
+// answer the read backs rests on (answerRun.citeSources). Every number a block shows is a value
+// of one of these tables.
 type Read struct {
 	Facts  map[string]any              `json:"facts,omitempty"`
 	Tables map[string][]map[string]any `json:"tables"`
 	Items  []Hit                       `json:"-"`
+	Source Hit                         `json:"-"`
 }
 
 // readSource is a read the run made, named as a block's spec names its source: the read tool, and

@@ -56,6 +56,12 @@ import { withAlice } from "./users";
 // check that passes a reply some of whose words streamed (`|| r.answered()` in `answerRun.check`)
 // leaves the first answer on the card and no line saying it was replaced; a page that ignores the
 // replace frame keeps the first answer's words beside the second's.
+//
+// A count answer rests on the read that returned its count (R3): to words that ask for a count,
+// the model reads CORE's progress and answers with a count that read returned; the card links
+// that read's page, CORE's progress, among its sources, and does not say the answer rests on no
+// source. Negative control: a server that names no read's source (no `run.citeSources` in
+// `Answerer.Run`) leaves the card no source and the line saying the answer rests on none.
 
 /** The value the chart draws for the point of `status`, whether the chart writes it as stored
  *  (`in_progress`) or in words (`In progress`). */
@@ -366,5 +372,35 @@ test("an answer the card streamed and the server's check then refused gives way 
     const read = calls.at(-1)?.toolResults ?? [];
     expect(read).toHaveLength(1);
     for (const key of keys) expect(read[0]).toContain(key);
+  });
+});
+
+// SLOW(>=2s): three seeded issues, a read and the count from it.
+test("a count answer rests on the read that returned its count: the card links that read's page and does not say it rests on no source", async ({
+  browser,
+}) => {
+  modelsLane();
+  await seedIssues(["Grind the lens", "Silver the mirror", "Align the finder"]);
+  // The words ask for a count, so the card shows the answer whole once the server checked it
+  // against the read of CORE's progress, whose open issues are the three seeded.
+  const words = "how many open issues does CORE hold";
+  const answer = "CORE holds 3 open issues.";
+  await scriptChat({
+    replies: [
+      {
+        final: { answer },
+        toolCalls: [{ arguments: { project: "CORE" }, name: "read_progress" }],
+      },
+    ],
+  });
+  await withAlice(browser, async (page) => {
+    await openBarOver(page, "/projects/CORE/issues");
+    await askAndWait(page, words);
+    await expect(answerText(page)).toHaveText(answer);
+    const source = answerPanel(page).getByTestId("going-answer-item");
+    await expect(source).toHaveCount(1);
+    await expect(source).toHaveText("CORE progress");
+    await expect(source).toHaveAttribute("href", "/projects/CORE");
+    await expect(answerPanel(page).getByTestId("going-answer-no-source")).toHaveCount(0);
   });
 });

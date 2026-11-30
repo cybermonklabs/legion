@@ -370,6 +370,21 @@ func issueHit(key, title string) going.Hit {
 	return going.Hit{Kind: "issue", ID: key, Title: title, Href: "/issues/" + key}
 }
 
+// projectHit is a page of project as the source of a read (going.Read.Source): titled the project
+// key and what the page shows, at the project's page or the path under it.
+func projectHit(project, shows, path string) going.Hit {
+	return going.Hit{Kind: "project", ID: project, Title: project + " " + shows, Href: "/projects/" + project + path}
+}
+
+// The pages of Dispatch that a read of no one project reads, as the source of that read
+// (going.Read.Source): the roster's agents, and delivery's measures and timeline and its
+// pipeline.
+var (
+	goingAgentsPage   = going.Hit{Kind: "page", ID: "agents", Title: "Agents", Href: "/agents"}
+	goingDeliveryPage = going.Hit{Kind: "page", ID: "delivery", Title: "Delivery", Href: "/delivery"}
+	goingPipelinePage = going.Hit{Kind: "page", ID: "pipeline", Title: "Pipeline", Href: "/pipeline"}
+)
+
 // readRoster is read_roster: GET /api/v1/agents' rows, each session with the delivery modes it
 // takes (capabilities), its open asks, its last activity and the claims it holds, then each
 // session that holds a claim the listener no longer lists, marked gone (goingRosterClaims), and
@@ -435,6 +450,7 @@ func (g *goingReadRun) readRoster(ctx context.Context, arguments json.RawMessage
 			going.TableSessions: sessions,
 			"totals":            {{"sessions": len(rows), "live": live, "unresponsive": unresponsive, "gone": gone, "open_asks": openAsks}},
 		},
+		Source: goingAgentsPage,
 	}, nil
 }
 
@@ -804,7 +820,8 @@ func (g *goingReadRun) issueProgress(ctx context.Context, q queryer, key string)
 			"statuses":          statuses,
 			going.TableIssues:   issueRows(children),
 		},
-		Items: items,
+		Items:  items,
+		Source: issueHit(issue.Key, issue.Title),
 	}, nil
 }
 
@@ -834,7 +851,8 @@ func (g *goingReadRun) projectProgress(ctx context.Context, q queryer, project s
 			"statuses":          statuses,
 			going.TableIssues:   issueRows(open),
 		},
-		Items: issueHits(open),
+		Items:  issueHits(open),
+		Source: projectHit(project, "progress", ""),
 	}, nil
 }
 
@@ -967,6 +985,7 @@ func (g *goingReadRun) readArchitecture(ctx context.Context, q queryer, argument
 				"retired_links": totals.RetiredLinks,
 			}},
 		},
+		Source: projectHit(project, "architecture", "/architecture"),
 	}, nil
 }
 
@@ -1019,6 +1038,7 @@ func (g *goingReadRun) readProjectActivity(ctx context.Context, q queryer, argum
 			"week_kinds": weekKinds,
 			"totals":     {{"events": events, "weeks": len(activity.Weeks)}},
 		},
+		Source: projectHit(project, "activity", ""),
 	}, nil
 }
 
@@ -1067,10 +1087,14 @@ func (g *goingReadRun) readDelivery(ctx context.Context, arguments json.RawMessa
 			return going.Read{}, err
 		}
 		facts := map[string]any{"view": named.View, "from": from.Format(time.RFC3339), "to": to.Format(time.RFC3339)}
+		var read going.Read
 		if named.View == goingDeliveryMeasures {
-			return deliveryMeasuresRead(facts, deliveryMeasuresCompute(settings, population, from, to, now)), nil
+			read = deliveryMeasuresRead(facts, deliveryMeasuresCompute(settings, population, from, to, now))
+		} else {
+			read = deliveryTimelineRead(facts, deliveryTimelineCompute(settings, population, from, to, now))
 		}
-		return deliveryTimelineRead(facts, deliveryTimelineCompute(settings, population, from, to, now)), nil
+		read.Source = goingDeliveryPage
+		return read, nil
 	case goingDeliveryPipeline:
 		at, err := parseOptionalRFC3339(url.Values{"at": query["to"]}, "at", now)
 		if err != nil {
@@ -1081,7 +1105,9 @@ func (g *goingReadRun) readDelivery(ctx context.Context, arguments json.RawMessa
 		if err != nil {
 			return going.Read{}, err
 		}
-		return deliveryPipelineRead(deliveryPipelineCompute(settings, population, at, now)), nil
+		read := deliveryPipelineRead(deliveryPipelineCompute(settings, population, at, now))
+		read.Source = goingPipelinePage
+		return read, nil
 	}
 	return going.Read{}, going.Refuse("view must be %s, %s or %s", goingDeliveryMeasures, goingDeliveryTimeline, goingDeliveryPipeline)
 }
