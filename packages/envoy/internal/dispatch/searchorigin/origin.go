@@ -1,0 +1,123 @@
+// Package searchorigin names where a Dispatch search came from, so the record each search keeps
+// (api's search record) can tell the searches of people and agent sessions from a probe's: the
+// source, which is one of the three search routes or the answerer searching for an answer run;
+// the caller the authentication layer resolved, as the request's access-log line names it
+// (accesslog.Caller); and the client, the User-Agent the request sent. The caller id and the
+// client are text the caller wrote, and an Origin keeps the cut of them the line keeps
+// (accesslog.Clip), so the record and the line name one caller and one client.
+//
+// An Origin's fields are unexported, so api makes one only through FromRoute or ForAnswerRun, and
+// api's runSearch takes one as a parameter of its own, so a call that names no origin does not
+// build. Go still lets any package write Origin{}, the zero Origin, which names no source: it is
+// not Valid, and runSearch refuses it at run time and stores no record.
+package searchorigin
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+)
+
+// AnswererSource is the source of a search the answerer runs for an answer run (ForAnswerRun):
+// the searches api's goingSearch runs, and those a run's tool makes in process (WithAnswerer).
+// With the three routes' paths it is one of the four sources a search's record may hold.
+const AnswererSource = "answerer"
+
+// Route is one of the three routes a search is called through, whose path is the source its
+// searches record. Its path is unexported, so no package makes a Route of another path: the only
+// other Route is the zero one, which names no route, and the origin FromRoute makes of it names no
+// source, so it is not Valid and runSearch refuses it.
+type Route struct{ path string }
+
+// The three search routes, one value each.
+var (
+	// V1Search is GET /api/v1/search, which api's (*server).search serves.
+	V1Search = Route{"/api/v1/search"}
+	// V1SearchResults is GET /api/v1/search/results, which (*server).search serves too, picking
+	// this Route or V1Search by the request's path.
+	V1SearchResults = Route{"/api/v1/search/results"}
+	// V2SearchResults is GET /api/v2/search-results (api's searchResultsV2).
+	V2SearchResults = Route{"/api/v2/search-results"}
+)
+
+// String is the route's path, the source its searches record, and "" for the zero Route.
+func (r Route) String() string { return r.path }
+
+// Origin is where one search came from: its source, its caller's kind and id, and its client.
+// The zero Origin names no source and is not Valid. Go lets any package write Origin{}, so the
+// type alone cannot keep one from runSearch; runSearch refuses it at run time, before any
+// statement, and stores no record.
+type Origin struct {
+	source     string
+	callerKind string
+	callerID   string
+	client     string
+}
+
+// answererKey carries the answerer origin of a run's in-process call (WithAnswerer).
+type answererKey struct{}
+
+// FromRoute is the origin of a search that route serves on r. Where r's context carries an
+// origin (WithAnswerer), it is that origin: the call is a run's tool reaching the route in process,
+// as the run's user and with no User-Agent, and its search is the answerer's, for the client that
+// asked for the run. A zero Origin carried there is answered as it is, so runSearch refuses the
+// search rather than file it under the route the call reached. Otherwise the source is route's
+// path, the caller is the one the authentication layer noted on r (accesslog.Caller), and the
+// client is r's User-Agent, each cut as the request's line cuts it.
+func FromRoute(r *http.Request, route Route) Origin {
+	if carried, ok := answererOn(r.Context()); ok {
+		return carried
+	}
+	return of(r, route.path)
+}
+
+// ForAnswerRun is the origin of each search an answer run makes: the answerer, for the caller and
+// the client of asking, the request that asked for the run. Call it while asking is served, before
+// the run leaves for a goroutine of its own (api's goDetached): the caller is read off the
+// request's line (accesslog.Caller), which the context such a run takes (api's detachedFrom) masks.
+func ForAnswerRun(asking *http.Request) Origin {
+	return of(asking, AnswererSource)
+}
+
+// of is the origin of a search from source for the caller the authentication layer noted on r
+// and r's User-Agent, each cut as r's line cuts it.
+func of(r *http.Request, source string) Origin {
+	kind, id := accesslog.Caller(r.Context())
+	return Origin{source: source, callerKind: kind, callerID: accesslog.Clip(id), client: accesslog.Clip(r.UserAgent())}
+}
+
+// WithAnswerer is ctx carrying origin, which FromRoute then answers for a search a route serves on
+// ctx. It is the hook a run's tool uses: its in-process call of a search route carries the run's
+// answerer origin, so that search is recorded as the answerer's for the client that asked for the
+// run, not as the route's for the run's user with no client.
+func WithAnswerer(ctx context.Context, origin Origin) context.Context {
+	return context.WithValue(ctx, answererKey{}, origin)
+}
+
+// answererOn is the origin ctx carries (WithAnswerer), and whether it carries one.
+func answererOn(ctx context.Context) (Origin, bool) {
+	origin, ok := ctx.Value(answererKey{}).(Origin)
+	return origin, ok
+}
+
+// Source is where the search came from: one of the three routes' paths, AnswererSource, or ""
+// for the zero Origin.
+func (o Origin) Source() string { return o.source }
+
+// CallerKind is the kind of the search's caller, one of accesslog's caller kinds (KindUser,
+// KindToken, KindAnonymous and the rest), as the request's line names it.
+func (o Origin) CallerKind() string { return o.callerKind }
+
+// CallerID is the search's caller as the request's line names it, cut to the line's bound
+// (accesslog.Clip); "" for the shared token, an anonymous caller and the zero Origin.
+func (o Origin) CallerID() string { return o.callerID }
+
+// Client is the User-Agent of the request the search came from (for an answer run's, the request
+// that asked for the run), cut as the request's line cuts it; "" where it sent none.
+func (o Origin) Client() string { return o.client }
+
+// Valid reports whether o names a source, which every origin FromRoute makes of one of the three
+// routes and every origin ForAnswerRun makes does, whatever its caller and client. The zero
+// Origin names none, so it is not valid: runSearch refuses it, since Go lets any package write one.
+func (o Origin) Valid() bool { return o.source != "" }

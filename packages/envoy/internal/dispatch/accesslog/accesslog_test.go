@@ -392,3 +392,61 @@ func TestANamedSessionIsClipped(t *testing.T) {
 		t.Fatalf("access-log line keeps more than %d bytes of the named session", fieldBytes)
 	}
 }
+
+// Caller answers whom the authentication layer noted on the request, as the line names them, so
+// a search's record names the caller its request's line does: the last noting wins and a noting
+// on a detached context changes nothing. A request nothing was noted on, a context Detached masks
+// and one no request made answer KindAnonymous and "", which is what the line of a request nothing
+// was noted on names.
+func TestCallerAnswersWhatTheAuthLayerNoted(t *testing.T) {
+	type caller struct{ kind, id string }
+	read := func(ctx context.Context) caller {
+		kind, id := Caller(ctx)
+		return caller{kind, id}
+	}
+	anonymous := caller{KindAnonymous, ""}
+	if got := read(context.Background()); got != anonymous {
+		t.Errorf("Caller of a context no request made = %+v, want %+v", got, anonymous)
+	}
+	logged := capture(t)
+	var before, noted, detached caller
+	Handler("/api/v1/search", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		before = read(r.Context())
+		Note(r.Context(), KindSharedToken, "")
+		Note(r.Context(), KindSession, "session-0123456789abcdef")
+		Note(Detached(r.Context()), KindUser, "nobody@example.com")
+		noted = read(r.Context())
+		detached = read(Detached(r.Context()))
+	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/search", nil))
+	if before != anonymous {
+		t.Errorf("Caller before the authentication layer noted anyone = %+v, want %+v", before, anonymous)
+	}
+	if want := (caller{KindSession, "session-0123456789abcdef"}); noted != want {
+		t.Errorf("Caller after the layer noted the shared token and then the session it named = %+v, want %+v", noted, want)
+	}
+	if detached != anonymous {
+		t.Errorf("Caller of the request's context Detached masks = %+v, want %+v", detached, anonymous)
+	}
+	carries(t, line(t, logged), `caller_kind=session`, `caller=session-0123456789abcdef`)
+}
+
+// Clip is the cut the line makes of the text a caller wrote, so a store that keeps that text
+// beside the line (a search's record: its client and its caller id) keeps what the line names. A
+// user agent and a named session of 300 bytes, a three-byte character across byte fieldBytes, are
+// each logged as Clip of the text sent: its first fieldBytes less the character the cut splits.
+func TestClipIsWhatTheRequestLineLogs(t *testing.T) {
+	sent := strings.Repeat("a", fieldBytes-1) + "€" + strings.Repeat("b", 300-fieldBytes-2)
+	if len(sent) != 300 {
+		t.Fatalf("the text sent is %d bytes, want 300", len(sent))
+	}
+	if got, want := Clip(sent), sent[:fieldBytes-1]; got != want {
+		t.Fatalf("Clip of 300 bytes with a character across byte %d = %q, want its first %d bytes %q", fieldBytes, got, fieldBytes-1, want)
+	}
+	logged := capture(t)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/search", nil)
+	request.Header.Set("User-Agent", sent)
+	Handler("/api/v1/search", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Note(r.Context(), KindSession, sent)
+	})).ServeHTTP(httptest.NewRecorder(), request)
+	carries(t, line(t, logged), ` user_agent=`+Clip(sent)+` `, ` caller=`+Clip(sent)+` `)
+}

@@ -15,7 +15,8 @@
 // the key is one the server makes when it starts and never writes out, so the hash tells repeats
 // of one search apart from other searches and gives a reader no way back to the text. The text in
 // it a caller wrote - the method, the path, the Host, the session id a bearer names, the address a
-// proxy forwarded and the user agent - is each clipped to fieldBytes.
+// proxy forwarded and the user agent - is each clipped to fieldBytes (Clip). A search's record
+// names the caller the line names (Caller), and keeps the same cut of the text it shares with it.
 package accesslog
 
 import (
@@ -90,8 +91,8 @@ type callerKey struct{}
 // copy.
 type recorder struct {
 	http.ResponseWriter
-	// mu guards kind, id, credential, searchKey and searchShape: Note and NoteSearch may run on
-	// another goroutine than the handler's while the handler is still writing.
+	// mu guards kind, id, credential, searchKey and searchShape: Note, NoteSearch and Caller may
+	// run on another goroutine than the handler's while the handler is still writing.
 	mu   sync.Mutex
 	kind string
 	id   string
@@ -305,6 +306,22 @@ func Note(ctx context.Context, kind, id string) {
 	rec.mu.Unlock()
 }
 
+// Caller is whom the authentication layer noted on ctx's request (Note), as the request's line
+// names them: the kind and the id of the last noting, the id as it was noted, before the line's
+// cut (Clip). A search's record reads it, so the record of a search and the line of its request
+// name one caller. A request nothing was noted on, a context no request made and one Detached
+// masks answer KindAnonymous and "", which is what the line of a request nothing was noted on
+// names.
+func Caller(ctx context.Context) (kind, id string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return KindAnonymous, ""
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	return rec.kind, rec.id
+}
+
 // Detached returns ctx with its request's recorder masked, so a caller resolved on it names no
 // one on the line. A connection that resolves its caller again on every heartbeat
 // (api.whileCallerResolves: the document socket and the live socket) does so on it: the line
@@ -385,15 +402,15 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	// fields (packages/dispatch/e2e/acceptance/priorities-production.sh), so nothing goes between
 	// them.
 	attrs := []any{
-		"method", clip(r.Method),
+		"method", Clip(r.Method),
 		"route", route,
-		"path", clip(r.URL.EscapedPath()),
+		"path", Clip(r.URL.EscapedPath()),
 		"caller_kind", kind,
-		"caller", clip(id),
-		"host", clip(r.Host),
-		"address", clip(address),
+		"caller", Clip(id),
+		"host", Clip(r.Host),
+		"address", Clip(address),
 		"peer", peerAddress(r),
-		"user_agent", clip(r.UserAgent()),
+		"user_agent", Clip(r.UserAgent()),
 		"status", status,
 		"elapsed_ms", elapsed.Milliseconds(),
 		"bytes", rec.written,
@@ -423,11 +440,13 @@ func peerAddress(r *http.Request) string {
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		return host
 	}
-	return clip(r.RemoteAddr)
+	return Clip(r.RemoteAddr)
 }
 
-// clip cuts caller-written text to fieldBytes, dropping a rune the cut splits.
-func clip(text string) string {
+// Clip cuts caller-written text to fieldBytes, dropping a rune the cut splits. It is the line's
+// cut of every field a caller wrote, exported so a store that keeps such text beside the line (a
+// search's record: its caller id and its client) keeps what the line names, byte for byte.
+func Clip(text string) string {
 	if len(text) <= fieldBytes {
 		return text
 	}
