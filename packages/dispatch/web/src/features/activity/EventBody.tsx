@@ -240,7 +240,7 @@ export function EventBody({
   }
   return (
     <p className={`font-medium ${textPrimaryOnSurface}`}>
-      <SentenceParts parts={eventDescription(event)} />
+      <SentenceParts oneLine parts={eventDescription(event)} />
     </p>
   );
 }

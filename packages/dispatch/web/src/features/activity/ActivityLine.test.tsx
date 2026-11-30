@@ -102,14 +102,19 @@ const base = {
   notify: false,
 } as const;
 
-function renderLine(event: DispatchEvent, description: readonly SentencePart[]) {
+/** Draws `ActivityLine`, with `oneLine` where the row stands for the Activity tab's line. */
+function renderLine(
+  event: DispatchEvent,
+  description: readonly SentencePart[],
+  { oneLine = false }: { oneLine?: boolean } = {}
+) {
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={["/issues/OPS-52/conversation"]}>
       <QueryClientProvider client={queryClient}>
-        <ActivityLine description={description} event={event} issueKey="OPS-52" />
+        <ActivityLine description={description} event={event} issueKey="OPS-52" oneLine={oneLine} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -203,7 +208,8 @@ test("a renamed artifact's link lands on its new title, not on the old title tha
 
 // The quote beside the artifact names it too, and the first occurrence of the name is the quoted
 // one. The quote is a text of the record (`ProsePart`), which the link is never looked for in, so
-// the link lands on the artifact the line's own words name and the quoted name stays words.
+// the link lands on the artifact the line's own words name and the quoted name stays words. The
+// line is the Activity tab's, so the quote is the one-line preview.
 test("an artifact's link lands on the artifact though the quote beside it names it too", async () => {
   const event: DispatchEvent = {
     ...base,
@@ -212,15 +218,19 @@ test("an artifact's link lands on the artifact though the quote beside it names 
     seq: 4,
     type: "artifact.created",
   };
-  const { cleanup, view } = renderLine(event, [
-    "replied to “",
-    {
-      prose: "Does **cu-update-2026-09-15.md** replace the plan?",
-      source: undefined,
-      tree: undefined,
-    },
-    "” and added cu-update-2026-09-15.md",
-  ]);
+  const { cleanup, view } = renderLine(
+    event,
+    [
+      "replied to “",
+      {
+        prose: "Does **cu-update-2026-09-15.md** replace the plan?",
+        source: undefined,
+        tree: undefined,
+      },
+      "” and added cu-update-2026-09-15.md",
+    ],
+    { oneLine: true }
+  );
 
   try {
     await waitFor(() => expect(view.container.querySelector("strong")).not.toBeNull());
@@ -239,8 +249,9 @@ test("an artifact's link lands on the artifact though the quote beside it names 
   }
 });
 
-// The quoted question is a part of its own (`ProsePart`), so the line draws it through
-// `MarkdownPreview` at one line: the reader sees bold words, never the `**` their author typed.
+// The quoted question is a part of its own (`ProsePart`), so the Activity tab's line draws it
+// through `MarkdownPreview` at one line: the reader sees bold words, never the `**` their author
+// typed.
 test("a quoted question is drawn as Markdown rather than as its source", async () => {
   const event = {
     ...base,
@@ -269,7 +280,7 @@ test("a quoted question is drawn as Markdown rather than as its source", async (
     seq: 8,
     type: "ask.opened",
   } as DispatchEvent;
-  const { cleanup, view } = renderLine(event, activityDescription(event));
+  const { cleanup, view } = renderLine(event, activityDescription(event), { oneLine: true });
 
   try {
     await waitFor(() => expect(view.container.querySelector("strong")).not.toBeNull());
