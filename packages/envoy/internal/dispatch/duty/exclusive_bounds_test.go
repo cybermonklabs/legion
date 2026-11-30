@@ -168,6 +168,41 @@ func TestExclusiveBoundsAnUnlockThatGetsNoAnswer(t *testing.T) {
 	waitForRelease(t, database, name)
 }
 
+// PeriodServed reads the period record under the bound Exclusive's own read of it runs under
+// (LeaseCallTimeout), on the caller's context: a woken loop's context has no deadline, and on a
+// half-open connection a read with none waits until TCP gives up, and the loop makes no pass and
+// no refresh meanwhile. Negative control: a read on the caller's context alone has no deadline.
+func TestPeriodServedBoundsItsRead(t *testing.T) {
+	t.Parallel()
+	var reader deadlineReader
+	if _, err := duty.PeriodServed(t.Context(), &reader, "period-served-bound", tickDue, time.Hour); err != nil {
+		t.Fatalf("PeriodServed: %v", err)
+	}
+	if latest := time.Now().Add(duty.LeaseCallTimeout); !reader.bounded || reader.deadline.After(latest) {
+		t.Fatalf("PeriodServed read the period under deadline %v (bounded %t), want one no later than %v", reader.deadline, reader.bounded, latest)
+	}
+}
+
+// deadlineReader is a duty.LeaseReader that keeps the deadline of the context its read ran under
+// and answers that no pass served the period.
+type deadlineReader struct {
+	deadline time.Time
+	bounded  bool
+}
+
+func (r *deadlineReader) QueryRow(ctx context.Context, _ string, _ ...any) pgx.Row {
+	r.deadline, r.bounded = ctx.Deadline()
+	return notServedRow{}
+}
+
+// notServedRow is the answer of a period read that found no pass.
+type notServedRow struct{}
+
+func (notServedRow) Scan(dest ...any) error {
+	*dest[0].(*bool) = false
+	return nil
+}
+
 func warmPeriodStatements(t *testing.T, ctx context.Context, fake *clocktest.Fake, leases *pgxpool.Pool, name string) {
 	t.Helper()
 	// Prepare the statements before locking the table, so the gate queues on execution.

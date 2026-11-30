@@ -67,12 +67,53 @@ func TestARefusedWritersOnlyReadLeavesTheReviewsUnread(t *testing.T) {
 	}
 }
 
+// A refused writers-only read leaves #7's reviews unread only until a read answers them, also once
+// the approval it was to confirm is gone: alice's approval is dismissed, so the search no longer
+// returns #7 and Dispatch holds no approval of it, and the complete pass still reads #7 directly.
+// That read answers no opinion, which clears the mark, and ReadWindow then answers no #7, so #7
+// holds no conflicting pull request below it as unknown. Negative control: a pass that reads
+// directly only the pull requests with an approval or a queue place leaves #7's reviews unread,
+// and ReadWindow answers #7.
+func TestAnAnsweredReadClearsReviewsAWithdrawnApprovalLeftUnread(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	recordWindowPayload(t, t.Context(), r.pool, map[string]any{"kind": "pr", "action": "opened", "number": "7", "head_sha": "head-7", "base_ref": "main", "draft": "false"})
+	recordWindowApproval(t, r, "alice", 7, 7)
+	fake.mu.Lock()
+	fake.pulls, fake.directRefused = nil, true
+	fake.mu.Unlock()
+	if err := r.Refresh(t.Context()); err == nil {
+		t.Fatal("a refused writers-only read returned no error")
+	}
+	if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, `{"kind":"review","action":"dismissed","repo":"acme/widgets","number":"7","head_sha":"head-7","author":"alice","review_id":"7","state":"dismissed","commit_id":"head-7","submitted_at":"2026-01-01T00:07:00Z"}`); err != nil {
+		t.Fatal(err)
+	}
+	if p := windowFactsOf(t, r, 7); p.Facts == nil || !slices.Contains(p.Facts.Unread, mergewindow.UnreadReviews) {
+		t.Fatalf("#7's facts after the refused read and the dismissal = %+v, want its reviews unread", p.Facts)
+	}
+	withdrawn := windowTestPull(7, "main")
+	withdrawn["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}
+	fake.mu.Lock()
+	fake.direct[7], fake.directRefused = withdrawn, false
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+	read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+	if err != nil {
+		t.Fatalf("ReadWindow: %v", err)
+	}
+	if i := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 }); i >= 0 {
+		t.Fatalf("ReadWindow after the complete pass answered #7 with facts %+v, want no #7: a direct read answered it with no opinion", read.PullRequests[i].Facts)
+	}
+}
+
 // A complete pass due while another session holds the reconcile's lease, as a sibling replica's
 // refresh holds it, stays owed: once the lease is free this process makes the pass, rather than
 // leaving the period with none. The sibling is a second database session holding the lease's
 // advisory lock, by its two keys (duty's lease namespace and the name's hashtext). Negative
 // control: a Run that moved past the tick when its pass was refused would make no pass until the
-// next period, five minutes on, and the wait below would end first.
+// next period, five minutes on, and the wait below, which gives up after a minute, would end first.
 func TestAPassDueWhileASiblingHoldsTheLeaseStillRuns(t *testing.T) {
 	t.Parallel()
 	r, _ := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -121,10 +162,7 @@ func TestAPassDueWhileASiblingHoldsTheLeaseStillRuns(t *testing.T) {
 	if _, err := sibling.Exec(ctx, `select pg_advisory_unlock($1, hashtext($2))`, leaseNamespace, windowReconcileLease); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Until(t, "the owed pass once the sibling let the lease go", func() (int, bool) {
-		n := passes()
-		return n, n > 0
-	})
+	testwait.Eventually(t, "the owed pass once the sibling let the lease go", func() bool { return passes() > 0 })
 }
 
 // An event that reaches #7's facts row while the writers-only read of its approval is in flight
