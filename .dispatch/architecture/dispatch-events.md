@@ -72,7 +72,7 @@ A failed observation is logged, and a reader waiting on the horizon gets the err
 Observations and every read capped at the horizon run on the primary.
 
 A read at a past time, the cut, reads the log through the `events` shadow (`internal/dispatch/asof`): the events whose transaction began at or before the cut, each with its payload as its write stored it.
-The three event logs at a cut, an issue's, a document's and `GET /api/v1/events/log`, run their present statements under the cut (`api/events_as_of.go`).
+The three event logs at a cut, an issue's, a document's and `GET /api/v1/events/log`, and their `/api/v2` routes (`GET /api/v2/issues/{key}/events`, `GET /api/v2/artifacts/{id}/events`, `GET /api/v2/events`), run their present statements under the cut (`api/events_as_of.go`, `eventPageAtTheCut`, which names what each leaves out under its own version's place in the answer).
 Ids are not commit order, so a page of the whole log at a cut ends its id range at the largest id of the events at the cut (`asof.NewestEventIDStatement`).
 A page of an issue's or a document's log pages by `seq`, and the shadow alone holds it to the cut.
 `attachPostMarks` runs over a page at a cut as over a present page and reads each post's present `deleted_at`, so a post deleted after the cut answers its own events with no body, and a reply's event keeps the preview that it holds of that post.
