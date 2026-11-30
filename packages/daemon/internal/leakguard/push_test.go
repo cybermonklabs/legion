@@ -525,15 +525,9 @@ func TestAPushOverTheDestinationsMainReadsOnlyItsOwnCommits(t *testing.T) {
 // repository here is the whole of what the push publishes, as a `legion workspace-init` clone
 // pushed to a new remote is.
 //
-// They are read whatever i18n.logOutputEncoding the push sets. git show writes in the encoding it
-// names, which a push can set in the repository's own configuration, or with a `git -c` on the
-// push, which git hands the pre-push hook as GIT_CONFIG_PARAMETERS (logOutputEncodings). In
-// UTF-16 each letter git show writes holds a zero byte, so the fields the guard splits its answer
-// into at zero bytes would be single letters (Guard.commitRecords), the parents among them: a root
-// commit would be read as a commit of one parent, and diff-tree, asked of it with no parent named,
-// lists none of its files. The guard's git show writes UTF-8 whatever the push sets (gitPins).
+// They are read whatever encoding the push sets for git show's output (outputEncodings).
 func TestARootCommitsAddedLinesAreRead(t *testing.T) {
-	for _, setting := range logOutputEncodings {
+	for _, setting := range outputEncodings {
 		t.Run(setting.name, func(t *testing.T) {
 			home, root := t.TempDir(), t.TempDir()
 			repo := filepath.Join(root, "repo")
@@ -545,8 +539,8 @@ func TestARootCommitsAddedLinesAreRead(t *testing.T) {
 			fixture.Run(repo, "git", "add", "-A")
 			fixture.Run(repo, "git", "commit", "--quiet", "-m", "the first commit")
 			head := fixture.Run(repo, "git", "rev-parse", "HEAD")
-			if setting.config != "" {
-				fixture.Run(repo, "git", "config", "i18n.logOutputEncoding", setting.config)
+			if len(setting.config) > 0 {
+				fixture.Run(repo, append([]string{"git", "config"}, setting.config...)...)
 			}
 			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, setting.env...)
 			// The destination holds nothing: a ref the push creates, in a repository with no remote
@@ -568,15 +562,9 @@ func TestARootCommitsAddedLinesAreRead(t *testing.T) {
 // the destination unread. The merge here is clean and its resolution adds a file of its own,
 // which is the "evil merge" every rebase-free branch can hold.
 //
-// It is read whatever i18n.logOutputEncoding the push sets. git show writes in the encoding it
-// names, which a push can set in the repository's own configuration, or with a `git -c` on the
-// push, which git hands the pre-push hook as GIT_CONFIG_PARAMETERS (logOutputEncodings). In
-// UTF-16 each letter git show writes holds a zero byte, so the fields the guard splits its answer
-// into at zero bytes would be single letters (Guard.commitRecords), the parents among them: a
-// merge would be read as a commit of one parent, and diff-tree, asked of it with no parent named,
-// lists none of its files. The guard's git show writes UTF-8 whatever the push sets (gitPins).
+// It is read whatever encoding the push sets for git show's output (outputEncodings).
 func TestAMergesOwnResolutionIsRead(t *testing.T) {
-	for _, setting := range logOutputEncodings {
+	for _, setting := range outputEncodings {
 		t.Run(setting.name, func(t *testing.T) {
 			home, root := t.TempDir(), t.TempDir()
 			repo := filepath.Join(root, "repo")
@@ -610,8 +598,8 @@ func TestAMergesOwnResolutionIsRead(t *testing.T) {
 			if parents := fixture.Run(repo, "git", "rev-list", "--parents", "-n", "1", head); len(strings.Fields(parents)) != 3 {
 				t.Fatalf("the fixture's head is %q, want a commit of two parents", parents)
 			}
-			if setting.config != "" {
-				fixture.Run(repo, "git", "config", "i18n.logOutputEncoding", setting.config)
+			if len(setting.config) > 0 {
+				fixture.Run(repo, append([]string{"git", "config"}, setting.config...)...)
 			}
 			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, setting.env...)
 			err := guard.Push(bound(t), PushRequest{
@@ -625,19 +613,21 @@ func TestAMergesOwnResolutionIsRead(t *testing.T) {
 	}
 }
 
-// logOutputEncodings are the i18n.logOutputEncoding settings TestARootCommitsAddedLinesAreRead
-// and TestAMergesOwnResolutionIsRead read a push under: none; UTF-16 in the repository's own
-// configuration (config, which a test's fixture writes with its git after its commits); and UTF-16
-// from a `git -c` on the push, which git hands the pre-push hook as GIT_CONFIG_PARAMETERS (env,
-// the guard's environment beyond the test's own, guardWith; measured with git 2.47.3).
-var logOutputEncodings = []struct {
+// outputEncodings are the encoding settings TestARootCommitsAddedLinesAreRead and
+// TestAMergesOwnResolutionIsRead read a push under: none; i18n.logOutputEncoding set to UTF-16 in
+// the repository's configuration; i18n.logOutputEncoding set to UTF-16 from a `git -c` on the
+// push, which git hands the pre-push hook as GIT_CONFIG_PARAMETERS (env, the guard's environment
+// beyond the test's own, guardWith; measured with git 2.47.3); and i18n.commitEncoding set to
+// UTF-16 in the repository's configuration.
+var outputEncodings = []struct {
 	name   string
-	config string
+	config []string
 	env    []string
 }{
 	{name: "no setting"},
-	{name: "the repository's configuration sets UTF-16", config: "UTF-16"},
+	{name: "the repository's configuration sets UTF-16", config: []string{"i18n.logOutputEncoding", "UTF-16"}},
 	{name: "a git -c on the push sets UTF-16", env: []string{"GIT_CONFIG_PARAMETERS='i18n.logOutputEncoding'='UTF-16'"}},
+	{name: "the repository's configuration sets i18n.commitEncoding to UTF-16", config: []string{"i18n.commitEncoding", "UTF-16"}},
 }
 
 // A forward merge, the default branch merged onto an older tip of a branch the destination

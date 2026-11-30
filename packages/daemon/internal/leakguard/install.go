@@ -369,16 +369,12 @@ func InstallServed(ctx context.Context, in ServedInstall) error {
 // regular file fail the unpack rather than being skipped, and no file is written over another
 // (os.O_EXCL): a body holding either is not the body PackTarballManifest makes.
 func unpackServed(body []byte, dir string) (int, error) {
-	// mkdirShared compares the clean targets filepath.Join builds with dir, so dir is cleaned too.
-	dir = filepath.Clean(dir)
 	zipped, err := gzip.NewReader(bytes.NewReader(body))
 	if err != nil {
 		return 0, err
 	}
 	archive := tar.NewReader(zipped)
 	files := 0
-	// made are the directories mkdirShared has made, which no later member makes again.
-	made := map[string]bool{}
 	for {
 		header, err := archive.Next()
 		if errors.Is(err, io.EOF) {
@@ -393,11 +389,11 @@ func unpackServed(body []byte, dir string) (int, error) {
 		target := filepath.Join(dir, header.Name)
 		switch header.Typeflag {
 		case tar.TypeDir:
-			if err := mkdirShared(dir, target, made); err != nil {
+			if err := mkdirShared(target); err != nil {
 				return files, err
 			}
 		case tar.TypeReg:
-			if err := mkdirShared(dir, filepath.Dir(target), made); err != nil {
+			if err := mkdirShared(filepath.Dir(target)); err != nil {
 				return files, err
 			}
 			// verifyServed runs the launcher member as soon as the unpack ends, so
@@ -416,28 +412,21 @@ func unpackServed(body []byte, dir string) (int, error) {
 	}
 }
 
-// mkdirShared makes target and every directory between it and dir, each 0755 whatever the umask:
-// a role's shell may run umask 077, under which MkdirAll's 0755 lands 0700 and no one else could
-// reach the check's files below it. dir itself is the caller's, and its mode is left to it. made
-// is every directory it has made so far, target among them once it returns, each with every
-// directory between it and dir: it makes none of them again and sets no mode of them again, since
-// each member of a body would otherwise set the mode of each of its directories once more, and a
-// syscall is slow under gVisor, which a pod runs under.
-func mkdirShared(dir, target string, made map[string]bool) error {
-	if made[target] {
+// mkdirShared makes target and any missing directory above it, each 0755 whatever the umask: a
+// role's shell may run umask 077, under which mkdir's 0755 lands 0700 and no one else could reach
+// the check's files below it. It stops at the first directory already there and sets the mode only
+// of a directory it makes; a file or a link in the way fails at os.Mkdir.
+func mkdirShared(target string) error {
+	if info, err := os.Lstat(target); err == nil && info.IsDir() {
 		return nil
 	}
-	if err := os.MkdirAll(target, 0o755); err != nil {
+	if err := mkdirShared(filepath.Dir(target)); err != nil {
 		return err
 	}
-	for at := target; at != dir && !made[at] && strings.HasPrefix(at, dir+string(filepath.Separator)); at = filepath.Dir(at) {
-		if err := os.Chmod(at, 0o755); err != nil {
-			return err
-		}
-		made[at] = true
+	if err := os.Mkdir(target, 0o755); err != nil {
+		return err
 	}
-	made[target] = true
-	return nil
+	return os.Chmod(target, 0o755)
 }
 
 // verifyServed runs the freshly unpacked check once, before anything may use it, in the one shape

@@ -1,10 +1,10 @@
 kind: Fixed
 body: |-
-    The leak guard reads a push whatever `i18n.logOutputEncoding` the push sets. Under UTF-16, from
-    the repository's configuration or a `git -c` on the push, the guard's `git show` wrote UTF-16,
-    and the guard read a merge or a root commit as a commit of one parent and read none of its
-    files, so a line a merge's resolution or a root commit added passed unread. The guard's git now
-    writes UTF-8.
+    Under `i18n.logOutputEncoding` or `i18n.commitEncoding` set to UTF-16, from the repository's
+    configuration or a `git -c` on the push, the guard's `git show` wrote UTF-16, so every pushed
+    commit's author, committer and message reached the rules as single letters, and a merge or a
+    root commit was read as a commit of one parent and none of its files was read. The guard's git
+    now writes UTF-8 whatever the push sets.
 
     The guard no longer trusts a kept public visibility through a symlink to a directory. Under
     gVisor, which a pod runs under, the guard's open of its cache directory followed such a link;

@@ -118,7 +118,6 @@ func TestKeptVisibilityRejectsUntrustedEntries(t *testing.T) {
 			prepare(t, path, filepath.Dir(path))
 			var visibility Visibility
 			var ok bool
-			// An open that waits on what lies at the path never returns, and fails the row by name.
 			answered(t, "the kept visibility read", func() { visibility, ok = guard.keptVisibility(slug) })
 			if ok {
 				t.Errorf("kept visibility = %q, true; want cache miss", visibility)

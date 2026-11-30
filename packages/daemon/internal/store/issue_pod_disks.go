@@ -43,8 +43,6 @@ import (
 // whose pod it is, nor which pod, nor which volume. It writes through transactUntilCommitted, which
 // runs the insert again only after a run that did not commit: a run whose failure passes
 // (retryable), or a run whose commit reply was lost and that the store then says did not commit.
-// The insert's `on conflict (issue, pod_uid) do nothing` leaves alone the row an earlier start of
-// the same pod committed.
 func (s *Store) StartKeptPod(ctx context.Context, project, issue, podUID string, keptSince time.Time) error {
 	switch {
 	case project == "":

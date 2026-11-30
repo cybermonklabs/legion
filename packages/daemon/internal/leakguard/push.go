@@ -24,7 +24,8 @@ import (
 // object stands in for a commit, so the records read are the commits the push would send; a path
 // is printed as it is, rather than with its non-ASCII bytes escaped, so that what the rules read
 // is the path the destination would hold; and git show writes UTF-8, whatever
-// i18n.logOutputEncoding the repository's configuration or a `git -c` on the push
+// i18n.logOutputEncoding — or i18n.commitEncoding, which git show falls back to where
+// i18n.logOutputEncoding is unset — the repository's configuration or a `git -c` on the push
 // (GIT_CONFIG_PARAMETERS) names, which a command line's -c outranks: in UTF-16 each letter would
 // hold a zero byte, and the fields Guard.commitRecords splits git show's answer into at zero bytes
 // would be single letters, a merge's parents read as one.
