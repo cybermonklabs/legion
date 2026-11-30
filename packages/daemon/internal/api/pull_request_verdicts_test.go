@@ -475,6 +475,28 @@ func TestSideReviewCallsRefuseWhatNoSideReviewDecides(t *testing.T) {
 	}
 }
 
+// A fork's pull request is an outside one whatever its branch is named, so one on legion/ACME-12
+// from a fork takes a side review: the controller names its reviewer and relays the verdict, and
+// the writer is asked for legion-verdict on its head.
+func TestASideReviewTakesAForksPullRequestOnALegionBranch(t *testing.T) {
+	rig := newSideRig(t)
+	rig.github.mu.Lock()
+	rig.github.pulls[7] = fmt.Sprintf(`{"number":7,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/ACME-12","sha":%q,"repo":{"full_name":"stranger/widgets"}}}`,
+		sideHead)
+	rig.github.mu.Unlock()
+	if recorder := rig.nameReviewer(PullRequestReviewerRequest{GrantID: rig.controllerGrant(), Repository: "acme/widgets", Number: 7, Head: sideHead,
+		Session: "ses_s"}); recorder.Code != http.StatusOK {
+		t.Fatalf("the controller's naming of ses_s for a fork's pull request = %d: %s", recorder.Code, recorder.Body)
+	}
+	if recorder := rig.relayVerdict(PullRequestVerdictRequest{GrantID: rig.controllerGrant(), Repository: "acme/widgets", Number: 7, Head: sideHead,
+		Verdict: "approve", Session: "ses_s"}); recorder.Code != http.StatusOK {
+		t.Fatalf("the relay of ses_s's verdict on a fork's pull request = %d: %s", recorder.Code, recorder.Body)
+	}
+	if got := rig.written(); len(got) != 1 {
+		t.Fatalf("writes of legion-verdict asked for = %v, want one", got)
+	}
+}
+
 // The controller names only a running Legion reviewer: a session no claim of the project holds,
 // and a running implementer's session, are refused VERDICT_REVIEWER_NOT_LIVE, naming the session,
 // and nothing is recorded.

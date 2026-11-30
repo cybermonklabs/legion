@@ -110,8 +110,9 @@ type rateLimitKey struct {
 // commit as group, which it writes on, and no head: it decides the pull request at the head that
 // stands when the write is made (writeMergeGroup). overForeign is writeDecided's: the writers'
 // sweep's ask to put the head's conclusion over another writer's run or status, failure where no
-// verdict stands. alone is the sweep's word that its list of open pull requests shows no other at
-// head, so the write reads GitHub for none (atHead).
+// verdict stands. pulls is the sweep's list of the open pull requests it decided head over, their
+// numbers joined by commas (sweptAtHead), which the write decides head over too, reading GitHub for
+// none of them (pullRequestsAt); "" for every other target.
 type verdictTarget struct {
 	issue       string
 	repository  ghrepo.Repository
@@ -119,7 +120,7 @@ type verdictTarget struct {
 	head        string
 	group       string
 	overForeign bool
-	alone       bool
+	pulls       string
 }
 
 // newVerdictWriter is the writer of entries, appID being the implement App's id as the
@@ -533,17 +534,15 @@ func (w *workflowRuntime) writeVerdictOver(ctx context.Context, target verdictTa
 
 // decideHead is what writeVerdictOver writes on target's head, written being that head of target's
 // pull request: the pull request's decision (decideVerdict), made over every open pull request at
-// the head unless the sweep found the pull request alone there (atHead), and failure where that is
-// none and the daemon wrote a run or status there (wroteAt): a success stands only while the head's
-// verdict does. A failure is made over the others too, for the head's output alone (headOutput): its
-// conclusion needs no other read, so where GitHub does not let the others be read (gitHubReadError)
-// the pull request's own failure stands, unless GitHub refused that read for its rate limit, which
-// stops the write so that no call follows it (writeVerdicts). A store failure deciding the others is
-// no answer of GitHub's: it fails the write, which the writers' sweep makes again. The write reads
-// the open pull requests at the head once (headPulls), and what the store records there once
+// the head (atHead), and failure where that is none and the daemon wrote a run or status there
+// (wroteAt): a success stands only while the head's verdict does. A failure is made over the others
+// too, for the head's output alone (headOutput): its conclusion needs no other read, so where GitHub
+// does not let the others be read (gitHubReadError) the pull request's own failure stands, unless
+// GitHub refused that read for its rate limit, which stops the write so that no call follows it
+// (writeVerdicts). A store failure deciding the others is no answer of GitHub's: it fails the write,
+// which the writers' sweep makes again. The write reads what the store records at the head once
 // (writes).
 func (w *workflowRuntime) decideHead(ctx context.Context, entry config.VerdictRepository, target, written verdictTarget, writes *headWrites) (verdictDecision, error) {
-	pulls := &headPulls{}
 	decided, err := w.decideVerdict(ctx, entry, target.repository, target.number, target.head)
 	if err != nil {
 		return verdictDecision{}, err
@@ -555,14 +554,12 @@ func (w *workflowRuntime) decideHead(ctx context.Context, entry config.VerdictRe
 		}
 		read = true
 	}
-	if !target.alone {
-		combined, err := w.atHead(ctx, entry, target.repository, target.number, decided, pulls)
-		switch {
-		case err == nil:
-			decided = combined
-		case !gitHubReadFailed(err) || decided.conclusion != verdict.Failure || rateLimited(err):
-			return verdictDecision{}, err
-		}
+	combined, err := w.atHead(ctx, entry, target, decided)
+	switch {
+	case err == nil:
+		decided = combined
+	case !gitHubReadFailed(err) || decided.conclusion != verdict.Failure || rateLimited(err):
+		return verdictDecision{}, err
 	}
 	if decided.conclusion == verdict.None && !target.overForeign && !read {
 		// Another pull request at the head turned the pull request's own verdict to none there.

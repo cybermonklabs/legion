@@ -13,22 +13,34 @@ const issueBranchPrefix = "legion/"
 // workspace, the branch the daemon creates for it, and the head branch of its pull request.
 func IssueBranch(issue string) string { return issueBranchPrefix + issue }
 
-// BranchIssue is the issue whose branch branch is, and whether it is one: the issue's own branch
-// (IssueBranch) and the branch of each task of its plan (BranchTask) are the issue's. A branch of
-// any other shape is no issue's, and no pull request Legion records is on it, so a GitHub event
-// about it changes nothing the daemon keeps.
+// BranchIssue is the issue whose branch (IssueBranch) branch is, and whether it is one: a branch
+// that is not legion/ followed by an issue key is no issue's, and no pull request Legion records is
+// on it, so a GitHub event about it changes nothing the daemon keeps. A task's branch
+// (LegionBranchIssue) is no issue's own branch either.
 func BranchIssue(branch string) (string, bool) {
-	issue, _, ok := BranchTask(branch)
+	issue, ok := strings.CutPrefix(branch, issueBranchPrefix)
+	if !ok || !IsIssueKey(issue) {
+		return "", false
+	}
+	return issue, true
+}
+
+// LegionBranchIssue is the issue whose work branch is, and whether it is one: the issue's own
+// branch (IssueBranch), or the branch of a task of its plan (branchTask). The writer of
+// legion-verdict reads a head on either as a Legion issue's; the workflow records a pull request on
+// the issue's own branch alone (BranchIssue).
+func LegionBranchIssue(branch string) (string, bool) {
+	issue, _, ok := branchTask(branch)
 	return issue, ok
 }
 
-// BranchTask is the issue of a task's branch and the task's part of it, and whether branch is one.
+// branchTask is the issue of a task's branch and the task's part of it, and whether branch is one.
 // part is "" for the issue's own branch (IssueBranch), the task's slug for legion/<KEY>.<slug>, and
 // the slug, a dot and a number for legion/<KEY>.<slug>.<n>, the branch of a later task of one
 // generation of the plan that takes the same slug (laterGive). An issue key holds no dot
 // (IsIssueKey), so the first dot after legion/<KEY> ends the key; a branch whose part after it is
 // neither a slug (isTaskSlug) nor a later give of one is no task's.
-func BranchTask(branch string) (issue, part string, ok bool) {
+func branchTask(branch string) (issue, part string, ok bool) {
 	name, ok := strings.CutPrefix(branch, issueBranchPrefix)
 	if !ok {
 		return "", "", false

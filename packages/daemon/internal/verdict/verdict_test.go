@@ -36,6 +36,12 @@ func submitted(review Review, id int64, minute int) Review {
 	return review
 }
 
+// dismissal is GitHub's dismissal of review, recorded as a row of its own: the review's id and the
+// head it read, in the state dismissed.
+func dismissal(review Review) Review {
+	return Review{Head: review.Head, Author: review.Author, Person: review.Person, State: StateDismissed, GitHubID: review.GitHubID}
+}
+
 // legionHead is a head H a Legion issue owns, with reviews delivered by webhook, on a repository
 // whose entry names its ci_reviewer.
 func legionHead(reviews ...Review) Inputs {
@@ -97,6 +103,18 @@ func TestDecideIsR4sTable(t *testing.T) {
 			Reviews: []Review{approvedBy("another-bot[bot]", false, h), refusedBy("another-bot[bot]", false, h)}}, None},
 		{"an outside head: a person's approval", Inputs{Head: h, CIReviewer: ciReviewer, Reviews: []Review{approvedBy("a-writer", true, h)}}, Success},
 		{"an outside head: an approval by an account with no write access", Inputs{Head: h, CIReviewer: ciReviewer, Reviews: []Review{approvedBy("a-reader", false, h)}}, None},
+		{"an outside head: a person's approval GitHub dismissed decides nothing", Inputs{Head: h,
+			Reviews: []Review{submitted(approvedBy("a-writer", true, h), 51, 1), dismissal(submitted(approvedBy("a-writer", true, h), 51, 1))}}, None},
+		{"an outside head: the CI reviewer's approval GitHub dismissed decides nothing", Inputs{Head: h, CIReviewer: ciReviewer,
+			Reviews: []Review{submitted(approvedBy(ciReviewer, false, h), 52, 1), dismissal(submitted(approvedBy(ciReviewer, false, h), 52, 1))}}, None},
+		{"an outside head: a dismissed approval leaves the same person's earlier request for changes standing", Inputs{Head: h,
+			Reviews: []Review{submitted(refusedBy("a-writer", true, h), 53, 1), submitted(approvedBy("a-writer", true, h), 54, 5),
+				dismissal(submitted(approvedBy("a-writer", true, h), 54, 5))}}, Failure},
+		{"an outside head: a dismissed request for changes still refuses", Inputs{Head: h,
+			Reviews: []Review{submitted(refusedBy("a-writer", true, h), 55, 1), dismissal(submitted(refusedBy("a-writer", true, h), 55, 1))}}, Failure},
+		{"an outside head: another person's approval stands beside a dismissed one", Inputs{Head: h,
+			Reviews: []Review{submitted(approvedBy("a-writer", true, h), 56, 1), dismissal(submitted(approvedBy("a-writer", true, h), 56, 1)),
+				submitted(approvedBy("another-writer", true, h), 57, 2)}}, Success},
 
 		// A head no Legion issue owns, on a repository whose entry takes side reviews.
 		{"an outside head: the side reviewer approves", Inputs{Head: h, SideReviews: true, Side: ReviewerApprove}, Success},

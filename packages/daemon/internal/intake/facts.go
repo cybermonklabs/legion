@@ -1067,11 +1067,28 @@ type OutsideReview struct{ PullRequestReview }
 
 func (OutsideReview) namedIssue() (string, bool) { return "", false }
 
-// OutsidePullRequest is one sighting of a pull request on a branch that is no issue's
-// (claim.BranchIssue) at its head: opened, reopened, or moved by a push (decodePullRequest). It is
-// a fact only on a repository the daemon writes legion-verdict on (ConsumerSpec.VerdictRepositories);
-// the consumer acknowledges it with no transaction on every other repository. The daemon records
-// the pull request with its head, since pull_requests holds only a Legion issue's. UpdatedAt is
+// ReviewDismissed is GitHub's dismissal of review ID of pull request Number of Repo: the commit
+// the review read and its author, as the pull_request_review event's dismissed action carries them.
+// GitHub never submits a dismissed review again, so a dismissed approval is no verdict on that
+// commit. It is a fact only on a repository the daemon writes legion-verdict on
+// (ConsumerSpec.VerdictRepositories), whoever's pull request it is; the consumer acknowledges it
+// with no transaction on every other repository (outsideFact), and the workflow reads none.
+type ReviewDismissed struct {
+	Repo     string
+	Number   int
+	ID       int64
+	CommitID string
+	Author   string
+}
+
+func (ReviewDismissed) namedIssue() (string, bool) { return "", false }
+
+// OutsidePullRequest is one sighting of a pull request on a branch that is no issue's own
+// (claim.BranchIssue), a task's branch among them, at its head: opened, reopened, or moved by a
+// push (decodePullRequest). It is a fact only on a repository the daemon writes legion-verdict on
+// (ConsumerSpec.VerdictRepositories); the consumer acknowledges it with no transaction on every
+// other repository. The daemon records the pull request with its head, since pull_requests holds
+// only a Legion issue's, unless its branch is a task's (claim.LegionBranchIssue). UpdatedAt is
 // GitHub's clock of the pull request's last change as the event carries it, zero where it carries
 // none, by which a sighting delivered late is ordered among the others.
 type OutsidePullRequest struct {
@@ -1111,8 +1128,7 @@ func (g MergeGroup) ChecksRequested() bool {
 var mergeGroupRef = regexp.MustCompile(`^refs/heads/gh-readonly-queue/.+/pr-([1-9][0-9]*)-[0-9a-f]+$`)
 
 // MergeGroupNumber is the number of the pull request a merge queue's group ref names, and whether
-// it names one: the merge_group event's head_ref, and each gh-readonly-queue/ branch the writers'
-// sweep lists, are read by this one rule.
+// it names one: the merge_group event's head_ref, which GitHub sends for a group its queue made.
 func MergeGroupNumber(ref string) (int, bool) {
 	match := mergeGroupRef.FindStringSubmatch(ref)
 	if match == nil {

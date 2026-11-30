@@ -32,10 +32,11 @@ func (h mergeGroupHandler) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact
 
 // queueMergeGroupWrite queues, for the writer (writeVerdicts), a write of legion-verdict on group,
 // the commit of a merge queue's group for pull request number of repository (spec R6): a
-// merge_group event's checks_requested asks for it, and so does the writers' sweep for each group
-// branch it lists. overForeign is writeDecided's. A repository no verdict entry names asks nothing,
-// as it asks nothing of queueVerdictWrite, and neither does a runtime with no writer. No merge-state
-// read waits on it: a group is no head an issue's reads are of.
+// merge_group event's checks_requested asks for it, and so does the writers' sweep for each entry
+// of the repository's merge queue that has a group commit (queueEntries). overForeign is
+// writeDecided's. A repository no verdict entry names asks nothing, as it asks nothing of
+// queueVerdictWrite, and neither does a runtime with no writer. No merge-state read waits on it: a
+// group is no head an issue's reads are of.
 func (w *workflowRuntime) queueMergeGroupWrite(repository ghrepo.Repository, number int, group string, overForeign bool) {
 	if w.verdicts == nil {
 		return
@@ -65,7 +66,7 @@ func (w *workflowRuntime) writeMergeGroup(ctx context.Context, target verdictTar
 		return err
 	}
 	if decided.conclusion == verdict.Success {
-		if decided, err = w.atHead(ctx, entry, target.repository, target.number, decided, &headPulls{}); err != nil {
+		if decided, err = w.atHead(ctx, entry, verdictTarget{repository: target.repository, number: target.number}, decided); err != nil {
 			return err
 		}
 	}

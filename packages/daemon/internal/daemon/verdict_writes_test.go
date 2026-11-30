@@ -103,11 +103,13 @@ func (run fakeRun) appID() int64 {
 	return 0
 }
 
-// fakePull is an open pull request of acme/widgets: its number, head branch and head commit.
+// fakePull is an open pull request of acme/widgets: its number, head branch and head commit, and
+// whether its head is a fork's.
 type fakePull struct {
 	number int
 	ref    string
 	head   string
+	fork   bool
 }
 
 // fakeStatus is one commit status GitHub holds at a head, newest last, with its creator's login.
@@ -175,13 +177,14 @@ func newVerdictGitHub() *verdictGitHub {
 }
 
 // pullsAtCommit is the open pull requests at commit as GitHub lists them (GET
-// /commits/{sha}/pulls, with state and head).
+// /commits/{sha}/pulls, with state and head): a fork's pull request is not among them, as it is
+// not in GitHub's own list of a commit's pull requests.
 func pullsAtCommit(commit string, pulls []fakePull) []map[string]any {
 	listed := []map[string]any{}
 	for _, pull := range pulls {
-		if pull.head == commit {
+		if pull.head == commit && !pull.fork {
 			listed = append(listed, map[string]any{"number": pull.number, "state": "open", "base": map[string]any{"ref": "main"},
-				"head": map[string]any{"ref": pull.ref, "sha": pull.head}})
+				"head": map[string]any{"ref": pull.ref, "sha": pull.head, "repo": map[string]any{"full_name": "acme/widgets"}}})
 		}
 	}
 	return listed
@@ -683,6 +686,34 @@ func TestLegionVerdictRecordsAnOutsidePullRequestWithItsHeadAndReviews(t *testin
 	}
 }
 
+// GitHub's dismissal of a review is how a maintainer takes back a mistaken approval. A person's
+// approval of the outside pull request 90 at out-1 writes success; its dismissal is recorded under
+// the review's id, and the run turns to failure, since no verdict stands at out-1 once the approval
+// is withdrawn. The CI reviewer's approval, dismissed, turns its success to failure the same way.
+func TestLegionVerdictADismissedApprovalTakesItsSuccessBack(t *testing.T) {
+	t.Parallel()
+	for _, author := range []string{"a-writer", ciReviewer} {
+		t.Run(author, func(t *testing.T) {
+			rig := newVerdictRig(t, nil, []config.VerdictRepository{widgetsEntry}, nothingSeeded)
+			rig.apply(t, outsideOpened)
+			rig.review(t, outsideReview(1, author, "approved"))
+			rig.written(t)
+			if runs := rig.github.legionRuns("out-1"); len(runs) != 1 || runs[0].Conclusion != "success" {
+				t.Fatalf("legion-verdict runs on out-1 = %+v, want one at success: the case's premise", runs)
+			}
+			rig.apply(t, intake.ReviewDismissed{Repo: "acme/widgets", Number: 90, ID: 1, CommitID: "out-1", Author: author})
+			rig.written(t)
+			if runs := rig.github.legionRuns("out-1"); len(runs) != 1 || runs[0].Conclusion != "failure" {
+				t.Fatalf("legion-verdict runs on out-1 after the dismissal = %+v, want the one run turned to failure", runs)
+			}
+			reviews := verdictReviews(t, rig.pool, 90)
+			if len(reviews) != 2 || reviews[1].GitHubID != 1 || reviews[1].State != verdict.StateDismissed || reviews[1].Head != "out-1" {
+				t.Fatalf("the reviews of pull request 90 read %+v, want the approval and then its dismissal under id 1", reviews)
+			}
+		})
+	}
+}
+
 // otherProjectsLine is what a daemon logs, once per pull request, of a legion/<KEY> head of
 // another project on one of its verdict repositories.
 const otherProjectsLine = "verdict: the head is another project's issue branch, of whose steps this daemon holds none, so no verdict stands there"
@@ -857,6 +888,33 @@ func TestALegionHeadGetsNoSuccessBeforeTheStepVerdicts(t *testing.T) {
 		if runs := rig.github.legionRuns("code"); len(runs) != 1 || runs[0].Conclusion != "failure" {
 			t.Fatalf("legion-verdict runs on code after the person's approval = %+v, want the run left at failure: no approval passes a Legion head", runs)
 		}
+	})
+}
+
+// A pull request on a task's branch of a Legion issue, legion/<KEY>.<slug>, is a Legion head for
+// legion-verdict, though intake delivers its opening as an outside pull request's sighting, as it
+// does on every daemon (claim.BranchIssue answers the issue's own branch alone). So its sighting is
+// not recorded as an outside pull request's, and a person's approval of its head writes nothing:
+// no approval passes a Legion head.
+func TestLegionVerdictATaskBranchIsALegionHead(t *testing.T) {
+	t.Parallel()
+	rig := newVerdictRig(t, nil, []config.VerdictRepository{widgetsEntry}, captureInReview)
+	rig.github.mu.Lock()
+	rig.github.pulls[95] = `{"number":95,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1.d","sha":"task-1","repo":{"full_name":"acme/widgets"}}}`
+	rig.github.mu.Unlock()
+	rig.apply(t, intake.OutsidePullRequest{Repo: "acme/widgets", Number: 95, Branch: "legion/CAPTURE-1.d", HeadSHA: "task-1"})
+	approval := outsideReview(1, "a-writer", "approved")
+	approval.Number, approval.CommitID, approval.HeadSHA = 95, "task-1", "task-1"
+	rig.review(t, approval)
+	rig.written(t)
+	if writes := rig.github.recorded(); len(writes) != 0 {
+		t.Fatalf("writes = %+v, want none: no approval passes a task's head", writes)
+	}
+	inStore(t, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if pr, found, err := store.OutsidePullRequestTx(ctx, tx, widgets, 95); err != nil || found {
+			t.Errorf("the outside pull request 95 reads %+v (found %v, %v), want none: a task's branch is a Legion head's", pr, found, err)
+		}
+		return nil
 	})
 }
 

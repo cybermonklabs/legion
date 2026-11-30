@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -27,36 +28,28 @@ const (
 	headOutside = "outside"
 )
 
-// atHead is decided, the decision of pull request number at decided.head, made over every other
-// open pull request at that head as well (spec R4). A check run belongs to a commit, not to a pull
-// request, so the one legion-verdict at a head is every open pull request's there:
-//   - failure where a refusal of any of them stands, since a refusal at a head beats every approval
-//     at that head;
-//   - where a Legion issue owns the head, as one of them is a legion/<KEY> head or a task branch of
-//     whatever project, success only where each such pull request's checks and review steps all
-//     passed there, since legion-verdict is success at such a head only then;
-//   - at a head no Legion issue owns, success where the verdict of any of them stands;
-//   - and nothing otherwise.
-//
-// GitHub lists the pull requests of a commit (GET /commits/{sha}/pulls), and only the open ones whose
-// head is that commit are decided, each by decideVerdict; pulls is the write's one read of that list
-// (headPulls). The run's output is the head's too, whichever pull request's write makes it, so two
-// writes of one head never write it two ways.
-func (w *workflowRuntime) atHead(ctx context.Context, entry config.VerdictRepository, repository ghrepo.Repository, number int, decided verdictDecision,
-	pulls *headPulls) (verdictDecision, error) {
+// atHead is decided, the decision of target's pull request at decided.head, made over every open
+// pull request at that head (pullRequestsAt). A check run belongs to a commit, not to a pull
+// request, so the one legion-verdict at a head is every open pull request's there (headConclusion).
+// The run's output is the head's too, whichever pull request's write makes it, so two writes of one
+// head never write it two ways.
+func (w *workflowRuntime) atHead(ctx context.Context, entry config.VerdictRepository, target verdictTarget, decided verdictDecision) (verdictDecision, error) {
 	if decided.head == currentHead {
 		return decided, nil
 	}
-	others, err := w.openPullRequestsAt(ctx, repository, decided.head, pulls)
+	numbers, own, err := w.pullRequestsAt(ctx, target, decided.head)
 	if err != nil {
 		return verdictDecision{}, err
 	}
-	at := []verdictDecision{decided}
-	for _, other := range others {
-		if other == number {
+	var at []verdictDecision
+	if own {
+		at = append(at, decided)
+	}
+	for _, number := range numbers {
+		if number == target.number {
 			continue
 		}
-		each, err := w.decideVerdict(ctx, entry, repository, other, decided.head)
+		each, err := w.decideVerdict(ctx, entry, target.repository, number, decided.head)
 		if err != nil {
 			return verdictDecision{}, err
 		}
@@ -80,8 +73,12 @@ func combinedAtHead(decisions []verdictDecision) verdictDecision {
 }
 
 // headConclusion is legion-verdict's conclusion at one head from the decisions of the open pull
-// requests there (atHead). A Legion pull request whose own verdict is none there leaves the head
-// none: whatever another's says, that head cannot succeed.
+// requests there (atHead), as spec R4 states it: failure where any of them refuses it, since a
+// refusal at a head beats every approval there; where any of them is a Legion head, success only
+// where each such pull request's checks and review steps all passed there, and nothing otherwise,
+// so a Legion pull request whose own verdict is none there leaves the head none, whatever another's
+// says; at a head no Legion issue owns, success where the verdict of any of them stands; and
+// nothing otherwise.
 func headConclusion(at []verdictDecision) verdict.Conclusion {
 	legion, legionPassed, outsidePassed := false, true, false
 	for _, decided := range at {
@@ -103,55 +100,56 @@ func headConclusion(at []verdictDecision) verdict.Conclusion {
 	return verdict.None
 }
 
-// openPullRequestsAt is the number of each open pull request of repository whose head is head
-// (pullRequestsAt).
-func (w *workflowRuntime) openPullRequestsAt(ctx context.Context, repository ghrepo.Repository, head string, pulls *headPulls) ([]int, error) {
-	listed, err := w.pullRequestsAt(ctx, repository, head, pulls)
-	if err != nil {
-		return nil, err
+// pullRequestsAt is the number of each open pull request a write decides head over (atHead), and
+// whether target's own pull request is one of them. The writers' sweep and a fact's write read one
+// list: the open pull requests at head whose head branch lives in the repository, as GitHub lists
+// the pull requests of a commit (GET /commits/{sha}/pulls), which leaves out every fork's; and
+// where there is none, those the sweep lists there, every one a fork's (sweptAtHead). So a fork's
+// pull request at a head a pull request of the repository's own branch stands at decides nothing
+// there, in either path. A target the sweep queued carries its list (verdictTarget.pulls), and its
+// write reads nothing of GitHub for it; any other reads GitHub's list once, with the implement
+// App's read token, and a target that list leaves out, where it holds any, is no pull request at
+// head. A failed read is a gitHubReadError.
+func (w *workflowRuntime) pullRequestsAt(ctx context.Context, target verdictTarget, head string) (numbers []int, own bool, err error) {
+	if target.pulls != "" {
+		for _, number := range strings.Split(target.pulls, ",") {
+			n, err := strconv.Atoi(number)
+			if err != nil {
+				return nil, false, fmt.Errorf("the writers' sweep's list of the pull requests at %s, %q: %w", head, target.pulls, err)
+			}
+			numbers = append(numbers, n)
+		}
+		return numbers, slices.Contains(numbers, target.number), nil
 	}
-	open := make([]int, 0, len(listed))
-	for _, pull := range listed {
-		open = append(open, pull.Number)
-	}
-	return open, nil
-}
-
-// headPulls is one write's read of the open pull requests at the head it decides, of the one
-// repository it writes on (pullRequestsAt). The zero value has read nothing. A read GitHub did not
-// answer is kept nowhere, and the write's next asker reads again.
-type headPulls struct {
-	head  string
-	pulls []githubrest.PullRequest
-	read  bool
-}
-
-// pullRequestsAt is each open pull request of repository whose head is head, as GitHub lists the
-// pull requests of that commit with the implement App's read token (GET /commits/{sha}/pulls), read
-// once in the write pulls is of. Its failure is a gitHubReadError.
-func (w *workflowRuntime) pullRequestsAt(ctx context.Context, repository ghrepo.Repository, head string, pulls *headPulls) ([]githubrest.PullRequest, error) {
-	if pulls.read && pulls.head == head {
-		return pulls.pulls, nil
-	}
-	serving := w.repositories.serving(repository)
+	serving := w.repositories.serving(target.repository)
 	client, err := verdictReadClient(ctx, w.tokens, w.githubAPI, serving)
 	if err != nil {
-		return nil, gitHubReadError{fmt.Errorf("mint the read token for %s: %w", serving, err)}
+		return nil, false, gitHubReadError{fmt.Errorf("mint the read token for %s: %w", serving, err)}
 	}
 	read, cancel := context.WithTimeout(ctx, issueRead)
 	defer cancel()
 	listed, err := githubrest.GetPages[githubrest.PullRequest](read, client, "/commits/"+head+"/pulls")
 	if err != nil {
-		return nil, gitHubReadError{fmt.Errorf("list the pull requests of %s at %s: %w", serving, head, err)}
+		return nil, false, gitHubReadError{fmt.Errorf("list the pull requests of %s at %s: %w", serving, head, err)}
 	}
-	var open []githubrest.PullRequest
 	for _, pull := range listed {
 		if pull.State == "open" && pull.Head.SHA == head {
-			open = append(open, pull)
+			numbers = append(numbers, pull.Number)
 		}
 	}
-	pulls.head, pulls.pulls, pulls.read = head, open, true
-	return open, nil
+	return numbers, len(numbers) == 0 || slices.Contains(numbers, target.number), nil
+}
+
+// legionHead is the issue a pull request's head is a Legion head of, and whether it is one: its
+// head branch is an issue's or a task's (claim.LegionBranchIssue) and lives in the repository
+// itself. A fork's pull request is no Legion head, whatever its branch is named: anyone may open
+// one on a public repository, at any commit and under any name. A pull request the project's
+// records hold is a Legion head whatever its branch (decideRecorded).
+func legionHead(branch string, inRepository bool) (string, bool) {
+	if !inRepository {
+		return "", false
+	}
+	return claim.LegionBranchIssue(branch)
 }
 
 // verdictReadClient is the client for repository's REST API on the implement App's read token for
@@ -186,14 +184,12 @@ const currentHead = ""
 // a Legion head no verdict stands at: this daemon holds no step of that issue (otherProjectsHead).
 // Every other pull request is an outside one, decided from its reviews and, where the entry takes
 // them, its side reviewer's verdict (outsideInputs). A pull request no record holds yet - one
-// opened before the daemon heard its repository - is read from GitHub once (GET /pulls/{number}):
-// one GitHub shows closed merges nothing and has no verdict; a legion/<KEY> head holds no verdict
-// here, of this project's issue since no record holds it and of another project's as above; and
-// any other is recorded as an outside pull request at the head GitHub shows and decided as one.
+// opened before the daemon heard its repository, or a fork's - is read from GitHub once (GET
+// /pulls/{number}): one GitHub shows closed merges nothing and has no verdict; a Legion head
+// (legionHead) holds no verdict here, of this project's issue since no record holds it and of
+// another project's as above; and any other is recorded as an outside pull request at the head
+// GitHub shows and decided as one.
 func (w *workflowRuntime) decideVerdict(ctx context.Context, entry config.VerdictRepository, repository ghrepo.Repository, number int, head string) (verdictDecision, error) {
-	if other := w.verdicts.otherIssue(repository.String(), number); other != "" {
-		return w.otherProjectsHead(repository, number, other, head), nil
-	}
 	decided, known, err := w.decideRecorded(ctx, entry, repository, number, head)
 	if err != nil || known {
 		return decided, err
@@ -208,7 +204,7 @@ func (w *workflowRuntime) decideVerdict(ctx context.Context, entry config.Verdic
 	if pull.State != "open" {
 		return verdictDecision{head: head, kind: headOutside}, nil
 	}
-	if key, issueBranch := claim.BranchIssue(pull.Head.Ref); issueBranch {
+	if key, legion := legionHead(pull.Head.Ref, pull.HeadIn(w.repositories.serving(repository).String(), w.renames())); legion {
 		if !claim.KeyOfProject(w.dispatchProject, key) {
 			return w.otherProjectsHead(repository, number, key, head), nil
 		}
@@ -277,20 +273,17 @@ func (w *workflowRuntime) decideRecorded(ctx context.Context, entry config.Verdi
 }
 
 // decideListed decides the head the writers' sweep listed pull at, from the record alone: a pull
-// request the record does not hold is one on an issue branch, since the sweep records each listed
-// pull request on a branch that is no issue's before it decides (recordSwept), and an issue branch
-// that no record holds is a Legion head no verdict stands at here, as decideVerdict decides one it
-// reads from GitHub. So the sweep's decisions read nothing of GitHub.
+// request the record does not hold is a Legion head (legionHead), since the sweep records each
+// other listed pull request before it decides (recordSwept), and a Legion head that no record holds
+// has no verdict here, as decideVerdict decides one it reads from GitHub. So the sweep's decisions
+// read nothing of GitHub.
 func (w *workflowRuntime) decideListed(ctx context.Context, entry config.VerdictRepository, repository ghrepo.Repository, pull sweptPullRequest) (verdictDecision, error) {
-	if other := w.verdicts.otherIssue(repository.String(), pull.Number); other != "" {
-		return w.otherProjectsHead(repository, pull.Number, other, pull.HeadRefOid), nil
-	}
 	decided, known, err := w.decideRecorded(ctx, entry, repository, pull.Number, pull.HeadRefOid)
 	if err != nil || known {
 		return decided, err
 	}
 	kind := headOutside
-	if _, issueBranch := claim.BranchIssue(pull.HeadRefName); issueBranch {
+	if _, legion := legionHead(pull.HeadRefName, !pull.IsCrossRepository); legion {
 		kind = headLegion
 	}
 	return verdictDecision{head: pull.HeadRefOid, kind: kind}, nil

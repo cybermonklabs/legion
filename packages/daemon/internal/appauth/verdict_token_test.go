@@ -30,14 +30,15 @@ func mintedAsAsked(t *testing.T, token string) func(int, accessTokensBody) (int,
 }
 
 // The verdict token is the implement App's installation token on the owner, asked for checks and
-// commit statuses at write and metadata at read and nothing else: the writer of legion-verdict
-// creates and updates check runs and sets commit statuses with it, which neither of the App's role
-// tokens may do both of. It is cached under a scope of its own, so the implement App's write token
-// of the same owner never stands in for it, nor it for that token. Each permission is cut to what
-// the installation is granted, as every mint's is: a permission the account granted the App none
-// of is left out. A grant of none of the three asks for nothing, which GitHub would read as every
-// permission the installation holds, so the mint is refused instead. An answer wider than the ask
-// is refused too, and the refusal carries no token.
+// commit statuses at write, merge queues and metadata at read, and nothing else: the writer of
+// legion-verdict creates and updates check runs and sets commit statuses with it, which neither of
+// the App's role tokens may do both of, and its sweep reads each merge queue's entries with it. It
+// is cached under a scope of its own, so the implement App's write token of the same owner never
+// stands in for it, nor it for that token. Each permission is cut to what the installation is
+// granted, as every mint's is: a permission the account granted the App none of is left out. A
+// grant of none of the set asks for nothing, which GitHub would read as every permission the
+// installation holds, so the mint is refused instead. An answer wider than the ask is refused too,
+// and the refusal carries no token.
 func TestTheVerdictTokenIsTheImplementAppsChecksAndStatusesAlone(t *testing.T) {
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 
@@ -48,7 +49,7 @@ func TestTheVerdictTokenIsTheImplementAppsChecksAndStatusesAlone(t *testing.T) {
 		if err != nil || lease.Token != "ghs_minted" {
 			t.Fatalf("VerdictToken = %+v, %v; want the minted token", lease, err)
 		}
-		want := map[string]string{"checks": "write", "statuses": "write", "metadata": "read"}
+		want := map[string]string{"checks": "write", "statuses": "write", "merge_queues": "read", "metadata": "read"}
 		if asked := github.exchanges(); len(asked) != 1 || !maps.Equal(asked[0].Permissions, want) {
 			t.Fatalf("the exchanges asked for %+v, want one asking for %v", asked, want)
 		}
