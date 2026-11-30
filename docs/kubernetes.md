@@ -5864,10 +5864,10 @@ Keep it out of the providers Secret, which every pod mounts:
 in-cluster, put it in a Secret of its own, mounted into the daemon's pod alone with `defaultMode: 0440` (0400 with no `fsGroup` for a daemon running as root, as above;
 on a host, a 0600 file the daemon's uid owns), and name that file in `nats_daemon_nkey_seed_file`.
 No launch carries it, and a tmux pane's environment drops its variables with every other credential-shaped name.
-That keeps the seed out of what the daemon hands a pane, not out of a pane's reach:
-on the tmux runtime every pane runs as the daemon's own uid, so a pane process can read the daemon's seed file, or `/proc/<daemon pid>/environ` when the raw `NATS_DAEMON_NKEY_SEED` is used.
-The daemon/pane split limits what a leaked pane seed can do, not what a pane process can do;
-the process boundary holds only when the daemon runs apart from its agents, as a user or in a pod of its own (the Kubernetes runtime).
+That keeps the seed out of what the daemon hands a pane, and whether it is out of a pane's reach depends on who the panes run as:
+on the tmux runtime a pane runs as the daemon's own uid unless `runtime.tmux.pane_user` names a user of the panes' own, and a pane that runs as the daemon's uid can read the daemon's seed file, or `/proc/<daemon pid>/environ` when the raw `NATS_DAEMON_NKEY_SEED` is used.
+The daemon/pane split limits what a leaked pane seed can do, not what such a pane process can do;
+the process boundary holds when the daemon runs apart from its agents: in a pod of its own (the Kubernetes runtime), or under a pane user, whose boot refuses to start while that user can read the daemon's seed file, its database password file, its operator token or its `/proc/<pid>/environ` (`docs/deployment.md`, "Running panes as their own user").
 Every command the daemon itself starts (git and jj in a managed repository's checkout, `mise where`, a key command) runs without `NATS_NKEY_SEED` and `NATS_DAEMON_NKEY_SEED`, so a seed passed by value never reaches a repository's tooling;
 still, prefer the file forms (`nats_nkey_seed_file`, `nats_daemon_nkey_seed_file`, or the `_FILE` variables), since a value stays in the daemon's own process environment.
 At boot the daemon logs, once, `legion daemon connects to NATS` with `user=U…` (the public key, never the seed), `paneUser=true|false`, and `seed=daemon|pane|none`.
@@ -6032,7 +6032,7 @@ The daemon's own branch create runs the rules boot compiled.
 Every launch carries the file's bytes as the launch secret `LEGION_PRIVATE_NAME_RULES` (`launchSecrets`, `packages/daemon/internal/daemon/launchsecrets.go`):
 each worker under either runtime, and the controller under `controller: daemon`.
 The runtime writes the secret to a file of the launch's own and points `LEGION_PRIVATE_NAME_RULES_FILE` at that file:
-`/var/run/legion/private/g<generation>/LEGION_PRIVATE_NAME_RULES` in a pod ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)), and a 0600 file under `<state_dir>/secrets` in a tmux pane.
+`/var/run/legion/private/g<generation>/LEGION_PRIVATE_NAME_RULES` in a pod ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)), and a 0600 file under `<state_dir>/secrets` in a tmux pane, 0640 and the pane user's group where `runtime.tmux.pane_user` names one.
 A role keeps the copy its launch was handed.
 So a changed file reaches a role only after the daemon restarts and that role launches again.
 `runtime.tmux.pane_env` may not set `LEGION_PRIVATE_NAME_RULES_FILE`.

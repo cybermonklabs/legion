@@ -1,5 +1,3 @@
-//go:build infra3930pending
-
 package tmux
 
 import (

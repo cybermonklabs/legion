@@ -428,8 +428,8 @@ func TokenOf(environ []string) TokenSource {
 // that carries the GitHub token of source keeps. Those programs are gh, which `legion gh` runs,
 // and the guard's curl read. It keeps what any program needs to run (PATH, HOME, TMPDIR), the
 // terminal (TERM), the locale and time zone (LANG and the LC_ names, TZ), and the proxy variables
-// in both cases (HTTPS_PROXY, HTTP_PROXY, ALL_PROXY, NO_PROXY), which the daemon hands a pane or a
-// pod as its route out (runtime/tmux's paneEnvAllowList, the guard's own ls-remote): gh and curl
+// in both cases (HTTPS_PROXY, HTTP_PROXY, ALL_PROXY, NO_PROXY), which a pane inherits from the
+// daemon's own environment (runtime/tmux's PaneEnvironment, the guard's own ls-remote): gh and curl
 // reach GitHub through such a proxy by a CONNECT tunnel, and with no trust store of the caller's,
 // the proxy reads nothing inside it. Nothing else is kept: an allowlist, so that no trust store
 // (SSL_CERT_FILE, SSL_CERT_DIR, CURL_CA_BUNDLE), no TLS key log (SSLKEYLOGFILE), no program the
@@ -484,8 +484,8 @@ func TokenChildKeeps(environ []string, source TokenSource) func(name, value stri
 	}
 }
 
-// tokenChildNames are the names TokenChildKeeps keeps, each by its whole name, as
-// runtime/tmux's paneEnvAllowList lists the locale's.
+// tokenChildNames are the names TokenChildKeeps keeps, each by its whole name: the locale's among
+// them, which a pane inherits from the daemon as it inherits every other name Legion does not own.
 var tokenChildNames = map[string]bool{
 	"PATH": true, "HOME": true, "TMPDIR": true, "TERM": true, "TZ": true, "LANG": true,
 	"LC_ADDRESS": true, "LC_ALL": true, "LC_COLLATE": true, "LC_CTYPE": true, "LC_IDENTIFICATION": true,

@@ -602,9 +602,9 @@ async function moveNotice(
  * `$HOME/.config/opencode/envoy.json`, which nothing reads, while that file is still there. The
  * chosen file's path decides, not the rule that chose it: the user's default file at
  * `$HOME/.config/legion/envoy.json` names the move (`moveNotice`); a profile's own file names the
- * file to copy or link it to; the neutral file under a relocated `XDG_CONFIG_HOME` (a Legion
- * pane's, under the daemon's state directory) says it is not read there, without asking anyone to
- * move it. Any other file says nothing of it. */
+ * file to copy or link it to; the neutral file under a relocated `XDG_CONFIG_HOME` (one a
+ * deployment points its panes at with `runtime.tmux.pane_env`, say) says it is not read there,
+ * without asking anyone to move it. Any other file says nothing of it. */
 async function oldUserFileNotice(
   filePath: string,
   env: EnvoyConfigEnvironment,

@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+    `readSecretFile` reads a secret file whatever its mode, and a test now holds it to that: a
+    Legion tmux pane that runs as the Unix user `runtime.tmux.pane_user` names is handed its pane
+    seed and its Envoy token as files the daemon owns and that user's group reads (0640), so a
+    reader that refused a group-readable file would stop every such pane. Nothing of the reader
+    changed.
+time: 2026-11-30T22:45:03Z
+custom:
+    Issue: INFRA-3930

@@ -131,6 +131,16 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 	"tmux runtime: pane variable <NAME> is one the runtime sets on every pane itself": func(t *testing.T) string {
 		return refusalFile{top: "runtime:\n  tmux:\n    pane_env:\n      LEGION_ISSUE: DEMO-1\n"}.refuse(t)
 	},
+	// The launcher directory first, on the pane environment's own PATH: the daemon's own leads
+	// with it here (refusalFile.write), so the refusal is the one `pane_env` asked for.
+	"the daemon's own PATH leads with <entry>, not the daemon's launcher directory <dir>: …": func(t *testing.T) string {
+		return refusalFile{top: "runtime:\n  tmux:\n    pane_env:\n      PATH: /usr/bin:/bin\n"}.refuse(t)
+	},
+	// A pane user this host has no account for. The rows the probe makes, and the group row, need
+	// a second Unix account and the operator's sudo rule (refusalsNoFixtureDrives).
+	`runtime.tmux.pane_user: this host has no user "<name>": make the account and its own group first (docs/deployment.md)`: func(t *testing.T) string {
+		return refusalFile{top: "runtime:\n  tmux:\n    pane_user: legion-pane-no-such-account\n"}.refuse(t)
+	},
 	"runtime.kubernetes.pod.env sets <NAME>, which …": func(t *testing.T) string {
 		return refusalFile{kubernetes: true, pod: "    pod:\n      env:\n        PI_CODING_AGENT_DIR: /srv/agent\n"}.refuse(t)
 	},
@@ -261,13 +271,25 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 	},
 }
 
-// refusalsNoFixtureDrives is every row of that table no fixture can drive, and why. Neither is a
-// refusal the configuration's own read makes, which is all `legion config check` runs.
+// refusalsNoFixtureDrives is every row of that table no fixture can drive, and why: a refusal no
+// read of the configuration makes, which is all `legion config check` runs, and a refusal of a
+// read it does make that needs a host this test does not have. Each names the test that does
+// drive it.
 var refusalsNoFixtureDrives = map[string]string{
 	"<PROJECT> is already running (pid <n>)": "`legion start` itself prints it, from this machine's registry of running daemons, " +
 		"after the configuration is read: a fixture would have to register a daemon, and `legion config check`, which claims no team, never reads the registry",
 	`capability <name> is open: <detail>; to record a decision, add to legion.yaml: capabilities.decided.<name>: "<reason>"`: "the row marks it a report rather than a refusal: " +
 		"the check prints it after the Config OK line and exits 0, so no fixture makes it the message a refusal carries",
+	`tmux runtime: LEGION_TMUX_PATH "<path>" is not an absolute path`: "the runtime resolves its tmux when the daemon builds the runtime, which is after every read " +
+		"`legion config check` makes (resolveTmuxBinary, internal/runtime/tmux): internal/runtime/tmux's TestTheDaemonRunsTheTmuxLegionTmuxPathNames drives each of these refusals",
+	"runtime.tmux.pane_user is <name>, and this daemon could not run …": "the probe runs `legion worker-shim host self-test` as a second Unix user through the operator's sudo rule, " +
+		"which no CI host and no issue pod has: internal/daemon's TestTheDaemonRefusesThePaneUserItsOwnKeys drives each of these refusals with a fake switch, and " +
+		"TestRealBootProbeThroughTheSudoRule runs the real one where LEGION_TEST_PANE_USER and LEGION_TEST_SUDO name a second account and its rule",
+	"runtime.tmux.pane_user is <name>, and that user can read <setting> (<path>), which is a key of this daemon's own: every pane would read it. …": "the same probe, " +
+		"one row per key of the daemon's: internal/daemon's TestTheDaemonRefusesThePaneUserItsOwnKeys drives each key, and config's TestDaemonKeyFilesNamesEachKeyTheDaemonRead " +
+		"holds the list of keys to what the daemon read",
+	"runtime.tmux.pane_user is <name> (uid <n>), and the <what> <path> belongs to uid <n>: …": "`legion config check` reads the configuration and no state directory; " +
+		"the boot reads the owner of each clone and workspace as it prepares its state (internal/daemon's TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser)",
 }
 
 // Every row of the troubleshooting page's refusal table (the table under `## The daemon will not

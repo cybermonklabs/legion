@@ -880,7 +880,13 @@ What each part is for:
   ([below](#secrets-and-files)); each pod gets those keys alone, in Oh My Pi's environment.
 - **`runtime.kubernetes.pod.env`** (and **`runtime.tmux.pane_env`** under the tmux runtime) holds
   your own variables for every agent, and `OTEL_RESOURCE_ATTRIBUTES` is composed rather than
-  refused. Under Kubernetes it is the second such name beside `PI_CONFIG_FILES`, whose overlays
+  refused.
+  Under tmux it is not where a pane's environment begins: a pane inherits the daemon's own
+  environment less the names Legion owns, and `pane_env` is what you add to or write over that.
+  `PATH` and the four `XDG_*` directories are yours to set there, since the runtime sets none of
+  them itself; `docs/deployment.md` ("The `runtime.tmux` block") lists every variable the runtime
+  does set, empty or keep out.
+  Under Kubernetes it is the second such name beside `PI_CONFIG_FILES`, whose overlays
   each role's own are added after; under tmux `PI_CONFIG_FILES` is the runtime's own and refused
   in `pane_env` — the overlays there are `runtime.tmux.pi_config_files` — so the attributes are
   the one composed name. Set the OpenTelemetry resource attributes your deployment's spend is
@@ -907,6 +913,17 @@ What each part is for:
   hand. Like every other variable here, the attributes reach a role with the start command of its
   next launch and travel in no pod specification, so no pod is replaced and a role already
   running keeps what it started with.
+- **`runtime.tmux.pane_user`** (optional, tmux only) names the Unix user every pane runs as,
+  instead of the daemon's own.
+  Without it a pane can read every key the daemon reads — the database URL, the database
+  password file, the daemon's NATS credential and the operator token — and the daemon logs one
+  warning at every boot saying so.
+  With it, the daemon runs each pane, and each act on a pane's own state, through a sudo rule you
+  write for the daemon's user; the daemon must be a member of the pane user's own group, the
+  state a pane reads is given that group, and boot refuses to start while that user can read one
+  of the daemon's keys.
+  `docs/deployment.md` ("Running panes as their own user") has the rule, the group and the
+  provisioning steps.
 - **`runtime.kubernetes.session_store`** is required, and must name a store that keeps every
   pod's Oh My Pi conversation in a database, with that store's key. There are two:
   `postgres`, whose `session_dsn_secret` names the key of the providers Secret

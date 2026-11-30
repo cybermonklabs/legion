@@ -132,9 +132,10 @@ export interface SignInFlow {
  * {@link SIGNIN_DIR_VAR} where it names one, else `$XDG_STATE_HOME/agent-secrets/signins`, else
  * `$HOME/.local/state/agent-secrets/signins`.
  *
- * `XDG_STATE_HOME` is read before `HOME`, and that order is what keeps a Legion tmux pane off
- * the operator's sign-ins: the tmux runtime moves `XDG_STATE_HOME` under the daemon's own state
- * directory (`packages/daemon/internal/runtime/tmux/environment.go`, `xdgDirectories`). The
+ * `XDG_STATE_HOME` is read before `HOME`. A Legion tmux pane inherits both from the operator, so
+ * this directory is the operator's own there, and what keeps such a pane off those sign-ins is
+ * the trade the runtime turns off on every pane ({@link PERSON_TRADE_VAR} = `off`,
+ * `packages/daemon/internal/runtime/tmux/spawn.go`, `personTradeVariable`). The
  * values are taken as they are set, untrimmed, so both clients name one directory for one
  * environment.
  */

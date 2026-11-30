@@ -1,0 +1,61 @@
+kind: Changed
+body: |-
+    Under `runtime: tmux` a pane now gets the operator's own environment, changed only where
+    Legion needs it, and a deployment may run its panes as a Unix user of their own. Before this
+    release a pane was built from an allow-list of names (`HOME`, `OMP_PROFILE`, `PATH`, the
+    locale and the proxies); it is now the daemon's own environment less what Legion owns: a
+    credential-shaped name and its `_FILE` pointer, a value holding a URL with a password, every
+    `LEGION_*` name, the 25 `PG*` names the daemon's database connection reads, the names that
+    place Oh My Pi's sessions, the names of another agent's session (`DISPATCH_SESSION_ID`,
+    `ENVOY_SESSION_ID`, `PI_SESSION_FILE`, …), git's environment configuration (`GIT_CONFIG_COUNT`
+    and the numbered keys and values), `TMUX` and `TMUX_PANE`, and the names a runtime or a launch
+    sets itself. So a pane now reads `ELAN_HOME`, `XDG_CONFIG_HOME` and every other variable of
+    the shell the daemon was started from, and a name a pane must not hold is taken out of the
+    daemon's own environment rather than left to the allow-list. The deployment guide's
+    `runtime.tmux` block lists every variable the runtime sets, empties or removes, each with its
+    reason.
+
+    Four things a tmux operator changes. First, the runtime no longer puts `<state_dir>/bin` in
+    front of a pane's `PATH`: the daemon's own `PATH` must already lead with it, and boot and
+    `legion config check` refuse a daemon's `PATH`, and a `runtime.tmux.pane_env` `PATH`, that
+    leads with anything else, naming the entry that leads and every directory before `bin/` that
+    holds a `gh`, a `git` or a `jj`. Set `PATH` in the daemon's own unit or shell, and run the
+    check under that same environment. Second, the runtime sets no `XDG_CONFIG_HOME`,
+    `XDG_CACHE_HOME`, `XDG_DATA_HOME` or `XDG_STATE_HOME` and makes no `<state_dir>/home`, so a
+    pane's plugins, profile, Oh My Pi sessions, `envoy.json`, jj settings and Dispatch ledgers are
+    now the operator's own places; a deployment that wants the old ones keeps them with four
+    `pane_env` lines, `XDG_CONFIG_HOME: <state_dir>/home/.config`,
+    `XDG_CACHE_HOME: <state_dir>/home/.cache`, `XDG_DATA_HOME: <state_dir>/home/.local/share` and
+    `XDG_STATE_HOME: <state_dir>/home/.local/state`. A claim recorded before this release still
+    resumes either way: a launch searches the pane's own sessions directory and then the one this
+    daemon's panes used before it, warning when it resumes from the older one. Third, the daemon
+    runs the tmux `LEGION_TMUX_PATH` names, which must be an absolute executable, and otherwise
+    the first `tmux` on its `PATH` past `<state_dir>/bin`. Fourth, every pane now carries
+    `PERSON_SIGNIN_TRADE=off`, which holds it off the person sign-in an operator made on the
+    machine, since it reads the operator's `XDG_STATE_HOME`.
+
+    `runtime.tmux.pane_user` names the Unix user every pane runs as, instead of the daemon's own.
+    Without it a pane can read every key the daemon reads — the database URL, the database
+    password file, the daemon's NATS credential and the operator token — and the daemon now logs
+    one warning at every boot saying so. With it, the operator makes the account with a group of
+    its own, puts the daemon's user in that group, writes one sudo rule
+    (`<daemon user> ALL=(<pane user>) NOPASSWD:SETENV: <the legion binary> worker-shim *`) and
+    restarts the daemon; every file and directory a pane reads is then given that group, each
+    clone and workspace belongs to the pane user, a pane's `LEGION_STATE_DIR` is
+    `<state_dir>/panes`, and the boot refuses to start while the sudo rule does not work, while
+    the daemon is outside the group, while that user can read one of the daemon's keys or cannot
+    read an overlay a pane loads, or while a clone or workspace of the state directory still
+    belongs to the daemon's user, naming the one `chown -R` that puts it right. A pane under a
+    pane user shows no tmux place and, on Claude Code, no window title. `docs/deployment.md`
+    ("Running panes as their own user") has the whole of it.
+
+    Under `runtime: kubernetes`, `runtime.kubernetes.pod.env` now refuses `PI_CODING_AGENT_DIR`,
+    which moves where Oh My Pi keeps the session a resume reads, as it already refused the other
+    names that place a session.
+
+    The pane environment is a surface of the daemon API contract, so this release carries a new
+    contract entry (`tmux-pane-environment`) and its first boot relaunches every registered claim
+    once, onto the plugin of the new number.
+time: 2026-11-30T22:45:00Z
+custom:
+    Issue: INFRA-3930

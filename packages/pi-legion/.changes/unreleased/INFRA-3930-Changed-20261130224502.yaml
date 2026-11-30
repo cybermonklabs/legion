@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+    The `daemon-pane` skill scenario, which opens a pane that stands in for one of the daemon's,
+    follows the tmux runtime's new pane environment: its helper answers
+    `tmux.PaneEnvironment(environ, stateDir)` of the caller's own environment, the scenario starts
+    the pane with the whole of that answer instead of dropping names itself, and the `PATH` it
+    gives the pane leads with the state directory's `bin/`, which the daemon's boot now requires
+    of its own `PATH` rather than prepending. Its `gh` is the first one past that directory, as
+    the daemon's own lookup now is.
+time: 2026-11-30T22:45:02Z
+custom:
+    Issue: INFRA-3930

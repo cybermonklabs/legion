@@ -22,8 +22,8 @@ type Launcher interface {
 	// the last tier of verifyPane (runsAgent).
 	Marker() string
 	// SessionsDir is the directory under which the harness, started for spec's claim in a pane
-	// whose environment is env (the pane's: the daemon's allow-listed variables, the XDG base
-	// directories under the state directory, and the operator's pane variables) in workDir, keeps
+	// whose environment is env (the pane's: the daemon's own environment less the names Legion
+	// owns, what the runtime sets, and the operator's pane variables) in workDir, keeps
 	// its sessions, one folder per working directory: where a resume looks for a recorded session
 	// that was carried onto this host from elsewhere (sessionFileOf), and for the file of a
 	// session the claim recorded by its id alone (sessionFileByID).
@@ -68,7 +68,7 @@ func (ompLauncher) Marker() string { return "omp" }
 
 // SessionsDir is where Oh My Pi, started under env in workDir, keeps its sessions
 // (ompdirs.SessionsDir). A pane's environment never holds PI_CODING_AGENT_DIR, which would move the
-// agent directory itself: the daemon's allow-list does not carry it and
+// agent directory itself: PaneEnvironment drops it with the other names that place a session, and
 // runtime.PaneVariableRefusal refuses it as a pane variable. A launch prefix that sets a profile is
 // not read here, as ompdirs says of its own reads.
 func (ompLauncher) SessionsDir(_ runtime.SpawnSpec, _ Host, env map[string]string, workDir string) (string, error) {

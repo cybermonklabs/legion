@@ -29,7 +29,7 @@ import (
 // What it proves: the page has the copy's heading as a line of its own, and the section under it,
 // to the next `## ` heading, holds the copy's table as one passage of whole lines and no table
 // row outside it - which is every row the product half's parse of the page used to take - both as
-// the page is written and as it renders (refusalTableOfThePage), so that a heading or a row an
+// the page is written and as it renders (tableOfThePage), so that a heading or a row an
 // HTML comment holds, which the rendered page does not show, fails rather than passing as the
 // table. What it does not: that a row's text is a refusal the daemon prints, which is the product
 // half's.
@@ -52,7 +52,7 @@ func TestTheTroubleshootingRefusalsExtractIsTheGuidesRefusalTable(t *testing.T) 
 			"page's `## ` heading, a blank line and the table's rows, which cmd/legion's "+
 			"TestTheTroubleshootingTableHoldsEveryRefusalToAMessageTheLoaderProduces reads", troubleshootingRefusalsExtract)
 	}
-	err := refusalTableOfThePage(shippedText(t, troubleshootingGuide), heading, rows)
+	err := tableOfThePage(shippedText(t, troubleshootingGuide), heading, rows)
 	if err != nil {
 		t.Errorf("%s is no longer the table under %q in %s, which cmd/legion's "+
 			"TestTheTroubleshootingTableHoldsEveryRefusalToAMessageTheLoaderProduces reads it for: %v\n"+
@@ -100,34 +100,35 @@ func TestTheRefusalTableIsHeldWhereAReaderSeesIt(t *testing.T) {
 			heading + "\n\n```html\n<!--\n```\n\n" + table + "\n", nil},
 		{"a table that is not the copy's",
 			heading + "\n\n" + command + "\n\n" + rows[0] + "\n" + rows[1] + "\n| `another refusal` | Fix it too. |\n",
-			errNotTheRefusalTable},
+			errNotTheTable},
 	} {
-		err := refusalTableOfThePage(page.text, heading, rows)
+		err := tableOfThePage(page.text, heading, rows)
 		if !errors.Is(err, page.err) {
 			t.Errorf("%s: holding the table answers the error %v, want %v: %q", page.shape, err, page.err, page.text)
 		}
 	}
 }
 
-// errNotTheRefusalTable is why refusalTableIn refuses a text: the copy's heading and table do not
-// stand in it.
-var errNotTheRefusalTable = errors.New("the copy's heading and table do not stand in it")
+// errNotTheTable is why tableIn refuses a text: the copy's heading and table do not stand in it.
+var errNotTheTable = errors.New("the copy's heading and table do not stand in it")
 
-// refusalTableOfThePage holds rows, the copy's table, to page, a Markdown page, in both its
-// readings (bothReadings): as written, and as it renders (visibleMarkdown).
-func refusalTableOfThePage(page, heading string, rows []string) error {
-	return bothReadings(refusalTableIn(page, heading, rows), refusalTableIn(visibleMarkdown(page), heading, rows))
+// tableOfThePage holds rows, a committed copy's table, to page, a Markdown page, in both its
+// readings (bothReadings): as written, and as it renders (visibleMarkdown). Two copies are held
+// this way: this page's refusal table, and the deployment guide's `runtime.tmux` table
+// (runtime_tmux_block_doc_test.go).
+func tableOfThePage(page, heading string, rows []string) error {
+	return bothReadings(tableIn(page, heading, rows), tableIn(visibleMarkdown(page), heading, rows))
 }
 
-// refusalTableIn holds rows, the copy's table, to text, one reading of a page: it has heading as a
+// tableIn holds rows, the copy's table, to text, one reading of a page: it has heading as a
 // line of its own, and the section under it, to the next `## ` heading, holds rows as one passage
 // of whole lines and no table row outside it. A failure prints the heading and the rows the
 // section carries, so the fix is a paste.
-func refusalTableIn(text, heading string, rows []string) error {
+func tableIn(text, heading string, rows []string) error {
 	lines := strings.Split(text, "\n")
 	at := slices.Index(lines, heading)
 	if at < 0 {
-		return fmt.Errorf("no line is the %q heading: %w", heading, errNotTheRefusalTable)
+		return fmt.Errorf("no line is the %q heading: %w", heading, errNotTheTable)
 	}
 	section := lines[at+1:]
 	if next := slices.IndexFunc(section, func(line string) bool { return strings.HasPrefix(line, "## ") }); next >= 0 {
@@ -143,5 +144,5 @@ func refusalTableIn(text, heading string, rows []string) error {
 	if slices.Equal(pageRows, rows) && strings.Contains("\n"+strings.Join(section, "\n")+"\n", passage) {
 		return nil
 	}
-	return fmt.Errorf("%w; the page carries:\n%s\n\n%s\n", errNotTheRefusalTable, heading, strings.Join(pageRows, "\n"))
+	return fmt.Errorf("%w; the page carries:\n%s\n\n%s\n", errNotTheTable, heading, strings.Join(pageRows, "\n"))
 }

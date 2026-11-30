@@ -1,0 +1,115 @@
+# The `runtime.tmux` table of docs/deployment.md: the heading of the deployment guide's section
+# on that block, and the table under it, which lists every variable the tmux runtime sets on a
+# pane, sets to the empty value, or keeps the daemon's own out of, each with the reason Legion
+# needs it, copied here verbatim. Everything else of that section is left out: no check reads it.
+#
+# The check is in two halves, because a test that reads the guide puts the guide in its job's
+# filter - a declared read applies to every compiled source file of a run - and a documentation
+# edit would then start the whole daemon Go lane. The product half is
+# internal/runtime/tmux's TestTheRuntimeTmuxBlockListsEveryVariableItSetsEmptiesOrRemoves, which
+# holds the rows here to the runtime's own lists (VariablesTheRuntimeSets, VariablesTheRuntimeEmpties
+# and VariablesTheRuntimeRemoves); packages/daemon/internal/textcheck's
+# TestTheRuntimeTmuxBlockExtractIsTheGuidesTable holds these lines to the guide itself, as one
+# passage under that heading. Neither half alone is the guarantee: a heading renamed, or a row
+# reworded, added or deleted, in the guide alone fails the text-check half, and a variable the
+# runtime starts or stops setting fails the product half.
+#
+# So this file is changed only when that heading or its table changes, in the same commit as the
+# guide.
+#
+# The format: the lines that open with `#` are this header, the one blank line under them ends
+# it, and every line after that blank line is the guide's own bytes - the heading's line, the
+# blank line under it, and the table's lines - to the end of the file.
+
+## The `runtime.tmux` block
+
+| Variable | The runtime | Why |
+| --- | --- | --- |
+| `LEGION_TREE` | sets | The tree the pane's issue belongs to. |
+| `LEGION_ISSUE` | sets | The issue the pane serves. |
+| `LEGION_ISSUE_TRAILER` | sets | The issue key the pane's jj stamps into its commits, where `projects.<KEY>.commit_issue_trailer_repos` names the repository it works. |
+| `LEGION_ROLE` | sets | The role the pane runs. |
+| `LEGION_GENERATION` | sets | Which launch of the claim this pane is, so a process of an earlier one is told apart from this one. |
+| `LEGION_PROJECT` | sets | The project whose claim the pane holds. |
+| `LEGION_DAEMON_URL` | sets | Where the pane's plugin calls this daemon. |
+| `LEGION_STATE_DIR` | sets | The directory the pane writes its own files under: the daemon's state directory, or `<state_dir>/panes` under a pane user, which is the one of the two the pane user may write. |
+| `LEGION_WORKSPACE` | sets | The pane's own jj workspace, the directory its agent works in. |
+| `LEGION_BOOT_TOKEN_FILE` | sets | The file holding the claim's boot token, by which the pane's shim says hello on the worker stream. |
+| `LEGION_GH_OWNERS_DIR` | sets | The root of the launch's gh bundle, one directory per GitHub owner. |
+| `LEGION_GH_PATH` | sets | The real gh the pane's `legion gh` wrapper runs, resolved by the daemon so that no wrapper answers in its place. |
+| `LEGION_LEAK_CHECKER_MANIFEST_SHA256` | sets | The deployment's leak-check manifest digest, which a pane's `legion gh` holds the installed check to. |
+| `LEGION_CONTROLLER` | sets | `1` on the controller's own pane, which the plugin classifies the session by. |
+| `LEGION_SLACK_CHANNELS` | sets | The controller pane's Slack channels, always empty here: only a controller enrolled with the secrets broker may have them. |
+| `GH_CONFIG_DIR` | sets | The bundle directory of the owner the launch's repository routes to, so the pane's gh acts as the role's App. |
+| `GIT_TERMINAL_PROMPT` | sets | `0`: a git in a pane must fail rather than wait at a prompt for a credential, since nobody is there to answer it. |
+| `ENVOY_URL` | sets | The Envoy address the pane's client dials. |
+| `ENVOY_NATS_URL` | sets | The NATS address the pane's Envoy client dials. |
+| `DISPATCH_URL` | sets | The deployment's Dispatch, where the pane's own Dispatch client talks; told only where the file names `dispatch_url`. |
+| `DISPATCH_TOKEN_FILE` | sets | The file holding the pane's Dispatch bearer, written for that launch alone. |
+| `PI_CONFIG_FILES` | sets | The Oh My Pi overlays the pane loads, in order: `pi_config_files`, the pane's own role's, then each arm its unit was drawn into. |
+| `PI_SHELL_PREFIX` | sets | What the agent's bash tool runs each command through, which the deployment's `omp_launch_prefix` sets. |
+| `PERSON_SIGNIN_TRADE` | sets | `off`: a pane inherits the operator's `HOME` and `XDG_STATE_HOME`, where a person's sign-in record lives, and would otherwise act in Dispatch as that person. |
+| `PUBLIC_LEAK_CHECK` | sets | Where the machine's shared public leak check is, resolved by the daemon once per launch in its own environment, since a pane can find it no other way. |
+| `OTEL_RESOURCE_ATTRIBUTES` | sets | The operator's own attributes, which the runtime finishes with this launch's `legion.issue`, `legion.role` and `legion.arms`. |
+| `CLAUDE_CONFIG_DIR` | sets | A Claude Code pane's own configuration directory under the state directory: its transcripts, its MCP configuration and its bridge state. |
+| `CLAUDE_CODE_DISABLE_CRON` | sets | `1` on a Claude Code pane: a scheduled prompt would start a turn no task of the daemon's asked for. |
+| `OMP_SESSION_EXCLUSIVE` | sets | `1` on a pane that resumes a recorded Oh My Pi session, which holds that Oh My Pi to the session it was told to resume. |
+| `JJ_USER` | sets | The git identity the launch's role commits as, which jj reads over every configuration scope. |
+| `JJ_EMAIL` | sets | The same identity's address for jj. |
+| `GIT_AUTHOR_NAME` | sets | The same identity for a plain `git commit`'s author. |
+| `GIT_AUTHOR_EMAIL` | sets | The same identity's address for a plain `git commit`'s author. |
+| `GIT_COMMITTER_NAME` | sets | The same identity for a plain `git commit`'s committer. |
+| `GIT_COMMITTER_EMAIL` | sets | The same identity's address for a plain `git commit`'s committer. |
+| `GH_TOKEN` | empties | A token in the daemon's own environment would outrank the bundle's `hosts.yml`, and the pane's gh would act as whoever that token is. |
+| `GITHUB_TOKEN` | empties | The same, for gh's other token variable. |
+| `GH_HOST` | empties | A host in the daemon's own environment would send the pane's gh to another GitHub than the bundle's files name. |
+| a credential-shaped name | removes | A name ending `_TOKEN`, `_KEY`, `_SECRET`, `_SEED`, `_PASSWORD`, `_PAT`, `_GRANT` or `_CREDENTIALS`, or holding `PRIVATE_KEY`, and the `_FILE` pointer of such a name: the operator's own credentials are not the pane's, and a provider key exported in the daemon's shell must reach Oh My Pi as `provider_keys` and not by inheritance. |
+| a value holding a URL with a password | removes | A value holding `scheme://user:password@…` anywhere in it, whatever its name: the daemon's database URL is one, and so is a NATS URL with credentials. |
+| `LEGION_*` | removes | Every name Legion sets itself, the daemon's own settings among them: an inherited one would tell a pane it is another claim, or point it at another deployment's state. |
+| `PGHOST` | removes | The database host the daemon's connection reads; a pane that inherited the `PG*` set would reach the deployment's database as the daemon does. |
+| `PGPORT` | removes | The database port of that connection. |
+| `PGDATABASE` | removes | The database name of that connection. |
+| `PGUSER` | removes | The login that connection authenticates as. |
+| `PGPASSWORD` | removes | That login's password. |
+| `PGPASSFILE` | removes | The file that connection reads the password from. |
+| `PGAPPNAME` | removes | The `application_name` that connection reports. |
+| `PGCONNECT_TIMEOUT` | removes | How long that connection may take to open. |
+| `PGSSLMODE` | removes | Whether that connection requires TLS. |
+| `PGSSLKEY` | removes | The client key that connection authenticates with. |
+| `PGSSLCERT` | removes | The client certificate that connection sends. |
+| `PGSSLCERTMODE` | removes | Whether that connection sends a client certificate at all. |
+| `PGSSLSNI` | removes | Whether that connection sends the host name in SNI. |
+| `PGSSLROOTCERT` | removes | The authority that connection checks the server against. |
+| `PGSSLPASSWORD` | removes | The passphrase of that connection's client key. |
+| `PGSSLNEGOTIATION` | removes | How that connection negotiates TLS. |
+| `PGTARGETSESSIONATTRS` | removes | Which server of a list that connection accepts. |
+| `PGSERVICE` | removes | The service entry that connection takes its settings from. |
+| `PGSERVICEFILE` | removes | The file holding that service entry. |
+| `PGTZ` | removes | The time zone that connection sets on its session. |
+| `PGOPTIONS` | removes | The command-line options that connection sends the server. |
+| `PGMINPROTOCOLVERSION` | removes | The lowest protocol version that connection accepts. |
+| `PGMAXPROTOCOLVERSION` | removes | The highest protocol version that connection asks for. |
+| `PGCHANNELBINDING` | removes | Whether that connection requires channel binding. |
+| `PGREQUIREAUTH` | removes | Which authentication methods that connection accepts. |
+| `OMP_CONFIG_ROOT` | removes | Where Oh My Pi keeps its configuration root, under which a file session lives: the runtime places a pane's sessions, and a resume must find the session where the agent left it. |
+| `PI_CONFIG_DIR` | removes | The same, for the agent's configuration directory. |
+| `PI_CODING_AGENT_DIR` | removes | The same, for the agent directory a file session lives under. |
+| `OMP_SESSION_STORAGE` | removes | Which store Oh My Pi keeps the session in. |
+| `OMP_SESSION_SQL_DSN` | removes | The session database's URL, which is also a credential. |
+| `OMP_SESSION_SQL_DSN_FILE` | removes | The file holding that URL. |
+| `DISPATCH_HOST` | removes | A name of the agent session the daemon was started from; a pane told it would act as that session. |
+| `DISPATCH_SESSION_ID` | removes | The same: an inherited one has already emptied a pane's own session id. |
+| `DISPATCH_SESSION_TITLE` | removes | The same, for that session's title. |
+| `ENVOY_SESSION_ID` | removes | The same: it outranks a Claude Code pane's own id. |
+| `ENVOY_SESSION_ROLE` | removes | The same, for that session's role. |
+| `ENVOY_SESSION_ROLE_SESSION` | removes | The same, for the session that role is held by. |
+| `ENVOY_ROLE_TOPICS` | removes | The same, for the topics that session is subscribed to. |
+| `OMP_SESSION_ID` | removes | The same, for Oh My Pi's own session id. |
+| `PI_SESSION_ID` | removes | The same, for the agent's session id. |
+| `PI_SESSION_FILE` | removes | The same, for the file that session is kept in. |
+| `GIT_CONFIG_COUNT` | removes | Git configuration carried in the environment outranks every file a repository holds and can name a credential helper, so provisioning strips the same names from the git commands it runs. |
+| `GIT_CONFIG_KEY_*` | removes | The numbered keys that count names. |
+| `GIT_CONFIG_VALUE_*` | removes | The numbered values beside them. |
+| `GIT_CONFIG_PARAMETERS` | removes | The other form of the same thing. |
+| `TMUX` | removes | The daemon's own client names its private server here, which no pane may drive. |
+| `TMUX_PANE` | removes | tmux tells each pane its own. |

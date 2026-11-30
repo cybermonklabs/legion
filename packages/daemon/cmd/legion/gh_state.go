@@ -9,7 +9,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The stores `legion gh` keeps under the role's $XDG_STATE_HOME/legion-gh, its call log
+// The stores `legion gh` keeps under `<the role's state home>/legion-gh`, which is
+// $XDG_STATE_HOME where the pane holds one and $HOME/.local/state where it does not
+// (leakguard.StateHome): its call log
 // (appendGhCallLog) and its copies of gh's help (ghHelpKeep), make their directories, open their
 // files and write them through these helpers, so both hold one rule: a directory that is no link,
 // and a file that is no link, each owned by this process's user with no permission for its group
