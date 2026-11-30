@@ -484,7 +484,7 @@ func TestAHoldersTurnStartThatMovesTheIdleHoldStartsTheRootAtThatEdge(t *testing
 	result := signalRun(t, w, "signals", map[string]float64{SignalIdle: 0.6}, time.Hour, probes...)
 	checkProbed(t, result, SignalIdle, []probed{
 		valueAt(clock(11, 0), 1, "ACME-1 idle since 09:30 and ACME-2 since 09:55, both an hour or more by 11:00"),
-		valueAt(clock(11, 30), 0.5, "ACME-2's architect works from 11:30, so ACME-1 alone is idle"),
+		valueAt(clock(11, 30), 1.0/3, "ACME-2's architect works from 11:30 and ACME-3 holds the third slot from the edge's pass, so ACME-1 alone is idle"),
 	})
 	var gives []SlotPass
 	for _, pass := range result.SlotPasses {
