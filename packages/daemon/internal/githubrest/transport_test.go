@@ -13,11 +13,14 @@ import (
 
 // answeringTransport answers every request itself, counting them, so a test sees which transport
 // a call went through; with err set it answers none, as a transport that reached no server. It
-// answers body, or {} where body is empty.
+// answers status (200 where zero), a Location header where location is set, and body, or {} where
+// body is empty.
 type answeringTransport struct {
-	calls atomic.Int32
-	err   error
-	body  string
+	calls    atomic.Int32
+	err      error
+	status   int
+	location string
+	body     string
 }
 
 func (a *answeringTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -25,16 +28,24 @@ func (a *answeringTransport) RoundTrip(request *http.Request) (*http.Response, e
 	if a.err != nil {
 		return nil, a.err
 	}
+	status := a.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	headers := http.Header{}
+	if a.location != "" {
+		headers.Set("Location", a.location)
+	}
 	body := a.body
 	if body == "" {
 		body = `{}`
 	}
-	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
+	return &http.Response{StatusCode: status, Header: headers, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
 }
 
 // A Client call goes through the transport SetTransport set, which HTTPClient carries, GetPage's
-// call too, and SetTransport(nil) gives every call back to http.DefaultClient, which is all a
-// process that never calls it uses.
+// call too (without following redirects), and SetTransport(nil) gives every call back to
+// http.DefaultClient, which is all a process that never calls it uses.
 func TestSetTransportCarriesEveryClientCallUntilItIsSetBack(t *testing.T) {
 	t.Cleanup(func() { SetTransport(nil) })
 	if HTTPClient() != http.DefaultClient {
@@ -52,6 +63,16 @@ func TestSetTransportCarriesEveryClientCallUntilItIsSetBack(t *testing.T) {
 	if calls := through.calls.Load(); calls != 1 {
 		t.Fatalf("the set transport carried %d calls, want the one", calls)
 	}
+	redirecting := &answeringTransport{status: http.StatusMovedPermanently, location: "/repositories/42/pulls?per_page=100"}
+	SetTransport(redirecting)
+	moved, err := GetPage[string](context.Background(), Client{Token: "token", API: "http://github.invalid/repos/acme/widgets"}, "/pulls")
+	if calls := redirecting.calls.Load(); calls != 1 {
+		t.Fatalf("GetPage of a redirect through the set transport carried %d calls, want 1: it followed the redirect", calls)
+	}
+	wantRedirect := "http://github.invalid/repositories/42/pulls?per_page=100"
+	if err != nil || moved.Items != nil || moved.Next != "" || moved.Redirect != wantRedirect {
+		t.Fatalf("GetPage of a redirect through the set transport = %+v, %v; want no items and Redirect %s", moved, err, wantRedirect)
+	}
 	paged := &answeringTransport{body: `[]`}
 	SetTransport(paged)
 	if _, err := GetPage[string](context.Background(), Client{Token: "token", API: "http://github.invalid/repos/acme/widgets"}, "/pulls"); err != nil {
@@ -63,14 +84,14 @@ func TestSetTransportCarriesEveryClientCallUntilItIsSetBack(t *testing.T) {
 
 	SetTransport(nil)
 	if HTTPClient() != http.DefaultClient {
-		t.Fatalf("HTTPClient after SetTransport(nil) = %v, want http.DefaultClient", HTTPClient())
+		t.Errorf("HTTPClient after SetTransport(nil) = %v, want http.DefaultClient", HTTPClient())
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{}`) }))
 	defer server.Close()
 	if err := (Client{Token: "token", API: server.URL}).Get(context.Background(), "/repos/acme/widgets", nil); err != nil {
 		t.Fatalf("a call after SetTransport(nil): %v", err)
 	}
-	if calls := through.calls.Load(); calls != 1 {
+	if calls := paged.calls.Load(); calls != 1 {
 		t.Fatalf("the transport set before SetTransport(nil) carried %d calls, want still 1", calls)
 	}
 }

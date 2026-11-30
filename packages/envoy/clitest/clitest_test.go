@@ -463,10 +463,7 @@ func TestConformanceFailsOnAHangingCommand(t *testing.T) {
 // can also outlast with no process left at all.
 func TestConformancePassesWhileAProcessItStartedHoldsTheOutputPastItsExit(t *testing.T) {
 	t.Parallel()
-	out, err := runChild(t, outputHeldPastExit)
-	if err != nil || !strings.Contains(out, "--- PASS: TestConformanceChild ") {
-		t.Fatalf("Conformance on %s: %v, want a pass\n%s", outputHeldPastExit, err, out)
-	}
+	requirePasses(t, outputHeldPastExit)
 }
 
 // A process the binary starts that holds its standard output past the bound fails the run by that
@@ -487,9 +484,9 @@ func TestTheEndOfATestRemovesAnOutputFileARunNeverDropped(t *testing.T) {
 	t.Parallel()
 	var left string
 	t.Run("a run that never drops its output file", func(t *testing.T) {
-		out := newHarness(t, testBinary(t), Case{}).newStreamFile()
-		if out.err != nil {
-			t.Fatalf("make a run's output file: %v", out.err)
+		out, err := newHarness(t, testBinary(t), Case{}).newStreamFile()
+		if err != nil {
+			t.Fatalf("make a run's output file: %v", err)
 		}
 		left = out.file.Name()
 		// Closed, so a system that removes no open file can remove it, and not removed: removing
@@ -510,10 +507,7 @@ func TestTheEndOfATestRemovesAnOutputFileARunNeverDropped(t *testing.T) {
 // standard input, neither of which the fake may see.
 func TestConformanceGivesEachRunAnEnvironmentOfItsOwn(t *testing.T) {
 	t.Parallel()
-	out, err := runChild(t, checksItsRun)
-	if err != nil || !strings.Contains(out, "--- PASS: TestConformanceChild ") {
-		t.Fatalf("Conformance on %s: %v, want a pass\n%s", checksItsRun, err, out)
-	}
+	requirePasses(t, checksItsRun)
 }
 
 // The fake that checks its run passes the run the package documentation gives each run, and
@@ -661,6 +655,16 @@ func fakeCase(rec *Recorder, defect string) Case {
 // the host starts a thread for each P its collector's idle mark workers take, about 80 on a
 // 288-CPU host.
 const oneP = "GOMAXPROCS=1"
+
+// requirePasses runs TestConformanceChild on child in a process of its own and fails unless that
+// process passed.
+func requirePasses(t *testing.T, child string) {
+	t.Helper()
+	out, err := runChild(t, child)
+	if err != nil || !strings.Contains(out, "--- PASS: TestConformanceChild ") {
+		t.Fatalf("Conformance on %s: %v, want a pass\n%s", child, err, out)
+	}
+}
 
 // requireFails runs TestConformanceChild on child in a process of its own, with path as its PATH
 // when path is not empty, fails unless that process failed, the checks that failed are exactly
@@ -970,16 +974,21 @@ func unknownCommand(defect string) cobra.PositionalArgs {
 	}
 }
 
-// leaveAnAsker starts this binary as leftoverAsker, which asks the recorder once this process has
-// exited, and does not wait for it.
-func leaveAnAsker() {
+// fakeCommand is a run of this binary as defect with args.
+func fakeCommand(defect string, args ...string) *exec.Cmd {
 	self, err := os.Executable()
 	if err != nil {
 		panic(err)
 	}
-	asker := exec.Command(self)
-	asker.Env = append(os.Environ(), fakeEnv+"="+leftoverAsker)
-	if err := asker.Start(); err != nil {
+	cmd := exec.Command(self, args...)
+	cmd.Env = append(os.Environ(), fakeEnv+"="+defect)
+	return cmd
+}
+
+// leaveAnAsker starts this binary as leftoverAsker, which asks the recorder once this process has
+// exited, and does not wait for it.
+func leaveAnAsker() {
+	if err := fakeCommand(leftoverAsker).Start(); err != nil {
 		panic(err)
 	}
 }
@@ -991,16 +1000,11 @@ var fakeExit *os.File
 // holdOutput starts this binary as outputHolder, holding this process's standard output for hold
 // once this process has exited, and does not wait for it. The holder joins this process's group.
 func holdOutput(hold string) {
-	self, err := os.Executable()
-	if err != nil {
-		panic(err)
-	}
 	read, write, err := os.Pipe()
 	if err != nil {
 		panic(err)
 	}
-	holder := exec.Command(self, hold)
-	holder.Env = append(os.Environ(), fakeEnv+"="+outputHolder)
+	holder := fakeCommand(outputHolder, hold)
 	holder.Stdin, holder.Stdout = read, os.Stdout
 	if err := holder.Start(); err != nil {
 		panic(err)
