@@ -712,13 +712,13 @@ func (g *keywordBatchGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQu
 
 // keywordBatchTurns is a tracer (storetest.Traced) that lets the batches of the keyword fill on
 // the pool it traces go at their first statement (keywordBatchFirstStatement) in turn: each at once
-// until one has committed, so a batch that rolls back before then is tried again at once, and each
-// later one while a round runs (during) or once open has run. Until then it holds the batch, which
-// has run only its BEGIN: it holds no lock and has set no timeout yet. A batch whose context ends
-// stops waiting. It records each round's span and, for each batch it let go that committed, the
-// span from the moment it let it go to the end of the COMMIT on its connection; a batch that rolled
-// back or whose statement failed is dropped. Every other statement passes, the transactions of the
-// fill's hold on the same pool among them.
+// until one has committed, so the fill's retry of a batch that rolls back before then goes as soon
+// as the fill sends it, and each later one while a round runs (during) or once open has run. Until
+// then it holds the batch, which has run only its BEGIN: it holds no lock and has set no timeout
+// yet. A batch whose context ends stops waiting. It records each round's span and, for each batch
+// it let go that committed, the span from the moment it let it go to the end of the COMMIT on its
+// connection; a batch that rolled back or whose statement failed is dropped. Every other statement
+// passes, the transactions of the fill's hold on the same pool among them.
 type keywordBatchTurns struct {
 	mu              sync.Mutex
 	running, opened bool

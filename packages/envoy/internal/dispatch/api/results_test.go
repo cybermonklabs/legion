@@ -1119,15 +1119,19 @@ type linkedMerge struct {
 	title, headRef, headSHA, base, mergeCommit, mergedAt string
 }
 
-// serve answers the read of pull request number of repo with merge. Its updated_at is the time of
-// the read, so a refresh of a row whose last event is older applies.
+// linkedReadUpdatedAt is GitHub's updated_at of the stand-in's merged read, later than every row a
+// test seeds at the database's now(), so the read-through's write applies.
+const linkedReadUpdatedAt = "2126-11-01T00:00:00Z"
+
+// serve answers the read of pull request number of repo with merge, updated at
+// linkedReadUpdatedAt.
 func (merge linkedMerge) serve(w http.ResponseWriter, repo, number string) {
 	body, err := json.Marshal(map[string]any{
 		"number": json.Number(number), "title": merge.title, "body": "",
 		"html_url": fmt.Sprintf("https://github.com/%s/pull/%s", repo, number),
 		"user":     map[string]any{"login": "alice"}, "labels": []any{},
 		"state": "closed", "merged": true, "merged_at": merge.mergedAt, "merge_commit_sha": merge.mergeCommit,
-		"created_at": "2026-11-13T00:00:00Z", "updated_at": time.Now().UTC().Format(time.RFC3339Nano),
+		"created_at": "2026-11-13T00:00:00Z", "updated_at": linkedReadUpdatedAt,
 		"head": map[string]any{"ref": merge.headRef, "sha": merge.headSHA, "repo": map[string]any{"full_name": repo}},
 		"base": map[string]any{"ref": merge.base},
 	})
