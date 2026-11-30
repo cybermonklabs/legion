@@ -217,6 +217,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_artifact_row_visible":      definer("the one rule of a document's row, artifacts' policy: an issue's document by dispatch_issue_visible, a project's by dispatch_sees_project, a file of an agent's conversation by dispatch_party_visible"),
 	"dispatch_artifact_visible":          definer("a row that belongs to a document: reads the document by id as the owner and asks dispatch_artifact_row_visible, the rule artifacts' own policy asks"),
 	"dispatch_issue_or_document_visible": definer("the one rule of a row that belongs to an issue, else to a document, which asks', comments' and comment watermarks' policies ask, and dispatch_comment_visible and dispatch_ask_visible ask for the rows that belong to them"),
+	"dispatch_issue_or_repo_visible":     definer("the one rule of a pull request, which pull_request_heads' and delivery_pull_requests' policies and the owner lookups of pull_request_heads ask: one with an issue by dispatch_issue_visible, one with none by dispatch_repo_visible, each of which reads as the owner"),
 	"dispatch_comment_visible":           definer("a row that belongs to a comment: reads the comment by id as the owner and asks dispatch_issue_or_document_visible, the rule comments' own policy asks"),
 	"dispatch_ask_visible":               definer("a row that belongs to an ask: reads the ask by id as the owner and asks dispatch_issue_or_document_visible, the rule asks' own policy asks"),
 	"dispatch_message_row_visible":       definer("the one rule of a message, messages' policy: a message on an issue by dispatch_issue_visible, one on no issue by dispatch_message_visible"),
@@ -343,6 +344,14 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_viewer_credential": invoker,
 	"dispatch_request_role":      invoker,
 	"dispatch_viewer":            invoker,
+
+	// SQL the statement that calls it inlines, so each runs as its caller and reads no table:
+	// dispatch_canonical_login is model.CanonicalLogin's rule over its argument, which the rules
+	// above compare a stored login by; dispatch_caller_reads_every_row is the first two arms of
+	// every policy as an owner-run function applies them itself, reading the role setting, which a
+	// security definer call leaves as its caller set it, and two of the readers above.
+	"dispatch_canonical_login":        invoker,
+	"dispatch_caller_reads_every_row": invoker,
 
 	// Every other function on main, each run as its invoker (plan D5): a trigger function's writes
 	// stay within the row the request wrote, and a helper reads what its caller may read.

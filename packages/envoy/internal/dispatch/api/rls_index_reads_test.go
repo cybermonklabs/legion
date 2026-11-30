@@ -1820,24 +1820,20 @@ func ownerReadAt(at string) bool {
 	return false
 }
 
-// viewerSettingsColumns are plan D2's five viewer settings the policies' reader functions read,
-// each local to the transaction.
-const viewerSettingsColumns = `set_config('dispatch.viewer_sees', $1, true), set_config('dispatch.viewer_person', $2, true),
-	set_config('dispatch.viewer_open', $3, true), set_config('dispatch.viewer_session', $4, true),
-	set_config('dispatch.viewer_private', $5, true)`
-
-// requestViewerSettings is plan D2's statement each viewer-scoped transaction of the request pool
-// begins with: the local role and the five viewer settings. ownerViewerSettings is the same
-// settings with no role, what a candidate function's body reads as its owner.
-const (
-	requestViewerSettings = `select set_config('role', 'dispatch_app', true), ` + viewerSettingsColumns
-	ownerViewerSettings   = `select ` + viewerSettingsColumns
-)
-
-// viewerSettingsArguments are viewer's values of the placeholders of requestViewerSettings and
-// ownerViewerSettings, $1 to $5, as the request pool's settings statement sends them.
-func viewerSettingsArguments(viewer model.Viewer) []any {
-	return []any{strings.Join(viewer.Sees, ","), viewer.Person, strconv.FormatBool(viewer.Open), viewer.Session, strconv.FormatBool(viewer.AnyPrivate)}
+// setLocalRole sets the role of tx, a transaction the request store began under a viewer
+// (storetest.Request, whose begin sends the request role and every setting of the viewer, as each
+// transaction of a request begins), to role, local to the transaction: "none", the login that
+// owns the tables, for the owner's work a test shares the transaction with (a fixture and its
+// analyze, an index dropped or made, a function's body explained as its owner runs it), and
+// store.RequestRole to run as the request does again. The viewer's settings stay as the begin sent
+// them. It is store.AsOwner's switch, which these tests make themselves because AsOwner switches
+// nothing for a viewer that reads every row (model.Viewer.ReadsEveryRow), and their owner's work
+// must run as the owner under any viewer.
+func setLocalRole(t *testing.T, tx pgx.Tx, role string) {
+	t.Helper()
+	if _, err := tx.Exec(context.Background(), `select set_config('role', $1, true)`, role); err != nil {
+		t.Fatalf("set the transaction's role to %s: %v", role, err)
+	}
 }
 
 // indexPlanNode is one node of an EXPLAIN (format json) plan, with the members the inventory
@@ -1874,19 +1870,21 @@ type explainedRead struct {
 }
 
 // explainUnderRequestRole is the plan of explain's statement as the request role runs it: in a
-// transaction of its own, rolled back, the fixture written as the owner and table analyzed, then
-// the role and the viewer's settings taken with plan D2's statement, then the EXPLAIN. For a read
-// of F3 it explains first, in the same transaction, the body of its candidate function, read from
-// pg_proc, as the function runs it: as its owner, under the viewer's settings alone, bound to the
-// read's candidate arguments.
+// transaction the request store begins under explain's viewer (storetest.Request, which sends the
+// role and the viewer's settings), rolled back, the fixture written and the table analyzed as the
+// owner (setLocalRole), then the request role taken again and the EXPLAIN. For a read of F3 it
+// explains first, in the same transaction, the body of its candidate function, read from pg_proc,
+// as the function runs it: as its owner, under the viewer's settings, bound to the read's
+// candidate arguments.
 func explainUnderRequestRole(t *testing.T, database *store.Store, table string, explain *indexExplain) explainedRead {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
+	tx, err := storetest.Request(t, database).Pool.Begin(store.WithViewer(ctx, explain.viewer))
 	if err != nil {
-		t.Fatalf("begin the EXPLAIN's transaction: %v", err)
+		t.Fatalf("begin the EXPLAIN's transaction under its viewer: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	setLocalRole(t, tx, "none")
 	for _, statement := range explain.fixture {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			t.Fatalf("write the EXPLAIN's fixture (%s): %v", statement, err)
@@ -1897,7 +1895,6 @@ func explainUnderRequestRole(t *testing.T, database *store.Store, table string, 
 			t.Fatalf("analyze %s: %v", table, err)
 		}
 	}
-	settings := viewerSettingsArguments(explain.viewer)
 	var read explainedRead
 	if explain.candidates != "" {
 		var body string
@@ -1905,14 +1902,9 @@ func explainUnderRequestRole(t *testing.T, database *store.Store, table string, 
 			explain.candidates).Scan(&body); err != nil {
 			t.Fatalf("read the body of %s: %v", explain.candidates, err)
 		}
-		if _, err := tx.Exec(ctx, ownerViewerSettings, settings...); err != nil {
-			t.Fatalf("take the viewer's settings as the owner: %v", err)
-		}
 		read.candidates, read.candidatesJSON = explainedPlan(t, tx, body, explain.candidateArguments)
 	}
-	if _, err := tx.Exec(ctx, requestViewerSettings, settings...); err != nil {
-		t.Fatalf("take the request role with the viewer's settings: %v", err)
-	}
+	setLocalRole(t, tx, store.RequestRole)
 	statement, arguments := explain.statement, explain.arguments
 	if explain.record != nil {
 		recorded := &explaintest.RecordedTx{Tx: tx}

@@ -12,6 +12,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -220,7 +223,9 @@ var (
 
 func dismissedScaleKind(sql string) (string, bool) {
 	text := strings.TrimSpace(dismissedScaleComment.ReplaceAllString(sql, " "))
-	first := strings.ToLower(strings.Fields(text + " ")[0])
+	// A statement's first word without the semicolon that may end it: the request pool begins a
+	// viewer's transaction with one statement, "begin; select set_config(...)" (store.WithViewer).
+	first := strings.TrimRight(strings.ToLower(strings.Fields(text + " ")[0]), ";")
 	switch first {
 	case "begin", "commit", "rollback", "set", "savepoint", "release":
 		return dismissedScaleEffect, true
@@ -240,7 +245,8 @@ func dismissedScaleKind(sql string) (string, bool) {
 // the arguments it was sent, and enable_seqscan and enable_bitmapscan left on, so the plan is what
 // the planner really does at this size: counted under both its plans (countDismissedScale), and
 // held to answering the rows the route read. Each runs as the request role runs it under the
-// person's viewer (dismissedScaleRequestRole), under row security. The statements the test names
+// person's viewer, in a transaction the request store begins under it (storetest.Request, which
+// sends the role and the viewer's settings), under row security. The statements the test names
 // (dismissedScaleStatements) are found among them by their text, and each one the request did not
 // send fails the row. On the loaded shape each named read's plan made for its arguments is also
 // held to its index and its sort rule, the index in its lookup's own plan where it reads through
@@ -250,13 +256,8 @@ func explainDismissedScale(
 	t *testing.T, shape *dismissedScaleShape, operation string, sent []dismissedScaleSent, hold bool,
 ) dismissedScaleWork {
 	t.Helper()
-	ctx := context.Background()
-	connection, err := shape.database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire a connection for the plans: %v", err)
-	}
-	defer connection.Release()
-	settings := viewerSettingsArguments(personViewer(t, shape.database, dismissedScaleLogin))
+	viewer := personViewer(t, shape.database, dismissedScaleLogin)
+	requests := storetest.Request(t, shape.database)
 	named := map[string]dismissedScaleExplained{}
 	for _, explained := range dismissedScaleStatements() {
 		if explained.operation == operation {
@@ -284,8 +285,8 @@ func explainDismissedScale(
 			t.Logf("%s, not a read: %d rows changed or locked: %s", name, statement.rows, dismissedScaleFirstLine(statement.sql))
 			continue
 		}
-		custom, plan := countDismissedScale(t, connection.Conn(), settings, name, statement.sql, statement.args, false)
-		generic, genericPlan := countDismissedScale(t, connection.Conn(), settings, name+", generic plan", statement.sql, statement.args, true)
+		custom, plan := countDismissedScale(t, requests, viewer, name, statement.sql, statement.args, false)
+		generic, genericPlan := countDismissedScale(t, requests, viewer, name+", generic plan", statement.sql, statement.args, true)
 		for _, counted := range []speedWork{custom, generic} {
 			if int64(counted.answered) != statement.rows {
 				t.Fatalf("%s answered %.0f rows counted and %d rows in the route: the count did not read what the route read, so nothing was measured\n%s",
@@ -294,7 +295,7 @@ func explainDismissedScale(
 		}
 		work.custom.add(custom)
 		work.generic.add(generic)
-		text := explainDismissedScaleText(t, connection.Conn(), settings, name, statement.sql, statement.args)
+		text := explainDismissedScaleText(t, requests, viewer, name, statement.sql, statement.args)
 		t.Logf("%s; under the generic plan %.0f rows and %.0f buffer accesses (%s):\n%s",
 			custom, generic.rows, generic.buffers, dismissedScalePlanNodes(t, genericPlan), text)
 		if !hold || !isNamed {
@@ -308,7 +309,7 @@ func explainDismissedScale(
 			if !planCallsFunction(t, plan, explained.lookup) {
 				t.Errorf("%s calls no %s, the lookup it reads %s through:\n%s", name, explained.lookup, explained.index, text)
 			}
-			if body := dismissedScaleLookupPlan(t, connection.Conn(), settings, explained.lookup, statement.args); !planReadsIndex(t, body, explained.index) {
+			if body := dismissedScaleLookupPlan(t, requests, viewer, explained.lookup, statement.args); !planReadsIndex(t, body, explained.index) {
 				t.Errorf("%s's lookup %s does not read %s:\n%s", name, explained.lookup, explained.index, body)
 			}
 		case !planReadsIndex(t, plan, explained.index):
@@ -386,14 +387,16 @@ func planLoopsOver(t *testing.T, planJSON json.RawMessage, relation string) floa
 	return most
 }
 
-// countDismissedScale counts one statement's work under one of its two plans (speedWork) on one
-// connection, as countSpeedPage counts a page of the listing (api/priority_speed_test.go): once to
-// warm the connection, whose first run of a statement can read catalog pages a second does not,
-// then dismissedScaleCounts times to be counted. Each run is inside a transaction it rolls back.
-// The generic plan is the one plan_cache_mode = force_generic_plan makes a prepared statement run
-// from its first execution, the plan a connection's later runs may get (speedCustomPlans); its
-// arguments are written as literals (dismissedScaleLiterals), since an EXECUTE under EXPLAIN takes
-// no bound parameter.
+// countDismissedScale counts one statement's work under one of its two plans (speedWork), as
+// countSpeedPage counts a page of the listing (api/priority_speed_test.go): once to warm the
+// connection, whose first run of a statement can read catalog pages a second does not, then
+// dismissedScaleCounts times to be counted. Each run is inside a transaction requests begins under
+// viewer, which it rolls back: run one after another, each takes the connection the pool released
+// last, so all run on one. The generic plan is the one plan_cache_mode = force_generic_plan makes a
+// prepared statement run from its first execution, the plan a connection's later runs may get
+// (speedCustomPlans), prepared in each run's transaction on its connection; its arguments are
+// written as literals (dismissedScaleLiterals), since an EXECUTE under EXPLAIN takes no bound
+// parameter.
 //
 // Each number is the least of the counts. A count can differ from the one before it by a few
 // accesses, where an earlier run left a page in another state: a read of every row the person
@@ -405,38 +408,36 @@ func planLoopsOver(t *testing.T, planJSON json.RawMessage, relation string) floa
 // it is compared, against a baseline or at the pile (TestDismissedScaleHoldsTheInboxsReads). It
 // answers the counted plan too, which the plan checks read.
 func countDismissedScale(
-	t *testing.T, connection *pgx.Conn, settings []any, name, statement string, args []any, generic bool,
+	t *testing.T, requests *store.Store, viewer model.Viewer, name, statement string, args []any, generic bool,
 ) (speedWork, json.RawMessage) {
 	t.Helper()
 	ctx := context.Background()
-	explain, bound := "explain (analyze, buffers, format json) "+statement, args
-	if generic {
-		if _, err := connection.Exec(ctx, "set plan_cache_mode = force_generic_plan"); err != nil {
-			t.Fatalf("force the generic plan for %s: %v", name, err)
-		}
-		described, err := connection.Prepare(ctx, "dismissed_scale", statement)
-		if err != nil {
-			t.Fatalf("prepare %s: %v", name, err)
-		}
-		defer func() {
-			if err := connection.Deallocate(ctx, "dismissed_scale"); err != nil {
-				t.Errorf("deallocate after counting %s: %v", name, err)
-			}
-			if _, err := connection.Exec(ctx, "reset plan_cache_mode"); err != nil {
-				t.Errorf("reset plan_cache_mode after counting %s: %v", name, err)
-			}
-		}()
-		explain = "explain (analyze, buffers, format json) execute dismissed_scale" +
-			dismissedScaleLiterals(t, connection, name, described.ParamOIDs, args)
-		bound = nil
-	}
 	count := func() (speedWork, json.RawMessage) {
-		tx, err := connection.Begin(ctx)
+		tx, err := requests.Pool.Begin(store.WithViewer(ctx, viewer))
 		if err != nil {
-			t.Fatalf("begin the count of %s: %v", name, err)
+			t.Fatalf("begin the count of %s under the person's viewer: %v", name, err)
 		}
-		dismissedScaleRequestRole(t, tx, settings, name)
 		defer tx.Rollback(ctx)
+		explain, bound := "explain (analyze, buffers, format json) "+statement, args
+		if generic {
+			if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_generic_plan"); err != nil {
+				t.Fatalf("force the generic plan for %s: %v", name, err)
+			}
+			described, err := tx.Conn().Prepare(ctx, "dismissed_scale", statement)
+			if err != nil {
+				t.Fatalf("prepare %s: %v", name, err)
+			}
+			// A prepared statement is its connection's, not its transaction's, so it is dropped
+			// before the rollback gives the connection back.
+			defer func() {
+				if err := tx.Conn().Deallocate(ctx, "dismissed_scale"); err != nil {
+					t.Errorf("deallocate after counting %s: %v", name, err)
+				}
+			}()
+			explain = "explain (analyze, buffers, format json) execute dismissed_scale" +
+				dismissedScaleLiterals(t, tx.Conn(), name, described.ParamOIDs, args)
+			bound = nil
+		}
 		var raw []byte
 		if err := tx.QueryRow(ctx, explain, bound...).Scan(&raw); err != nil {
 			t.Fatalf("explain %s: %v", name, err)
@@ -520,16 +521,15 @@ func dismissedScaleLiterals(t *testing.T, connection *pgx.Conn, name string, oid
 }
 
 // explainDismissedScaleText is one statement's plan made for its arguments, run under EXPLAIN
-// (ANALYZE, BUFFERS) as text, which the report prints, inside a transaction it rolls back, as the
-// request role runs it under the viewer whose settings are settings (dismissedScaleRequestRole).
-func explainDismissedScaleText(t *testing.T, connection *pgx.Conn, settings []any, name, statement string, args []any) string {
+// (ANALYZE, BUFFERS) as text, which the report prints, inside a transaction requests begins under
+// viewer and rolls back: as the request role runs it, under row security.
+func explainDismissedScaleText(t *testing.T, requests *store.Store, viewer model.Viewer, name, statement string, args []any) string {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := connection.Begin(ctx)
+	tx, err := requests.Pool.Begin(store.WithViewer(ctx, viewer))
 	if err != nil {
-		t.Fatalf("begin the explain of %s: %v", name, err)
+		t.Fatalf("begin the explain of %s under the person's viewer: %v", name, err)
 	}
-	dismissedScaleRequestRole(t, tx, settings, name)
 	defer tx.Rollback(ctx)
 	rows, err := tx.Query(ctx, "explain (analyze, buffers) "+statement, args...)
 	if err != nil {
@@ -550,40 +550,28 @@ func explainDismissedScaleText(t *testing.T, connection *pgx.Conn, settings []an
 	return strings.Join(lines, "\n")
 }
 
-// dismissedScaleRequestRole takes, in tx, the request role with the viewer whose settings are
-// settings, plan D2's settings statement (requestViewerSettings): each plan the test reads is then
-// the one dispatch_app runs under row security, as the server's request store runs the routes'
-// statements.
-func dismissedScaleRequestRole(t *testing.T, tx pgx.Tx, settings []any, name string) {
-	t.Helper()
-	if _, err := tx.Exec(context.Background(), requestViewerSettings, settings...); err != nil {
-		t.Fatalf("take the request role for %s: %v", name, err)
-	}
-}
-
 // dismissedScaleLookupPlan is the plan of the body of lookup, an owner-run function a read of
 // dismissedScaleStatements calls, made for the arguments the read binds it with, args being the
-// read's own (dismissedScaleLookupArguments), as the function runs it: as its owner under the
-// viewer's settings (ownerViewerSettings), inside a transaction it rolls back.
-func dismissedScaleLookupPlan(t *testing.T, connection *pgx.Conn, settings []any, lookup string, args []any) json.RawMessage {
+// read's own (dismissedScaleLookupArguments), as the function runs it: as its owner
+// (setLocalRole) under the viewer's settings, in a transaction requests begins under viewer and
+// rolls back.
+func dismissedScaleLookupPlan(t *testing.T, requests *store.Store, viewer model.Viewer, lookup string, args []any) json.RawMessage {
 	t.Helper()
 	arguments, known := dismissedScaleLookupArguments[lookup]
 	if !known {
 		t.Fatalf("dismissedScaleLookupArguments names no arguments of %s", lookup)
 	}
 	ctx := context.Background()
-	var body string
-	if err := connection.QueryRow(ctx, `select p.prosrc from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = $1`,
-		lookup).Scan(&body); err != nil {
-		t.Fatalf("read the body of %s: %v", lookup, err)
-	}
-	tx, err := connection.Begin(ctx)
+	tx, err := requests.Pool.Begin(store.WithViewer(ctx, viewer))
 	if err != nil {
-		t.Fatalf("begin the plan of %s: %v", lookup, err)
+		t.Fatalf("begin the plan of %s under the person's viewer: %v", lookup, err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, ownerViewerSettings, settings...); err != nil {
-		t.Fatalf("take the viewer's settings as the owner for %s: %v", lookup, err)
+	setLocalRole(t, tx, "none")
+	var body string
+	if err := tx.QueryRow(ctx, `select p.prosrc from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = $1`,
+		lookup).Scan(&body); err != nil {
+		t.Fatalf("read the body of %s: %v", lookup, err)
 	}
 	var raw []byte
 	if err := tx.QueryRow(ctx, "explain (format json) "+body, arguments(args)...).Scan(&raw); err != nil {
@@ -676,13 +664,7 @@ func dismissedScaleNegativeControl(
 	t *testing.T, shape *dismissedScaleShape, page, baseline dismissedScaleCount, held dismissedScaleHeld,
 ) {
 	t.Helper()
-	ctx := context.Background()
-	connection, err := shape.database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire a connection for the negative control: %v", err)
-	}
-	defer connection.Release()
-	control, _ := countDismissedScale(t, connection.Conn(), viewerSettingsArguments(personViewer(t, shape.database, dismissedScaleLogin)),
+	control, _ := countDismissedScale(t, storetest.Request(t, shape.database), personViewer(t, shape.database, dismissedScaleLogin),
 		"negative control (the per-root Agent count over the recursive thread query) @ "+shape.name,
 		dismissedScaleControlAgentCount, []any{dismissedScaleLogin, dismissedScaleLogin, nil}, false)
 	with := page

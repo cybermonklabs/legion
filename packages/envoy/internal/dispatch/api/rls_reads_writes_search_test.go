@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -963,6 +962,26 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		}
 	})
 
+	t.Run("a_message_whose_node_is_not_written_yet_passes_its_writer_by_the_canonical_login", func(t *testing.T) {
+		// A message on no issue whose node is not written yet passes by the parties its own author
+		// and target give it (dispatch_message_visible), its author a person by the canonical login
+		// (dispatch_canonical_login), the one access.Resolve names the viewer's person by
+		// (model.CanonicalLogin). This author's login holds a non-ASCII capital, which lower()
+		// would fold, and a no-break space after it, which a btrim of ASCII space would keep; the
+		// message names no target, so its one party is that person. The writer's viewer, a limited
+		// member's, which no other arm of the party rule passes, reads it, and bob's does not.
+		const message = `00000000-0000-4000-8000-00000000d201`
+		const login = "\u00d6laf@example.com\u00a0"
+		seed(t, `insert into messages (id, author, body, target, created_at)
+			values ($1, jsonb_build_object('kind', 'user', 'id', $2::text), 'a note no session holds yet', '', now())`, message, login)
+		const read = `select count(*) from messages where id = '00000000-0000-4000-8000-00000000d201'`
+		writer := model.Viewer{Person: model.CanonicalLogin(login), AnyPrivate: true}
+		other := model.Viewer{Person: rlsMember, AnyPrivate: true}
+		if seen, hidden := countAs(t, writer, read), countAs(t, other, read); seen != 1 || hidden != 0 {
+			t.Errorf("the message %q wrote reads %d times for the writer's viewer %q (want 1) and %d for %s's (want 0)", login, seen, writer.Person, hidden, other.Person)
+		}
+	})
+
 	// D4's going rule and plan departure 15: a going request about every project ('') or about a
 	// key no project holds passes only to its own author, the viewer's caller
 	// (dispatch.viewer_credential) compared as goingRunIsTheCallers compares a run's reader with
@@ -1207,26 +1226,21 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			t.Errorf("with the credential never set the reader answers null %t and the going rule passes the authors %v of %v, want null and none", unset, answers, authors)
 		}
 
-		// The rule's logins are canonical by graphcensus.CanonicalLoginSQL, the one spelling of
-		// model.CanonicalLogin in SQL, and by no other: each login it compares is that SQL, its set of
-		// white space written as the escape string that is the same text.
+		// The rule compares each login by dispatch_canonical_login, the one login fold of the rules,
+		// whose body is graphcensus.CanonicalLoginSQL (store.TestDispatchCanonicalLoginIsCanonicalLoginSQL),
+		// and by no second spelling of it.
 		var source string
 		if err := w.database.Pool.QueryRow(ctx, `select prosrc from pg_proc where proname = 'dispatch_going_request_visible' and pronamespace = 'public'::regnamespace`).Scan(&source); err != nil {
 			t.Fatalf("read dispatch_going_request_visible: %v", err)
 		}
 		logins := []string{"coalesce($2->>'id', '')", "coalesce(caller.credential->>'id', '')", "$2->>'owner'", "caller.credential->>'owner'"}
 		for _, login := range logins {
-			spelled, raw, escaped := goingLoginSQL(t, login)
-			if !strings.Contains(source, spelled) {
-				t.Errorf("dispatch_going_request_visible does not compare %s as graphcensus.CanonicalLoginSQL spells it (%s):\n%s", login, spelled, source)
-			}
-			var same bool
-			if err := w.database.Pool.QueryRow(ctx, `select `+escaped+` = $1::text`, raw).Scan(&same); err != nil || !same {
-				t.Errorf("the escape string %s is not graphcensus' set of white space %q (%v)", escaped, raw, err)
+			if folded := "public.dispatch_canonical_login(" + login + ")"; !strings.Contains(source, folded) {
+				t.Errorf("dispatch_going_request_visible does not compare %s as dispatch_canonical_login folds it (%s):\n%s", login, folded, source)
 			}
 		}
-		if spellings := strings.Count(source, "translate("); spellings != len(logins) {
-			t.Errorf("dispatch_going_request_visible spells a login %d times, want the %d of graphcensus.CanonicalLoginSQL alone:\n%s", spellings, len(logins), source)
+		if folds := strings.Count(source, "dispatch_canonical_login("); folds != len(logins) || strings.Contains(source, "translate(") {
+			t.Errorf("dispatch_going_request_visible folds a login %d times, want the %d of dispatch_canonical_login and no other spelling:\n%s", folds, len(logins), source)
 		}
 	})
 }
@@ -1309,46 +1323,20 @@ func goingAuthorOf(t *testing.T, database *store.Store, id string) *model.Caller
 	return model.CallerCredentialOf(actor)
 }
 
-// goingLoginSQL is graphcensus.CanonicalLoginSQL over login as the migration's going rule spells
-// it (spelled): the same SQL, its set of white space - characters a source file cannot show -
-// written as the escape string escaped, each character as \uXXXX in E'...', where graphcensus
-// writes the string raw.
-func goingLoginSQL(t *testing.T, login string) (spelled, raw, escaped string) {
-	t.Helper()
-	rendered := graphcensus.CanonicalLoginSQL(login)
-	head := "translate(btrim(" + login + ", '"
-	rest, found := strings.CutPrefix(rendered, head)
-	end := strings.IndexByte(rest, '\'')
-	if !found || end < 0 {
-		t.Fatalf("graphcensus.CanonicalLoginSQL(%q) is %q, which does not open with %q and a string literal", login, rendered, head)
-	}
-	raw = rest[:end]
-	var spelling strings.Builder
-	spelling.WriteString("E'")
-	for _, r := range raw {
-		if r > 0xFFFF {
-			fmt.Fprintf(&spelling, `\U%08X`, r)
-		} else {
-			fmt.Fprintf(&spelling, `\u%04X`, r)
-		}
-	}
-	spelling.WriteString("'")
-	escaped = spelling.String()
-	return strings.TrimSuffix(head, "'") + escaped + rest[end+1:], raw, escaped
-}
-
-// requireLookupHidesHush writes writes as the owner in a transaction it rolls back, then reads
-// with read: as the owner, which must read one row or more, and then as the request role under
-// bob's viewer, who does not see HUSH (plan D2's settings statement, requestViewerSettings), which
+// requireLookupHidesHush writes writes and reads with read in one transaction the world's request
+// store begins under bob's viewer, who does not see HUSH (the begin sends the request
+// role and his settings), rolled back at the end: the writes, then the read as the owner
+// (setLocalRole), which must read one row or more, and then the read as the request role, which
 // must read none. what names the read.
 func requireLookupHidesHush(t *testing.T, w *rlsWorld, what string, writes []string, read func(ctx context.Context, tx pgx.Tx) int) {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := w.database.Pool.Begin(ctx)
+	tx, err := w.deps.Store.Pool.Begin(store.WithViewer(ctx, model.Viewer{Person: rlsMember, Open: true, AnyPrivate: true}))
 	if err != nil {
-		t.Fatalf("begin the transaction of %s: %v", what, err)
+		t.Fatalf("begin the transaction of %s under bob's viewer: %v", what, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	setLocalRole(t, tx, "none")
 	for _, write := range writes {
 		if _, err := tx.Exec(ctx, write); err != nil {
 			t.Fatalf("write the rows of %s (%s): %v", what, write, err)
@@ -1357,9 +1345,7 @@ func requireLookupHidesHush(t *testing.T, w *rlsWorld, what string, writes []str
 	if owner := read(ctx, tx); owner == 0 {
 		t.Fatalf("%s as the owner reads no row, so the read under bob's viewer would show nothing", what)
 	}
-	if _, err := tx.Exec(ctx, requestViewerSettings, "", rlsMember, "true", "", "true"); err != nil {
-		t.Fatalf("take the request role under bob's viewer: %v", err)
-	}
+	setLocalRole(t, tx, store.RequestRole)
 	if bob := read(ctx, tx); bob != 0 {
 		t.Errorf("%s under bob's viewer, who does not see HUSH, reads %d of HUSH's rows through the owner lookup, want none", what, bob)
 	}

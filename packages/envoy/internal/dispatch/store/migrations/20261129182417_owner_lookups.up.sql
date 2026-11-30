@@ -41,8 +41,9 @@
 --     dispatch_message_row_visible), and answer the keys of the rows it passes alone, which the
 --     statement reads under row security, so a row answered passes both.
 --
---   As the F3 functions of 20261129015910 do, each reads the role its caller runs as from the
---   role setting, so the system pool reads every row.
+--   As the F3 functions of 20261129015910 do, each applies the first two arms of its table's policy
+--   by dispatch_caller_reads_every_row, which reads the role its caller runs as from the role
+--   setting, so the system pool reads every row.
 --
 -- Each event read names, in its condition, the type list of the partial index that serves it,
 -- word for word, so the planner proves the index's predicate (asof's
@@ -185,8 +186,7 @@ as $$
 		order by e.payload->'mapping'->>'repo', e.id desc
 	) m
 	where m.deleted is distinct from 'true'
-		and ((select current_setting('role', true) is distinct from 'dispatch_app')
-			or (select public.dispatch_viewer_open() and not public.dispatch_viewer_private())
+		and ((select public.dispatch_caller_reads_every_row())
 			or m.mapping->>'project' = any((select public.dispatch_viewer_sees())::text[])
 			or public.dispatch_sees_project(m.mapping->>'project'))
 $$;
@@ -496,10 +496,8 @@ language sql stable rows 1 security definer set search_path = pg_catalog, public
 as $$
 	select h.repo, h.number from public.pull_request_heads h
 	where lower(h.repo) = lower($1) and h.head_sha = $2
-		and ((select current_setting('role', true) is distinct from 'dispatch_app')
-			or (select public.dispatch_viewer_open() and not public.dispatch_viewer_private())
-			or (case when h.issue_key is not null then public.dispatch_issue_visible(h.issue_key)
-				else public.dispatch_repo_visible(h.repo) end))
+		and ((select public.dispatch_caller_reads_every_row())
+			or public.dispatch_issue_or_repo_visible(h.issue_key, h.repo))
 $$;
 
 -- The stored head of one pull request of a repository compared without case
@@ -512,10 +510,8 @@ language sql stable rows 1 security definer set search_path = pg_catalog, public
 as $$
 	select h.repo, h.number from public.pull_request_heads h
 	where lower(h.repo) = lower($1) and h.number = $2
-		and ((select current_setting('role', true) is distinct from 'dispatch_app')
-			or (select public.dispatch_viewer_open() and not public.dispatch_viewer_private())
-			or (case when h.issue_key is not null then public.dispatch_issue_visible(h.issue_key)
-				else public.dispatch_repo_visible(h.repo) end))
+		and ((select public.dispatch_caller_reads_every_row())
+			or public.dispatch_issue_or_repo_visible(h.issue_key, h.repo))
 $$;
 
 -- The stored merged heads of a repository, compared without case, whose head was one branch
@@ -527,10 +523,8 @@ language sql stable rows 1 security definer set search_path = pg_catalog, public
 as $$
 	select h.repo, h.number from public.pull_request_heads h
 	where lower(h.repo) = lower($1) and h.head_ref = $2 and h.state = 'merged'
-		and ((select current_setting('role', true) is distinct from 'dispatch_app')
-			or (select public.dispatch_viewer_open() and not public.dispatch_viewer_private())
-			or (case when h.issue_key is not null then public.dispatch_issue_visible(h.issue_key)
-				else public.dispatch_repo_visible(h.repo) end))
+		and ((select public.dispatch_caller_reads_every_row())
+			or public.dispatch_issue_or_repo_visible(h.issue_key, h.repo))
 $$;
 
 -- The external links whose URL, lower-cased, is one of spellings (issue_external_links_url_lower):
@@ -542,8 +536,7 @@ language sql stable rows 1 security definer set search_path = pg_catalog, public
 as $$
 	select l.url from public.issue_external_links l
 	where lower(l.url) = any($1)
-		and ((select current_setting('role', true) is distinct from 'dispatch_app')
-			or (select public.dispatch_viewer_open() and not public.dispatch_viewer_private())
+		and ((select public.dispatch_caller_reads_every_row())
 			or public.dispatch_issue_visible(l.issue_key))
 $$;
 
@@ -560,8 +553,7 @@ language sql stable rows 1 security definer set search_path = pg_catalog, public
 as $$
 	select e.id from public.events e
 	where e.actor->>'kind' = 'session' and e.actor->>'id' = $1
-		and ((select current_setting('role', true) is distinct from 'dispatch_app')
-			or (select public.dispatch_viewer_open() and not public.dispatch_viewer_private())
+		and ((select public.dispatch_caller_reads_every_row())
 			or public.dispatch_event_row_visible(e.project_key, e.issue_key, e.artifact_id, e.type, e.payload))
 	order by e.created_at desc limit 1
 $$;
@@ -575,8 +567,7 @@ as $$
 	select e.id from public.events e
 	where e.type = 'ask.answered' and e.actor->>'kind' = 'user'
 		and public.user_threads_login(e.actor->>'id') = $1
-		and ((select current_setting('role', true) is distinct from 'dispatch_app')
-			or (select public.dispatch_viewer_open() and not public.dispatch_viewer_private())
+		and ((select public.dispatch_caller_reads_every_row())
 			or public.dispatch_event_row_visible(e.project_key, e.issue_key, e.artifact_id, e.type, e.payload))
 $$;
 
@@ -589,8 +580,7 @@ as $$
 	select c.id from public.comments c
 	where c.ask_id is not null and c.author->>'kind' = 'user'
 		and public.user_threads_login(c.author->>'id') = $1
-		and ((select current_setting('role', true) is distinct from 'dispatch_app')
-			or (select public.dispatch_viewer_open() and not public.dispatch_viewer_private())
+		and ((select public.dispatch_caller_reads_every_row())
 			or public.dispatch_issue_or_document_visible(c.issue_key, c.artifact_id))
 $$;
 
@@ -606,7 +596,6 @@ as $$
 	where m.issue_key is null and m.in_reply_to is null and m.target like 'session:%'
 		and m.author->>'kind' = 'user' and lower(m.author->>'id') = $1
 		and ($2 is null or m.target = 'session:' || $2)
-		and ((select current_setting('role', true) is distinct from 'dispatch_app')
-			or (select public.dispatch_viewer_open() and not public.dispatch_viewer_private())
+		and ((select public.dispatch_caller_reads_every_row())
 			or public.dispatch_message_row_visible(m.id, m.issue_key, m.author, m.target, m.in_reply_to))
 $$;
