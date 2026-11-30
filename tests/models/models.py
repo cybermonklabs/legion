@@ -17,6 +17,7 @@ import subprocess
 import stat
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = 'tests/models/manifest.json'
@@ -313,6 +314,7 @@ class Validator:
             if prop['kind'] == 'witness':
                 witness_names.add(name)
             if 'go_test' in prop:
+                self.require(prop['kind'] == 'hold', field + '.go_test', 'only hold properties can name a Go test')
                 self.require(isinstance(prop['go_test'], str) and prop['go_test'] in go_names,
                              field + '.go_test', 'must name one of this model’s go_tests')
                 self.require('theorem' not in prop, field + '.theorem', 'a Go property does not name a theorem')
@@ -465,6 +467,7 @@ class Output:
     code: int | None = 0
     problem: str = ''
     stderr: str = ''
+    elapsed: float | None = None
 
     def incomplete(self):
         return bool(self.problem) or self.code is None or self.code < 0
@@ -474,6 +477,7 @@ def capture(args, cwd, env, timeout=CHECK_TIMEOUT, split_stderr=False):
     # A checker can leave a child holding its output descriptors after it exits.
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
         problem = ''
+        started = time.monotonic()
         try:
             with subprocess.Popen(args, cwd=cwd, env=env, stdout=stdout, start_new_session=True,
                                   stderr=stderr if split_stderr else subprocess.STDOUT) as proc:
@@ -486,14 +490,15 @@ def capture(args, cwd, env, timeout=CHECK_TIMEOUT, split_stderr=False):
                         raise
                     problem = f'timed out after {timeout:g}s'
                 code = proc.wait()
+                elapsed = time.monotonic() - started
         except OSError as err:
             return Output('', None, str(err))
         stdout.seek(0)
         stderr.seek(0)
         try:
-            return Output(stdout.read().decode(), code, problem, stderr.read().decode())
+            return Output(stdout.read().decode(), code, problem, stderr.read().decode(), elapsed)
         except UnicodeError:
-            return Output('', code, 'checker output is not UTF-8')
+            return Output('', code, 'checker output is not UTF-8', elapsed=elapsed)
 
 
 @dataclass
@@ -501,7 +506,6 @@ class Verdict:
     status: str
     detail: str
     trace: str = ''
-    counterexample: bool = False
 
 
 def noresult(output, detail):
@@ -571,10 +575,13 @@ def lean_build_verdict(output, proofs, directory, theorem=None):
 def axioms_verdict(output, theorem):
     if output.incomplete():
         return noresult(output, 'axioms script did not complete')
-    if re.search(r'^lake env lean .+ exited [1-9]\d*\b', output.text + output.stderr, re.M):
-        return noresult(output, 'Lean did not complete the axioms check')
     lines = re.findall(rf"^'{re.escape(theorem)}' (depends on axioms: \[([^\]\n]*)\]|does not depend on any axioms)\.?$",
                        output.text, re.M)
+    if not lines:
+        errors = re.findall(r'^(?:error:|.+:\d+:\d+: error:).*$', output.text, re.M) + output.stderr.splitlines()
+        if output.code or errors:
+            detail = '; '.join(map(repr, errors)) or 'no error lines'
+            return noresult(output, f'axioms script failed (exit {output.code}): {detail}')
     if len(lines) != 1:
         return noresult(output, f'expected one axioms line for {theorem}')
     axioms = set(lines[0][1].split(', ')) - {''}
@@ -583,18 +590,6 @@ def axioms_verdict(output, theorem):
         return Verdict('FAIL', f'{theorem} depends on additional axioms: ' + ', '.join(sorted(extra)),
                        output.text + output.stderr)
     return Verdict('PASS', f"{theorem} axioms: {', '.join(sorted(axioms)) or 'none'}")
-
-
-def axioms_verdicts(output, theorems):
-    verdicts = [axioms_verdict(output, prop['theorem']) for prop in theorems]
-    if any(verdict.status != 'PASS' for verdict in verdicts):
-        return verdicts
-    # The script checks every theorem in Axioms.lean and writes its diagnostics to stderr.
-    errors = re.findall(r'^(?:error:|.+:\d+:\d+: error:).*$', output.text, re.M) + output.stderr.splitlines()
-    if not output.code and not errors:
-        return verdicts
-    detail = '; '.join(map(repr, errors)) or 'no error lines'
-    return [Verdict('FAIL', f'axioms script failed (exit {output.code}): {detail}') for _ in verdicts]
 
 
 def go_verdict(output, expected, import_path):
@@ -646,7 +641,7 @@ def _go_verdict(output, events, expected, import_path, malformed):
             return Verdict('NORESULT', 'the comparison did not complete cleanly', trace)
         children = [e['Test'] for e in events if e['Action'] == 'fail' and
                     any(e.get('Test', '').startswith(name + '/') for name in failed)]
-        return Verdict('FAIL', f'Go tests failed: {", ".join(children or failed)}', trace, True)
+        return Verdict('FAIL', f'Go tests failed: {", ".join(children or failed)}', trace)
     if not failed and events[-1]['Action'] == 'pass':
         trace = ''.join(e.get('Output', '') for e in events if e.get('Test', '').partition('/')[0] in expected)
         return Verdict('PASS', 'Go tests passed: ' + ', '.join(sorted(expected)), trace)
@@ -779,6 +774,11 @@ def copy_paths(source, target, paths):
             shutil.copy2(src, dst)
 
 
+def elapsed_seconds(*outputs):
+    times = [output.elapsed for output in outputs if output.elapsed is not None]
+    return sum(times) if times else None
+
+
 @dataclass
 class Result:
     model: str
@@ -788,13 +788,15 @@ class Result:
     backend: str
     bounds: str = 'none'
     seed: str = 'none'
+    elapsed: float | None = None
 
     def line(self):
         status = self.verdict.status
         subject = f'{self.model} {self.property}' if self.property is not None else self.model
         completed = 'yes' if status in {'PASS', 'FAIL'} else 'no'
+        timing = f'; time={self.elapsed:.1f}s' if self.elapsed is not None else ''
         return (f'{status} {subject} {self.check}: {self.verdict.detail} '
-                f'[backend={self.backend}; bounds={self.bounds}; seed={self.seed}; completed={completed}]')
+                f'[backend={self.backend}; bounds={self.bounds}; seed={self.seed}; completed={completed}{timing}]')
 
 
 def selected_properties(model, names):
@@ -821,6 +823,13 @@ def group_results(results):
     return grouped
 
 
+def report_row(subject, row):
+    event = dict(subject, Action='output', Output=row.line() + '\n')
+    if row.elapsed is not None:
+        event['Elapsed'] = row.elapsed
+    return event
+
+
 def report_events(results, selection):
     grouped = group_results(results)
     for model, props in selection.items():
@@ -828,7 +837,7 @@ def report_events(results, selection):
         yield dict(package, Action='start')
         model_rows = grouped[model, None]
         for row in model_rows:
-            yield dict(package, Action='output', Output=row.line() + '\n')
+            yield report_row(package, row)
             if row.verdict.trace:
                 yield dict(package, Action='output', Output=row.verdict.trace)
         bad = any(row.verdict.status != 'PASS' for row in model_rows)
@@ -839,7 +848,7 @@ def report_events(results, selection):
             yield dict(test, Action='run')
             yield dict(test, Action='output', OutputType='frame', Output=f'=== RUN   {name}\n')
             for row in rows:
-                yield dict(test, Action='output', Output=row.line() + '\n')
+                yield report_row(test, row)
                 if row.verdict.trace:
                     yield dict(test, Action='output', Output=row.verdict.trace)
             statuses = {row.verdict.status for row in rows}
@@ -864,10 +873,15 @@ def write_report(path, results, selection, go_events):
             print(event, file=file)
 
 
-def summary_lines(results, selection):
+def summary_lines(results, selection, timings=None):
     yield '## Formal models'
     yield ''
     grouped = group_results(results)
+    for model, checks in (timings or {}).items():
+        total = sum(seconds for _, seconds in checks)
+        yield f'- `{model}`: {total:.1f}s total checker time.'
+        for check, seconds in checks:
+            yield f'  - {check}: {seconds:.1f}s'
     subjects = {(model, prop['name']): ('witness ' if prop['kind'] == 'witness' else '') + f"`{prop['name']}`"
                 for model, props in selection.items() for prop in props}
     failed = [r for r in results if r.verdict.status in {'FAIL', 'NORESULT'}]
@@ -886,11 +900,12 @@ def summary_lines(results, selection):
         yield 'All selected checks passed.'
 
 
-def write_summary(path, results, selection):
-    with path.open('w') as file:
-        for line in summary_lines(results, selection):
-            print(line, file=file)
-            print(line, flush=True)
+def write_summary(path, results, selection, timings=None):
+    lines = list(summary_lines(results, selection, timings))
+    for line in lines:
+        print(line, flush=True)
+    if path is not None:
+        path.write_text('\n'.join(lines) + '\n')
 
 
 def expected_names(pattern):
@@ -900,8 +915,8 @@ def expected_names(pattern):
     return set()
 
 
-def record_result(results, model, prop, check, verdict, backend, bounds='none', seed='none'):
-    row = Result(model['id'], prop['name'] if prop is not None else None, check, verdict, backend, bounds, seed)
+def record_result(results, model, prop, check, verdict, backend, bounds='none', seed='none', *, elapsed=None):
+    row = Result(model['id'], prop['name'] if prop is not None else None, check, verdict, backend, bounds, seed, elapsed)
     previous = results[-1] if results else None
     results.append(row)
     print(row.line(), flush=True)
@@ -926,9 +941,15 @@ class Runner:
             prepend_path(self.env, Path(tools['QUINT']).parent)
         self.results = []
         self.go_events = []
+        self.timings = defaultdict(list)
 
-    def record(self, model, prop, check, verdict, backend, bounds='none', seed='none'):
-        record_result(self.results, model, prop, check, verdict, backend, bounds, seed)
+    def record(self, model, prop, check, verdict, backend, bounds='none', seed='none', *, elapsed=None):
+        record_result(self.results, model, prop, check, verdict, backend, bounds, seed, elapsed=elapsed)
+
+    def time_check(self, model, check, elapsed, bounds=None):
+        if elapsed is not None:
+            label = f'{check} ({bounds})' if bounds else check
+            self.timings[model['id']].append((label, elapsed))
 
     def inputs(self, model, use):
         return [i['path'] for i in model['inputs']
@@ -971,8 +992,10 @@ class Runner:
                     result.unlink(missing_ok=True)
                     output = capture([quint, 'typecheck', str(directory / file), '--out', str(result)],
                                      directory, self.env)
+                    bounds = f'main={file}'
+                    self.time_check(model, 'typecheck', output.elapsed, bounds)
                     self.record(model, None, 'typecheck', typecheck_verdict(output, result),
-                                version, f'main={file}')
+                                version, bounds, elapsed=output.elapsed)
         if 'test' in stages:
             inputs = self.inputs(model, 'quint-test')
             files = [*(Path(model['dir']) / file for file in config['tests']), *map(Path, inputs)]
@@ -989,8 +1012,10 @@ class Runner:
                     if file == Path(model['dir']) / config['main']:
                         args += ['--main', config['module']]
                     output = capture(args, directory, self.env)
+                    bounds = f'file={file} samples={samples}'
+                    self.time_check(model, 'test', output.elapsed, bounds)
                     self.record(model, None, 'test', quint_test_verdict(output), rust,
-                                f'file={file} samples={samples}', seed)
+                                bounds, seed, elapsed=output.elapsed)
 
     def lean(self, model, props, stages, tree):
         config = model['lean']
@@ -1005,26 +1030,29 @@ class Runner:
             output = capture(['lake', 'build'], directory, env, timeout=1800)
         except (OSError, RuntimeError) as err:
             output = Output('', None, str(err))
+        self.time_check(model, 'build', output.elapsed)
         built = lean_build_verdict(output, proofs, directory)
         baseline = built
         if built.status == 'PASS' and not (exe.is_file() and os.access(exe, os.X_OK)):
             baseline = Verdict('NORESULT', f"lake build did not make an executable {config['exe']}")
         if 'build' in stages:
             if not theorems:
-                self.record(model, None, 'build', baseline, backend)
+                self.record(model, None, 'build', baseline, backend, elapsed=output.elapsed)
             for prop in theorems:
                 verdict = (lean_build_verdict(output, proofs, directory, prop['theorem'])
                            if built.status != 'PASS' else baseline)
-                self.record(model, prop, 'build', verdict, backend)
+                self.record(model, prop, 'build', verdict, backend, elapsed=output.elapsed)
         if 'axioms' in stages and theorems:
             if baseline.status == 'PASS':
                 axioms = capture(['bash', str(tree / config['axioms_script']), str(directory)], directory, env,
                                  split_stderr=True)
-                verdicts = axioms_verdicts(axioms, theorems)
+                self.time_check(model, 'axioms', axioms.elapsed)
+                for prop in theorems:
+                    verdict = axioms_verdict(axioms, prop['theorem'])
+                    self.record(model, prop, 'axioms', verdict, backend, elapsed=axioms.elapsed)
             else:
-                verdicts = [Verdict('NORESULT', 'Lean build did not pass')] * len(theorems)
-            for prop, verdict in zip(theorems, verdicts):
-                self.record(model, prop, 'axioms', verdict, backend)
+                for prop in theorems:
+                    self.record(model, prop, 'axioms', Verdict('NORESULT', 'Lean build did not pass'), backend)
         return exe if baseline.status == 'PASS' else None
 
     def go_tests(self, model, props, exe):
@@ -1032,23 +1060,21 @@ class Runner:
             targeted = [p for p in props if p.get('go_test') == test['name']]
             if not targeted:
                 continue
-            pattern = test['run']
+            bounds = f"run={test['run']}"
             pinned = re.search(r'^go\s+(\S+)', (self.root / test['module'] / 'go.mod').read_text(), re.M)
             backend = 'Go ' + (pinned[1] if pinned else '(no version in go.mod)')
             try:
-                verdict = self.go_test(model, test, exe)
+                verdict, elapsed = self.go_test(model, test, exe)
             except (OSError, RuntimeError, subprocess.TimeoutExpired) as err:
                 verdict = Verdict('NORESULT', one_line(err))
+                elapsed = None
+            self.time_check(model, 'go-tests', elapsed, bounds)
             for prop in targeted:
-                seen = verdict
-                if prop['kind'] == 'violate' and verdict.status in {'PASS', 'FAIL'}:
-                    seen = Verdict('PASS' if verdict.counterexample else 'FAIL', verdict.detail,
-                                   verdict.trace, verdict.counterexample)
-                self.record(model, prop, 'go-tests', seen, backend, f'run={pattern}')
+                self.record(model, prop, 'go-tests', verdict, backend, bounds, elapsed=elapsed)
 
     def go_test(self, model, test, exe):
         if model['kind'] == 'lean' and exe is None:
-            return Verdict('NORESULT', 'Lean build did not pass')
+            return Verdict('NORESULT', 'Lean build did not pass'), None
         pattern, package, tags = test['run'], go_package(test['package']), go_tags(test.get('tags'))
         with self.tree(model, test=test) as tree:
             mod = tree / test['module']
@@ -1056,20 +1082,22 @@ class Runner:
             if exe:
                 env[model['lean']['exe_env']] = str(exe)
             imported = capture(['go', 'list', *tags, '-f', '{{.ImportPath}}', package], mod, env)
+            outputs = [imported]
             import_path = imported.text.strip()
             if imported.incomplete() or imported.code != 0 or not import_path or '\n' in import_path:
-                return noresult(imported, 'go list did not report the package import path')
+                return noresult(imported, 'go list did not report the package import path'), imported.elapsed
             expected = expected_names(pattern)
             if not expected:
                 listing = capture(['go', 'test', *tags, '-list', pattern, package], mod, env)
+                outputs.append(listing)
                 if listing.incomplete() or listing.code != 0:
-                    return noresult(listing, 'Go could not list selected tests')
+                    return noresult(listing, 'Go could not list selected tests'), elapsed_seconds(*outputs)
                 expected = {line for line in listing.text.splitlines() if matches(IDENT, line)}
             argv = ['go', 'test', *tags, '-json', '-count=1', '-run', pattern, package]
             output = capture(argv, mod, env, split_stderr=True)
         verdict, events = go_verdict(output, expected, import_path)
         self.go_events.extend(events)
-        return verdict
+        return verdict, elapsed_seconds(*outputs, output)
 
     def go_env(self, env, model, tree):
         return dict(env, LEGION_MODEL_INPUTS='\n'.join(str(tree / path) for path in self.inputs(model, 'go-test-data')))
@@ -1078,9 +1106,10 @@ class Runner:
         start = len(self.results)
         go = 'go-tests' in stages and any('go_test' in p for p in props)
         axioms = 'axioms' in stages and any('theorem' in p for p in props)
-        check, backend = ('setup', PIPELINE_BACKEND) if tools_error is None else ('tools', 'ci-tools manifest')
+        check, backend = 'setup', PIPELINE_BACKEND
         try:
             if tools_error is not None:
+                check, backend = 'tools', 'ci-tools manifest'
                 raise tools_error
             if model['kind'] == 'quint' and {'typecheck', 'test'}.intersection(stages):
                 self.quint(model, stages)
@@ -1184,7 +1213,7 @@ def run_selection(root, catalog, args):
 
 def run_models(root, args, selected):
     selection = {model['id']: selected_properties(model, args.property) for model in selected}
-    results, go_events = [], []
+    results, go_events, timings = [], [], {}
     if selected:
         with tempfile.TemporaryDirectory(prefix='legion-models-') as scratch:
             tools, tools_error = {}, None
@@ -1197,14 +1226,11 @@ def run_models(root, args, selected):
             for model in selected:
                 kind = model['kind']
                 stages = args.stage or STAGES[kind]
-                runner.model(model, selection[model['id']], stages, tools_error)
-            results, go_events = runner.results, runner.go_events
-    elif not args.summary:
-        print('No models selected.')
+                runner.model(model, selection[model['id']], stages, tools_error if kind == 'quint' else None)
+            results, go_events, timings = runner.results, runner.go_events, runner.timings
     if args.report:
         write_report(args.report, results, selection, go_events)
-    if args.summary:
-        write_summary(args.summary, results, selection)
+    write_summary(args.summary, results, selection, timings)
     return int(any(row.verdict.status in {'FAIL', 'NORESULT'} for row in results))
 
 

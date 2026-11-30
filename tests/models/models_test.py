@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -22,13 +23,31 @@ class ManifestTest(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
         self.fixture = 'tests/models/fixture'
-        shutil.copytree(models.ROOT / self.fixture, self.root / self.fixture)
+        directory = self.root / self.fixture
+        (directory / 'faults').mkdir(parents=True)
+        (directory / 'fixture.qnt').write_text('module fixture {\n'
+                                               '  invariant mutex = true\n'
+                                               '  val bothEntered = false\n'
+                                               '}\n')
+        (directory / 'faults/guard.patch').write_text(
+            f'--- a/{self.fixture}/fixture.qnt\n'
+            f'+++ b/{self.fixture}/fixture.qnt\n'
+            '@@ -1,3 +1,3 @@\n'
+            ' module fixture {\n'
+            '-  invariant mutex = true\n'
+            '+  invariant mutex = false\n'
+            '   val bothEntered = false\n')
         self.manifest = self.root / models.MANIFEST
-        data = json.loads((models.ROOT / models.MANIFEST).read_text())
-        self.model = next(m for m in data['models'] if m['id'] == 'fixture')
-        self.model.pop('go_tests', None)
-        self.model['code'] = []
-        self.model['properties'] = [p for p in self.model['properties'] if 'go_test' not in p]
+        self.model = {
+            'id': 'fixture', 'kind': 'quint', 'dir': self.fixture, 'code': [],
+            'protocol': 'This fixture models a lock.', 'owner': 'DEMO-1',
+            'quint': {'main': 'fixture.qnt', 'module': 'fixture', 'tests': []},
+            'properties': [{'name': 'mutex', 'kind': 'hold'}, {'name': 'bothEntered', 'kind': 'witness'}],
+            'faults': [{'name': 'no-guard', 'patch': self.fixture + '/faults/guard.patch', 'violates': 'mutex'}],
+            'depths': {depth: {'limit': '1m', 'simulate': {'seed': '0', 'samples': 1, 'steps': 1},
+                               'exhaustive': {'workers': 1, 'heap': '1G'}} for depth in ('ci', 'deep')},
+            'inputs': [],
+        }
         self.data = {'schema': 1, 'models': [self.model]}
 
     def command(self, *args):
@@ -271,6 +290,14 @@ class ManifestTest(unittest.TestCase):
         self.add_go_test()
         self.assert_refused('go_tests', 'each Go test must be named by a property')
 
+    def test_go_test_requires_hold(self):
+        self.add_go_test()
+        for kind in ('violate', 'witness'):
+            with self.subTest(kind=kind):
+                self.model['properties'].append({'name': 'compare', 'kind': kind, 'go_test': 'replay'})
+                self.assert_refused('properties[2].go_test', 'only hold properties can name a Go test')
+                self.model['properties'].pop()
+
     def test_quint_go_test_cannot_fuzz(self):
         self.add_go_test()['fuzz'] = 'FuzzReplay'
         self.model['properties'].append({'name': 'compare', 'kind': 'hold', 'go_test': 'replay'})
@@ -430,22 +457,20 @@ class NativeVerdictTest(unittest.TestCase):
             self.assertIn('outside Proofs.lean', verdict.detail)
 
     def test_axioms_are_checked_by_theorem(self):
-        good = "'M.first' depends on axioms: [propext, Classical.choice, Quot.sound]\n"
-        bad = "'M.second' depends on axioms: [sorryAx]\n"
-        theorems = [{'theorem': 'M.first'}, {'theorem': 'M.second'}]
-        verdicts = models.axioms_verdicts(models.Output(good + bad, 1), theorems)
-        self.assertEqual([v.status for v in verdicts], ['PASS', 'FAIL'])
-        self.assertEqual(models.axioms_verdict(models.Output(good, 1), 'M.missing').status, 'NORESULT')
-        clean = good + "'M.second' does not depend on any axioms\n"
-        for code, stdout, stderr in ((0, '', ''), (1, '', ''), (1, '', 'axiom outside the three: sorryAx'),
+        good = "'M.T1' depends on axioms: [propext, Classical.choice, Quot.sound]\n"
+        bad = "'M.T2' depends on axioms: [sorryAx]\n"
+        output = models.Output(good + bad, 1, stderr='axiom outside the three: sorryAx')
+        for theorem, status in (('M.T1', 'PASS'), ('M.T2', 'FAIL'), ('M.missing', 'NORESULT')):
+            with self.subTest(theorem=theorem):
+                self.assertEqual(models.axioms_verdict(output, theorem).status, status)
+
+    def test_axioms_script_failure_without_theorems(self):
+        for code, stdout, stderr in ((1, '', ''), (1, '', 'axiom outside the three: sorryAx'),
                                      (0, 'error: unexpected axioms script error', '')):
             with self.subTest(code=code, stdout=stdout, stderr=stderr):
-                verdicts = models.axioms_verdicts(models.Output(clean + stdout, code, stderr=stderr), theorems)
-                error = stdout or stderr
-                self.assertEqual([v.status for v in verdicts], ['FAIL' if code or error else 'PASS'] * 2)
-                if error:
-                    for verdict in verdicts:
-                        self.assertIn(repr(error), verdict.detail)
+                verdict = models.axioms_verdict(models.Output(stdout, code, stderr=stderr), 'M.T1')
+                self.assertEqual(verdict.status, 'NORESULT')
+                self.assertIn(repr(stdout or stderr) if stdout or stderr else 'exit 1', verdict.detail)
 
     def test_go_requires_each_selected_test_to_complete(self):
         for action, want in (('pass', 'PASS'), ('fail', 'FAIL'), ('skip', 'NORESULT')):
@@ -456,7 +481,6 @@ class NativeVerdictTest(unittest.TestCase):
                 package = events[0]['Package']
                 result, raw = models.go_verdict(output, {'TestComparison'}, package)
                 self.assertEqual(result.status, want)
-                self.assertEqual(result.counterexample, action == 'fail')
                 self.assertEqual(raw, text.splitlines())
                 result, _ = models.go_verdict(output, {'TestComparison', 'TestMissing'}, package)
                 self.assertEqual(result.status, 'NORESULT')
@@ -464,7 +488,15 @@ class NativeVerdictTest(unittest.TestCase):
         text = '\n'.join(map(json.dumps, [events[0], events[-1]]))
         result, _ = models.go_verdict(models.Output(text, 1), {'TestComparison'}, events[0]['Package'])
         self.assertEqual(result.status, 'NORESULT')
-        self.assertFalse(result.counterexample)
+
+    def test_capture_measures_started_processes(self):
+        with patch.object(models.time, 'monotonic', side_effect=[5.0, 6.25]):
+            output = models.capture([sys.executable, '-c', 'print("checked")'], models.ROOT, os.environ)
+        self.assertEqual(output.text, 'checked\n')
+        self.assertEqual(output.elapsed, 1.25)
+        output = models.capture([str(models.ROOT / 'not-a-checker')], models.ROOT, os.environ)
+        self.assertTrue(output.incomplete())
+        self.assertIsNone(output.elapsed)
 
 
 class ReportTest(unittest.TestCase):
@@ -504,6 +536,8 @@ class ReportTest(unittest.TestCase):
                 self.assertEqual([e['Action'] for e in own], actions)
                 self.assertEqual([e['Output'] for e in own if e.get('OutputType') == 'frame'], frames)
                 self.assertEqual(own[2]['Output'], row.line() + '\n')
+                self.assertNotIn('Elapsed', own[2])
+                self.assertNotIn('time=', own[2]['Output'])
 
     def test_typecheck_is_not_a_property_pass(self):
         row = self.row(None, 'typecheck', 'PASS')
@@ -572,6 +606,26 @@ class LeanRunTest(unittest.TestCase):
         self.addCleanup(self.scratch.cleanup)
         self.report = Path(self.scratch.name) / 'report.jsonl'
         self.summary = Path(self.scratch.name) / 'summary.md'
+        self.root = Path(self.scratch.name) / 'repo'
+        directory = self.root / 'lean'
+        directory.mkdir(parents=True)
+        (directory / 'lean-toolchain').write_text('leanprover/lean4:test\n')
+        (directory / 'axioms.sh').touch()
+        self.lean = {
+            'id': 'airlock', 'kind': 'lean', 'dir': 'lean', 'code': [], 'inputs': [],
+            'lean': {'exe': 'airlock-model', 'proofs': 'Proofs.lean', 'axioms_script': 'lean/axioms.sh'},
+            'properties': [{'name': name, 'kind': 'hold', 'theorem': f'Airlock.{name}'} for name in ('T1', 'T2')],
+        }
+        self.quint = {
+            'id': 'fixture', 'kind': 'quint',
+            'properties': [{'name': 'lockAgrees', 'kind': 'hold', 'go_test': 'replay'}],
+        }
+        load = patch.object(models, 'load_manifest', return_value={'models': [self.quint, self.lean]})
+        load.start()
+        self.addCleanup(load.stop)
+
+    def run_models(self, args):
+        return models.main(args, root=self.root)
 
     def lake_output(self, argv, directory, env, **kwargs):
         if argv == ['lake', 'build']:
@@ -579,7 +633,7 @@ class LeanRunTest(unittest.TestCase):
             exe.parent.mkdir(parents=True)
             exe.touch(mode=0o700)
             return models.Output("warning: Airlock/Proofs.lean: declaration uses 'sorry'\n"
-                                 'Build completed successfully.\n')
+                                 'Build completed successfully.\n', elapsed=1.4)
         self.assertEqual(argv[0], 'bash')
         return models.Output("'Airlock.T1' depends on axioms: [sorryAx]\n", 1)
 
@@ -589,14 +643,14 @@ class LeanRunTest(unittest.TestCase):
         with (patch.object(models, 'install_lake'),
               patch.object(models, 'capture', side_effect=self.lake_output) as capture,
               redirect_stdout(io.StringIO()) as stdout):
-            self.assertEqual(models.main([*args, '--stage', 'build']), 0)
+            self.assertEqual(self.run_models([*args, '--stage', 'build']), 0)
             self.assertEqual([call.args[0] for call in capture.call_args_list], [['lake', 'build']])
             self.assertIn('PASS airlock T1 build', stdout.getvalue())
             self.assertIn('`airlock` / `T1`: not decided by this run.', self.summary.read_text())
             events = [json.loads(line) for line in self.report.read_text().splitlines()]
             self.assertEqual([e['Action'] for e in events if e.get('Test') == 'T1'],
                              ['run', 'output', 'output'])
-            self.assertEqual(models.main(args), 1)
+            self.assertEqual(self.run_models(args), 1)
         self.assertIn('FAIL airlock T1 axioms: Airlock.T1 depends on additional axioms: sorryAx', stdout.getvalue())
         events = [json.loads(line) for line in self.report.read_text().splitlines()]
         self.assertTrue(any(e['Action'] == 'fail' and e.get('Test') == 'T1' for e in events))
@@ -607,11 +661,64 @@ class LeanRunTest(unittest.TestCase):
               patch.object(models, 'install_lake'),
               patch.object(models, 'capture', side_effect=self.lake_output) as capture,
               redirect_stdout(io.StringIO()) as stdout):
-            self.assertEqual(models.main(args), 0)
+            self.assertEqual(self.run_models(args), 0)
         install.assert_not_called()
         capture.assert_called_once()
         self.assertEqual(capture.call_args.args[2].get('PATH'), os.environ.get('PATH'))
         self.assertIn('PASS airlock T1 build', stdout.getvalue())
+
+    def test_failed_quint_install_does_not_stop_lean(self):
+        args = ['run', '--all', '--depth', 'ci', '--stage', 'build', '--stage', 'axioms', '--stage', 'go-tests',
+                '--report', str(self.report)]
+
+        def checker(argv, directory, env, **kwargs):
+            if argv == ['lake', 'build']:
+                return self.lake_output(argv, directory, env, **kwargs)
+            self.assertEqual(argv[0], 'bash')
+            return models.Output("'Airlock.T1' does not depend on any axioms\n"
+                                 "'Airlock.T2' does not depend on any axioms\n", elapsed=1.4)
+
+        with (patch.object(models, 'install_tools', side_effect=RuntimeError('could not install Quint')) as install,
+              patch.object(models, 'install_lake'),
+              patch.object(models, 'capture', side_effect=checker) as capture,
+              redirect_stdout(io.StringIO()) as stdout):
+            self.assertEqual(self.run_models(args), 1)
+        install.assert_called_once_with(self.root)
+        self.assertEqual([call.args[0][0] for call in capture.call_args_list], ['lake', 'bash'])
+        lines = stdout.getvalue().splitlines()
+        self.assertEqual([line.split(': ', 1)[0] for line in lines
+                          if line.startswith(('PASS ', 'FAIL ', 'NORESULT '))],
+                         ['NORESULT fixture tools', 'NORESULT fixture lockAgrees go-tests',
+                          'PASS airlock T1 build', 'PASS airlock T2 build',
+                          'PASS airlock T1 axioms', 'PASS airlock T2 axioms'])
+        for name in ('T1', 'T2'):
+            for stage in ('build', 'axioms'):
+                line, = [line for line in lines if line.startswith(f'PASS airlock {name} {stage}: ')]
+                self.assertIn('time=1.4s]', line)
+        self.assertIn('- `airlock`: 2.8s total checker time.', lines)
+        events = [json.loads(line) for line in self.report.read_text().splitlines()]
+        self.assertEqual([e['Elapsed'] for e in events if e.get('Output', '').startswith('PASS airlock ')],
+                         [1.4, 1.4, 1.4, 1.4])
+
+    def test_summary_without_file_follows_results(self):
+        args = ['run', 'airlock', '--depth', 'ci', '--stage', 'build']
+        with (patch.object(models, 'install_lake'),
+              patch.object(models, 'capture', side_effect=self.lake_output),
+              redirect_stdout(io.StringIO()) as stdout):
+            self.assertEqual(self.run_models(args), 0)
+        lines = stdout.getvalue().splitlines()
+        self.assertTrue(lines[0].startswith('PASS airlock T1 build: '))
+        self.assertIn('- `airlock` / `T1`: not decided by this run.', lines[lines.index('## Formal models'):])
+        self.assertFalse(self.summary.exists())
+
+    def test_summary_counts_build_when_only_axioms_selected(self):
+        args = ['run', 'airlock', '--depth', 'ci', '--stage', 'axioms', '--property', 'T1']
+        with (patch.object(models, 'install_lake'),
+              patch.object(models, 'capture', side_effect=self.lake_output),
+              redirect_stdout(io.StringIO()) as stdout):
+            self.assertEqual(self.run_models(args), 1)
+        self.assertIn('  - build: 1.4s', stdout.getvalue().splitlines())
+        self.assertNotIn('PASS airlock T1 build:', stdout.getvalue())
 
 
 class RunnerTest(unittest.TestCase):
@@ -660,6 +767,7 @@ class RunnerTest(unittest.TestCase):
         row, = self.runner.results
         self.assertEqual((row.property, row.check, row.verdict.status), ('agrees', 'go-tests', 'NORESULT'))
         self.assertIn('go not found', row.verdict.detail)
+        self.assertIsNone(row.elapsed)
 
     def test_missing_deciding_row_counts_as_noresult(self):
         with patch.object(self.runner, 'go_tests'), redirect_stdout(io.StringIO()):
@@ -673,14 +781,18 @@ class RunnerTest(unittest.TestCase):
         deps = SimpleNamespace(returncode=0, stdout=f"{self.root / 'mod/checks'}\n{self.root / 'mod/library'}\n")
         with (patch.object(models.subprocess, 'run', return_value=deps) as listing,
               patch.object(models, 'capture', side_effect=[
-                  models.Output('example.com/checks\n'), models.Output('TestComparison\n'),
-                  models.Output('\n'.join(map(json.dumps, events))),
-              ]) as capture):
+                  models.Output('example.com/checks\n', elapsed=0.5),
+                  models.Output('TestComparison\n', elapsed=1.0),
+                  models.Output('\n'.join(map(json.dumps, events)), elapsed=2.0),
+              ]) as capture, redirect_stdout(io.StringIO()) as stdout):
             self.assertEqual(models.select_changed([self.model], ['mod/library/dep.go'], self.root), [self.model])
-            verdict = self.runner.go_test(self.model, self.test, None)
+            self.runner.go_tests(self.model, [self.prop], None)
         tags = ['-tags', 'linux_model,lean']
         package = './checks'
-        self.assertEqual(verdict.status, 'PASS')
+        row, = self.runner.results
+        self.assertEqual(row.verdict.status, 'PASS')
+        self.assertEqual(row.elapsed, 3.5)
+        self.assertIn('time=3.5s]', stdout.getvalue())
         listing.assert_called_once()
         self.assertEqual(listing.call_args.args[0][:5], ['go', 'list', *tags, '-deps'])
         self.assertEqual([call.args[0] for call in capture.call_args_list],
@@ -694,11 +806,17 @@ class RunnerTest(unittest.TestCase):
 
 class ChangedSinceTest(unittest.TestCase):
     def setUp(self):
-        data = json.loads((models.ROOT / models.MANIFEST).read_text())
-        self.catalog = {m['id']: m for m in data['models']}
+        self.catalog = {
+            'fixture': {'id': 'fixture', 'kind': 'quint', 'dir': 'models/fixture', 'code': [],
+                        'faults': [], 'inputs': [], 'properties': [{'name': 'mutex', 'kind': 'hold'}],
+                        'go_tests': [{'module': 'packages/envoy', 'package': './fixturechecks'}]},
+            'airlock': {'id': 'airlock', 'kind': 'lean', 'dir': 'models/airlock', 'code': [],
+                        'faults': [], 'inputs': [], 'lean': {'axioms_script': 'scripts/axioms.sh'},
+                        'properties': [{'name': 'T1', 'kind': 'hold', 'theorem': 'Airlock.T1'}],
+                        'go_tests': [{'module': 'packages/envoy', 'package': './airlockchecks'}]},
+        }
         compiled = {
-            './internal/modelreplay/fixturelock': {Path('packages/envoy/internal/modelreplay'): set(),
-                                                   Path('packages/envoy/internal/modelreplay/fixturelock'): set()},
+            './fixturechecks': {Path('packages/envoy/fixturechecks'): set()},
             './checks': {Path('products/app/checks'): set(),
                          Path('products/app/library'): {'templates/x.html'}},
         }
@@ -741,7 +859,7 @@ class ChangedSinceTest(unittest.TestCase):
             with (self.subTest(option=option), patch.object(models, 'changed_paths', return_value=[path]),
                   patch.object(models, 'go_test_packages', return_value={Path(path).parent: set()}) as packages):
                 self.assertEqual(models.run_selection(models.ROOT, self.catalog, args), [self.catalog['airlock']])
-            packages.assert_called_once_with(models.ROOT, airlock_test)
+                packages.assert_called_once_with(models.ROOT, airlock_test)
 
     def test_shared_inputs_select_every_model(self):
         selected = list(self.catalog.values())

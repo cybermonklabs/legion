@@ -27,7 +27,7 @@ Paths are relative to the repository root unless stated otherwise.
 | `lean.exe_env` | Environment variable that gives the Go tests the path to the built model. |
 | `properties` | Nonempty array of properties with unique `name` identifiers and a `kind` of `hold`, `violate` or `witness`. |
 | `properties[].theorem` | Qualified Lean theorem name. Only `hold` properties may name one. |
-| `properties[].go_test` | Name of a `go_tests` entry to use instead of a Quint definition or Lean theorem. |
+| `properties[].go_test` | Name of a `go_tests` entry to use instead of a Quint definition or Lean theorem. Only `hold` properties may name one. |
 | `properties[].temporal` | Boolean on a Quint property. Set it to `true` exactly when the definition is declared `temporal`. |
 | `go_tests` | Optional array of Go checks with a unique `name`, a Go `module` directory, a `package` relative to that module, and a `run` pattern. Lean models may also name a `fuzz` target. |
 | `go_tests[].tags` | Optional array of Go build tags, each matching `[A-Za-z0-9_.]+`. |
@@ -73,7 +73,8 @@ The count excludes properties and faults checked by Go.
 ## Commands
 
 Use Python 3.10 or later and run these commands from the repository root.
-`validate` and `list` also need `git` on `PATH` to check fault patches.
+`validate`, `list` and `run` need `git` on `PATH` to load the manifest and check fault patches.
+`run --changed-since` also uses `git` to compare commits.
 
 ```sh
 python3 tests/models/models.py validate
@@ -92,6 +93,14 @@ It does not run the model checkers.
 ### Run checks
 
 Use `run <model>...` to check named models or `run --all` to check every model.
+Put `go` on `PATH` for the `go-tests` stage.
+`--changed-since` also needs `go` when a changed path is under a Go test's module.
+
+If `lake` is not on `PATH`, `run` uses elan from `$ELAN_HOME` or, if unset, `MODELS_TOOLS_DIR/elan`.
+When needed, it installs elan there with [the elan installer](../../.github/actions/install-elan/install.sh).
+The installer needs Linux (x86_64 or aarch64), GNU coreutils, bash 4.2 or later, curl, tar, and Python 3 with PyYAML.
+Elan downloads the toolchain named in the model's `lean-toolchain` file.
+
 Use `--depth ci` or `--depth deep` to choose the manifest profile.
 The `ci` profile uses only `ci` inputs, and `deep` also uses `deep` inputs.
 By default, `run` uses every stage for each selected model.
@@ -115,7 +124,8 @@ A successful `build` alone does not decide a theorem because Lean can build a pr
 The `axioms` stage checks for `sorryAx` and other unapproved axioms before a theorem can pass.
 Go tests use the entry's build tags when resolving packages, listing tests and running them.
 
-`run` prints one row per result.
+`run` prints one line per result, with the elapsed checker time when a process ran.
+When a check uses several checker commands, its time is the sum of those commands' wall times.
 `--report <file>` writes JSON lines in the `go test -json` format.
 Model checks write package output under `models:<id>` and properties use their manifest names as test names.
 The report ends a property with `pass` only if it has a result from a deciding stage and every row for it passed.
@@ -123,7 +133,8 @@ Any `FAIL` row ends the property with `fail`.
 Otherwise it has no terminal event.
 The report includes Go events from the run under their real package and test names.
 
-`--summary <file>` writes a Markdown summary and prints the same lines to standard output.
+`run` prints a Markdown summary after the results and writes the same lines to a file only with `--summary <file>`.
+The summary gives checker times and each model's total, counting a check shared by several properties once.
 It lists failures, `NORESULT` rows and properties not decided by this run.
 It says all selected checks passed only when every selected property was decided and passed and no check failed or lacked a result.
 A selected deciding stage that cannot give a property a result records `NORESULT`.
