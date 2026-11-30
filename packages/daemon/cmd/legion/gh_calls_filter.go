@@ -3,17 +3,23 @@ package main
 import (
 	"bytes"
 	"io"
+	"os"
 	"regexp"
+	"slices"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"time"
+
+	"golang.org/x/term"
 )
 
 // gh 2.98.0's request lines, which httpretty v0.1.4 writes, each in a write of its own, under
 // go-gh v2.13.0's logger (pkg/api/http_client.go:92-108): with any GH_DEBUG on gh's standard
 // error (cli/cli api/http_client.go:43-52), and under `gh api --verbose` on its standard output
-// (pkg/cmd/api/api.go:392-405):
+// (pkg/cmd/api/api.go:392-405), among the request's and response's headers and body:
 //
-//	printer.go:596-602     "* Request at <time.Time>"
+//	printer.go:596-602     "* Request at <time.Time>", the time with its monotonic reading
 //	printer.go:97-112      "* Request to <URL>", the URL in colour where gh colours
 //	httpretty.go:311-317   "* <error>", where the round trip failed
 //	printer.go:596-602     "* Request took <time.Duration>"
@@ -25,15 +31,12 @@ import (
 // so a request the cache answers is logged as one: it is counted, and counted again as cached where
 // it took under ghCachedBelow.
 var (
-	ghDebugAt   = regexp.MustCompile(`\* Request at \d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)? [+-]\d{4} \S+(?: m=[+-]\d+\.\d+)?\n$`)
-	ghDebugTo   = regexp.MustCompile(`\* Request to (?:\x1b\[[0-9;]*m)*([^\s\x1b]+)(?:\x1b\[[0-9;]*m)*\n$`)
-	ghDebugTook = regexp.MustCompile(`\* Request took (\S+)\n$`)
+	ghDebugAt   = regexp.MustCompile(`\* Request at \d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)? [+-]\d{4} \S+ m=[+-]\d+\.\d+\n$`)
+	ghDebugTo   = regexp.MustCompile(`^\* Request to (?:\x1b\[[0-9;]*m)*(https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+)(?:\x1b\[[0-9;]*m)*\n$`)
+	ghDebugTook = regexp.MustCompile(`^\* Request took (\S+)\n$`)
 	ghDebugGit  = regexp.MustCompile(`^\[git(?: [^\n]*)?\]\n$`)
 	ghDNSError  = regexp.MustCompile(`^error connecting to (\S+)\n$`)
 )
-
-// ghDebugRequestPrefix is how each of httpretty's three request lines starts.
-const ghDebugRequestPrefix = "* Request "
 
 // ghCachedBelow is the time under which a request gh logged was answered by gh's own cache: a
 // round trip to GitHub takes milliseconds at the least, a read of the cache's file microseconds. A
@@ -111,44 +114,118 @@ func ghRESTKey(path string) string {
 	return key
 }
 
-// ghDebugFilter reads a stream of gh's (feed, then finish at its end) and counts each request its
-// request lines name into record. Where keep is set the lines are the caller's own output (`gh api
-// --verbose`): every byte is passed on to out as it comes. Otherwise the lines are GH_DEBUG's, and
-// every byte but theirs is passed on, unchanged and in order. A debug line is written whole and
-// ends in a newline, but it may follow a partial line of gh's own (its spinner, a progress text,
-// a write to its other stream where both are one pipe), so the three request lines, a shape
-// nothing of gh's own has, are read at the end of any line, and the others only as a line of their
-// own. A partial line is passed on at once unless its end could start a debug line, which waits
-// for its newline. A failed write to out ends the passing, as it ended gh's own write before.
-type ghDebugFilter struct {
+// ghLineKind is what ghRequestState.read reads a line as.
+type ghLineKind int
+
+const (
+	ghOwnLine ghLineKind = iota
+	ghAtLine
+	ghToLine
+	ghTookLine
+	// ghErrorLine is a `* ` line at a line's start while a request is open: a failed round trip's
+	// error line where a `took` line comes before any other line of gh's own.
+	ghErrorLine
+)
+
+// ghRequestState is what the request lines read so far on one of gh's streams say of the requests
+// in flight, by the one set of rules both readers of gh's output keep (ghDebugFilter,
+// ghRequestCounter). A `to` line is one only at a line's start, after an `at` line whose `to` has
+// not come, and with a URL of the characters url.URL.String writes; a `took` line only at a line's
+// start while a request is open; an `at` line only with its time's monotonic reading. httpretty
+// writes the lines of concurrent requests one by one, so another request's lines may come between
+// a request's own.
+type ghRequestState struct {
+	record          *ghCallRecord
+	pendingAt, open int
+	// failing says a failed round trip's error line may be open: an error line was read, and only
+	// request lines since.
+	failing bool
+}
+
+// read reads line, whole and ending in its newline, where atStart says it starts at a line's start
+// and glued that an `at` line may follow bytes of gh's own on its line, and counts what it says.
+// It answers the line's kind and, for an `at` line, where in line it starts.
+func (s *ghRequestState) read(line []byte, atStart, glued bool) (ghLineKind, int) {
+	if atStart && s.pendingAt > 0 && bytes.HasPrefix(line, []byte("* Request to ")) {
+		if m := ghDebugTo.FindSubmatch(line); m != nil {
+			s.pendingAt--
+			s.open++
+			s.record.countRequest(string(m[1]))
+			return ghToLine, 0
+		}
+	}
+	if atStart && s.open > 0 && bytes.HasPrefix(line, []byte("* Request took ")) {
+		if m := ghDebugTook.FindSubmatch(line); m != nil {
+			if took, err := time.ParseDuration(string(m[1])); err == nil {
+				s.open--
+				if took < ghCachedBelow && !s.failing {
+					s.record.countCached()
+				}
+				s.failing = false
+				return ghTookLine, 0
+			}
+		}
+	}
+	if (atStart || glued) && bytes.Contains(line, []byte("* Request at ")) {
+		if m := ghDebugAt.FindIndex(line); m != nil && (glued || m[0] == 0) {
+			s.pendingAt++
+			return ghAtLine, m[0]
+		}
+	}
+	if atStart && s.open > 0 && bytes.HasPrefix(line, []byte("* ")) {
+		s.failing = true
+		return ghErrorLine, 0
+	}
+	s.failing = false
+	return ghOwnLine, -1
+}
+
+// ghPasser writes what a reader of gh's output passes on to the caller. A failed write ends the
+// passing, as it ends gh's own write to a caller who stopped reading: onFail, where set, is called
+// at it.
+type ghPasser struct {
 	out    io.Writer
-	record *ghCallRecord
-	keep   bool
-	// held is what was read and neither passed on nor dropped; under keep, the start of the line
-	// being read, already passed on, up to ghHoldMax.
+	failed bool
+	onFail func()
+}
+
+func (p *ghPasser) write(b []byte) {
+	if len(b) == 0 || p.failed {
+		return
+	}
+	if _, err := p.out.Write(b); err != nil {
+		p.failed = true
+		if p.onFail != nil {
+			p.onFail()
+		}
+	}
+}
+
+// ghDebugFilter reads gh's standard error under GH_DEBUG (feed, then finish at its end), counts
+// each request its request lines name, and passes on every byte but the lines GH_DEBUG adds,
+// in order. A debug line is written whole and ends in a newline, but an `at` line may follow a
+// partial line of gh's own (a progress text): it is read at the end of any line, and every other
+// debug line only as a line of its own. A partial line is passed on at once unless its end could
+// start a debug line, which waits for its newline. A line of gh's own that has a debug line's shape
+// where one could come, such as one quoting a GH_DEBUG capture, is taken for one.
+type ghDebugFilter struct {
+	ghPasser
+	state ghRequestState
+	// held is what was read and neither passed on nor dropped.
 	held []byte
 	// midLine says the line being read started with bytes already passed on, and begun holds the
 	// first of them, up to ghBegunMax, so the one line read whole, `error connecting to`, is read
 	// whole where gh wrote it in pieces.
 	midLine bool
 	begun   []byte
-	// errorLine is a `* …` line read at a line's start while a request was open: the error line
-	// of a failed round trip where a `took` line comes before any line of gh's own, and gh's own
-	// otherwise. httpretty writes the lines of concurrent requests one by one, so another
-	// request's lines may come between the two.
+	// errorLine is a held error line (ghErrorLine).
 	errorLine []byte
 	// dnsHost is the host the last line named as `error connecting to`, whose `lookup` line
 	// GH_DEBUG adds next.
 	dnsHost string
-	// open is how many requests gh logged that have no `took` line yet.
-	open int
-	// failed is a write to out that failed, after which nothing is passed on; onFail, where set,
-	// is called at it.
-	failed bool
-	onFail func()
 }
 
-// ghHoldMax bounds what the filter holds of a partial line: no debug line is that long.
+// ghHoldMax bounds what a reader holds of a partial line: no request line is that long.
 const ghHoldMax = 16 << 10
 
 // ghBegunMax bounds what the filter keeps of a line's passed start: `error connecting to <host>`
@@ -156,11 +233,6 @@ const ghHoldMax = 16 << 10
 const ghBegunMax = 512
 
 func (f *ghDebugFilter) feed(p []byte) {
-	if f.keep {
-		f.pass(p)
-		f.countKept(p)
-		return
-	}
 	f.held = append(f.held, p...)
 	buf := f.held
 	for len(buf) > 0 {
@@ -169,7 +241,8 @@ func (f *ghDebugFilter) feed(p []byte) {
 			keep := f.partialHold(buf)
 			if passed := buf[:len(buf)-keep]; len(passed) > 0 {
 				f.pass(passed)
-				f.begin(passed)
+				f.midLine = true
+				f.begun = append(f.begun, passed[:min(len(passed), max(0, ghBegunMax-len(f.begun)))]...)
 			}
 			buf = buf[len(buf)-keep:]
 			break
@@ -180,38 +253,9 @@ func (f *ghDebugFilter) feed(p []byte) {
 	f.held = f.held[:copy(f.held, buf)]
 }
 
-// countKept counts the request lines of p, which feed has passed on whole: it reads each line
-// whole, holding its start across reads up to ghHoldMax, past which the line is no request line.
-func (f *ghDebugFilter) countKept(p []byte) {
-	for len(p) > 0 {
-		end := bytes.IndexByte(p, '\n')
-		if end < 0 {
-			if len(f.held)+len(p) <= ghHoldMax {
-				f.held = append(f.held, p...)
-			} else {
-				f.midLine, f.held = true, f.held[:0]
-			}
-			return
-		}
-		if !f.midLine {
-			f.requestLine(append(f.held, p[:end+1]...), false)
-		}
-		f.midLine, f.held = false, f.held[:0]
-		p = p[end+1:]
-	}
-}
-
-// begin notes b, passed on, as more of the line being read.
-func (f *ghDebugFilter) begin(b []byte) {
-	f.midLine = true
-	f.begun = append(f.begun, b[:min(len(b), max(0, ghBegunMax-len(f.begun)))]...)
-}
-
 // finish passes on what is left at the end of the stream.
 func (f *ghDebugFilter) finish() {
-	if !f.keep {
-		f.pass(f.held)
-	}
+	f.pass(f.held)
 	f.held = nil
 	f.flushErrorLine()
 }
@@ -220,16 +264,17 @@ func (f *ghDebugFilter) finish() {
 // filter holds until the line ends. A start longer than ghHoldMax is no debug line's.
 func (f *ghDebugFilter) partialHold(buf []byte) int {
 	if !f.midLine && len(buf) <= ghHoldMax {
-		if (f.open > 0 && startsOrPrefixes(buf, "* ")) || startsOrPrefixes(buf, "[git") ||
+		if (f.state.open > 0 && startsOrPrefixes(buf, "* ")) || startsOrPrefixes(buf, "[git") ||
 			(f.dnsHost != "" && startsOrPrefixes(buf, "lookup ")) {
 			return len(buf)
 		}
 	}
-	if at := bytes.Index(buf, []byte(ghDebugRequestPrefix)); at >= 0 && len(buf)-at <= ghHoldMax {
+	const request = "* Request "
+	if at := bytes.Index(buf, []byte(request)); at >= 0 && len(buf)-at <= ghHoldMax {
 		return len(buf) - at
 	}
-	for n := min(len(ghDebugRequestPrefix)-1, len(buf)); n > 0; n-- {
-		if bytes.HasSuffix(buf, []byte(ghDebugRequestPrefix[:n])) {
+	for n := min(len(request)-1, len(buf)); n > 0; n-- {
+		if bytes.HasSuffix(buf, []byte(request[:n])) {
 			return n
 		}
 	}
@@ -246,39 +291,31 @@ func startsOrPrefixes(buf []byte, word string) bool {
 
 // line reads one line, which ends in its newline.
 func (f *ghDebugFilter) line(seg []byte) {
-	at, took := f.requestLine(seg, f.errorLine != nil)
-	if f.errorLine != nil {
-		if at == 0 {
-			// A `took` line closes the held error line as a failed round trip's; another
-			// request's line leaves it held.
-			if took {
-				f.errorLine = nil
-			}
-			return
-		}
-		f.flushErrorLine()
-	}
-	host := f.dnsHost
-	f.dnsHost = ""
-	if at >= 0 {
+	kind, at := f.state.read(seg, !f.midLine, true)
+	switch kind {
+	case ghAtLine, ghToLine:
+		// Another request's line leaves a held error line held.
 		if at > 0 {
 			f.pass(seg[:at])
-			f.begin(seg[:at])
 		}
+		f.midLine, f.begun = false, f.begun[:0]
+		return
+	case ghTookLine:
+		f.errorLine = nil
+		return
+	case ghErrorLine:
+		f.flushErrorLine()
+		f.errorLine = slices.Clone(seg)
+		f.state.failing = true
 		return
 	}
-	if !f.midLine {
-		switch {
-		case ghDebugGit.Match(seg):
-			return
-		case host != "" && bytes.HasPrefix(seg, []byte("lookup "+host)):
-			return
-		case f.open > 0 && bytes.HasPrefix(seg, []byte("* ")):
-			f.errorLine = append([]byte(nil), seg...)
-			return
-		}
+	f.flushErrorLine()
+	host := f.dnsHost
+	f.dnsHost = ""
+	if !f.midLine && (ghDebugGit.Match(seg) || (host != "" && bytes.HasPrefix(seg, []byte("lookup "+host)))) {
+		return
 	}
-	f.pass(seg)
+	f.write(seg)
 	whole := seg
 	if f.midLine {
 		whole = append(f.begun, seg...)
@@ -291,56 +328,198 @@ func (f *ghDebugFilter) line(seg []byte) {
 	}
 }
 
-// requestLine reads the end of seg, a line, as one of httpretty's three request lines, counts it,
-// and answers where in seg it starts, -1 where it is none, and whether it is a `took` line. failed
-// says a held error line is open, so a `took` line closes a round trip that failed, which no cache
-// answered whatever its time. Each pattern ends at the line's end.
-func (f *ghDebugFilter) requestLine(seg []byte, failed bool) (at int, took bool) {
-	if !bytes.Contains(seg, []byte(ghDebugRequestPrefix)) {
-		return -1, false
-	}
-	if m := ghDebugAt.FindIndex(seg); m != nil {
-		return m[0], false
-	}
-	if m := ghDebugTo.FindSubmatchIndex(seg); m != nil {
-		f.open++
-		f.record.countRequest(string(seg[m[2]:m[3]]))
-		return m[0], false
-	}
-	if m := ghDebugTook.FindSubmatchIndex(seg); m != nil {
-		d, err := time.ParseDuration(string(seg[m[2]:m[3]]))
-		if err != nil {
-			return -1, false
-		}
-		f.open = max(0, f.open-1)
-		if d < ghCachedBelow && !failed {
-			f.record.countCached()
-		}
-		return m[0], true
-	}
-	return -1, false
-}
-
+// flushErrorLine passes on a held error line as gh's own: a line of gh's own came before any
+// `took` line.
 func (f *ghDebugFilter) flushErrorLine() {
 	if f.errorLine != nil {
 		line := f.errorLine
 		f.errorLine = nil
-		f.pass(line)
-		f.midLine = false
+		f.state.failing = false
+		f.write(line)
 	}
 }
 
 func (f *ghDebugFilter) pass(b []byte) {
-	if len(b) == 0 || f.failed {
+	if len(b) == 0 {
 		return
 	}
-	if f.errorLine != nil {
-		f.flushErrorLine()
-	}
-	if _, err := f.out.Write(b); err != nil {
-		f.failed = true
-		if f.onFail != nil {
-			f.onFail()
+	f.flushErrorLine()
+	f.write(b)
+}
+
+// ghRequestCounter reads `gh api --verbose`'s standard output, the caller's own output, which it
+// passes on whole as it comes (feed), and counts each request httpretty's lines there name: each
+// a line of its own, never one in the response's body that merely holds such text.
+type ghRequestCounter struct {
+	ghPasser
+	state ghRequestState
+	// line is the start of the line being read, up to ghHoldMax, and long says the line is longer,
+	// so no request line.
+	line []byte
+	long bool
+}
+
+func (c *ghRequestCounter) feed(p []byte) {
+	c.write(p)
+	for len(p) > 0 {
+		end := bytes.IndexByte(p, '\n')
+		if end < 0 {
+			if !c.long && len(c.line)+len(p) <= ghHoldMax {
+				c.line = append(c.line, p...)
+			} else {
+				c.line, c.long = c.line[:0], true
+			}
+			return
 		}
+		if !c.long && len(c.line)+end+1 <= ghHoldMax {
+			c.state.read(append(c.line, p[:end+1]...), true, false)
+		}
+		c.line, c.long = c.line[:0], false
+		p = p[end+1:]
 	}
+}
+
+func (c *ghRequestCounter) finish() {}
+
+// ghStreams is which of gh's output streams runGhChild reads, and how: none
+// (ghStreamsDirect), its standard error through ghDebugFilter under GH_DEBUG (ghStreamsDebug),
+// or, for `gh api --verbose`, its standard output through ghRequestCounter (ghStreamsVerbose).
+// gh's standard output passes through no filter: it reaches the caller's file whole. Where the
+// caller's two streams are one file, a line of gh's standard error can reach it at another place
+// among gh's standard output than gh wrote it, since one of the two reaches the file through this
+// process.
+type ghStreams int
+
+const (
+	ghStreamsDirect ghStreams = iota
+	ghStreamsDebug
+	ghStreamsVerbose
+)
+
+// Why a call's requests are not counted (ghCallRecord.uncounted).
+const (
+	// ghUncountedTerminal: gh reads its spinner and colour from a terminal standard error, which a
+	// pipe in its place would change.
+	ghUncountedTerminal = "standard error is a terminal, which gh reads its spinner and colour from"
+	// ghUncountedAttestation: `gh attestation` under a terminal standard output prints more under
+	// GH_DEBUG (pkg/cmd/attestation/io/handler.go:56-69).
+	ghUncountedAttestation = "gh attestation with a terminal standard output prints more under GH_DEBUG"
+	// ghUncountedVerboseTerminal: `gh api --verbose` prints its request lines on a terminal
+	// standard output, which a pipe in its place would change.
+	ghUncountedVerboseTerminal = "gh api --verbose prints its requests on standard output, a terminal"
+	// ghUncountedNoPipe: the pipe to read gh's output through could not be made.
+	ghUncountedNoPipe = "no pipe could be made to read gh's output through"
+)
+
+// ghStreamsOf is how runGhChild reads the output of a call of command, verbose where it is `gh
+// api --verbose` (ghroute.Target.Verbose), whose standard output and standard error are stdout and
+// stderr, and why it reads none (ghUncounted…).
+func ghStreamsOf(command []string, verbose bool, stdout, stderr *os.File) (ghStreams, string) {
+	switch {
+	case verbose && term.IsTerminal(int(stdout.Fd())):
+		return ghStreamsDirect, ghUncountedVerboseTerminal
+	case verbose:
+		return ghStreamsVerbose, ""
+	case term.IsTerminal(int(stderr.Fd())):
+		return ghStreamsDirect, ghUncountedTerminal
+	case len(command) > 0 && command[0] == "attestation" && term.IsTerminal(int(stdout.Fd())):
+		return ghStreamsDirect, ghUncountedAttestation
+	}
+	return ghStreamsDebug, ""
+}
+
+// ghPipe makes the pipe gh writes the stream ghStreams names to. This package's tests replace it
+// (TestMain) to make none.
+var ghPipe = os.Pipe
+
+// ghStreamCopy is a pipe gh writes one of its output streams to, which this process reads
+// (ghDebugFilter, ghRequestCounter) on to a copy of its own descriptor of that stream. A write to
+// that copy that fails, as one to a pipe its reader closed does, ends the reading, so gh's next
+// write fails as it would have on that descriptor; this process, whose copy is no descriptor 1 or
+// 2, lives to write the call's line rather than dying of SIGPIPE.
+type ghStreamCopy struct {
+	read, write, out *os.File
+	reader           interface {
+		feed([]byte)
+		finish()
+	}
+	exited atomic.Bool
+	done   chan struct{}
+}
+
+func newGhStreamCopy(record *ghCallRecord, streams ghStreams) (*ghStreamCopy, error) {
+	target := 2
+	if streams == ghStreamsVerbose {
+		target = 1
+	}
+	fd, err := syscall.Dup(target)
+	if err != nil {
+		return nil, err
+	}
+	syscall.CloseOnExec(fd)
+	out := os.NewFile(uintptr(fd), "the caller's output")
+	read, write, err := ghPipe()
+	if err != nil {
+		_ = out.Close()
+		return nil, err
+	}
+	s := &ghStreamCopy{read: read, write: write, out: out, done: make(chan struct{})}
+	passer := ghPasser{out: out, onFail: func() { _ = read.Close() }}
+	if streams == ghStreamsVerbose {
+		s.reader = &ghRequestCounter{ghPasser: passer, state: ghRequestState{record: record}}
+	} else {
+		s.reader = &ghDebugFilter{ghPasser: passer, state: ghRequestState{record: record}}
+	}
+	return s, nil
+}
+
+// abort closes the pipe of a gh that did not start.
+func (s *ghStreamCopy) abort() {
+	if s == nil {
+		return
+	}
+	_ = s.write.Close()
+	_ = s.read.Close()
+	_ = s.out.Close()
+}
+
+// started closes this process's write end, which gh now holds, and reads the pipe until its end:
+// until gh and every process it handed the pipe have closed it, or, once gh has exited (wait),
+// until ghStreamDrain passes with nothing more to read.
+func (s *ghStreamCopy) started() {
+	if s == nil {
+		return
+	}
+	_ = s.write.Close()
+	go func() {
+		defer close(s.done)
+		buf := make([]byte, 64<<10)
+		for {
+			if s.exited.Load() {
+				_ = s.read.SetReadDeadline(time.Now().Add(ghStreamDrain))
+			}
+			n, err := s.read.Read(buf)
+			if n > 0 {
+				s.reader.feed(buf[:n])
+			}
+			if err != nil {
+				break
+			}
+		}
+		s.reader.finish()
+	}()
+}
+
+// wait, once gh has exited, waits for the pipe's end: every byte gh wrote is passed on, however
+// slowly the caller reads it. What a process gh left running writes after the drain reaches no
+// one: its writes fail as writes to a pipe nobody reads.
+func (s *ghStreamCopy) wait() {
+	if s == nil {
+		return
+	}
+	s.exited.Store(true)
+	_ = s.read.SetReadDeadline(time.Now().Add(ghStreamDrain))
+	<-s.done
+	_ = s.read.Close()
+	_ = s.out.Close()
 }

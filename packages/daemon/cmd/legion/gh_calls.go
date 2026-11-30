@@ -12,24 +12,21 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
-
-	"golang.org/x/term"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
 
-// `legion gh` records each call once (ghCallRecord) and writes it, when the call ends, as a line
-// of its call log (appendGhCallLog) and, in a pod, as one JSON line, `"msg":"legion_gh_calls"`,
-// on the container's log (ghContainerLog), which the agent that ran the call never reads;
-// docs/deployment.md names the line's fields. gh is a program of its own, so no transport of this
-// process sees its requests: gh's own request lines do (gh_calls_filter.go), which runGhChild
-// reads out of gh's output (ghStreamsOf). A caller's own GH_DEBUG never reaches gh (ghChildKeeps),
-// so the caller reads what it read before.
+// `legion gh` records each call once (ghCallRecord), and writes it as a line of its call log
+// (appendGhCallLog) when the call ends and, in a pod, as JSON lines, `"msg":"legion_gh_calls"`, on
+// the container's log (ghContainerLog): one every ghCallReportEvery while gh runs and one when the
+// call ends. The agent that ran the call reads none of them; docs/deployment.md names their
+// fields. gh is a program of its own, so no transport of this process sees its requests: gh's own
+// request lines do (gh_calls_filter.go), which runGhChild reads out of gh's output (ghStreamsOf).
+// A caller's own GH_DEBUG never reaches gh (ghChildKeeps): gh's debug output reaches no caller.
 const ghDebugValue = "1"
 
 // ghCallReportEvery is how often a call writes its line while gh runs, so a watch or a paged read
@@ -57,15 +54,16 @@ type ghCallKind int
 
 const (
 	// ghKindRun is a call gh runs, or one refused before it runs: a line of the call log, and its
-	// line on the container's log.
+	// lines on the container's log.
 	ghKindRun ghCallKind = iota
 	// ghKindCredential is `legion gh auth git-credential`, git's credential helper: a line of the
 	// call log, and a line on the container's log only where it read a fork from GitHub
 	// (ghNoteForkRead), its one request.
 	ghKindCredential
 	// ghKindCheckRead is the shared check's own visibility read, which runGh answers with a guard
-	// of its own (answerVisibilityRead): no line, since the gh reads that guard makes write lines
-	// of their own.
+	// of its own (answerVisibilityRead): no line. That guard's gh reads count themselves as the
+	// guard's reads of the call whose check runs it, through the file the environment it inherits
+	// names (openGuardFile), and write lines of their own where it names none.
 	ghKindCheckRead
 	// ghKindGuardRead is one of the leak guard's own visibility reads (ghVisibilityRead): no line
 	// of the call log, since the call that ran the guard writes one naming the read's source; its
@@ -415,144 +413,6 @@ func (c *ghCallRecord) writeLine(data []byte) bool {
 	}
 	_, err := c.sink.Write(data)
 	return err == nil
-}
-
-// ghStreams is which of gh's output streams runGhChild reads through ghDebugFilter: none, its
-// standard error alone, its standard output alone, or both through one pipe, written on to the
-// caller's one file in the order gh wrote them; and keep, where the request lines are the
-// caller's own output (`gh api --verbose`), which the filter passes on, and gh gets no GH_DEBUG.
-type ghStreams struct {
-	stdout, stderr, keep bool
-}
-
-// debug says whether gh runs under GH_DEBUG: where its standard error is read and its request
-// lines are no output of the caller's.
-func (s ghStreams) debug() bool { return s.stderr && !s.keep }
-
-// ghStreamsOf is how runGhChild reads the output of a call of command, verbose where it is `gh
-// api --verbose` (ghroute.Target.Verbose), and why it does not where its requests are not counted:
-//
-//   - a standard error that is a terminal, gh's to read its spinner and colour from, which a pipe
-//     in its place would change;
-//   - `gh attestation` under a terminal standard output, which prints more under GH_DEBUG
-//     (pkg/cmd/attestation/io/handler.go:56-69);
-//   - `gh api --verbose` with standard output a terminal, where its request lines are.
-//
-// A standard output and standard error that are one file, as an agent's shell gives a command,
-// get one pipe for both: gh's two streams then reach the filter, and the file, in the order gh
-// wrote them, which a pipe for one of them alone would not keep.
-func ghStreamsOf(command []string, verbose bool) (ghStreams, string) {
-	if term.IsTerminal(int(os.Stderr.Fd())) {
-		return ghStreams{}, "standard error is a terminal, which gh reads its spinner and colour from"
-	}
-	if len(command) > 0 && command[0] == "attestation" && term.IsTerminal(int(os.Stdout.Fd())) {
-		return ghStreams{}, "gh attestation under a terminal prints more under GH_DEBUG"
-	}
-	if out, errOut := ghStatOf(os.Stdout), ghStatOf(os.Stderr); out != nil && errOut != nil && os.SameFile(out, errOut) {
-		return ghStreams{stdout: true, stderr: true, keep: verbose}, ""
-	}
-	if !verbose {
-		return ghStreams{stderr: true}, ""
-	}
-	if term.IsTerminal(int(os.Stdout.Fd())) {
-		return ghStreams{}, "gh api --verbose prints its requests on standard output, a terminal"
-	}
-	return ghStreams{stdout: true, keep: true}, ""
-}
-
-// ghStatOf is file's own fstat, nil where it has none.
-func ghStatOf(file *os.File) os.FileInfo {
-	info, err := file.Stat()
-	if err != nil {
-		return nil
-	}
-	return info
-}
-
-// ghStreamCopy is a pipe gh writes its output streams to, which this process reads through
-// ghDebugFilter on to a copy of its own standard output or standard error. A write to that copy
-// that fails, as one to a pipe its reader closed does, ends the reading, so gh's next write fails
-// as it would have on that descriptor; this process, whose copy is no descriptor 1 or 2, lives to
-// write the call's line rather than dying of SIGPIPE.
-type ghStreamCopy struct {
-	read, write, out *os.File
-	filter           *ghDebugFilter
-	exited           atomic.Bool
-	done             chan struct{}
-}
-
-// newGhStreamCopy is the pipe for streams, read on to a copy of standard output where the pipe
-// takes it, else of standard error.
-func newGhStreamCopy(record *ghCallRecord, streams ghStreams) (*ghStreamCopy, error) {
-	target := 2
-	if streams.stdout {
-		target = 1
-	}
-	fd, err := syscall.Dup(target)
-	if err != nil {
-		return nil, err
-	}
-	syscall.CloseOnExec(fd)
-	out := os.NewFile(uintptr(fd), "the caller's output")
-	read, write, err := os.Pipe()
-	if err != nil {
-		_ = out.Close()
-		return nil, err
-	}
-	s := &ghStreamCopy{read: read, write: write, out: out, done: make(chan struct{})}
-	s.filter = &ghDebugFilter{out: out, record: record, keep: streams.keep, onFail: func() { _ = read.Close() }}
-	return s, nil
-}
-
-// abort closes the pipe of a gh that did not start.
-func (s *ghStreamCopy) abort() {
-	if s == nil {
-		return
-	}
-	_ = s.write.Close()
-	_ = s.read.Close()
-	_ = s.out.Close()
-}
-
-// started closes this process's write end, which gh now holds, and reads the pipe until its end:
-// until gh and every process it handed the pipe have closed it, or, once gh has exited (wait),
-// until ghStreamDrain passes with nothing more to read.
-func (s *ghStreamCopy) started() {
-	if s == nil {
-		return
-	}
-	_ = s.write.Close()
-	go func() {
-		defer close(s.done)
-		buf := make([]byte, 64<<10)
-		for {
-			if s.exited.Load() {
-				_ = s.read.SetReadDeadline(time.Now().Add(ghStreamDrain))
-			}
-			n, err := s.read.Read(buf)
-			if n > 0 {
-				s.filter.feed(buf[:n])
-			}
-			if err != nil {
-				break
-			}
-		}
-		s.filter.finish()
-	}()
-}
-
-// wait, once gh has exited, waits for the pipe's end: every byte gh wrote is passed on, however
-// slowly the caller reads it. What a process gh left running writes after the drain reaches no
-// one: its writes fail as writes to a pipe nobody reads, where before they reached the caller.
-func (s *ghStreamCopy) wait() {
-	if s == nil {
-		return
-	}
-	s.exited.Store(true)
-	_ = s.read.SetReadDeadline(time.Now().Add(ghStreamDrain))
-	<-s.done
-	_ = s.read.Close()
-	_ = s.out.Close()
 }
 
 // ghShimSearch bounds the walk up the process tree to the role's shim.

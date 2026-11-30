@@ -77,7 +77,6 @@ func readForkUpstream(ctx context.Context, ownersDir string, repo ghrepo.Reposit
 	if err != nil {
 		return "", "", err
 	}
-	// `legion gh auth git-credential` counts this read on its line on the container's log.
 	ghNoteForkRead(ctx, repo)
 	response, err := leakguard.New(leakguard.Options{Curl: leakguardCurl}).CurlGet(ctx, "repos/"+repo.String(), token, leakguard.DirectoryToken)
 	if err != nil {

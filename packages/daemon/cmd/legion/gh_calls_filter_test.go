@@ -10,8 +10,8 @@ import (
 
 // ghOwnStderrParts is what a gh writes to standard error of its own, beside its GH_DEBUG lines, in
 // the shapes ghDebugFilter must pass on byte for byte: whole lines, a line that starts with `*`,
-// `[` or `lookup` and is no debug line, a partial line a debug line is glued onto (gh's spinner, a
-// progress text), and the bytes of a final line with no newline.
+// `[` or `lookup` and is no debug line, a partial line a debug line is glued onto (a progress
+// text), and the bytes of a final line with no newline.
 var ghOwnStderrParts = []string{
 	"! Warning: a note of gh's own\n",
 	"* a bullet gh prints itself\n",
@@ -30,7 +30,7 @@ const ghDebugAtLine = "* Request at 2026-11-29 21:20:21.669212072 +0000 UTC m=+0
 // ghDebugStream interleaves gh's own stderr with the GH_DEBUG=1 lines of gh 2.98.0, and is
 // ghOwnStderrParts joined once those lines are taken out. Its requests: two REST reads of
 // acme/widgets (one with a query), one GraphQL request, one request to another host whose round
-// trip failed, and one answered within a microsecond, which is gh's on-disk cache. gh's own line
+// trip failed, and one answered in under a millisecond, which is gh's on-disk cache. gh's own line
 // that starts with `* ` comes while a request is open, where the error line of a failed round trip
 // comes, and is no debug line because the line after it is no `took` line.
 func ghDebugStream() (stream, own string) {
@@ -62,10 +62,10 @@ func ghDebugStream() (stream, own string) {
 
 // ghFiltered is what ghDebugFilter passes on of stream, read in pieces of size bytes, and what it
 // counted.
-func ghFiltered(stream string, size int, keep bool) (string, ghRequests) {
+func ghFiltered(stream string, size int) (string, ghRequests) {
 	var out bytes.Buffer
 	record := &ghCallRecord{}
-	filter := &ghDebugFilter{out: &out, record: record, keep: keep}
+	filter := &ghDebugFilter{ghPasser: ghPasser{out: &out}, state: ghRequestState{record: record}}
 	for chunk := range slices.Chunk([]byte(stream), size) {
 		filter.feed(chunk)
 	}
@@ -83,7 +83,7 @@ func TestGhDebugFilterPassesGhsOwnBytesAndCountsItsRequests(t *testing.T) {
 	t.Parallel()
 	stream, own := ghDebugStream()
 	for _, size := range []int{1, 2, 7, 64, len(stream)} {
-		out, got := ghFiltered(stream, size, false)
+		out, got := ghFiltered(stream, size)
 		if out != own {
 			t.Errorf("reads of %d bytes: the caller read\n%q\nwant gh's own bytes alone\n%q", size, out, own)
 		}
@@ -95,19 +95,77 @@ func TestGhDebugFilterPassesGhsOwnBytesAndCountsItsRequests(t *testing.T) {
 	}
 }
 
-// Under keep, the request lines are the caller's own output (`gh api --verbose`): the filter
-// passes every byte on, request lines included, however the reads cut the stream, and counts the
-// same requests from them.
-func TestGhDebugFilterKeepsAVerboseCallsRequestLinesAndCountsThem(t *testing.T) {
+// Lines of gh's own standard error that hold a request line's text where no request line can be
+// pass on, and count nothing: a `to` that does not start its line, a `to` no `at` came before, a
+// `took` while no request is open, an `at` without its time's monotonic reading, a `took` that
+// does not start its line, and, beside a real request, a `to` whose URL holds a character
+// url.URL.String never writes. The real request is taken out and counted.
+func TestGhDebugFilterPassesGhsOwnLinesThatOnlyHoldRequestText(t *testing.T) {
 	t.Parallel()
-	stream, _ := ghDebugStream()
+	own := []string{
+		"gh: a message that ends * Request to https://api.github.com/x\n",
+		"* Request to https://api.github.com/x\n",
+		"* Request took 312.5ms\n",
+		"* Request at 2026-11-29 21:20:21.669212072 +0000 UTC\n",
+		"a log line * Request took 3ms\n",
+	}
+	quoted := "* Request to https://api.github.com/a\"b\n"
+	stream := strings.Join(own, "") + ghDebugAtLine + quoted +
+		"* Request to https://api.github.com/repos/acme/widgets/pulls/1\n* Request took 90ms\n"
+	want := strings.Join(own, "") + quoted
 	for _, size := range []int{1, 7, len(stream)} {
-		out, got := ghFiltered(stream, size, true)
-		if out != stream {
-			t.Errorf("reads of %d bytes: the caller read\n%q\nwant every byte\n%q", size, out, stream)
+		out, got := ghFiltered(stream, size)
+		if out != want {
+			t.Errorf("reads of %d bytes: the caller read\n%q\nwant gh's own lines\n%q", size, out, want)
 		}
-		if want := map[string]int{"pulls/*": 1, "commits/*/check-runs": 1}; !maps.Equal(got.rest, want) || got.graphql != 1 || got.other != 1 {
-			t.Errorf("reads of %d bytes: counted REST %v, GraphQL %d, other hosts %d; want REST %v, GraphQL 1, other hosts 1", size, got.rest, got.graphql, got.other, want)
+		if wantREST := map[string]int{"pulls/*": 1}; !maps.Equal(got.rest, wantREST) || got.graphql != 0 || got.other != 0 || got.cached != 0 {
+			t.Errorf("reads of %d bytes: counted REST %v, GraphQL %d, other hosts %d, cached %d; want the one request, REST %v", size, got.rest, got.graphql, got.other, got.cached, wantREST)
+		}
+	}
+}
+
+// ghVerboseStream is what `gh api --verbose` prints on standard output for three requests: one
+// answered by GitHub, whose body holds request text in a line of its own and inside a line; one
+// gh's cache answered; and one whose round trip failed in under a millisecond.
+const ghVerboseStream = ghDebugAtLine +
+	"* Request to https://api.github.com/repos/acme/widgets/pulls/1\n" +
+	"> GET /repos/acme/widgets/pulls/1 HTTP/1.1\n> Accept: */*\n\n" +
+	"< HTTP/2.0 200 OK\n< Content-Type: application/json\n\n" +
+	"{\"body\": \"see * Request to https://api.github.com/y\"}\n" +
+	"* Request to https://api.github.com/z\n" +
+	"* Request took 120ms\n" +
+	ghDebugAtLine +
+	"* Request to https://api.github.com/repos/acme/widgets/pulls/2\n" +
+	"> GET /repos/acme/widgets/pulls/2 HTTP/1.1\n\n" +
+	"< HTTP/2.0 200 OK\n\n" +
+	"* Request took 850µs\n" +
+	ghDebugAtLine +
+	"* Request to https://api.github.com/graphql\n" +
+	"> POST /graphql HTTP/1.1\n\n" +
+	"* proxyconnect tcp: dial tcp 127.0.0.1:1: connect: connection refused\n" +
+	"* Request took 553.56µs\n"
+
+// The counter of `gh api --verbose`'s standard output passes every byte on, however the reads cut
+// it, and counts the requests httpretty's lines name there: never request text in the response's
+// body, and a request whose round trip failed as no cache answer, whatever its time, by the rule
+// the filter keeps.
+func TestGhRequestCounterPassesAVerboseCallsOutputWholeAndCountsItsRequests(t *testing.T) {
+	t.Parallel()
+	for _, size := range []int{1, 7, len(ghVerboseStream)} {
+		var out bytes.Buffer
+		record := &ghCallRecord{}
+		counter := &ghRequestCounter{ghPasser: ghPasser{out: &out}, state: ghRequestState{record: record}}
+		for chunk := range slices.Chunk([]byte(ghVerboseStream), size) {
+			counter.feed(chunk)
+		}
+		counter.finish()
+		if out.String() != ghVerboseStream {
+			t.Errorf("reads of %d bytes: the caller read\n%q\nwant every byte\n%q", size, out.String(), ghVerboseStream)
+		}
+		got := record.gh
+		if want := map[string]int{"pulls/*": 2}; !maps.Equal(got.rest, want) || got.graphql != 1 || got.other != 0 || got.cached != 1 {
+			t.Errorf("reads of %d bytes: counted REST %v, GraphQL %d, other hosts %d, cached %d; want REST %v, GraphQL 1, other hosts 0, cached 1",
+				size, got.rest, got.graphql, got.other, got.cached, want)
 		}
 	}
 }
@@ -152,7 +210,7 @@ func TestGhDebugFilterHoldsAnErrorLineThroughAnotherRequestsLines(t *testing.T) 
 		"* Request took 200µs\n",
 	}, "")
 	for _, size := range []int{1, 5, len(stream)} {
-		out, got := ghFiltered(stream, size, false)
+		out, got := ghFiltered(stream, size)
 		if out != "gh: a line of its own\n" {
 			t.Errorf("reads of %d bytes: the caller read %q, want gh's own line alone", size, out)
 		}

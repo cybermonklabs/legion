@@ -47,8 +47,8 @@ func TestALegionGhCallWithATerminalForStandardErrorIsNotCounted(t *testing.T) {
 		t.Errorf("gh was handed GH_DEBUG=%q under a terminal, want none", got)
 	}
 	line := ghOneCallLine(t, run)
-	if line["counted"] != false || !strings.Contains(line["uncounted"].(string), "terminal") || line["rest"] != nil {
-		t.Errorf("the line of a call under a terminal is %v, want counted false, why naming the terminal, and no count", line)
+	if line["counted"] != false || line["uncounted"] != ghUncountedTerminal || line["rest"] != nil {
+		t.Errorf("the line of a call under a terminal is %v, want counted false, uncounted %q, and no count", line, ghUncountedTerminal)
 	}
 }
 
@@ -77,5 +77,45 @@ func TestOnlyAPipeIsOpenedAsTheContainersLog(t *testing.T) {
 	}
 	if got, err := bufio.NewReader(read).ReadString('\n'); err != nil || got != "line\n" {
 		t.Fatalf("the pipe read %q, %v; want the line", got, err)
+	}
+}
+
+// ghStreamsOf reads gh's standard error under GH_DEBUG, or `gh api --verbose`'s standard output,
+// and neither, naming why, where that stream is a terminal, or where it is `gh attestation` with a
+// terminal standard output.
+func TestGhStreamsOfNamesWhyACallIsNotCounted(t *testing.T) {
+	t.Parallel()
+	_, slave := ghOpenPty(t)
+	terminal, err := os.OpenFile(slave, os.O_RDWR|unix.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer terminal.Close()
+	read, pipe, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	defer pipe.Close()
+	for _, tc := range []struct {
+		name           string
+		command        []string
+		verbose        bool
+		stdout, stderr *os.File
+		streams        ghStreams
+		why            string
+	}{
+		{"a call on pipes", []string{"pr", "view"}, false, pipe, pipe, ghStreamsDebug, ""},
+		{"a call with a terminal standard output", []string{"pr", "view"}, false, terminal, pipe, ghStreamsDebug, ""},
+		{"a call with a terminal standard error", []string{"pr", "view"}, false, pipe, terminal, ghStreamsDirect, ghUncountedTerminal},
+		{"gh attestation with a terminal standard output", []string{"attestation", "verify"}, false, terminal, pipe, ghStreamsDirect, ghUncountedAttestation},
+		{"gh attestation on pipes", []string{"attestation", "verify"}, false, pipe, pipe, ghStreamsDebug, ""},
+		{"gh api --verbose on pipes", []string{"api"}, true, pipe, pipe, ghStreamsVerbose, ""},
+		{"gh api --verbose with a terminal standard error", []string{"api"}, true, pipe, terminal, ghStreamsVerbose, ""},
+		{"gh api --verbose with a terminal standard output", []string{"api"}, true, terminal, pipe, ghStreamsDirect, ghUncountedVerboseTerminal},
+	} {
+		if streams, why := ghStreamsOf(tc.command, tc.verbose, tc.stdout, tc.stderr); streams != tc.streams || why != tc.why {
+			t.Errorf("%s: ghStreamsOf = %d, %q; want %d, %q", tc.name, streams, why, tc.streams, tc.why)
+		}
 	}
 }

@@ -132,8 +132,6 @@ const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's
 // came before runGhChild's forwarding.
 func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status int) {
 	env := processEnvironment()
-	// What this call is and did, written once it ends: a line of the call log and, in a pod, the
-	// line of its requests on the container's log (ghCallRecord).
 	call := newGhCallRecord(env)
 	defer func() { call.end(status) }()
 	if env["LEGION_GH_PATH"] == "" && len(args) == 1 && helpRequested(args[0]) {
@@ -327,8 +325,6 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		// This read is the guard's own, which the switch above routed: checking it would call
 		// the guard again.
 	case ghReadCall, ghGuardedCall:
-		// The guard's own visibility reads, each a `legion gh` of its own, hand their counts to
-		// this call through the file its children are told of (openGuardFile).
 		guard := leakguard.New(leakguard.Options{
 			OnVisibility: call.guardAnswered,
 			Curl:         leakguardCurl,
@@ -401,7 +397,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			fmt.Fprintln(stderr, ghRunWatchNotice)
 		}
 	}
-	streams, uncounted := ghStreamsOf(target.Command, target.Verbose)
+	streams, uncounted := ghStreamsOf(target.Command, target.Verbose, os.Stdout, os.Stderr)
 	call.uncounted = uncounted
 	return runGhChild(ctx, gh, args, childEnv, buffered, stderr, call, streams)
 }
@@ -612,11 +608,10 @@ func ghVisibilityRead(argv []string, env map[string]string) (ghrepo.Repository, 
 // own status, where the cancellation would kill gh outright, mid-clone, and answer with a
 // status nobody sent.
 //
-// The streams ghStreamsOf names are a pipe this process reads through ghDebugFilter, which counts
-// gh's requests into call; gh gets GH_DEBUG only with the pipe that takes its lines out
-// (ghStreams.debug), so a pipe that cannot be made leaves gh writing the caller's own descriptors,
-// uncounted, as it does for a call ghStreamsOf counts nothing of. The reporter of call's line
-// starts with gh (ghCallRecord.startReporting).
+// The stream ghStreamsOf names is a pipe this process reads (ghStreamCopy), counting gh's
+// requests into call; gh gets GH_DEBUG only with the pipe that takes its lines out of its standard
+// error, so a pipe that cannot be made leaves gh writing the caller's own descriptors, uncounted
+// (ghUncountedNoPipe). The reporter of call's line starts with gh (ghCallRecord.startReporting).
 func runGhChild(ctx context.Context, gh string, args, env []string, buffered []byte, stderr io.Writer, call *ghCallRecord, streams ghStreams) int {
 	child := exec.CommandContext(context.WithoutCancel(ctx), gh, args...)
 	child.Env = env
@@ -663,20 +658,16 @@ func runGhChild(ctx context.Context, gh string, args, env []string, buffered []b
 	}
 	child.Stdout, child.Stderr = os.Stdout, os.Stderr
 	var copied *ghStreamCopy
-	if streams.stdout || streams.stderr {
+	if streams != ghStreamsDirect {
 		var err error
-		if copied, err = newGhStreamCopy(call, streams); err != nil {
-			call.uncounted = "gh's output could not be read: " + err.Error()
-		} else {
-			if streams.stdout {
-				child.Stdout = copied.write
-			}
-			if streams.stderr {
-				child.Stderr = copied.write
-			}
-			if streams.debug() {
-				child.Env = append(slices.Clone(env), "GH_DEBUG="+ghDebugValue)
-			}
+		switch copied, err = newGhStreamCopy(call, streams); {
+		case err != nil:
+			call.uncounted = ghUncountedNoPipe
+		case streams == ghStreamsVerbose:
+			child.Stdout = copied.write
+		default:
+			child.Stderr = copied.write
+			child.Env = append(slices.Clone(env), "GH_DEBUG="+ghDebugValue)
 		}
 	}
 	call.startReporting()
