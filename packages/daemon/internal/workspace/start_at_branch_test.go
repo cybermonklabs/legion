@@ -322,6 +322,33 @@ func TestStartAtBranchRefusesAnUntrackedOriginRow(t *testing.T) {
 	}
 }
 
+// A role that deletes the issue's local bookmark with jj bookmark delete, while origin's row stays
+// tracked at its commit, is refused: the start says the local bookmark was deleted, names origin's
+// row as tracked at its commit, and gives the jj bookmark set way out to restore it. The working
+// copy does not move. This refusal splits from the bare refusal of a bookmark neither the clone nor
+// origin holds, which names no commit and no way out; with that bare refusal in its place the
+// assertions below fail.
+func TestStartAtBranchRefusesADeletedLocalBookmark(t *testing.T) {
+	t.Parallel()
+	f := newBranchFixture(t)
+	before := f.workingCopy()
+	originAt := f.read(nextBranch + "@origin")
+	f.inWorkspace("bookmark", "delete", nextBranch)
+
+	started, err := f.start()
+	if err == nil {
+		t.Fatalf("StartAtBranch = %+v, want a refusal: the local bookmark was deleted", started)
+	}
+	for _, want := range []string{"the local bookmark was deleted", "is tracked at " + originAt, "The working copy did not move.", "bookmark set"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal %q does not say %q", err, want)
+		}
+	}
+	if got := f.workingCopy(); got != before {
+		t.Fatalf("the working copy is %s after the refusal, want %s", got, before)
+	}
+}
+
 // A workspace whose working copy already stands on the branch's commit is left as it stands: the
 // second call of one next change, and a fresh workspace, which provisioning starts at the bookmark.
 // No commit is made, and the working copy keeps its commit.
@@ -605,7 +632,6 @@ func TestStartAtBranchRefusesWithoutAMergedHead(t *testing.T) {
 	t.Parallel()
 	f := newBranchFixture(t)
 	f.squashMerge()
-	f.inWorkspace("git", "fetch", "--remote", "origin", "--branch", nextBranch, "--branch", "main")
 	before := f.workingCopy()
 	heads := f.read("visible_heads()")
 	branchAt := f.read(nextBranch)

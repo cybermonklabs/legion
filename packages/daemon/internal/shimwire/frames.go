@@ -974,8 +974,9 @@ type WorkspaceWorkResult struct {
 // StartAtBranch asks the shim to start the working copy of the workspace it runs in at Bookmark,
 // the issue's branch, for the issue's next change. Base is the branch the issue's last pull request
 // merged into, and MergedHead is the pull request's final head, not the merge or squash commit
-// GitHub writes on the base; it may be empty, which names no commit to subtract
-// (workspace.StartAtBranch).
+// GitHub writes on the base; it is required, the commit the start subtracts, without which the
+// start cannot tell that pull request's commits from work only the workspace holds (Validate,
+// workspace.StartAtBranch).
 // The daemon names the two branches, the merged head and the budget, never a command or a path: the
 // shim works in the one workspace its environment names, with the jj and the git credential its
 // role already works with.

@@ -45,9 +45,10 @@ const refusedCommitsShown = 3
 //     daemon recreated the branch at the base): the start tracks it as provisioning does and reads
 //     the rows again, rather than refusing it. A bookmark the role deleted locally while origin's
 //     row stays tracked at its commit is refused with the way out to restore the local bookmark
-//     there, and a bookmark nowhere after its fetch is refused too; and so is a commit origin does
-//     not hold: a bookmark origin has no row of, which the fetch finds nothing of and still exits 0,
-//     and a local bookmark on another commit than origin's, a move never pushed.
+//     there, and a bookmark nowhere after its fetch is refused with the way out to create the branch
+//     on origin first; and so is a commit origin does not hold: a bookmark origin has no row of,
+//     which the fetch finds nothing of and still exits 0, and a local bookmark on another commit
+//     than origin's, a move never pushed.
 //  4. Where the working copy's one parent is already the bookmark's commit, it changes nothing. That
 //     is a fresh workspace, which provisioning starts at the bookmark, and a second call.
 //  5. Where step 1 read any work, it is refused with those commits and its ways out. After a move
@@ -125,7 +126,10 @@ func StartAtBranch(run func(args ...string) (string, error), jj, workspace, book
 		return runtime.StartedAt{}, fmt.Errorf("Bookmark %s is not in %s, though %s is tracked at %s: the local bookmark was deleted. The working copy did not move. Restore it with %s, then start again.",
 			bookmark, workspace, originRow(bookmark), origin.added[0], wayOut(workspace, "bookmark", "set", jjString(bookmark), "-r", originRow(bookmark)))
 	case !local.present:
-		return runtime.StartedAt{}, fmt.Errorf("Bookmark %s is not in %s after its fetch. The working copy did not move.", bookmark, workspace)
+		// The bookmark is neither in the clone nor on origin after the fetch: there is no branch of
+		// that name to start at. The daemon creates an issue's branch on origin (record.IssueBranch),
+		// so the way out is that branch on origin, then a new start.
+		return runtime.StartedAt{}, fmt.Errorf("Bookmark %s is not in %s, and origin has no branch of that name: the fetch found no branch to start at. The working copy did not move. Create the branch on origin first, as the daemon's issue branch row does, then start again.", bookmark, workspace)
 	case !origin.present:
 		return runtime.StartedAt{}, fmt.Errorf("Bookmark %s is not on origin: the fetch found no branch of that name, so origin does not hold %s, where the bookmark stands. "+
 			"The working copy of %s did not move. Push the bookmark, then start again.", bookmark, local.added[0], workspace)
