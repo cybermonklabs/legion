@@ -1274,11 +1274,13 @@ RBAC, `gke-security-groups@<domain>`. With it, the Autopilot cluster that the co
 carries `authenticatorGroupsConfig.securityGroup` with that address, so a RoleBinding or a
 ClusterRoleBinding whose `Group` subject names a Google group nested in that security group grants
 that group's members ([Configure Google Groups for
-RBAC](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/google-groups-rbac)). Unset, the
-cluster names no security group and registers as it did before the input existed. The component
-refuses it beside `existingCluster` (above), since the program that makes that cluster sets its
-security group, and refuses a value that is not `gke-security-groups@` followed by a lowercase
-domain name of two labels or more, since GKE takes only the group named `gke-security-groups`:
+RBAC](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/google-groups-rbac)). Without
+it, the component sends the cluster no `authenticatorGroupsConfig`. Unsetting it on a cluster that
+names a security group keeps that group: the provider's `authenticator_groups_config` is computed,
+so a later apply leaves it, and no value of the input clears it. The component refuses it beside
+`existingCluster` (above), since the program that makes that cluster sets its security group, and
+refuses a value that is not `gke-security-groups@` followed by a lowercase domain name of two
+labels or more, since GKE takes only the group named `gke-security-groups`:
 `rbacSecurityGroup "<value>" must be gke-security-groups@ followed by a lowercase domain name of
 two labels or more, such as gke-security-groups@example.com: GKE takes only the group named
 gke-security-groups`. A seed in it is refused, as in every plain string input. Set on a stack whose
@@ -2761,9 +2763,8 @@ the instance.
 1. With retention only: the apply that sets `retainOnDelete` and lifts `protect`, as above. It
    changes nothing in Google Cloud.
 2. The switch: set `existingCluster`, `existingDatabaseInstance` or both. With `existingCluster`,
-   unset `rbacSecurityGroup`, which the component refuses beside it; with adoption, the root
-   declaration of the old Cluster carries `authenticatorGroupsConfig.securityGroup` with the same
-   address, so the update keeps that cluster's security group. With `existingDatabaseInstance`,
+   unset `rbacSecurityGroup`, which the component refuses beside it; the old cluster keeps its
+   security group, since the provider's field is computed. With `existingDatabaseInstance`,
    unset `databaseVersion`, `databaseTier`, `databaseAvailabilityType` and `databaseWaitsFor`,
    which the component refuses beside it. With adoption, add the root declarations in this same
    change.
