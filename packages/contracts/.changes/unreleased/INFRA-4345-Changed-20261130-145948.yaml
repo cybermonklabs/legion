@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The `--dry-run` help of `dispatch artifact` says that a Markdown `--path` file Dispatch would
+  store under another spelling passes with the warning the call prints as it uploads the file: the
+  first line that differs and the number of lines of the file and of the stored text, since a line
+  number taken from the file can name another line of the stored document.
+time: 2026-11-30T14:59:48Z
+custom:
+    Issue: INFRA-4345

@@ -377,3 +377,36 @@ export function storedUpload(
     ? { refusal: storedTextProblem(given, stored, name) }
     : { sent: stored, reordered };
 }
+
+/** How many lines `text` holds, counted without the final line feed the store adds, so a text
+ *  and its stored copy that differ only in that line feed count alike. */
+function lineCount(text: string): number {
+  return text === "" ? 0 : withoutFinalLineFeed(text).split("\n").length;
+}
+
+/**
+ * What the upload of a Markdown `--path` file whose text is `given`, the path given as `path`,
+ * says when Dispatch's file round trip (POST /api/v1/markdown/file-round-trip) stores it as
+ * `stored`, by storedUpload's rule. The call uploads the file's bytes whatever this answers: the
+ * store keeps a Markdown file in its own spelling, and a refusal, which inline text gets, would
+ * refuse most files a person wrapped by hand. Two texts that differ in nothing but the final line
+ * feed the store adds answer no line. Two that differ only in the order of typed blocks'
+ * attributes answer the line inline text gets for each such block (attributesReordered), since
+ * the store writes the file in its order. Any other difference answers a warning, which names
+ * where the two first differ as the refusal of inline text names it (firstStoredDifference) and
+ * counts the lines of each: the writer of the file learns that a line number taken from the file
+ * can name another line of the stored document.
+ */
+export function storedFileSpelling(
+  given: string,
+  stored: string,
+  path: string
+): { readonly reordered: readonly string[] } | { readonly warning: string } {
+  if (withoutFinalLineFeed(stored) === withoutFinalLineFeed(given)) return { reordered: [] };
+  const reordered = attributesReordered(given, stored);
+  if (reordered !== undefined) return { reordered };
+  const lines = lineCount(given);
+  return {
+    warning: `dispatch: warning: Dispatch stores ${path} under another spelling: ${firstStoredDifference(given, stored)}. The file has ${lines === 1 ? "1 line" : `${lines} lines`} and the stored text ${lineCount(stored)}; a line number taken from the file can name another line of the stored document.`,
+  };
+}

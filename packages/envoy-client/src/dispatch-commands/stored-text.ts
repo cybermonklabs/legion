@@ -1,11 +1,12 @@
 // The stored-text check of an upload Dispatch stores as a Markdown document: whether the call
-// refuses its text for its size, and, for inline text, whether Dispatch would store the text under
-// another spelling, read from the store's own parse and render. `dispatch artifact` and its dry run
-// both make it, chosen by one function (`artifactTextCheck`, which `artifactCommand` and
-// `artifactDryRun` in documents.ts call), so the two answer alike. A document's bytes, a `--path`
-// file's or those of inline text, given in the argument itself or read from a file or stdin, are
-// refused in the upload's order, their size first and then the first U+0000 or byte that is not
-// UTF-8, by one function (`documentBytesRefusal`).
+// refuses its text for its size, and whether Dispatch would store the text under another spelling,
+// read from the store's own parse and render: inline text is refused for it, and a `--path` file
+// is uploaded with a warning. `dispatch artifact` and its dry run both make it, chosen by one
+// function (`artifactTextCheck`, which `artifactCommand` and `artifactDryRun` in documents.ts
+// call), so the two answer alike. A document's bytes, a `--path` file's or those of inline text,
+// given in the argument itself or read from a file or stdin, are refused in the upload's order,
+// their size first and then the first U+0000 or byte that is not UTF-8, by one function
+// (`documentBytesRefusal`).
 import { resolve as resolvePath } from "node:path";
 import {
   MARKDOWN_DOCUMENT_MAX_BYTES,
@@ -26,7 +27,7 @@ import {
 import { messageFor } from "../errors";
 import { ToolInputError } from "../tool-input-errors";
 import { dispatchAnswered } from "./failures";
-import { storedUpload } from "./stored-spelling";
+import { storedFileSpelling, storedUpload } from "./stored-spelling";
 
 /** The two round trips the stored-text check asks, as a refusal or a warning names them: inline
  *  text's and a `--path` file's. Each writes nothing. */
@@ -73,11 +74,16 @@ function roundTripRouteAbsent(error: unknown): error is DispatchServiceError {
 /**
  * What Dispatch says of the text an upload would store as a Markdown document (`storedTextCheck`
  * for inline text, `storedFileCheck` for a `--path` file), and so what the call does:
- * - `kept`: the store takes the text: inline, as given but for one final line feed, or blank,
- *   which is held to no spelling; from a file, however the store spells it. The call uploads it.
- * - `reordered`: inline text that differs from what the store writes only in the order of typed
- *   blocks' attributes (`storedUpload`). The call uploads `sent`, the text as the store writes it,
- *   and its answer carries `lines`, one for each such block.
+ * - `kept`: the store takes the text, inline or a file's, as given but for one final line feed, or
+ *   the text is blank, which is held to no spelling. The call uploads it.
+ * - `reordered`: text that differs from what the store writes only in the order of typed blocks'
+ *   attributes (`storedUpload` for inline text, `storedFileSpelling` for a file). `sent` is the
+ *   text as the store writes it, which the call uploads in place of inline text; a file goes up as
+ *   its bytes, which the store writes as `sent`. The call's answer carries `lines`, one for each
+ *   such block.
+ * - `respelled`: a file the store writes under any other spelling (`storedFileSpelling`). The
+ *   call uploads its bytes, which the store keeps in its own spelling, and `warning` is the one
+ *   stderr line the call and its dry run print for it.
  * - `refused`: the call refuses the text, and `refusal` is what it throws for it: a
  *   `ToolInputError` for inline text the store writes under another spelling
  *   (`storedUpload`'s refusal), an `Error` in Dispatch's words for text past the bytes one document
@@ -85,9 +91,9 @@ function roundTripRouteAbsent(error: unknown): error is DispatchServiceError {
  *   upload's refusal of the same text (`askRoundTrip`).
  * - `unchecked`: the round trip gave no answer about the text, and the call uploads it unchecked,
  *   leaving every refusal to the upload: `failure` says why, and `routeAbsent` whether this
- *   Dispatch holds no such route (`roundTripRouteAbsent`). Blank text and a file are asked for a
- *   refusal alone, which their upload makes too, so every failure of theirs is `unchecked`; inline
- *   text that is not blank is only where the route is absent.
+ *   Dispatch holds no such route (`roundTripRouteAbsent`). Blank text and a file are refused for
+ *   no spelling, so a refusal of theirs is one their upload makes too, and every failure of theirs
+ *   is `unchecked`; inline text that is not blank is only where the route is absent.
  * - `failed`: inline text that is not blank, whose round trip failed otherwise: the call refuses
  *   the upload (`storedTextCheckFailed`), since a check that did not run says nothing about what
  *   the store would write.
@@ -95,6 +101,7 @@ function roundTripRouteAbsent(error: unknown): error is DispatchServiceError {
 export type StoredTextCheck =
   | { readonly kind: "kept" }
   | { readonly kind: "reordered"; readonly sent: string; readonly lines: readonly string[] }
+  | { readonly kind: "respelled"; readonly warning: string }
   | { readonly kind: "refused"; readonly refusal: Error }
   | { readonly kind: "unchecked"; readonly failure: string; readonly routeAbsent: boolean }
   | { readonly kind: "failed"; readonly failure: string; readonly error: unknown };
@@ -409,37 +416,53 @@ async function storedTextCheck(
   }
 }
 
+/** A Markdown file's bytes as the text the store parses, so the text compared is the bytes sent.
+ *  They are proven UTF-8 before they are asked about (`documentBytesRefusal`), and a byte order
+ *  mark stays U+FEFF, as the command reads every other file (dispatch-file-text.ts). */
+const fileText = new TextDecoder("utf-8", { ignoreBOM: true });
+
 /**
- * The stored-text check of a `--path` file Dispatch stores as a Markdown document, `bytes` its
- * content as `documentFileBytes` answers it, already held to the bytes one document holds and
- * free of U+0000 and of bytes that are not UTF-8, and `force` the upload's `--force`. `dispatch
- * artifact` and its dry run both make it, with the bytes the call sends, so the two never answer
- * differently. The file round trip is asked about the file's bytes as they are (`fileRoundTrip`),
- * for a new document's refusals too where the call makes a new document, without `force`, and only
- * its refusal is taken (`askRoundTrip`): Dispatch refuses there, in the upload's own words, the
- * bytes the upload of that file refuses for the text alone - the parse's refusal, an ask that
- * breaks its content rule, a rendering too large, and the size, a NUL and a byte that is not UTF-8,
- * which `documentFileBytes` refused already in the same words - and the call throws that refusal
- * before it uploads.
- * Whatever spelling it answers is `kept`: the call stores a Markdown file as the store spells it,
- * with no refusal for its spelling. The upload refuses the file for everything the round trip
- * would refuse its bytes for, so a round trip that gave no answer - none in time, a failure, or a
- * Dispatch without the route, which answers 404 or 405 - is `unchecked`, and the call uploads the
- * file, leaving its refusal to the upload. The call uploads the file whatever the round trip failed
- * with, so asking it again would only delay that upload: `client` asks it once in the call, as in
- * the dry run (`artifactTextCheck`).
+ * The stored-text check of a `--path` file Dispatch stores as a Markdown document: `file.path` the
+ * path as the command was given it, `file.bytes` its content as `documentFileBytes` answers it,
+ * already held to the bytes one document holds and free of U+0000 and of bytes that are not
+ * UTF-8, and `force` the upload's `--force`. `dispatch artifact` and its dry run both make it,
+ * with the bytes the call sends, so the two never answer differently. The file round trip is asked
+ * about the file's bytes as they are (`fileRoundTrip`), for a new document's refusals too where
+ * the call makes a new document, without `force` (`askRoundTrip`): Dispatch refuses there, in the
+ * upload's own words, the bytes the upload of that file refuses for the text alone - the parse's
+ * refusal, an ask that breaks its content rule, a rendering too large, and the size, a NUL and a
+ * byte that is not UTF-8, which `documentFileBytes` refused already in the same words - and the
+ * call throws that refusal before it uploads.
+ * No spelling it answers is refused: the call stores a Markdown file as the store spells it. A
+ * spelling is judged by inline text's rule (`storedFileSpelling`): one that differs from the file
+ * in more than a final line feed and the order of typed blocks' attributes is `respelled`, whose
+ * warning tells the writer that a line number taken from the file can name another line of the
+ * stored document. A blank file is held to no spelling, as blank inline text is, so any answer for
+ * it is `kept`. The upload refuses the file for everything the round trip would refuse its bytes
+ * for, so a round trip that gave no answer - none in time, a failure, or a Dispatch without the
+ * route, which answers 404 or 405 - is `unchecked`, and the call uploads the file, leaving its
+ * refusal to the upload. The call uploads the file whatever the round trip failed with, so asking
+ * it again would only delay that upload: `client` asks it once in the call, as in the dry run
+ * (`artifactTextCheck`).
  */
 async function storedFileCheck(
   client: () => DispatchClient,
-  bytes: Uint8Array,
+  file: { readonly path: string; readonly bytes: Uint8Array },
   force: boolean
 ): Promise<StoredTextCheck> {
   const answer = await askRoundTrip(client, FILE_ROUND_TRIP, (dispatch) =>
-    dispatch.fileRoundTrip(bytes, !force)
+    dispatch.fileRoundTrip(file.bytes, !force)
   );
   switch (answer.kind) {
-    case "stored":
-      return { kind: "kept" };
+    case "stored": {
+      const text = fileText.decode(file.bytes);
+      if (goBlankPattern.test(text)) return { kind: "kept" };
+      const spelling = storedFileSpelling(text, answer.stored, file.path);
+      if ("warning" in spelling) return { kind: "respelled", warning: spelling.warning };
+      return spelling.reordered.length === 0
+        ? { kind: "kept" }
+        : { kind: "reordered", sent: answer.stored, lines: spelling.reordered };
+    }
     case "refused":
       return answer;
     case "unanswered":
@@ -450,29 +473,30 @@ async function storedFileCheck(
 /**
  * The check of the text `dispatch artifact` uploads as a Markdown document, chosen here for the
  * call and its dry run alike (`artifactCommand`, `artifactDryRun`), so the two refuse a text alike:
- * inline `content` takes storedTextCheck, asked through `textClient`; a `--path` file's `bytes`, as
- * `documentFileBytes` answers them, take storedFileCheck, asked through `fileClient`; and an upload
- * holding neither - a file `documentFileRead` passes with no bytes (one Dispatch stores as its
- * bytes, or a FIFO, a device or a socket), or a name alone - is asked nothing (undefined). The
- * call hands its own client for inline text, since a failed check of such text refuses the upload,
- * so the check asks again as every request of the call does; for a file it hands a client that
- * asks once within DRY_RUN_DEADLINE_MS (`askOnceWithinDryRun`), since the file goes up whatever
- * its check failed with. The dry run hands its own client for both. The check is returned unasked,
- * so its caller decides what becomes of an error building a client throws.
+ * inline `content` takes storedTextCheck, asked through `textClient`; a `--path` file, its `path`
+ * as given and its `bytes` as `documentFileBytes` answers them, takes storedFileCheck, asked
+ * through `fileClient`; and an upload holding neither - a file `documentFileRead` passes with no
+ * bytes (one Dispatch stores as its bytes, or a FIFO, a device or a socket), or a name alone - is
+ * asked nothing (undefined). The call hands its own client for inline text, since a failed check
+ * of such text refuses the upload, so the check asks again as every request of the call does; for
+ * a file it hands a client that asks once within DRY_RUN_DEADLINE_MS (`askOnceWithinDryRun`),
+ * since the file goes up whatever its check failed with. The dry run hands its own client for
+ * both. The check is returned unasked, so its caller decides what becomes of an error building a
+ * client throws.
  */
 export function artifactTextCheck(upload: {
   readonly tool: string;
   readonly name: string;
   readonly content: string | undefined;
-  readonly bytes: Uint8Array | undefined;
+  readonly file: { readonly path: string; readonly bytes: Uint8Array } | undefined;
   readonly force: boolean;
   readonly textClient: () => DispatchClient;
   readonly fileClient: () => DispatchClient;
 }): (() => Promise<StoredTextCheck>) | undefined {
-  const { tool, name, content, bytes, force } = upload;
+  const { tool, name, content, file, force } = upload;
   if (content !== undefined) {
     return () => storedTextCheck(upload.textClient, tool, name, content, force);
   }
-  if (bytes !== undefined) return () => storedFileCheck(upload.fileClient, bytes, force);
+  if (file !== undefined) return () => storedFileCheck(upload.fileClient, file, force);
   return undefined;
 }

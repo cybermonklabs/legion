@@ -552,21 +552,22 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   // upload of text that is not blank whose check did not run, since that check says nothing about
   // what the store would write. A text whose typed blocks' attributes differ from Dispatch's only
   // in their order is no other spelling: it goes up as Dispatch writes it (storedUpload). A
-  // Markdown file's bytes take storedFileCheck, which asks the file round trip for its refusal
-  // alone: the store keeps a Markdown file as it spells it, so no spelling is refused, and
-  // Dispatch refuses there, in the upload's own words, what the upload of those bytes is refused
-  // for. Without --force each check asks for the refusals of a new document, which this call
-  // makes; with it, the upload may replace a document, which is judged by looser rules, so it
-  // asks for none of them, and Dispatch answers as the most permissive replacement
-  // takes the text: with the rendering it stores, which the inline check compares as any other, or
-  // with a refusal every replacement makes. So the upload can refuse what the check did not ask
-  // for: under a name the owner does not hold, --force uploads a new document, which makes those
-  // refusals; under a name the owner holds, the replacement holds those rules for the blocks it
-  // adds or changes, and refuses a rendering that grows past the bytes one document holds over the
-  // version it replaces. A text the check leaves unchecked - a Dispatch without the route, or a
-  // file or blank text whose check got no answer - goes up, and the upload makes its own refusal.
-  // A file documentFileRead passes with no bytes (one Dispatch stores as its bytes, or a FIFO, a
-  // device or a socket) is asked nothing.
+  // Markdown file's bytes take storedFileCheck, which asks the file round trip too: the store
+  // keeps a Markdown file as it spells it, so no spelling is refused, but one that differs as
+  // inline text is refused for goes up with a warning (`respelled`), and one that differs as
+  // inline text goes up with gets what such text gets; and Dispatch refuses there, in the
+  // upload's own words, what the upload of those bytes is refused for. Without --force each check
+  // asks for the refusals of a new document, which this call makes; with it, the upload may
+  // replace a document, which is judged by looser rules, so it asks for none of them, and Dispatch
+  // answers as the most permissive replacement takes the text: with the rendering it stores, which
+  // each check compares as any other, or with a refusal every replacement makes. So the upload can
+  // refuse what the check did not ask for: under a name the owner does not hold, --force uploads a
+  // new document, which makes those refusals; under a name the owner holds, the replacement holds
+  // those rules for the blocks it adds or changes, and refuses a rendering that grows past the
+  // bytes one document holds over the version it replaces. A text the check leaves unchecked - a
+  // Dispatch without the route, or a file or blank text whose check got no answer - goes up, and
+  // the upload makes its own refusal. A file documentFileRead passes with no bytes (one Dispatch
+  // stores as its bytes, or a FIFO, a device or a socket) is asked nothing.
   //
   // Inline text is asked through the call's own client, which asks again after a failed attempt,
   // since a failed check of text that is not blank refuses the upload. A file goes up whatever its
@@ -577,7 +578,10 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
     tool: input.tool,
     name,
     content,
-    bytes: documentBytes,
+    file:
+      path === undefined || documentBytes === undefined
+        ? undefined
+        : { path, bytes: documentBytes },
     force,
     textClient: () => client,
     fileClient: () => newClient(askOnceWithinDryRun()),
@@ -630,9 +634,12 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   // A call with a path uploads that file, one with content stores that text, and one with
   // neither makes an empty document the writer fills in afterwards with dispatch doc-edit. The
   // file's bytes, where the call holds them - a document's, read above, or those AskGate's check
-  // read - are sent as they were read, under the file's own type. The text is sent as given, or,
-  // where it differs from what Dispatch stores only in the order of a typed block's attributes,
-  // as Dispatch stores it, and the answer names each such block (the check's `reordered`).
+  // read - are sent as they were read, under the file's own type, whatever spelling the store
+  // keeps them in: a file it respells goes up with the check's warning beside the answer, which
+  // the CLI prints on stderr (the check's `respelled`). The text is sent as given, or, where it
+  // differs from what Dispatch stores only in the order of a typed block's attributes, as
+  // Dispatch stores it, and the answer names each such block, as it names each such block of a
+  // file (the check's `reordered`).
   const fileBytes = documentBytes ?? heldBytes;
   const sent = stored?.kind === "reordered" ? stored.sent : content;
   const reordered = stored?.kind === "reordered" ? stored.lines : [];
@@ -667,6 +674,7 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
       ...reordered,
       ...adviceLines,
     ].join("\n"),
+    ...(stored?.kind === "respelled" ? { warnings: [stored.warning] } : {}),
     details:
       artifactOwner.kind === "project"
         ? {
@@ -697,12 +705,13 @@ function endedSentence(text: string): string {
  * the call checks it (`documentFileBytes`), in the bytes the CLI read of it (`uploadBytes`), or
  * read here where the CLI holds none, which makes the call's checks of its size and then of its
  * first U+0000 or byte that is not UTF-8, and then takes the call's file check
- * (`storedFileCheck`), which asks the file round trip for its refusal alone: the round trip
- * refuses, in the upload's own words, what the upload of that file is refused for, and the
- * call throws that refusal before it uploads. A file `documentFileRead` passes with no bytes (one
- * Dispatch stores as its bytes, or a FIFO, a device or a socket) is not read here, and the call
- * uploads the file itself; such a file, and a name alone, is asked nothing, by the call as by the
- * dry run. Both checks ask for a new document's refusals only without
+ * (`storedFileCheck`), which asks the file round trip: the round trip refuses, in the upload's own
+ * words, what the upload of that file is refused for, and the call throws that refusal before it
+ * uploads; a spelling of the file the store would write otherwise, which neither refuses, the dry
+ * run passes with the warning the call prints (`respelled`). A file `documentFileRead` passes
+ * with no bytes (one Dispatch stores as its bytes, or a FIFO, a device or a socket) is not read
+ * here, and the call uploads the file itself; such a file, and a name alone, is asked nothing, by
+ * the call as by the dry run. Both checks ask for a new document's refusals only without
  * `--force`, as the call's do, so every refusal the dry run gets is the call's. With `--force` they
  * ask for none of them, so a dry run passes, with no warning, a text the call's upload can then
  * refuse for one of them: under a name the owner does not hold, because that upload makes a new
@@ -744,7 +753,7 @@ export async function artifactDryRun(context: DryRunContext): Promise<DryRunVerd
     tool,
     name: stringArg(args, "name"),
     content,
-    bytes,
+    file: path === undefined || bytes === undefined ? undefined : { path, bytes },
     force: optionalBoolean(args, "force") === true,
     textClient: client,
     fileClient: client,
@@ -773,6 +782,9 @@ export async function artifactDryRun(context: DryRunContext): Promise<DryRunVerd
   // uploads as Dispatch writes it, refusing nothing, so the dry run passes it too.
   if (stored.kind === "kept" || stored.kind === "reordered") return { kind: "passed" };
   if (stored.kind === "refused") return { kind: "refused", refusal: stored.refusal };
+  // A file the store would write under another spelling the call uploads, warning of it, so the
+  // dry run passes it with the same warning.
+  if (stored.kind === "respelled") return { kind: "passed", warning: stored.warning };
   if (stored.kind === "unchecked" && stored.routeAbsent) {
     return {
       kind: "passed",

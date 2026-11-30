@@ -913,6 +913,43 @@ const routeAbsent = (answer: string): string =>
 const unasked = (why: string): string =>
   `dispatch: warning: the dry run could not ask Dispatch about the text: ${why}. The call refuses the upload until Dispatch answers.\n`;
 
+/**
+ * Uploads `text` as a markdown --path file, `path` in the state directory named notes.md, whose
+ * file round trip answers `stored`, as a dry run and then as a call, and expects what each does
+ * whatever Dispatch's spelling: the dry run exits 0, prints the arguments and sends the round trip
+ * alone; the call exits 0, and sends the round trip and then the file's bytes as they are. Answers
+ * what the two print beside that: the stderr of each, and the call's stdout.
+ */
+async function markdownPathUploaded(
+  path: string,
+  text: string,
+  stored: string
+): Promise<{
+  readonly dryStderr: string;
+  readonly callStderr: string;
+  readonly callStdout: string;
+}> {
+  roundTrip = () => Response.json({ markdown: stored });
+  writeFileSync(join(stateDir, path), text);
+  const argv = ["artifact", "--issue", "DSP-1", "--name", "notes.md", "--path", path];
+  const asked = { method: "POST", path: FILE_ROUND_TRIP, body: fileBody(text) };
+  requests.length = 0;
+  const dry = await run([...argv, "--dry-run"], omp);
+  expect({ code: dry.code, stdout: dry.stdout }, path).toEqual({
+    code: 0,
+    stdout: `${JSON.stringify({ issue: "DSP-1", name: "notes.md", path }, null, 2)}\n`,
+  });
+  expect(requests, path).toEqual([asked]);
+  requests.length = 0;
+  const call = await run(argv, omp);
+  expect(call.code, `${path}\n${call.stdout}`).toBe(0);
+  expect(
+    requests.filter((request) => request.method === "POST"),
+    path
+  ).toEqual([asked, { method: "POST", path: "/api/v1/issues/DSP-1/artifacts", body: text }]);
+  return { dryStderr: dry.stderr, callStderr: call.stderr, callStdout: call.stdout };
+}
+
 /** A `dispatch result` record of check k1 of DSP-1, its arguments as the command parses them. */
 const RESULT_ARGS = {
   issue: "DSP-1",
@@ -1622,27 +1659,107 @@ describe("the dispatch CLI", () => {
   });
 
   // A markdown file is stored as the store spells it, with no refusal for its spelling: the dry
-  // run and the call ask the round trip only for a refusal, so a file the store would respell
-  // passes the dry run, and the call uploads its bytes.
-  test("an upload's dry run of a markdown --path file Dispatch would respell passes, as the call stores it", async () => {
+  // run passes a file the store would respell, and the call uploads its bytes. Each says so in the
+  // same warning on stderr (INFRA-4345 R16), naming the line that differs as the refusal of inline
+  // text names it.
+  test("an upload's dry run of a markdown --path file Dispatch would respell passes with the call's warning, as the call stores it", async () => {
     roundTrip = (markdown) => Response.json({ markdown: markdown.replace("* one", "- one") });
     writeFileSync(join(stateDir, "notes.md"), NOTES);
     const argv = ["artifact", "--issue", "DSP-1", "--name", "notes.md", "--path", "notes.md"];
+    const warning =
+      'dispatch: warning: Dispatch stores notes.md under another spelling: line 3 reads the word "*" at character 1, where Dispatch stores the word "-". The file has 3 lines and the stored text 3; a line number taken from the file can name another line of the stored document.\n';
 
     const dry = await run([...argv, "--dry-run"], omp);
     expect(dry).toEqual({
       code: 0,
       stdout: `${JSON.stringify({ issue: "DSP-1", name: "notes.md", path: "notes.md" }, null, 2)}\n`,
-      stderr: "",
+      stderr: warning,
     });
     expect(requests).toEqual([{ method: "POST", path: FILE_ROUND_TRIP, body: fileBody(NOTES) }]);
     requests.length = 0;
     const call = await run(argv, omp);
     expect(call.code, call.stdout).toBe(0);
+    expect(call.stderr).toBe(warning);
     expect(requests.filter((request) => request.method === "POST")).toEqual([
       { method: "POST", path: FILE_ROUND_TRIP, body: fileBody(NOTES) },
       { method: "POST", path: "/api/v1/issues/DSP-1/artifacts", body: NOTES },
     ]);
+  });
+
+  // INFRA-4345 R16: production's file round trip stored a list numbered 1., 1., 1. as 1., 2., 3.,
+  // and joined a list item and a paragraph that each ran over two lines, so a text of 9 lines read
+  // back as 7, and a writer who took a line number from the file named another line of the
+  // document. The store keeps its spelling, and the call uploads the file as before: the warning
+  // is what tells the writer. `stored` is the file round trip's answer on a local stack at this
+  // change (`bun run dispatch:local`), with the file in nine.md:
+  //   jq -n --rawfile f nine.md '{file: ($f | @base64), new_document: true}' \
+  //     | curl -sS -X POST -H 'Authorization: Bearer e2e-token' -H 'Content-Type: application/json' \
+  //       --data-binary @- "$BASE/api/v1/markdown/file-round-trip"
+  // and the same answer without `new_document`.
+  test("a markdown --path file Dispatch stores in another spelling is uploaded, and the call and its dry run warn with both line counts and the first line that differs", async () => {
+    const text =
+      "# Notes\n\n1. The first item, which\n   runs over two lines.\n1. The second item.\n1. The third item.\n\nA paragraph that runs\nover two lines.\n";
+    const stored =
+      "# Notes\n\n1. The first item, which runs over two lines.\n2. The second item.\n3. The third item.\n\nA paragraph that runs over two lines.\n";
+    const warning =
+      'dispatch: warning: Dispatch stores nine.md under another spelling: line 3 ends after character 24, where Dispatch goes on with the space " ". The file has 9 lines and the stored text 7; a line number taken from the file can name another line of the stored document.\n';
+    const printed = await markdownPathUploaded("nine.md", text, stored);
+    expect(printed.dryStderr).toBe(warning);
+    expect(printed.callStderr).toBe(warning);
+  });
+
+  // Only another spelling is warned of. The store ends every document with a line feed, so a file
+  // without one comes back with one and nothing else changed; a blank file is held to no spelling,
+  // and the round trip answers "" for it. Each `stored` is the file round trip's answer on a local
+  // stack at this change, asked as the row above asks it.
+  test("a markdown --path file whose stored text is its own text, but for the final line feed, gets no warning, and so does a blank file", async () => {
+    for (const [path, text, stored] of [
+      ["linefeed.md", "# Notes\n\n- one", "# Notes\n\n- one\n"],
+      ["blank.md", "\n  \n", ""],
+    ] as const) {
+      const printed = await markdownPathUploaded(path, text, stored);
+      expect(printed, path).toEqual({
+        dryStderr: "",
+        callStderr: "",
+        callStdout: expect.not.stringContaining("This upload put the attributes"),
+      });
+    }
+  });
+
+  // A typed block's attributes in another order than Dispatch's are no other spelling: inline text
+  // goes up in Dispatch's order, naming each such block, and a file, which the store writes in that
+  // order, gets the same line and no warning. `stored` is the file round trip's answer on a local
+  // stack at this change, asked as the rows above ask it.
+  test("a markdown --path file whose typed blocks' attributes Dispatch stores in another order gets what inline text gets", async () => {
+    const text =
+      '# Verification\n\n:::check{#c1 surface="cli" ci_check="lint" when="before_merge" negative_control="no"}\nThe block is stored in Dispatch\'s order.\n:::\n';
+    const stored =
+      '# Verification\n\n:::check{#c1 surface="cli" when="before_merge" negative_control="no" ci_check="lint"}\nThe block is stored in Dispatch\'s order.\n:::\n';
+    const printed = await markdownPathUploaded("reordered.md", text, stored);
+    expect(printed.dryStderr).toBe("");
+    expect(printed.callStderr).toBe("");
+    expect(printed.callStdout).toContain(
+      "\nThis upload put the attributes of check block c1 (line 3) in the order Dispatch stores: id, surface, when, negative_control, ci_check."
+    );
+  });
+
+  // The same block before a line the store spells otherwise: the order alone is passed over, as
+  // the refusal of inline text passes over it, so the warning names the line that differs, and
+  // the answer names no reordered block. `stored` is the file round trip's answer on a local stack
+  // at this change, asked as the rows above ask it.
+  test("a file that differs both in attribute order and in a line names the first line that differs in the line", async () => {
+    const text =
+      '# Verification\n\n:::check{#c1 surface="cli" ci_check="lint" when="before_merge" negative_control="no"}\nThe block is stored in Dispatch\'s order.\n:::\n\n* one\n';
+    const stored =
+      '# Verification\n\n:::check{#c1 surface="cli" when="before_merge" negative_control="no" ci_check="lint"}\nThe block is stored in Dispatch\'s order.\n:::\n\n- one\n';
+    const warning =
+      'dispatch: warning: Dispatch stores both.md under another spelling: line 7 reads the word "*" at character 1, where Dispatch stores the word "-". The file has 7 lines and the stored text 7; a line number taken from the file can name another line of the stored document.\n';
+    const printed = await markdownPathUploaded("both.md", text, stored);
+    expect(printed).toEqual({
+      dryStderr: warning,
+      callStderr: warning,
+      callStdout: expect.not.stringContaining("This upload put the attributes"),
+    });
   });
 
   // INFRA-4224 R3 (spec v24): Dispatch's round trip refuses, in its upload's own status, code and

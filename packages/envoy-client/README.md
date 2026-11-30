@@ -1631,11 +1631,19 @@ wait forever, the command does not read, nor does the dry run's step, which asks
 about it: the call uploads it unchecked, and Dispatch's upload judges it. The call and its dry run
 then send the bytes they checked to their own round trip (`POST /api/v1/markdown/file-round-trip`,
 `file` in base64, with `new_document` as for inline text), which Dispatch checks as it checks an
-upload's file part, and take only its refusal (`storedFileCheck`), never a spelling, since the call
-stores a Markdown file as the store spells it. The call throws that refusal before it uploads, so
-the two print the same refusal and exit alike; on any other answer, a spelling or none (no answer
-in time, a failure, or a Dispatch without the route, which answers 404 or 405), the call uploads
-the file, and its upload makes its own refusal. Since the file goes up whatever the round trip
+upload's file part (`storedFileCheck`), and refuse only its refusal, never a spelling: the store
+keeps a Markdown file in its own spelling, and a refusal would refuse most files a person wrapped
+by hand. The call throws that refusal before it uploads, so the two print the same refusal and
+exit alike; on any other answer, a spelling or none (no answer in time, a failure, or a Dispatch
+without the route, which answers 404 or 405), the call uploads the file's bytes as they are, and
+its upload makes its own refusal. The spelling is judged by inline text's rule
+(`storedFileSpelling`): one that differs from the file only in the final line feed says nothing;
+one that differs only in the order of a typed block's attributes gets, as inline text does, a line
+in the call's answer that names the block and the order Dispatch stores; and any other gets one
+`dispatch: warning:` line on stderr, from the call and its dry run alike, which names the path as
+given, the first line that differs as the refusal of inline text names it, and the lines of the
+file and of the stored text, since a line number taken from the file can name another line of the
+stored document. A blank file gets neither. Since the file goes up whatever the round trip
 failed with, the call asks it with the dry run's own client options (`askOnceWithinDryRun`):
 once, within the same 5 s, with no wait before asking a route again. A file Dispatch stores as
 its bytes, or a FIFO, a device or a socket, is asked nothing, by the call as by the dry run. What

@@ -21,8 +21,12 @@ are checked and before anything that needs
 Dispatch, so with Dispatch off too. Then the dry run asks Dispatch, as the call does.
 For text given inline, in `--content-file` or on stdin, it asks how Dispatch would store the
 text, and refuses a text that Dispatch would store under another spelling. For a Markdown `--path`
-file, it asks Dispatch to check the file's bytes, and never refuses their spelling. In both cases it
-also refuses what an upload refuses for the text alone, such as a text that makes more elements than
+file, it asks Dispatch to check the file's bytes, and never refuses their spelling: where Dispatch
+would store the file under another spelling, the dry run and the call each print a warning on
+stderr that names the first line that differs and counts the lines of the file and of the stored
+text, since a line number taken from the file can name another line of the stored document, and
+the call uploads the file. In both cases it also refuses what an upload refuses for the text
+alone, such as a text that makes more elements than
 one write may, or that holds markdown the parser refuses. Without `--force` that includes what
 Dispatch refuses only of a new document, such as an ask block that breaks its content rule or a
 block id written twice. With `--force`, which may replace a document Dispatch judges by looser
