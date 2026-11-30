@@ -21,11 +21,10 @@ type stub struct {
 	subjects map[string]identity.Subject
 }
 
-func (s stub) Kind() identity.Kind                             { return s.kind }
-func (s stub) TokenTypes() []identity.TokenType                { return s.types }
-func (s stub) Listings() []exchange.Listing                    { return s.listings }
-func (s stub) Principal(address string) string                 { return string(s.kind) + ":" + address }
-func (s stub) CallerVerifier([]string) identity.CallerVerifier { return verifier{kind: s.kind} }
+func (s stub) Kind() identity.Kind              { return s.kind }
+func (s stub) TokenTypes() []identity.TokenType { return s.types }
+func (s stub) Listings() []exchange.Listing     { return s.listings }
+func (s stub) Principal(address string) string  { return string(s.kind) + ":" + address }
 func (s stub) Decide(identity.Trade) (exchange.Claims, error) {
 	return exchange.Claims{}, nil
 }
@@ -127,7 +126,7 @@ func TestTokenTypesAreTheConfiguredOnes(t *testing.T) {
 	}
 }
 
-func TestReadSubjectAsksEachProviderInRankOrderAndAnswersOtherForNone(t *testing.T) {
+func TestReadSubjectAsksEachProviderInTheOrderGivenAndAnswersOtherForNone(t *testing.T) {
 	first := identity.Subject{Kind: identity.SubjectMachine, Account: identity.Account{Kind: "first", Address: "a"}, Principal: "first:a"}
 	second := identity.Subject{Kind: identity.SubjectSignIn, Account: identity.Account{Kind: "second", Address: "a"}, Principal: "second:a"}
 	registry, err := identity.NewRegistry([]identity.Provider{

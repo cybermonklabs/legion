@@ -140,7 +140,7 @@ func liveJobPublicToken(jkt string, projects ...string) ciphertoken.Introspectio
 const brokerTestAccount = "system:serviceaccount:example-ns:example-public"
 
 // personlessAccountToken is the broker's answer for a token minted from an account entry that
-// names no person and no project (cipher/exchange's Set.Pod): liveJobNamedToken's shape with the
+// names no person and no project (cipher/identity/kubernetes's AccountEntry): liveJobNamedToken's shape with the
 // account as its service and no project, which is the shape the broker's introspection answers for
 // such a token (cmd/cipherd's TestTheBinaryExchangesAPersonlessAccountEntrysPodToken).
 func personlessAccountToken(jkt string) ciphertoken.Introspection {

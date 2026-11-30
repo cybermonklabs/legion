@@ -85,7 +85,7 @@ func TestAnOperatorsRevokeWithholdsFromEveryLiveBoxOfTheSession(t *testing.T) {
 
 // TestARevokeWaitsForAnAdoptionOfTheSessionInFlight: box A ended its own AUTO_TOKEN grant and
 // holds nothing live. Box N of the same session name and principal is being enrolled: its
-// transaction holds the session's lock (store.LockSession, as enroll.adopt takes it before it
+// transaction holds the session's lock (store.LockSession, as enroll.Service.adopt takes it before it
 // reads its predecessors), has written N's session, and found nothing on A to take, since A holds
 // nothing live and no withheld name yet. It has not committed. The operator then revokes the ended
 // grant, which withholds AUTO_TOKEN. The revoke must wait for N, so its lock statement finds N

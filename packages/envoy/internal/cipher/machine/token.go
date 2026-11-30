@@ -144,7 +144,7 @@ func (s *Service) verifyKubernetes(claims identity.AccountClaims) (ServiceAccoun
 //
 // A pod-bound token (account.PodUID) of an account that BROKER_POD_OPERATORS maps logs in with
 // that person (account.Person) as the credential's operator. The credential is then a person's
-// pod login (enroll.PersonPodLogin), which makes that pod's enrollment act as the person on the
+// pod login (enroll.Service.PersonPodLogin), which makes that pod's enrollment act as the person on the
 // terms of the person's dev box. A token bound to no pod, such as one `kubectl create token`
 // mints, logs in with no operator, also for a mapped account. An account that the setting does
 // not map logs in with no operator. Each login writes the operator again, from the setting as

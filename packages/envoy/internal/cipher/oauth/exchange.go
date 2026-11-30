@@ -692,12 +692,11 @@ func (p *Provider) signIn(subjectTokenType string) bool {
 // Each refusal is invalid_request naming the header: a holder proof on a trade that does not ask
 // for oauthwire.ScopeRead; a holder proof that does not verify; a holder key that is the DPoP
 // proof's own key; and a sign-in's read trade that sends no holder proof at all. Which types are
-// sign-ins is the registry's answer, not a kind's name: a trade whose type mints a person's
-// sign-in credential (identity.LauncherSignIn) proves that sign-in with the box key, which signs
-// no read token, so the token must be bound to a key of its own whatever the box key's state.
-// Every other read trade may send a holder proof,
-// and one whose proof key holds a launcher credential is refused without one when the token is
-// stored (oauthstore.Store.CreateAccessTokenSession).
+// sign-ins is the registry's answer, not a kind's name: a trade whose type mints a person's sign-in
+// credential (identity.LauncherSignIn) proves that sign-in with the box key, which signs no read
+// token, so the token must be bound to a key of its own whatever the box key's state. Every other
+// read trade may send a holder proof, and one whose proof key holds a launcher credential is
+// refused without one when the token is stored (oauthstore.Store.CreateAccessTokenSession).
 func (p *Provider) holderKey(ctx context.Context, r *http.Request, subjectTokenType string, session *oauthstore.ExchangeSession, read bool) (string, error) {
 	proofs := r.Header.Values(oauthwire.HeaderDPoPHolder)
 	switch {
@@ -965,8 +964,8 @@ func readCut(form url.Values, read bool, now time.Time) (time.Time, error) {
 // one kind of token that acts for that person; oauthwire.ScopeResults for
 // exchange.ProjectScopeResults, the result entry's decision; and oauthwire.ScopeLegionStatus for a
 // named token that is not narrowed and whose claims.LegionStatus is set, the decision of a Legion
-// daemon's own entry (the kubernetes provider's own entry). A Dispatch sign-in's token is granted the scopes its
-// person approved (below), and every other token no scope.
+// daemon's own entry (kubernetes's isLegionDaemon). A Dispatch sign-in's token is granted the
+// scopes its person approved (below), and every other token no scope.
 // exchange.ProjectScopePublic, a job entry's decision, is written as oauthwire.ProjectScopePublic
 // with the entry's whole list, no legacy claim, which holds a named token's one project alone,
 // and no scope, since oauthwire.ScopeRead is a read entry's and a narrowed trade's, and a job's
@@ -980,22 +979,23 @@ func readCut(form url.Values, read bool, now time.Time) (time.Time, error) {
 // exchange.ProjectScopePerson, or naming no person, are a server error, and nothing is written
 // or granted. decide refuses a read trade of such a token before it comes this far.
 //
-// The request's own scope parameter decides only whether the trade is narrowed: the exchange
-// client is registered for oauthwire.Scope and oauthwire.ScopeRead (oauthstore.exchangeClient),
-// the library refuses any other scope invalid_scope before decide runs, oauthwire.ScopeResults
-// and oauthwire.ScopeLegionStatus among them, and it validates a requested scope without granting
-// it. So a request naming oauthwire.Scope is granted nothing for it: under a read entry it is
-// granted read and nothing else, under a result entry results and nothing else, under a Legion
-// daemon's own entry legion-status and nothing else, and under any other entry nothing at all.
-// The result entry decides its scope, and no results token is narrowed, so a trade under a result
-// entry that asks for read is refused invalid_scope. A Legion daemon's trade that asks for read is
-// narrowed and is granted no legion-status: a token narrowed to reading writes nothing, and a
-// verifier takes a narrowed token that holds any word beside read and person for no session's
-// (ciphertoken's shapeOf).
+// The request's own scope parameter decides only whether the trade is narrowed: the exchange client
+// is registered for oauthwire.Scope and oauthwire.ScopeRead (oauthstore.Store.exchangeClient), the
+// library refuses any other scope invalid_scope before decide runs, oauthwire.ScopeResults and
+// oauthwire.ScopeLegionStatus among them, and it validates a requested scope without granting it.
+// So a request naming oauthwire.Scope is granted nothing for it: under a read entry it is granted
+// read and nothing else, under a result entry results and nothing else, under a Legion daemon's own
+// entry legion-status and nothing else, and under any other entry nothing at all. The result entry
+// decides its scope, and no results token is narrowed, so a trade under a result entry that asks
+// for read is refused invalid_scope. A Legion daemon's trade that asks for read is narrowed and is
+// granted no legion-status: a token narrowed to reading writes nothing, and a verifier takes a
+// narrowed token that holds any word beside read and person for no session's (ciphertoken's
+// shapeOf).
 //
 // claims.LegionStatus beside any project scope but exchange.ProjectScopeNamed is a server error
-// that names it, and nothing is written or granted. Set.Pod sets it for an account entry that names
-// a project (isLegionDaemon), whose decision is always named, so it beside another scope is a
+// that names it, and nothing is written or granted. The kubernetes provider sets it for a Legion
+// daemon's own account entry, which names a project (kubernetes's isLegionDaemon), whose decision
+// is always named, so it beside another scope is a
 // decision this broker never makes, and the refusal keeps such a Claims from minting a token that
 // holds the scope.
 //
@@ -1705,12 +1705,13 @@ func (p *Provider) launcher(subjectTokenType string) identity.Launcher {
 // provider of its subject token type spells them, thumbprint being the key its DPoP proof
 // presented. The person and the machine a sign-in names are the ones the decision wrote onto the
 // session. It refuses rather than answer an empty subject: a credential is keyed by its subject,
-// and one keyed by "" would be every such credential's. The registry already refuses a launcher
-// type whose provider writes no subject (identity.NewRegistry), so this refusal is a provider's
-// own fault, answered as the broker's.
+// and one keyed by "" would be every such credential's; that refusal is a provider's own fault,
+// answered as the broker's.
 func (p *Provider) launcherSubject(subjectTokenType string, session *oauthstore.ExchangeSession, thumbprint string) (subject, host string, err error) {
 	_, registered, ok := p.exchange.Registry.TokenType(subjectTokenType)
 	provider, writes := registered.(identity.LauncherProvider)
+	// A guard no trade reaches: the trade's type is registered, and identity.NewRegistry refuses
+	// a type that mints a launcher credential from a provider that writes no launcher subject.
 	if !ok || !writes {
 		return "", "", fmt.Errorf("oauth: the token type %s mints a launcher credential and names no provider that writes its subject", subjectTokenType)
 	}

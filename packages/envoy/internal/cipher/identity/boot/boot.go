@@ -48,28 +48,29 @@ type Settings struct {
 	// one).
 	configs map[identity.Kind]identity.ProviderConfig
 	// shared is what the broker's own settings know and a provider's variables do not, which
-	// each configuration that reads any of it carries once (identity.Shared, configOf).
+	// configOf hands each configuration that reads any of it on every question (identity.Shared,
+	// identity.SharingConfig).
 	shared identity.Shared
 }
 
-// entry is one provider's registration: its kind, its rank (the order the registry asks the
-// providers in), its listingRank (the order its listed identities join the exchange's policy),
-// its own configuration as the broker reads one it was told nothing about (zero)
+// entry is one provider's registration: its kind, its rank (the order the broker reads the
+// providers' settings and asks Settings' questions in), its listingRank (the order the providers
+// are built in and given to the registry), its own configuration as the broker reads one it was
+// told nothing about (zero)
 // and as its package reads the environment (load). parseAccount reads an account of this kind
 // wherever the broker's settings name one, and accountForm is how such an account is written;
 // parseServiceAccount and parsePodAccount are the pod provider's own readings, for the settings
 // outside its package that name the account a service runs as or a pod's own. Every other
-// question the broker asks a provider is a method of its configuration (identity.ProviderConfig),
-// so no question here names a provider's type.
+// question the broker asks a provider is a method of its configuration (identity.ProviderConfig
+// and the optional interfaces beside it), so no question here names a provider's type.
 type entry struct {
 	kind identity.Kind
 	rank int
-	// listingRank is the order this provider's listed identities join the exchange's policy,
-	// which is the order the broker has always composed them in: a pod's account entries and
-	// read entries, then a workflow's, then a machine's. It is also the order the providers are
-	// built in, and decides which of two entries that fix one session name a refusal names
-	// first. It is not rank: config read the Google settings before the GitHub ones and composed
-	// the GitHub listings before the Google ones.
+	// listingRank is the order the providers are built in and given to the registry, which is
+	// the order their listed identities join the exchange's policy: a pod's account entries and
+	// read entries, then a workflow's, then a machine's. It decides which of two entries that
+	// fix one session name a refusal names first. It is not rank: rank reads Google's settings
+	// before GitHub's, and listingRank builds GitHub's provider before Google's.
 	listingRank         int
 	zero                func() identity.ProviderConfig
 	load                func(getenv func(string) string) (identity.ProviderConfig, error)
@@ -106,11 +107,6 @@ func Kinds() []identity.Kind {
 // them whole. Each refusal is the provider's own, in the words the broker refuses that setting
 // with; the first provider that refuses stops the load, so a configuration with faults of two
 // kinds is refused for the kubernetes one, then the google one, then github's.
-//
-// That order is the providers', each read as one unit: so when a configuration holds two faults
-// owned by different providers, which of them is refused first follows the providers' order, and
-// every sentence printed is one the broker has always given for its fault
-// (TestTwoProvidersFaultsAreRefusedInMainsWords).
 func Load(getenv func(string) string) (Settings, error) {
 	s := Settings{configs: make(map[identity.Kind]identity.ProviderConfig, len(entries))}
 	for _, e := range entries {
@@ -357,7 +353,9 @@ func ParsePodAccount(setting, text, account string) (string, error) {
 
 // Open builds every provider of this build from its own settings, reading each issuer's keys once
 // through keysFor, and the registry of them with the caller verifiers each use is authenticated
-// with, in rank order.
+// with, in the order given (listingRank). A provider refuses an entry it cannot serve as it is
+// built, so two entries of different providers that fix one session name are refused for the
+// one built first (TestTwoProvidersEntriesAreRefusedForTheWorkflowFirst).
 func Open(ctx context.Context, s Settings, keysFor KeysFunc) (Boot, error) {
 	read := map[string]*oidc.Keys{}
 	keys := func(issuer string) (*oidc.Keys, error) {

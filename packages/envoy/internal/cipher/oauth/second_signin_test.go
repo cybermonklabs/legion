@@ -45,8 +45,6 @@ func (secondSignIn) LauncherSubject(identity.Trade, exchange.Claims, string) (st
 	return "", ""
 }
 
-func (secondSignIn) CallerVerifier([]string) identity.CallerVerifier { return nil }
-
 func (secondSignIn) ReadSubject(string) (identity.Subject, bool) { return identity.Subject{}, false }
 
 func (secondSignIn) Principal(address string) string { return "second-sign-in:" + address }
@@ -56,9 +54,6 @@ func (secondSignIn) Principal(address string) string { return "second-sign-in:" 
 // trades mint a person's sign-in credential is held to both the day it is registered: its read
 // trade without a DPoP-Holder proof is refused with the sign-in's own words, and its sign-in is
 // the one kind of trade the approve capability answers.
-//
-// This is the rule a kind-named branch would skip. Before the branches read
-// identity.LauncherSignIn, this provider's read trade was given a token bound to no holder key.
 func TestASecondSignInProviderIsHeldToTheHolderRule(t *testing.T) {
 	registry, err := identity.NewRegistry([]identity.Provider{secondSignIn{}}, nil)
 	if err != nil {

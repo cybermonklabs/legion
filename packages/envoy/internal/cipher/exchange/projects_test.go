@@ -71,7 +71,7 @@ func TestATradeNamesOnlyProjectsItsPersonSeesUnderItsEntry(t *testing.T) {
 		}
 		signIn, err := set.decide(identity.Trade{TokenType: google.PersonTokenType, Subject: personToken(person, true, signInDomain), Actor: googleToken(poolAccount, true, "", ""), Session: "example-box", Projects: asked})
 		if err != nil || !slices.Equal(signIn.Projects, asked) {
-			t.Fatalf("Person(%v) = %+v, %v; want exactly that list", asked, signIn, err)
+			t.Fatalf("decide(a sign-in's trade naming %v) = %+v, %v; want exactly that list", asked, signIn, err)
 		}
 		asked[0] = "CHANGED"
 		if machine.Projects[0] != "OTHER" || signIn.Projects[0] != "OTHER" {
@@ -212,7 +212,7 @@ func TestProjectsForAccountAnswersWhatTheTokenWouldCarry(t *testing.T) {
 	} {
 		got, ok := set.registry.ProjectsForAccount(c.account)
 		if !slices.Equal(got, c.projects) || ok != c.ok {
-			t.Errorf("ProjectsForAccount(%s, %q) = %v, %v; want %v, %v", c.name, c.account, got, ok, c.projects, c.ok)
+			t.Errorf("Registry.ProjectsForAccount(%s, %q) = %v, %v; want %v, %v", c.name, c.account, got, ok, c.projects, c.ok)
 		}
 		if c.ok {
 			var minted exchange.Claims

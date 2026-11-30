@@ -2501,7 +2501,7 @@ const enrollmentWouldGoDormant = `coalesce(e.session_id,'') <> '' and e.carry_pr
 // the join below is what keeps that order while reading the enrollment's id off the request: it
 // locks the enrollment alone (for share of e) and takes no lock on the request. Taking no lock on
 // the request is what lets the request move between the two reads. An adoption holds the
-// predecessor's enrollment row for update while it moves the requests off it (enroll.adopt), and
+// predecessor's enrollment row for update while it moves the requests off it (enroll.Service.adopt), and
 // when it commits Postgres rechecks the row this statement locked, never the request row the join
 // read beside it, so the join answers with the predecessor — live, or ended and dormant — though
 // the request hangs off it no longer. So the second read, under a snapshot of its own, reads the
@@ -2595,7 +2595,7 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	// pending request, and kept for the session's next box (enroll.endEnrollment) — is the one
 	// this carry is for, and a grant may land on it: an approval given while the box is gone is
 	// the order dispatch://INFRA-1167 reports, the next enrollment of that session name adopts
-	// the grant with the request (enroll.adopt), the carry sweep revokes it if nobody comes back
+	// the grant with the request (enroll.Service.adopt), the carry sweep revokes it if nobody comes back
 	// (enroll.Service.EndCarried), and a person's revoke of the machine login or the sign-in
 	// reaches it as it reaches any grant (endCredential). The third is a row whose lease has
 	// lapsed and against which no end is written yet, the window between the lapse and the sweep

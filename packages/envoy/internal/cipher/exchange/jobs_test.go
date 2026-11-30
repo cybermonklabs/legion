@@ -168,12 +168,12 @@ func TestPodAnswersAJobAccountAsItsOwnService(t *testing.T) {
 			claims, err := set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: c.token, Session: c.session, Projects: nil})
 			if c.refused != nil {
 				if !errors.Is(err, c.refused) {
-					t.Fatalf("Pod(%s) = %+v, %v; want %v", c.name, claims, err, c.refused)
+					t.Fatalf("decide(a pod's trade, %s) = %+v, %v; want %v", c.name, claims, err, c.refused)
 				}
 				return
 			}
 			if err != nil || !reflect.DeepEqual(claims, c.want) {
-				t.Fatalf("Pod(%s) = %+v, %v; want %+v", c.name, claims, err, c.want)
+				t.Fatalf("decide(a pod's trade, %s) = %+v, %v; want %+v", c.name, claims, err, c.want)
 			}
 		})
 	}
@@ -199,7 +199,7 @@ func TestWorkflowAnswersAJobWorkflowAsItsOwnService(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			claims, err := set.decide(identity.Trade{TokenType: github.SubjectTokenType, Subject: actionsToken(repository, c.path, ref), Session: c.session, Projects: nil})
 			if err != nil || !reflect.DeepEqual(claims, c.want) {
-				t.Fatalf("Workflow(%s) = %+v, %v; want %+v", c.name, claims, err, c.want)
+				t.Fatalf("decide(a run's trade, %s) = %+v, %v; want %+v", c.name, claims, err, c.want)
 			}
 		})
 	}
@@ -225,7 +225,7 @@ func TestGoogleAnswersAJobAccountAsItsOwnService(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			claims, err := set.decide(identity.Trade{TokenType: google.SubjectTokenType, Subject: c.token, Session: c.session, Projects: nil})
 			if err != nil || !reflect.DeepEqual(claims, c.want) {
-				t.Fatalf("Google(%s) = %+v, %v; want %+v", c.name, claims, err, c.want)
+				t.Fatalf("decide(a machine's trade, %s) = %+v, %v; want %+v", c.name, claims, err, c.want)
 			}
 		})
 	}

@@ -4,8 +4,8 @@
 // every route that verifies a cluster token against the setting takes a token of each listed
 // audience and judges it as it judges a token of the one audience today, the routes of the
 // cluster's other audiences take none of them, and a list the broker cannot take refuses the
-// start. It also holds discoverVerifiers and natsCalloutBoot, which build those verifiers, to one
-// pod verifier for the whole list beside the NATS auth service's verifier of its own audience.
+// start. It also holds identity/boot's Open, which builds those verifiers, to one pod verifier for
+// the whole list beside the NATS auth service's verifier of its own audience.
 package main
 
 import (

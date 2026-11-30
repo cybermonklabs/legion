@@ -132,9 +132,8 @@ func build(accounts []kubernetes.AccountEntry, reads []kubernetes.ReadEntry, wor
 	if err != nil {
 		return listedSet{}, err
 	}
-	// The providers in the order the registry asks them (rank) and in the order their listings
-	// join the policy, which is the broker's own: a pod's entries, then a workflow's, then a
-	// machine's (identity/boot's listingRank).
+	// The providers in the order given (listingRank), the order the broker builds them in: a
+	// pod's entries, then a workflow's, then a machine's.
 	registry, err := identity.NewRegistry([]identity.Provider{pods, runs, fleets}, nil)
 	if err != nil {
 		return listedSet{}, err
@@ -426,6 +425,12 @@ func TestTheReservationsAreTheNamesTheEntriesFix(t *testing.T) {
 	}
 }
 
+// TestPodGivesLegionStatusToTheDaemonsEntryAlone: a pod's trade is given LegionStatus only under
+// a Legion daemon's own account entry, an account of a project that fixes the session
+// legion-daemon:<that project> (kubernetes's isLegionDaemon), whether or not the request names
+// that session. An entry that fixes no session, whose request names it; an entry of another
+// project fixing it; an entry naming no project; an entry fixing a role's session; an entry
+// spelling the session in another case; a job entry and a read entry are each given none.
 func TestPodGivesLegionStatusToTheDaemonsEntryAlone(t *testing.T) {
 	const (
 		crossAccount     = "system:serviceaccount:example-ns:example-cross"
@@ -452,7 +457,7 @@ func TestPodGivesLegionStatusToTheDaemonsEntryAlone(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		account string
-		// session is the session the request names, and claimed the one Pod answers.
+		// session is the session the request names, and claimed the one the decision answers.
 		session, claimed string
 		want             bool
 	}{
@@ -469,13 +474,13 @@ func TestPodGivesLegionStatusToTheDaemonsEntryAlone(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			claims, err := set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(c.account, podUID), Session: c.session, Projects: nil})
 			if err != nil {
-				t.Fatalf("Pod(%s) = %v, want claims", c.name, err)
+				t.Fatalf("decide(a pod's trade, %s) = %v, want claims", c.name, err)
 			}
 			if claims.Session != c.claimed {
-				t.Fatalf("Pod(%s) answered the session %q, want %q", c.name, claims.Session, c.claimed)
+				t.Fatalf("decide(a pod's trade, %s) answered the session %q, want %q", c.name, claims.Session, c.claimed)
 			}
 			if claims.LegionStatus != c.want {
-				t.Errorf("Pod(%s) answered LegionStatus %t, want %t", c.name, claims.LegionStatus, c.want)
+				t.Errorf("decide(a pod's trade, %s) answered LegionStatus %t, want %t", c.name, claims.LegionStatus, c.want)
 			}
 		})
 	}

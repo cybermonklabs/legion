@@ -132,9 +132,10 @@ func (r *Registry) Callers(use Use) []CallerVerifier {
 // Pods is the provider that serves pods, nil without one.
 func (r *Registry) Pods() PodProvider { return r.pods }
 
-// ReadSubject asks each provider that mints a launcher credential (LauncherProvider), in rank
-// order, to read subject and answers the first that claims it, and SubjectOther, with nothing
-// filled, when none does — which is every subject on a broker whose providers mint none.
+// ReadSubject asks each provider that mints a launcher credential (LauncherProvider), in the
+// order given (listingRank), to read subject and answers the first that claims it, and
+// SubjectOther, with nothing filled, when none does — which is every subject on a broker whose
+// providers mint none.
 func (r *Registry) ReadSubject(subject string) Subject {
 	for _, p := range r.providers {
 		launcher, ok := p.(LauncherProvider)

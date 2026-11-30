@@ -115,8 +115,8 @@ type identities struct {
 	machines []google.GoogleEntry
 }
 
-// registry builds each provider of id and the registry of them, in rank order, failing the test
-// on an entry a provider refuses.
+// registry builds each provider of id and the registry of them, in the order the broker builds
+// them (listingRank), failing the test on an entry a provider refuses.
 func (id identities) registry(t *testing.T) *identity.Registry {
 	t.Helper()
 	registry, err := id.build()
@@ -149,7 +149,7 @@ func (id identities) build() (*identity.Registry, error) {
 	if err != nil {
 		return nil, err
 	}
-	return identity.NewRegistry([]identity.Provider{pods, machines, runs}, nil)
+	return identity.NewRegistry([]identity.Provider{pods, runs, machines}, nil)
 }
 
 // listing lists the accounts, the workflows and the Google accounts given and no read entry, in

@@ -4,9 +4,9 @@ import "github.com/sjawhar/envoy/internal/oidc"
 
 // Shared is what the broker's own settings know and no provider's variables say: the kinds of
 // account those settings name as callers, the Workspace domain a person signs in from, the
-// services the NATS auth service lists and the airlock's profiles file. The broker hands it to
-// each provider once, which answers with its configuration carrying it (ProviderConfig.WithShared
-// on the providers that read any of it), so every later question reads one configuration.
+// services the NATS auth service lists and the airlock's profiles file. config stores it once
+// (boot.Settings.WithShared), and every question the broker asks a provider that reads any of it
+// is asked of its configuration carrying it (SharingConfig.WithShared).
 type Shared struct {
 	// Callers is the kinds BROKER_API_ACCOUNTS and BROKER_NATS_SERVICES name.
 	Callers map[Kind]bool

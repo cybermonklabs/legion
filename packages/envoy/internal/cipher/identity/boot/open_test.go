@@ -429,19 +429,13 @@ func TestTwoEntriesFixingOneSessionAreRefusedAsConfigNamedThem(t *testing.T) {
 	}
 }
 
-// TestTwoProvidersFaultsAreRefusedInMainsWords: a configuration with two faults owned by
-// different providers is refused with one of the two sentences the broker has always given for
-// them, and never with a third. Which of the two comes first is not held: the broker reads each
-// provider's settings, and builds each provider, as one unit, so the order follows the
-// providers', where 824cea7ea76f's config.Load read them interleaved.
-// The pair is a Google entry and a workflow entry that each fix the session name "*"; main
-// refused the workflow entry (exchange.NewSet checked workflows before machines), and its two
-// sentences below were read from main's exchange.NewSet over the entries main's config.Load built.
-func TestTwoProvidersFaultsAreRefusedInMainsWords(t *testing.T) {
-	const (
-		googleRefusal   = `exchange: google entry 1, "example-fleet@example-project.iam.gserviceaccount.com": a session name is printable, carries no whitespace, '*' or '>', and is at most 200 bytes`
-		workflowRefusal = `exchange: workflow entry 1, "example-org/example-repo/.github/workflows/release.yaml@refs/heads/main": a session name is printable, carries no whitespace, '*' or '>', and is at most 200 bytes`
-	)
+// TestTwoProvidersEntriesAreRefusedForTheWorkflowFirst: a Google entry and a workflow entry that
+// each fix the session name "*" are refused for the workflow entry, in the words the broker gives
+// it. Open builds the providers in listingRank order, GitHub's before Google's, and each refuses
+// an entry it cannot serve as it is built, so the workflow entry is the one named; a build in
+// rank order, Google's first, would name the Google entry, and fails this test.
+func TestTwoProvidersEntriesAreRefusedForTheWorkflowFirst(t *testing.T) {
+	const workflowRefusal = `exchange: workflow entry 1, "example-org/example-repo/.github/workflows/release.yaml@refs/heads/main": a session name is printable, carries no whitespace, '*' or '>', and is at most 200 bytes`
 	i := newIssuers(t)
 	env := everyIssuer(i)
 	env["BROKER_VM_EXCHANGE_ACCOUNTS"] = "example-fleet@example-project.iam.gserviceaccount.com=ACME=ada@example.com=*"
@@ -450,7 +444,7 @@ func TestTwoProvidersFaultsAreRefusedInMainsWords(t *testing.T) {
 	if err == nil {
 		t.Fatal("Open took two entries that each fix the session name \"*\", want the refusal")
 	}
-	if got := err.Error(); got != googleRefusal && got != workflowRefusal {
-		t.Errorf("the refusal reads\n  %q\nwant one of main's two sentences\n  %q\n  %q", got, googleRefusal, workflowRefusal)
+	if got := err.Error(); got != workflowRefusal {
+		t.Errorf("the refusal reads\n  %q\nwant\n  %q", got, workflowRefusal)
 	}
 }

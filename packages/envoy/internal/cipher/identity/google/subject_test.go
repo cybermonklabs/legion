@@ -12,26 +12,26 @@ import (
 // of.
 func exchangeClaims() exchange.Claims { return exchange.Claims{} }
 
-// TestReadGoogleIdentityReadsGooglesClaimShapes: the one reading of a Google identity token's own
+// TestReadIdentityReadsGooglesClaimShapes: the one reading of a Google identity token's own
 // claims, which the provider decides on and its caller verifier reads the same token through. A
 // claim of another shape reads as absent, and a token minted off a Compute Engine instance reads as
 // carrying no instance rather than as a malformed one.
-func TestReadGoogleIdentityReadsGooglesClaimShapes(t *testing.T) {
+func TestReadIdentityReadsGooglesClaimShapes(t *testing.T) {
 	whole := google.ReadIdentity(googleToken(pinnedAccount, true, cloudProject, instanceName))
 	if whole.Account != pinnedAccount || !whole.EmailVerified || !whole.Compute.Whole() || whole.Compute.Empty() {
-		t.Fatalf("ReadGoogleIdentity(a VM's token) = %+v, want the account, a verified email and the whole instance", whole)
+		t.Fatalf("ReadIdentity(a VM's token) = %+v, want the account, a verified email and the whole instance", whole)
 	}
 	if whole.Compute.Project != cloudProject || whole.Compute.Instance != instanceName ||
 		whole.Compute.Zone != "example-zone-a" || whole.Compute.InstanceID != "1234567890" {
-		t.Errorf("ReadGoogleIdentity read the instance as %+v", whole.Compute)
+		t.Errorf("ReadIdentity read the instance as %+v", whole.Compute)
 	}
 	none := google.ReadIdentity(googleToken(poolAccount, "true", "", ""))
 	if none.Account != poolAccount || !none.EmailVerified || !none.Compute.Empty() || none.Compute.Whole() {
-		t.Fatalf("ReadGoogleIdentity(a pool's token) = %+v, want the account, a verified email and no instance", none)
+		t.Fatalf("ReadIdentity(a pool's token) = %+v, want the account, a verified email and no instance", none)
 	}
 	odd := google.ReadIdentity(map[string]any{"email": 7, "email_verified": "yes", "google": "not an object"})
 	if odd != (google.Identity{}) {
-		t.Errorf("ReadGoogleIdentity(claims of other shapes) = %+v, want every field empty", odd)
+		t.Errorf("ReadIdentity(claims of other shapes) = %+v, want every field empty", odd)
 	}
 }
 
