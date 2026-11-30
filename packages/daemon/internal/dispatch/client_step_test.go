@@ -63,7 +63,7 @@ func TestPutStepRatingWritesTheRatingOnTheRatingRoute(t *testing.T) {
 }
 
 // A run's commits and the check a fix's run is of go to the record's commits route, PUT
-// /api/v1/issues/{key}/steps/{id}/commits, never to the step route, which ignores a member it
+// /api/v1/issues/{key}/steps/{id}/commit-set, never to the step route, which ignores a member it
 // does not declare and would answer 200 and drop them. The body is the run's identity, which makes
 // the record where its start and end have not landed yet, and the commits under the names the
 // route reads, and no other field of the record's write: the start and the end are the step
@@ -91,7 +91,7 @@ func TestPutStepCommitsWritesTheCommitsOnTheCommitsRoute(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			body := putRecord(t, "/api/v1/issues/LEG-1/steps/"+id+"/commits", id, func(client *HTTPClient) error {
+			body := putRecord(t, "/api/v1/issues/LEG-1/steps/"+id+"/commit-set", id, func(client *HTTPClient) error {
 				return client.PutStepCommits(context.Background(), "LEG-1", id, write, tc.commits)
 			})
 			want := map[string]string{

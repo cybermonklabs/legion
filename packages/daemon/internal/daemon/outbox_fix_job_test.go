@@ -161,7 +161,7 @@ func TestAnOlderDispatchKeepsTheRowWaiting(t *testing.T) {
 	rig := newStepRecordRig(t, nil)
 	rig.runner.log = slog.New(slog.NewJSONHandler(rig.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	stepRoute := "/api/v1/issues/" + stepIssue + "/steps/" + stepRecordID
-	commitsRoute := stepRoute + "/commits"
+	commitsRoute := stepRoute + "/commit-set"
 
 	var mu sync.Mutex
 	routed, steps, asked := false, 0, 0

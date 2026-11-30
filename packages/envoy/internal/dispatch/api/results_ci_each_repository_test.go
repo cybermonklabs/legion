@@ -2,9 +2,7 @@
 // repositories hold one commit: Dispatch derives one result at the head of each open pull
 // request, from that pull request's own repository, so two linked repositories at one commit give
 // two results, and each head carries the read of its own repository. It also holds the members of
-// a CI read that name its head and the result it derived (model.CheckCI: commit, repo, result). The
-// tests read the route's answer as JSON into the types of this file, so they build at a commit
-// before the rule and fail there on their own assertions.
+// a CI read that name its head and the result it derived (model.CheckCI: commit, repo, result).
 package api
 
 import (

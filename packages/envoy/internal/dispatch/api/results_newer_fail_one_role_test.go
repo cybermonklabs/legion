@@ -3,9 +3,6 @@
 // commit, then, two weeks later, the implementer's fail at the same commit, and no other result.
 // A commit holds one answer (R4): a pass and a fail that count there leave the check not known,
 // in either order, for an `after_merge` check and for a `before_merge` one, and no pass stands.
-// The test is made only of helpers a commit before those rules holds, and reads the route's
-// answer as JSON into the types of this file, so it builds at such a commit and fails there on
-// its own assertion.
 package api
 
 import (

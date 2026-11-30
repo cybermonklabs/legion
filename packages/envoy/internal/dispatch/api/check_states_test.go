@@ -381,7 +381,7 @@ func computedSubject(t *testing.T, rig *checkStatesRig, check, head string) mode
 	if err != nil {
 		t.Fatalf("read the former heads of %s: %v", rig.issue, err)
 	}
-	answer, _, err := rig.served.answerIssueChecks(ctx, rig.issue, noCommitNamed, nil, formerHeadsApart(former, heads), docs.CheckWhenBeforeMerge)
+	answer, _, _, err := rig.served.answerIssueChecks(ctx, rig.issue, noCommitNamed, nil, formerHeadsApart(former, heads), docs.CheckWhenBeforeMerge)
 	if err != nil {
 		t.Fatalf("compute the checks of %s: %v", rig.issue, err)
 	}

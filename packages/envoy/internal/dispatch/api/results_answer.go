@@ -45,14 +45,21 @@ const everyCheckWhen = ""
 // At a cut (asof.CutFrom) the read takes the checks of the Verification document's version then,
 // makes no read of GitHub and writes nothing (results_as_of.go): it learns no head, derives no
 // result and compares nothing (checksAtTheCut). The settler reads at no cut.
-func (s *server) answerIssueChecks(ctx context.Context, issueKey, at string, trees *displayTreeReader, former []delivery.AttributedHead, when string) (issueCheckResults, bool, error) {
+//
+// It answers the reader that compared the checks, which GET /api/v2/issues/{key}/checks asks
+// which kind of nothing a check that compared with nothing met (comparisonReader.repositoryOf),
+// and nil at a cut or where the issue has no Verification document. It shapes nothing either
+// version of the read shapes for itself, and registers the tree of no result's observed text: a
+// caller calls registerObservedTrees once its own shaping is done, then resolve, since what a
+// registration holds is a pointer into a result's row (listCheckResults).
+func (s *server) answerIssueChecks(ctx context.Context, issueKey, at string, trees *displayTreeReader, former []delivery.AttributedHead, when string) (issueCheckResults, bool, *comparisonReader, error) {
 	artifact, held, err := s.verificationDocument(ctx, s.deps.Store.Pool, issueKey, "")
 	if err != nil {
-		return issueCheckResults{}, false, err
+		return issueCheckResults{}, false, nil, err
 	}
 	body := issueCheckResults{Checks: []model.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}
 	if !held {
-		return body, false, nil
+		return body, false, nil, nil
 	}
 	_, atCut := asof.CutFrom(ctx)
 	var checks []model.CheckBlock
@@ -62,18 +69,18 @@ func (s *server) answerIssueChecks(ctx context.Context, issueKey, at string, tre
 		checks, err = s.checkBlocksOf(ctx, s.deps.Store.Pool, artifact, trees)
 	}
 	if err != nil {
-		return issueCheckResults{}, false, err
+		return issueCheckResults{}, false, nil, err
 	}
 	if when != everyCheckWhen {
 		checks = slices.DeleteFunc(checks, func(check model.CheckBlock) bool { return check.When != when })
 	}
 	recorded, err := loadCheckResults(ctx, s.deps.Store.Pool, artifact.ID)
 	if err != nil {
-		return issueCheckResults{}, false, err
+		return issueCheckResults{}, false, nil, err
 	}
 	retracted, err := loadCheckResultRetractions(ctx, s.deps.Store.Pool, artifact.ID)
 	if err != nil {
-		return issueCheckResults{}, false, err
+		return issueCheckResults{}, false, nil, err
 	}
 	for index := range checks {
 		results := recorded[checks[index].BlockID]
@@ -100,37 +107,22 @@ func (s *server) answerIssueChecks(ctx context.Context, issueKey, at string, tre
 	// (comparisonReader.fills), so the CI read of each check and the comparison after it learn each
 	// merge time once (fillMergeTimes). The former heads are the reader's before it learns, since
 	// headBases adds them to the issue's heads.
-	if !atCut {
-		reader := newComparisonReader(ctx, s, at)
+	var reader *comparisonReader
+	if atCut {
+		checksAtTheCut(ctx, checks)
+	} else {
+		reader = newComparisonReader(ctx, s, at)
 		reader.former = map[string][]delivery.AttributedHead{issueKey: former}
 		reader.learn(ctx, checks)
 		headCI, headAlone, err := s.deriveCIResults(ctx, reader, issueKey, checks, former)
 		if err != nil {
-			return issueCheckResults{}, false, err
+			return issueCheckResults{}, false, nil, err
 		}
 		reader.headCI, reader.headAlone = headCI, headAlone
 		for index := range checks {
 			reader.answer(ctx, &checks[index])
 		}
-		answerCompatibilityCurrency(checks, at)
-		keepFieldsOlderCommandsRead(checks)
-	}
-	// Each result's observed text is registered for its tree once no check's results are copied
-	// any more, since what is registered is a pointer into the row: deriveCIResults replaces a
-	// check's results, and keepFieldsOlderCommandsRead moves them into new lists, results and the
-	// recorded_results of a check CI proves, whose results take their trees as well.
-	for index := range checks {
-		for result := range checks[index].Results {
-			trees.text(&checks[index].Results[result].ObservedTree, checks[index].Results[result].Observed)
-		}
-		for result := range checks[index].RecordedResults {
-			trees.text(&checks[index].RecordedResults[result].ObservedTree, checks[index].RecordedResults[result].Observed)
-		}
-	}
-	if atCut {
-		checksAtTheCut(ctx, checks)
 	}
 	body.Checks = checks
-	trees.resolve()
-	return body, true, nil
+	return body, true, reader, nil
 }

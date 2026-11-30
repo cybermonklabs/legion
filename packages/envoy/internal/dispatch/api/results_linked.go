@@ -5,10 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -176,7 +176,7 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q refs.Queryer, issueK
 	if unread || len(reads.unreadRepos) > 0 {
 		return nil, nil
 	}
-	return nil, errorf(http.StatusBadRequest, "RESULT_COMMIT_UNKNOWN",
+	return nil, errorf(apicode.ResultCommitUnknown,
 		"%s no commit %s: record the result once the commit is pushed, or link the issue to an open or merged pull request of the repository that holds it%s%s",
 		repositoriesHold(checked), sha, reads.setAside(), reads.leftUnread())
 }

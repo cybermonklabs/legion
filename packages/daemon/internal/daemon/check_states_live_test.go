@@ -7,10 +7,11 @@
 // yes at the head the tester's test record names, or back to implementing with a task that names
 // every check that does not pass. scripts/e2e/check-states.sh builds this driver with `-tags e2e`
 // and owns the nats-server and the PostgreSQL it runs against. This file holds the run, its rig and
-// its stand-ins; the cases are in check_states_live_cases_test.go, what a case drives in
-// check_states_live_drive_test.go, what it reads of the daemon in check_states_live_reads_test.go,
-// Dispatch's own records in check_states_live_records_test.go, and the broker's stop and continue
-// in check_states_live_broker_test.go.
+// its stand-ins, and the proxy the daemon reaches Dispatch through; the cases are in
+// check_states_live_cases_test.go, what a case drives in check_states_live_drive_test.go, what it
+// reads of the daemon in check_states_live_reads_test.go, Dispatch's own records and the proxy's
+// log in check_states_live_records_test.go, and the broker's stop and continue in
+// check_states_live_broker_test.go.
 //
 // The unit tests hold each half: Dispatch's own tests (packages/envoy/internal/dispatch/api's
 // check_states_publish_test.go and check_states_settle_test.go) that a write publishes the state
@@ -23,7 +24,10 @@
 // checkout builds, on a database of its own, as handoff_records_live_test.go runs it, but with its
 // events on: it publishes them on the run's own broker, LEGION_E2E_NATS_URL, where the daemon's
 // durable consumer of Dispatch's issue events takes them, as in a deployment. The daemon is the
-// whole daemon (run, through startDaemonLogging), booted with dispatch_url at that server. Each
+// whole daemon (run, through startDaemonLogging), booted with dispatch_url at a proxy the driver
+// runs (statesDaemonProxy), which forwards each request to that server as it came and logs its
+// method and its route: the daemon reaches Dispatch through it alone, and the driver's `dispatch`
+// command and each pane reach Dispatch directly, so the proxy's log is what the daemon sent. Each
 // tester is a real `omp --mode rpc` under the real `legion worker-shim`, started by
 // localruntime_live_test.go's runtime with this checkout's `@sjawhar/pi-envoy` and
 // `@sjawhar/pi-legion` in an Oh My Pi profile of the run's own, and its model is
@@ -58,13 +62,18 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -211,6 +220,9 @@ type statesIssue struct {
 	staged bool
 	// recorded is each result the case recorded on the issue, as statesRecordedAs spells it.
 	recorded []string
+	// testRecord is the id of the test record the tester's run wrote last (writeTestRecord), which
+	// the daemon reads at the tester's completion; "" before one is written.
+	testRecord string
 }
 
 // statesProof is one run of the proof: the booted daemon over the real Dispatch, the issues of the
@@ -219,6 +231,8 @@ type statesIssue struct {
 type statesProof struct {
 	liveAgentProof
 	dispatch *handoffDispatch
+	// proxy is the one way the daemon reaches Dispatch: its dispatch_url (statesDaemonProxy).
+	proxy *statesDaemonProxy
 	// dispatchDB is Dispatch's own database, which a case stages pull requests in and reads the
 	// results and the states from.
 	dispatchDB *pgxpool.Pool
@@ -356,7 +370,10 @@ func newStatesProof(t *testing.T) *statesProof {
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
-	r.cfg.DispatchURL = r.dispatch.base
+	// The daemon reaches Dispatch through the driver's proxy alone; every pane is told Dispatch
+	// itself (r.rt.dispatchURL below), as the driver's `dispatch` command calls it (cli).
+	r.proxy = startStatesDaemonProxy(t, r.dispatch.base)
+	r.cfg.DispatchURL = r.proxy.url
 	if r.dispatchDB, err = pgxpool.New(context.Background(), r.dispatch.database); err != nil {
 		t.Fatalf("open Dispatch's database: %v", err)
 	}
@@ -376,7 +393,7 @@ func newStatesProof(t *testing.T) *statesProof {
 
 	r.rt = newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, r.home, r.profile)
 	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = r.cfg.DaemonURL, newPaneListener(t), r.cfg.NatsURLs
-	r.rt.dispatchURL, r.rt.dispatchTokenFile = r.cfg.DispatchURL, r.cfg.DispatchTokenFile
+	r.rt.dispatchURL, r.rt.dispatchTokenFile = r.dispatch.base, r.cfg.DispatchTokenFile
 	r.rt.overlays = func(token claim.Token) []string {
 		role, ok := token.Role()
 		if overlays, driven := r.overlays[role]; ok && driven {
@@ -388,8 +405,8 @@ func newStatesProof(t *testing.T) *statesProof {
 	r.seed()
 	r.daemon = newRecordingLog(r.log())
 	r.d = startDaemonLogging(t, r.cfg, r.overrides(), slog.New(r.daemon))
-	r.note("Dispatch %s (database of its own, events on %s), project %s mapped to %s; daemon at dispatch_url %s, each pane told it as DISPATCH_URL",
-		r.dispatch.base, os.Getenv(liveNATSURLEnv), r.cfg.Project, liveRepo, r.cfg.DispatchURL)
+	r.note("Dispatch %s (database of its own, events on %s), project %s mapped to %s; daemon at dispatch_url %s, its proxy to Dispatch, which it dials from %s; each pane told Dispatch itself as DISPATCH_URL",
+		r.dispatch.base, os.Getenv(liveNATSURLEnv), r.cfg.Project, liveRepo, r.cfg.DispatchURL, statesProxyPeer)
 	return r
 }
 
@@ -413,6 +430,89 @@ func startStatesDispatch(t *testing.T, root, natsURL string, github *githubtest.
 		options.log = file
 	}
 	return &handoffDispatch{scratchDispatch: startScratchDispatchOn(t, options), client: &http.Client{Timeout: 30 * time.Second}}
+}
+
+// statesProxyPeer is the loopback address the daemon's proxy dials Dispatch from. Every other
+// caller of the run's Dispatch, the driver's `dispatch` command, its own requests and each pane,
+// dials 127.0.0.1 from an unbound socket, which the kernel gives the source 127.0.0.1, so
+// Dispatch's access log names this address as the peer of each request the proxy forwarded and of
+// no other (accesslog's peer, the connection's own address).
+const statesProxyPeer = "127.0.0.2"
+
+// statesProxied is one request the daemon sent Dispatch, as its proxy logged it before forwarding
+// it: when, its method, and its route as the request named it, the escaped path, as Dispatch's
+// access log writes it.
+type statesProxied struct {
+	at           time.Time
+	method, path string
+}
+
+func (p statesProxied) String() string {
+	return p.at.UTC().Format(time.RFC3339Nano) + " " + p.method + " " + p.path
+}
+
+// statesDaemonProxy is the one way the run's daemon reaches Dispatch: a reverse proxy the driver
+// runs, which the daemon is booted with as its dispatch_url. It logs the method and the route of
+// each request the daemon sends, then forwards the request to Dispatch as it came, its token, its
+// session and its body untouched, from statesProxyPeer, and the answer back as it came. Its log is
+// held in memory for a case to read (requests), and written to dispatch-proxy.log beside the
+// daemon's log in the evidence directory when the script names one.
+type statesDaemonProxy struct {
+	url    string
+	mu     sync.Mutex
+	logged []statesProxied
+	file   io.Writer
+}
+
+// startStatesDaemonProxy starts the daemon's proxy to the Dispatch at base.
+func startStatesDaemonProxy(t *testing.T, base string) *statesDaemonProxy {
+	t.Helper()
+	target, err := url.Parse(base)
+	if err != nil {
+		t.Fatalf("read the run's Dispatch address %q: %v", base, err)
+	}
+	dialer := &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(statesProxyPeer)}, Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	transport := &http.Transport{DialContext: dialer.DialContext, MaxIdleConnsPerHost: 16, IdleConnTimeout: 90 * time.Second}
+	forward := &httputil.ReverseProxy{
+		Rewrite:   func(out *httputil.ProxyRequest) { out.SetURL(target) },
+		Transport: transport,
+		// A streamed answer reaches the daemon as Dispatch writes it.
+		FlushInterval: -1,
+	}
+	p := &statesDaemonProxy{}
+	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
+		file, err := os.OpenFile(filepath.Join(filepath.Dir(daemonLog), "dispatch-proxy.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			t.Fatalf("open the log of the daemon's proxy to Dispatch: %v", err)
+		}
+		t.Cleanup(func() { file.Close() })
+		p.file = file
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		p.record(statesProxied{at: time.Now(), method: req.Method, path: req.URL.EscapedPath()})
+		forward.ServeHTTP(w, req)
+	}))
+	t.Cleanup(transport.CloseIdleConnections)
+	t.Cleanup(server.Close)
+	p.url = server.URL
+	return p
+}
+
+// record logs one request, before the proxy forwards it.
+func (p *statesDaemonProxy) record(request statesProxied) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.logged = append(p.logged, request)
+	if p.file != nil {
+		_, _ = io.WriteString(p.file, request.String()+"\n")
+	}
+}
+
+// requests is every request the proxy has logged, in the order it took them.
+func (p *statesDaemonProxy) requests() []statesProxied {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.logged)
 }
 
 // setUpDispatch creates the run's project on Dispatch, maps liveRepo to it as its default, and

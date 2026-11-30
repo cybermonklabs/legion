@@ -281,23 +281,67 @@ func upsertHead(t *testing.T, rig *checkStatesRig, number int, sha, issue, title
 }
 
 // TestOneEventForEachChangeOfAStateAndNoneWhenAResultChangesNoState: the settler settles after
-// each write. The implementer's pass of k1 at H1 publishes one event; a second pass of the
-// implementer, which leaves the state yes from the implementer, publishes none; the tester's pass
-// changes the roles and publishes one; a fail of k2 publishes one, and a second fail of k2 none.
+// each write. The implementer's pass of k1 at H1 publishes one event, yes from the implementer; a
+// second pass of the implementer, which leaves the state yes from the implementer, publishes none,
+// while the result that decides the state is now the second pass; the tester's pass changes the
+// roles to the implementer and the tester and publishes one; a fail of k2 publishes one, no for
+// fail, and a second fail of k2 none. The list of counts is asserted first, then what each event
+// and the state after the second pass hold.
 func TestOneEventForEachChangeOfAStateAndNoneWhenAResultChangesNoState(t *testing.T) {
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 	settleOwed(t, rig)
+	writes := []struct {
+		check, role, verdict, what string
+		want                       []stateWant
+		roles                      []string // the roles of the event want names
+	}{
+		{"k1", "implementer", "pass", "the implementer's pass of k1", []stateWant{{"k1", eachHeadH1, "yes", ""}}, []string{"implementer"}},
+		{"k1", "implementer", "pass", "the implementer's second pass of k1", nil, nil},
+		{"k1", "tester", "pass", "the tester's pass of k1", []stateWant{{"k1", eachHeadH1, "yes", ""}}, []string{"implementer", "tester"}},
+		{"k2", "tester", "fail", "the tester's fail of k2", []stateWant{{"k2", eachHeadH1, "no", "fail"}}, []string{}},
+		{"k2", "tester", "fail", "the tester's second fail of k2", nil, nil},
+	}
 	var counts []int
-	for _, write := range []struct{ check, role, verdict string }{
-		{"k1", "implementer", "pass"}, {"k1", "implementer", "pass"}, {"k1", "tester", "pass"},
-		{"k2", "tester", "fail"}, {"k2", "tester", "fail"},
-	} {
-		eachHeadResult(t, rig.handler, rig.issue, write.check, write.role, write.verdict, eachHeadH1)
-		counts = append(counts, len(settleOwed(t, rig)))
+	published := make([][]checkStatesEvent, len(writes))
+	results := make([]string, len(writes))
+	// After the implementer's second pass: the stored state of k1 at H1, and the one Dispatch
+	// computes there.
+	var stays publishedState
+	var staysHeld bool
+	var computed model.PassStandsSubject
+	for i, write := range writes {
+		results[i] = eachHeadResult(t, rig.handler, rig.issue, write.check, write.role, write.verdict, eachHeadH1)
+		published[i] = settleOwed(t, rig)
+		counts = append(counts, len(published[i]))
+		if i == 1 {
+			stays, staysHeld = publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, "k1")
+			computed = computedSubject(t, rig, "k1", eachHeadH1)
+		}
 	}
 	if want := []int{1, 0, 1, 1, 0}; !slices.Equal(counts, want) {
 		t.Fatalf("the writes published %v events, want %v", counts, want)
+	}
+	sorted := func(roles []string) []string { return slices.Sorted(slices.Values(roles)) }
+	for i, write := range writes {
+		wantEvents(t, write.what, published[i], write.want...)
+		for _, event := range published[i] {
+			if !slices.Equal(sorted(event.Payload.Roles), sorted(write.roles)) {
+				t.Fatalf("%s: the event %s names the roles %v, want %v", write.what, event.line(), event.Payload.Roles, write.roles)
+			}
+		}
+	}
+	if first := published[0][0].Payload.Results; !slices.Equal(first, []string{results[0]}) {
+		t.Fatalf("the event of the implementer's first pass names the results %v, want that pass, %s", first, results[0])
+	}
+	if !staysHeld || stays.state != "yes" || stays.reason != "" || !slices.Equal(sorted(stays.roles), []string{"implementer"}) {
+		t.Fatalf("after the implementer's second pass the stored state of k1 at H1 is %s/%s roles %v (held %v), want yes from the implementer",
+			stays.state, stays.reason, stays.roles, staysHeld)
+	}
+	if computed.Answer != "yes" || computed.Reason != "" || !slices.Equal(sorted(computed.Roles), []string{"implementer"}) ||
+		!slices.Equal(computed.Results, []string{results[1]}) {
+		t.Fatalf("after the implementer's second pass Dispatch computes k1 at H1 %s/%s roles %v from the results %v, want yes from the implementer, decided by the second pass, %s",
+			computed.Answer, computed.Reason, computed.Roles, computed.Results, results[1])
 	}
 }
 

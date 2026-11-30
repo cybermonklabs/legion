@@ -1,17 +1,23 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/checkstatetest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -202,13 +208,83 @@ func TestATestersCompletionNamesTheHeadItTested(t *testing.T) {
 	}
 }
 
-// The tester's move reads nothing of Dispatch but the test handoff record the completion names:
-// the tester completes testing at the head before the state of k2 arrives, and the issue waits;
-// the state event of k2 then arrives and moves it to reviewing. The Dispatch stand-in's log of
-// every request it answered holds the one read of that record, and no read of results, events or
-// a check.
+// dispatchWire is the stand-in for Dispatch under the daemon's own client: the transport every
+// request of a client made with dispatch.New goes through. It logs the method and the route of each
+// request the client sends, whatever it answers, so the log holds every read the daemon makes of
+// Dispatch, through whichever method of the client it makes it. It answers the read of each
+// handoff record records holds (GET /api/v1/handoffs/{id}) as Dispatch serves it, and every other
+// request as Dispatch's router answers a route it does not serve, 404 NOT_FOUND.
+type dispatchWire struct {
+	records *statusRecorder
+	mu      sync.Mutex
+	routes  []string
+}
+
+// RoundTrip logs request and answers it.
+func (d *dispatchWire) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.Body != nil {
+		request.Body.Close()
+	}
+	route := request.Method + " " + request.URL.Path
+	d.mu.Lock()
+	d.routes = append(d.routes, route)
+	d.mu.Unlock()
+	status, answer := http.StatusNotFound, any(map[string]string{"code": "NOT_FOUND", "error": "no route for " + route})
+	if id, read := strings.CutPrefix(request.URL.Path, "/api/v1/handoffs/"); read && request.Method == http.MethodGet {
+		handoff, held := d.records.handoffs[id]
+		if !held {
+			answer = map[string]string{"code": "HANDOFF_NOT_FOUND", "error": "handoff record " + id + " not found"}
+		} else {
+			status, answer = http.StatusOK, map[string]any{"id": handoff.ID, "issue_key": handoff.IssueKey, "phase": handoff.Phase, "version": handoff.Version,
+				"author": map[string]string{"kind": handoff.Author.Kind, "id": handoff.Author.ID}, "check_states_serial": handoff.CheckStatesSerial}
+		}
+	}
+	body, err := json.Marshal(answer)
+	if err != nil {
+		return nil, err
+	}
+	return &http.Response{StatusCode: status, Status: fmt.Sprintf("%d %s", status, http.StatusText(status)), Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
+		Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(body)), ContentLength: int64(len(body)), Request: request}, nil
+}
+
+// asked is each request the client sent so far, in order, as `<method> <route>`.
+func (d *dispatchWire) asked() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.routes)
+}
+
+// newDispatchWireHarness is newWorkflowHandoffHarness with the daemon reaching Dispatch through its
+// own client, dispatch.New over the transport it returns, rather than through a fake of the client:
+// a read the daemon makes of Dispatch is a request that client sends, whichever of its methods
+// sends it. The transport answers the handoff records writeHandoff fills.
+func newDispatchWireHarness(t *testing.T, github *handoffGitHub) (*harness, *dispatchWire) {
+	t.Helper()
+	h := newHarness(t)
+	records := record.NewStore()
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	h.engine = workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3}, quiet)
+	h.handoffs = &statusRecorder{}
+	wire := &dispatchWire{records: h.handoffs}
+	h.handler = NewServer("127.0.0.1", 8437, Options{
+		Steps:      config.DesignGateRootIssues.Steps(),
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
+		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
+		Handlers: []intake.Handler{h.engine}, Dispatch: dispatch.New("http://dispatch.test", wire), Log: quiet,
+		Tokens: handoffTokens{}, GitHubAPI: github.url,
+	}).Handler
+	return h, wire
+}
+
+// The tester's move reads nothing of Dispatch but the test handoff record the completion names.
+// The daemon reaches Dispatch through its own client (dispatch.New) over a transport of the
+// test's own, the stand-in for Dispatch, which logs the method and the route of each request the
+// client sends and answers the read of the test handoff record (dispatchWire). The tester
+// completes testing at the head before the state of k2 arrives, and the issue waits; the state
+// event of k2 then arrives and moves it to reviewing. The log holds the one read of that record,
+// and no read of results, events or a check.
 func TestTheTesterMoveReadsNothingOfDispatchButTheHandoff(t *testing.T) {
-	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+	h, wire := newDispatchWireHarness(t, newHandoffGitHub(t))
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedPullRequest(t, h, "LEGION-208", headSHA)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
@@ -216,7 +292,6 @@ func TestTheTesterMoveReadsNothingOfDispatchButTheHandoff(t *testing.T) {
 	applyStates(t, h, "LEGION-208", "acme/widgets", headSHA, 1, passOf("k1", checks, "tester"))
 	written := tester.writeTestHandoff(1, 1)
 	grant := tester.grant(t)
-	h.handoffs.requests = nil
 
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: grant, Summary: "Every check passes.", Commit: headSHA, HandoffID: written, HandoffVersion: 1}))
 	if at, _, _ := handoffRecord(t, h, "LEGION-208"); at != phase.Testing {
@@ -226,7 +301,7 @@ func TestTheTesterMoveReadsNothingOfDispatchButTheHandoff(t *testing.T) {
 	if at, _, _ := handoffRecord(t, h, "LEGION-208"); at != phase.Reviewing {
 		t.Fatalf("after the state of k2 LEGION-208 is in %s, want reviewing", at)
 	}
-	if want := []string{"GET /api/v1/handoffs/" + written}; !slices.Equal(h.handoffs.requests, want) {
-		t.Fatalf("the daemon asked Dispatch %q, want %q alone", h.handoffs.requests, want)
+	if asked, want := wire.asked(), []string{"GET /api/v1/handoffs/" + written}; !slices.Equal(asked, want) {
+		t.Fatalf("the daemon asked Dispatch %q, want %q alone", asked, want)
 	}
 }

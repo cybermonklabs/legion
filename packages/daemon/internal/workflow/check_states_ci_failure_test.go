@@ -18,9 +18,10 @@ import (
 // the checks that no CI job runs, which pass, so k3, whose failure the end of the task holds, sends
 // no work back. A state of k3 that says its job ended at the head of the pull request without a
 // pass is told to the implementer alone, at once, in any phase: one message whose row names the
-// pull request, the check, the head and the job's case, and no start of the implementer. A state
-// at a head the pull request has left, and a second state that says the same failure, tell nobody.
-// The test reads the rows' fields and the lines written from them, never a word of a message.
+// pull request, the check, the head and the job's case, and no start of the implementer, while the
+// tester works and while the reviewer works, its phases row and its claim seeded. A state at a
+// head the pull request has left, and a second state that says the same failure, tell nobody. The
+// test reads the rows' fields and the lines written from them, never a word of a message.
 func TestAFailedCIJobReachesTheImplementerWhileTheReviewerWorks(t *testing.T) {
 	t.Parallel()
 	k3Failed := ofSet(inCI(stateOf("k3", "no", "fail", "ci"), "failure"), "k1", "k2", "k3")
@@ -75,6 +76,9 @@ func TestAFailedCIJobReachesTheImplementerWhileTheReviewerWorks(t *testing.T) {
 
 	t.Run("a state of k3 arrives while the reviewer works", func(t *testing.T) {
 		r := newStatesRig(t, phase.Reviewing)
+		seedPhase(t, r.pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Entry: 1,
+			EntryTask: "Continue root. Issue: LEGION-208. Phase: reviewing. Pull request: #42.", EntryRaisedAt: seededRaisedAt})
+		seedClaimSession(t, r.pool, reviewClaim, "ses-reviewer")
 		r.states(headOne, 1, k3Failed)
 		r.toldTheImplementerAlone(headOne)
 		r.noStartIn(phase.Reviewing)

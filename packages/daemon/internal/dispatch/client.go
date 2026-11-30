@@ -20,10 +20,14 @@ import (
 
 const requestTimeout = 10 * time.Second
 
+// unstampedUserAgent is the User-Agent of a client given no release (Release).
+const unstampedUserAgent = "legion-daemon/(devel)"
+
 const dispatchServer = "Dispatch"
 
 type HTTPClient struct {
 	baseURL    string
+	userAgent  string
 	timeout    time.Duration
 	httpClient *http.Client
 	// session is the session every write names as its actor (WritesAs). It is empty for a client
@@ -40,9 +44,22 @@ func WritesAs(session string) Option {
 	return func(c *HTTPClient) { c.session = session }
 }
 
+// Release makes every request of the client name release, the build the daemon runs, in its
+// User-Agent (`legion-daemon/<release>`), so Dispatch's access log tells the daemon's calls from
+// other clients. An empty release names none, and the client keeps `legion-daemon/(devel)`,
+// as a client made without this option does.
+func Release(release string) Option {
+	return func(c *HTTPClient) {
+		if release != "" {
+			c.userAgent = "legion-daemon/" + release
+		}
+	}
+}
+
 func New(baseURL string, transport http.RoundTripper, options ...Option) *HTTPClient {
 	c := &HTTPClient{
 		baseURL:    strings.TrimRight(baseURL, "/"),
+		userAgent:  unstampedUserAgent,
 		timeout:    requestTimeout,
 		httpClient: &http.Client{Transport: transport},
 	}
@@ -318,7 +335,7 @@ func (c *HTTPClient) PutStepExperiment(ctx context.Context, key, id string, writ
 }
 
 // PutStepCommits writes the commits of a run onto the record id of the issue key, through the
-// record's commits route, PUT /api/v1/issues/{key}/steps/{id}/commits, as the daemon's own
+// record's commits route, PUT /api/v1/issues/{key}/steps/{id}/commit-set, as the daemon's own
 // session: the commits the run's task's head was at when the run started and when it ended, and
 // the check a fix's run is of. The body is the run's identity out of write, of which Dispatch sets
 // each field the record does not hold yet, and the commits, and no other field: the start and the
@@ -332,7 +349,7 @@ func (c *HTTPClient) PutStepExperiment(ctx context.Context, key, id string, writ
 func (c *HTTPClient) PutStepCommits(ctx context.Context, key, id string, write StepWrite, commits StepCommits) error {
 	identity := StepWrite{Task: write.Task, Step: write.Step, Kind: write.Kind, Role: write.Role, Type: write.Type,
 		Agent: write.Agent, Generation: write.Generation}
-	return c.request(ctx, http.MethodPut, "/api/v1/issues/"+url.PathEscape(key)+"/steps/"+url.PathEscape(id)+"/commits", stepCommitsWrite{
+	return c.request(ctx, http.MethodPut, "/api/v1/issues/"+url.PathEscape(key)+"/steps/"+url.PathEscape(id)+"/commit-set", stepCommitsWrite{
 		StepWrite:   identity,
 		StepCommits: commits,
 		Actor:       c.actor(key),
@@ -830,6 +847,7 @@ func (c *HTTPClient) request(ctx context.Context, method, path string, body, int
 		return fmt.Errorf("create Dispatch %s %s: %w", method, path, redact.RequestError(dispatchServer, route, err))
 	}
 	request.Header.Set("Accept", "application/json")
+	request.Header.Set("User-Agent", c.userAgent)
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}

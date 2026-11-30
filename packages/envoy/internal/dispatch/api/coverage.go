@@ -44,13 +44,13 @@ func (s *server) getIssueCoverage(w http.ResponseWriter, r *http.Request) {
 	}
 	issueKey := r.PathValue("key")
 	if err := s.requireIssueExists(r.Context(), issueKey); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	coverage, err := s.issueCoverage(r.Context(), s.deps.Store.Pool, who, issueKey, trees)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	trees.resolve()
@@ -176,12 +176,12 @@ func (s *server) requirementBlocksIn(ctx context.Context, artifactID string, tre
 // from, and "" otherwise. That markdown is blockTextContent of the block's text as the block
 // index stores it: the block's slice of the document's markdown, between the byte range the
 // document read itself gives for the block (docs.Service.TextWithBlocks), as refs.PlanBlocks
-// cuts it. GET /api/v1/reference-targets has only that stored text to read a block's tree from,
-// and the results read takes a check's tree from the same stored text (checkBlocksOf), so one
-// block answers one tree in all three reads, the whole stored text of a typed block in a quote
-// included. The ranges come with the markdown from that one read, which serves both from the
-// read cache without a render where it can (typedBlockMarkdown); a block the read gives no range
-// for answers the block's own content (blockContent).
+// cuts it. GET /api/v1/reference-targets and GET /api/v2/reference-targets have only that stored
+// text to read a block's tree from, and the results read takes a check's tree from the same stored
+// text (checkBlocksOf), so one block answers one tree in all three reads, the whole stored text of
+// a typed block in a quote included. The ranges come with the markdown from that one read, which
+// serves both from the read cache without a render where it can (typedBlockMarkdown); a block the
+// read gives no range for answers the block's own content (blockContent).
 func (s *server) typedBlocksIn(ctx context.Context, artifactID, blockType string, trees bool, visit func(node *pmdoc.Node, id, content string)) error {
 	markdown, texts, err := s.typedBlockMarkdown(ctx, artifactID, blockType, trees)
 	if err != nil {

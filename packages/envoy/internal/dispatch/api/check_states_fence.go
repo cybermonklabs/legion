@@ -3,8 +3,9 @@ package api
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // awaitCheckStatesSettled is the fence of a test handoff: it reads the ids of issue's marks that
@@ -60,7 +61,7 @@ func (s *server) awaitCheckStatesSettled(ctx context.Context, issue string) (ser
 			}
 		}
 		if !time.Now().Before(deadline) {
-			return 0, errorf(http.StatusServiceUnavailable, "CHECK_STATES_UNSETTLED",
+			return 0, errorf(apicode.CheckStatesUnsettled,
 				"the check states the results of %s changed are not published yet after %s: write the handoff again", issue, schedule.fenceWait)
 		}
 		timer := time.NewTimer(schedule.fencePoll)

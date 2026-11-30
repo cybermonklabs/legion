@@ -261,7 +261,8 @@ function branchPassStandsText(
  *  result, or the one Dispatch could not place, at its commit. A check whose answer names no
  *  `pass_stands` gets no such words at all (`checkLines`). */
 function passStandsText(check: CheckBlock, pass: CheckPassStands, repository?: string): string {
-  const yes = `A pass stands: yes${passFromWords(pass)}`;
+  const from = passFromWords(pass);
+  const yes = `A pass stands: yes${from === "" ? "" : `, ${from}`}`;
   const subjects = pass.subjects ?? [];
   if (subjects.length > 0) {
     if (pass.answer === "yes") return yes;

@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -235,7 +235,7 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 		for index, check := range found {
 			issues[index] = check.IssueKey
 		}
-		return resolvedCheck{}, errorf(http.StatusConflict, "CHECK_AMBIGUOUS",
+		return resolvedCheck{}, errorf(apicode.CheckAmbiguous,
 			"check %s is a check of the Verification document of %s: name one with its reference, %s",
 			blockID, strings.Join(issues, " and "), strings.Join(references, " or "))
 	}
@@ -302,8 +302,8 @@ func settledCheckUnderLocks(ctx context.Context, q queryer, check checkBlockRef,
 // which is a property of the artifacts row and not of a block row. trees is the request's own
 // reader, nil for a caller that asked for no tree: each check registers with it, as its
 // text_tree, blockTextContent of that same stored text, the rule GET /api/v1/reference-targets
-// reads the same block by, once the slice has stopped growing, since what is registered is a
-// pointer into the row.
+// and GET /api/v2/reference-targets read the same block by, once the slice has stopped growing,
+// since what is registered is a pointer into the row.
 func (s *server) checkBlocksOf(ctx context.Context, q queryer, artifact model.Artifact, trees *displayTreeReader) ([]model.CheckBlock, error) {
 	rows, err := q.Query(ctx, `
 		select d.block_id, d.changed_version, d.text_sha256, t.text, sv.renderer_version

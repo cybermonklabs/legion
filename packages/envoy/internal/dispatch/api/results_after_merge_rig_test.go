@@ -3,9 +3,7 @@
 // acme/widgets, whose default branch is main, and a GitHub stand-in that answers each compare read
 // from the test's own table and each pull request read with the whole pull request. A test writes
 // a merged pull request's row with writeHeadOnBase, which stores no merge commit, and the stand-in
-// gives the read that refreshes it the merge commit and its time. The rig reads the route's answer
-// as JSON into the types of this file and is made of helpers older than the merge rule, so a test
-// on it builds at a commit before that rule and fails there on its own assertion.
+// gives the read that refreshes it the merge commit and its time.
 package api
 
 import (

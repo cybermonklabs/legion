@@ -27,9 +27,7 @@ import (
 // no issue's, linked or not. A link a person makes by hand is answered from what Dispatch holds,
 // with no read of GitHub. Each pull request reaches Dispatch through a writer that reads it from a
 // stand-in GitHub (delivery.Attributor.RefreshPullRequestHead), as the reconcile reads one, and
-// the stand-in counts every request, so a test sees whether the PATCH asked GitHub anything. The
-// file builds at a commit whose PATCH read GitHub after a change of the links, and fails there on
-// its own assertion.
+// the stand-in counts every request, so a test sees whether the PATCH asked GitHub anything.
 
 // changedLinkPull is one pull request changedLinkGitHub answers: its title, body, head branch, the
 // repository its head branch is in, its head commit, and whether it merged. A refused one is

@@ -2093,7 +2093,6 @@
   - TestAResultDispatchCannotPlaceAnswersNoCurrency  # 1.4 s
   - TestAResultsReadReadsThroughNeitherAnUnseenRepositoryNorAKnownHead  # 1.4 s
   - TestAResultsWriteReadsTheCheckAgainWhenALaterVersionRestoredItsDigest  # 1.0 s
-  - TestAResultsWriteRefusesACheckRewordedAtEveryAttempt  # 1.2 s
   - TestAResumeOfTheWrongShapeIsAnInvalidFrame  # 0.4 s
   - TestAResumedRoleMessageKeepsItsOriginalRecipient  # 0.8 s
   - TestARetriedHandoffWriteReplaysItsAnswerAndRecordsOneVersion  # 1.6 s

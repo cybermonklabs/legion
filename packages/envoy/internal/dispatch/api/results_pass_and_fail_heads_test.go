@@ -1,8 +1,6 @@
 // results_pass_and_fail_heads_test.go holds the reason of a `before_merge` check whose heads hold
 // a pass and a fail at one of them: the check names pass_and_fail whichever head comes first, in
-// the route's answer and in the gate's rule alone. These tests read names of the rule's own code,
-// so they live apart from results_pass_and_fail_test.go, whose test of R4 builds at a commit before
-// the rule and fails there on its own assertion.
+// the route's answer and in the gate's rule alone.
 package api
 
 import (
