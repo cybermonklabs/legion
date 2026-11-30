@@ -481,7 +481,7 @@ export function PlanFilterBody({
           renderFacts={(row) => {
             const task = tasks.get(row.key);
             return task === undefined ? (
-              <span {...pageChrome}>{estimateWords(row.estimate)}</span>
+              <EstimateWords minutes={row.estimate} />
             ) : (
               <TaskFacts task={task} tasks={tasks} />
             );
@@ -531,6 +531,14 @@ function estimateWords(minutes: number | undefined): string {
   return minutes === undefined ? PLAN_WORDS.no_estimate : sizeWords(minutes);
 }
 
+/** An estimate as the chart's facts draw it: "No estimate" is the page's own words, and an
+ *  estimate's minutes and hours are a value (`authorText`), as a fact's value is (`NodeFacts.tsx`). */
+function EstimateWords({ minutes }: { minutes: number | undefined }): ReactNode {
+  return (
+    <span {...(minutes === undefined ? pageChrome : authorText)}>{estimateWords(minutes)}</span>
+  );
+}
+
 /** The facts a step's row draws in its body under Steps, which the chart draws in the row's
  *  facts: the key of the issue it is a task of, a link to that issue, where that is another issue
  *  under this one, and its size in words (`sizeWords`), or "No estimate" where it holds none. A
@@ -540,7 +548,11 @@ function stepFacts(task: TreeNode): NodeFact[] {
     ...(task.issue === undefined
       ? []
       : [{ draw: "issue", name: "issue", value: task.issue } satisfies NodeFact]),
-    { draw: "word", name: "size", value: estimateWords(task.size) },
+    {
+      draw: task.size === undefined ? "word" : "text",
+      name: "size",
+      value: estimateWords(task.size),
+    },
   ];
 }
 
@@ -688,7 +700,7 @@ function TaskFacts({
           <span {...pageChrome}>·</span>
         </>
       )}
-      <span {...pageChrome}>{estimateWords(task.size)}</span>
+      <EstimateWords minutes={task.size} />
       {neededTasks.length + neededIssues.length === 0 ? null : (
         <>
           <span {...pageChrome}>· {PLAN_WORDS.needs}</span>
