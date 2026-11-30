@@ -178,8 +178,8 @@ one build left out: its darwin objects, about 1.65 GB of build cache on a devbox
 entry every job that restores go-daemon downloads, and the step builds them in about two minutes
 (run 43990864191).
 
-What daemon-go builds is the test binary of every package, and the race build of the five packages
-daemon-go runs under the detector, whose objects are cache entries of their own. Those five are the
+What daemon-go builds is the test binary of every package, and the race build of the packages
+daemon-go runs under the detector, whose objects are cache entries of their own. Those packages are the
 list .github/scripts/ci_job_reads.py's DAEMON_RACE_PACKAGES holds, which check-ci-filters.sh holds
 daemon-go's race legs (.github/go-legs.yaml) to, so a package that joins or leaves the detector
 there is the side the fill's command follows. The test binaries are compiled and never run (`go test

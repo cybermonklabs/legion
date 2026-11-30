@@ -8,11 +8,11 @@ name: CI job daemon-go
 # and let the jobs daemon-go and daemon-go-race report a failed leg (`!cancelled()`).
 #
 # What runs here is the Go daemon's own tests — the plain step over every package of
-# packages/daemon but the five concurrent ones and the text checks, less the two pure table
+# packages/daemon but the race packages and the text checks, less the two pure table
 # pins of internal/supervise, which the text-check job runs by name and this step skips by name,
 # internal/ompsessions' left-setting test, which a step of its own runs by name with -v,
 # the shape gate of internal/api a second time, stamped with HEAD's merge order, the race step
-# over those five packages, the forced-order step over the daemon's TestForcedOrder
+# over those packages, the forced-order step over the daemon's TestForcedOrder
 # tests on a hooked nats-server, and the Stage 1 live proof, which builds ./cmd/legion
 # and boots it against this job's Postgres. They left `.github/workflows/ci.yaml#test` job, which runs
 # the shell-script harnesses and a handful of Bun suites behind one filter: that filter
@@ -217,8 +217,8 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
 
       # Each leg runs the packages .github/go-legs.yaml lists for its number under daemon-go: every
-      # package of the module but the five the race legs test and internal/textcheck, whose tests
-      # are the text-check job's, so each of the five runs once per run of the router, under the
+      # package of the module but the ones the race legs test and internal/textcheck, whose tests
+      # are the text-check job's, so each race package runs once per run of the router, under the
       # detector, and the text checks run once too, in a job with no database. go_legs.py prints
       # the leg's packages only once `go list ./...` and the file agree, every package in one
       # place, so a package the file does not name fails every leg rather than run in none, and
@@ -411,7 +411,7 @@ jobs:
   # Its setup is the plain legs', less what only the plain step and Stage 1 read: no uv
   # (internal/runtime/sandbox's), no LEGION_E2E_PG_DSN (Stage 1's) and no LEGION_RUN_FUZZ_ITERS
   # (internal/classify's). The comment
-  # on each step of daemon-go-legs' says why it is there; the ones below say what of the five
+  # on each step of daemon-go-legs' says why it is there; the ones below say what of the race
   # packages reads it.
   daemon-go-race-legs:
     name: daemon-go-race (leg ${{ matrix.leg }})
@@ -446,7 +446,8 @@ jobs:
           --health-retries 5
     env:
       JOB_TIMEOUT_MINUTES: 70 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      # internal/daemon's, internal/launcher's and internal/intake's store (testpg).
+      # internal/daemon's, internal/launcher's, internal/intake's, internal/answerloop's and
+      # internal/ghtool's store (testpg).
       LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # internal/daemon's broker tests (release_broker_test.go, dispatchcredential_test.go) drive
       # ciphertest's broker rig on this same service, and fail rather than skip on GitHub Actions
@@ -473,7 +474,7 @@ jobs:
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
 
-      # go-daemon, which holds the race build of these five packages too (ci-caches.yaml).
+      # go-daemon, which holds the race build of the race packages too (ci-caches.yaml).
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -492,7 +493,7 @@ jobs:
       # internal/daemon's scratch-Dispatch tests (startScratchDispatchOn) start the real Dispatch
       # server on a database of this service, and one Dispatch process opens up to
       # store.ConnectionsPerProcess connections (120): more than PostgreSQL's default
-      # max_connections of 100 allows, before the five packages' own pools. A run holding several
+      # max_connections of 100 allows, before the race packages' own pools. A run holding several
       # at once had a scratch Dispatch refused with 53300 "sorry, too many clients already" and
       # exit before it was ready (job 137919658889). So the service's command line allows what a
       # Dispatch test lane needs, and this checks it, as every lane that starts a Dispatch process
@@ -509,8 +510,9 @@ jobs:
       # working-copy filters (testbin.RequireJJFilters).
       - uses: ./.github/actions/install-jj
 
-      # internal/daemon's TestThePromptReferenceProbeOnTheRealOhMyPi runs the pinned Oh My Pi
-      # (testbin.OMP), and refuses on GitHub Actions without one.
+      # internal/daemon's TestThePromptReferenceProbeOnTheRealOhMyPi, internal/answer's rig and
+      # internal/answerloop's engine rig run the pinned Oh My Pi (testbin.OMP), and refuse on GitHub
+      # Actions without one.
       - uses: ./.github/actions/install-omp
 
       # internal/daemon's and internal/intake's NATS tests start testnats.Image, internal/intake's
@@ -564,6 +566,15 @@ jobs:
       # dedupe's delivery record under Dedupe.mu, and its Writer writes each frame whole while the
       # frame holds the writer's slot (Writer.slot); here, TestTheDedupeIsSafeForTheShimsTwoPumps
       # fails when the dedupe's lock is taken out, which a run without the detector passes.
+      # The question pipeline's packages run here too: the answer engine, internal/answer, whose
+      # map of the answer running on each session and closed flag (Engine.mu) End and Close reach
+      # from the daemon's other goroutines, whose configuration writes take Engine.configMu, and
+      # whose tool calls run on goroutines of their own and hand their outputs back on the run's
+      # done channel; the loop, internal/answerloop, whose workers, one goroutine per conversation
+      # being answered, share its running, waiting and kept state under Loop.mu; and the gh tool,
+      # internal/ghtool, whose calls of one model turn run at once and share the gh help they have
+      # read (Answer.helpsMu), and whose leak check the daemon installs into while those calls read
+      # it (LeakCheck.mu).
       # internal/record is not here: the lanes' store is the package's subject, but its product
       # code starts no goroutine and uses no sync, so the detector had only the package's own test
       # goroutines to watch, and that cover is what leaving it out gives up. It runs in the plain
@@ -571,7 +582,7 @@ jobs:
       # a fake clock, so they are deterministic under it.
       #
       # The step carries a package deadline of its own, as the envoy race lanes do: under go
-      # test's ten-minute default, internal/daemon, by far the slowest of the five packages, took
+      # test's ten-minute default, internal/daemon, by far the slowest of the race packages, took
       # up to 570 s on the green runs of 2026-11-02 and 2026-11-03 and ran the ten minutes out on
       # main at job 125691048644 (run 41562777668). No single test dominates it: a local run timed
       # 648 tests one after another, the slowest at 44 s. The 30 minutes leave it three times its

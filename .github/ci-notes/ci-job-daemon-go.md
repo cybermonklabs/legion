@@ -46,7 +46,7 @@ own; leg 2 was the other 87 packages, about 880 s of package time over four core
 the steps no leg splits: the race-impossible tests, the forced-order tests and Stage 1, 57 s in
 that job, and the shape gate of internal/api stamped with main's merge order, added since (4 s
 with its stamp in job 139602068850). internal/daemon takes three race legs, a group of its tests
-each ([below](#why-internaldaemons-tests-run-in-three-legs)); race leg 4 is the other four
+each ([below](#why-internaldaemons-tests-run-in-three-legs)); race leg 4 is the other
 packages, whose time is internal/launcher's (292 s in run 45601893438; internal/intake took 134 s
 there, its tests now beside each other). The longest leg was then plain leg 1, internal/store's:
 506 s of job in run 45678673783, against 463 s for the longest race leg (a group of

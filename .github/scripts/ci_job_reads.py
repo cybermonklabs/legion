@@ -1159,7 +1159,7 @@ def hold_infra_race_unit_script():
 hold_infra_race_unit_script()
 
 
-# The five packages daemon-go's race step runs, and which its plain step therefore leaves out, each
+# The packages daemon-go's race step runs, and which its plain step therefore leaves out, each
 # for state its product code shares across goroutines. internal/daemon: the outbox's lane registry,
 # lease renewal and held clock, which share state with the intake's commit hooks and the API.
 # internal/sessionproxy, and internal/launcher, which wires it: the accept loop, copy pairs, pair
@@ -1176,6 +1176,15 @@ hold_infra_race_unit_script()
 # Writer writes each frame whole while the frame holds the writer's slot (Writer.slot). Under the
 # detector, TestTheDedupeIsSafeForTheShimsTwoPumps fails when the dedupe's lock is taken out, and a
 # run without the detector passes it.
+# internal/answer: the engine's map of the answer running on each session and its closed flag,
+# under Engine.mu, which an answer's claim and release take, and End and Close, which the daemon
+# calls from goroutines other than the answer's; the configuration directory's writes, one at a
+# time under Engine.configMu; and each answer's tool calls, which run on goroutines of their own and
+# hand their outputs back on the run's done channel. internal/answerloop: the loop's workers, one
+# goroutine per conversation being answered, up to answers.bounds.concurrent, share the loop's
+# running, waiting and kept state under Loop.mu. internal/ghtool: the gh help a question's calls
+# have read, kept under Answer.helpsMu since the calls of one model turn run at once, and the
+# shared leak check, which the daemon installs into while the answers' calls read it (LeakCheck.mu).
 # One list: every daemon-go step text below is built from it, and check-ci-filters.sh fails when a
 # step in ci-job-daemon-go.yaml differs from the text built here, so the steps cannot name different
 # sets. internal/record is not among them: its product code starts no goroutine and uses no sync,
@@ -1183,7 +1192,7 @@ hold_infra_race_unit_script()
 # the cover the detector gave those is what this trade gives up. The plain steps leave out one more
 # package than the race steps run, the text checks, which are the text-check job's.
 DAEMON_RACE_PACKAGES = ["internal/daemon", "internal/sessionproxy", "internal/launcher", "internal/intake",
-                        "internal/shimwire"]
+                        "internal/shimwire", "internal/answer", "internal/answerloop", "internal/ghtool"]
 # The job of ci-caches.yaml whose race build fills the cache the race step restores, and which
 # ci_workflow_rules.py's check_race_fill_packages holds to that list: a race build of any other
 # job of that file fills another family.

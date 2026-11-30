@@ -32,11 +32,11 @@
 # safety off (#5515, 2026-11-25 14:32Z-16:27Z: runs 45634905903, 45640650357, 45646796488 and
 # 45651378097, daemon-go jobs 139278625735, 139299288707, 139321421329, 139337574002 and
 # daemon-go-race jobs 139278625746, 139299288812, 139321421627, 139337574008); a package with none
-# ran under a second or has no test. internal/ghroute, internal/agenthistory, internal/ghtool and
+# ran under a second or has no test. internal/ghroute, internal/agenthistory and
 # internal/dispatchtool had run in no merge group when they were listed, so their times are one
-# pull-request run's, 45683245721 (daemon-go job 139449902589); internal/answer, internal/omprpc
-# and internal/answerloop had run in no CI job when they were listed, so their times are one run in
-# a Legion issue pod (2026-11-29).
+# pull-request run's, 45683245721 (daemon-go job 139449902589); internal/omprpc had run in no CI
+# job when it was listed, so its time is one run in a Legion issue pod (2026-11-29). Race leg 4's
+# times are one run's, 46432973142, which daemon-go-race's comment below names.
 # Rebalance from the times the legs' own runs print, `ok <package> <seconds>s`.
 # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
 packages/daemon:
@@ -52,12 +52,11 @@ packages/daemon:
   # tests and the Stage 1 proof), and the step that runs internal/ompsessions' left-setting test by
   # name, which ci_job_reads.py holds to this leg. Leg 3 is the rest, with the stamped shape gate,
   # which runs internal/api's two shape tests in the leg that runs that package; internal/workspace the
-  # longest, about 921 s of package time over four cores. Its times are not the four groups' above:
+  # longest, about 874 s of package time over four cores. Its times are not the four groups' above:
   # they are the medians of the last ten green merge groups that ran these legs (2026-11-25
   # 20:27Z-22:55Z: runs 45695186634, 45696132960, 45700055287, 45700222985, 45708557702,
-  # 45711933885, 45712646870, 45713803817, 45715584525 and 45717072988), internal/runtime/sandbox's
-  # of the seven since its tests run in parallel (#5507), and internal/ghtool's and
-  # internal/answer's from the runs named above.
+  # 45711933885, 45712646870, 45713803817, 45715584525 and 45717072988), and
+  # internal/runtime/sandbox's of the seven since its tests run in parallel (#5507).
   daemon-go:
     1:
       - cmd/legion                              # 432 s
@@ -66,7 +65,6 @@ packages/daemon:
       - internal/repocache                      # 20 s
     2:
       - internal/store                          # 274 s
-      - internal/answerloop                     # 11 s
       - internal/cipher                         # 9 s
       - internal/procgroup                      # 9 s
       - internal/natsauth                       # 9 s
@@ -163,20 +161,23 @@ packages/daemon:
       - internal/api                            # 84 s
       - internal/runtime/tmux                   # 38 s
       - internal/classify                       # 38 s
-      - internal/answer                         # 33 s
       - internal/testnats                       # 28 s
-      - internal/ghtool                         # 14 s
       - internal/supervise                      # 13 s
       - internal/shim                           # 12 s
       - internal/memoryguard                    # 12 s
       - internal/modeltoken                     # 11 s
       - internal/stream                         # 11 s
       - internal/capabilities                   # 10 s
-  # daemon-go-race (job daemon-go-race-legs): under the race detector, the five packages
-  # .github/scripts/ci_job_reads.py's DAEMON_RACE_PACKAGES says why. internal/daemon runs in three
-  # legs, a group of its tests each (.github/go-legs/packages/daemon/internal/daemon.yaml), since
-  # one leg of it alone was the job's time; the four others are leg 4, whose time is
-  # internal/launcher's.
+  # daemon-go-race (job daemon-go-race-legs): under the race detector, the packages
+  # .github/scripts/ci_job_reads.py's DAEMON_RACE_PACKAGES names, with why. internal/daemon runs in
+  # three legs, a group of its tests each (.github/go-legs/packages/daemon/internal/daemon.yaml),
+  # since one leg of it alone was the job's time; the others are leg 4. Leg 4's times are run
+  # 46432973142's, at 4544b924: internal/launcher's, internal/intake's and internal/sessionproxy's
+  # are what race leg 4 printed (job 141914505767); internal/answer, internal/answerloop and
+  # internal/ghtool had no race run yet, so theirs are the plain legs' (daemon-go legs 3 and 2, jobs
+  # 141914505749 and 141914505687). Leg 4's longest package, internal/launcher, took 154 s, and its
+  # sum over four cores is about 110 s, far under legs 1-3, which printed internal/daemon's groups
+  # at 382, 352 and 453 s in that run (jobs 141914505722, 141914505603 and 141914505595).
   daemon-go-race:
     1:
       - internal/daemon: 1                      # 537 s whole; 293, 260 and 218 s a group in run 45678673783
@@ -185,8 +186,11 @@ packages/daemon:
     3:
       - internal/daemon: 3
     4:
-      - internal/launcher                       # 306 s
-      - internal/intake                         # 235 s
+      - internal/launcher                       # 154 s
+      - internal/answer                         # 122 s
+      - internal/intake                         # 111 s
+      - internal/answerloop                     # 27 s
+      - internal/ghtool                         # 13 s
       - internal/sessionproxy                   # 8 s
       - internal/shimwire                       # 2 s
   # Packages of the module no leg runs, each with the job that does.
