@@ -105,12 +105,13 @@
 # the key file at the start of each run of part two and gives the key to that run's panes'
 # environment alone, so a run that starts late reads the token minted last. This script exports
 # no key and prints no token, and it unsets the caller's ANTHROPIC_API_KEY before either part, so
-# no build, broker or service it starts holds one. Each of its functions that holds the key or the
-# token turns the shell's xtrace off for itself (jwt_exp, mint_gateway_token, key_leaks), and the
-# loopback guard reads LEGION_TEST_PG_DSN by its name (require_loopback_env), so a run under
-# `bash -x` traces no part of the key, the token or the DSN. Once part two ran, the key-leak check
-# counts in the evidence directory, without printing them, the key file's first 8 characters, or,
-# for a minted token, the header of each token the run minted, and fails the run on any.
+# no build, broker or service it starts holds one. Each function it runs that holds the key or the
+# token turns the shell's xtrace off for itself (jwt_exp, mint_gateway_token, and key_leaks,
+# lib/live-daemon-proof.sh's), and the loopback guard reads LEGION_TEST_PG_DSN by its name
+# (require_loopback_env), so a run under `bash -x` traces no part of the key, the token or the DSN.
+# Once part two ran, the key-leak check counts in the evidence directory, without printing them,
+# the first 8 characters of the key file's key, or its header where that key is a JWT, or, for a
+# minted token, the header of each token the run minted, and fails the run on any.
 #
 # Three variables narrow part two to the runs one measurement needs, and the script passes them to
 # its driver unchanged: APPROVED_VERSION_NEWS_STEP names one step by the word the last line names
@@ -568,23 +569,6 @@ refresh_gateway_token() {
       note "the identity token for the audience $gateway_audience was not minted again at $(date -u +%Y-%m-%dT%H:%M:%SZ): $gateway_said; the token in $key_file has $((gateway_exp - now)) seconds left, and the next try is in $gateway_retry_seconds s" >&2
     fi
   done
-}
-
-# key_leaks prints how many times the first 8 characters of the key in key_file occur in the
-# evidence directory (the key-leak check), and prints nothing of the key: grep reads those
-# characters from a pipe, and only the count of matches leaves it. The key stands in a variable of
-# this function alone, which turns the shell's xtrace off for itself (`local -`) before it reads
-# the file, so a run under `bash -x` writes no part of the key into its transcript. It fails, and
-# prints no count, where the key file cannot be read or holds nothing: its caller runs it in a
-# command substitution, where bash clears -e, so a read that failed would otherwise count the
-# empty key's no characters and pass the check.
-key_leaks() {
-  local -
-  set +x
-  local key
-  key=$(<"$key_file") || return 1
-  [ -n "$key" ] || return 1
-  { grep -rFoa -f <(printf '%s\n' "${key:0:8}") "$version_news_evidence" || true; } | wc -l
 }
 
 # head_only_why WORD prints the why of WORD's entry of head_only, and answers 1 for a step that
@@ -1054,20 +1038,21 @@ proof=$part_two/proof.log
 
 # The key, counted in every file the run kept and printed nowhere: grep reads what it looks for from
 # a pipe or a file, and only the count of matches leaves it. For a key file's key that is the key's
-# first 8 characters (key_leaks). For the identity token it is the header of each token the run
-# minted, which mint_gateway_token lists: the first 8 characters of a JWT are those of every JWT
-# whose header names its algorithm first, while the header of a token Google signs also names the
-# key it signs with, and every token signed with that key opens with it, so the list stands for
-# every token a run of part two read.
+# first 8 characters, or its header where the key is a JWT (lib/live-daemon-proof.sh's key_leaks).
+# For the identity token it is the header of each token the run minted, which mint_gateway_token
+# lists: the first 8 characters of a JWT are those of every JWT whose header names its algorithm
+# first, while the header of a token Google signs also names the key it signs with, and every token
+# signed with that key opens with it, so the list stands for every token a run of part two read.
 begin key-leak
 if [ -n "$gateway_audience" ]; then
   leaks=$({ grep -rFoa -f "$gateway_tree/headers" "$version_news_evidence" || true; } | wc -l)
   note "the headers of the identity tokens the run minted occur $leaks times in $version_news_evidence"
   [ "$leaks" -eq 0 ] || fail "the header of an identity token the run minted is in the evidence directory $leaks times"
 else
-  leaks=$(key_leaks) || fail "the key-leak check could not read the model key file $key_file"
-  note "the key's first 8 characters occur $leaks times in $version_news_evidence"
-  [ "$leaks" -eq 0 ] || fail "the model key's first 8 characters are in the evidence directory $leaks times"
+  leaks=$(key_leaks "$key_file" "$version_news_evidence") ||
+    fail "the key-leak check could not read the model key file $key_file"
+  note "the model key's first 8 characters, or its header where it is a JWT, occur $leaks times in $version_news_evidence"
+  [ "$leaks" -eq 0 ] || fail "the model key is in the evidence directory $leaks times"
 fi
 pass
 

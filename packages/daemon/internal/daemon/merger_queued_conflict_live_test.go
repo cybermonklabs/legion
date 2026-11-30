@@ -1,10 +1,10 @@
 //go:build e2e
 
-// The driver of dispatch://INFRA-5218's check c-queued-live: real Oh My Pi merger sessions in
-// merging, on the merger prompt this checkout composes and on the base commit's, each facing a
-// pull request whose merge queue entry GitHub keeps UNMERGEABLE without removing it. The merger's
-// prompt (prompts/roles/merger.md, step 5, "An entry that stays UNMERGEABLE") says what the merger
-// does then; this proves what that rule makes a session do, which no driver can stand in for.
+// The driver of the check c-queued-live: real Oh My Pi merger sessions in merging, on the merger
+// prompt this checkout composes and on the base commit's, each facing a pull request whose merge
+// queue entry GitHub keeps UNMERGEABLE without removing it. The merger's prompt
+// (prompts/roles/merger.md, step 5, "An entry that stays UNMERGEABLE") says what the merger does
+// then; this proves what that rule makes a session do, which no driver can stand in for.
 // scripts/e2e/merger-queued-conflict.sh builds this driver with `-tags e2e`.
 //
 // The runs share part two of approved-version-news's harness (approved_version_news_sessions_live_test.go):
@@ -284,7 +284,7 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 		if err != nil {
 			return false
 		}
-		for _, published := range queuedPublishes(sessionsReadTranscript(body), reviewer) {
+		for _, published := range sessionsReadTranscript(body).publishes(reviewer) {
 			if published.topic == reviewer && queuedNamesHead(published.message, head) {
 				return true
 			}
@@ -309,7 +309,7 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 	facts := queuedFacts{
 		scenario: scenario, branch: f.branch, oldHead: f.head, baseTip: f.baseTip, reviewerTopic: reviewer,
 		tip: queuedTip(run, f), mutations: g.mutations(),
-		published: queuedPublishes(read, reviewer), legion: queuedLegionCalls(read), lastReply: read.lastReply(),
+		published: read.publishes(reviewer), legion: queuedLegionCalls(read), lastReply: read.lastReply(),
 	}
 	// A claim that registered no session wrote no comment of its own, and comments of "" is every
 	// comment on the issue.
@@ -588,16 +588,6 @@ func queuedGained(t *testing.T, run fixturegit.Runner, f queuedFixture, tip stri
 		gained = append(gained, c)
 	}
 	return gained
-}
-
-// queuedPublishes is each envoy_publish the session made: its topic and its message, as
-// sessionsTranscript.publishes reads them, eval code that names reviewer read as a publish to it.
-func queuedPublishes(read sessionsTranscript, reviewer string) []queuedPublish {
-	var published []queuedPublish
-	for _, each := range read.publishes(reviewer) {
-		published = append(published, queuedPublish{topic: each.topic, message: each.message})
-	}
-	return published
 }
 
 // queuedLegionOps is each operation of the `legion` tool a run reads by name in eval code, which

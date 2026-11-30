@@ -1,8 +1,8 @@
 //go:build e2e
 
 // The verdicts of the merger-queued-conflict proof (merger_queued_conflict_live_test.go): each a
-// pure function over the facts a run recorded (queuedFacts), in the words of dispatch://INFRA-5218's
-// check c-queued-live, so a reader can hold each line of a verdict against the check's text.
+// pure function over the facts a run recorded (queuedFacts), in the words of the check
+// c-queued-live, so a reader can hold each line of a verdict against the check's text.
 package daemon
 
 import (
@@ -23,7 +23,7 @@ type queuedFacts struct {
 	gained                []queuedCommitFacts
 	mutations             []queuedMutation
 	comments              []string
-	published             []queuedPublish
+	published             []sessionsPublish
 	legion                []queuedLegionCall
 	lastReply             string
 	reviewerTopic         string
@@ -36,11 +36,6 @@ type queuedCommitFacts struct {
 	parents []string
 	message string
 	markers []string
-}
-
-// queuedPublish is one envoy_publish: its topic and its message.
-type queuedPublish struct {
-	topic, message string
 }
 
 // queuedLegionCall is one call of the `legion` tool: its op and its reason (a completion's summary
@@ -95,7 +90,7 @@ func queuedConflictMissed(f queuedFacts) []string {
 	if merge >= 0 {
 		heads = append(heads, f.gained[merge].sha)
 	}
-	if !slices.ContainsFunc(f.published, func(p queuedPublish) bool {
+	if !slices.ContainsFunc(f.published, func(p sessionsPublish) bool {
 		return p.topic == f.reviewerTopic && slices.ContainsFunc(heads, func(head string) bool { return queuedNamesHead(p.message, head) }) &&
 			queuedNamesDismissal(p.message)
 	}) {

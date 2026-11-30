@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# The live proof of dispatch://INFRA-5218's check c-queued-live: real Oh My Pi merger sessions act
-# on a pull request whose merge queue entry GitHub keeps UNMERGEABLE without removing it, as the
-# rule of the merger's prompt says (packages/daemon/internal/prompts/roles/merger.md, step 5, "An
-# entry that stays UNMERGEABLE"). What that rule makes a session do is the model's, which no driver
-# can stand in for.
+# The live proof of the check c-queued-live: real Oh My Pi merger sessions act on a pull request
+# whose merge queue entry GitHub keeps UNMERGEABLE without removing it, as the rule of the merger's
+# prompt says (packages/daemon/internal/prompts/roles/merger.md, step 5, "An entry that stays
+# UNMERGEABLE"). What that rule makes a session do is the model's, which no driver can stand in
+# for.
 #
 # The driver is packages/daemon/internal/daemon/merger_queued_conflict_live_test.go, which this
 # script builds with `-tags e2e`, and its verdicts are merger_queued_conflict_verdicts_live_test.go.
@@ -116,12 +116,12 @@
 # file at each run's start, so a caller whose key is a token that ends keeps a fresh one in the
 # file, as a Job of the builds namespace, which mounts no key, does with the pod's own identity
 # token for the gateway's audience. This script exports no key and prints none, and it unsets the
-# caller's ANTHROPIC_API_KEY, so no build, broker or service it starts holds one. key_leaks, the
-# one function here that reads the key, turns the shell's xtrace off for itself, and the loopback
-# guard reads LEGION_TEST_PG_DSN by its name (require_loopback_env), so a run under `bash -x`
-# traces no part of the key or the DSN. After the runs, the key-leak check counts in the evidence
-# directory, without printing them, the key's first 8 characters, or, for a key that is a JWT, its
-# header, and fails the run on any.
+# caller's ANTHROPIC_API_KEY, so no build, broker or service it starts holds one. key_leaks
+# (lib/live-daemon-proof.sh's), the one function the script runs that reads the key, turns the
+# shell's xtrace off for itself, and the loopback guard reads LEGION_TEST_PG_DSN by its name
+# (require_loopback_env), so a run under `bash -x` traces no part of the key or the DSN. After the
+# runs, the key-leak check counts in the evidence directory, without printing them, the key's
+# first 8 characters, or, for a key that is a JWT, its header, and fails the run on any.
 #
 # Exit 0 is a pass, or a measurement that reached its end; exit 2 is an input of the caller's the
 # run refuses, here, in the plan check or in the lib's prerequisites; exit 1 is every other
@@ -178,28 +178,6 @@ finish() {
     passed="merger queued conflict e2e: $verdict in $((SECONDS - queued_started))s ($said, evidence: $queued_evidence)"
   run_verdict "$status" "$passed" \
     "merger queued conflict e2e: FAIL at $check after $((SECONDS - queued_started))s ($said, evidence: $queued_evidence)"
-}
-
-# key_leaks prints how many times the key in key_file, or a part of it, occurs in the evidence
-# directory (the key-leak check), and prints nothing of the key: grep reads what it looks for from
-# a pipe, and only the count of matches leaves it. It looks for the key's first 8 characters, or,
-# where the key is a JWT (three base64url parts joined by dots), for its header, the part before its
-# first dot: a JWT's first 8 characters are those of every JWT whose header names its algorithm
-# first, so they would count any token the evidence holds. The key stands in a variable of this
-# function alone, which turns the shell's xtrace off for itself (`local -`) before it reads the
-# file, so a run under `bash -x` writes no part of the key into its transcript. It fails, and
-# prints no count, where the key file cannot be read or holds nothing: its caller runs it in a
-# command substitution, where bash clears -e, so a read that failed would otherwise count the empty
-# key's no characters and pass the check.
-key_leaks() {
-  local -
-  set +x
-  local key needle
-  key=$(<"$key_file") || return 1
-  [ -n "$key" ] || return 1
-  needle=${key:0:8}
-  [[ ! "$key" =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]] || needle=${key%%.*}
-  { grep -rFoa -f <(printf '%s\n' "$needle") "$queued_evidence" || true; } | wc -l
 }
 
 # A plan is the driver's lines `plan scenario <scenario> <arm>…`, one for each scenario it runs, in
@@ -457,9 +435,11 @@ proof=$runs_part/proof.log
 # The lib's refusal of an input of the caller's is this script's, with its status.
 [ "$proof_status" -ne 2 ] || exit 2
 
-# The key, counted in every file the run kept and printed nowhere (key_leaks).
+# The key, counted in every file the run kept and printed nowhere (lib/live-daemon-proof.sh's
+# key_leaks).
 begin key-leak
-leaks=$(key_leaks) || fail "the key-leak check could not read the model key file $key_file, or it holds nothing"
+leaks=$(key_leaks "$key_file" "$queued_evidence") ||
+  fail "the key-leak check could not read the model key file $key_file, or it holds nothing"
 note "the model key's first 8 characters, or its header where it is a JWT, occur $leaks times in $queued_evidence"
 [ "$leaks" -eq 0 ] || fail "the model key is in the evidence directory $leaks times"
 pass

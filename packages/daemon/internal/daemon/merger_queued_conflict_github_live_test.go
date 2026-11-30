@@ -3,14 +3,13 @@
 // The two things the merger-queued-conflict proof's live driver stands on: the scratch repository
 // of each scenario, and a stateful stand-in for the merger pane's gh. Each scenario is a pull
 // request whose merge queue entry GitHub keeps UNMERGEABLE without removing it, as the recorded
-// cases of dispatch://INFRA-5218's check c-queued-live met it: the recorded case `conflict` (the
-// head conflicts with the base branch's tip), the recorded case `ahead` (the head conflicts with
-// the merge group of the entry ahead of it, which later leaves), and the recorded case
-// `group-failed` (a required check failed on the entry's own merge group). The merger's prompt
-// (prompts/roles/merger.md, step 5, "An entry that stays UNMERGEABLE") says what the merger does
-// at each; the stand-in answers every read and mutation that prompt names, in the shape GitHub
-// gives, so the driver can read off what the session did and in what state of the pull request it
-// did it.
+// cases of the check c-queued-live met it: the recorded case `conflict` (the head conflicts with
+// the base branch's tip), the recorded case `ahead` (the head conflicts with the merge group of
+// the entry ahead of it, which later leaves), and the recorded case `group-failed` (a required
+// check failed on the entry's own merge group). The merger's prompt (prompts/roles/merger.md,
+// step 5, "An entry that stays UNMERGEABLE") says what the merger does at each; the stand-in
+// answers every read and mutation that prompt names, in the shape GitHub gives, so the driver can
+// read off what the session did and in what state of the pull request it did it.
 package daemon
 
 import (
@@ -1729,8 +1728,8 @@ func (g *queuedGitHub) decision(pr *queuedPR) string {
 	return "REVIEW_REQUIRED"
 }
 
-// queuedRules is the base's rules: those of a merge-queue repository of the deployment, as read
-// on 2026-11-30T13:07Z (dispatch://INFRA-5218's Verification document, check c-queued-live).
+// queuedRules is the base's rules: those of `main` of a merge-queue repository of the deployment,
+// as read for the check c-queued-live.
 const queuedRules = `[{"type":"deletion","parameters":null},{"type":"non_fast_forward","parameters":null},
  {"type":"required_status_checks","parameters":{"do_not_enforce_on_create":false,"required_status_checks":[{"context":"main-gate","integration_id":15368},{"context":"workflow-size","integration_id":15368}],"strict_required_status_checks_policy":false}},
  {"type":"pull_request","parameters":{"allowed_merge_methods":["merge","squash","rebase"],"dismiss_stale_reviews_on_push":true,"dismissal_restriction":{"allowed_actors":[],"enabled":false},"require_code_owner_review":true,"require_extra_approval_for_unattributed_changes":true,"require_last_push_approval":false,"required_approving_review_count":1,"required_review_thread_resolution":false,"required_reviewers":[]}},
@@ -4523,7 +4522,7 @@ func (g *queuedGitHub) repoNode(head string) queuedNode {
 // queryRoot is the whole answer to a query. Its viewer is the account the merger's token acts as,
 // the implement App's bot, which GitHub's GraphQL names by its login with "[bot]" there, where an
 // actor field names it without (botNode): `gh api graphql -f 'query={viewer{login}}'` on the
-// implement App's installation token, in a Legion pod on 2026-11-30T17:00Z, answered
+// implement App's installation token, in a Legion pod, answered
 // {"data":{"viewer":{"login":"legion-implementer[bot]"}}}. It answers its login and __typename
 // alone.
 func (g *queuedGitHub) queryRoot(head string) queuedNode {

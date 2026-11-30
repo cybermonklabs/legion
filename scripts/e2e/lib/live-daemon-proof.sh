@@ -104,6 +104,29 @@ check_jj() {
     fail "$jj is jj ${BASH_REMATCH[1]}.${BASH_REMATCH[2]}, below 0.38, the oldest jj the daemon's boot starts with"
 }
 
+# key_leaks KEY_FILE EVIDENCE prints how many times the key in the file KEY_FILE, or a part of it,
+# occurs in the evidence directory EVIDENCE, and prints nothing of the key: grep reads what it
+# looks for from a pipe, and only the count of matches leaves it. approved-version-news.sh and
+# merger-queued-conflict.sh call it in their key-leak checks, once their runs ended. It looks for
+# the key's first 8 characters, or, where the key is a JWT (three base64url parts joined by dots),
+# for its header, the part before its first dot: a JWT's first 8 characters are those of every JWT
+# whose header names its algorithm first, so they would count any token the evidence holds. The
+# key stands in a variable of this function alone, which turns the shell's xtrace off for itself
+# (`local -`) before it reads the file, so a run under `bash -x` writes no part of the key into
+# its transcript. It fails, and prints no count, where the key file cannot be read or holds
+# nothing: its caller runs it in a command substitution, where bash clears -e, so a read that
+# failed would otherwise count the empty key's no characters and pass the check.
+key_leaks() {
+  local -
+  set +x
+  local key needle
+  key=$(<"$1") || return 1
+  [ -n "$key" ] || return 1
+  needle=${key:0:8}
+  [[ ! "$key" =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]] || needle=${key%%.*}
+  { grep -rFoa -f <(printf '%s\n' "$needle") "$2" || true; } | wc -l
+}
+
 # The nats-server the run installs when the caller names none: the hub's v2.15.1, the version
 # packages/envoy/go.mod pins. The daemon refuses a nats-server below v2.11.12, v2.12.4 or v2.14.0
 # (packages/envoy/natsversion).
