@@ -1,5 +1,9 @@
 import { beforeAll, expect, test } from "bun:test";
-import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts";
+import {
+  CHECK_CI_CASES_ENDED,
+  CHECK_CI_CASES_NOT_ENDED,
+  DELETED_POST_DELIVERY_ERROR,
+} from "@legion/contracts";
 
 import { issue } from "../../__tests__/issue-picks";
 import type { DispatchEvent } from "../../api/types";
@@ -643,8 +647,8 @@ type CheckStateEvent = Extract<DispatchEvent, { type: "check.state_changed" }>;
 
 const checkStateHead = "a".repeat(40);
 
-/** A `check.state_changed` as Dispatch's system actor appends it: k1 reads no at the head of #70
- *  because a fail stands there, unless `payload` says otherwise. */
+/** A `check.state_changed` as Dispatch's system actor appends it: k1 reads no at the head of
+ *  acme/widgets#70 because a fail counts there, unless `payload` says otherwise. */
 function checkStateEvent(payload: Partial<CheckStateEvent["payload"]> = {}): CheckStateEvent {
   return {
     actor: { id: "dispatch-check-states", kind: "system" },
@@ -675,19 +679,23 @@ function checkStateEvent(payload: Partial<CheckStateEvent["payload"]> = {}): Che
 }
 
 // The log names the check, its state and the reason for it, the head and the pull requests whose
-// head it is; the set form, which names no check, says which checks the head has.
+// head it is, each with its repository; the set form, which names no check, says which checks the
+// head has.
 test("the issue log line for a check's state at a head, and for a head's set of checks", () => {
   expect(eventDescription(checkStateEvent())).toEqual([
-    `Check k1 reads no (fail) at ${checkStateHead} of #70`,
+    `Check k1 reads no (a fail counts) at ${checkStateHead} of acme/widgets#70`,
   ]);
   expect(
     eventDescription(
       checkStateEvent({ check: "k1", pull_requests: [70, 71], reason: "", state: "yes" })
     )
-  ).toEqual([`Check k1 reads yes at ${checkStateHead} of #70, #71`]);
+  ).toEqual([`Check k1 reads yes at ${checkStateHead} of acme/widgets#70, acme/widgets#71`]);
+  expect(eventDescription(checkStateEvent({ pull_requests: [] }))).toEqual([
+    `Check k1 reads no (a fail counts) at ${checkStateHead}`,
+  ]);
   expect(
     eventDescription(checkStateEvent({ check: null, check_version: null, reason: "", state: null }))
-  ).toEqual([`Head ${checkStateHead} of #70 has the checks k1, k2`]);
+  ).toEqual([`Head ${checkStateHead} of acme/widgets#70 has the checks k1, k2`]);
   expect(
     eventDescription(
       checkStateEvent({
@@ -699,7 +707,53 @@ test("the issue log line for a check's state at a head, and for a head's set of 
         state: null,
       })
     )
-  ).toEqual([`Head ${checkStateHead} of #70 has no check`]);
+  ).toEqual([`Head ${checkStateHead} of acme/widgets#70 has no check`]);
+});
+
+// A check CI proves names where its job stands: a run still going reads as still going, not as a
+// result, and a run that ended names how.
+test("the issue log line names the CI case of a check CI proves", () => {
+  expect(
+    eventDescription(checkStateEvent({ ci_case: "not_completed", reason: "no_result" }))
+  ).toEqual([
+    `Check k1 reads no (no result counts; its CI run has not completed) at ${checkStateHead} of acme/widgets#70`,
+  ]);
+  expect(
+    eventDescription(checkStateEvent({ ci_case: "success", reason: "", state: "yes" }))
+  ).toEqual([`Check k1 reads yes (its CI run passed) at ${checkStateHead} of acme/widgets#70`]);
+  expect(eventDescription(checkStateEvent({ ci_case: "timed_out" }))).toEqual([
+    `Check k1 reads no (a fail counts; its CI run timed out) at ${checkStateHead} of acme/widgets#70`,
+  ]);
+});
+
+// Every reason and every CI case reads as words, never as the payload's token.
+test("the issue log line reads each reason and each CI case as words", () => {
+  expect(eventDescription(checkStateEvent({ reason: "pass_and_fail" }))).toEqual([
+    `Check k1 reads no (a pass and a fail count at one commit) at ${checkStateHead} of acme/widgets#70`,
+  ]);
+  expect(eventDescription(checkStateEvent({ reason: "read_failed", state: "unknown" }))).toEqual([
+    `Check k1 reads unknown (a read did not answer) at ${checkStateHead} of acme/widgets#70`,
+  ]);
+  expect(eventDescription(checkStateEvent({ reason: "no_result" }))).toEqual([
+    `Check k1 reads no (no result counts) at ${checkStateHead} of acme/widgets#70`,
+  ]);
+  const reasons = ["fail", "no_result", "pass_and_fail", "read_failed"] as const;
+  for (const reason of reasons) {
+    for (const ciCase of ["", ...CHECK_CI_CASES_ENDED, ...CHECK_CI_CASES_NOT_ENDED] as const) {
+      const [line] = eventDescription(checkStateEvent({ ci_case: ciCase, reason }));
+      const words = String(line).replace(checkStateHead, "");
+      expect(words, `${reason} with ${ciCase}`).not.toContain("_");
+      if (ciCase !== "") expect(words, `${reason} with ${ciCase}`).toContain("; ");
+    }
+  }
+});
+
+// The schema lets `check` be set while `state` is null; that line names the check with no state
+// rather than printing null.
+test("the issue log line of a check with no state prints no null", () => {
+  expect(eventDescription(checkStateEvent({ reason: "", state: null }))).toEqual([
+    `Check k1 has no state at ${checkStateHead} of acme/widgets#70`,
+  ]);
 });
 
 // A delete appends one failed receipt per send of its post it ended, with its own words. That

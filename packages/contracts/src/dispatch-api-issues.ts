@@ -429,12 +429,11 @@ export type CheckResultRetractedEventPayload = z.output<
   typeof CheckResultRetractedEventPayloadSchema
 >;
 
-/** The cases a `check.state_changed` of a check a CI job runs names in `ci_case` where its job
+/** The cases a `check.state_changed` of a check a CI job runs may name in `ci_case` where its job
  *  ended at the head: a conclusion GitHub wrote (`success` is a pass; `neutral`, `skipped` and
- *  `cancelled` prove nothing; the rest fail, and Dispatch names a conclusion outside this list
- *  `failure`), or `job_recorded`, a run beside which the job recorded a result of its own for the
- *  check. Generated into Go as `contracts.CheckCICasesEnded`, which Dispatch writes the case from
- *  and the Legion daemon reads it by, through `github.com/sjawhar/envoy/cicase`. */
+ *  `cancelled` prove nothing; the rest are a fail), or `job_recorded`, a run beside which the job
+ *  recorded a result of its own for the check. Generated into Go as `contracts.CheckCICasesEnded`,
+ *  which `github.com/sjawhar/envoy/cicase` gives a Go module outside envoy. */
 export const CHECK_CI_CASES_ENDED = [
   "success",
   "failure",
@@ -448,12 +447,11 @@ export const CHECK_CI_CASES_ENDED = [
   "job_recorded",
 ] as const;
 
-/** The cases of such a check whose job has not ended at the head, or whose end Dispatch could not
- *  read: its run has not concluded, no run of its name is on the head, Dispatch holds no head to
- *  read at, GitHub did not answer, a result of the job named no repository Dispatch could resolve,
- *  or the read had not started when its batch's bound ended. Generated into Go as
- *  `contracts.CheckCICasesNotEnded`: the Legion daemon waits on each of them, and tells no
- *  implementer of a failure there. */
+/** The cases of such a check whose job has not ended at the head, or whose end could not be read:
+ *  its run has not concluded, no run of its name is on the head, no head is held to read at,
+ *  GitHub did not answer, a result of the job named no repository that could be resolved, or the
+ *  read had not started when its batch's bound ended. Generated into Go as
+ *  `contracts.CheckCICasesNotEnded`. */
 export const CHECK_CI_CASES_NOT_ENDED = [
   "not_completed",
   "absent",
