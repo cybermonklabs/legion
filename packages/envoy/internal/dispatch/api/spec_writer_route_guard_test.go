@@ -70,15 +70,15 @@ const testHookWriteExemption = "a test hook, mounted only with TestHooksEnabled"
 // in with testHookWriteExemption: the ask repair's hook (repairIssueAsksHook) runs the repair the
 // boot and each interval run, which writes the issue's ask blocks (docs.WriteIssueAskStates).
 var specWriterExempt = map[string]string{
-	"POST /api/v1/issues/{key}/comments":        anchoredWriteExemption,
-	"POST /api/v1/artifacts/{id}/comments":      anchoredWriteExemption,
-	"POST /api/v1/issues/{key}/asks":            anchoredWriteExemption,
-	"POST /api/v1/artifacts/{id}/asks":          anchoredWriteExemption,
+	"POST /api/v1/issues/{key}/comments":         anchoredWriteExemption,
+	"POST /api/v1/artifacts/{id}/comments":       anchoredWriteExemption,
+	"POST /api/v1/issues/{key}/asks":             anchoredWriteExemption,
+	"POST /api/v1/artifacts/{id}/asks":           anchoredWriteExemption,
 	"POST /api/v1/issues/{key}/_test/ask-repair": testHookWriteExemption,
-	"POST /api/v2/issues/{key}/comments":        anchoredWriteExemption,
-	"POST /api/v2/artifacts/{id}/comments":      anchoredWriteExemption,
-	"POST /api/v2/issues/{key}/asks":            anchoredWriteExemption,
-	"POST /api/v2/artifacts/{id}/asks":          anchoredWriteExemption,
+	"POST /api/v2/issues/{key}/comments":         anchoredWriteExemption,
+	"POST /api/v2/artifacts/{id}/comments":       anchoredWriteExemption,
+	"POST /api/v2/issues/{key}/asks":             anchoredWriteExemption,
+	"POST /api/v2/artifacts/{id}/asks":           anchoredWriteExemption,
 	"POST /api/v2/_test/issues/{key}/ask-repair": testHookWriteExemption,
 }
 
