@@ -22,10 +22,7 @@ import { DueDateControl, dueDateControlName, dueDateTextControlName } from "./Du
 import { DUE_DATE_REFUSAL_WORDS } from "./due-date-words";
 import { HeaderDetails } from "./HeaderDetails";
 
-// One test per state of `DueDateControl` and the event it meets, each on both pages where the
-// state is drawn on both: today's issue header, whose Details row draws the box, and the new
-// issue page, whose row of Details draws the day as text that opens the box. The day the issue
-// holds is 2026-12-03.
+// The day the issue holds is 2026-12-03.
 
 const KEY = "CORE-1";
 const HELD = "2026-12-03";
@@ -197,7 +194,6 @@ function bodies(patchIssue: {
   return patchIssue.mock.calls.map((call) => call[1]);
 }
 
-// Row 1.
 test.each(BOTH)(
   "on %s, a day typed into an empty box and written with Enter is one PATCH, drawn from the press on and once it lands",
   async (_page, layout) => {
@@ -227,7 +223,6 @@ test.each(BOTH)(
   }
 );
 
-// Row 2.
 test.each(BOTH)(
   "on %s, a year typed digit by digit sends nothing while it is typed, and leaving the box sends the whole day once",
   async (_page, layout) => {
@@ -254,7 +249,6 @@ test.each(BOTH)(
   }
 );
 
-// Row 3.
 test.each(BOTH)(
   "on %s, another day typed over the issue's and left is one PATCH of it",
   async (_page, layout) => {
@@ -274,7 +268,6 @@ test.each(BOTH)(
   }
 );
 
-// Row 4.
 test.each(BOTH)(
   "on %s, the clear control is one PATCH of null, and once it lands the issue draws no day",
   async (_page, layout) => {
@@ -293,7 +286,6 @@ test.each(BOTH)(
   }
 );
 
-// Row 5.
 test.each(BOTH)("on %s, an emptied box left is one PATCH of null", async (_page, layout) => {
   const view = renderControl(layout, { due_date: HELD });
   try {
@@ -309,7 +301,6 @@ test.each(BOTH)("on %s, an emptied box left is one PATCH of null", async (_page,
   }
 });
 
-// Row 6.
 test.each(BOTH)(
   "on %s, Escape puts the issue's day back over a draft and sends nothing",
   async (_page, layout) => {
@@ -335,7 +326,6 @@ test.each(BOTH)(
   }
 );
 
-// Row 7.
 test.each(BOTH)(
   "on %s, leaving the box with the issue's own day in it sends nothing",
   async (_page, layout) => {
@@ -356,7 +346,6 @@ test.each(BOTH)(
   }
 );
 
-// Row 8.
 test("a day picked while the one before it still waits to be sent takes it out: one request carries the newest", async () => {
   const view = renderControl("today", { due_date: HELD });
   const first = Promise.withResolvers<Issue>();
@@ -394,7 +383,6 @@ test("a day picked while the one before it still waits to be sent takes it out: 
   }
 });
 
-// Row 9.
 test("a day Dispatch refuses with DUE_DATE_INPUT puts back the day it confirmed and says the pages' sentence, with no Retry", async () => {
   const view = renderControl("today", { due_date: HELD });
   const reason = 'due_date must be a day written YYYY-MM-DD (got "2026-12-10")';
@@ -418,7 +406,6 @@ test("a day Dispatch refuses with DUE_DATE_INPUT puts back the day it confirmed 
   }
 });
 
-// Row 10.
 test("a day Dispatch refuses for another reason says Dispatch's words, with a Retry that sends the same day again", async () => {
   const view = renderControl("today", { due_date: HELD });
   const reason = "the issue could not be updated";
@@ -445,7 +432,6 @@ test("a day Dispatch refuses for another reason says Dispatch's words, with a Re
   }
 });
 
-// Row 11.
 test("a day whose save the reader stopped says what the stopped save may have done, naming the due date", async () => {
   const view = renderControl("today", { due_date: HELD });
   view.patchIssue.mockRejectedValue(
@@ -472,7 +458,6 @@ test("a day whose save the reader stopped says what the stopped save may have do
   }
 });
 
-// Row 12.
 test("a day another writer sets draws on the new page's row, and sends nothing", async () => {
   const view = renderControl("page", { due_date: HELD });
   try {
@@ -487,7 +472,6 @@ test("a day another writer sets draws on the new page's row, and sends nothing",
   }
 });
 
-// Row 13.
 test.each(BOTH)(
   "on %s, a closed issue's due date takes no write, and a refusal of one offers no Retry",
   async (_page, layout) => {
@@ -542,7 +526,6 @@ test.each(BOTH)(
   }
 );
 
-// Row 14.
 test("a day refused with DUE_DATE_INPUT in today's Details is said under the header while Details is closed", async () => {
   const view = renderControl("today", { due_date: HELD }, { inHeaderDetails: true });
   const save = Promise.withResolvers<Issue>();
@@ -569,7 +552,6 @@ test("a day refused with DUE_DATE_INPUT in today's Details is said under the hea
   }
 });
 
-// Row 15.
 test("a day answered by a Dispatch that predates due dates draws what the read after the landing answers", async () => {
   const view = renderControl("today", { due_date: null });
   // That Dispatch ignores the member and answers, and reads, an issue with no `due_date`.
@@ -592,7 +574,6 @@ test("a day answered by a Dispatch that predates due dates draws what the read a
   }
 });
 
-// Row 16.
 test.each(BOTH)(
   "on %s, a draft stays as typed while another writer moves the day; Escape then draws that day, and Enter writes the draft",
   async (_page, layout) => {

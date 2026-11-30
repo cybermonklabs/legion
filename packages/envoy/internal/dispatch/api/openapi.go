@@ -755,14 +755,8 @@ func openAPIAllowNullEnum(schema *jsonschema.Schema) {
 // that declares its field and the property's json name, and whether that table names it. The
 // property's parent is the object that carries the field: the declaring struct itself, or one
 // that embeds it, whose fields are walked as openAPIObjectFields walks them. So one row serves
-// every body that embeds the struct it names.
-//
-// A reflect.StructField names no struct of its own, so the field is matched by its json name, Go
-// name, type, tag and index. A field the carrier declares shadows one of the same name that a
-// struct it embeds declares, and the reflector reaches both (interceptProp); where the two also
-// share their type, tag and index, the reflected field matches both, and rawFieldKey cannot tell
-// which struct declares it. It fails the emit then, naming the two, rather than give one field the
-// row of the other.
+// every body that embeds the struct it names. A property rawFieldMatch cannot tell the row of
+// fails the emit.
 func (e *openAPIEmitter) rawFieldKey(p jsonschema.InterceptPropParams) (bool, rawFieldKeyOf) {
 	if p.ParentSchema == nil || p.ParentSchema.ReflectType == nil {
 		return false, rawFieldKeyOf{}
@@ -771,23 +765,50 @@ func (e *openAPIEmitter) rawFieldKey(p jsonschema.InterceptPropParams) (bool, ra
 	if carrier == nil {
 		return false, rawFieldKeyOf{}
 	}
+	key, named, err := rawFieldMatch(carrier, p.Name, p.Field, rawFieldSchemas)
+	if err != nil {
+		e.fail("%v", err)
+		return false, rawFieldKeyOf{}
+	}
+	return named, key
+}
+
+// rawFieldMatch answers the key of rows that serves the property name of carrier, whose reflected
+// field is field, and whether rows names it.
+//
+// A reflect.StructField names no struct of its own, so the field is matched by its json name, Go
+// name, type, tag and index against each field openAPIObjectFields walks, and each distinct key
+// that matches counts once: a struct carrier reaches twice by embedding yields its field twice
+// under one key, which encoding/json writes once. A field the carrier declares shadows one of the
+// same name that a struct it embeds declares, and the reflector reaches both (interceptProp);
+// where the two also share their type, tag and index, the reflected field matches two keys, and
+// nothing tells which struct declares it. Where rows names neither key, the property takes no row
+// whichever it is; where rows names either, rawFieldMatch answers an error naming both, rather
+// than give one field the row of the other.
+func rawFieldMatch(carrier reflect.Type, name string, field reflect.StructField, rows map[rawFieldKeyOf]rawField) (rawFieldKeyOf, bool, error) {
 	var matched []rawFieldKeyOf
-	for key, field := range openAPIObjectFields(carrier) {
-		if key.Field == p.Name && field.Name == p.Field.Name && field.Type == p.Field.Type &&
-			field.Tag == p.Field.Tag && slices.Equal(field.Index, p.Field.Index) {
+	for key, walked := range openAPIObjectFields(carrier) {
+		if key.Field == name && walked.Name == field.Name && walked.Type == field.Type &&
+			walked.Tag == field.Tag && slices.Equal(walked.Index, field.Index) &&
+			!slices.Contains(matched, key) {
 			matched = append(matched, key)
 		}
 	}
 	switch len(matched) {
 	case 0:
-		return false, rawFieldKeyOf{}
+		return rawFieldKeyOf{}, false, nil
 	case 1:
-		_, named := rawFieldSchemas[matched[0]]
-		return named, matched[0]
+		_, named := rows[matched[0]]
+		return matched[0], named, nil
 	}
-	e.fail("%s's property %s is declared alike by %v, so its rawFieldSchemas row cannot be "+
-		"told: rename one of the fields or give one another json name", carrier, p.Name, matched)
-	return false, rawFieldKeyOf{}
+	for _, key := range matched {
+		if _, named := rows[key]; named {
+			return rawFieldKeyOf{}, false, fmt.Errorf("%s's property %s is declared alike by %v, and "+
+				"the rawFieldSchemas row of %v cannot be told to its field: rename one of the fields "+
+				"or give one another json name", carrier, name, matched, key)
+		}
+	}
+	return rawFieldKeyOf{}, false, nil
 }
 
 // resolveRawFields turns every rawFieldSchemas row into the schema its field carries, before any

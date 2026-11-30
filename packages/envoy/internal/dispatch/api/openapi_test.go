@@ -1105,3 +1105,58 @@ func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 		}
 	})
 }
+
+// The fixtures of TestARawFieldRowIsToldToTheStructThatDeclaresItsField. rawFieldTwiceC reaches
+// rawFieldTwiceE twice, itself and through rawFieldTwiceD, so encoding/json writes its x once.
+// rawFieldShadowG declares an n that shadows rawFieldShadowF's with the same Go name, type, tag
+// and index, so nothing in the reflected field says which of the two it is.
+type (
+	rawFieldTwiceE struct {
+		X json.RawMessage `json:"x"`
+	}
+	rawFieldTwiceD struct{ rawFieldTwiceE }
+	rawFieldTwiceC struct {
+		rawFieldTwiceE
+		rawFieldTwiceD
+	}
+	rawFieldShadowF struct {
+		Z string          `json:"z"`
+		N json.RawMessage `json:"n"`
+	}
+	rawFieldShadowG struct {
+		rawFieldShadowF
+		N json.RawMessage `json:"n"`
+	}
+)
+
+// TestARawFieldRowIsToldToTheStructThatDeclaresItsField holds rawFieldMatch to its three answers
+// for a property its carrier reaches more than once: one struct reached twice takes its row once;
+// a shadow alike its embedded field is refused, naming both structs, where a row names either; and
+// the same shadow takes no row, and is no refusal, where no row names either.
+func TestARawFieldRowIsToldToTheStructThatDeclaresItsField(t *testing.T) {
+	t.Parallel()
+	row := rawField{Fragment: openAPITimestamp, Nullable: true}
+	twiceE, twiceC := reflect.TypeOf(rawFieldTwiceE{}), reflect.TypeOf(rawFieldTwiceC{})
+	shadowF, shadowG := reflect.TypeOf(rawFieldShadowF{}), reflect.TypeOf(rawFieldShadowG{})
+
+	key, named, err := rawFieldMatch(twiceC, "x", twiceE.Field(0), map[rawFieldKeyOf]rawField{{twiceE, "x"}: row})
+	if err != nil || !named || key != (rawFieldKeyOf{twiceE, "x"}) {
+		t.Errorf("rawFieldTwiceC's x answered (%v, %v, %v), want the row of rawFieldTwiceE's x and no error", key, named, err)
+	}
+
+	_, named, err = rawFieldMatch(shadowG, "n", shadowG.Field(1), map[rawFieldKeyOf]rawField{{shadowF, "n"}: row})
+	if err == nil || named {
+		t.Errorf("rawFieldShadowG's n with a row of rawFieldShadowF's answered (named %v, error %v), want a refusal", named, err)
+	} else {
+		for _, declarer := range []reflect.Type{shadowF, shadowG} {
+			if !strings.Contains(err.Error(), declarer.String()) {
+				t.Errorf("the refusal %q does not name %s", err, declarer)
+			}
+		}
+	}
+
+	key, named, err = rawFieldMatch(shadowG, "n", shadowG.Field(1), map[rawFieldKeyOf]rawField{})
+	if err != nil || named || key != (rawFieldKeyOf{}) {
+		t.Errorf("rawFieldShadowG's n with no row answered (%v, %v, %v), want no row and no error", key, named, err)
+	}
+}
