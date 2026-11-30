@@ -30,7 +30,7 @@ const (
 	verdictTokenMode       = "verdict: legion-verdict is not written: the implement App mints no verdict token (token mode)"
 	verdictReadWentOn      = "verdict: a merge-state read went on before its issue's write of legion-verdict ended"
 	verdictWriteFailed     = "verdict: a write of legion-verdict failed; the writers' sweep at boot and every 10 minutes writes it again"
-	verdictRateLimited     = "verdict: GitHub refused a call for its rate limit; legion-verdict calls GitHub for nothing until the wait it asks has passed, then makes that call again"
+	verdictRateLimited     = "verdict: GitHub refused a call for its rate limit; legion-verdict calls GitHub in that budget on that owner for nothing until the wait it asks has passed, then makes that call again"
 )
 
 // verdictTokens mints the token the writer of legion-verdict writes check runs and commit statuses
@@ -86,8 +86,22 @@ type verdictWriter struct {
 	// project's issue branch, with that issue, which the daemon has logged once and decides as a
 	// head no verdict stands at.
 	foreign map[string]string
+	// limits is, by owner and budget, when the last rate limit GitHub answered the writer or the
+	// writers' sweep with there ends (hold). Only the implement App's installation on that owner
+	// met it, so it holds no call on another owner, and none of the review App's reads, which keep
+	// their own wait (workflowRuntime.limitedUntil): no verdict code reads or writes that one.
+	limits map[rateLimitKey]time.Time
 	// tokenMode logs once that the implement App mints no verdict token.
 	tokenMode sync.Once
+}
+
+// rateLimitKey names one of GitHub's rate-limit budgets on one owner's installation of the
+// implement App: the owner as GitHub serves the repository under it, lowercased, and the budget a
+// limit there spent (githubrest.Budget), the REST API's core budget, GraphQL's, or the secondary
+// limit, which every call of the token meets.
+type rateLimitKey struct {
+	owner  string
+	budget githubrest.Budget
 }
 
 // verdictTarget is one head a write of legion-verdict is asked for: the pull request's repository
@@ -123,7 +137,41 @@ func newVerdictWriter(entries []config.VerdictRepository, appID string, mint ver
 		}
 	}
 	return &verdictWriter{entries: entries, appID: id, mint: mint, bound: issueRead, pending: map[string]int{}, ended: make(chan struct{}),
-		wake: make(chan struct{}, 1), foreign: map[string]string{}}
+		wake: make(chan struct{}, 1), foreign: map[string]string{}, limits: map[rateLimitKey]time.Time{}}
+}
+
+// hold records that GitHub's rate limit on budget stands on owner for another after, keeping the
+// later of this limit and one already held there. A limit that names no budget is the core one.
+func (v *verdictWriter) hold(owner string, budget githubrest.Budget, after time.Duration) {
+	if budget == "" {
+		budget = githubrest.BudgetCore
+	}
+	key := rateLimitKey{owner: strings.ToLower(owner), budget: budget}
+	until := time.Now().Add(after)
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if until.After(v.limits[key]) {
+		v.limits[key] = until
+	}
+}
+
+// limitLeft is how long GitHub's rate limit still stands on owner for a call that spends budget,
+// zero or less when none does (limitLeftLocked).
+func (v *verdictWriter) limitLeft(owner string, budget githubrest.Budget) time.Duration {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.limitLeftLocked(strings.ToLower(owner), budget, time.Now())
+}
+
+// limitLeftLocked is limitLeft at now, owner already lowercased, v.mu held: the later of budget's
+// own limit on owner and the secondary limit there, which every call of the token meets, so a
+// secondary limit holds each budget of its owner and a core or GraphQL limit holds only its own.
+func (v *verdictWriter) limitLeftLocked(owner string, budget githubrest.Budget, now time.Time) time.Duration {
+	until := v.limits[rateLimitKey{owner: owner, budget: budget}]
+	if secondary := v.limits[rateLimitKey{owner: owner, budget: githubrest.BudgetSecondary}]; secondary.After(until) {
+		until = secondary
+	}
+	return until.Sub(now)
 }
 
 // entry is the verdict_repositories entry that names repository, compared without case as GitHub
@@ -175,27 +223,35 @@ func (v *verdictWriter) add(target verdictTarget) {
 	}
 }
 
-// next takes the oldest queued target a fact asked for, or, where none waits, the oldest the
-// writers' sweep asked for, and whether there was one.
-func (v *verdictWriter) next() (verdictTarget, bool) {
+// next takes the oldest queued target a fact asked for whose owner GitHub's limit of the core
+// budget does not hold (limitLeftLocked), or, where none such waits, the oldest such target the
+// writers' sweep asked for, and whether there was one; ownerOf names the owner a target's calls
+// are made on. Every call of a write spends the REST API's budget. A target whose owner is held
+// stays where it is, so a limit on one owner holds no other owner's writes. Where it takes none,
+// wait is how long until the soonest limit that holds a queued target ends, zero where none does.
+func (v *verdictWriter) next(ownerOf func(ghrepo.Repository) string) (target verdictTarget, ok bool, wait time.Duration) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	queue := &v.queue
-	if len(*queue) == 0 {
-		queue = &v.swept
+	now := time.Now()
+	for _, queue := range []*[]verdictTarget{&v.queue, &v.swept} {
+		for i, queued := range *queue {
+			if left := v.limitLeftLocked(ownerOf(queued.repository), githubrest.BudgetCore, now); left > 0 {
+				if wait == 0 || left < wait {
+					wait = left
+				}
+				continue
+			}
+			*queue = slices.Delete(*queue, i, i+1)
+			v.running++
+			return queued, true, 0
+		}
 	}
-	if len(*queue) == 0 {
-		return verdictTarget{}, false
-	}
-	target := (*queue)[0]
-	*queue = (*queue)[1:]
-	v.running++
-	return target, true
+	return verdictTarget{}, false, wait
 }
 
 // retry puts target, which next took and GitHub's rate limit stopped, back at the front of the
 // queue it came from, unless the same target waits there already, so it is the first write of that
-// queue made once the limit's wait has passed. done still ends the take.
+// queue made on its owner once the limit's wait has passed. done still ends the take.
 func (v *verdictWriter) retry(target verdictTarget) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -337,25 +393,22 @@ func (w *workflowRuntime) namesVerdictRepository(repo string) bool {
 // writeVerdicts makes each write queued, one at a time and oldest first, until ctx ends. A write
 // that fails - GitHub's error, a token that could not be minted - is logged and not made again
 // here: the writers' sweep, at boot and every 10 minutes, writes each open head again. A write
-// GitHub refuses for its rate limit holds the limit for the wait GitHub asks (heldRateLimit) and
-// goes back to the front of its queue (verdictWriter.retry), and before each write the writer waits
-// out any limit the runtime holds (awaitRateLimit): GitHub warns that calls made through a limit
-// can get an integration banned. Every GitHub call a write makes counts as callerVerdictWrites' in
-// the rate reading.
+// GitHub refuses for its rate limit holds the limit on the write's owner and the budget GitHub
+// names (heldVerdictLimit) and goes back to the front of its queue (verdictWriter.retry). The
+// writer takes no write on an owner while a limit there stands, and makes the writes of every
+// other owner meanwhile (verdictWriter.next): GitHub warns that calls made through a limit can
+// get an integration banned, and a limit is the budget of one installation. Where every queued
+// write waits on a limit, it sleeps until the soonest ends or a write is queued. Every GitHub call
+// a write makes counts as callerVerdictWrites' in the rate reading.
 func (w *workflowRuntime) writeVerdicts(ctx context.Context) {
 	ctx = githubrate.WithCaller(ctx, callerVerdictWrites)
 	for {
-		if w.awaitRateLimit(ctx) != nil {
-			return
-		}
-		target, ok := w.verdicts.next()
+		target, ok, wait := w.verdicts.next(w.verdictOwner)
 		if !ok {
-			select {
-			case <-w.verdicts.wake:
-				continue
-			case <-ctx.Done():
+			if !w.verdicts.sleep(ctx, wait) {
 				return
 			}
+			continue
 		}
 		var err error
 		if target.group != "" {
@@ -364,7 +417,8 @@ func (w *workflowRuntime) writeVerdicts(ctx context.Context) {
 			err = w.writeVerdictOver(ctx, target)
 		}
 		switch {
-		case w.heldRateLimit(err, "repository", target.repository.String(), "pull_request", target.number, "head", target.head, "group", target.group):
+		case w.heldVerdictLimit(w.verdictOwner(target.repository), err,
+			"repository", target.repository.String(), "pull_request", target.number, "head", target.head, "group", target.group) > 0:
 			w.verdicts.retry(target)
 		case err != nil && ctx.Err() == nil:
 			w.log.Warn(verdictWriteFailed, "repository", target.repository.String(), "pull_request", target.number, "head", target.head,
@@ -374,37 +428,48 @@ func (w *workflowRuntime) writeVerdicts(ctx context.Context) {
 	}
 }
 
-// awaitRateLimit returns once the runtime holds no rate limit of GitHub's (rateLimitLeft), or with
-// ctx's error once ctx ends first. The writer calls it before each write and the writers' sweep
-// before each of its calls, so neither calls GitHub while a limit that any reader of the runtime
-// met stands.
-func (w *workflowRuntime) awaitRateLimit(ctx context.Context) error {
-	for {
-		left := w.rateLimitLeft()
-		if left <= 0 {
-			return nil
-		}
-		wait := time.NewTimer(left)
-		select {
-		case <-ctx.Done():
-			wait.Stop()
-			return ctx.Err()
-		case <-wait.C:
-		}
+// sleep waits until a write is queued (wake), wait has passed where it is above zero, or ctx ends,
+// and says false for the last.
+func (v *verdictWriter) sleep(ctx context.Context, wait time.Duration) bool {
+	var ends <-chan time.Time
+	if wait > 0 {
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		ends = timer.C
 	}
-}
-
-// heldRateLimit says whether err is GitHub's rate limit (githubrest.RetryAfter), and where it is,
-// holds it for the wait GitHub asks (holdRateLimit) and logs it once (verdictRateLimited), with
-// attrs naming what GitHub refused.
-func (w *workflowRuntime) heldRateLimit(err error, attrs ...any) bool {
-	after, budget := githubrest.RetryAfter(err)
-	if after <= 0 {
+	select {
+	case <-v.wake:
+	case <-ends:
+	case <-ctx.Done():
 		return false
 	}
-	w.holdRateLimit(after)
-	w.log.Warn(verdictRateLimited, append(attrs, "retry_after", after.String(), "budget", string(budget), "error", err)...)
 	return true
+}
+
+// verdictOwner is the owner GitHub serves repository under now (repositories.serving), lowercased:
+// the owner whose installation of the implement App every call of a write on repository, and of
+// the writers' sweep of it, is made on, and so the owner a rate limit GitHub answers them with
+// holds (verdictWriter.hold).
+func (w *workflowRuntime) verdictOwner(repository ghrepo.Repository) string {
+	return strings.ToLower(w.repositories.serving(repository).Owner())
+}
+
+// heldVerdictLimit holds GitHub's rate limit that err is (githubrest.RetryAfter) on owner, for the
+// wait GitHub asks, in the budget the limit spent, logs it once (verdictRateLimited) with attrs
+// naming what GitHub refused, and answers that wait; zero for an err that is no rate limit, which
+// holds nothing. It holds the verdict writer's own wait alone (verdictWriter.hold), never the
+// runtime's, which the review App's reads keep.
+func (w *workflowRuntime) heldVerdictLimit(owner string, err error, attrs ...any) time.Duration {
+	after, budget := githubrest.RetryAfter(err)
+	if after <= 0 {
+		return 0
+	}
+	if budget == "" {
+		budget = githubrest.BudgetCore
+	}
+	w.verdicts.hold(owner, budget, after)
+	w.log.Warn(verdictRateLimited, append(attrs, "owner", owner, "budget", string(budget), "retry_after", after.String(), "error", err)...)
+	return after
 }
 
 // rateLimited says whether err is GitHub's rate limit (githubrest.RetryAfter).

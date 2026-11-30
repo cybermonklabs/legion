@@ -149,7 +149,8 @@ type fakeWrite struct {
 // served, and calls names each, its method and its path, in the order it served them, with the time
 // it came in callTimes. failCreates is how many of the next creates of a check run GitHub answers
 // 502. limitOnce names, by its method and path, the one request GitHub answers with its rate limit
-// the first time it comes (limited), and limitedAt is when it did.
+// the first time it comes (limited), limitBudget the budget that limit names, and limitedAt is when
+// it did, limitReset when a primary limit ends.
 type verdictGitHub struct {
 	mu          sync.Mutex
 	nextID      int64
@@ -163,7 +164,9 @@ type verdictGitHub struct {
 	callTimes   []time.Time
 	failCreates int
 	limitOnce   string
+	limitBudget string
 	limitedAt   time.Time
+	limitReset  time.Time
 }
 
 func newVerdictGitHub() *verdictGitHub {
@@ -199,10 +202,16 @@ func (g *verdictGitHub) serve(t *testing.T) http.HandlerFunc {
 		if g.limited(w, r) {
 			return
 		}
-		path, ok := strings.CutPrefix(r.URL.Path, "/repos/acme/widgets")
-		if !ok {
-			githubtest.Unexpected(t, w, r)
-			return
+		// acme/widgets, the rigs' verdict repository, and beta/gadgets, one of another owner, whose
+		// heads the tests name apart from acme's.
+		owner, path := "acme", ""
+		var ok bool
+		if path, ok = strings.CutPrefix(r.URL.Path, "/repos/acme/widgets"); !ok {
+			owner = "beta"
+			if path, ok = strings.CutPrefix(r.URL.Path, "/repos/beta/gadgets"); !ok {
+				githubtest.Unexpected(t, w, r)
+				return
+			}
 		}
 		parts := strings.Split(strings.Trim(path, "/"), "/")
 		answer := func(v any) {
@@ -218,7 +227,7 @@ func (g *verdictGitHub) serve(t *testing.T) http.HandlerFunc {
 			g.writes = append(g.writes, fakeWrite{Method: r.Method, Path: path, Bearer: r.Header.Get("Authorization"), Body: sent})
 			return sent
 		}
-		verdictBearer := "Bearer " + verdictToken("acme")
+		verdictBearer := "Bearer " + verdictToken(owner)
 		switch {
 		case r.Method == http.MethodGet && len(parts) == 2 && parts[0] == "pulls":
 			number, _ := strconv.Atoi(parts[1])
@@ -240,7 +249,7 @@ func (g *verdictGitHub) serve(t *testing.T) http.HandlerFunc {
 				http.NotFound(w, r)
 			}
 		case r.Method == http.MethodGet && len(parts) == 3 && parts[0] == "commits" && parts[2] == "pulls":
-			if r.Header.Get("Authorization") != "Bearer "+readToken("acme") {
+			if r.Header.Get("Authorization") != "Bearer "+readToken(owner) {
 				t.Errorf("the pull requests at %s were listed with %q, want the read token", parts[1], r.Header.Get("Authorization"))
 			}
 			answer(pullsAtCommit(parts[1], g.opened))
@@ -335,15 +344,23 @@ func (g *verdictGitHub) served1(r *http.Request) {
 }
 
 // limited answers r with GitHub's rate limit where r is limitOnce's request and none was answered
-// so yet: a 403 with no request left that asks for a wait of one second, as GitHub answers an
-// installation past its budget. It says whether it did; g.mu is held.
+// so yet, and says whether it did; g.mu is held. With limitBudget empty it is the secondary limit,
+// a 403 that asks for a wait of one second; with limitBudget naming a primary budget, core or
+// graphql, it is a 403 with no request left in that budget until the reset, two to three seconds
+// on at GitHub's whole seconds, which it keeps as limitReset.
 func (g *verdictGitHub) limited(w http.ResponseWriter, r *http.Request) bool {
 	if g.limitOnce == "" || r.Method+" "+r.URL.Path != g.limitOnce || !g.limitedAt.IsZero() {
 		return false
 	}
 	g.limitedAt = time.Now()
-	w.Header().Set("Retry-After", "1")
 	w.Header().Set("X-RateLimit-Remaining", "0")
+	if g.limitBudget == "" {
+		w.Header().Set("Retry-After", "1")
+	} else {
+		g.limitReset = time.Unix(g.limitedAt.Unix()+3, 0)
+		w.Header().Set("X-RateLimit-Resource", g.limitBudget)
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(g.limitReset.Unix(), 10))
+	}
 	http.Error(w, `{"message":"API rate limit exceeded for installation ID 1."}`, http.StatusForbidden)
 	return true
 }
@@ -351,14 +368,24 @@ func (g *verdictGitHub) limited(w http.ResponseWriter, r *http.Request) bool {
 // firstCallAfterLimit is how long after the rate-limited answer GitHub was next asked anything,
 // and whether it was.
 func (g *verdictGitHub) firstCallAfterLimit() (time.Duration, bool) {
+	at, called := g.firstCallAfterLimitTo("")
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for _, at := range g.callTimes {
-		if !g.limitedAt.IsZero() && at.After(g.limitedAt) {
-			return at.Sub(g.limitedAt), true
+	return at.Sub(g.limitedAt), called
+}
+
+// firstCallAfterLimitTo is when GitHub was first asked anything under the path prefix after the
+// rate-limited answer, and whether it was.
+func (g *verdictGitHub) firstCallAfterLimitTo(prefix string) (time.Time, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for i, at := range g.callTimes {
+		_, path, _ := strings.Cut(g.calls[i], " ")
+		if !g.limitedAt.IsZero() && at.After(g.limitedAt) && strings.HasPrefix(path, prefix) {
+			return at, true
 		}
 	}
-	return 0, false
+	return time.Time{}, false
 }
 
 // callsFrom is each request GitHub served from the from'th on, by its method and path.
@@ -823,7 +850,7 @@ func TestAMergeStateReadWaitsForItsIssuesVerdictWrite(t *testing.T) {
 	if testwait.Holds(50*time.Millisecond, 5*time.Millisecond, func() bool { return len(waited) > 0 }) {
 		t.Fatal("the read went on while its issue's write was queued")
 	}
-	target, ok := writer.next()
+	target, ok, _ := writer.next(ghrepo.Repository.Owner)
 	if !ok {
 		t.Fatal("the writer took no write")
 	}

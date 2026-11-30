@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -35,8 +36,9 @@ const verdictSweepInterval = 10 * time.Minute
 const verdictSwept = "verdict: the writers' sweep read a verdict repository"
 
 // verdictSweptPageRefused is what the sweep logs of a page GitHub answered with errors beside its
-// data: each head on it is written over REST (sweptPullRequest.legionVerdicts).
-const verdictSweptPageRefused = "verdict: GitHub answered a page of the open pull requests with errors, so the sweep reads each head on it over REST"
+// data, with how many of its heads, those the errors name (markRefused), are read over REST
+// (sweptPullRequest.legionVerdicts).
+const verdictSweptPageRefused = "verdict: GitHub answered a page of the open pull requests with errors, so the sweep reads the heads they name over REST"
 
 // The page sizes of openPullRequestsQuery, written into its text once each: the pull requests of
 // a page, the check suites of the implement App on a head, and the legion-verdict runs of a suite.
@@ -234,27 +236,71 @@ func (w *workflowRuntime) tickVerdictSweep(ctx context.Context) {
 }
 
 // sweepVerdicts is one pass of the writers' sweep over each verdict repository (sweepRepository).
-// A repository whose pass fails is logged, and the next pass reads it again. A pass GitHub's rate
-// limit cut is held for the wait GitHub asks (heldRateLimit) and read again in the same pass once
-// that wait has passed: the sweep calls GitHub for nothing while a limit the runtime holds stands
-// (awaitRateLimit), the writer's own among them.
+// A repository whose pass fails is logged, and the next pass reads it again. A repository whose
+// pass GitHub's rate limit cut, or that a limit on its owner holds before a call
+// (verdictLimitStands), is set aside, the limit held on its owner in the budget GitHub named
+// (heldVerdictLimit), and the pass goes on with the others; once every other is swept it waits for
+// the soonest of those limits to end and reads each set aside again, in the same pass. So a limit
+// on one owner holds no other owner's repository, and none of the review App's reads.
 func (w *workflowRuntime) sweepVerdicts(ctx context.Context) {
-	for _, entry := range w.verdicts.entries {
-		for {
-			if w.awaitRateLimit(ctx) != nil {
+	pending := w.verdicts.entries
+	for len(pending) > 0 {
+		var held []config.VerdictRepository
+		var soonest time.Duration
+		for _, entry := range pending {
+			err := w.sweepRepository(ctx, entry)
+			if ctx.Err() != nil {
 				return
 			}
-			err := w.sweepRepository(ctx, entry)
-			if w.heldRateLimit(err, "repository", entry.Repository.String()) {
-				continue
+			left := w.heldVerdictLimit(w.verdictOwner(entry.Repository), err, "repository", entry.Repository.String())
+			var stands verdictLimitStands
+			if errors.As(err, &stands) {
+				left = stands.left
 			}
-			if err != nil && ctx.Err() == nil {
+			switch {
+			case left > 0:
+				held = append(held, entry)
+				if soonest == 0 || left < soonest {
+					soonest = left
+				}
+			case err != nil:
 				w.log.Warn("verdict: the writers' sweep of a verdict repository failed; its next pass reads it again",
 					"repository", entry.Repository.String(), "error", err)
 			}
-			break
+		}
+		if pending = held; len(pending) == 0 {
+			return
+		}
+		wait := time.NewTimer(soonest)
+		select {
+		case <-ctx.Done():
+			wait.Stop()
+			return
+		case <-wait.C:
 		}
 	}
+}
+
+// verdictLimitStands is the sweep's answer for a call it did not make because GitHub's rate limit
+// of the budget the call spends still stands on the repository's owner (verdictWriter.limitLeft),
+// with how long it has left: sweepVerdicts sets that repository aside until then.
+type verdictLimitStands struct {
+	owner  string
+	budget githubrest.Budget
+	left   time.Duration
+}
+
+func (e verdictLimitStands) Error() string {
+	return fmt.Sprintf("GitHub's %s rate limit stands on %s for another %s, so the call was not made", e.budget, e.owner, e.left)
+}
+
+// verdictLimit is a verdictLimitStands where GitHub's rate limit of budget still stands on owner
+// for the writers' sweep, nil where none does.
+func (w *workflowRuntime) verdictLimit(owner string, budget githubrest.Budget) error {
+	if left := w.verdicts.limitLeft(owner, budget); left > 0 {
+		return verdictLimitStands{owner: strings.ToLower(owner), budget: budget, left: left}
+	}
+	return nil
 }
 
 // sweepRepository sweeps one verdict repository (spec R6, R19, "The writers' sweep"). It reads the
@@ -288,6 +334,9 @@ func (w *workflowRuntime) sweepRepository(ctx context.Context, entry config.Verd
 		return nil
 	}
 	serving := w.repositories.serving(entry.Repository)
+	if err := w.verdictLimit(serving.Owner(), githubrest.BudgetGraphQL); err != nil {
+		return err
+	}
 	verdictLease, minted, err := w.verdictLease(ctx, serving.Owner())
 	if err != nil || !minted {
 		return err
@@ -330,7 +379,7 @@ func (w *workflowRuntime) sweepRepository(ctx context.Context, entry config.Verd
 			w.verdicts.add(verdictTarget{repository: entry.Repository, number: pulls[0].Number, head: head, overForeign: true, alone: len(pulls) == 1})
 		}
 	}
-	if err := w.awaitRateLimit(ctx); err != nil {
+	if err := w.verdictLimit(serving.Owner(), githubrest.BudgetCore); err != nil {
 		return err
 	}
 	client := githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(w.githubAPI, serving)}
@@ -418,10 +467,11 @@ const unnamedGroupBranch = "verdict: a merge queue's group branch names no pull 
 // openPullRequests is every open pull request of repository, read sweptPullsPerPage to a page
 // (openPullRequestsQuery) with token, with each author's last opinionated review where reviews is
 // set and each head's legion-verdict runs of the App and newest legion-verdict status, with the
-// queries it made and the points GitHub charged them. It waits out GitHub's rate limit before each
-// query (awaitRateLimit). A page GitHub answers with errors beside its data is taken, logged
-// (verdictSweptPageRefused), and each pull request on it marked unread, so its head is read over
-// REST; a page with no repository in it fails the read.
+// queries it made and the points GitHub charged them. Before each query it makes none while
+// GitHub's GraphQL limit stands on repository's owner (verdictLimit). A page GitHub answers with
+// errors beside its data is taken, with each pull request an error names marked unread
+// (markRefused), so its head is read over REST, and logged with how many heads that is
+// (verdictSweptPageRefused); a page with no repository in it fails the read.
 func (w *workflowRuntime) openPullRequests(ctx context.Context, token string, repository ghrepo.Repository, reviews bool) (sweptListing, error) {
 	client := githubrest.Client{Token: token, API: githubrest.GraphQLEndpoint(w.githubAPI)}
 	var listing sweptListing
@@ -441,7 +491,7 @@ func (w *workflowRuntime) openPullRequests(ctx context.Context, token string, re
 				} `json:"pullRequests"`
 			} `json:"repository"`
 		}
-		if err := w.awaitRateLimit(ctx); err != nil {
+		if err := w.verdictLimit(repository.Owner(), githubrest.BudgetGraphQL); err != nil {
 			return listing, err
 		}
 		read, cancel := context.WithTimeout(ctx, issueRead)
@@ -455,10 +505,8 @@ func (w *workflowRuntime) openPullRequests(ctx context.Context, token string, re
 		var refused githubrest.GraphQLErrors
 		switch {
 		case errors.As(err, &refused) && page.Repository != nil:
-			w.log.Warn(verdictSweptPageRefused, "repository", repository.String(), "error", err)
-			for i := range page.Repository.PullRequests.Nodes {
-				page.Repository.PullRequests.Nodes[i].unread = true
-			}
+			unread := markRefused(page.Repository.PullRequests.Nodes, refused)
+			w.log.Warn(verdictSweptPageRefused, "repository", repository.String(), "rest_heads", unread, "error", err)
 		case err != nil:
 			return listing, fmt.Errorf("read the open pull requests of %s: %w", repository, err)
 		case page.Repository == nil:
@@ -472,6 +520,44 @@ func (w *workflowRuntime) openPullRequests(ctx context.Context, token string, re
 		cursor := listed.PageInfo.EndCursor
 		after = &cursor
 	}
+}
+
+// markRefused marks unread each pull request of nodes, one page of the listing, that an error of
+// refused names by its path (repository.pullRequests.nodes[i] and on, refusedNode), and answers
+// how many it marked, each a head the sweep then reads over REST. An error whose path names no pull
+// request of the page says nothing of which head it is about, so it marks the whole page.
+func markRefused(nodes []sweptPullRequest, refused githubrest.GraphQLErrors) int {
+	for _, entry := range refused {
+		i, named := refusedNode(entry.Path)
+		if !named || i >= len(nodes) {
+			for j := range nodes {
+				nodes[j].unread = true
+			}
+			break
+		}
+		nodes[i].unread = true
+	}
+	unread := 0
+	for _, node := range nodes {
+		if node.unread {
+			unread++
+		}
+	}
+	return unread
+}
+
+// refusedNode is the index of the pull request a GraphQL error's path names under
+// repository.pullRequests.nodes, as GitHub writes a path, an index a JSON number, and whether it
+// names one.
+func refusedNode(path []any) (int, bool) {
+	if len(path) < 4 || path[0] != "repository" || path[1] != "pullRequests" || path[2] != "nodes" {
+		return 0, false
+	}
+	index, ok := path[3].(float64)
+	if !ok || index < 0 || index != math.Trunc(index) {
+		return 0, false
+	}
+	return int(index), true
 }
 
 // recordSwept records what the sweep read of an open pull request on a branch that is no issue's,

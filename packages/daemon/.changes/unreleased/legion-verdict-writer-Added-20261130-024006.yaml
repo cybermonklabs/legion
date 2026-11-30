@@ -16,10 +16,12 @@ body: |-
   REST API only for a head that shows a run or status of the App the daemon did not write, one at
   another conclusion than the head's, or a verdict the daemon holds and has not written: there it
   writes the head's conclusion, and `failure` where none stands, over each. It writes the check on
-  each merge-queue group again. A pass with nothing to write makes one REST call for each verdict
-  repository, its read of the merge queue's group branches, and logs the GraphQL points it spent.
-  When GitHub refuses a call for its rate limit, the writer and the sweep call GitHub for nothing
-  until the wait GitHub asks has passed, then make that call again. The check is written
+  each merge-queue group again, which costs 2 to 4 REST calls a group each pass. A pass with
+  nothing else to write makes one REST call for each verdict repository, its read of the merge
+  queue's group branches, and logs the GraphQL points it spent. When GitHub refuses a call for its
+  rate limit, the writer and the sweep make no call in that budget (REST or GraphQL) on that owner
+  until the wait GitHub asks has passed, then make that call again; calls on other owners, and the
+  review App's reads, go on. The check is written
   with a token of the implement App of its own, asking for checks and commit statuses at write; a
   daemon in token mode writes nothing and says so once. A merge-state read waits for the write a
   fact asked for on its issue's head, up to 30 seconds.
