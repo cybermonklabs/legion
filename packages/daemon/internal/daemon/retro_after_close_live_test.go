@@ -1091,7 +1091,12 @@ type retroAgent struct {
 	prompts []shimwire.Prompt
 	open    []string
 	inTurn  bool
-	taken   int
+	// aloneLast closes once the pane has worked the last task it took to work in a turn of its own
+	// (workAlone), nil until the first; aloneTurns is how many such tasks wait for or run their turn
+	// and have not reached its agent_end.
+	aloneLast  chan struct{}
+	aloneTurns int
+	taken      int
 }
 
 // register brings the launched claim of role on issue to ready, as its pane's shim and its agent
@@ -1183,7 +1188,7 @@ func (a *retroAgent) serve() {
 			}
 		case shimwire.GetState:
 			a.mu.Lock()
-			streaming := len(a.open) > 0 || a.inTurn
+			streaming := len(a.open) > 0 || a.inTurn || a.aloneTurns > 0
 			a.mu.Unlock()
 			data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
 			if !a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data}) {
@@ -1200,14 +1205,13 @@ func (a *retroAgent) serve() {
 				a.open = append(a.open, f.ID)
 			}
 			a.mu.Unlock()
+			if alone {
+				a.workAlone(f)
+				continue
+			}
 			a.answer()
 			if !a.send(shimwire.AgentStart{DeliveryID: f.DeliveryID}) {
 				return
-			}
-			if alone {
-				a.send(shimwire.AgentEnd{})
-				a.send(shimwire.PromptResult{ID: f.ID, AgentInvoked: true})
-				a.reportIdleAfter()
 			}
 		}
 	}
@@ -1262,31 +1266,94 @@ func (a *retroAgent) reportIdle() {
 	}
 }
 
-// reportIdleAfter is reportIdle for a turn serve began and ended (an architect's task in a turn of
-// its own), posted on a goroutine of its own once the turn has ended, since serve must not wait on
-// the route: a report the daemon took after the turn's end is still that end's (supervisor's
-// awaitsTurnReport). A post the proof's own stop of its daemon cut short fails nothing.
-func (a *retroAgent) reportIdleAfter() {
+// workAlone is the architect's pane taking prompt to work in a turn of its own that ends, as Oh My
+// Pi runs a task the daemon sends a session in no turn (turnAlone). The turn runs on a goroutine of
+// its own, since its report's route reads the claim from its machine, whose decision in flight can
+// wait for an answer only serve writes, and each such turn waits for the one before it (aloneLast),
+// as Oh My Pi runs a task sent while it streams once the turn under way ends. get_state reads the
+// pane streaming until the turn's agent_end is due (aloneTurns).
+func (a *retroAgent) workAlone(prompt shimwire.Prompt) {
+	a.mu.Lock()
+	before, worked := a.aloneLast, make(chan struct{})
+	a.aloneLast = worked
+	a.aloneTurns++
+	a.mu.Unlock()
+	go func() {
+		defer close(worked)
+		if before != nil {
+			<-before
+		}
+		a.turnAlone(prompt)
+	}()
+}
+
+// turnAlone is the turn workAlone runs for prompt: the model's answer, the agent_start naming the
+// prompt's delivery, the plugin's report that no background work runs once the daemon lists the
+// claim working (it dates the turn's start then, and a report read before that start says nothing
+// of the turn, claim.ReadSessionWork), the agent_end and the prompt's result. It runs off the
+// test's goroutine, so it fails the proof by Errorf alone, and a turn the proof's own stop of its
+// daemon cut short fails nothing.
+func (a *retroAgent) turnAlone(prompt shimwire.Prompt) {
 	d := a.r.d
+	a.answer()
+	if a.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID}) {
+		if !testwait.Holds(retroWait, retroPoll, func() bool { return d.stopped.Load() || a.listedWorking(d) }) {
+			a.r.t.Errorf("the daemon listed %s working on no turn of delivery %s within %s of its agent_start", a.token, prompt.DeliveryID, retroWait)
+		}
+		a.postIdle(d)
+	}
+	a.mu.Lock()
+	a.aloneTurns--
+	a.mu.Unlock()
+	a.send(shimwire.AgentEnd{})
+	a.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
+}
+
+// listedWorking says whether d's claim listing holds a's claim working, read over d's own client
+// with no test helper, since it runs off the test's goroutine; a read that fails answers false.
+func (a *retroAgent) listedWorking(d *daemon) bool {
+	req, err := http.NewRequest(http.MethodGet, d.base+"/legion/v1/operator/claims", nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	response, err := d.client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer response.Body.Close()
+	var list api.OperatorClaims
+	if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&list) != nil {
+		return false
+	}
+	for _, c := range list.Claims {
+		if c.Token == a.token {
+			return c.State == string(supervise.StateWorking)
+		}
+	}
+	return false
+}
+
+// postIdle is reportIdle off the test's goroutine: a failed post fails the proof by Errorf, unless
+// the proof's own stop of d cut it short.
+func (a *retroAgent) postIdle(d *daemon) {
 	encoded, err := json.Marshal(claim.ActivityRequest{ClaimToken: a.token, SessionID: a.session, Secret: a.secret,
 		Activity: claim.SessionActivity{At: time.Now().UTC()}})
 	if err != nil {
 		a.r.t.Errorf("encode the turn's report of %s: %v", a.token, err)
 		return
 	}
-	go func() {
-		response, err := d.client.Post(d.base+"/legion/v1/claims/activity", "application/json", strings.NewReader(string(encoded)))
-		if err != nil {
-			if !d.stopped.Load() {
-				a.r.t.Errorf("post the turn's report of %s: %v", a.token, err)
-			}
-			return
+	response, err := d.client.Post(d.base+"/legion/v1/claims/activity", "application/json", strings.NewReader(string(encoded)))
+	if err != nil {
+		if !d.stopped.Load() {
+			a.r.t.Errorf("post the turn's report of %s: %v", a.token, err)
 		}
-		defer response.Body.Close()
-		if response.StatusCode != http.StatusNoContent && !d.stopped.Load() {
-			a.r.t.Errorf("the turn's report of %s = %d, want 204", a.token, response.StatusCode)
-		}
-	}()
+		return
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNoContent && !d.stopped.Load() {
+		a.r.t.Errorf("the turn's report of %s = %d, want 204", a.token, response.StatusCode)
+	}
 }
 
 // end is the agent's process ending: its shim's connection closes with it, which frees the claim's
