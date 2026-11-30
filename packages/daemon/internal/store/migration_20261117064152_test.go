@@ -272,8 +272,9 @@ func TestTheRollForwardMarksUncountedEachIssueTheEarlierReleaseMoved(t *testing.
 	s.entry("LEGION-203", "tester")
 	s.wayBack()
 	// A re-admission raises the tree's run beside the generation on the schema this test migrates
-	// to (tree_generation, which step_run_witness's root_generation reads), as a rerun of the whole
-	// tree writes it (record.Postgres.ClearTreeGeneration).
+	// to (tree_generation, which step_run_witness's root_generation reads); in this slice PutIssue
+	// writes each row's tree_generation as its generation (record.Postgres.PutIssue), for a root and
+	// a child alike.
 	s.exec(`update issues set generation = 2, tree_generation = 2 where key = 'LEGION-210'`)
 	s.exec(`update issues set linger_until = now() + interval '1 hour' where key = 'LEGION-220'`)
 	s.exec(`update issues set phase = 'testing', held_from = null where key = 'LEGION-230'`)

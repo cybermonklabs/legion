@@ -30,9 +30,10 @@
 -- finds reads 0: no start at the branch ran before this release.
 --
 -- tree_generation is the tree's run: what fences each member's idle release, its suspension and its
--- design-news credits, and the tree's architect's run. It is the root's generation on every row the
--- upgrade finds, since until now the root's generation was the tree's run, and a root's next change
--- raises the root's generation alone. Only a rerun of the whole tree raises it. Its default, 1, is
+-- design-news credits, and the tree's architect's run. The upgrade gives each row its own generation,
+-- which on a root is the tree's run, and only a root's tree_generation is read, since until now the
+-- root's generation was the tree's run, and a root's next change raises the root's generation alone.
+-- Only a rerun of the whole tree raises it. Its default, 1, is
 -- the generation a root is first recorded at, for an insert that names none: the daemon's own insert
 -- (PutIssue) always names it. design_news_current takes the item's audience, so an item told to the
 -- architect of a tree root counts while the root's tree_generation equals the item's generation, and

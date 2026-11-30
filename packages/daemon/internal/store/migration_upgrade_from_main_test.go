@@ -235,15 +235,15 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // admission pass moves into awaiting_children in the middle of its worker's phase, and a
 // pending_basis_seed and a reparent_seed for each read of a root's design-gate basis and of a
 // re-parented root (20261122154643). The upgrade applies this branch's kind lists with the merge
-// holds change (20261126110259), the state events (20261126163320), the run retros
-// (20261126164240) and then the removal of the merge holds (20261129041016) over those rows, and
-// `ADD CONSTRAINT … CHECK` validates the rows the table holds, so a list that left any of the eight
-// kinds out would fail Migrate (SQLSTATE 23514) and leave the daemon unable to boot. After the
-// upgrade the outbox refuses a merge_holds_changed row, the kind 20261126110259 adds: the removal's
-// list, which leaves it out, is the last word of the check. The negative controls are each of the
-// eight kinds taken out of any of the four lists, where the Migrate below then fails on that
-// pending row, and merge_holds_changed put back in the last one, where the row queued after the
-// upgrade is taken.
+// holds change (20261126110259), the state events (20261126163320), the run retros (20261126164240),
+// the removal of the merge holds (20261129041016) and then the done-by-checks migration
+// (20261130081101) over those rows, and `ADD CONSTRAINT … CHECK` validates the rows the table holds,
+// so a list that left any of the eight kinds out would fail Migrate (SQLSTATE 23514) and leave the
+// daemon unable to boot. After the upgrade the outbox refuses a merge_holds_changed row, the kind
+// 20261126110259 adds: the done-by-checks list, which leaves it out, is the last word of the check.
+// The negative controls are each of the eight kinds taken out of any of the five lists, where the
+// Migrate below then fails on that pending row, and merge_holds_changed put back in 20261130081101's
+// list, where the row queued after the upgrade is taken.
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

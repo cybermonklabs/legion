@@ -1204,6 +1204,10 @@ func TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan(t *testing.
 	for _, lane := range record.OutboxLanes() {
 		kinds = append(kinds, record.LaneKinds(lane)...)
 	}
+	// close_read and close_wait_publish are on no lane of record.OutboxLanes, so the lanes above leave
+	// them out. Add them so each case checks that the list it ends at admits them: the done-by-checks
+	// migration's list, the last word of the check, names both.
+	kinds = append(kinds, "close_read", "close_wait_publish")
 	insert := "insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ($1, 'LEGION-208', '{}', 0, now(), '')"
 	for _, tc := range []struct {
 		name  string
