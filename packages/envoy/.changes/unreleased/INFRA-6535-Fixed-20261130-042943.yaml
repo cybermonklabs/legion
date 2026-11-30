@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+    A pull request of a repository whose name GitHub spells with capitals keeps one head row. Its
+    events name the repository as GitHub spells it (`Acme/Widgets`) and a result's read of GitHub
+    names it as Dispatch stores the issue's repository (`acme/widgets`); each write now lands on
+    the row stored under the name in any letter case, and migration `20261130035126` merges the
+    pairs stored before into one row. A merged pull request stored under GitHub's spelling of the
+    deploy repository now gets its `issue.deployed`, waits on the timeline until a run ships it, and
+    is in its day's windows: each of those reads compares the deploy repository's name in any
+    letter case.
+time: 2026-11-30T04:29:43.000000000Z
+custom:
+    Issue: INFRA-6535

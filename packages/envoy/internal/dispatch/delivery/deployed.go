@@ -84,11 +84,13 @@ func (a *Attributor) RecordDeployedEvents(ctx context.Context, pool *store.Pool,
 // that the statement attributes to an issue (attributedIssues), the issue the timeline shows. A
 // pull request of nobody, and one whose issue is not known, records no event.
 func (a *Attributor) listUnrecordedShipped(ctx context.Context, pool *store.Pool, deployRepo string, production Production) ([]shippedPullRequest, error) {
+	// The row keeps GitHub's spelling of the repository (Acme/Widgets) and the settings store the
+	// deploy repository in lower case, so the two compare in any letter case (INFRA-6535).
 	rows, err := pool.Query(ctx, `
 		select pr.repo, pr.number, pr.issue_key, ship.run_id, ship.completed_at
 		from delivery_pull_requests pr
 		`+shippingRunJoin("$1", "$2", "$3")+`
-		where pr.repo = $1 and pr.merged_at is not null
+		where lower(pr.repo) = lower($1) and pr.merged_at is not null
 			and pr.deployed_event_at is null and ship.run_id is not null
 		order by pr.merged_at, (pr.repo || '#' || pr.number) collate "C"
 	`, deployRepo, production.JobNames, production.ApplyStep)

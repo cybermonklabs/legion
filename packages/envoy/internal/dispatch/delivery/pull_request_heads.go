@@ -333,7 +333,7 @@ func freeTexts(texts PullRequestTexts) PullRequestTexts {
 // have, also refused before any statement: nothing was written either, and no attempt with the
 // same key gets past it.
 func (a *Attributor) UpsertPullRequestHead(ctx context.Context, pool *store.Pool, head PullRequestHead) error {
-	_, err := a.upsertHead(ctx, pool, head)
+	_, err := a.upsertHeadUnderCanonicalName(ctx, pool, head, head.Repo)
 	return err
 }
 
@@ -552,11 +552,15 @@ func (a *Attributor) upsertHeadRow(ctx context.Context, db refs.Execer, head Pul
 
 // upsertHeadUnderCanonicalName is the one writer of a head row and its texts. It writes head,
 // which every caller has already keyed by the canonical name of its repository
-// (Attributor.canonical), and drops the row the same pull request is stored under as storedUnder
-// when that is another name. GitHub answers a read only under the canonical name — the App
-// answers 404 for the old name's installation — so no read can refresh a row keyed under an old
-// name, and every reader reads such a row under the canonical name (refs.CanonicalRepoSQL). So
-// one pull request keeps one row.
+// (Attributor.canonical), onto the row of the same pull request stored under that name in any
+// letter case (headKey), and drops the row the same pull request is stored under as storedUnder
+// when that is another name, in any way, its letter case included. GitHub answers a read only
+// under the canonical name — the App answers 404 for the old name's installation — so no read can
+// refresh a row keyed under an old name, and every reader reads such a row under the canonical
+// name (refs.CanonicalRepoSQL). GitHub's events keep the capitals of a repository's name and
+// Dispatch keeps an issue's repository in lower case, so two writers of one pull request are given
+// two spellings, and each writes onto the row stored (INFRA-6535). So one pull request keeps one
+// row.
 //
 // Where both rows exist, because the pull request arrived under both names, the canonical row
 // wins and the old row goes: the write above lands on the canonical row and its own event-time
@@ -570,11 +574,19 @@ func (a *Attributor) upsertHeadRow(ctx context.Context, db refs.Execer, head Pul
 // canonical row reads the old row's issue as its fallback before the delete. It answers whether
 // the write of the canonical row applied (upsertHead).
 func (a *Attributor) upsertHeadUnderCanonicalName(ctx context.Context, db refs.Pool, head PullRequestHead, storedUnder string) (bool, error) {
+	if err := checkPullRequestKey(head.Repo, head.Number); err != nil {
+		return false, err
+	}
+	key, err := headKey(ctx, db, head.Repo, head.Number)
+	if err != nil {
+		return false, err
+	}
+	head.Repo = key
 	applied, err := a.upsertHead(ctx, db, head)
 	if err != nil {
 		return false, err
 	}
-	if strings.EqualFold(storedUnder, head.Repo) {
+	if storedUnder == head.Repo {
 		return applied, nil
 	}
 	if _, err := db.Exec(ctx, `
@@ -583,6 +595,23 @@ func (a *Attributor) upsertHeadUnderCanonicalName(ctx context.Context, db refs.P
 		return false, fmt.Errorf("drop the head of %s#%d, now %s#%d: %w", storedUnder, head.Number, head.Repo, head.Number, err)
 	}
 	return applied, nil
+}
+
+// headKey is the name the head row of repo's pull request number is stored under: of the rows of
+// that pull request whose name is repo in any letter case, the one a read of GitHub wrote last,
+// else the one of GitHub's later update time, else the name first in byte order, which is the row
+// migration 20261130035126 kept of each pair; and repo itself where none is stored.
+func headKey(ctx context.Context, q refs.Queryer, repo string, number int) (string, error) {
+	var key string
+	if err := q.QueryRow(ctx, `
+		select coalesce((
+			select h.repo from pull_request_heads h where h.number = $2 and lower(h.repo) = lower($1)
+			order by h.github_read_at desc nulls last, h.event_at desc nulls last, h.repo collate "C"
+			limit 1), $1::text)
+	`, repo, number).Scan(&key); err != nil {
+		return "", fmt.Errorf("%w: read the name the head of %s#%d is stored under: %w", ErrHeadNotStored, repo, number, err)
+	}
+	return key, nil
 }
 
 // HeadAttributedTo reports whether sha is the head of a pull request attributed to issueKey that
@@ -1060,10 +1089,23 @@ type FetchedFacts struct {
 // read the request's answers, where each statement runs in a transaction that holds the request's
 // writes and is rolled back, and each write is kept for the request (facts, HeadAnswers). Its read
 // of the commit messages from GitHub is made outside any transaction.
+//
+// canonical is first taken as the name the pull request's row is stored under in any letter case
+// (headKey), the row the write lands on, so the reuse of the stored messages, the statement's
+// answer and the stamp read that row and not a second spelling's.
 func (a *Attributor) storePullRequestFacts(
 	ctx context.Context, f facts, client *githubapp.Client, token, canonical, storedUnder string,
 	payload pullRequestPayload, checkedAt *time.Time, read readStart, stampIncomplete, bounded bool,
 ) (*PullRequestTexts, error) {
+	if checkPullRequestKey(canonical, payload.Number) == nil {
+		if err := f.read(ctx, func(q refs.Pool) error {
+			var err error
+			canonical, err = headKey(ctx, q, canonical, payload.Number)
+			return err
+		}); err != nil {
+			return nil, err
+		}
+	}
 	texts := textsOf(payload)
 	if !ownHead(canonical, *texts) {
 		texts.CommitMessages, texts.MessagesRead = []string{}, true
@@ -1703,7 +1745,9 @@ type headRead struct {
 // GitHub's answer about the change an event of updatedAt reports, so that reading the pull request
 // again would teach nothing: the row is GitHub's answer to a read (github_read_at), and GitHub's
 // own updated_at on it is a later second than the event's, so GitHub gave it after the event's
-// change. An answer of the event's own second covers nothing: GitHub's updated_at is whole
+// change. The row is the one the write would land on, under repoFull in any letter case (headKey):
+// an event names the repository in GitHub's spelling, and the row may be stored in another. An
+// answer of the event's own second covers nothing: GitHub's updated_at is whole
 // seconds, and that answer may be one GitHub gave before the event's change. A row no read of
 // GitHub wrote covers nothing, whatever time it holds: a release before this one
 // stored an envelope's updated_at, which a caller sets, and one an hour ahead would otherwise
@@ -1714,7 +1758,9 @@ func headReadCovers(ctx context.Context, pool *store.Pool, repoFull string, numb
 	if err := pool.QueryRow(ctx, `
 		select coalesce((
 			select github_read_at is not null and event_at is not null and $3 < event_at
-			from pull_request_heads where repo = $1 and number = $2
+			from pull_request_heads where number = $2 and lower(repo) = lower($1)
+			order by github_read_at desc nulls last, event_at desc nulls last, repo collate "C"
+			limit 1
 		), false)
 	`, repoFull, number, updatedAt).Scan(&covered); err != nil {
 		return false, fmt.Errorf("read the stored head of %s#%d: %w", repoFull, number, err)

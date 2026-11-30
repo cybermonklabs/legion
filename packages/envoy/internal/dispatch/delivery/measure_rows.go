@@ -657,7 +657,7 @@ func listPullRequestsInWindows(ctx context.Context, q Querier, from, to []time.T
 		cross join lateral (
 			select `+PullRequestColumns+`
 			from delivery_pull_requests
-			where merged_at >= d.from_at and merged_at < d.to_at and ($4 = '' or repo = $4)
+			where merged_at >= d.from_at and merged_at < d.to_at and ($4 = '' or lower(repo) = lower($4))
 			limit $3
 		) p
 		order by d.i, p.merged_at, (p.repo || '#' || p.number) collate "C"

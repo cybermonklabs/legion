@@ -402,7 +402,7 @@ var pullRequestsWaitingAtQuery = `
 		select ` + PullRequestColumns + `, ship.run_id, ship.completed_at
 		from delivery_pull_requests pr
 		` + shippingRunJoin("$1", "$2", "$5") + `
-		where pr.repo = $1 and pr.merged_at < $3 and pr.merged_at >= coalesce((
+		where lower(pr.repo) = lower($1) and pr.merged_at < $3 and pr.merged_at >= coalesce((
 			` + latestShipBefore("$1", "$2", "$5", "$3") + `
 		), '-infinity')
 		order by pr.merged_at, (pr.repo || '#' || pr.number) collate "C"
@@ -1339,7 +1339,7 @@ func (a *Attributor) listRepoPullRequestsInWindow(ctx context.Context, q Querier
 	rows, err := q.Query(ctx, `
 		select `+PullRequestColumns+`
 		from delivery_pull_requests
-		where repo = $1 and merged_at >= $2 and merged_at < $3
+		where lower(repo) = lower($1) and merged_at >= $2 and merged_at < $3
 		order by merged_at, (repo || '#' || number) collate "C"
 		limit $4
 	`, repo, from, to, maxPullRequestsPerWindow)
