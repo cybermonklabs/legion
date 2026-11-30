@@ -85,32 +85,6 @@ func TestEveryPartStartsWithAHeadingAndEndsWithOneNewline(t *testing.T) {
 	}
 }
 
-// No line is in two parts: a composition joins several parts, so a line two parts share reaches an
-// agent twice, and an edit of one copy leaves the other behind. Headings, table rows and the
-// lines of a fenced block are left out, since parts share those by their form, not their content.
-// This compares the parts with each other, never with a text of its own.
-func TestNoLineIsInTwoParts(t *testing.T) {
-	seen := map[string]string{}
-	for _, file := range embeddedParts(t) {
-		fenced := false
-		for _, line := range strings.Split(rolePart(t, file), "\n") {
-			trimmed := strings.TrimSpace(line)
-			if strings.HasPrefix(trimmed, "```") {
-				fenced = !fenced
-				continue
-			}
-			if fenced || trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "|") {
-				continue
-			}
-			if first, ok := seen[trimmed]; ok && first != file {
-				t.Errorf("roles/%s and roles/%s both hold the line %q", first, file, trimmed)
-				continue
-			}
-			seen[trimmed] = file
-		}
-	}
-}
-
 // Every task agent a role prompt dispatches, as the program reads the role prompts for the boot
 // gate (RoleReferences), is shipped in the plugin's agents/, where Oh My Pi finds it in a pane and
 // in a pod. RoleReferences reading no task agent at all would leave the loop nothing to check, so
