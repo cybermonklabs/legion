@@ -152,17 +152,21 @@ type releaseStopped struct {
 // member (admit's returnOwedMembers, through startMidPhaseMembers) — as the resume by rule leaves
 // those.
 //
-// Each claim gets one start, and none when a queued start already covers it: for a claim of an
-// issue in the workflow a start StartFor reads as covering it, the start of a phase owner behind
-// the entry its phases row names that admission's first pass wrote, the cutover's repair of a
-// merger, a start the release held in the outbox; and for one of an issue taken out a start of the
-// same look, of the same retro, or of a retro's wake of the architect (retroWakeQueued), which the
-// release held. Whichever start a claim of an issue in the workflow has, the claim is still
-// started once the issue has left the phase or the entry that start names, by the start put in
-// that start's place (record.ReleaseStoppedStart). A claim that is both a look's role and a
-// retro's agent (`production_check: implementer`) gets the look's start alone, and its resume
-// sends the task it kept, whichever that is. What a start carries is the work the record owes the
-// role, and nothing else:
+// Each claim gets one start, two for a claim that is both a look's role and a retro's agent
+// (below), and none when a queued start already covers it: for a claim of an issue in the
+// workflow a start StartFor reads as covering it, the start of a phase owner behind the entry its
+// phases row names that admission's first pass wrote, the cutover's repair of a merger, a start
+// the release held in the outbox; and for one of an issue taken out a start of the same look, of
+// the same retro, or of a retro's wake of the architect (retroWakeQueued), which the release held.
+// Whichever start a claim of an issue in the workflow has, the claim is still started once the
+// issue has left the phase or the entry that start names, by the start put in that start's place
+// (record.ReleaseStoppedStart). A claim that is both a look's role and a retro's agent
+// (`production_check: implementer`) gets the look's start and the retro's, each unless a start of
+// its own is queued: with the look's alone the claim would stay stopped where the look ends before
+// that start runs, since the outbox then finishes it unrun (its checkLookHolds) and nothing else
+// starts the retro's agent. Neither carries a task, so the one that runs second finds the claim no
+// longer stopped and gives it nothing, and the claim's resume sends the task it kept, whichever
+// that is. What a start carries is the work the record owes the role, and nothing else:
 //
 //   - A phase owner behind that entry is sent the work of that entry at that entry
 //     (sendOwedEntry, with the ruleResume mark), as the resume by rule sends it.
@@ -263,6 +267,11 @@ func (e *Engine) startReleaseStopped(ctx context.Context, tx pgx.Tx, owners phas
 		}
 		start := e.startStoppedClaim
 		switch out := stopped.out; {
+		case out.Look != nil && out.RetroRun != 0:
+			if err := e.startStoppedLook(ctx, tx, stopped, run); err != nil {
+				return err
+			}
+			start = e.startStoppedRetro
 		case out.Look != nil:
 			start = e.startStoppedLook
 		case out.RetroRun != 0:
@@ -279,7 +288,8 @@ func (e *Engine) startReleaseStopped(ctx context.Context, tx pgx.Tx, owners phas
 
 // OutOfWorkflowStart is the start the daemon's boot gives a claim the project release stopped of
 // an issue the workflow has taken out (startReleaseStopped), as OutOfWorkflowStartOf answers it:
-// one of its three at most, and none for a claim the boot leaves as the release stopped it.
+// one of its three, the look's and the retro's together for a claim that is both the look's role
+// and the retro's agent, and none for a claim the boot leaves as the release stopped it.
 type OutOfWorkflowStart struct {
 	// Look is the issue's open production check whose open look the claim's role works
 	// (record.ProductionCheck.Role), nil for none.
@@ -299,13 +309,15 @@ func (s OutOfWorkflowStart) Starts() bool { return s.Look != nil || s.RetroRun !
 // out (not record.InWorkflow), the daemon's boot starts again after the project release stopped
 // them, and with what start: token's claim of role is started, at now, where that issue still runs
 // it. That is the role of the issue's open production check while its look is open, which the
-// release stopped mid-look (record.ProductionCheck.Role); else the agent of the issue's open retro
-// after its close, or the architect of a tree root while the tree takes a retro's wake, the claims
+// release stopped mid-look (record.ProductionCheck.Role), and the agent of the issue's open retro
+// after its close or the architect of a tree root while the tree takes a retro's wake, the claims
 // a retro after a close holds a pod for, read by that one rule (RetroWakeOf). A claim that is both
-// the look's role and the retro's agent (`production_check: implementer`) is answered the look.
-// Every other claim of such an issue is its close's to stop, and the boot leaves it stopped. It is
-// the one rule the boot's start (startReleaseStopped), the wait of a delivery for such a claim
-// (internal/daemon's bootStartComing) and the release's line of each claim it stops
+// the look's role and the retro's agent (`production_check: implementer`) is answered both, since
+// the look's start alone would leave it stopped where the look ends before that start runs
+// (startReleaseStopped). The look's role is never the architect, so it is answered no retro's
+// wake. Every other claim of such an issue is its close's to stop, and the boot leaves it stopped.
+// It is the one rule the boot's start (startReleaseStopped), the wait of a delivery for such a
+// claim (internal/daemon's bootStartComing) and the release's line of each claim it stops
 // (internal/daemon's bootLeaves) read, so they apply the same test, each at its own moment.
 func OutOfWorkflowStartOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, role claim.Role,
 	now time.Time) (OutOfWorkflowStart, error) {
@@ -314,7 +326,11 @@ func OutOfWorkflowStartOf(ctx context.Context, records record.Store, tx pgx.Tx, 
 		return OutOfWorkflowStart{}, err
 	}
 	if check != nil && check.Open() && check.LookOpen && check.Role == role {
-		return OutOfWorkflowStart{Look: check}, nil
+		run, _, err := RetroWakeOf(ctx, records, tx, issue, token, now)
+		if err != nil {
+			return OutOfWorkflowStart{}, err
+		}
+		return OutOfWorkflowStart{Look: check, RetroRun: run}, nil
 	}
 	run, architect, err := RetroWakeOf(ctx, records, tx, issue, token, now)
 	return OutOfWorkflowStart{RetroRun: run, RetroWake: architect}, err

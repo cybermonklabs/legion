@@ -10797,6 +10797,8 @@ The boot then starts each claim the release stopped, once, at the daemon's wake 
 
 - the agent of an issue's open retro after its close gets that retro's start again, with no new task: the retro's task it kept is sent on the resume where no turn had taken that task before the release or where the release cut the turn that held it, and a task a turn took and ended is not sent again;
 
+- a claim that is both the role of an open production-check look and the agent of its issue's open retro after its close gets both of those starts, each unless one of its own is already queued, so it is still started where the look ends before the look's start runs; whichever start runs second finds the claim already started and gives it nothing;
+
 - the architect of a closed tree's root, while its tree takes a retro's wake (a retro after a close in the tree is open, or the last one ended within the hour), gets that wake's start again, with no new task;
 
 - every other claim, an architect's, a sub-architect's, one of an earlier phase's role or a role of a parent waiting in `awaiting_children`, starts with no new task;

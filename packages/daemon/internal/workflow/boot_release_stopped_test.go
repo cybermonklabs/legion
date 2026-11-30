@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // seedReleaseStopped seeds the claim of role on issue, a member of LEGION-208's tree, as the
@@ -331,6 +332,71 @@ func TestTheBootStartsTheAgentOfARetroAfterACloseTheProjectReleaseStopped(t *tes
 					start)
 			}
 		})
+	}
+}
+
+// One claim can be both the role of the open look of a closed issue's production check and the
+// agent of the issue's open retro after its close (`production_check: implementer`), and the
+// project release stops it once. The next boot gives it both starts (OutOfWorkflowStartOf): the
+// look's start the release held in the outbox, whose look id the look holds (record.LookHolds),
+// stays the look's one start, and the boot writes the retro's start beside it, naming the retro's
+// run and no phase, with no task, marked ruleResume. With the look's start alone the claim would
+// stay stopped where the look ends before that start runs, since the outbox then finishes it
+// unrun (its checkLookHolds) and nothing else starts the retro's agent. A second boot writes no
+// further start.
+func TestTheBootStartsTheRetroBesideTheHeldLookOfAClaimTheProjectReleaseStoppedThatServesBoth(t *testing.T) {
+	t.Parallel()
+	r := newRetroRig(t)
+	r.root(t, phase.Implementing)
+	r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
+	r.runTo(t, "LEGION-209", phase.Implementing)
+	r.person(t, "LEGION-209", "done")
+	deliverRetroAfterClose(t, r.pool, "LEGION-209")
+
+	lookOpened := retroOpened.Add(-time.Hour)
+	const lookID = "LOOKIDOFLEGION209LOOKTWO00"
+	seedRecord(t, r.pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutProductionCheck(t.Context(), tx, record.ProductionCheck{
+			Issue: "LEGION-209", Project: "LEGION", Tree: "LEGION-208", Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43",
+			OpenedAt: lookOpened, BoundAt: lookOpened.Add(24 * time.Hour), Role: claim.RoleImplementer, Looks: 2, LookOpen: true,
+			LookWakeAt: &lookOpened, LastWakeKind: wakeMerge, LastWakeDetail: "merge-43", LastWakeAt: &lookOpened,
+			LookID: lookID, LookIDLook: 2, LookIDOpenedAt: lookOpened,
+		})
+	})
+	held := record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, CheckLook: 2,
+		CheckOpenedAt: lookOpened, LookID: lookID, Task: "Production check of LEGION-209."}
+	seedRecord(t, r.pool, func(tx pgx.Tx) error {
+		row, err := record.NewOutboxRow("LEGION-209", held, time.Now())
+		if err != nil {
+			return err
+		}
+		return record.NewStore().Enqueue(t.Context(), tx, row)
+	})
+	if look := (supervise.CheckLook{Look: held.CheckLook, OpenedAt: held.CheckOpenedAt}); !record.LookHolds(issueRecord(t, r.pool, "LEGION-209"),
+		productionCheck(t, r.pool, "LEGION-209"), look, held.LookID) {
+		t.Fatalf("the held start of the look %+v does not hold against the closed issue's check, want one the outbox's fence lets run", held)
+	}
+	seedRunClaim(t, r.pool, "LEGION-209", claim.RoleImplementer, 3, "suspended", "project_release", "ses-implementer")
+
+	mark := r.mark(t)
+	r.apply("boot:LEGION:1", intake.DaemonBooted{Boot: 1})
+	starts := startsSince(t, r.pool, "LEGION-209", mark)
+	if len(starts) != 1 {
+		t.Fatalf("the boot's starts of the claim of both the look and the retro = %+v, want exactly one, the retro's", starts)
+	}
+	if start := starts[0]; start.Role != claim.RoleImplementer || start.RetroRun != 3 || !start.RuleResume || start.Task != "" ||
+		start.Phase != "" || start.Entry != 0 || start.CheckLook != 0 || start.LookID != "" || start.RetroWake || start.WakeKind != "" ||
+		start.NeedsSlot || start.Generation != 3 || start.Tree != "LEGION-208" {
+		t.Fatalf("the boot's start of the claim of both the look and the retro = %+v, want the implementer's of run 3 at generation 3 of LEGION-208, marked ruleResume, with no task, phase, entry, look, wake or slot",
+			start)
+	}
+	if looks := checkStartsOf(supervisesSince(t, r.pool, "LEGION-209", 0)); len(looks) != 1 || looks[0].Task != held.Task || looks[0].RuleResume {
+		t.Fatalf("the look's starts after the boot = %+v, want the one the release held and no second", looks)
+	}
+
+	r.apply("boot:LEGION:2", intake.DaemonBooted{Boot: 2})
+	if again := startsSince(t, r.pool, "LEGION-209", mark); len(again) != 1 {
+		t.Fatalf("the starts of the claim after a second boot = %+v, want the first boot's one start and no other", again)
 	}
 }
 
