@@ -130,6 +130,13 @@ jobs:
       - name: Check the text packages/daemon pins
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/text-daemon.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./internal/textcheck/
         working-directory: packages/daemon
+      # The tools module's unit tests (tools/, the quality report's command and its packages): its
+      # own workspace, tools/go.work, so it runs from inside that directory. Its tests that need a
+      # real linter skip here, since no step sets QUALITY_REQUIRE_TOOLS; the report's own run in
+      # the lint job reads the real tools on every pull request.
+      - name: Test the tools module
+        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/tools.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./...
+        working-directory: tools
       # The tests of the API's static source checks read the module's source and
       # open no database, so they run here rather than in the job that carries Postgres for that
       # package. They sit in the package they guard, beside its Postgres-backed tests, so this

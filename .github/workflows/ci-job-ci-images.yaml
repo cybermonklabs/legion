@@ -58,8 +58,8 @@ jobs:
 
       # why: .github/ci-budgets.md#the-ci-images-jobs-ceiling-and-the-tool-copy
       - name: Copy every image the package does not hold (part 3 of 3)
-        # 5 x 2160 = 10800 s -> 181 min.
-        timeout-minutes: 181
+        # 6 x 2160 = 12960 s -> 217 min.
+        timeout-minutes: 217
         run: .github/scripts/mirror-ci-images.sh 3
 
       # Its own retry arithmetic, which is the script's: the package mode of
@@ -69,17 +69,17 @@ jobs:
       # 30 s an attempt - `urlopen(timeout=30)`, which bounds each blocking socket operation
       # rather than the attempt as a whole, so a resolution that hangs is outside it - is
       # 5 x 30 + 150 = 300 s. One manifest HEAD per row of
-      # .github/ci-images.yaml carries the same bound, 300 s each, and that file holds 20
-      # rows: 6000 s. The `crane config` that reads a `built` row's recipe label is bounded at
+      # .github/ci-images.yaml carries the same bound, 300 s each, and that file holds 21
+      # rows: 6300 s. The `crane config` that reads a `built` row's recipe label is bounded at
       # 120 s an attempt, 5 x 120 + 150 = 750 s, and runs for each `built` row the package
-      # holds, of which that file has one. 300 + 6000 + 750 = 7050 s -> 118 min, and the row
+      # holds, of which that file has one. 300 + 6300 + 750 = 7350 s -> 123 min, and the row
       # count is what moves it: this limit read 88 minutes for 14 rows until the merge of main at
       # c55680e2, whose #5863 added the twentieth row, and the rows main added between had not
       # moved it.
       # Why no check prices this step, so this budget and the job's ceiling are held by hand:
       # .github/ci-budgets.md, "The ci-images job's ceiling and the tool copy".
       - name: Check the package holds every row of .github/ci-images.yaml
-        timeout-minutes: 118
+        timeout-minutes: 123
         run: .github/scripts/check-ci-images.sh package
 
       # why: .github/ci-budgets.md#the-ci-images-jobs-ceiling-and-the-tool-copy

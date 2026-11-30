@@ -26,7 +26,7 @@
 #   HEAD_SHA           the commit the check is for: a pull request's head (not the merge commit a
 #                      pull_request run checks out, which no ruleset reads) or the pushed commit.
 #   CHECK_NAME         the check's name, exactly as the ruleset requires it.
-#   CONCLUSION         success or failure.
+#   CONCLUSION         success, neutral or failure (neutral: the quality report's PARTIAL rows).
 #   TITLE              one line, shown beside the check.
 #   SUMMARY_FILE       a file whose text is the check's summary (markdown), cut to GitHub's limit.
 #   DETAILS_URL        where the check links: the job that decided it.
@@ -64,9 +64,9 @@ for input in GH_TOKEN GITHUB_REPOSITORY HEAD_SHA CHECK_NAME CONCLUSION TITLE SUM
   fi
 done
 case $CONCLUSION in
-  success | failure) ;;
+  success | neutral | failure) ;;
   *)
-    echo "::error::post-check-run.sh posts success or failure, not '$CONCLUSION'" >&2
+    echo "::error::post-check-run.sh posts success, neutral or failure, not '$CONCLUSION'" >&2
     exit 1
     ;;
 esac

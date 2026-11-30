@@ -6,7 +6,8 @@
 # must say what ci.yaml and the workflows its jobs call say, a claimed go command the check does
 # not reduce (another form, a
 # step that is more than the go line, a shell, a container, a BASH_ENV) counts as reading every
-# Go file of the repository and every file under a Go module's directory, a step off its exact
+# Go file of the repository and every file under a Go module's directory, but for a module with
+# its own go.work that it neither runs in nor names and no other go.work uses, a step off its exact
 # entry's pinned script or directory is refused naming the first line that differs, or both
 # directories, and on a -run or -skip list each test one side names and the other lacks, a step
 # an exact entry pins under an env, shell, container or job that could move it is refused naming
@@ -7034,6 +7035,110 @@ check "and the package's source is" "$(selects app mod/lib/sub/sub.go)"
 first=$generated
 run_generate "$root"
 check "a second run writes the same text" "$(is "$generated" "$first")"
+
+# A module with its own go.work (tools/ here, beside the module mod/ that the root go.work uses)
+# is read only by a go command run in its workspace, so a command this check does not reduce
+# reads it only when the command runs in it or names it, or another go.work uses it.
+# own_workspace_tree <root> <the Run's directory>: tools/ with its go.mod, go.work and a package,
+# a notes.txt under each module that no go command lists (so only the fallback can select it), a
+# Go file at mod/'s root, and the app gate's one Run testing ./... in that directory.
+own_workspace_tree() {
+  local root=$1 dir=$2
+  mkdir -p "$root/tools"
+  printf 'module example.com/tools\n\ngo 1.21\n' > "$root/tools/go.mod"
+  printf 'go 1.21\n\nuse .\n' > "$root/tools/go.work"
+  printf 'package tools\n' > "$root/tools/a.go"
+  echo 'notes' > "$root/tools/notes.txt"
+  printf 'package m\n' > "$root/mod/a.go"
+  echo 'notes' > "$root/mod/notes.txt"
+  cat > "$root/.github/ci-gates/app.py" <<PY
+GATE = gate("app", "app", runs=[
+    run("$dir", ["./..."], at("app", "Test the app") + ": go test ./...", step="Test the app", text="go test ./..."),
+], reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition")])
+PY
+}
+# computed_app: true when the generation computed the app filter, rather than writing a file whose
+# every filter is '**' (fallen open, or forced) and so selects every path, tools/ included.
+computed_app() { [ -n "$(filter_of app)" ] && [ "$(filter_of app)" != '**' ] && echo true || echo false; }
+
+echo "case: an unreduced go command outside an own-workspace module leaves it out of the filter"
+root=$(fixture own-workspace-outside)
+own_workspace_tree "$root" mod
+replace "$root/.github/workflows/ci.yaml" "run: go test ./cmd/app ./lib" "run: go test ./... | tee out"
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+check "widens the filter, naming the module it leaves out" \
+  "$(contains "$out" "^report: app: [0-9]* files (filter app); every Go file and every file under a Go module's directory, since job app step \"Test the app\" runs \`go test ./... | tee out\`, which this check does not reduce (it has \`|\`), reading nothing under tools (a module with its own go.work that the command neither runs in nor names)$")"
+run_generate "$root"
+check "the generation exits 0" "$(is "$status" 0)"
+check "the filter does not select the module's Go file" "$(is "$(selects app tools/a.go)" false)"
+check "nor its go.mod" "$(is "$(selects app tools/go.mod)" false)"
+check "nor its go.work" "$(is "$(selects app tools/go.work)" false)"
+check "nor a file under it that only the fallback would hold" "$(is "$(selects app tools/notes.txt)" false)"
+check "and still selects a Go file of the module the command runs in" "$(selects app mod/a.go)"
+check "and a file under that module that only the fallback holds" "$(selects app mod/notes.txt)"
+printf 'go 1.21\n\nuse (\n\t./mod\n\t./tools\n)\n' > "$root/go.work"
+run_generate "$root"
+check "the generation computes the filter" "$(computed_app)"
+check "once the root go.work uses the module too, the filter selects what is under it" "$(selects app tools/notes.txt)"
+
+echo "case: an unreduced command that names the module keeps it"
+root=$(fixture own-workspace-named)
+own_workspace_tree "$root" mod
+replace "$root/.github/workflows/ci.yaml" "run: go test ./cmd/app ./lib" "run: cd ../tools && go test ./..."
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+run_generate "$root"
+check "the generation computes the filter" "$(computed_app)"
+check "the filter selects the module's Go file" "$(selects app tools/a.go)"
+check "and a file under it that only the fallback holds" "$(selects app tools/notes.txt)"
+replace "$root/.github/workflows/ci.yaml" "run: cd ../tools && go test ./..." $'run: |\n          cd ../tools\n          go test ./...'
+run_generate "$root"
+check "the generation computes the filter" "$(computed_app)"
+check "and so it does where the cd is a line of its own before the go command" "$(selects app tools/notes.txt)"
+replace "$root/.github/workflows/ci.yaml" $'run: |\n          cd ../tools\n          go test ./...\n        working-directory: mod' \
+  $'run: cd "$TOOLS_DIR" && go test ./...\n        working-directory: mod\n        env:\n          TOOLS_DIR: ../tools'
+run_generate "$root"
+check "the generation computes the filter" "$(computed_app)"
+check "and where the step's env names it" "$(selects app tools/notes.txt)"
+
+echo "case: an unreduced command run inside the module keeps it"
+root=$(fixture own-workspace-inside)
+own_workspace_tree "$root" tools
+replace "$root/.github/workflows/ci.yaml" "run: go test ./cmd/app ./lib" "run: go test ./... | tee out"
+replace "$root/.github/workflows/ci.yaml" "        working-directory: mod" "        working-directory: tools"
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+run_generate "$root"
+check "the generation computes the filter" "$(computed_app)"
+check "the filter selects a file under the module that only the fallback holds" "$(selects app tools/notes.txt)"
+own_workspace_tree "$root" mod
+run_generate "$root"
+check "the generation computes the filter" "$(computed_app)"
+check "and so it does where the step runs in the module and its Run names another directory" "$(selects app tools/notes.txt)"
+
+echo "case: a hand glob whose but leaves out an own-workspace module stays as written"
+root=$(fixture own-workspace-hand-glob)
+own_workspace_tree "$root" mod
+printf 'package tools\n' > "$root/tools/b.go"
+cat > "$root/.github/ci-gates/app.py" <<'PY'
+GATE = gate("app", "app", runs=[
+    run("mod", ["./..."], at("app", "Test the app") + ": go test ./...", step="Test the app", text="go test ./..."),
+], reads=[
+    Read(".github/workflows/ci.yaml", "a job reads its own definition"),
+    Read("**/*.go", "every Go file but the tools module's", but=("**/*_test.go", "tools/**")),
+    Read("tools/a.go", "the one Go file of the tools module this job reads"),
+])
+PY
+replace "$root/.github/workflows/ci.yaml" "run: go test ./cmd/app ./lib" "run: go test ./..."
+run_generate "$root"
+check "the generation computes the filter" "$(computed_app)"
+check "carries the glob as written" "$(contains "$(filter_of app)" '^\*\*/\*\.go$')"
+check "  so it selects a Go file a change adds anywhere else" "$(selects app other/new.go)"
+check "keeps out the module's file no read names, by its path" "$(contains "$(filter_of app)" '^!tools/b\.go$')"
+check "  so the filter does not select it" "$(is "$(selects app tools/b.go)" false)"
+check "and still selects the module's file another read names" "$(selects app tools/a.go)"
+check "and a Go file of the module the command runs in" "$(selects app mod/a.go)"
 
 echo "case: a mode this check does not have"
 root=$(fixture generated-mode)

@@ -174,12 +174,12 @@ THE IMAGE COPY (`.github/scripts/mirror-ci-images.sh`).
 Each copied row of `.github/ci-images.yaml` costs: its unretried initial `crane digest`, bounded at 60 s (`timeout 60`), because go-containerregistry's default transport sets dial and TLS-handshake timeouts with no response-header timeout; `crane copy` at `5 x 300 + 150 = 1650 s`; and the read-back `crane digest` at `5 x 60 + 150 = 450 s` — `60 + 1650 + 450 = 2160 s` per copied row.
 A `built` row counts in the split and costs 0 s, because this script copies nothing and reads no registry for it.
 Each tagged `library/golang` row adds one `crane config` ladder of `5 x 60 + 150 = 450 s`, read in either the held branch or the copied branch, never both.
-At this head `.github/ci-images.yaml` holds 20 rows (19 copied, 1 built, and 1 tagged `library/golang` row).
-One step for all 20 would wait, cold, for `19 x 2160 + 450 = 41490 s`, past the 360-minute hosted-job limit.
-In three parts (`ceil(20 / 3) = 7`):
+At this head `.github/ci-images.yaml` holds 21 rows (20 copied, 1 built, and 1 tagged `library/golang` row).
+One step for all 21 would wait, cold, for `20 x 2160 + 450 = 43650 s`, past the 360-minute hosted-job limit.
+In three parts (`ceil(21 / 3) = 7`):
 part 1 takes 7 copied rows (`7 x 2160 = 15120 s`, a whole 252 min -> 253 min);
 part 2 takes 7 copied rows, including the tagged `library/golang` row (`7 x 2160 + 450 = 15570 s` -> 260 min);
-part 3 takes 5 copied rows and 1 built row (`5 x 2160 = 10800 s`, a whole 180 min -> 181 min).
+part 3 takes 6 copied rows and 1 built row (`6 x 2160 = 12960 s`, a whole 216 min -> 217 min).
 
 THE TOOL COPY (`.github/scripts/mirror-ci-tools.sh`).
 Every request `.github/scripts/mirror-ci-tools.sh` makes rides the one ladder `.github/scripts/ci-tools.sh` holds (dispatch://INFRA-1545, R2), and each costs the ceiling `.github/scripts/ci-tools.sh` derives for that request's own bound in the block on its `--retry-max-time`
@@ -201,7 +201,7 @@ aarch64 part 1 takes 3 rows (crane-aarch64, changie-aarch64, gotestsum-aarch64),
 aarch64 part 2 takes 3 rows (mise-aarch64, jj-aarch64, elan-aarch64), `427 + 3 x 3633 = 11326 s` -> 189 min.
 
 THE JOB CEILING AND THE PACKAGE READ.
-The slowest retried step of the job is image copy part 2 at 15570 s (260 min), above image copy part 1 (15120 s), x86_64 tool copy part 1 (14959 s), the three three-row tool copy parts (11326 s each), image copy part 3 (10800 s), the package read step (7050 s), ci-ok-report (2460 s) and install-crane (1708 s).
+The slowest retried step of the job is image copy part 2 at 15570 s (260 min), above image copy part 1 (15120 s), x86_64 tool copy part 1 (14959 s), image copy part 3 (12960 s), the three three-row tool copy parts (11326 s each), the package read step (7350 s), ci-ok-report (2460 s) and install-crane (1708 s).
 The job's 1500 s are the 25 minutes it carried once the tool copy joined the image copy, above the 25 s measured maximum of its image half alone.
 The first sum in .github/ci-budgets.md#the-budgets-note is `1500 + 15570 = 17070 s`, which rounds to the job's 285 minutes (`JOB_TIMEOUT_MINUTES: 285`), above every step's retry arithmetic and rounded limit.
 Several copy steps in one job is the case that rule answers: a run in which more than one part meets a registry that answers nothing is an outage of that registry, where failing at the job's ceiling is the right end, and a part that meets a transient fault spends its own ladder and no more.

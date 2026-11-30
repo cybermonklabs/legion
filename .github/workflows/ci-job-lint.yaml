@@ -59,15 +59,17 @@ jobs:
     # That is above the notices step's
     # 1050 + 2700 = 3750 s, setup-bun's two `ci_tools_fetch` calls, 3416 s, the Go module
     # download, whose three calls are 3 x (5 x 180 + 150) = 3150 s, the changelog fragment check's
-    # one run of release-push.sh, 2700 s, the ci-ok report's 2460 s and the workspace install's,
-    # the lockfile install's and the NATS floor's module download's 1050 s each. The first sum is
+    # one run of release-push.sh, 2700 s, the ci-ok report's 2460 s, the workspace install's,
+    # the lockfile install's and the NATS floor's module download's 1050 s each, and the
+    # quality-report check's post, post-check-run.sh's one POST, 300 s. The first sum is
     # 1800 + 5400 = 7200 s. The steps before the version-path check took at most 286 s in the
     # three of ci.yaml's five merge-group runs from run 46229285590 to run 46234424303 that ran
     # it (job 141246796785), which hold neither of this job's two module download steps, so those
     # count at their 1050 s and 3150 s; the check counts at the whole minute strictly above its
     # 5400 s, 91 minutes, 5460 s, and this second sum is the larger.
-    # 286 + 1050 + 3150 + 5460 = 9946 s -> 166 min. The pull request's text is checked in the `pr-title` job now, so that job carries
-    # check-pr-text.sh's and post-check-run.sh's arithmetic.
+    # 286 + 1050 + 3150 + 5460 = 9946 s -> 166 min. The pull request's text is checked in the
+    # `pr-title` job, so that job carries check-pr-text.sh's and post-check-run.sh's arithmetic for
+    # that check.
     timeout-minutes: 166
     env:
       JOB_TIMEOUT_MINUTES: 166 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -209,10 +211,11 @@ jobs:
 
       # The skill-scenario rig's daemon-pane.go belongs to no module (it runs with `go run -overlay`
       # inside packages/daemon), so it is formatted here with the daemon, and so is the citation
-      # check's Go scanner, .github/scripts/ci_citations_code.go, which `go run` runs alone.
+      # check's Go scanner, .github/scripts/ci_citations_code.go, which `go run` runs alone. The
+      # tools module (tools/), which no other job formats, is formatted here too.
       - name: Check the Go daemon's formatting
         run: |
-          unformatted=$(gofmt -l packages/daemon packages/pi-legion/scripts/skill-scenarios/daemon-pane.go .github/scripts/ci_citations_code.go)
+          unformatted=$(gofmt -l packages/daemon packages/pi-legion/scripts/skill-scenarios/daemon-pane.go .github/scripts/ci_citations_code.go tools)
           if [ -n "$unformatted" ]; then
             echo "::error::gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:"
             echo "$unformatted"
@@ -390,6 +393,84 @@ jobs:
         env:
           STEP_TIMEOUT_MINUTES: 65 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         run: .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
+
+      # why: .github/ci-notes/ci.md#the-census-of-file-classes-and-the-shellcheck-error-gate
+      - name: Check every tracked path has a quality class
+        if: ${{ !cancelled() }}
+        run: |
+          unclassified=$(git ls-files ':(attr:!quality-class)' ':(attr:-quality-class)' ':(attr:quality-class)')
+          [ -z "$unclassified" ] || { echo "::error file=.gitattributes::these tracked paths have no quality-class value; give each a line in .gitattributes (tools/quality/internal/census/classes.go lists the classes):"; printf '%s\n' "$unclassified"; exit 1; }
+          nested=$(git ls-files ':(glob)**/.gitattributes' | grep -vx '.gitattributes' || true)
+          [ -z "$nested" ] || { echo "::error file=.gitattributes::the census lives in the root .gitattributes alone; move these files' lines there:"; printf '%s\n' "$nested"; exit 1; }
+
+      # why: .github/ci-notes/ci.md#the-census-of-file-classes-and-the-shellcheck-error-gate
+      # One ShellCheck process per file, 1 CPU each. A file of 400 KiB or more runs alone, capped
+      # at the runner's available memory less 1 GiB; the rest run 32 to a container, capped at
+      # 4 GiB each, as many at once as the available memory holds and no more than the CPUs.
+      - name: Check every shell file the change adds or edits with ShellCheck at error severity
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+          CHECK: 'for f; do shellcheck --norc --severity=error --format=gcc -- "$f" || { s=$?; [ "$s" = 1 ] || echo "::error file=$f::ShellCheck exited $s on this file"; r=1; }; done; exit "${r:-0}"'
+        run: |
+          git fetch --no-tags --depth=1 --filter=blob:none origin "$BASE"
+          [ -n "$(git ls-files ':(attr:quality-class=shell)')" ] || { echo "::error file=.gitattributes::UNKNOWN: the shell class lists no tracked file, so ShellCheck would read nothing"; exit 1; }
+          scope=(diff -z --name-only --no-renames --diff-filter=d "$BASE" HEAD); [ -z "$(git diff --name-only "$BASE" HEAD -- .gitattributes .github/workflows/ci-job-lint.yaml)" ] || scope=(ls-files -z)
+          git "${scope[@]}" -- ':(attr:quality-class=shell)' > "$RUNNER_TEMP/shell-files"; echo "ShellCheck reads $(tr -cd '\0' < "$RUNNER_TEMP/shell-files" | wc -c) shell-class files"
+          : > "$RUNNER_TEMP/alone"; : > "$RUNNER_TEMP/together"; while IFS=$'\t' read -r -d '' size f; do printf '%s\0' "$f" >> "$RUNNER_TEMP/$( [ "$size" -ge 409600 ] && echo alone || echo together )"; done < <(du -0b --files0-from="$RUNNER_TEMP/shell-files")
+          read -r jobs cap < <(awk '/^MemAvailable:/ {j = int($2 / 4194304); c = int($2 / 1048576) - 1; print (j < 1 ? 1 : j), (c < 4 ? 4 : c)}' /proc/meminfo); jobs=$(( jobs > $(nproc) ? $(nproc) : jobs ))
+          sc=(docker run --rm --cpus 1 --mount "type=bind,src=$PWD,dst=/repo" -w /repo --entrypoint sh)
+          a=0; xargs -0 -r -n 1 -a "$RUNNER_TEMP/alone" "${sc[@]}" --memory "${cap}g" --memory-swap "${cap}g" "$IMAGE" -c "$CHECK" sh || a=$?
+          xargs -0 -r -n 32 -P "$jobs" -a "$RUNNER_TEMP/together" "${sc[@]}" --memory 4g --memory-swap 4g "$IMAGE" -c "$CHECK" sh && exit "$a"
+
+      # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
+      - id: quality-build
+        name: Build the quality report
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && vars.QUALITY_REPORT != 'off' }}
+        continue-on-error: true
+        run: go -C tools/quality/cmd/quality build .
+
+      # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
+      - id: quality-report
+        name: Report each tool's findings on the base and the head
+        if: ${{ !cancelled() && steps.quality-build.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/quality/cmd/quality/quality report --out "$RUNNER_TEMP/quality" --summary "$GITHUB_STEP_SUMMARY" --job-timeout "${JOB_TIMEOUT_MINUTES}m"
+
+      - if: ${{ !cancelled() && steps.quality-report.outcome != 'skipped' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: quality-report
+          path: ${{ runner.temp }}/quality/report.json
+          retention-days: 30
+          if-no-files-found: error
+
+      # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
+      # The report writes the conclusion beside summary.md: success, neutral (a PARTIAL row and no
+      # FAILED one) or failure (a FAILED row, or a path with no class or an unknown one). A report
+      # its step limit ended wrote none, and is posted as failure.
+      - name: Post the quality-report check on the pull request's head
+        if: ${{ !cancelled() && steps.quality-report.outcome != 'skipped' && github.event.pull_request.head.repo.full_name == github.repository }}
+        continue-on-error: true
+        # 5 x 30 + 150 = 300 s -> 6 min.
+        timeout-minutes: 6
+        env:
+          STEP_TIMEOUT_MINUTES: 6 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CHECK_NAME: quality-report
+          SUMMARY_FILE: ${{ runner.temp }}/quality/summary.md
+          DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EXTERNAL_ID: quality-report:${{ github.run_id }}
+        run: |
+          CONCLUSION=$(cat "$RUNNER_TEMP/quality/conclusion" 2>/dev/null || echo failure)
+          case $CONCLUSION in success) TITLE='Report only';; neutral) TITLE='A tool did not read some changed files';; *) CONCLUSION=failure TITLE='A tool could not read its input, a path has no class, or the report did not finish';; esac
+          CONCLUSION=$CONCLUSION TITLE=$TITLE .github/scripts/post-check-run.sh
 
       - name: Keep the bun test reports
         if: always()
