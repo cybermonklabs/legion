@@ -547,11 +547,11 @@ func (s *Server) Reload(t testing.TB, config string) error {
 // reloadHeld has srv take opts with its clients held still (Reload) and returns the server's
 // refusal; the relay's waits end at end. ConfigureOptions and ReloadOptions meet over
 // natsserver.FlagSnapshot, a package-level variable of nats-server, so the reload takes flagsMu,
-// which every server start and reload in the process takes too (serverOptions). Another server's
-// reload can keep that lock for minutes (the shared server's reload of thousands of accounts),
-// longer than a test's request waits, so the clients are never held while the reload waits for
-// it: when another goroutine holds the lock once the clients are still, the reload lets them go,
-// waits for the lock while they send, and then holds them still again.
+// which every server start and reload in the process takes too (serverOptions). Any other server's
+// reload keeps that lock for as long as the reload takes, which can be longer than a test's request
+// waits, so the clients are never held while the reload waits for it: when another goroutine holds
+// the lock once the clients are still, the reload lets them go, waits for the lock while they send,
+// and then holds them still again.
 func (s *Server) reloadHeld(t testing.TB, srv *natsserver.Server, opts *natsserver.Options, end waitEnd) error {
 	t.Helper()
 	for {
