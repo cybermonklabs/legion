@@ -709,8 +709,14 @@ function CardAskHeader({
               data-ask-card-asked=""
             >
               {leads ? separator : null}
+              {/* Outside `NoTooltips` the asker's name and the time stand centred on each other:
+                  where the name wraps onto two lines, on a line of its own under the kind, the
+                  time stands beside both lines, as `main`'s card draws it (`e2e/inbox.e2e.ts`'s
+                  "an ask card's time stays with its author"). On one line both are the copy
+                  control's height, so the two alignments draw the same. Inside it the time is a
+                  value that wraps, so each stands at the top of its own first line. */}
               <span
-                className={`flex min-w-0 grow items-start gap-x-3 ${CLIPPED_START} ${tooltips ? "@max-[32rem]/ask-body:flex-wrap" : ""}`}
+                className={`flex min-w-0 grow gap-x-3 ${CLIPPED_START} ${tooltips ? "items-center @max-[32rem]/ask-body:flex-wrap" : "items-start"}`}
               >
                 {named}
                 {/* The time and the dot before it go together: where the time moves under the

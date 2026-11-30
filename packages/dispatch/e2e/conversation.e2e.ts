@@ -566,7 +566,8 @@ test("Conversation answers an ask in place, draws no event row, and keeps its ca
     await expect(
       card.getByRole("list", { name: "Options" }).locator('li[data-selected="true"]')
     ).toContainText("Ship");
-    await expect(card).toContainText(/Asked .* · Answered by alice/);
+    // The record's dot is held to the words beside it by no-break spaces (`RECORD_DOT`).
+    await expect(card).toContainText(/Asked .*\s·\sAnswered by alice/);
     await expect(card.locator("time")).toHaveCount(2);
     await expect(page.locator(`[data-turn="ask:${ask.id}"]`)).toHaveCount(1);
 
