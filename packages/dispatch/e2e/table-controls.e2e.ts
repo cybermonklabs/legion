@@ -2109,7 +2109,7 @@ test("each page's own parameters open the rows they name", async ({ page }) => {
         approval: "Approvals",
         decision: "Decisions",
         question: "Questions",
-        reply: "Threads",
+        reply: "Replies",
       }[value];
       return `${plural} (${rows.filter((row) => row.type === value).length})`;
     })
@@ -5585,8 +5585,9 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
     const at = `${size.width}x${size.height}`;
 
     // The Inbox's Mark all read, an item of the bar's More, goes once nothing is left unread. In
-    // the wide bar More held it alone and goes with it, handing the focus back to the bar;
-    // on a phone, Options keeps the focus. A thread of its own at each width, since the press
+    // the wide bar More held it alone and goes with it, handing the focus back to the bar; on a
+    // phone it stands in the panel Inbox options opens, which stays, and the focus goes to the
+    // next control in its place there, View. A thread of its own at each width, since the press
     // at the first marks the first one read.
     let where = `Inbox at ${at}`;
     const thread = await createIssue({ project: "CORE", title: `Nightly mirror at ${at}` });
@@ -5597,8 +5598,9 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
     const phone = isPhone(page);
     const opener = phone ? options : moreOfBar;
     await expect(opener, `${where}: no control opens Mark all read`).toBeVisible();
-    const narrowAt =
-      phone || (await row.evaluate((node) => node.getBoundingClientRect().width)) < NARROW_BELOW;
+    // The bar's width is the viewport's, set before the page loaded and drawn by the read above.
+    const barWidth = phone ? 0 : await row.evaluate((node) => node.getBoundingClientRect().width);
+    const narrowAt = phone || barWidth < NARROW_BELOW;
     const markAll = phone
       ? page
           .getByRole("dialog", { name: "Inbox options" })
@@ -5611,7 +5613,12 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
     await page.keyboard.press("Enter");
     await expect(markAll, `${where}: Enter on Mark all read left it drawn`).toHaveCount(0);
     if (phone) {
-      await focusOn(where, "Enter on Mark all read", options, "Inbox options");
+      await focusOn(
+        where,
+        "Enter on Mark all read",
+        page.getByRole("dialog", { name: "Inbox options" }).getByRole("button", { name: "View" }),
+        "View in Inbox options"
+      );
     } else if (narrowAt) {
       await focusOn(where, "Enter on Mark all read", moreOfBar, "More");
     } else {
