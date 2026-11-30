@@ -121,11 +121,9 @@ type Settings struct {
 	// three hour keys above are in hours, because the bound is tens of minutes and the file takes
 	// it that way (config's readMinutes).
 	WorkerSilenceMinutes float64 `json:"worker_silence_minutes"`
-	// WorkerBackgroundHours is `worker_background_hours`, a decimal number of hours: how long
-	// the background work a phase worker's own session reports may stand before the daemon names
-	// that worker to its architect, which it does once and with nothing sent. It is in hours,
-	// where the bound above is in minutes, because this bound is hours and the file takes it
-	// that way (config's readHours).
+	// WorkerBackgroundHours is `worker_background_hours`: the age of a running activity
+	// report before the daemon notifies the architect, including when it blocks working-copy
+	// adoption. The notice does not release the hold.
 	WorkerBackgroundHours float64 `json:"worker_background_hours"`
 	// PodUpdateMaxOpenRounds and PodUpdateRoundsPerMinute are `pod_update_max_open_rounds` and
 	// `pod_update_rounds_per_minute`: how many issues may hold an open update round at once, and

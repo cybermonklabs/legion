@@ -170,6 +170,8 @@ func mintPersonalToken(t *testing.T, handler http.Handler) string {
 // else agent:<session>, else agent. Its access-log line names the caller exactly as GET
 // /api/v1/whoami's line names the same credential's.
 func TestAuthWhoamiAnswersEachAgentByTheLabelRule(t *testing.T) {
+	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
+	// captureAccessLog).
 	database := storetest.Open(t)
 	broker := ciphertokentest.NewStubBroker(t)
 	handler := bearerRouter(t, database, broker)
@@ -227,6 +229,7 @@ func TestAuthWhoamiAnswersEachAgentByTheLabelRule(t *testing.T) {
 // which sends a page to sign in. The shared token on the same router is answered as an agent, so
 // the refusal is the bearer's own.
 func TestAuthWhoamiAnswersABearerTheAPIRefusesAsItAnswersNone(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	broker := ciphertokentest.NewStubBroker(t)
 	handler := bearerRouter(t, database, broker)
@@ -270,6 +273,7 @@ func TestAuthWhoamiAnswersABearerTheAPIRefusesAsItAnswersNone(t *testing.T) {
 // bearer; and so is a request carrying an IAP assertion, the other browser credential. The same
 // bearer alone is answered as the agent.
 func TestAuthWhoamiAnswersTheBrowserCredentialWhateverBearerItCarries(t *testing.T) {
+	t.Parallel()
 	handler := newDevSignInRouter(t, devSignInOrigin, &memorySessionStore{generations: map[string]int64{}})
 	withBearer := func(request *http.Request) *httptest.ResponseRecorder {
 		request.Header.Set("Authorization", "Bearer "+sharedToken)
