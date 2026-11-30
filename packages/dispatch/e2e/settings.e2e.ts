@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
+import { badgeLow } from "../web/src/theme/classes";
 import {
   baseUrl,
   createIssue,
@@ -129,12 +130,22 @@ test("a person sets a project's default repository in Settings, a new issue of t
       resolved_repo: "acme/gadgets",
     });
     await page.goto(`/issues/${inheriting.key}`);
-    // The issue page's Repository list, in the header's Details, names the default after its
-    // label, as the repository the issue inherits.
+    // The list trigger shows the inherited value as a muted badge and says what it means in
+    // its accessible name, not a separate description.
     await openIssueDetails(page);
-    await expect(page.getByLabel(`Repository of ${inheriting.key}`)).toHaveAccessibleName(
-      `Repository of ${inheriting.key} acme/widgets, inherited or the project's default`
+    const repositoryLabel = `Repository of ${inheriting.key}`;
+    const repository = listTrigger(page, repositoryLabel);
+    const inheritedBadge = repository.getByText("acme/widgets", { exact: true });
+    await expect(inheritedBadge).toBeVisible();
+    await expect(inheritedBadge).toContainClass(`${badgeLow.bg} ${badgeLow.text}`);
+    await expect(repository).toHaveAccessibleName(
+      `${repositoryLabel} acme/widgets, inherited or the project's default`
     );
+    // Inherit represents an empty issue repository. No repository option is picked.
+    await repository.click();
+    await expect(
+      listOf(page, repositoryLabel).getByRole("option", { selected: true })
+    ).toHaveAccessibleName("Inherit");
 
     // The page read again from the server holds the default. Clear sends null: the box is empty
     // and reads None again, and the issue that took the default resolves to no repository.
