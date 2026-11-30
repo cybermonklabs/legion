@@ -2,14 +2,14 @@
 // NATS (`notifications.github.>`), for live updates between the five-minute reconcile's passes.
 // Every write here goes through the same upsert functions reconcile uses (store.go), so a NATS
 // redelivery or a reconcile re-reading the same fact is a no-op, not a duplicate. A GitHub call
-// that fails here is logged and the message is still acked, because the reconcile that runs
-// every five minutes is the actual catch-up mechanism ("a missed event appears by the next
-// five-minute reconcile", LEGION-567). The one failure that mechanism does not cover is a pull
-// request's head row write that did not land, since the head pass reads only the rows a write left
-// unread (ListStalePullRequestHeads): a row never written is offered to no pass, and a row the
-// write did not reach keeps the head of the write before it. That envelope is handed back to NATS
-// for a bounded number of redeliveries instead (ErrHeadNotStored, Intake.deliver,
-// headWriteMaxDeliveries). The intake also
+// that fails here is logged and the message is still acked, because the reconcile that runs every
+// five minutes catches the delivery timeline up (LEGION-567 asked that a missed event appear by the
+// next five-minute reconcile). A pull request's head row is not caught up that way: the head pass
+// reads only the rows a write left unread (UpsertPullRequestHead lists those writes), so a missed
+// `pull_request` event reaches the row at that pull request's next event
+// (ListStalePullRequestHeads states the limits). A head row write that did not land at all is
+// handed back to NATS for a bounded number of redeliveries instead (ErrHeadNotStored,
+// Intake.deliver, headWriteMaxDeliveries). The intake also
 // hands a push of a branch to the architecture importer (PushImports), so a component source's
 // branch is imported when it moves rather than at the importer's next five-minute pass; a hand-off
 // that fails is logged and the message acked too, and that five-minute pass is its catch-up.

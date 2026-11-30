@@ -89,10 +89,10 @@ func (s stateIntake) subjects(issue string) []int {
 }
 
 // reconcileAnswering runs one pass of the reconcile's read of the heads
-// (ListStalePullRequestHeads) at now, with GitHub answering every pull request of acme/widgets
-// as issue's, in state, last updated at updatedAt, and answers how many pull requests the pass
-// read from GitHub.
-func (s stateIntake) reconcileAnswering(issue, state, updatedAt string, now time.Time) int32 {
+// (ListStalePullRequestHeads), with GitHub answering every pull request of acme/widgets as
+// issue's, in state, last updated at updatedAt, and answers how many pull requests the pass read
+// from GitHub.
+func (s stateIntake) reconcileAnswering(issue, state, updatedAt string) int32 {
 	s.t.Helper()
 	fake := newFakeGitHub(s.t)
 	var reads atomic.Int32
@@ -104,7 +104,7 @@ func (s stateIntake) reconcileAnswering(issue, state, updatedAt string, now time
 	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(s.t, w, []any{})
 	})
-	if err := NewReconcile(s.pool, fake.newTestClient(), nil, unrenamed()).reconcilePullRequestHeads(s.ctx, now); err != nil {
+	if err := NewReconcile(s.pool, fake.newTestClient(), nil, unrenamed()).reconcilePullRequestHeads(s.ctx, time.Now()); err != nil {
 		s.t.Fatalf("reconcile the pull request heads: %v", err)
 	}
 	return reads.Load()
@@ -167,8 +167,11 @@ func TestAReopenedPullRequestIsOpenAgain(t *testing.T) {
 // next read (checked_at null), and that read stores the state GitHub answers. So a stale copy
 // never closes an open pull request, whose row the reconcile would never read again, and keeps a
 // closed one open only until that read. A copy no newer than the row is no read of it, so a
-// redelivery of the same copy leaves the row due. Each case delivers its events in the order
-// listed.
+// redelivery of the same copy leaves the row due. GitHub's answer here is of the same second as
+// the row, so where it says closed it disagrees with the open the conflict stored, and leaves the
+// row unread as every read of the row's own second that disagrees with it does
+// (UpsertPullRequestHead); a closed row is read no more, so that costs nothing. Each case delivers
+// its events in the order listed.
 func TestAStateConflictAnEventCannotOrderIsSettledByAReadOfGitHub(t *testing.T) {
 	t.Parallel()
 	type event struct{ action, state, updatedAt string }
@@ -230,12 +233,13 @@ func TestAStateConflictAnEventCannotOrderIsSettledByAReadOfGitHub(t *testing.T) 
 				t.Fatalf("after the same-second conflict #%d is stored %q checked at %v and %s's head set holds %v, want open, unchecked and #%d",
 					number, unsettled.State, unsettled.CheckedAt, issue, subjects, number)
 			}
-			intake.reconcileAnswering(issue, tc.github, "2026-11-23T21:10:00Z", time.Now())
+			intake.reconcileAnswering(issue, tc.github, "2026-11-23T21:10:00Z")
 			settled := readHead(t, intake.ctx, intake.pool, "acme/widgets", number)
 			wantSubjects := map[string]int{"open": 1, "closed": 0}[tc.github]
-			if subjects := intake.subjects(issue); settled.State != tc.github || settled.CheckedAt == nil || len(subjects) != wantSubjects {
-				t.Fatalf("after the reconcile #%d is stored %q checked at %v and %s's head set holds %v, want %s as GitHub answers, checked, and %d head(s)",
-					number, settled.State, settled.CheckedAt, issue, subjects, tc.github, wantSubjects)
+			wantRead := tc.github == "open"
+			if subjects := intake.subjects(issue); settled.State != tc.github || (settled.CheckedAt != nil) != wantRead || len(subjects) != wantSubjects {
+				t.Fatalf("after the reconcile #%d is stored %q checked at %v and %s's head set holds %v, want %s as GitHub answers, read %v, and %d head(s)",
+					number, settled.State, settled.CheckedAt, issue, subjects, tc.github, wantRead, wantSubjects)
 			}
 		})
 	}
@@ -346,13 +350,13 @@ func TestAGuessedStateLeavesTheRowUnreadForTheNextPass(t *testing.T) {
 		t.Fatalf("after two labels with no state #%d is %q checked at %v, want the guess open and unread",
 			number, guessed.State, guessed.CheckedAt)
 	}
-	if reads := intake.reconcileAnswering(issue, "closed", "2026-11-23T21:12:00Z", time.Now()); reads != 1 {
+	if reads := intake.reconcileAnswering(issue, "closed", "2026-11-23T21:12:00Z"); reads != 1 {
 		t.Fatalf("the pass after the guess read #%d %d times, want once", number, reads)
 	}
 	if stored := readHead(t, intake.ctx, intake.pool, "acme/widgets", number); stored.State != "closed" {
 		t.Fatalf("after the reconcile's pass #%d is stored %q, want closed", number, stored.State)
 	}
-	if reads := intake.reconcileAnswering(issue, "closed", "2026-11-23T21:12:00Z", time.Now()); reads != 0 {
+	if reads := intake.reconcileAnswering(issue, "closed", "2026-11-23T21:12:00Z"); reads != 0 {
 		t.Fatalf("the pass after that read #%d %d times, want none: the read stamped the row", number, reads)
 	}
 }
@@ -360,8 +364,11 @@ func TestAGuessedStateLeavesTheRowUnreadForTheNextPass(t *testing.T) {
 // Two copies of one pull request in the same `updated_at` second, delivered in the other order,
 // leave the row at the older head, since the event-time guard applies a copy of the row's own
 // second (headWriteApplies). That copy cannot be ordered against the head the row held, so it
-// leaves the row unread, and the next pass reads the head GitHub holds once. A copy that repeats
-// the head the row holds is no such conflict and leaves the read time where it was.
+// leaves the row unread, and the next pass reads the head GitHub holds. GitHub's answer is of the
+// same second and disagrees with the older head the row holds, so that read stores GitHub's head
+// and leaves the row unread once more; the pass after it reads the row again, agrees with it and
+// stamps it, and later passes read nothing. A copy that repeats the head the row holds is no such
+// conflict and leaves the read time where it was.
 //
 // The negative control is the rule before this one, under which a copy no newer than the row kept
 // the row's read time whatever head it carried: the older head then stays stamped as read.
@@ -383,11 +390,20 @@ func TestAnOlderHeadInTheRowsOwnSecondLeavesTheRowUnread(t *testing.T) {
 		t.Fatalf("after the older copy of the same second #%d is at %s checked at %v, want it unread: its head cannot be ordered against the newer one",
 			number, stale.HeadSHA, stale.CheckedAt)
 	}
-	if reads := intake.reconcileAnswering(issue, "open", at, time.Now()); reads != 1 {
+	if reads := intake.reconcileAnswering(issue, "open", at); reads != 1 {
 		t.Fatalf("the pass after the older copy read #%d %d times, want once", number, reads)
 	}
+	if stored := readHead(t, intake.ctx, intake.pool, "acme/widgets", number); stored.HeadSHA != newer {
+		t.Fatalf("after the first pass #%d is at %s, want GitHub's head %s", number, stored.HeadSHA, newer)
+	}
+	if reads := intake.reconcileAnswering(issue, "open", at); reads != 1 {
+		t.Fatalf("the second pass read #%d %d times, want once: the first read disagreed with the older head in its own second", number, reads)
+	}
 	if stored := readHead(t, intake.ctx, intake.pool, "acme/widgets", number); stored.HeadSHA != newer || stored.CheckedAt == nil {
-		t.Fatalf("after the pass #%d is at %s checked at %v, want GitHub's head %s, read", number, stored.HeadSHA, stored.CheckedAt, newer)
+		t.Fatalf("after the second pass #%d is at %s checked at %v, want GitHub's head %s, read", number, stored.HeadSHA, stored.CheckedAt, newer)
+	}
+	if reads := intake.reconcileAnswering(issue, "open", at); reads != 0 {
+		t.Fatalf("a third pass read #%d %d times, want none: the row settled at GitHub's head", number, reads)
 	}
 	intake.deliver(number, pullRequestStateEvent(issue, "labeled", "open", number, at))
 	if again := readHead(t, intake.ctx, intake.pool, "acme/widgets", number); again.CheckedAt == nil {
@@ -395,53 +411,56 @@ func TestAnOlderHeadInTheRowsOwnSecondLeavesTheRowUnread(t *testing.T) {
 	}
 }
 
-// A pull request whose close never reached Dispatch is stored open for good unless something reads
-// it: no pass reads an open row a read has stamped. The CI reconcile lists every open pull request
-// of a repository it covers, and an open row its whole listing does not name is left unread
-// (LeaveUnlistedOpenHeadsUnread), so the next pass reads it once and closes it. A row the listing
-// names, a row of another repository, and a closed row are left read. The repository is compared
-// without case, as GitHub spells it.
+// A read of GitHub that lands in the row's own `updated_at` second may have been answered before
+// the event the row holds: a close at 21:20:00, then a refresh answered just before it that still
+// says open at 21:20:00. The read applies, since the event-time guard lets the row's own second
+// through, but it cannot be ordered against the close, so it leaves the row unread and the next
+// pass reads the state GitHub holds. A read never un-merges a merged row, whatever its second.
 //
-// The negative control is the CI reconcile handing nothing over
-// (cireconcile's TestARepositoryListedWholeHandsItsOpenPullRequestsOver fails without it): the row
-// then stays open, read, and in its issue's checks.
-func TestAnOpenHeadAWholeListingDoesNotNameIsClosedByTheNextPass(t *testing.T) {
+// The negative control is the rule before this one: the stale read then stands stamped as read,
+// open, and in its issue's checks, and a stale read over a merge stores the row open.
+func TestAReadInTheRowsOwnSecondThatDisagreesLeavesTheRowUnread(t *testing.T) {
 	fastPageRetries(t)
 	intake := newStateIntake(t)
-	const lost, kept, closed = 6480, 6481, 6482
-	issue := seedHeadIssue(t, intake.ctx, intake.pool, lost)
-	for _, number := range []int{lost, kept, closed} {
-		intake.deliver(number, pullRequestStateEvent(issue, "opened", "open", number, "2026-11-23T21:00:00Z"))
+	const number, merged = 6485, 6486
+	const at = "2026-11-23T21:20:00Z"
+	issue := seedHeadIssue(t, intake.ctx, intake.pool, number)
+	for _, pull := range []int{number, merged} {
+		intake.deliver(pull, pullRequestStateEvent(issue, "opened", "open", pull, "2026-11-23T21:00:00Z"))
 	}
-	intake.deliver(closed, pullRequestStateEvent(issue, "closed", "closed", closed, "2026-11-23T21:05:00Z"))
-	read := time.Now().Add(-time.Hour)
-	if err := UpsertPullRequestHead(intake.ctx, intake.pool, nil, PullRequestHead{
-		Repo: "acme/gadgets", Number: lost, HeadSHA: fmt.Sprintf("%040x", lost), State: "open", CheckedAt: &read,
-	}); err != nil {
-		t.Fatalf("store another repository's open head: %v", err)
-	}
-
-	marked, err := LeaveUnlistedOpenHeadsUnread(intake.ctx, intake.pool, "Acme/Widgets", []int64{kept, 9999})
-	if err != nil || marked != 1 {
-		t.Fatalf("LeaveUnlistedOpenHeadsUnread = %d, %v; want #%d alone left unread", marked, err, lost)
-	}
-	for _, row := range []struct {
-		repo   string
-		number int
-		unread bool
-	}{{"acme/widgets", lost, true}, {"acme/widgets", kept, false}, {"acme/widgets", closed, false}, {"acme/gadgets", lost, false}} {
-		if head := readHead(t, intake.ctx, intake.pool, row.repo, row.number); (head.CheckedAt == nil) != row.unread {
-			t.Errorf("%s#%d's checked_at = %v, want unread %v", row.repo, row.number, head.CheckedAt, row.unread)
+	intake.deliver(number, pullRequestStateEvent(issue, "closed", "closed", number, at))
+	intake.deliver(merged, pullRequestStateEvent(issue, "closed", "merged", merged, at))
+	second := time.Date(2026, 11, 23, 21, 20, 0, 0, time.UTC)
+	readAt := time.Now()
+	for _, pull := range []int{number, merged} {
+		if err := UpsertPullRequestHead(intake.ctx, intake.pool, nil, PullRequestHead{
+			Repo: "acme/widgets", Number: pull, HeadSHA: fmt.Sprintf("%040x", pull), HeadRef: "legion/" + issue,
+			BaseRef: "main", State: "open", IssueKey: &issue, AttributionSource: "branch", AttributionComplete: true,
+			EventAt: &second, CheckedAt: &readAt,
+		}); err != nil {
+			t.Fatalf("write the stale read of #%d: %v", pull, err)
 		}
 	}
-	if reads := intake.reconcileAnswering(issue, "closed", "2026-11-23T21:30:00Z", time.Now()); reads != 1 {
-		t.Fatalf("the pass read %d pull requests, want #%d once", reads, lost)
+	if stale := readHead(t, intake.ctx, intake.pool, "acme/widgets", number); stale.CheckedAt != nil {
+		t.Fatalf("after a read of the close's own second that says open #%d is %q checked at %v, want it unread", number, stale.State, stale.CheckedAt)
 	}
-	if stored := readHead(t, intake.ctx, intake.pool, "acme/widgets", lost); stored.State != "closed" {
-		t.Fatalf("after the pass #%d is stored %q, want closed", lost, stored.State)
+	if kept := readHead(t, intake.ctx, intake.pool, "acme/widgets", merged); kept.State != "merged" {
+		t.Fatalf("after a read that says open #%d is stored %q, want merged: a merge is final", merged, kept.State)
 	}
-	if subjects := intake.subjects(issue); slices.Contains(subjects, lost) {
-		t.Fatalf("%s's head set holds %v after the pass, want #%d gone", issue, subjects, lost)
+	// GitHub's answer is of the same second too and disagrees with the stale read the row now
+	// holds, so the read stores the close and leaves the row unread; a closed row is read no more,
+	// so no later pass reads it again.
+	if reads := intake.reconcileAnswering(issue, "closed", at); reads != 1 {
+		t.Fatalf("the pass after the stale read read %d pull requests, want #%d once", reads, number)
+	}
+	if stored := readHead(t, intake.ctx, intake.pool, "acme/widgets", number); stored.State != "closed" {
+		t.Fatalf("after the pass #%d is %q, want closed", number, stored.State)
+	}
+	if subjects := intake.subjects(issue); slices.Contains(subjects, number) {
+		t.Fatalf("%s's head set holds %v after the pass, want #%d gone", issue, subjects, number)
+	}
+	if reads := intake.reconcileAnswering(issue, "closed", at); reads != 0 {
+		t.Fatalf("a second pass read %d pull requests, want none: a closed row is read no more", reads)
 	}
 }
 
@@ -467,7 +486,7 @@ func TestTheReconcileClosesAClosedPullRequestStoredOpen(t *testing.T) {
 	if subjects := intake.subjects(issue); len(subjects) != 1 {
 		t.Fatalf("before the reconcile %s's head set holds %v, want #%d", issue, subjects, number)
 	}
-	intake.reconcileAnswering(issue, "closed", "2026-11-23T21:59:00Z", time.Now())
+	intake.reconcileAnswering(issue, "closed", "2026-11-23T21:59:00Z")
 	stored := readHead(t, intake.ctx, intake.pool, "acme/widgets", number)
 	if subjects := intake.subjects(issue); stored.State != "closed" || len(subjects) != 0 {
 		t.Fatalf("after the reconcile #%d is stored %q and %s's head set holds %v, want it closed and none", number, stored.State, issue, subjects)

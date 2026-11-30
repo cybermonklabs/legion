@@ -113,11 +113,6 @@ type walk struct {
 	// (walk.restPage). Its pages are windows of it, so the listing is read once however many
 	// pages the walk takes from it.
 	listing []githubapp.PullRequestHead
-	// whole says this walk began the repository at its first open pull request, and numbers is
-	// every open pull request its pages have answered so far: what a walk that reaches the last
-	// page hands to Reconciler.Listed.
-	whole   bool
-	numbers []int64
 }
 
 // cut is the ending the pass's own bound, or its caller's cancellation, makes; stopped is the
@@ -338,7 +333,6 @@ func (w *walk) sweep(ctx context.Context) *ending {
 		// belonged to the cycle before this one, and the count starts again.
 		remember(&r.listed, w.repository.id, 0)
 	}
-	w.whole = w.here == cursor{repository: w.here.repository}
 	for {
 		page, end, ok := w.page(ctx)
 		if !ok {
@@ -350,9 +344,6 @@ func (w *walk) sweep(ctx context.Context) *ending {
 			// again, and a second count of it would say the repository has heads it has not.
 			r.listed[w.repository.id] += countHeads(page.heads)
 			w.here.counted = true
-		}
-		for _, head := range page.heads {
-			w.numbers = append(w.numbers, head.number)
 		}
 		for _, head := range page.heads {
 			// The pass's bound is checked between the heads of a page as well as between the
@@ -384,7 +375,6 @@ func (w *walk) sweep(ctx context.Context) *ending {
 			return w.cut()
 		}
 		if !page.hasNextPage {
-			w.handOverListing(ctx)
 			return nil
 		}
 		// The page after this one begins above its last head. A query answers a repository's
@@ -400,20 +390,6 @@ func (w *walk) sweep(ctx context.Context) *ending {
 			from = page.heads[read-1].number + 1
 		}
 		w.here = cursor{repository: w.here.repository, after: page.endCursor, page: w.here.page + 1, from: from, rest: w.here.rest}
-	}
-}
-
-// handOverListing hands a repository this walk listed whole to Reconciler.Listed: the name
-// GitHub gave it and every open pull request the listing answered. A walk that began from a
-// cursor saw only the pages after it, so it hands nothing over.
-func (w *walk) handOverListing(ctx context.Context) {
-	if !w.whole || w.r.Listed == nil {
-		return
-	}
-	repository := w.repository.owner + "/" + w.repository.repo
-	if err := w.r.Listed(ctx, repository, w.numbers); err != nil {
-		w.r.Logger.Warn("ci reconcile could not hand a repository's open pull requests to the delivery reconcile",
-			"repository", repository, "listed", len(w.numbers), "error", err)
 	}
 }
 

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -15,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -141,11 +139,5 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		Pace:          cireconcile.RequestPace,
 		PassTimeout:   interval,
 		Instance:      instance.get,
-		// A pull request a whole listing no longer names as open is read once by the delivery
-		// reconcile, which repairs a close or a merge whose delivery never reached Dispatch.
-		Listed: func(ctx context.Context, repository string, numbers []int64) error {
-			_, err := delivery.LeaveUnlistedOpenHeadsUnread(ctx, database.Pool, repository, numbers)
-			return err
-		},
 	}, nil
 }

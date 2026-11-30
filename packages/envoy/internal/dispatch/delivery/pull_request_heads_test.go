@@ -279,11 +279,14 @@ func TestTheReconcileReadsAnOpenRowOnlyWhileItIsUnread(t *testing.T) {
 // open or merged row unread (Attributor.LeaveLinkedHeadsUnread): the link is the first source of
 // the pull request's attribution, and no GitHub event reports it, so the next pass reads the row
 // once and credits the issue that now links it. A link is matched as the attribution matches it,
-// without case. A link that is no pull request's own URL, a closed row, which no pass reads, and a
-// row no link names are left as they are.
+// without case, and under the canonical name of its repository: a link spelled with the name a
+// repository was renamed away from marks the row keyed by the new name. A link that is no pull
+// request's own URL, a closed row, which no pass reads, and a row no link names are left as they
+// are.
 //
 // The negative control is the same link with no such write: the row stays read, no pass offers
-// it, and the issue that links it never holds its head.
+// it, and the issue that links it never holds its head. For the renamed link it is an Attributor
+// that holds no rename pair, which leaves the row read.
 func TestALinkChangeLeavesThePullRequestsRowUnreadForOneRead(t *testing.T) {
 	fastPageRetries(t)
 	pool, ctx := deliveryTestPool(t)
@@ -327,21 +330,46 @@ func TestALinkChangeLeavesThePullRequestsRowUnreadForOneRead(t *testing.T) {
 		t.Fatalf("link %s to #77: %v", issue, err)
 	}
 
-	changed, err := unrenamed().LeaveLinkedHeadsUnread(ctx, pool, []string{
+	if err := unrenamed().LeaveLinkedHeadsUnread(ctx, pool, []string{
 		"https://GitHub.com/ACME/widgets/pull/77", url(78), url(79),
 		"https://example.com/acme/widgets/pull/80", url(80) + "/files",
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("leave the linked heads unread: %v", err)
-	}
-	if changed != 2 {
-		t.Errorf("the write left %d rows unread, want 2: the open #77 and the merged #78", changed)
 	}
 	for number, unread := range map[int]bool{77: true, 78: true, 79: false, 80: false} {
 		if row := readHead(t, ctx, pool, "acme/widgets", number); (row.CheckedAt == nil) != unread {
 			t.Errorf("#%d's checked_at after the write = %v, want unread %v", number, row.CheckedAt, unread)
 		}
 	}
+
+	// A link under the old name of a renamed repository reaches the row its new name keys.
+	seedRenamedGadgets(t, ctx, pool)
+	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		Repo: gadgetsRepo, Number: 81, HeadSHA: head, HeadRef: "topic", BaseRef: "main", State: "open",
+		AttributionSource: string(sourceNone), AttributionComplete: true, Title: "the work",
+		URL: "https://github.com/" + gadgetsRepo + "/pull/81", EventAt: &eventAt, CheckedAt: &read,
+	}); err != nil {
+		t.Fatalf("store %s#81: %v", gadgetsRepo, err)
+	}
+	oldNameLink := []string{"https://github.com/" + gadgetsOldRepo + "/pull/81"}
+	if err := unrenamed().LeaveLinkedHeadsUnread(ctx, pool, oldNameLink); err != nil {
+		t.Fatalf("leave the old-name link's head unread with no rename pair: %v", err)
+	}
+	if row := readHead(t, ctx, pool, gadgetsRepo, 81); row.CheckedAt == nil {
+		t.Fatalf("%s#81 is unread after an Attributor with no rename pair marked %s, want it read: the control names another repository", gadgetsRepo, oldNameLink[0])
+	}
+	if err := NewAttributor(renamesOf(t, ctx, pool)).LeaveLinkedHeadsUnread(ctx, pool, oldNameLink); err != nil {
+		t.Fatalf("leave the old-name link's head unread: %v", err)
+	}
+	if row := readHead(t, ctx, pool, gadgetsRepo, 81); row.CheckedAt != nil {
+		t.Fatalf("%s#81 is read at %v after its link under the old name changed, want unread", gadgetsRepo, row.CheckedAt)
+	}
+	// The renamed row is read in the passes below as well; its repository answers nothing here,
+	// so the pass stamps it and counts no read of acme/widgets.
+	fake.handle("GET /repos/"+gadgetsRepo+"/pulls/81", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+	})
 
 	reconcile := NewReconcile(pool, fake.newTestClient(), nil, unrenamed())
 	for range 2 {
@@ -952,8 +980,9 @@ func TestAReadThroughKeepsAnAttributionOnlyTheCommitMessagesName(t *testing.T) {
 }
 
 // A row whose repository the App cannot read is stamped, not warned about forever: the reconcile
-// reads every unread row at each pass, so an unstamped row holds a place in every batch. So is a
-// row stored under a name GitHub does not allow, `acme/..`, which no read can reach.
+// reads every unread row at each pass, so an unstamped row would be read, and warned about, at
+// every pass. So is a row stored under a name GitHub does not allow, `acme/..`, which no read can
+// reach.
 func TestAnUnreadableRepositoryStampsThePullRequestHead(t *testing.T) {
 	fastPageRetries(t)
 	pool, ctx := deliveryTestPool(t)
@@ -984,7 +1013,7 @@ func TestAnUnreadableRepositoryStampsThePullRequestHead(t *testing.T) {
 	}
 	for _, repo := range []string{"acme/hidden", "acme/walled", "acme/.."} {
 		if head := readHead(t, ctx, pool, repo, 51); head.CheckedAt == nil {
-			t.Fatalf("%s#51 = %+v, want it stamped read so it leaves the front of the batch", repo, head)
+			t.Fatalf("%s#51 = %+v, want it stamped read so no later pass reads it again", repo, head)
 		}
 	}
 	stale, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch)

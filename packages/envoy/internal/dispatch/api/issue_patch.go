@@ -1409,7 +1409,7 @@ func (s *server) leaveRelinkedHeadsUnread(ctx context.Context, before, after []m
 	if len(changed) == 0 {
 		return
 	}
-	if _, err := s.deps.Attributor.LeaveLinkedHeadsUnread(ctx, s.deps.Store.Pool, changed); err != nil {
+	if err := s.deps.Attributor.LeaveLinkedHeadsUnread(ctx, s.deps.Store.Pool, changed); err != nil {
 		slog.Warn("dispatch: leave the pull request heads of changed links unread", "links", len(changed), "error", err)
 	}
 }

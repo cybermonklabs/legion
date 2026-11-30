@@ -574,19 +574,13 @@ func (r *Reconcile) reconcilePartialPullRequests(ctx context.Context) error {
 }
 
 // reconcilePullRequestHeads reads the pull request heads ListStalePullRequestHeads hands it, at
-// most PullRequestHeadBatch of them a pass: every open or merged row no read has reached since a
-// write left it unread, whatever its issue (UpsertPullRequestHead says which writes do), and every
-// open or merged row a rule older than this build's judged, once per rule version
-// (AttributionRuleVersion). A row this pass moves from one issue to another records that move on
-// both issues, through the broker handed to the refresh (UpsertPullRequestHead). It reads no row a
-// read has stamped on a timer: GitHub's `pull_request` events carry every change of an open pull
-// request, the redelivery sweep sends again a delivery the listener failed (redeliver), and the
-// intake's durable keeps what reached the stream while no process consumed it. This pass is the
-// backstop for an event that arrived but said too little, for a link an issue write changed, and
-// for a rule that has changed since: an envelope naming no head repository attributes nobody, and
-// only GitHub's own answer, which always names `head.repo`, can attribute that row. A rate limit
-// stops the batch and fails the pass, as every other GitHub step's does; any other per-row failure
-// is logged and leaves the row unread for the next pass.
+// most PullRequestHeadBatch of them a pass: the rows a write left unread (UpsertPullRequestHead
+// lists those writes) and the rows a rule older than this build's judged, once per rule version
+// (AttributionRuleVersion). ListStalePullRequestHeads states what reaches a row without this pass
+// and the pass's limits. A row this pass moves from one issue to another records that move on both
+// issues, through the broker handed to the refresh (UpsertPullRequestHead). A rate limit stops the
+// batch and fails the pass, as every other GitHub step's does; any other per-row failure is logged
+// and leaves the row for the next pass.
 func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time) error {
 	stale, err := ListStalePullRequestHeads(ctx, r.pool, PullRequestHeadBatch)
 	if err != nil {
