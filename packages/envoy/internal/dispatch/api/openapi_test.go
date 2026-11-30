@@ -793,6 +793,11 @@ func holdV2SchemaToFields(t *testing.T, name string, goType reflect.Type, schema
 	fields := openAPIJSONFields(goType)
 	declared := map[string]bool{}
 	for _, field := range fields {
+		// A field no answer carries is left out of the document (unservedFields, the emitter's
+		// interceptProp), so no property holds it.
+		if _, unserved := unservedFields[rawFieldKeyOf{goType, field.name}]; unserved {
+			continue
+		}
 		declared[field.name] = true
 		property, holds := properties[field.name]
 		if !holds {

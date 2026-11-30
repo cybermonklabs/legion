@@ -302,10 +302,21 @@ func (s *rlsServer) bearer(t *testing.T, token, method, target string, body any)
 	return s.serve(t, brokerRequest(t, method, target, body, "Bearer "+token, ""))
 }
 
-// awaitWork waits until no work the server's earlier requests left running is left: the boot mark,
-// every read stage, the term statistics refreshes of every project and every detached run.
+// awaitWork waits until no work the server's earlier requests left running is left: every comment
+// mention send, the boot mark, every read stage, the term statistics refreshes of every project
+// and every detached run.
 func (s *rlsServer) awaitWork(t *testing.T) {
 	t.Helper()
+	// A comment's request queues its mention sends before it answers, and the mention sender makes
+	// them after (comment_create.go), so a row that reads the listener after a write waits until the
+	// sender holds no send, queued, parked or in flight: a "nothing sent" check then counts every
+	// send the write could cause. The settles those sends write are awaited below with the rest.
+	if mentions := s.served.mentions; mentions != nil {
+		waitUntil(t, "the mention sender to hold no send", func() bool {
+			queued, inFlight := queuedAndInFlight(mentions)
+			return queued+inFlight == 0
+		})
+	}
 	rows, err := s.database.Pool.Query(context.Background(), `select key from projects`)
 	if err != nil {
 		t.Fatalf("list the projects whose statistics may be refreshing: %v", err)
