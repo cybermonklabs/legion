@@ -1,7 +1,7 @@
 import { notifyManager, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
-import type { WriteMethod } from "../../api/client";
+import { ApiError, type WriteMethod } from "../../api/client";
 import { newSendKey } from "../../lib/send-key";
 import {
   retriesUnderItsKey,
@@ -25,6 +25,11 @@ import {
 } from "./issue-field-writes";
 
 export interface IssueFieldWrite<Value> {
+  /** The code of Dispatch's refusal while `error` reports it (`ApiError.code`), such as
+   *  `DUE_DATE_INPUT`, by which a picker with words of its own for a refusal tells it apart;
+   *  undefined for a refusal with no code, for a save the reader stopped and while nothing is
+   *  refused. */
+  code: string | undefined;
   /** The server's reason after a refused save, or what a save the reader stopped may have done
    *  and what pressing the picker does now (`stopped`), until the next pick here; a refusal
    *  reported with no Retry also ends once a newer write of the field lands or the field is
@@ -326,6 +331,7 @@ export function useIssueFieldWrite<F extends IssueField>(
       ? stoppedPickNote(refused, refused.refusal)
       : undefined;
   return {
+    code: refused?.refusal instanceof ApiError ? refused.refusal.code : undefined,
     error: stoppedText ?? refused?.refusal.message,
     failed: refused !== undefined,
     pending: out > 0,
