@@ -21,8 +21,10 @@
 # the one module.
 #
 # Its reach is the product code of the two packages: every .ts and .tsx file under
-# packages/dispatch/web/src and packages/proof-editor/src, less the module itself. It reads each
-# line of those files on its own, and on it refuses
+# packages/dispatch/web/src and packages/proof-editor/src, less the module itself. A root or the
+# module that is not there fails the check by name, and so does a scan that reads no file at all:
+# a root that moved holds no file to refuse, and would read as a clean scan of nothing. It reads
+# each line of those files on its own, and on it refuses
 #   * a read of `scrollY` or `pageYOffset` by any spelling - `window.scrollY`, or the bare name
 #     a destructuring leaves behind (`const { scrollY } = window`) - a read of
 #     `documentElement.scrollTop` or `documentElement?.scrollTop`, or a mention of
@@ -191,6 +193,27 @@ def is_reason(line: str) -> bool:
     return code_of(line).strip() == "" and TEXT.search(line) is not None
 
 
+roots = ", ".join(str(root) for root in ROOTS)
+
+# A root that is not there holds no file, so a scan of it finds no site and would end in the
+# clean scan below over code it never read. The module is the one file the scan leaves out and
+# the one every refusal sends a site to, so it has to be there too.
+missing = [(root, "directory", "ROOTS") for root in ROOTS if not root.is_dir()]
+if not PLACE.is_file():
+    missing.append((PLACE, "file", "PLACE"))
+if missing:
+    for path, kind, name in missing:
+        print(f"::error::{path}: no such {kind}, though this check names it in {name}")
+        print(f"{path}: no such {kind} (named in {name})", file=sys.stderr)
+    print(
+        "\nThis check reads every .ts and .tsx file under each root in ROOTS and holds each scroll "
+        "site there to the module in PLACE. A root that is not there reads as one with no site in "
+        "it, so the scan would pass over code it never read. Where a root or the module moved or "
+        "was renamed, name it where it now stands in .github/scripts/check-readers-place.sh.",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
 files = 0
 sites = 0
 bare: list[tuple[Path, int, str, str]] = []
@@ -214,6 +237,17 @@ for root in ROOTS:
                 continue
             what = "reads where the reader is" if reads is not None else "writes a scroll"
             bare.append((path, index + 1, what, line.strip()))
+
+# Every root is there and none of them holds a file this reads: a scan of nothing is no clean
+# scan either.
+if files == 0:
+    print(f"::error::read no .ts or .tsx file under {roots}")
+    print(
+        f"Read no .ts or .tsx file under {roots}, tests and {PLACE} aside: a scan that reads no "
+        "file finds no site to refuse, so it says nothing of the tree.",
+        file=sys.stderr,
+    )
+    sys.exit(1)
 
 if bare:
     print(
@@ -239,7 +273,6 @@ if bare:
     )
     sys.exit(1)
 
-roots = ", ".join(str(root) for root in ROOTS)
 print(
     f"every one of the {sites} scroll sites outside {PLACE} carries a reason "
     f"({files} files under {roots}, tests aside)"

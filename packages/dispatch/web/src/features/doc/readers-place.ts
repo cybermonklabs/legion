@@ -251,6 +251,29 @@ function placingBox(element: HTMLElement): { bottom: number; top: number } {
   };
 }
 
+/** How far a box's scroll must move to bring an element standing at `at` into the box's view
+ *  `view` by the least scroll: the move `scrollIntoView({ block: "nearest" })` makes, read off
+ *  any two boxes with a top and a foot on the screen, a `DOMRect` among them. None where the
+ *  element lies wholly in the view or spans the whole of it. Else the edge that is outside the
+ *  view comes to the view's own - an element no taller than the view comes in by its top from
+ *  above the view and by its foot from below it - except for an element taller than the view,
+ *  whose far edge comes instead, so that it fills the view, since bringing the near edge of such
+ *  an element in would carry the end the reader is on out of sight (CSSOM View, "scroll a target
+ *  into view": an element whose edge A is outside edge A is aligned on edge A where it is
+ *  shorter than the view and on edge B where it is taller). */
+export function nearestScroll(
+  at: { bottom: number; top: number },
+  view: { bottom: number; top: number }
+): number {
+  const above = at.top < view.top;
+  const below = at.bottom > view.bottom;
+  if (above === below) {
+    return 0;
+  }
+  const fits = at.bottom - at.top <= view.bottom - view.top;
+  return above === fits ? at.top - view.top : at.bottom - view.bottom;
+}
+
 /** How far the box that scrolls `element` must move to place it where `block` asks, by the rule
  *  the browser's own `scrollIntoView` follows (CSSOM View, "scroll a target into view"). */
 function howFarIntoView(
@@ -260,9 +283,6 @@ function howFarIntoView(
 ): number {
   const port = placingPort(scroller);
   const box = placingBox(element);
-  const above = box.top < port.top;
-  const below = box.bottom > port.bottom;
-  const taller = box.bottom - box.top > port.bottom - port.top;
   switch (block) {
     case "start":
       return box.top - port.top;
@@ -271,17 +291,8 @@ function howFarIntoView(
     case "center":
       return (box.top + box.bottom) / 2 - (port.top + port.bottom) / 2;
     default:
-      // `nearest`: an element already in the port, and one so tall that it covers the port, are
-      // left where they are; otherwise the edge that is outside the port comes to the port's
-      // own - except for an element taller than the port, whose far edge comes instead, since
-      // bringing the near edge of such an element in would carry the end the reader is on out
-      // of sight (CSSOM View, "scroll a target into view": an element whose edge A is outside
-      // edge A is aligned on edge A where it is shorter than the port and on edge B where it is
-      // taller).
-      if (above === below) {
-        return 0;
-      }
-      return above !== taller ? box.top - port.top : box.bottom - port.bottom;
+      // `nearest`: the least scroll that brings it in.
+      return nearestScroll(box, port);
   }
 }
 

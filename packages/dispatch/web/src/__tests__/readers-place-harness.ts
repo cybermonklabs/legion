@@ -19,7 +19,7 @@ import { afterEach, beforeEach } from "bun:test";
 
 import { appKeymap } from "../features/shell/keymap";
 
-export const BLOCK_HEIGHT = 100;
+const BLOCK_HEIGHT = 100;
 
 /** The page's own placing port, which a browser reads as `document.documentElement.clientHeight`
  *  - the window less a horizontal scrollbar - and happy-dom lays out as 0. In each row of a file
@@ -205,13 +205,13 @@ export function hear(event: Event): void {
 }
 
 /** The reader turns the wheel, which every listener the modules hold for it hears. */
-export function wheel(): void {
+function wheel(): void {
   hear(new Event("wheel"));
 }
 
 /** An animation frame passes: what was asked for before it runs, and what that asks for waits
  *  for the next one. */
-export function frame(): void {
+function frame(): void {
   const due = [...frames.values()];
   frames = new Map();
   for (const callback of due) callback(performance.now());
@@ -239,7 +239,7 @@ export function holdThePagePortForEachRow(): void {
 
 /** The browser's own pieces the modules reach for: `ResizeObserver`, the page's scroll offset,
  *  `window.scrollBy`, the listeners they register and the animation frames they ask for. */
-export function installTheBrowser(page: Page): void {
+function installTheBrowser(page: Page): void {
   const original = globalThis.ResizeObserver;
   const scrollBy = window.scrollBy;
   const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");

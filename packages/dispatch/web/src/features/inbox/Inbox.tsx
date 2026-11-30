@@ -1498,8 +1498,10 @@ export function Inbox({
             : inAnswerHand("[data-ask-answer]") !== null,
     },
     {
-      // Ticks the option where it stands; the focus stays where it was.
-      effect: "moves nothing",
+      // Ticks the option where it stands; the focus stays where it was. Below 1280 px with no
+      // row open the focused row draws no options, so the key opens the row's reading view in
+      // the list's place at that option (`openFocused`), which moves the reader.
+      effect: mode === "list" ? "moves the reader" : "moves nothing",
       id: "option",
       keys: ["1", "2", "3", "4", "5", "6", "7", "8", "9"],
       label: `Select option 1–9 of the ${acted} ask`,
@@ -1536,8 +1538,12 @@ export function Inbox({
       when: () => inHand("[data-inbox-owner]") !== null,
     },
     {
-      // Copies the reference and moves nobody.
-      effect: "moves nothing",
+      // Copies the reference and moves nobody. Below 1280 px with no row open, an ask's short
+      // row draws no copy control, and on it the key opens the row's reading view in the list's
+      // place at the view's own control (`openFocused`), which moves the reader; a thread row
+      // there still copies from its own control. One effect is declared for the whole list, so
+      // the list's is the one that moves the reader.
+      effect: mode === "list" ? "moves the reader" : "moves nothing",
       id: "copy-ref",
       keys: "y",
       // An Agent row has no reference of its own - its thread is a message to a session - so

@@ -214,7 +214,7 @@ const INPUTS_SPACE_PRESSES: Record<string, true> = {
  * no key, Shift every 30 ms and every 120 ms, a copy every 30 ms, Shift held, and a `keydown` of
  * Shift every 4 ms, the last two of which moved them 88 px in 5 runs of 6 before.
  */
-export const THE_READERS_INPUTS: readonly ReadersInput[] = [
+const THE_READERS_INPUTS: readonly ReadersInput[] = [
   {
     does: "unknown until it moves",
     heard: "pointerdown",

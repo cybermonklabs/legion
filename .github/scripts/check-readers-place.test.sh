@@ -23,8 +23,9 @@
 # spelling of the reader's own place, `scrollY` destructured off the window and
 # `scrollingElement` included, while a bare `scroll(` counts too, since that is the window's own
 # alias and a local function of that name is renamed rather than excused;
-# and the real repository passes over a count of sites it actually found, so a run that scanned
-# nothing fails rather than reporting a clean scan.
+# and a tree missing one of the roots or the module fails and names what is missing, a tree the
+# script reads no file of fails too, and the real repository passes over a count of sites it
+# actually found, so a run that scanned nothing fails rather than reporting a clean scan.
 #
 # Each case builds a miniature tree under a temporary directory and symlinks the real script into
 # it, so the script under test is the file CI runs: it resolves its root from its own path, which
@@ -43,7 +44,9 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# fixture <name>: a tree the script can scan, holding both of the roots it reads. Echoes its root.
+# fixture <name>: a tree the script can scan, holding both of the roots it reads, the module it
+# leaves out, and a file with no site in it, since the script refuses a tree that lacks a root or
+# the module or gives it no file to read. Echoes its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -52,6 +55,8 @@ fixture() {
   fi
   mkdir -p "$root/.github/scripts" "$root/packages/dispatch/web/src/features/doc" \
     "$root/packages/proof-editor/src"
+  : > "$root/packages/dispatch/web/src/features/doc/readers-place.ts"
+  : > "$root/packages/dispatch/web/src/main.tsx"
   ln -s "$check_script" "$root/.github/scripts/check-readers-place.sh"
   echo "$root"
 }
@@ -538,6 +543,31 @@ check "counts all three" "$(contains "$out" '3 of 3 scroll sites')"
 check "names the site after a /* … */" "$(contains "$out" 'Surface.tsx:2')"
 check "names the site after a */" "$(contains "$out" 'Surface.tsx:4')"
 check "names the site under code after a /* … */" "$(contains "$out" 'Surface.tsx:6')"
+
+echo "case: a root that is not there is refused by name, rather than read as a clean scan"
+root=$(fixture missing_root)
+rm -r "$root/packages/proof-editor/src"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "annotates the missing root" "$(contains "$out" '::error::packages/proof-editor/src: no such directory')"
+check "says why" "$(contains "$out" 'reads as one with no site in it')"
+check "reports no clean scan" "$(is "$(contains "$out" 'carries a reason')" false)"
+
+echo "case: the module the rule exists for is required too, and refused by name where it is not there"
+root=$(fixture missing_module)
+rm "$root/packages/dispatch/web/src/features/doc/readers-place.ts"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "annotates the missing module" "$(contains "$out" '::error::packages/dispatch/web/src/features/doc/readers-place.ts: no such file')"
+check "reports no clean scan" "$(is "$(contains "$out" 'carries a reason')" false)"
+
+echo "case: a tree the script reads no file of is refused, rather than read as a clean scan"
+root=$(fixture no_files)
+rm "$root/packages/dispatch/web/src/main.tsx"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "annotates the empty read" "$(contains "$out" '::error::read no .ts or .tsx file under packages/dispatch/web/src, packages/proof-editor/src')"
+check "reports no clean scan" "$(is "$(contains "$out" 'carries a reason')" false)"
 
 # The count matters as much as the exit status here: a script that resolved the wrong root would
 # scan nothing, find nothing bare, and print the same cheerful line.
