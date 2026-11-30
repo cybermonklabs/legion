@@ -59,12 +59,14 @@ var touchedTablePatterns = []struct {
 
 var referencesPattern = regexp.MustCompile(`(?is)\breferences\s+(?:only\s+)?([\w."]+)`)
 
-// dropIndexPattern names the index a drop index drops. DROP INDEX locks the index's table ACCESS
-// EXCLUSIVE, and DROP INDEX CONCURRENTLY locks it SHARE UPDATE EXCLUSIVE (firstLockNames).
-var dropIndexPattern = regexp.MustCompile(`(?is)\bdrop\s+index\s+(?:concurrently\s+)?(?:if\s+exists\s+)?([\w."]+)`)
-
+// touchedIndexPatterns name the index a drop index drops or an alter index alters, whose table
+// censusTables reads and firstLockNames first-locks. DROP INDEX locks the index's table ACCESS
+// EXCLUSIVE, and DROP INDEX CONCURRENTLY locks it SHARE UPDATE EXCLUSIVE. ALTER INDEX locks the
+// index alone, in a mode that depends on its form: SHARE UPDATE EXCLUSIVE for a RENAME or a SET
+// (fillfactor = …), and ACCESS EXCLUSIVE for a SET (fastupdate = …) on a GIN index, which conflicts
+// with the ROW EXCLUSIVE a vacuum holds on each index of its table for the whole run.
 var touchedIndexPatterns = []*regexp.Regexp{
-	dropIndexPattern,
+	regexp.MustCompile(`(?is)\bdrop\s+index\s+(?:concurrently\s+)?(?:if\s+exists\s+)?([\w."]+)`),
 	regexp.MustCompile(`(?is)\balter\s+index\s+(?:if\s+exists\s+)?([\w."]+)`),
 }
 
@@ -471,19 +473,23 @@ type firstLockTable struct {
 	Qualified string
 }
 
-// firstLockNames names, sorted and once each, the tables a migration's statements lock in a mode
-// that conflicts with an autovacuum's SHARE UPDATE EXCLUSIVE, given code, the text of the
-// statements it runs (readMigration), matches, their touches (matchedTouches), and keys, the
-// foreign keys the database holds by the time it applies:
+// firstLockNames names, sorted and once each, the tables whose autovacuum can hold up a
+// migration's statements, given code, the text of the statements it runs (readMigration), matches,
+// their touches (matchedTouches), and keys, the foreign keys the database holds by the time it
+// applies. Those are the tables its statements lock in a mode that conflicts with an autovacuum's
+// SHARE UPDATE EXCLUSIVE, and the tables of the indexes it drops or alters:
 //
 //   - every touch (touchedTablePatterns) but an insert, an update or a delete. Those three take
 //     ROW EXCLUSIVE, which an autovacuum never blocks, so a table the migration only writes rows
 //     of needs no first lock, and taking one would only hold up a concurrent ANALYZE or index
 //     build of it;
-//   - the table of each index a drop index drops (dropIndexPattern), which DROP INDEX locks
-//     ACCESS EXCLUSIVE, resolved as censusTables resolves it (indexTable); an index the database
-//     does not hold is skipped. An alter index of the forms the migrations use (RENAME, SET (…))
-//     locks its index alone, so it adds none;
+//   - the table of each index the migration drops or alters (touchedIndexPatterns), resolved as
+//     censusTables resolves it (indexTable); an index the database does not hold is skipped.
+//     DROP INDEX locks that table ACCESS EXCLUSIVE. ALTER INDEX locks the index alone, and a
+//     SET (fastupdate = …) locks it ACCESS EXCLUSIVE, which waits for the ROW EXCLUSIVE a vacuum
+//     of the table holds on the index; the first lock on the table keeps every autovacuum off its
+//     indexes. It is taken for every form of ALTER INDEX: on one no vacuum blocks, it costs what
+//     any first lock costs (FirstLockTimeout): an ANALYZE or a DDL of the table waits for it;
 //   - each table that a foreign key of a table the migration drops references, which DROP TABLE
 //     locks ACCESS EXCLUSIVE as it drops the key (reachedByForeignKeys, from the dropped tables
 //     alone).
@@ -503,7 +509,7 @@ func firstLockNames(ctx context.Context, q Querier, code string, matches []touch
 			dropped[touch.name] = dropsTable
 		}
 	}
-	for _, index := range matchedNames(code, dropIndexPattern, nil) {
+	for _, index := range indexMatches(code) {
 		table, err := indexTable(ctx, q, index.name)
 		if err != nil {
 			return nil, err
@@ -523,7 +529,7 @@ func firstLockNames(ctx context.Context, q Querier, code string, matches []touch
 // table (pg_class.relkind in ('r', 'p')) that Locking.Exec takes SHARE UPDATE EXCLUSIVE on before
 // a transactional migration's own statements run, given code, matches and keys as firstLockNames
 // takes them, resolved under q's search_path (the reset search_path that Pin and Census both set)
-// with one catalog read for the tables and one for each index a drop index drops.
+// with one catalog read for the tables and one for each index the migration drops or alters.
 // Non-transactional migrations take no first lock, because a concurrent index build cannot run
 // inside a transaction that holds one, so they return nil. A name is skipped where it resolves to
 // no ordinary or partitioned table (a table the migration itself creates, or a view), and where

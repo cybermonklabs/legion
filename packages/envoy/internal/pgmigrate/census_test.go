@@ -553,3 +553,63 @@ func TestCensusTableAdmitsARoutineAutovacuumOnAFirstLockedTable(t *testing.T) {
 		})
 	}
 }
+
+// Census hands the first lock's table set (lockBoundsOf) the foreign keys and the code the runner
+// judges by, so a routine autovacuum holding a table that only they reveal is admitted under a
+// migration whose own statements wait 500 ms, as on any first-locked table: parents, which only
+// the catalog's foreign key of children, the table the migration drops, reveals, and things,
+// which only the index name a drop index writes in the migration's code reveals. Each row runs
+// Locking.Census itself on a database of its own whose version table records version 1, with the
+// census's transaction read through the spy (CensusOptions.readThrough), which answers every read
+// of a table's lock holders with one routine autovacuum (routineAutovacuumHolder). children, which
+// the drop table names, is first-locked from its touches alone, so the keys decide parents alone.
+// The control is an insert into children under the same 500 ms: it locks children and parents in
+// modes no autovacuum blocks, so the runner first-locks neither, and the census refuses the
+// autovacuum on each, naming the statements' bound.
+func TestCensusJudgesTheTablesOnlyTheKeysOrTheCodeRevealAgainstTheFirstLock(t *testing.T) {
+	t.Parallel()
+	const parentsAndChildren = "create table parents (id integer primary key); create table children (id integer, parent integer references parents)"
+	for _, row := range []struct {
+		name, fixture, sql string
+		// held is the table that only the foreign keys or the code reveal.
+		held string
+		// refused names, in the census's order, the tables on which the census refuses the
+		// autovacuum; none where it admits it on every table.
+		refused []string
+	}{
+		{"the table a dropped table's foreign key references", parentsAndChildren, "drop table children;", "parents", nil},
+		{"the table of a dropped index", "create table things (id integer, kind text); create index things_kind on things (kind)", "drop index things_kind;", "things", nil},
+		{"control: an insert, which first-locks no table", parentsAndChildren, "insert into children (id, parent) values (1, 1);", "parents", []string{"children", "parents"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			conn := connect(t, ctx, testpg.URL(t))
+			if _, err := conn.Exec(ctx, "create table schema_migrations (version bigint primary key); insert into schema_migrations values (1); "+row.fixture); err != nil {
+				t.Fatal(err)
+			}
+			migration := Migration{Version: 2, Name: "0002_migration.up.sql", SQL: "set local lock_timeout = '500ms';\n" + row.sql}
+			options := CensusOptions{readThrough: func(tx pgx.Tx) pgx.Tx { return &spyTx{Tx: tx, holders: routineAutovacuumHolder} }}
+			report, err := Locking{}.Census(ctx, conn, []Migration{migration}, "schema_migrations", options)
+			if err != nil {
+				t.Fatalf("census: %v", err)
+			}
+			if len(report.Pending) != 1 {
+				t.Fatalf("the census read %d pending migrations, want 1, %s", len(report.Pending), migration.Name)
+			}
+			entry := report.Pending[0]
+			held := slices.IndexFunc(entry.Tables, func(table TableCensus) bool { return table.Name == row.held })
+			if held < 0 || !entry.Tables[held].Exists || len(entry.Tables[held].Holders) != 1 || !entry.Tables[held].Holders[0].Autovacuum {
+				t.Fatalf("the census read the tables %+v, want %s among them, held by the spy's one autovacuum", entry.Tables, row.held)
+			}
+			if len(entry.Refusals) != len(row.refused) {
+				t.Fatalf("the census refused %s with %q, want %d refusals, one on the autovacuum of each of %v", migration.Name, entry.Refusals, len(row.refused), row.refused)
+			}
+			for i, table := range row.refused {
+				if refusal := entry.Refusals[i]; !strings.Contains(refusal, "holds a lock on "+table+", ") || !strings.Contains(refusal, "the migration's lock_timeout of 500ms") {
+					t.Errorf("the census's refusal %d is %q, want the autovacuum on %s refused against the migration's lock_timeout of 500ms", i+1, refusal, table)
+				}
+			}
+		})
+	}
+}

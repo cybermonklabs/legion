@@ -2,11 +2,13 @@ kind: Fixed
 body: |-
   A routine autovacuum no longer stops a deploy of a migration that waits 500 ms for its locks.
   Before a transactional migration's own statements, the migration runner (`pgmigrate.Exec`) now
-  takes `SHARE UPDATE EXCLUSIVE` on each table the migration locks in a mode an autovacuum blocks
-  (each table that a statement other than an insert, an update or a delete names, the table of
-  each index a `drop index` drops, and each table a dropped table's foreign keys reference; not a
-  table that a `truncate … cascade` or a `drop table … cascade` reaches through its foreign key),
-  one by one in sorted order, under a `lock_timeout` of two seconds (`pgmigrate.FirstLockTimeout`).
+  takes `SHARE UPDATE EXCLUSIVE` on each table whose autovacuum can hold up the migration's
+  statements (each table that a statement other than an insert, an update or a delete names, the
+  table of each index a `drop index` drops or an `alter index` alters, such as `alter index … set
+  (fastupdate = …)`, which waits for a vacuum's lock on the index, and each table a dropped
+  table's foreign keys reference; not a table that a `truncate … cascade` or a `drop table …
+  cascade` reaches through its foreign key), one by one in sorted order, under a `lock_timeout` of
+  two seconds (`pgmigrate.FirstLockTimeout`).
   Two seconds is longer than `deadlock_timeout` (1 s), so Postgres cancels a routine autovacuum
   that holds one of those tables, and once the runner holds the lock no autovacuum holds up the
   migration's own statements there. The lock conflicts with no plain read or write, so no read or

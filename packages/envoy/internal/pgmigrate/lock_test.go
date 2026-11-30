@@ -1560,14 +1560,16 @@ create trigger b_held_noop after insert on b_held for each statement execute fun
 	}
 }
 
-// The runner's first lock, and the census's first-lock bound, take each table that two statement
-// forms lock ACCESS EXCLUSIVE without naming it: a plain drop index locks its index's table, and
-// a drop table locks each table its foreign keys reference as it drops them (firstLockNames).
-// Each row reads the tables the census judges against the first lock's bound (lockBoundsOf over
-// the catalog's foreign keys, as Census reads them), then applies the migration with Exec in a
+// The runner's first lock, and the census's first-lock bound, take each table whose autovacuum can
+// hold up a statement that does not name the table (firstLockNames): a plain drop index locks its
+// index's table ACCESS EXCLUSIVE, an alter index … set (fastupdate = …) locks its GIN index ACCESS
+// EXCLUSIVE, which waits for the ROW EXCLUSIVE a vacuum of the table holds on the index, and a
+// drop table locks each table its foreign keys reference ACCESS EXCLUSIVE as it drops them. Each
+// row reads the tables the census judges against the first lock's bound (lockBoundsOf over the
+// catalog's foreign keys, as Census reads them), then applies the migration with Exec in a
 // transaction and reads, before its rollback, the tables its backend holds SHARE UPDATE EXCLUSIVE
-// on, which only the first lock takes: both are the index's table in one row, and the dropped
-// table and the table it references in the other.
+// on, which only the first lock takes: both are the index's table in the two index rows, and the
+// dropped table and the table it references in the other.
 func TestTheFirstLockTakesTheTablesADropIndexAndADropTableLockWithoutNamingThem(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1577,6 +1579,8 @@ func TestTheFirstLockTakesTheTablesADropIndexAndADropTableLockWithoutNamingThem(
 	}{
 		{"a plain drop index", "create table things (id integer, kind text); create index things_kind on things (kind)",
 			"drop index things_kind;", []string{"things"}},
+		{"an alter index set (fastupdate = off) on a GIN index", "create table things (id integer, words tsvector); create index things_words on things using gin (words)",
+			"alter index things_words set (fastupdate = off);", []string{"things"}},
 		{"a drop table", "create table parents (id integer primary key); create table children (id integer, parent integer references parents)",
 			"drop table children;", []string{"children", "parents"}},
 	} {

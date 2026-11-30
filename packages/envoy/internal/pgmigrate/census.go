@@ -92,7 +92,8 @@ const (
 // CensusOptions are the census's bounds and the triggers it has reviewed. A zero TableLimit,
 // LongTransaction or TableReadTimeout takes its package constant (CensusTableLimit,
 // CensusLongTransaction, CensusStatementTimeout), and tests set smaller ones; a nil
-// reviewedTriggers takes the package's list, and a test can give a longer one.
+// reviewedTriggers takes the package's list, and a test can give a longer one; a nil readThrough
+// reads the census's transaction itself.
 type CensusOptions struct {
 	TableLimit      int64
 	LongTransaction time.Duration
@@ -110,6 +111,11 @@ type CensusOptions struct {
 	// beside; nil takes the package's reviewedTriggers. A test that reviews its own fixture's
 	// trigger gives it here, so the review holds for that test's census alone.
 	reviewedTriggers []reviewedTrigger
+	// readThrough is what Census reads its transaction through, given the transaction it began;
+	// nil reads the transaction itself. A test whose census must meet a lock holder no test can
+	// start on demand, such as an autovacuum, wraps the transaction in a spy that answers the
+	// read of a table's lock holders (spyTx, lockHoldersQuery).
+	readThrough func(pgx.Tx) pgx.Tx
 }
 
 // TableCensus is one table a pending migration touches.
@@ -284,6 +290,9 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		return nil, fmt.Errorf("census: begin read-only transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if options.readThrough != nil {
+		tx = options.readThrough(tx)
+	}
 	// The census resolves names under the values that RESET gives session_authorization, role
 	// and search_path (resetSettings), the values Exec and ExecNonTransactional apply each
 	// migration under, whatever the connection's session carries.
@@ -516,7 +525,7 @@ type lockBound struct {
 // firstLocked holds those tables' OIDs from firstLockTables, the same function Locking.Exec
 // calls. Non-transactional migrations, whose statements' bound is the index build's, and tables
 // the runner does not first-lock (such as a table a foreign key reaches from rows the migration
-// writes, or the table of an index it alters) are judged against statements.
+// writes) are judged against statements.
 type lockBounds struct {
 	statements  lockBound
 	firstLock   lockBound
