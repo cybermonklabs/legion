@@ -5,4 +5,4 @@ body: |-
   `finished_total`; the `/api/v2` plans read's types carry its `planned_or_rated`.
 time: 2026-11-22T02:34:07Z
 custom:
-    Issue: pr4902
+    Issue: pr6438

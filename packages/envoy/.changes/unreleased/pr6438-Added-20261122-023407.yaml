@@ -11,4 +11,4 @@ body: |-
   `total` then counts only the issues it keeps; its page stays its own `limit` and `offset`.
 time: 2026-11-22T02:34:07Z
 custom:
-    Issue: pr4902
+    Issue: pr6438
