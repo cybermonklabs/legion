@@ -1,8 +1,11 @@
 package leakguard
 
 import (
+	"bytes"
 	"cmp"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -850,6 +853,327 @@ func TestAPushReadsACommitOnlyAnotherRemoteHolds(t *testing.T) {
 	}
 }
 
+// The guard reads what a push's destination holds from the held remotes' own remote-tracking refs
+// and from no other ref (dispatch://INFRA-3873). A pod's clone holds a loose ref under
+// refs/jj/keep for each commit jj wrote, thousands of small files on a slow mount, and `git
+// rev-list <tip> --not --remotes=<remote>` read every ref of the clone, those included, to keep
+// the few under refs/remotes/<remote>/. The repository here holds 500 such refs; refs under
+// refs/remotes/origin/, a symref HEAD among them; refs under mirror, a second remote of the
+// destination's URL; and, under other, a remote of another repository, a commit the pushed tip
+// reaches that neither of the destination's remotes holds, so a read of every remote's refs
+// reads other commits than a read of the held ones. Each row is a push the guard reads: to origin
+// by name, of a ref the destination has at a commit this repository holds and of a ref the push
+// creates; to the URL origin and mirror share, which holds both; and to a URL no remote names,
+// which holds none.
+//
+// Every git the guard starts is a stand-in first on its PATH (recordingGit) that records its
+// arguments and its standard input and then runs the real git, and GIT_TRACE_REFS logs each ref
+// iteration that git makes. Across the rows the subcommands are exactly the guard's reads of a
+// push, so a git a later change adds fails this test until someone reads it and adds it. No git
+// holds --remotes, --all, --branches, --glob or a name under refs/jj (listsRefs), and no iteration
+// begins outside refs/remotes/<held>/ or reaches refs/jj/. The held remotes' tips are read with
+// one for-each-ref, one pattern for each held remote, and with none where no remote is held;
+// rev-list reads them on its standard input, each as ^ and a full commit id, with the
+// destination's commit where the repository holds it. The commits read are, in order, those that
+// `git rev-list <tip> --not [<destination's commit>] --remotes=<held>…` answers, which is the
+// read the guard made before. The rows read through pushRecords, which runs no shared check.
+func TestPushReadsOnlyHeldRemoteRefs(t *testing.T) {
+	git := realGit(t)
+	home, repo := t.TempDir(), filepath.Join(t.TempDir(), "repo")
+	fixture := fixturegit.Isolated(t, home)
+	fixture.Run(filepath.Dir(repo), fixturegit.InitWorkTree(repo, "main")...)
+	write := func(t *testing.T, name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit := func(t *testing.T, message string) string {
+		t.Helper()
+		fixture.Run(repo, "git", "add", "-A")
+		fixture.Run(repo, "git", "commit", "--quiet", "-m", message)
+		return fixture.Run(repo, "git", "rev-parse", "HEAD")
+	}
+	const (
+		another = "https://github.com/invented-org/another-repo.git"
+		unnamed = "https://github.com/invented-org/a-repo-no-remote-names.git"
+	)
+	write(t, "README.md", "one\n")
+	first := commit(t, "the first main commit")
+	write(t, "README.md", "one\ntwo\n")
+	mainTip := commit(t, "a later main commit")
+	fixture.Run(repo, "git", "remote", "add", "origin", theURL)
+	fixture.Run(repo, "git", "remote", "add", "mirror", theURL)
+	fixture.Run(repo, "git", "remote", "add", "other", another)
+	fixture.Run(repo, "git", "update-ref", "refs/remotes/origin/main", mainTip)
+	fixture.Run(repo, "git", "update-ref", "refs/remotes/origin/old", first)
+	fixture.Run(repo, "git", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	fixture.Run(repo, "git", "checkout", "--quiet", "-b", "work")
+	write(t, "work.md", "a line the destination holds\n")
+	dest := commit(t, "the commit the destination holds at work")
+	fixture.Run(repo, "git", "update-ref", "refs/remotes/mirror/main", mainTip)
+	fixture.Run(repo, "git", "update-ref", "refs/remotes/mirror/work", dest)
+	write(t, "side.md", "a line of another repository\n")
+	side := commit(t, "a commit of another repository")
+	fixture.Run(repo, "git", "update-ref", "refs/remotes/other/side", side)
+	write(t, "own.md", "a line of the push's own\n")
+	own := commit(t, "the push's own commit")
+	// tips are what each of the destination's remotes holds: origin/HEAD names origin/main, so
+	// origin's tips are two commits, and mirror/main is origin/main's commit again.
+	tips := map[string][]string{"origin": {mainTip, first}, "mirror": {mainTip, dest}}
+	// The keep refs, as jj leaves them: loose files, which `git update-ref --stdin` writes, at the
+	// commits of the repository.
+	var keep strings.Builder
+	commits := []string{first, mainTip, dest, side, own}
+	for i := range 500 {
+		keep.WriteString("create refs/jj/keep/" + strconv.Itoa(i) + " " + commits[i%len(commits)] + "\n")
+	}
+	update := exec.Command("git", "update-ref", "--stdin")
+	update.Dir, update.Env, update.Stdin = repo, fixture.Env, strings.NewReader(keep.String())
+	if out, err := update.CombinedOutput(); err != nil {
+		t.Fatalf("git update-ref --stdin of the keep refs: %v\n%s", err, out)
+	}
+	if loose, err := os.ReadDir(filepath.Join(repo, ".git", "refs", "jj", "keep")); err != nil || len(loose) != 500 {
+		t.Fatalf("refs/jj/keep holds %d loose refs (%v), want 500", len(loose), err)
+	}
+
+	subcommands := map[string]bool{}
+	for _, tc := range []struct {
+		name string
+		// remote and url are what git hands the hook: a remote's name and its URL, or for a push
+		// to a URL, that URL in both.
+		remote, url string
+		// remoteSHA is the destination's commit at the pushed ref, noSHA for a ref the push
+		// creates.
+		remoteSHA string
+		// held are the remotes whose tips say what the destination holds.
+		held []string
+	}{
+		{name: "origin by name, at a ref the destination has", remote: "origin", url: theURL, remoteSHA: dest, held: []string{"origin"}},
+		{name: "origin by name, a ref the push creates", remote: "origin", url: theURL, remoteSHA: noSHA, held: []string{"origin"}},
+		{name: "a URL two remotes name", remote: theURL, url: theURL, remoteSHA: noSHA, held: []string{"mirror", "origin"}},
+		{name: "a URL no remote names", remote: unnamed, url: unnamed, remoteSHA: noSHA},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin, logs := t.TempDir(), t.TempDir()
+			calls, trace := filepath.Join(logs, "calls"), filepath.Join(logs, "refs.trace")
+			recordingGit(t, bin, git, calls)
+			guard := New(Options{Env: append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "GIT_TRACE_REFS="+trace)})
+			read := readCommits(t, guard, PushRequest{
+				Dir:     repo,
+				Remote:  tc.remote,
+				URL:     tc.url,
+				Updates: []Update{{LocalRef: "refs/heads/work", LocalSHA: own, RemoteRef: "refs/heads/work", RemoteSHA: tc.remoteSHA}},
+			})
+
+			// The read the guard made before, run by the test in the same repository; and, where a
+			// remote is held, the same read of every remote's refs, which the fixture makes answer
+			// other commits.
+			walk := []string{"git", "rev-list", "--reverse", "--parents", own, "--not"}
+			if tc.remoteSHA != noSHA {
+				walk = append(walk, tc.remoteSHA)
+			}
+			everyRemote := append(slices.Clip(walk), "--remotes")
+			patterns := []string{}
+			stdin := map[string]bool{}
+			if tc.remoteSHA != noSHA {
+				stdin[tc.remoteSHA] = true
+			}
+			for _, name := range tc.held {
+				walk = append(walk, "--remotes="+name)
+				patterns = append(patterns, "refs/remotes/"+name+"/")
+				for _, tip := range tips[name] {
+					stdin[tip] = true
+				}
+			}
+			want := walked(t, fixture.Out(repo, walk...))
+			if !slices.Equal(read, want) {
+				t.Errorf("the push reads %q, want %q, which `%s` answers", read, want, strings.Join(walk, " "))
+			}
+			if every := walked(t, fixture.Out(repo, everyRemote...)); len(tc.held) > 0 && slices.Equal(every, want) {
+				t.Fatalf("a read of every remote answers %q too: the fixture does not tell the held remotes' refs from every remote's", every)
+			}
+
+			listings, walks := 0, 0
+			for _, call := range gitCalls(t, calls) {
+				if len(call.args) <= len(gitPins) || !slices.Equal(call.args[:len(gitPins)], gitPins) {
+					t.Errorf("git %q ran without the guard's pins in front of its subcommand", call.args)
+					continue
+				}
+				sub, args := call.args[len(gitPins)], call.args[len(gitPins)+1:]
+				subcommands[sub] = true
+				if arg := listsRefs(sub, args); arg != "" {
+					t.Errorf("git %s holds %q, which lists refs outside refs/remotes/<held>/: %q", sub, arg, args)
+				}
+				switch sub {
+				case "for-each-ref":
+					listings++
+					named := slices.DeleteFunc(slices.Clone(args), func(arg string) bool { return strings.HasPrefix(arg, "-") })
+					if !slices.Equal(slices.Sorted(slices.Values(named)), slices.Sorted(slices.Values(patterns))) {
+						t.Errorf("git for-each-ref %q names %q, want the held remotes' own %q, one each", args, named, patterns)
+					}
+				case "rev-list":
+					walks++
+					if !slices.Contains(args, "--stdin") {
+						t.Errorf("git rev-list %q holds no --stdin: the held remotes' tips are not read on its standard input", args)
+					}
+					given := map[string]bool{}
+					for line := range strings.Lines(call.stdin) {
+						id, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "^")
+						if !ok || len(id) != len(own) || strings.Trim(id, "0123456789abcdef") != "" {
+							t.Errorf("git rev-list read the line %q on its standard input, want ^ and a full commit id", line)
+							continue
+						}
+						given[id] = true
+					}
+					if got, want := slices.Sorted(maps.Keys(given)), slices.Sorted(maps.Keys(stdin)); !slices.Equal(got, want) {
+						t.Errorf("git rev-list read %q on its standard input, want the held remotes' tips and the destination's commit where held, %q", got, want)
+					}
+				}
+			}
+			if wantListings := min(len(tc.held), 1); listings != wantListings {
+				t.Errorf("the guard ran %d for-each-ref, want %d: one read of the tips for the push where it holds a remote, none where it holds none", listings, wantListings)
+			}
+			if walks != 1 {
+				t.Errorf("the guard ran %d rev-list, want one for the push's one update", walks)
+			}
+
+			began, reached := refIterations(t, trace)
+			for _, prefix := range began {
+				if !slices.ContainsFunc(patterns, func(pattern string) bool { return strings.HasPrefix(prefix, pattern) }) {
+					t.Errorf("a git began a ref iteration at %q, outside the held remotes' own %q", prefix, patterns)
+				}
+			}
+			if len(patterns) > 0 && len(began) == 0 {
+				t.Errorf("GIT_TRACE_REFS logged no iteration, not even the read of the held remotes' tips: the trace did not reach the guard's git")
+			}
+			if i := slices.IndexFunc(reached, func(ref string) bool { return strings.HasPrefix(ref, "refs/jj/") }); i >= 0 {
+				t.Errorf("a git's ref iteration reached %s", reached[i])
+			}
+		})
+	}
+	want := []string{"cat-file", "config", "diff-tree", "for-each-ref", "remote", "rev-list", "rev-parse", "show"}
+	if got := slices.Sorted(maps.Keys(subcommands)); !slices.Equal(got, want) {
+		t.Errorf("the guard ran git %q, want %q: read what a new git reads of the repository's refs before it joins the list", got, want)
+	}
+}
+
+// walked are the commits `git rev-list --parents` printed in out, each as a report names it
+// (short), in its order: the first field of each line, which the commit's parents follow.
+func walked(t *testing.T, out string) []string {
+	t.Helper()
+	commits := []string{}
+	for line := range strings.Lines(out) {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			t.Fatalf("git rev-list printed an empty line in %q", out)
+		}
+		commits = append(commits, short(fields[0]))
+	}
+	return commits
+}
+
+// listsRefs is the argument among args, a recorded git's arguments after its subcommand sub, that
+// lists refs outside the held remotes' own, and empty where none does: a pseudo-option of a
+// revision walk, which reads every ref of the repository to keep those it matches, or a name under
+// refs/jj. `git remote get-url --all` holds none: its --all is every URL of one remote, read from
+// the configuration, and no ref.
+func listsRefs(sub string, args []string) string {
+	for i, arg := range args {
+		name, _, _ := strings.Cut(arg, "=")
+		switch {
+		case strings.Contains(arg, "refs/jj"):
+			return arg
+		case sub == "remote" && name == "--all" && slices.Contains(args[:i], "get-url"):
+		case slices.Contains([]string{"--remotes", "--all", "--branches", "--glob"}, name):
+			return arg
+		}
+	}
+	return ""
+}
+
+// gitCall is one git a recording stand-in (recordingGit) was started as: its arguments, the
+// program's name not among them, and what it read on its standard input.
+type gitCall struct {
+	args  []string
+	stdin string
+}
+
+// recordingGit writes into dir a git that appends to log the arguments it was started with and
+// what it read on its standard input, and then runs real with those arguments and that input: a
+// stand-in a test puts first on a guard's PATH to read every git the guard starts (gitCalls). A
+// record is the count of the arguments, the arguments and the length of the input, each ended by
+// a zero byte, and then the input, so arguments and an input of any bytes read back as they were.
+func recordingGit(t *testing.T, dir, real, log string) {
+	t.Helper()
+	writeProgram(t, dir, "git", "in="+shQuote(log+".")+`$$
+cat >"$in" || exit 125
+{ printf '%s\0' "$#" "$@" && printf '%s\0' "$(wc -c <"$in")" && cat "$in"; } >>`+shQuote(log)+` || exit 125
+exec <"$in" && rm -f -- "$in" || exit 125
+exec `+shQuote(real)+` "$@"
+`)
+}
+
+// gitCalls are the gits recorded in log (recordingGit), in the order they started.
+func gitCalls(t *testing.T, log string) []gitCall {
+	t.Helper()
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatalf("the recording git's log: %v", err)
+	}
+	field := func() string {
+		t.Helper()
+		end := bytes.IndexByte(data, 0)
+		if end < 0 {
+			t.Fatalf("the recording git's log ends inside a record: %q", data)
+		}
+		value := string(data[:end])
+		data = data[end+1:]
+		return value
+	}
+	var calls []gitCall
+	for len(data) > 0 {
+		count, err := strconv.Atoi(field())
+		if err != nil {
+			t.Fatalf("the recording git's log holds no argument count: %v", err)
+		}
+		call := gitCall{args: make([]string, count)}
+		for i := range call.args {
+			call.args[i] = field()
+		}
+		size, err := strconv.Atoi(strings.TrimSpace(field()))
+		if err != nil || size > len(data) {
+			t.Fatalf("the recording git's log holds no input length for %q, or a longer one than is left (%d bytes): %v", call.args, len(data), err)
+		}
+		call.stdin, data = string(data[:size]), data[size:]
+		calls = append(calls, call)
+	}
+	return calls
+}
+
+// refIterations are the prefixes of the ref iterations the GIT_TRACE_REFS log at path holds
+// (`ref_iterator_begin: "<prefix>" (<flags>)`), and the refs those iterations reached
+// (`iterator_advance: <ref> (0)`), as git 2.47.3's refs/debug.c writes them after its trace
+// prefix of the time and the source line.
+func refIterations(t *testing.T, path string) (began, reached []string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("the GIT_TRACE_REFS log: %v", err)
+	}
+	for line := range strings.Lines(string(data)) {
+		if _, rest, ok := strings.Cut(line, "ref_iterator_begin: \""); ok {
+			prefix, _, _ := strings.Cut(rest, "\" (")
+			began = append(began, prefix)
+		}
+		if _, rest, ok := strings.Cut(line, "iterator_advance: "); ok && !strings.HasPrefix(rest, "(") {
+			ref, _, _ := strings.Cut(rest, " (")
+			reached = append(reached, ref)
+		}
+	}
+	return began, reached
+}
+
 // A remote whose URL only looks like the destination's is not held for a push to the destination.
 // git and curl end a URL's authority at the first "/", "?" or "#", so each URL here reaches
 // example.invalid, though GitHub's host and the destination's names stand after an "@" in its
@@ -896,15 +1220,16 @@ func TestAPushHoldsNoRemoteWhoseURLOnlyLooksLikeTheDestinations(t *testing.T) {
 }
 
 // A ref another remote files among the destination's remote's tracking refs is not one the
-// destination holds. `--remotes=origin` takes every ref under refs/remotes/origin/, and three
-// ordinary configurations file another repository's commits there, each with a real fetch: a
-// remote named origin/private, whose refs git files under refs/remotes/origin/private/; a remote
-// whose fetch refspec names a ref there (remote.mirror.fetch); and a remote that a legacy
-// .git/remotes/legacy file defines, whose Pull line names a ref there, which `git fetch` reads
-// although no configuration shows it. In each, a commit of the other repository whose author a
-// rule refuses is read, whether the push names origin or its URL, and the report names it. A git
-// built without the legacy file (git's WITH_BREAKING_CHANGES) fetches nothing from it, and the
-// third row is skipped there, naming that git.
+// destination holds. The read of origin's tips takes every ref under refs/remotes/origin/
+// (heldTips), and three ordinary configurations file another repository's commits there, each
+// with a real fetch: a remote named origin/private, whose refs git files under
+// refs/remotes/origin/private/; a remote whose fetch refspec names a ref there
+// (remote.mirror.fetch); and a remote that a legacy .git/remotes/legacy file defines, whose Pull
+// line names a ref there, which `git fetch` reads although no configuration shows it. In each, a
+// commit of the other repository whose author a rule refuses is read, whether the push names
+// origin or its URL, and the report names it. A git built without the legacy file (git's
+// WITH_BREAKING_CHANGES) fetches nothing from it, and the third row is skipped there, naming
+// that git.
 //
 // The other remote is written to the configuration as `git remote add` writes it, its URL and its
 // fetch refspec, rather than added with that command: from git 2.51, `git remote add` refuses a

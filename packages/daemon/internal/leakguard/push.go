@@ -172,12 +172,15 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 // pushRecords hands emit everything a push would publish, as records: one per ref name, and for
 // each commit the push would add, one for the author identity, one for the committer identity,
 // one for the message, one for each added or renamed path and one for each added line. A commit
-// reached by two of the push's refs is read once. A deletion adds no commit, and a push of
+// reached by two of the push's refs is read once. What the destination holds is read once for
+// the push, at its first update that adds a commit: the remotes held (heldRemotes) and the
+// commits their remote-tracking refs name (heldTips). A deletion adds no commit, and a push of
 // deletions alone reads nothing of the repository. An error of emit stops the read and is the
 // answer.
 func (g *Guard) pushRecords(ctx context.Context, req PushRequest, emit func(Record) error) error {
 	read := map[string]bool{}
-	var held []string
+	// tips are the commits the held remotes' remote-tracking refs name (heldTips).
+	var tips []string
 	heldRead := false
 	// from is what the refusal of a shallow push names to fetch from: the remote the push names,
 	// or for a push to a URL, that URL as the URL rule prints it (redact.URLCredentials): an
@@ -194,9 +197,11 @@ func (g *Guard) pushRecords(ctx context.Context, req PushRequest, emit func(Reco
 			continue
 		}
 		if !heldRead {
-			var named bool
-			var err error
-			if held, named, err = g.heldRemotes(ctx, req); err != nil {
+			held, named, err := g.heldRemotes(ctx, req)
+			if err != nil {
+				return err
+			}
+			if tips, err = g.heldTips(ctx, req.Dir, held); err != nil {
 				return err
 			}
 			from = redact.URLCredentials(req.URL)
@@ -205,7 +210,7 @@ func (g *Guard) pushRecords(ctx context.Context, req PushRequest, emit func(Reco
 			}
 			heldRead = true
 		}
-		commits, err := g.commits(ctx, req.Dir, held, from, update)
+		commits, err := g.commits(ctx, req.Dir, tips, from, update)
 		if err != nil {
 			return err
 		}
@@ -234,10 +239,11 @@ func (g *Guard) pushRecords(ctx context.Context, req PushRequest, emit func(Reco
 // says nothing of what it holds.
 //
 // What is read is the repository as it is now, so two kinds of ref are held as a remote's
-// although its repository need not hold them, as `--remotes=<name>` held them before: refs the
-// remote fetched before a `git remote set-url` to another repository, and refs under
-// refs/remotes/<name>/ that no configuration files there, which a fetch given a refspec on its
-// command line (`git fetch <url> <src>:refs/remotes/<name>/<ref>`) and `git update-ref` write.
+// although its repository need not hold them, since the read of the remote's tips takes every
+// ref under refs/remotes/<name>/ (heldTips): refs the remote fetched before a `git remote
+// set-url` to another repository, and refs under refs/remotes/<name>/ that no configuration
+// files there, which a fetch given a refspec on its command line (`git fetch <url>
+// <src>:refs/remotes/<name>/<ref>`) and `git update-ref` write.
 //
 // The URLs are read with `git remote get-url`, which prints one URL a line and nothing else, and
 // not from `git remote -v`, which writes a blobless clone's filter after its fetch URL. The
@@ -371,10 +377,10 @@ func fetchDestination(refspec string) (string, bool) {
 }
 
 // filedByAnother is whether a remote other than name has a fetch refspec that can file a ref under
-// refs/remotes/<name>/, every ref of which `--remotes=<name>` takes: a destination there, as a
-// remote named <name>/<more> has by default, or a pattern whose "*" can reach there, such as a
-// mirror's refs/*. A destination outside refs/ is one git qualifies by rules of its own, and is
-// taken to reach anywhere.
+// refs/remotes/<name>/, every ref of which the read of the remote's tips takes (heldTips): a
+// destination there, as a remote named <name>/<more> has by default, or a pattern whose "*" can
+// reach there, such as a mirror's refs/*. A destination outside refs/ is one git qualifies by
+// rules of its own, and is taken to reach anywhere.
 func filedByAnother(name string, files map[string][]string) bool {
 	own := "refs/remotes/" + name + "/"
 	for other, destinations := range files {
@@ -391,35 +397,84 @@ func filedByAnother(name string, files map[string][]string) bool {
 	return false
 }
 
+// heldTips are the commits the remote-tracking refs of the held remotes (heldRemotes) name, which
+// the destination is taken to hold (commits): each once, in the order git lists them. They are
+// read with one `git for-each-ref` for the push, one pattern refs/remotes/<name>/ for each held
+// remote, and with no git at all where no remote is held. For a pattern that ends in "/", git
+// reads only that directory of loose refs, and no other ref of the repository: a pod's clone
+// holds a loose ref under refs/jj/keep for each commit jj wrote, thousands of small files on a
+// slow mount, and the `--remotes=<name>` of rev-list that this read replaces read every one of
+// them to keep the refs under refs/remotes/<name>/ (dispatch://INFRA-3873). A symref there, such
+// as refs/remotes/origin/HEAD, names the commit of the ref it points at, as it did under
+// --remotes. A line that is no full object id is refused rather than handed on, since rev-list
+// would read it as a revision of some other kind.
+func (g *Guard) heldTips(ctx context.Context, dir string, held []string) ([]string, error) {
+	if len(held) == 0 {
+		return nil, nil
+	}
+	args := make([]string, 0, 2+len(held))
+	args = append(args, "for-each-ref", "--format=%(objectname)")
+	for _, name := range held {
+		args = append(args, "refs/remotes/"+name+"/")
+	}
+	out, err := g.git(ctx, dir, args...)
+	if err != nil {
+		return nil, err
+	}
+	var tips []string
+	seen := map[string]bool{}
+	for line := range strings.Lines(out) {
+		id := strings.TrimSuffix(line, "\n")
+		if !objectID(id) {
+			return nil, fmt.Errorf("git for-each-ref of %s printed %q, which is no full object id", strings.Join(args[2:], " "), id)
+		}
+		if !seen[id] {
+			seen[id] = true
+			tips = append(tips, id)
+		}
+	}
+	return tips, nil
+}
+
 // commits are the commits one update would add to the destination, oldest first: the commits
 // the local side has, less the ones the destination is taken to hold already. It holds every
-// commit on a remote-tracking ref of the held remotes (heldRemotes): a commit there was fetched
-// from the destination, so the push does not publish it. Where the destination has a commit at
-// the ref and the repository has it too, it also holds that commit and everything before it. The
+// commit tips reach: the commits the held remotes' remote-tracking refs name, read once for the
+// push from refs/remotes/<name>/ of each held remote (heldTips). A commit there was fetched from
+// the destination, so the push does not publish it. Where the destination has a commit at the
+// ref and the repository has it too, it also holds that commit and everything before it. The
 // remote-tracking refs count for a ref the destination has as much as for a new one. Without them,
 // a forward merge (the default branch merged onto an older tip of the branch) would read every
 // commit of the default branch since that tip, not only the merge and the branch's own commits.
+//
+// rev-list is handed each commit the destination holds as a line ^<id> of its standard input
+// (--stdin), and lists no ref itself: a --not on the command line does not reach the revisions
+// --stdin reads, so each line carries its own ^.
 //
 // In a shallow repository the walk from a remote-tracking ref stops at a shallow commit, whose
 // parents the repository does not hold, so the destination's commits beneath it read as the
 // push's own: a scan of history the destination has published, refused over a commit it already
 // holds. A commit of the push with parents the repository does not hold is therefore refused
 // rather than read (shallowFloor).
-func (g *Guard) commits(ctx context.Context, dir string, held []string, from string, update Update) ([]string, error) {
-	// --parents writes each commit's parents after it, as the repository holds them: none for a
-	// root commit, and none for a shallow one.
-	argv := []string{"rev-list", "--reverse", "--parents", update.LocalSHA, "--not"}
+func (g *Guard) commits(ctx context.Context, dir string, tips []string, from string, update Update) ([]string, error) {
 	has, err := g.holds(ctx, dir, update.RemoteSHA)
 	if err != nil {
 		return nil, err
 	}
+	var held strings.Builder
+	not := func(commit string) {
+		held.WriteByte('^')
+		held.WriteString(commit)
+		held.WriteByte('\n')
+	}
 	if has {
-		argv = append(argv, update.RemoteSHA)
+		not(update.RemoteSHA)
 	}
-	for _, remote := range held {
-		argv = append(argv, "--remotes="+remote)
+	for _, tip := range tips {
+		not(tip)
 	}
-	out, err := g.git(ctx, dir, argv...)
+	// --parents writes each commit's parents after it, as the repository holds them: none for a
+	// root commit, and none for a shallow one.
+	out, err := g.gitWith(ctx, dir, strings.NewReader(held.String()), nil, "rev-list", "--reverse", "--parents", "--stdin", update.LocalSHA)
 	if err != nil {
 		return nil, err
 	}
@@ -474,6 +529,12 @@ func (g *Guard) holds(ctx context.Context, dir, sha string) (bool, error) {
 // repository's hash is.
 func zeroSHA(sha string) bool {
 	return sha != "" && strings.Trim(sha, "0") == ""
+}
+
+// objectID is whether id is a full object id as git prints one: the lower-case hex of a SHA-1,
+// 40 characters, or of a SHA-256, 64.
+func objectID(id string) bool {
+	return (len(id) == 40 || len(id) == 64) && strings.Trim(id, "0123456789abcdef") == ""
 }
 
 // commitRecords hands emit one commit as records. The identities and the message come from the
@@ -554,7 +615,7 @@ func (g *Guard) addedPaths(ctx context.Context, dir, commit string, parents int,
 	// pending is how many paths of the current entry are still to come; the last is the one the
 	// destination learns. Zero is a field that is a status.
 	pending := 0
-	_, err := g.gitWith(ctx, dir, func(out io.Reader) error {
+	_, err := g.gitWith(ctx, dir, nil, func(out io.Reader) error {
 		return eachField(out, 0, func(field []byte) error {
 			field = bytes.TrimSuffix(field, []byte{0})
 			if pending == 0 {
@@ -604,7 +665,7 @@ func (g *Guard) addedLines(ctx context.Context, dir, commit string, parents int,
 	path, header := "", false
 	// next is the line of the new file the hunk's next line of that file stands at.
 	next := 0
-	_, err := g.gitWith(ctx, dir, func(out io.Reader) error {
+	_, err := g.gitWith(ctx, dir, nil, func(out io.Reader) error {
 		return eachField(out, '\n', func(line []byte) error {
 			line = bytes.TrimRight(line, "\r\n")
 			switch {
@@ -723,14 +784,16 @@ func short(commit string) string {
 // failed on its standard error. Reading the two apart also keeps a warning git writes on its
 // standard error out of the records parsed from its output.
 func (g *Guard) git(ctx context.Context, dir string, args ...string) (string, error) {
-	return g.gitWith(ctx, dir, nil, args...)
+	return g.gitWith(ctx, dir, nil, nil, args...)
 }
 
-// gitWith is git with its standard output read by stdout as git writes it (Guard.readOutput),
-// where stdout is not nil, rather than answered whole: a push's added paths and diff are read so.
-func (g *Guard) gitWith(ctx context.Context, dir string, stdout func(io.Reader) error, args ...string) (string, error) {
+// gitWith is git with stdin as its standard input, where stdin is not nil, which is how rev-list
+// reads the commits the destination holds (Guard.commits); and with its standard output read by
+// stdout as git writes it (Guard.readOutput), where stdout is not nil, rather than answered
+// whole: a push's added paths and diff are read so.
+func (g *Guard) gitWith(ctx context.Context, dir string, stdin io.Reader, stdout func(io.Reader) error, args ...string) (string, error) {
 	var stderr bytes.Buffer
-	c := child{argv: gitArgv(args...), dir: dir, stderr: &stderr}
+	c := child{argv: gitArgv(args...), dir: dir, stdin: stdin, stderr: &stderr}
 	var status int
 	var out string
 	var err error
