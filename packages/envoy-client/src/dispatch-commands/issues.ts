@@ -869,14 +869,14 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
   const issue = stringArg(args, "issue");
   // The command sends no role: Dispatch records the role that the session holds on the issue.
   // It still takes `--role` for one release, because the role prompts and skills that sessions
-  // already run tell them to pass it, and it warns that it did not send it.
-  const named = optionalString(args, "role");
+  // already run tell them to pass it, and it warns that it did not send it. The warning names no
+  // value, so whatever the flag held stays one line.
   const unsent =
-    named === undefined
+    optionalString(args, "role") === undefined
       ? {}
       : {
           warnings: [
-            `dispatch: warning: this call named the role ${named}, and the command did not send it. Dispatch records the role that this session holds on ${issue}. Record results without --role: a later release refuses it.`,
+            `dispatch: warning: the command did not send --role. Dispatch records the role that this session holds on ${issue}. Record results without --role: a later release refuses it.`,
           ],
         };
   // Each optional field is omitted rather than passed as `undefined`: the input's optional

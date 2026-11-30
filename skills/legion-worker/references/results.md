@@ -15,7 +15,7 @@ The pull request body's `Checks` lines are in `skill://legion-worker/references/
 
 - Dispatch records the role that your session holds on the issue; the Legion daemon gives your session that role.
   Pass no `--role`: the command does not send it.
-  If the answer says that your session has no role of the issue, record the result again in one minute.
+  If the answer says that your result has no role, do what the answer says: it says when a second record helps.
 
 - The surface is production-like (the real-process harness, a sandbox repository, a real browser, a development stack, staging) and has the resource the change touches;
   `--run` or `--observed` links to the run.

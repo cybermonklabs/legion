@@ -19,9 +19,12 @@ import {
 // skills that sessions already run tell them to pass it, and it warns that it did not send it. A
 // later release of the server refuses a result that names a role, so each row that runs the CLI
 // reads the server's own count of writes that named a role (envoy_dispatch_result_roles_named_total
-// on /metrics) before and after the run, and wants it unchanged. The rows that post a named role
-// straight to the route keep proving the server's rules for one, and each wants that count one up:
-// that is the control that the count sees a named role.
+// on /metrics) before and after the run, and wants it unchanged. The count is read only from its
+// samples: before any row runs, `beforeAll` posts one record that names a role straight to the
+// route and wants the count at 1, so a scrape with no sample is refused rather than read as 0, and
+// a count that cannot see a named role fails there, whichever rows run. The rows that post a named
+// role straight to the route keep proving the server's rules for one, and each wants the count one
+// up.
 //
 // The controls: the command of the base commit refuses a record with no --role before it sends
 // anything (exit 2, "recording a result needs role"), so the first two rows fail there; and it
@@ -53,9 +56,9 @@ const LATER = "A later release refuses a result that names a role.";
  *  does not record proven sessions. */
 const daemon = (issue: string): string =>
   `Session ${NO_ROLE} is not among the role holders of ${issue} that the Legion daemon last published. If the daemon started this session for a claim that is still live, the publication may not have reached Dispatch yet: record the result again in one minute. A session whose claim ended, and a session the daemon did not start, record with no role.`;
-/** The one line the command writes to standard error for a call that names the role `role`. */
-const unsent = (role: string, issue: string): string =>
-  `dispatch: warning: this call named the role ${role}, and the command did not send it. Dispatch records the role that this session holds on ${issue}. Record results without --role: a later release refuses it.\n`;
+/** The one line the command writes to standard error for a call that gives `--role`. */
+const unsent = (issue: string): string =>
+  `dispatch: warning: the command did not send --role. Dispatch records the role that this session holds on ${issue}. Record results without --role: a later release refuses it.\n`;
 /** The server's count of result writes whose body named a role. */
 const ROLES_NAMED = "envoy_dispatch_result_roles_named_total";
 
@@ -112,20 +115,21 @@ describe.skipIf(!dispatchStackEnabled)(
       return check.results;
     }
 
-    /** The server's count of result writes whose body named a role, over all its labels. A
-     *  scrape that does not serve the counter at all is refused: it would read as 0 named. */
+    /** The server's count of result writes whose body named a role, summed over its samples. A
+     *  scrape with no sample of the counter is refused: it would read as 0 named. */
     async function rolesNamed(): Promise<number> {
       if (stack === undefined) throw new Error("the Dispatch stack did not start");
       const response = await fetch(`${stack.url}/metrics`);
       const text = await response.text();
       if (!response.ok) throw new Error(`GET /metrics: ${response.status} ${text}`);
-      if (!text.includes(`# TYPE ${ROLES_NAMED} counter\n`)) {
-        throw new Error(`GET /metrics serves no ${ROLES_NAMED}, so it cannot count a named role`);
-      }
-      return text
+      const samples = text
         .split("\n")
         .filter((line) => line.startsWith(`${ROLES_NAMED}{`))
-        .reduce((total, line) => total + Number(line.slice(line.lastIndexOf(" ") + 1)), 0);
+        .map((line) => Number(line.slice(line.lastIndexOf(" ") + 1)));
+      if (samples.length === 0 || !samples.every(Number.isFinite)) {
+        throw new Error(`GET /metrics holds no readable sample of ${ROLES_NAMED}: ${text}`);
+      }
+      return samples.reduce((total, sample) => total + sample, 0);
     }
 
     /** `dispatch result` of check k1 of the issue at COMMIT, run as the session, with `flags`. */
@@ -156,6 +160,11 @@ describe.skipIf(!dispatchStackEnabled)(
     beforeAll(async () => {
       stack = await startDispatchStack({ work: directories.stack });
       await asPerson("POST", "/api/v1/projects", { key: PROJECT, name: `${PROJECT} project` });
+      // The count's control: one write that names a role, so the count has a sample to read and
+      // is shown to see a named role before any row reads it.
+      await postNamingRole(NO_ROLE, await issueWithCheck("The count's control"), "tester");
+      const named = await rolesNamed();
+      if (named !== 1) throw new Error(`one write named a role, and the count reads ${named}`);
     }, 600_000);
     afterAll(async () => {
       await stack?.stop();
@@ -201,7 +210,7 @@ describe.skipIf(!dispatchStackEnabled)(
 
       const run = await record(TESTER, issue, "--role", "tester");
 
-      expect(run).toMatchObject({ code: 0, stderr: unsent("tester", issue) });
+      expect(run).toMatchObject({ code: 0, stderr: unsent(issue) });
       expect(run.stdout).toContain(
         `Recorded pass for check k1 of ${issue} at ${COMMIT}, as tester.\n\nPull request body line:\n`
       );

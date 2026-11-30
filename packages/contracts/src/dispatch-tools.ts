@@ -2708,8 +2708,8 @@ export const dispatchToolSpecs = [
       "the whole reading. --dry-run prints the line the record would print, and records nothing. " +
       "Dispatch records the role that your session holds on the issue. The Legion daemon gives " +
       "each of its sessions that role. A session that holds no role records its result with no " +
-      "role, and the command says so. The command sends no role: a call that names role is " +
-      "recorded the same way, and the command warns that it did not send the role. " +
+      "role, and the command says so. The command sends no role. A call that names role is " +
+      "recorded the same way. The command then warns that it did not send the role. " +
       "Name the check by its block id. Where two Verification documents in reach hold that id, " +
       "name it by its canonical reference (dispatch://KEY/artifact/verification-md#b-<id>). " +
       "409 CHECK_AMBIGUOUS names both documents. An id no Verification document of the issue " +
