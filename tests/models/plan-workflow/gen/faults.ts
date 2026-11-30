@@ -328,7 +328,7 @@ export const FAULTS: Fault[] = [
     rule: "the issue closes only when no defect waits",
     breaks: "closeOnlyWhenDone",
     fixture: "stopped-defect",
-    weight: 3, // 0 before (fixture stopped-by-owner), 34 after
+    weight: 3, // 0 before (fixture stopped-by-owner), 34 with stopped-defect reduced, 48 unreduced
   },
   {
     name: "v-confirm-stale",

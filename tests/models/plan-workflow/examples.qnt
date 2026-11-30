@@ -130,9 +130,9 @@ module examples {
   pure val restartOnce: Bounds = noBounds.with("k", 1).with("stops", 1).with("versions", 1)
   // A fixture: the moves of Legion outside the module's REDUCE_OUTSIDE run to quiescence before any
   // other move (workflow.qnt, `othersMayAct`), as in the reduced half of faults_test.qnt, which runs each
-  // fault test reduced and unreduced. Its name is what a fault's patch sets FOCUS to (drop.qnt; the
-  // fault's `fixture` in gen/faults.ts). It drops no fault: faults_ci.qnt sets `drop` of the fixture of
-  // each fault.
+  // fault test reduced and unreduced; `stopped-defect` runs every interleaving. Its name is what a
+  // fault's patch sets FOCUS to (drop.qnt; the fault's `fixture` in gen/faults.ts). It drops no fault:
+  // faults_ci.qnt sets `drop` of the fixture of each fault.
   pure def fixture(name: str, p: Plan, text: str, bounds: Bounds, twins: Set[str]): Setup =
     { name: name, plan: p, text: text, bounds: bounds, reduce: true, twins: twins, drop: "" }
 
@@ -168,8 +168,12 @@ module examples {
     // preserve-done: one task keeps the issue open while the owner stops the other, Done one; two
     // stops, since random runs often spend one on a task that is not Done yet.
     fixture("shared-stops", shared, "approved", noBounds.with("stops", 2), Set()),
-    // close-no-defect
-    fixture("stopped-defect", stopped, "approved", noBounds.with("defects", 1), Set()),
+    // close-no-defect: every interleaving, since the deeper run's TLC reads the reduction with the scope
+    // `chains+uncoded` (deep.qnt), where `nextChange` runs to quiescence and `close` does not: once the
+    // task is done, the next change consumes the waiting defect before the issue can close, so a reduced
+    // run that drops the rule breaks nothing.
+    fixture("stopped-defect", stopped, "approved", noBounds.with("defects", 1), Set())
+      .with("reduce", false),
     // restart-stopped: two tasks and three later versions, so that one task can be Done while the
     // owner still has a version left to restart it with.
     fixture("shared-versions", shared, "approved", noBounds.with("versions", 3), Set()),

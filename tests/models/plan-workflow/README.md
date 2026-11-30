@@ -345,8 +345,9 @@ R3 asks the README to say, for each such fault, whether a property is missing or
     (dispatch://INFRA-6542/comment/9a789687-641b-4be4-8c0e-72478d9927b4).
 
   `plan_workflow` and `deep` use the reduction on their plans, each setup says whether it does (`reduce`: the fixtures
-  do, the witness setups do not) and takes its module's scope, and `sim_deep` runs every interleaving of its plans (its
-  fixtures read `all`). In both scopes the early CI pass of R1 (below) comes only when nothing else can happen.
+  do but `stopped-defect`, the witness setups do not) and takes its module's scope, and `sim_deep` runs every
+  interleaving of its plans (its fixtures read `all`). In both scopes the early CI pass of R1 (below) comes only when
+  nothing else can happen.
   Witness: each planted fault and each finding reaches its violation by fixed actions in both the reduced (`all`) and
   the unreduced model (`faults_test.qnt`, `workflow_test.qnt`); `no-open-fix` needs, reduced, a plan where the agent
   is busy with another task (`sharedImplementer`), and `fix-step-order` a plan whose second implementation step is
@@ -410,10 +411,13 @@ step and its run, below ten runs. Every action is bounded by them, so every run 
   exhaustive stage: setup 46 s, the fixture model 23 s, this model's `typecheck` and `test` 1 min 33 s, its `simulate`
   stage 18 min 39 s (84 Quint calls, one for each property, each witness and each planted fault; each call parses and
   typechecks the model again, about 13 s), and its `exhaustive` stage more than 3 min 56 s. In a build Job at
-  `e4cfeb32` the whole `models.py run plan-workflow --depth ci` took 1,076 s with 0 FAIL (the same run took 1,482 s at
-  `f1a663d5`, 928 s at `7ef94cc0` and 1,890 s at `be044c86`, each in another Job: build Jobs vary by twice). With one Quint call for the
-  `hold` properties and one for the witnesses (dispatch://INFRA-6551, asked by the issue's architect), the `simulate`
-  stage makes 44 calls in place of 84.
+  `07021c0f` the whole `models.py run plan-workflow --depth ci` took 1,005 s with 0 FAIL (the same run took 1,076 s at
+  `e4cfeb32`, 1,482 s at `f1a663d5` and 1,890 s at `be044c86`, each in another Job: build Jobs vary by twice). With one
+  Quint call for the `hold` properties and one for the witnesses (dispatch://INFRA-6551, asked by the issue's
+  architect), the `simulate` stage makes 44 calls in place of 84. A fast check of seven calls (typecheck of
+  `plan_workflow.qnt` and `faults_ci.qnt`, the two test files, the `hold` properties and the witnesses in one simulator
+  call each, and every planted fault in one call of `faults_ci`) took 164 s to 171 s at `07021c0f` (`report.md`, "The
+  fast check of 5 minutes or less").
 - **R4's CI bound.** The plans of INFRA-1232 normal's shape (three tasks, five steps, one level) whose steps run
   together only in groups that a test or review step opens and that hold no implementation step, whose needs form no
   cycle, whose keys follow the patterns of `gen/families.ts` and whose attesting steps attest what their task needs are
@@ -421,14 +425,19 @@ step and its run, below ten runs. Every action is bounded by them, so every run 
   them (1,024 plans) with one failed report for each step, before R1 and R2: the hold invariants took 5 min 43 s for the
   approved text (1,771,739 distinct states) and 27 min 24 s for the variant (6,808,651). So TLC's list of every state
   does not fit the CI job for the whole family; the issue's architect has this measured, with the methods that may
-  (dispatch://INFRA-6542/comment/a3fcd4a5-f852-4b9e-9bb1-ffee65f3bde0).
+  (dispatch://INFRA-6542/comment/a3fcd4a5-f852-4b9e-9bb1-ffee65f3bde0). At `e4cfeb32`, with the deeper run's scope
+  `chains+uncoded` and the completion measure, one such shard takes TLC 16 to 19 minutes for the approved text and 37
+  to 68 minutes for `variant2` (`report.md`, "The family of INFRA-1232's shape"): all 16 shards come to about 315 and
+  860 minutes, which do not fit one 350-minute leg beside the other `deep` runs.
 - **`deep`.** dispatch://INFRA-6551's runner refuses a manifest whose `deep` TLC bounds add up to more than 350 minutes:
   each Quint model counts its `timeout` once for each of its TLC runs. At `deep` this model's two stages run different
   modules (the simulator needs the large plans that TLC cannot hold), so the runner counts 74 TLC runs (the three
   faults of variant2's rules made it 74), and beside the other models of the manifest this model's `timeout` at `deep`
-  is 235 s. With the scope `chains+uncoded`, at `f1a663d5`, the hold run of `deep.qnt` takes 70 s for the approved text
-  (56,301 distinct states) and 82 s for the variant (104,930), and each `violate` run 29 s to 91 s, each within its
-  235 s. The whole `models.py run plan-workflow --depth deep` took 5,077 s at `f1a663d5` with 0 FAIL.
+  is 235 s. With the scope `chains+uncoded`, at `07021c0f`, the hold run of `deep.qnt` takes 76 s for the approved text
+  (56,428 distinct states), 128 s for the variant (104,930) and 71 s for `variant2` (45,363), and each `violate` run
+  39 s to 124 s, each within its 235 s. The whole `models.py run plan-workflow --depth deep` took 4,428 s at
+  `07021c0f`, with one FAIL: TLC did not catch the planted fault `close-no-defect`, whose fixture `stopped-defect` ran
+  reduced, and that fixture runs every interleaving since.
 - **The corpus.** INFRA-1232 normal is at `ci`; every other plan is in the deeper run's simulator (`sim_deep.qnt`).
   With one failed report for each step, TLC's hold run ends, for the approved text and the variant, in 27 s and 35 s on
   INFRA-1232 normal, 95 s and 143 s on INFRA-4681 normal (two tasks, eight steps), 464 s and 1,237 s on INFRA-3193
