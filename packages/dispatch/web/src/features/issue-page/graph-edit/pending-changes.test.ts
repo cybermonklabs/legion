@@ -626,14 +626,13 @@ function longIssue(): {
 
 // R1, R2: Graph's read of a long issue is its first page, shaped as such a page is: the posts the
 // issue placed, by their placement_seq; a reply of the newest comment page whose head comment
-// stands on an older one, where the server's walk stands that head among the posts; the posts
-// placed nowhere; then the issue's own ranked blocks, which go on past that page. A new prose row
-// under a post is outdented under the issue: its old parent is no block of its document, so the
-// body names no sibling, and the server puts it last of the issue's own blocks, past the loaded
-// pages. It is drawn at its press after the last row of the issue's children the page holds, at
-// their level - only the reply, which the outline draws under the issue for want of its head,
-// comes after it - and the server's answer, which names a sibling past that page, draws it
-// nowhere else. The next page then draws its row above it.
+// stands on an older one, where the server's walk stands that head among the posts, and where the
+// outline draws it; the posts placed nowhere; then the issue's own ranked blocks, which go on past
+// that page. A new prose row under a post is outdented under the issue: its old parent is no block
+// of its document, so the body names no sibling, and the server puts it last of the issue's own
+// blocks, past the loaded pages. It is drawn at its press as the last row the page draws, at its
+// new level, after the reply; the server's answer, which names a sibling past that page, draws it
+// nowhere else, and the next page draws its row above it: no row moves.
 test("an outdent from under a post of a long issue is drawn after the issue's last row the page holds, and its answer moves nothing", async () => {
   const { answer, firstPage, secondPage } = longIssue();
   const page = Promise.withResolvers<void>();
@@ -641,25 +640,23 @@ test("an outdent from under a post of a long issue is drawn after the issue's la
   const out = Promise.withResolvers<void>();
   const patches = answerPatches({ ...answer, gate: out.promise });
   const { client, writes } = mount(firstPage);
-  const issueRows = [`1 ${KEY}`, `2 ${QUESTION}`, `2 ${POST}`];
-  expect(graphRows(client), "the row is not drawn under the post").toEqual([
+  const issueRows = [`1 ${KEY}`, `2 ${QUESTION}`, `2 ${REPLY}`, `2 ${POST}`];
+  expect(graphRows(client), "the row is not drawn under the post, or the reply after it").toEqual([
     ...issueRows,
     `3 ${ROW}`,
     `2 ${STATEMENT_1}`,
     `2 ${STATEMENT_2}`,
-    `2 ${REPLY}`,
   ]);
   let taken: Promise<MoveOutcome> | undefined;
   act(() => {
     taken = writes().move(ROW, "outdent");
   });
   const pressed = graphRows(client);
-  expect(pressed, "the outdent was not drawn after the issue's last row, at its level").toEqual([
+  expect(pressed, "the outdent was not drawn as the last row, at its level").toEqual([
     ...issueRows,
     `2 ${STATEMENT_1}`,
     `2 ${STATEMENT_2}`,
     `2 ${ROW}`,
-    `2 ${REPLY}`,
   ]);
   await waitFor(() => expect(patches.calls).toHaveLength(1));
   expect(patches.calls[0]?.body).toEqual({ parent: `issue/${KEY}` });
@@ -678,7 +675,6 @@ test("an outdent from under a post of a long issue is drawn after the issue's la
     `2 ${STATEMENT_2}`,
     `2 ${STATEMENT}`,
     `2 ${ROW}`,
-    `2 ${REPLY}`,
   ]);
   expect(reads.cursors, "a page was read twice, or the outline again").toEqual([firstPage.cursor]);
 });
@@ -701,13 +697,12 @@ test("a taken answer whose place is past the loaded pages leaves the issue's mem
   const out = Promise.withResolvers<void>();
   const patches = answerPatches({ ...long.answer, gate: out.promise });
   const { client, writes } = mount(firstPage);
-  const issueRows = [`1 ${KEY}`, `2 ${QUESTION}`, `2 ${POST}`];
+  const issueRows = [`1 ${KEY}`, `2 ${QUESTION}`, `2 ${REPLY}`, `2 ${POST}`];
   const ranked = [`2 ${MEMO}`, `2 ${STATEMENT_1}`, `2 ${STATEMENT_2}`];
   expect(graphRows(client), "the memo is not drawn at its rank, after the posts").toEqual([
     ...issueRows,
     `3 ${ROW}`,
     ...ranked,
-    `2 ${REPLY}`,
   ]);
   let taken: Promise<MoveOutcome> | undefined;
   act(() => {
@@ -718,7 +713,6 @@ test("a taken answer whose place is past the loaded pages leaves the issue's mem
     ...issueRows,
     ...ranked,
     `2 ${ROW}`,
-    `2 ${REPLY}`,
   ]);
   await waitFor(() => expect(patches.calls).toHaveLength(1));
   let outcome: MoveOutcome | undefined;
