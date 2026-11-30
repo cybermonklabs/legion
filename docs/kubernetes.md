@@ -11492,6 +11492,7 @@ each issue's pod (every role of it alike) and the image probe's.
   With this variable unset, the daemon sends alert notices to the controller and supplies its watched workflow list.
   Upgrade the daemon before the worker plugin so the daemon can accept root architect stall reports.
   If you roll back, roll back the worker plugin before the daemon.
+  Queued architect escalations and stall reports wait for a daemon that understands those notices.
 
 - **The Legion machine-user sign-in.**
   `legion model-token` is a model `apiKey` command that signs a pod in to Cognito with its projected service-account token and prints the access token;

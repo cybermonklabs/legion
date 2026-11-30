@@ -101,7 +101,7 @@ func TestAStoppedRootArchitectLadderIsAnAlertAndNeverReachesTheController(t *tes
 		return answer.Code, failure.Code
 	}
 
-	stopped := api.StallStoppedRequest{ToolCallID: "toolu_01ABC", Tool: "bash", Stop: "exit-cap", Exits: 3}
+	stopped := api.StallStoppedRequest{ToolCallID: "call_abc|fc_123", Tool: "bash", Stop: "exit-cap", Exits: 3}
 	implementer := stopped
 	implementer.GrantID = grantOf(claim.RoleImplementer)
 	if code, failure := refusal(report(implementer)); code != http.StatusForbidden || failure != "ARCHITECT_REQUIRED" {
@@ -145,7 +145,7 @@ func TestAStoppedRootArchitectLadderIsAnAlertAndNeverReachesTheController(t *tes
 	if want := "stall-stopped on " + root.Key + ", role architect"; messages[0]["summary"] != want {
 		t.Errorf("the alert's summary is %q, want %q", messages[0]["summary"], want)
 	}
-	for _, words := range []string{"`bash` call toolu_01ABC", "ended itself 3 times", "cap"} {
+	for _, words := range []string{"`bash` call call_abc|fc_123", "ended itself 3 times", "cap"} {
 		if !strings.Contains(messages[0]["instructions"], words) {
 			t.Errorf("the alert's text %q does not carry %q", messages[0]["instructions"], words)
 		}

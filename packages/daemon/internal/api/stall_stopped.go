@@ -36,10 +36,12 @@ var stallStops = map[string]string{
 	"exit-cap":              "it has already ended itself %d times for a stuck call, which is its cap, so its process was not ended",
 }
 
-// stallCallPart is what a tool call id and a tool name may hold: the characters Oh My Pi's ids
-// and tool names are made of, bounded, so no text of the architect's reaches the alert through
-// them.
-var stallCallPart = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
+// Tool call IDs can contain a pipe between provider-specific parts. Tool names cannot.
+// Bound both fields so the alert carries identifiers, not free-form text.
+var (
+	stallCallID   = regexp.MustCompile(`^[A-Za-z0-9_.:|-]{1,128}$`)
+	stallCallPart = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
+)
 
 // stallStoppedSource is the source a report is marked processed under (record.Store.MarkProcessed),
 // as `<architect's claim>:<toolCallId>:<stop>`, so one stop of one call queues one alert however
@@ -54,8 +56,8 @@ const stallStoppedSource = "stall-stopped"
 // text is the daemon's own, built from the report's typed fields. It takes an architect's grant
 // alone (`403 ARCHITECT_REQUIRED`) whose claim is an architect of its own issue's tree now
 // (`403 ISSUE_OUTSIDE_TREE`, `404 ISSUE_NOT_FOUND`), a known stop (`400 INVALID_STALL_STOP`) and a
-// call id and tool of the characters stallCallPart allows (`400 INVALID_STALL_CALL`). The mark of
-// the report and the notice are written in one transaction.
+// bounded call id and tool name (`400 INVALID_STALL_CALL`). The mark of the report and the
+// notice are written in one transaction.
 func (s *server) stallStopped(w http.ResponseWriter, r *http.Request) {
 	var req StallStoppedRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
@@ -68,8 +70,8 @@ func (s *server) stallStopped(w http.ResponseWriter, r *http.Request) {
 			"stop must be evidence-unwritten, exit-count-unreadable, exit-count-unwritable or exit-cap, and exits is given for exit-cap alone")
 		return
 	}
-	if !stallCallPart.MatchString(req.ToolCallID) || !stallCallPart.MatchString(req.Tool) {
-		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_STALL_CALL", "toolCallId and tool are each 1 to 128 of A-Z a-z 0-9 _ . : -")
+	if !stallCallID.MatchString(req.ToolCallID) || !stallCallPart.MatchString(req.Tool) {
+		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_STALL_CALL", "toolCallId and tool are each 1 to 128 of A-Z a-z 0-9 _ . : -; toolCallId also allows |")
 		return
 	}
 	grant, ok := s.architectGrant(w, r, req.GrantID)

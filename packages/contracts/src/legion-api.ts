@@ -3046,10 +3046,10 @@ export const LegionEscalateRequest = z.strictObject({
  * architect's words: the daemon writes the alert's text from these, queues it as an alert, never a
  * controller's notice, and a repeat of the same stop of the same call queues nothing. It takes an
  * architect's grant alone (`ARCHITECT_REQUIRED`), a known stop (`INVALID_STALL_STOP`) and a call id
- * and tool of `[A-Za-z0-9_.:-]`, 1 to 128 (`INVALID_STALL_CALL`), and answers the empty object. */
+ * and tool of `[A-Za-z0-9_.:-]`, 1 to 128 (`INVALID_STALL_CALL`). A call id can also contain `|`. */
 export const LegionStallStoppedRequest = z.strictObject({
   grantId: nonEmptyString,
-  toolCallId: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/),
+  toolCallId: z.string().regex(/^[A-Za-z0-9_.:|-]{1,128}$/),
   tool: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/),
   stop: z.enum(["evidence-unwritten", "exit-count-unreadable", "exit-count-unwritable", "exit-cap"]),
   exits: z.number().int().positive().optional(),
