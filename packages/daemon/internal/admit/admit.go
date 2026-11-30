@@ -3064,8 +3064,9 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 // and the repair passes are all judged from (readProject), with the one of them only a reader
 // holding the project's settings can read, the phase each issue whose promotion starts its first
 // step starts in (record.LineFacts.FirstPhases, over the experiment group each issue was drawn
-// into: the steps it runs where no plan stands, workflow's StepsByDefault, and whether it takes one). Every pass reads through reread, so the grant, its
-// count and the stall measure's free-slot term judge each entry by one fact (slotFor).
+// into: the steps it runs where no plan stands, workflow's StepsByDefault, and whether it takes
+// one). Every pass reads through reread, so the grant, its count and the stall measure's
+// free-slot term judge each entry by one fact (slotFor).
 func (a *Admission) reread(ctx context.Context, tx pgx.Tx) ([]record.Issue, []record.Slot, record.LineFacts, error) {
 	issues, slots, facts, err := a.readProject(ctx, tx)
 	if err != nil {

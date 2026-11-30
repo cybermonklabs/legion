@@ -240,13 +240,11 @@ func (e *Engine) passOverOwners(ctx context.Context, tx pgx.Tx, issue record.Iss
 // defaultRows is the plan of issue's run whose owner gave none, or whose experiment's group takes
 // no plan from its owner (passOverOwners): version 0 of the source default, given now, with no
 // document and no giver, and one task, default, waiting at no act, whose block names no steps and
-// so runs the steps Legion chose for it (stepsByDefault): for an issue of the group owner-alone
-// (group), the one step of plan.OwnerAloneSteps, which its owner does, and for any other issue the
-// project's default steps (Config.DefaultSteps). The text of the task says which. Its agents are
-// named as a given version's are (record.NameAgents): from earlier, every plan_steps row of the
-// issue, held, the lasting record of the names its keys held (record.KeyNames), and claims, the
-// issue's stored claims by name (nameClaims), so no agent of those steps takes the name of a key an
-// earlier plan gave, whatever release wrote the rows that show it, nor a name whose claim holds
+// so runs the steps Legion chose for its group (stepsByDefault), which the task's text names. Its
+// agents are named as a given version's are (record.NameAgents): from earlier, every plan_steps row
+// of the issue, held, the lasting record of the names its keys held (record.KeyNames), and claims,
+// the issue's stored claims by name (nameClaims), so no agent of those steps takes the name of a key
+// an earlier plan gave, whatever release wrote the rows that show it, nor a name whose claim holds
 // another role.
 func (e *Engine) defaultRows(issue record.Issue, group record.Assignment, earlier []record.PlanStep, held []record.KeyName,
 	claims record.NameClaims,
