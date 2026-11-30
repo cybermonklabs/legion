@@ -162,8 +162,8 @@ export function soon(hours = 3): string {
   return new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
 }
 
-/** The phone layout's widest window, 2 px below the split width of 1024 px: where the Inbox page
- *  draws its phone layout and reads a row the reader opens in place of the list. */
+/** A window 2 px below the split width of 1024 px, inside the phone layout: where the Inbox page
+ *  reads a row the reader opens in place of the list. */
 export const PHONE_LAYOUT_WIDTH = 1022;
 
 /** Sets the test window's width, which happy-dom answers `matchMedia` from, for a page drawn

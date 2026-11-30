@@ -2605,7 +2605,7 @@ test("a snooze out when the control is drawn for another ask holds the row of th
 //   filter from the address: they write no filter and press no key, so the drawer's props would
 //   change nothing they check.
 //
-// The tests below widen the window to the column; the phone layout's reading view below its
+// The tests below draw the column at 1440 px; the phone layout's reading view below the split
 // width is `Inbox.reading-view.test.tsx`'s.
 // ----------------------------------------------------------------------------------------
 

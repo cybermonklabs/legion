@@ -10,6 +10,13 @@ import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 
+/** What an unread thread's words look like, and a read thread's, wherever a row draws them:
+ *  the one place unread looks like anything, for the title beside the column and the phone
+ *  row's text alike. */
+export function threadWordsTone(unread: boolean): string {
+  return unread ? `font-semibold ${textPrimaryOnCanvas}` : textMutedOnCanvas;
+}
+
 /**
  * What a thread row is about as plain text, for every name a row's controls carry - its
  * checkbox's, its Dismiss's: the one plain-text projection of the thread's subject, from the
@@ -68,7 +75,7 @@ export function ThreadLine({
  * they read in the thread itself. `fullTitle` gives a pointer reader the same line as plain
  * text, from the same reader; a deleted root's hover text is the deleted line's words.
  *
- * What unread looks like is this one place.
+ * What unread looks like is `threadWordsTone`'s.
  */
 export function ThreadTitle({
   className,
@@ -86,9 +93,7 @@ export function ThreadTitle({
   const agentText = useAgentText();
   const deleted = postDeletion(thread);
   const deletedWords = deleted === null ? undefined : deletedLineText(deleted, agentText);
-  const text = `${className} ${
-    thread.unread ? `font-semibold ${textPrimaryOnCanvas}` : textMutedOnCanvas
-  }`;
+  const text = `${className} ${threadWordsTone(thread.unread)}`;
   // Below 1280 px every link is an `inline-flex` touch target (styles.css), which makes the
   // Subject inside the title's link a flex item that draws in lines of its own: there it cuts
   // its own line, with its own ellipsis (`truncate`), the preview and the deleted line alike - a

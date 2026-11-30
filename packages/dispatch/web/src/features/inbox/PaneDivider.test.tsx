@@ -49,11 +49,10 @@ function standsAt(): number {
   return Number(screen.getByTestId("inbox-pane-divider").getAttribute("aria-valuenow"));
 }
 
-test("the list starts 440 px wide, and nothing is kept until the reader moves the line", () => {
+test("the list starts at its default width, and nothing is kept until the reader moves the line", () => {
   renderDivider();
-  expect(DEFAULT_LIST_WIDTH).toBe(440);
-  expect(screen.getByTestId("width").textContent).toBe("440");
-  expect(standsAt()).toBe(440);
+  expect(screen.getByTestId("width").textContent).toBe(String(DEFAULT_LIST_WIDTH));
+  expect(standsAt()).toBe(DEFAULT_LIST_WIDTH);
   expect(window.localStorage.getItem(STORAGE_KEY)).toBeNull();
 });
 

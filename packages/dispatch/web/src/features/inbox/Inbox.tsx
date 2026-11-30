@@ -15,7 +15,7 @@ import { flushSync } from "react-dom";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
-import type { InboxRow, MyReplyRow } from "../../api/types";
+import type { Actor, InboxRow, MyReplyRow } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill, pillClassName } from "../../components/Pill";
@@ -31,7 +31,6 @@ import {
   surfaceMutedBg,
   textMutedOnCanvas,
   textMutedOnSurfaceMuted,
-  textPrimaryOnCanvas,
 } from "../../theme/classes";
 import { searchWords } from "../agents/agent-search";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
@@ -54,7 +53,7 @@ import {
   parseInboxSearch,
 } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
-import { textSourceOf } from "../refs/text-references";
+import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { type KeymapScope, takesTypedText, useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusedMatching, roveFocus } from "../shell/roving";
 import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
@@ -95,13 +94,13 @@ import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
 import { inboxEntryState, type PlacedRow, usePaneSelection } from "./pane-selection";
 import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
+import { RowKindIcon, RowPriorityTag, RowUrgencyMark } from "./RowMarks";
 import {
   PANE_SCROLLER_SELECTOR,
   type ReadingViewTarget,
   SNOOZE_SELECTOR,
   useReadingViewLanding,
-} from "./ReadingView";
-import { RowKindIcon, RowPriorityTag, RowUrgencyMark } from "./RowMarks";
+} from "./reading-view-landing";
 import { SnoozeControl } from "./SnoozeControl";
 import {
   type InboxSection,
@@ -113,7 +112,7 @@ import {
 } from "./sections";
 import { isSnoozed } from "./snooze";
 import { ThreadRowCard } from "./ThreadRowCard";
-import { ThreadTitle } from "./ThreadTitle";
+import { ThreadTitle, threadWordsTone } from "./ThreadTitle";
 import { useControlName } from "./useControlName";
 import { useInboxCount } from "./useInboxCount";
 import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
@@ -345,9 +344,8 @@ function ShortRowFrame({
  * A row of the phone layout, below the split width, in two named groups in this order:
  *
  * - Line one, **Head**: the mark checkbox, who wrote, where (the issue's key, or the project
- *   document's name; an Agent row has neither), when, and an urgent ask's urgency mark, the
- *   place an approval mark follows. It never wraps: who wrote is the one part that shortens,
- *   ending in an ellipsis.
+ *   document's name; an Agent row has neither), when, and an urgent ask's urgency mark. It never
+ *   wraps: who wrote is the one part that shortens, ending in an ellipsis.
  * - **Text**: what the row's writer wrote, on at most two lines that end in an ellipsis.
  *
  * The row holds no control but its checkbox and its key, and no other mark: the opened item
@@ -371,7 +369,7 @@ function PhoneRowFrame({
   /** When the row was last written in, as its own kind reads a time. */
   age: ReactNode;
   /** Who wrote what the row shows. */
-  author: ReactNode;
+  author: Actor;
   check: ReactNode;
   group: string;
   onRelease: (() => void) | undefined;
@@ -395,7 +393,11 @@ function PhoneRowFrame({
       <div className="flex flex-col gap-1 py-1.5">
         <div className="flex min-w-0 items-center gap-2" data-inbox-row-head="">
           {check}
-          {author}
+          <AgentName
+            actor={author}
+            className="min-w-0 truncate text-sm font-semibold"
+            kind="static"
+          />
           {owner}
           <time
             className={`shrink-0 text-xs ${textMutedOnSurfaceMuted}`}
@@ -483,31 +485,25 @@ function AskShortRow({
   const shell = { group: groupKey, onRelease, onSelect, row, section, selected };
   if (phone) {
     const key = askIssueKey(ask);
-    const document = ask.document;
+    const onDocument = ask.document;
     return (
       <PhoneRowFrame
         {...shell}
         age={formatAskAge(rowLastActivityAt(row))}
-        author={
-          <AgentName
-            actor={ask.author}
-            className="min-w-0 truncate text-sm font-semibold"
-            kind="static"
-          />
-        }
+        author={ask.author}
         check={check}
         owner={
-          document !== undefined ? (
+          onDocument !== undefined ? (
             <PhoneRowKey
               onOpen={() => onSelect(ask.id)}
               to={buildProjectPath({
                 item: { id: ask.id, kind: "ask" },
                 kind: "document",
-                project: document.project,
-                slug: document.slug,
+                project: onDocument.project,
+                slug: onDocument.slug,
               })}
             >
-              {document.name}
+              {onDocument.name}
             </PhoneRowKey>
           ) : key === null ? null : (
             <PhoneRowKey
@@ -534,6 +530,29 @@ function AskShortRow({
   );
 }
 
+/** A phone row's text for a thread: the first line of the newest reply, or its deleted line where
+ *  its author deleted it, in the unread look while the thread is unread (`threadWordsTone`). */
+function PhoneThreadText({ thread }: { thread: MyReplyRow }): ReactNode {
+  const agentText = useAgentText();
+  const deleted = postDeletion(thread.reply);
+  const tone = `[overflow-wrap:anywhere] ${threadWordsTone(thread.unread)}`;
+  if (deleted !== null) {
+    return <p className={`line-clamp-2 italic ${tone}`}>{deletedLineText(deleted, agentText)}</p>;
+  }
+  return (
+    // The line reaches the page with no tree: the replies read sends none, so the preview parses
+    // it (`UNTREED_ROWS` in `refs/surface-lists.test.ts`).
+    <MarkdownPreview
+      className={tone}
+      fullTitle
+      lines={2}
+      markdown={thread.reply.first_line}
+      source={textSourceOf(textSourceKind(thread.reply.kind), thread.reply.id, thread.issue?.key)}
+      surface="inbox-phone-reply"
+    />
+  );
+}
+
 /** A Reply or an Agent row on the Inbox page: the thread's subject as a link to the
  *  thread itself, when it was last written in, whose it is, and - in the Actions group - its
  *  Copy reference and the **Dismiss** that takes it out of the list, drawn while the reader's
@@ -555,8 +574,6 @@ function ThreadShortRow({
   ShortRowProps & {
     thread: MyReplyRow;
   }): ReactNode {
-  const agentText = useAgentText();
-  const reference = threadReferenceRoute(thread);
   const check = (
     <ThreadMarkCheckbox marked={marked} onMark={onMark} pressSquare row={row} thread={thread} />
   );
@@ -564,18 +581,11 @@ function ThreadShortRow({
   if (phone) {
     const owner = threadOwner(thread);
     const where = owner?.issue?.key ?? owner?.document?.name;
-    const deleted = postDeletion(thread.reply);
     return (
       <PhoneRowFrame
         {...shell}
         age={<Timestamp at={rowLastActivityAt(row)} />}
-        author={
-          <AgentName
-            actor={thread.reply.author}
-            className="min-w-0 truncate text-sm font-semibold"
-            kind="static"
-          />
-        }
+        author={thread.reply.author}
         check={check}
         owner={
           where === undefined ? null : (
@@ -584,18 +594,11 @@ function ThreadShortRow({
             </PhoneRowKey>
           )
         }
-        text={
-          <p
-            className={`line-clamp-2 [overflow-wrap:anywhere] ${
-              thread.unread ? `font-semibold ${textPrimaryOnCanvas}` : textMutedOnCanvas
-            } ${deleted === null ? "" : "italic"}`}
-          >
-            {deleted === null ? thread.reply.first_line : deletedLineText(deleted, agentText)}
-          </p>
-        }
+        text={<PhoneThreadText thread={thread} />}
       />
     );
   }
+  const reference = threadReferenceRoute(thread);
   return (
     <ShortRowFrame
       {...shell}
@@ -907,8 +910,8 @@ export function Inbox({
   /** The reading column, where `h`, `o`, `y`, Enter and `1`-`9` act while it is on. Written by
    *  `holdPane` below rather than handed to the wrapper, so the column's unmount is seen. */
   const paneRef = useRef<HTMLDivElement | null>(null);
-  /** The grid the list, the divider and the reading column share, whose width a drag of the
-   *  divider is measured against. */
+  /** The grid the list, the divider and the reading column share, whose width holds the widest
+   *  the divider may make the list (`PaneDivider`). */
   const columnsRef = useRef<HTMLDivElement>(null);
   /** How wide the reader has made the list column beside the reading column, kept for their
    *  browser. */

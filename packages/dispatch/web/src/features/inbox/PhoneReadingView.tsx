@@ -18,7 +18,7 @@ import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { type InboxListRow, rowId } from "./list-row";
 import { PhoneShape, phoneControl } from "./phone-controls";
-import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
+import { PANE_SCROLLER_SELECTOR } from "./reading-view-landing";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 
 /** The reading view's way to the rows beside the open one, in the order the list draws them:

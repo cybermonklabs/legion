@@ -16,6 +16,7 @@ import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 import {
   inboxIssue,
   mockIssueReads,
+  PHONE_LAYOUT_WIDTH,
   renderInbox,
   rowIds,
   setWindowWidth,
@@ -59,9 +60,9 @@ test("at 1146 px, a third of an ultrawide, the Inbox page draws the list and the
   }
 });
 
-test("at 1022 px, below the split width, the Inbox page draws the phone layout: one bar over the list, and the row the reader opens under one strip in its place", async () => {
+test("2 px below the split width the Inbox page draws the phone layout: one bar over the list, and the row the reader opens under one strip in its place", async () => {
   const user = userEvent.setup();
-  const restore = setWindowWidth(1022);
+  const restore = setWindowWidth(PHONE_LAYOUT_WIDTH);
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),

@@ -242,16 +242,16 @@ test("below the split width a plain click on a thread row's key opens the row in
   };
   document.addEventListener("click", record);
   try {
-    const title = () =>
+    const key = () =>
       document.querySelector<HTMLElement>('[data-inbox-row="reply:c9"] a[data-inbox-owner]');
 
     await user.keyboard("{Control>}");
-    await user.click(title() as HTMLElement);
+    await user.click(key() as HTMLElement);
     await user.keyboard("{/Control}");
     expect(followed).toEqual([true]);
     expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument();
 
-    await user.click(title() as HTMLElement);
+    await user.click(key() as HTMLElement);
     expect(followed).toEqual([true, false]);
     const view = await screen.findByTestId("inbox-reading-view");
     expect(view.getAttribute("data-inbox-reading-row")).toBe("reply:c9");
@@ -268,10 +268,10 @@ test("below the split width `o` on a focused thread row goes to the thread's own
   try {
     await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
     const row = document.querySelector<HTMLElement>('[data-inbox-row="reply:c9"]') as HTMLElement;
-    const title = row.querySelector<HTMLAnchorElement>("a[data-inbox-owner]") as HTMLAnchorElement;
+    const key = row.querySelector<HTMLAnchorElement>("a[data-inbox-owner]") as HTMLAnchorElement;
     row.focus();
     await user.keyboard("o");
-    expect(assign).toHaveBeenCalledWith(title.href);
+    expect(assign).toHaveBeenCalledWith(key.href);
     expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument();
   } finally {
     assign.mockRestore();

@@ -2,8 +2,8 @@
  * The Inbox page below the split width, on its phone layout (#6159): short rows, and the one row
  * the reader opens read in place of the list (`PhoneReadingView`), with its way back through the
  * strip's Back, the browser's Back and Escape, and what answering, snoozing, assigning, marking
- * and the server's own moves do to it. Each row stays at the phone layout's widest window, 2 px
- * below the split width (`setWindowWidth`), or says where it moves the window
+ * and the server's own moves do to it. Each row draws the phone layout 2 px below the split
+ * width (`setWindowWidth`), or says where it moves the window
  * (`movableWindowWidth`). The column beside the list is `Inbox.test.tsx`'s.
  */
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
@@ -43,7 +43,7 @@ beforeAll(async () => {
 
 installInboxApiMocks();
 
-// Every row draws the phone layout, at its widest window.
+// Every row draws the phone layout, 2 px below the split width.
 let restoreWidth: () => void = () => {};
 beforeEach(() => {
   restoreWidth = setWindowWidth(PHONE_LAYOUT_WIDTH);
@@ -61,13 +61,13 @@ test("below the split width the page lists short rows, and a row the reader open
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
-  // A page under the Inbox in the history, so an entry the Inbox control wrote of its own
+  // A page under the Inbox in the history, so an entry the strip's Back wrote of its own
   // would show: one Back from the list must leave the Inbox.
   const { unmount } = renderInbox(["/agents", "/"]);
 
   try {
     const list = await screen.findByTestId("inbox-list");
-    // The short rows the column's list draws, and nothing selected: no card, no pane.
+    // The phone layout's short rows, and nothing selected: no card, no pane.
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
     expect(screen.queryByTestId("ask-ask-a")).not.toBeInTheDocument();
     expect(screen.queryByTestId("inbox-pane")).not.toBeInTheDocument();
@@ -1182,14 +1182,14 @@ test("below the split width clearing the agent filter beside the column keeps a 
     await waitFor(() => expect(params().get("agent")).toBeNull());
     expect(params().get("item")).toBe("ask-a");
 
-    // Narrowed again, one press of the view's Inbox control is the list.
+    // Narrowed again, one press of the strip's Back is the list.
     act(() => width.setWidth(PHONE_LAYOUT_WIDTH));
     const view = await screen.findByTestId("inbox-reading-view");
     await user.click(within(view).getByRole("button", { name: "Back to the Inbox list" }));
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(params().get("item")).toBeNull();
     // The browser's Back then undoes the clear: the entry before it is the row the reader
-    // opened under the filter, and the view's Inbox control leaves that in one step too.
+    // opened under the filter, and the strip's Back leaves that in one step too.
     await user.click(screen.getByRole("button", { name: "History back" }));
     await waitFor(() => expect(params().get("agent")).toBe("session-1"));
     expect(params().get("item")).toBe("ask-a");

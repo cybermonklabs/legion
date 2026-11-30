@@ -3265,13 +3265,13 @@ test.each([
 );
 
 /** One row drawn in a list's place as a view of its own, as the Inbox draws the row it opens below
- *  1280 px (`features/inbox/ReadingView.tsx`): a `<div>` around the row's mark, which carries the
- *  row marker only where `marker` says so, and the bar over it with one action. The view is drawn
- *  for `open`, the one row the list holds, and is given to the hand-off as that row (`MarkedList`'s
- *  `row`) only where `gives` says so; the bar is handed what the hand-off answers of its rows
- *  (`MarkedPlace`'s `rows`). CORE-1 is the row marked last. Where `held` is given, the view's mark
- *  is ticked and the view draws a Dismiss of its own, which the bar's Dismiss holds while
- *  `held`. */
+ *  the split width (`features/inbox/PhoneReadingView.tsx`): a `<div>` around the row's mark,
+ *  which carries the row marker only where `marker` says so, and the bar over it with one action.
+ *  The view is drawn for `open`, the one row the list holds, and is given to the hand-off as that
+ *  row (`MarkedList`'s `row`) only where `gives` says so; the bar is handed what the hand-off
+ *  answers of its rows (`MarkedPlace`'s `rows`). CORE-1 is the row marked last. Where `held` is
+ *  given, the view's mark is ticked and the view draws a Dismiss of its own, which the bar's
+ *  Dismiss holds while `held`. */
 function OpenRowView({
   count,
   gives,

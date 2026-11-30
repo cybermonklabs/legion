@@ -66,6 +66,7 @@ export type DispatchReadingSurface =
   | "inbox-thread-turn"
   | "my-reply-subject"
   | "inbox-thread-title"
+  | "inbox-phone-reply"
   | "issue-decision"
   | "decision-heading-words"
   | "decision-change-quote"
@@ -847,6 +848,15 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: true,
     rendered: true,
     surface: "inbox-thread-title",
+  },
+  // A thread row's newest reply on the Inbox's phone layout, below the split width: the first
+  // line of what the reply's writer wrote, which the replies read cuts and sends with no tree.
+  {
+    files: ["packages/dispatch/web/src/features/inbox/Inbox.tsx"],
+    reach: "/, a thread row's newest reply below the split width",
+    record: true,
+    rendered: true,
+    surface: "inbox-phone-reply",
   },
   // The issue's Decisions panel, which names the decisions document by its artifact id: a
   // decision's heading and paragraphs, and the open questions. A link to a spec block a decision
