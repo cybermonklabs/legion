@@ -46,8 +46,7 @@ type contractRig struct {
 	logBuf       *syncBuffer
 	cancel       context.CancelFunc
 	// clock is the fake the Server's own timers run on, for a rig built by newContractRigOn, and
-	// nil for one whose Server keeps the wall clock. The Broker runs on a fake of its own apart
-	// from this one, which approve moves to a login's first poll.
+	// nil for any other rig (heldContractRig's Server runs on its holdingTransport's clock).
 	clock *clocktest.Fake
 }
 
@@ -57,7 +56,7 @@ type contractRig struct {
 // poll; its Server keeps the wall clock.
 func newContractRig(t *testing.T, options ...ciphertest.Option) *contractRig {
 	t.Helper()
-	return startContractHelper(t, ciphertest.NewRig(t, options...), filepath.Join(t.TempDir(), "agent-secrets", "machine.json"), http.DefaultClient,
+	return startContractHelper(t, ciphertest.NewRig(t, options...), machineFilePath(t), http.DefaultClient,
 		func(s *Server) { s.Broker.Clock = clocktest.New(time.Now()) })
 }
 
@@ -70,7 +69,7 @@ func newContractRig(t *testing.T, options ...ciphertest.Option) *contractRig {
 func newContractRigOn(t *testing.T, options ...ciphertest.Option) *contractRig {
 	t.Helper()
 	fake := clocktest.New(time.Now())
-	cr := startContractHelper(t, ciphertest.NewRig(t, options...), filepath.Join(t.TempDir(), "agent-secrets", "machine.json"), http.DefaultClient,
+	cr := startContractHelper(t, ciphertest.NewRig(t, options...), machineFilePath(t), http.DefaultClient,
 		func(s *Server) {
 			s.Clock = fake
 			s.Broker.Clock = clocktest.New(time.Now())
@@ -147,6 +146,12 @@ func (cr *contractRig) login(t *testing.T) string {
 	return credentialID
 }
 
+// contractBrokerPollInterval is the device authorization's interval the real broker names: its
+// OAuth provider's RFC8628TokenPollingInterval (internal/cipher/oauth/provider.go:294), 5 s, which
+// ciphertest.Rig serves. It is the wait before each token poll of a contract rig's login
+// (loginWait), which contractRig.approve fires.
+const contractBrokerPollInterval = 5 * time.Second
+
 // approve has the rig's operator approve code, the code of the login cr's helper has begun
 // (Broker.Login), and only then moves the Broker's fake to that login's first token poll, the
 // real broker's interval after the moment the fake stands at (fireFirstPollAfter), and returns
@@ -158,8 +163,28 @@ func (cr *contractRig) login(t *testing.T) string {
 func (cr *contractRig) approve(t *testing.T, code string) string {
 	t.Helper()
 	credentialID := cr.broker.DecideMachineLogin(t, code, true)
-	fireFirstPollAfter(t, cr.srv.Broker, rigBrokerPollInterval)
+	fireFirstPollAfter(t, cr.srv.Broker, contractBrokerPollInterval)
 	return credentialID
+}
+
+// fireFirstRenew fires the first renew of cr's session, for a rig built by newContractRigOn whose
+// Server's fake nothing has moved. The session's first renew waits a third of what is left of its
+// hour's lease on the Server's fake (renewLoop), the one timer armed there more than a minute past
+// the fake's start: the register's wait and a connection's deadline stand seconds out. Nothing has
+// moved the fake, so its moment is its start.
+func (cr *contractRig) fireFirstRenew(t *testing.T) {
+	t.Helper()
+	start := cr.clock.Now()
+	renew := testwait.Until(t, "the session's first renew, armed on the Server's fake more than a minute past its start", func() ([]time.Time, bool) {
+		var late []time.Time
+		for _, at := range cr.clock.Armed() {
+			if at.Sub(start) > time.Minute {
+				late = append(late, at)
+			}
+		}
+		return late, len(late) == 1
+	})
+	cr.clock.Set(renew[0])
 }
 
 // call is rig.call for cr's helper: it sends one request (sendCall) and waits for its answer
@@ -383,13 +408,7 @@ func TestContractLoginApprovalEnrollSignAndExpiry(t *testing.T) {
 func TestContractARefusedLauncherCredentialIsAnErrorAndTheHelperKeepsServing(t *testing.T) {
 	t.Parallel()
 	cr := newContractRig(t)
-	b := cr.srv.Broker
-	code, err := b.Login(context.Background(), cr.srv.Hostname)
-	if err != nil {
-		t.Fatalf("Broker.Login: %v", err)
-	}
-	credentialID := cr.approve(t, code)
-	waitForIssued(t, b)
+	credentialID := cr.login(t)
 	if _, err := cr.broker.Store.Pool.Exec(context.Background(),
 		`update launcher_credentials set expires_at = now() - interval '1 minute' where id = $1::uuid`, credentialID); err != nil {
 		t.Fatalf("expire launcher credential: %v", err)
@@ -424,13 +443,7 @@ func TestContractARefusedLauncherCredentialIsAnErrorAndTheHelperKeepsServing(t *
 func TestContractLoginStatusNamesWhenTheLauncherCredentialExpires(t *testing.T) {
 	t.Parallel()
 	cr := newContractRig(t)
-	b := cr.srv.Broker
-	code, err := b.Login(context.Background(), cr.srv.Hostname)
-	if err != nil {
-		t.Fatalf("Broker.Login: %v", err)
-	}
-	credentialID := cr.approve(t, code)
-	waitForIssued(t, b)
+	credentialID := cr.login(t)
 	var minted time.Time
 	if err := cr.broker.Store.Pool.QueryRow(context.Background(), `select expires_at from launcher_credentials where id = $1::uuid`, credentialID).Scan(&minted); err != nil {
 		t.Fatalf("read the minted credential's expiry: %v", err)
@@ -450,13 +463,7 @@ func TestContractLoginStatusNamesWhenTheLauncherCredentialExpires(t *testing.T) 
 func TestContractRevokingTheMachineLoginEndsItsSessionsAndTheHelperDropsIt(t *testing.T) {
 	t.Parallel()
 	cr := newContractRigOn(t, ciphertest.WithLease(time.Hour))
-	b := cr.srv.Broker
-	code, err := b.Login(context.Background(), cr.srv.Hostname)
-	if err != nil {
-		t.Fatalf("Broker.Login: %v", err)
-	}
-	credentialID := cr.approve(t, code)
-	waitForIssued(t, b)
+	credentialID := cr.login(t)
 	reg := cr.call(t, Request{Op: "register", WaitSeconds: 10})
 	if !reg.OK || reg.State != "enrolled" || reg.EnrollmentID == "" {
 		t.Fatalf("register: %+v, want the session enrolled", reg)
@@ -467,22 +474,8 @@ func TestContractRevokingTheMachineLoginEndsItsSessionsAndTheHelperDropsIt(t *te
 	if status != http.StatusOK {
 		t.Fatalf("revoke the machine login = %d: %s", status, body)
 	}
-	// The session's first renew waits a third of what is left of its hour's lease on the
-	// Server's fake (renewLoop), the one timer armed there more than a minute past the fake's
-	// start: the register's wait and a connection's deadline stand seconds out. Nothing has moved
-	// the fake, so its moment is its start. The row fires that renew once the revoke has ended
-	// the session it renews.
-	start := cr.clock.Now()
-	renew := testwait.Until(t, "the session's first renew, armed on the Server's fake more than a minute past its start", func() ([]time.Time, bool) {
-		var late []time.Time
-		for _, at := range cr.clock.Armed() {
-			if at.Sub(start) > time.Minute {
-				late = append(late, at)
-			}
-		}
-		return late, len(late) == 1
-	})
-	cr.clock.Set(renew[0])
+	// The row fires the session's first renew once the revoke has ended the session it renews.
+	cr.fireFirstRenew(t)
 
 	refused := `level=ERROR msg="the broker refused the launcher credential (expired or revoked, or a proof it could not verify, such as clock skew or an AGENT_SECRETS_URL mismatch); cleared: no session can enroll under this machine's credential; run: agent-secrets machine login, and have a human approve it" credential_id=` + credentialID + " code=LAUNCHER_INVALID"
 	awaitLogLine(t, cr.logBuf, refused, "the helper never logged its credential refused")
@@ -506,13 +499,7 @@ func TestContractRevokingTheMachineLoginEndsItsSessionsAndTheHelperDropsIt(t *te
 func TestContractSignLauncherProvesTheOperatorRoutes(t *testing.T) {
 	t.Parallel()
 	cr := newContractRig(t)
-	b := cr.srv.Broker
-	code, err := b.Login(context.Background(), cr.srv.Hostname)
-	if err != nil {
-		t.Fatalf("Broker.Login: %v", err)
-	}
-	credentialID := cr.approve(t, code)
-	waitForIssued(t, b)
+	credentialID := cr.login(t)
 
 	signed := cr.call(t, Request{Op: "sign-launcher", Method: http.MethodGet, URL: cr.broker.URL + "/v1/operator/machines"})
 	if !signed.OK || signed.Proof == "" {

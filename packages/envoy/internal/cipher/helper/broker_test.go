@@ -730,9 +730,8 @@ func loggedInBroker(t *testing.T, f *fakeBroker, operator string, tune ...func(*
 // fixed span is not a failure: with a span of 5 s, a test process frozen 12 s at a time failed
 // TestASecondLapseWaitsAgainAndRevokesBothLapsedIDs here, though the helper did what the test
 // waited for. A login's first token poll waits the interval the fake names on the Broker's clock,
-// so a row that waits here for an issued login waits for that poll. The helpers that log a Broker
-// in (loggedInBroker, loggedInBrokerLogging, rig.login) put it on a fake of its own and move that
-// fake to the poll once the login has armed it (fireFirstPoll), before they wait here.
+// so a row that waits here for an issued login of a Broker on a fake clock moves that clock to the
+// poll first (fireFirstPoll).
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
 	waitUpTo(t, cond, "the condition the row waits on")
@@ -751,12 +750,6 @@ func fireArmedAt(t *testing.T, fake *clocktest.Fake, at time.Time, what string) 
 // fakeBrokerPollInterval is the device authorization's interval the fake broker names
 // ("interval": 1): the wait before each token poll of a login (loginWait).
 const fakeBrokerPollInterval = time.Second
-
-// rigBrokerPollInterval is the device authorization's interval the real broker names: its OAuth
-// provider's RFC8628TokenPollingInterval (internal/cipher/oauth/provider.go:294), 5 s, which
-// ciphertest.Rig serves. It is the wait before each token poll of a contract rig's login
-// (loginWait), which contractRig.approve fires.
-const rigBrokerPollInterval = 5 * time.Second
 
 // fireFirstPoll is fireFirstPollAfter for a login against the fake broker, at the interval the
 // fake names (fakeBrokerPollInterval).
