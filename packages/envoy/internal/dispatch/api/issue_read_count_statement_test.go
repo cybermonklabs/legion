@@ -13,17 +13,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 )
 
-// The issue read answers what it answered with the count's statement before this one. Over the
-// link seed (writeLinkSeed) - every arm of the count filled, the store's tuples among them, and
-// sources only their author sees - the issue's whole answer under refs's statement equals its
-// answer under today's (refstest.TodaysBacklinkCountSQL), byte for byte: for its author and for
-// another reader, in a plain read and in a read at a past time, each with and without
+// The issue read answers what it answers with main's count statement at 16d6d3e2. Over the link
+// seed (writeLinkSeed) - every arm of the count filled, the store's tuples among them, and sources
+// only their author sees - the issue's whole answer under refs's statement equals its answer under
+// main's at 16d6d3e2 (refstest.Main16d6d3e2BacklinkCountSQL), byte for byte: for its author and
+// for another reader, in a plain read and in a read at a past time, each with and without
 // Dispatch-Trees: 1. The issue's own count and each open ask's count are the parts that differ
 // where the statements count differently.
 //
 // The control is refs's statement with its block-tuples arm read twice, sent in place of refs's
-// own while today's stays the oracle: its answer differs from today's in both live forms and
-// equals it in both forms at a past time, since a read at a past time sends no count at all
+// own while main's at 16d6d3e2 stays the oracle: its answer differs from main's in both live forms
+// and equals it in both forms at a past time, since a read at a past time sends no count at all
 // (readIssueParts and queueAskDetails leave the counts out at a cut).
 func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 	t.Parallel()
@@ -68,7 +68,7 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 	}
 	cut := asof.CutAt(now)
 
-	today, twice := refstest.TodaysStatement(t), refstest.BlockTuplesTwice(t)
+	atMain, twice := refstest.Main16d6d3e2Statement(t), refstest.BlockTuplesTwice(t)
 	// read is the issue's read in one form, as reader, with the count's statement rewritten by
 	// rewrite where it is not nil.
 	read := func(reader model.Actor, target string, trees bool, rewrite refs.CountStatement) string {
@@ -100,17 +100,17 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 			{name: "a read at a past time", target: withAsOf(t, "/api/v1/issues/"+issue, cut)},
 			{name: "a read at a past time with trees", target: withAsOf(t, "/api/v1/issues/"+issue, cut), trees: true},
 		} {
-			oracle := read(reader, form.target, form.trees, today)
+			oracle := read(reader, form.target, form.trees, atMain)
 			if got := read(reader, form.target, form.trees, nil); got != oracle {
-				t.Errorf("%s as %s answered\n%s\nwhere today's statement answered\n%s", form.name, reader.ID, got, oracle)
+				t.Errorf("%s as %s answered\n%s\nwhere main's statement at 16d6d3e2 answered\n%s", form.name, reader.ID, got, oracle)
 			}
 			control := read(reader, form.target, form.trees, twice)
 			switch {
 			case form.live && control == oracle:
-				t.Errorf("%s as %s answered today's answer with the block-tuples arm read twice, so the comparison cannot tell a count that reads it once:\n%s",
+				t.Errorf("%s as %s answered main's answer at 16d6d3e2 with the block-tuples arm read twice, so the comparison cannot tell a count that reads it once:\n%s",
 					form.name, reader.ID, control)
 			case !form.live && control != oracle:
-				t.Errorf("%s as %s answered otherwise with the block-tuples arm read twice, though a read at a past time sends no count:\n%s\nwhere today's statement answered\n%s",
+				t.Errorf("%s as %s answered otherwise with the block-tuples arm read twice, though a read at a past time sends no count:\n%s\nwhere main's statement at 16d6d3e2 answered\n%s",
 					form.name, reader.ID, control, oracle)
 			}
 		}

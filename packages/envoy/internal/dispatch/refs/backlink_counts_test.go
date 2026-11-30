@@ -600,9 +600,14 @@ var planSettings = []string{
 // values) and under a generic plan alike. The generic plan is the one at risk: it cannot assume
 // what an address parameter holds, so an arm whose index depends on the bound value loses it
 // there, and a fixture this small never reaches a generic plan on its own
-// (api.TestListIssueAsksOpenQueryUsesAsksOpenIndex says why), so the mode is forced. No arm sorts
-// for each row it reads either (requireNoSortForEachRow): the statement before this one did, and
-// its plan is the control the check must fail on.
+// (api.TestListIssueAsksOpenQueryUsesAsksOpenIndex says why), so the mode is forced. No plan holds
+// a Sort inside a subplan either (requireNoSortForEachRow), where Postgres runs the sort again for
+// each row the subplan's parent reads. The check accepts the sort of the current relations outside
+// any subplan, which runs once for a node's own count and, in the count over an item's blocks,
+// once for each current block of the item, an ask's current part among them, inside the lateral
+// join that reads that block's relations (backlinkTarget.readOnce). Its control is main's statement
+// at 16d6d3e2 (refstest.Main16d6d3e2BacklinkCountSQL), which sorts a relation's history in such a
+// subplan for each tuple it tests, and whose plan the check must fail on.
 func TestBacklinkCountStatementReadsEveryArmThroughAnIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newBacklinkFixture(t)
@@ -661,18 +666,18 @@ func TestBacklinkCountStatementReadsEveryArmThroughAnIndex(t *testing.T) {
 					subject := fmt.Sprintf("the %s backlink count over %s excluding %v under its %s plan", toKind, shape.name, exclusions, mode)
 					firstKeys.RequireIndexKeyed(t, plan, explaintest.AnyIndex, subject, explaintest.CondOptional)
 					requireNoSortForEachRow(t, plan, subject)
-					if today, ok := refstest.TodaysBacklinkCountSQL(toKind, exclusions, shape.one); ok {
+					if atMain, ok := refstest.Main16d6d3e2BacklinkCountSQL(toKind, exclusions, shape.one); ok {
 						var control json.RawMessage
 						if mode == "generic" {
 							prepared++
-							control = explaintest.GenericPlan(t, ctx, connection, fmt.Sprintf("backlink_count_%d", prepared), today,
+							control = explaintest.GenericPlan(t, ctx, connection, fmt.Sprintf("backlink_count_%d", prepared), atMain,
 								types, literals, planSettings...)
 						} else {
-							control = customPlan(t, connection, today, args)
+							control = customPlan(t, connection, atMain, args)
 						}
-						explaintest.RequireControlFails(t, "today's statement for "+subject, "the control",
+						explaintest.RequireControlFails(t, "main's statement at 16d6d3e2 for "+subject, "the control",
 							"an arm that sorts each row's history from one that does not", control,
-							func(tb testing.TB) { requireNoSortForEachRow(tb, control, "today's statement for "+subject) })
+							func(tb testing.TB) { requireNoSortForEachRow(tb, control, "main's statement at 16d6d3e2 for "+subject) })
 					}
 				}
 			}
@@ -682,9 +687,9 @@ func TestBacklinkCountStatementReadsEveryArmThroughAnIndex(t *testing.T) {
 
 // requireNoSortForEachRow fails t for each Sort or Incremental Sort of plan under any SubPlan,
 // which catches a sort inside a correlated subplan that Postgres runs again for each row its
-// parent reads. The count's previous statement (refstest.TodaysBacklinkCountSQL) tested each block
-// tuple it read for being its relation's newest by sorting that relation's history in such a
-// subplan, which on production was the larger part of the count's time. The check matches every
+// parent reads. Main's statement at 16d6d3e2 (refstest.Main16d6d3e2BacklinkCountSQL) tests each
+// block tuple it reads for being its relation's newest by sorting that relation's history in such
+// a subplan, which on production was the larger part of the count's time. The check matches every
 // "SubPlan ..." node, so a hashed subplan is flagged too, which is stricter than a correlated
 // subplan alone; an InitPlan runs once and is left out.
 func requireNoSortForEachRow(t testing.TB, plan json.RawMessage, subject string) {

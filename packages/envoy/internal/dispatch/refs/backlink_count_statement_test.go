@@ -13,12 +13,12 @@ import (
 // issueCountBuffers is, for each plan, the most shared buffers the issue's count may read on
 // TestIssueBacklinkCountReadsInProportionToItsSources's seed: 3,000 block mentions and 2,500
 // document mentions the blocks hold. Measured on that seed in two Jobs of the builds namespace
-// (Postgres 18.7) on 2026-11-30, under the custom plan and the generic one: this statement read
-// 12,468 buffers in both runs and 28,789 and 31,283; the same with the mentions' visibility test
-// run before the rows a block holds are left out, 24,958 to 24,962 and 41,285; with today's
-// block-tuples arm, 1,188,316 to 1,188,336 and 1,207,566 to 1,207,578; today's statement, about
-// 1,200,820 and 1,220,000. Each bound stands between this statement's read and the nearest of the
-// others.
+// (Postgres 18.7), under the custom plan and the generic one: this statement read 12,468 buffers
+// in both runs and 28,789 and 31,283; the same with the mentions' visibility test run before the
+// rows a block holds are left out, 24,958 to 24,962 and 41,285; with the block-tuples arm of
+// main's statement at 16d6d3e2, 1,188,316 to 1,188,336 and 1,207,566 to 1,207,578; main's
+// statement at 16d6d3e2, about 1,200,820 and 1,220,000. Each bound stands between this
+// statement's read and the nearest of the others.
 var issueCountBuffers = map[string]float64{"custom": 18_000, "generic": 35_000}
 
 // The issue's count reads buffers in proportion to the sources it counts, not to their square nor
@@ -27,10 +27,10 @@ var issueCountBuffers = map[string]float64{"custom": 18_000, "generic": 35_000}
 // 2,500 documents' own mentions, which the blocks hold; beside it, 10,000 other issues cited twice
 // each, so the planner's statistics read a cited issue as the few rows production's do. The count
 // answers 3,000, and `EXPLAIN (ANALYZE, BUFFERS)` of it reads at most issueCountBuffers under a
-// custom plan and under a generic one. Today's statement, which tested each tuple for being its
-// relation's newest by sorting that relation's history, and ran the visibility test of each held
-// mention before dropping it, reads more than the bound under each: that is the control the bound
-// must fail, and the case that fails on main.
+// custom plan and under a generic one. Main's statement at 16d6d3e2, which tests each tuple for
+// being its relation's newest by sorting that relation's history, and runs the visibility test of
+// each held mention before dropping it, reads more than the bound under each: that is the control
+// the bound must fail.
 func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -110,9 +110,9 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the issue's count: %v", err)
 	}
-	today, ok := refstest.TodaysBacklinkCountSQL("issue", nil, true)
+	mainStatement, ok := refstest.Main16d6d3e2BacklinkCountSQL("issue", nil, true)
 	if !ok {
-		t.Fatal("no statement of today's for an issue's count")
+		t.Fatal("no statement of main's at 16d6d3e2 for an issue's count")
 	}
 	seen, _ := VisibilityArg(reader).([]byte)
 	// The second of backlinkAddressShapes is the one address, which the statement binds as itself.
@@ -139,15 +139,15 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 	}
 	for _, mode := range []string{"custom", "generic"} {
 		read, plan := buffers(mode, "issue_count", statement)
-		was, wasPlan := buffers(mode, "issue_count_today", today)
-		t.Logf("the issue's count under its %s plan reads %.0f buffers; today's statement reads %.0f", mode, read, was)
+		atMain, atMainPlan := buffers(mode, "issue_count_main", mainStatement)
+		t.Logf("the issue's count under its %s plan reads %.0f buffers; main's statement at 16d6d3e2 reads %.0f", mode, read, atMain)
 		if read > issueCountBuffers[mode] {
 			t.Errorf("the issue's count under its %s plan reads %.0f buffers, more than %.0f, for 3,000 counted sources:\n%s",
 				mode, read, issueCountBuffers[mode], explaintest.Outline(t, plan))
 		}
-		if was <= issueCountBuffers[mode] {
-			t.Errorf("today's statement under its %s plan reads %.0f buffers, within the bound of %.0f, so the bound cannot tell it from this one:\n%s",
-				mode, was, issueCountBuffers[mode], explaintest.Outline(t, wasPlan))
+		if atMain <= issueCountBuffers[mode] {
+			t.Errorf("main's statement at 16d6d3e2 under its %s plan reads %.0f buffers, within the bound of %.0f, so the bound cannot tell it from this one:\n%s",
+				mode, atMain, issueCountBuffers[mode], explaintest.Outline(t, atMainPlan))
 		}
 	}
 }

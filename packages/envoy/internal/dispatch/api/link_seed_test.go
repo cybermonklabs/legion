@@ -11,9 +11,9 @@ import (
 
 // linkSeed is the two readers of the seed writeLinkSeed writes around a linkSeedIssues, which
 // holds the issue and the asks it counts. This package's tests count the seed with refs's
-// statement and with today's (refstest.TodaysBacklinkCountSQL) and hold the two to one answer:
-// the count itself (TestBacklinkCountEqualsTodaysStatement) and the issue read that sends it
-// (TestIssueReadAnswerUnchangedInEveryForm).
+// statement and with main's at 16d6d3e2 (refstest.Main16d6d3e2BacklinkCountSQL) and hold the two
+// to one answer: the count itself (TestBacklinkCountEqualsTodaysStatement) and the issue read that
+// sends it (TestIssueReadAnswerUnchangedInEveryForm).
 type linkSeed struct {
 	// Author wrote the sources that only their author sees, and Reader is another person, who
 	// does not see them: the two count the issue differently.
