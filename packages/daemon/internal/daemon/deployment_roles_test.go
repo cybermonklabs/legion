@@ -636,18 +636,13 @@ func newEarlierReleaseRig(t *testing.T) *earlierReleaseRig {
 	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Release before"}, http.StatusCreated, nil)
 	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
 	const title = "An issue of the release before goes on"
-	var created struct {
-		Key     string `json:"key"`
-		Rank    string `json:"rank"`
-		LastSeq int64  `json:"last_seq"`
-	}
+	created, spec := r.approvedIssue(title)
 	status := workflow.PhaseStatus(phase.Testing)
-	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title}, http.StatusCreated, &created)
 	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &created)
 	r.issues = append(r.issues, walkIssue{key: created.Key, number: int(number)})
 	r.on(created.Key)
 	r.github.open("legion/"+r.key, r.number)
-	sessions := r.seedEarlierReleaseIssue(title, status, created.Rank, created.LastSeq)
+	sessions := r.seedEarlierReleaseIssue(title, status, created.Rank, created.LastSeq, spec)
 	if _, err := st.Migrate(context.Background()); err != nil {
 		t.Fatalf("migrate the store the release before left to this release's schema: %v", err)
 	}
@@ -699,14 +694,16 @@ type earlierReleaseSession struct {
 }
 
 // seedEarlierReleaseIssue writes the walk's issue as the release before leaves it at testing, with
-// plain SQL in its columns: the root handed to Legion, its tree under the workflow, its approved
-// design gate, its slot, its open pull request of the task a, the owner's plan `implementer tester
-// reviewer` at version 1 with its task a running at step 2 (plan_tasks.running_kind step, position
-// 2), the count of starts of steps 1 and 2, the implementer's phases row of its done step 1, the
-// tester's row raised at entry 1 for step 2, and the claims of the architect and the tester, each a
-// launch the earlier daemon began in the session it recorded, which the boot resumes. It answers
-// those sessions.
-func (r *earlierReleaseRig) seedEarlierReleaseIssue(title, status, rank string, seq int64) map[claim.Role]earlierReleaseSession {
+// plain SQL in its columns: the root handed to Legion, its tree under the workflow, its design gate
+// open on spec, its primary document, which the person approved at version 1 (approvedIssue), so
+// the read of Dispatch before the merger's start finds the approval (designGateStandsInDispatch),
+// its slot, its open pull request of the task a, the owner's plan `implementer tester reviewer` at
+// version 1 with its task a running at step 2 (plan_tasks.running_kind step, position 2), the count
+// of starts of steps 1 and 2, the implementer's phases row of its done step 1, the tester's row
+// raised at entry 1 for step 2, and the claims of the architect and the tester, each a launch the
+// earlier daemon began in the session it recorded, which the boot resumes. It answers those
+// sessions.
+func (r *earlierReleaseRig) seedEarlierReleaseIssue(title, status, rank string, seq int64, spec string) map[claim.Role]earlierReleaseSession {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
@@ -724,7 +721,7 @@ func (r *earlierReleaseRig) seedEarlierReleaseIssue(title, status, rank string, 
 		key, r.cfg.Project, title, status, rank, seq, liveRepo)
 	exec("the tree of "+key, `insert into tree_lifecycles (project, tree, epoch, authority) values ($1, $2, 1, 'workflow')`, r.project, key)
 	exec("the design gate of "+key, `insert into design_gates (issue, artifact_id, latest_version, approved_version, ever_opened, step)
-		values ($1, $2, 1, 1, true, 'spec')`, key, "spec-"+key)
+		values ($1, $2, 1, 1, true, 'spec')`, key, spec)
 	exec("the slot of "+key, `insert into slots (issue, index, admitted_at) values ($1, 1, now() - interval '1 day')`, key)
 	exec("the pull request of "+key, `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at,
 		failing, fix_attempts, blocked_attempts, check_runs, generation, snapshot, head_counted, state, mergeability, merge_sha)
