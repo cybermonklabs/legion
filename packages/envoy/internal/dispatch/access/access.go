@@ -528,9 +528,9 @@ func Resolve(ctx context.Context, q Querier, actor model.Actor) (model.Viewer, e
 // (asof.WithoutCut: the resolution reads the present tables), with the viewer carrying the caller
 // itself (model.Viewer.Credential, its kind, id, owner and workload), which the request pool sends
 // as dispatch.viewer_credential, so the going rule of row security reads a question about every
-// project back to the credential that asked it alone (plan D2, D4). The API's viewer middleware
-// (its resolveViewer) and the GitHub proxy's gate (routes' repositoryGate) resolve their callers
-// here, and no other writer of a viewer sets its Credential.
+// project back to the credential that asked it alone. The API's viewer middleware (its
+// resolveViewer) and the GitHub proxy's gate (routes' repositoryGate) resolve their callers here,
+// and no other writer of a viewer sets its Credential.
 func ResolveCaller(ctx context.Context, q Querier, actor model.Actor) (model.Viewer, error) {
 	viewer, err := Resolve(asof.WithoutCut(ctx), q, actor)
 	if err != nil {

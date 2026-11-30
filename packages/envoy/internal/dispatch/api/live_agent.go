@@ -286,7 +286,7 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 // viewer reads a session that acted in or reached a project it does not see, and one that names no
 // list is bounded by the sight of the people tied to it (session_owners). A viewer that sees every
 // project (model.Viewer.SeesEveryProject), or the session's own, reads it whatever the database
-// holds, so nothing is asked (R3); any other is asked on the request store under its viewer. A
+// holds, so nothing is asked; any other is asked on the request store under its viewer. A
 // context that carries no viewer is refused (store.ErrNoViewer) rather than read as the server's
 // own work.
 func (s *server) agentSessionHidden(ctx context.Context, session string) (bool, error) {

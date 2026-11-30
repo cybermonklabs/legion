@@ -171,9 +171,8 @@ type Deps struct {
 	// Request is the request store (api.Deps.Store), whose statements run as dispatch_app under the
 	// viewer the context carries: the document socket's admission reads its room on it under the
 	// viewer of the person its browser signed in as, and so does each recheck of an open socket, on
-	// an access notification (AccessChanged) or a heartbeat (StillReads) (plan D1, D11). Store
-	// stays the system store. Nil admits a socket by the room alone, read on Store, and rechecks
-	// nothing.
+	// an access notification (AccessChanged) or a heartbeat (StillReads). Store stays the system
+	// store. Nil admits a socket by the room alone, read on Store, and rechecks nothing.
 	Request *store.Store
 }
 

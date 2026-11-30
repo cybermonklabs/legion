@@ -17,8 +17,8 @@ import (
 type agentResponse struct {
 	envoy.Session
 	// Projects shadows the embedded session's list, which encoding/json serves in its place, and
-	// nothing sets it, so no row names a session's projects: a viewer of PUB would read PRIV's key
-	// (R4), and a listed session's row would change in a deployment with no private project (R9).
+	// nothing sets it, so no row names a session's projects: a viewer of PUB would read PRIV's key,
+	// and a listed session's row would change in a deployment with no private project.
 	// The OpenAPI document declares neither field (unservedFields).
 	Projects     []string `json:"projects,omitempty"`
 	OpenAsks     int      `json:"open_asks"`

@@ -261,8 +261,8 @@ var unservedFields = map[rawFieldKeyOf]string{
 	// agentResponse.Projects shadows the listener's list of a session's projects
 	// (envoy.Session.Projects), which Dispatch stores in the route roster and reads to decide which
 	// sessions a reader sees, and nothing sets it: a viewer of one project would otherwise read the
-	// keys of another (R4), and a listed session's row would change in a deployment with no
-	// private project (R9).
+	// keys of another, and a listed session's row would change in a deployment with no private
+	// project.
 	{reflect.TypeOf(agentResponse{}), "projects"}: "the projects of a session's token, which no answer carries",
 }
 

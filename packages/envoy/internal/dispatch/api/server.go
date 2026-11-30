@@ -1139,7 +1139,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 			trackTransactions(s.refuseUnstorableParameters(pattern, websocket.ServeHTTP))), s.clock()))
 	}
 	// The live socket resolves its caller's viewer at the upgrade, and again for as long as it is
-	// open, and each subscription reads under the viewer it holds then (plan D3, D11).
+	// open, and each subscription reads under the viewer it holds then.
 	mux.Handle("GET "+liveSocketPattern, s.liveSocketHandler(s.withViewer(s.serveLiveSocket)))
 	return s
 }
@@ -1520,7 +1520,7 @@ func (credentialExpired) CloseCode() (int, string) {
 // The room is the document service's to judge (docs.Service.StillReads): it reads the room again
 // under the person's viewer, and answers a room the person no longer reads with a cause whose close
 // code ygo sends (4412), so the provider reconnects and is judged again. It is the backstop for an
-// access change whose notification the service missed (plan D11).
+// access change whose notification the service missed.
 func (s *server) signInStillResolves(r *http.Request) error {
 	if s.deps.Identity == nil {
 		return errorf(apicode.IdentityError, "identity service unavailable")

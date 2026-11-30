@@ -1,9 +1,10 @@
 package routes
 
-// rls_github_proxy_test.go holds the GitHub proxy rows of plan.md (INFRA-6168, "The GitHub proxy
-// rows", G1-G8): the proxy reads a repository for a person only when an issue the person sees
-// resolves to it, or no issue of any project does and the person is an open viewer; it answers
-// every other repository as one the App is not installed on and asks GitHub nothing of it.
+// rls_github_proxy_test.go holds the GitHub proxy rows, G1-G8, of
+// TestGitHubProxyEnforcesViewerRepositories: the proxy reads a repository for a person only when
+// an issue the person sees resolves to it, or no issue of any project does and the person is an
+// open viewer; it answers every other repository as one the App is not installed on and asks
+// GitHub nothing of it.
 
 import (
 	"context"
@@ -49,7 +50,7 @@ const (
 	repoPriv = "acme/priv"
 	// repoPrivParent is PRIV2-1's own, and no other issue's: PRIV-2, whose parent is PRIV2-1, is of
 	// another project, so it takes no repository from that parent (refs.IssueRepoTerms climbs only
-	// to a parent in the same project, plan departure 14).
+	// to a parent in the same project).
 	repoPrivParent = "acme/privparent"
 	// repoPrivChain is PRIV-5's own, and PRIV-6's through its parent PRIV-5, of the same project:
 	// proxyListed, who sees PRIV, reads it.
@@ -291,15 +292,14 @@ func (rows proxyRows) requireHidden(t *testing.T, login string, repositories ...
 	}
 }
 
-// TestGitHubProxyEnforcesViewerRepositories (plan R4, D11 "GitHub proxy", departure 14): a person
-// reads through the proxy a repository an issue they see resolves to, through its own repository,
-// its parent's in the same project or its project's default, and, as an open viewer, a repository
-// no issue resolves to; every other repository answers as one the App is not installed on, GitHub
-// asked nothing, and while a project is private no redirect to another repository is followed. A
-// limited member reads the repository an issue of its project takes from its parent in that
-// project and the project's default, and not one only another project's issue names, though that
-// issue is the parent of one of its project's (G8). With no private project and no limited member
-// every repository is proxied as on main (R5, G7).
+// TestGitHubProxyEnforcesViewerRepositories: a person reads through the proxy a repository an
+// issue they see resolves to, through its own repository, its parent's in the same project or its
+// project's default, and, as an open viewer, a repository no issue resolves to; every other
+// repository answers as one the App is not installed on, GitHub asked nothing, and while a project
+// is private no redirect to another repository is followed. A limited member reads the repository
+// an issue of its project takes from its parent in that project and the project's default, and not
+// one only another project's issue names, though that issue is the parent of one of its project's
+// (G8). With no private project and no limited member every repository is proxied as on main (G7).
 func TestGitHubProxyEnforcesViewerRepositories(t *testing.T) {
 	t.Parallel()
 	t.Run("G1_a_repository_a_visible_issue_resolves_to_is_proxied", func(t *testing.T) {

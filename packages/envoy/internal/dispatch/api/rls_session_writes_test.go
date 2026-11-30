@@ -1,11 +1,11 @@
 package api
 
-// rls_session_writes_test.go holds the write rows of plan.md (INFRA-6168, "The outbox and write
-// rows", W1-W6): a write that gives a session work of an issue, or sends it an item, is refused
-// 403 SESSION_OUTSIDE_PROJECT when the session does not see the issue's project, and 503
-// ENVOY_UNAVAILABLE when the verdict depends on a listener list that has expired and the
-// listener does not answer the refresh. The outbox's rows of the same test name are package
-// outbox's (rls_withhold_test.go).
+// rls_session_writes_test.go holds the write rows, W1-W7, of
+// TestOutboxAndRoutesWithholdFromHiddenSessions: a write that gives a session work of an issue,
+// or sends it an item, is refused 403 SESSION_OUTSIDE_PROJECT when the session does not see the
+// issue's project, and 503 ENVOY_UNAVAILABLE when the verdict depends on a listener list that has
+// expired and the listener does not answer the refresh. The outbox's rows of the same test name
+// are package outbox's (rls_withhold_test.go).
 
 import (
 	"context"
@@ -232,20 +232,29 @@ type sessionWrite struct {
 	written func(t *testing.T, project, session string) bool
 }
 
-// sessionWrites is every write the rows make, on w.
-func (w *writesWorld) sessionWrites(t *testing.T) []sessionWrite {
+// sessionWriteKind names one write the rows make.
+type sessionWriteKind int
+
+const (
+	// writeRoute routes the issue to the session.
+	writeRoute sessionWriteKind = iota
+	// writeFollower adds the session to the followers of an ask on the issue.
+	writeFollower
+	// writeClaim claims the issue in the session's name.
+	writeClaim
+	// writeSessionMention mentions the session in a comment on the issue.
+	writeSessionMention
+	// writeRoleMention mentions a role the session holds in a comment on the issue.
+	writeRoleMention
+	// writeMessage sends the session a targeted message on the issue.
+	writeMessage
+	// sessionWriteKinds is how many kinds of write there are.
+	sessionWriteKinds
+)
+
+// writeOf is the write of kind, on w.
+func (w *writesWorld) writeOf(t *testing.T, kind sessionWriteKind) sessionWrite {
 	t.Helper()
-	asks := map[string]string{}
-	for project := range w.issue {
-		asks[project] = w.ask(t, project)
-	}
-	// The claim's writer is an agent of rlsOwner's whose list names every private project, so it
-	// sees the issue it claims on either side of the session's sight.
-	var listed []string
-	if _, private := w.issue[rlsHush]; private {
-		listed = append(listed, rlsHush)
-	}
-	token := w.ownerToken(t, listed...)
 	mention := func(target string) func(t *testing.T, project, session string) *httptest.ResponseRecorder {
 		return func(t *testing.T, project, _ string) *httptest.ResponseRecorder {
 			return w.as(t, rlsOwner, http.MethodPost, "/api/v1/issues/"+w.issue[project]+"/comments", map[string]any{
@@ -258,8 +267,9 @@ func (w *writesWorld) sessionWrites(t *testing.T) []sessionWrite {
 			return w.text(t, `select exists (select 1 from comments where issue_key = $1 and body = $2)::text`, w.issue[project], "Over to "+target+".") == "true"
 		}
 	}
-	return []sessionWrite{
-		{
+	switch kind {
+	case writeRoute:
+		return sessionWrite{
 			what: "a session route on the issue", ok: http.StatusOK,
 			send: func(t *testing.T, project, session string) *httptest.ResponseRecorder {
 				return w.as(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+w.issue[project], map[string]any{"route": "session:" + session})
@@ -267,8 +277,13 @@ func (w *writesWorld) sessionWrites(t *testing.T) []sessionWrite {
 			written: func(t *testing.T, project, session string) bool {
 				return w.text(t, `select (coalesce(route, '') = $2)::text from issues where key = $1`, w.issue[project], "session:"+session) == "true"
 			},
-		},
-		{
+		}
+	case writeFollower:
+		asks := map[string]string{}
+		for project := range w.issue {
+			asks[project] = w.ask(t, project)
+		}
+		return sessionWrite{
 			what: "a follower added on the issue's ask", ok: http.StatusNoContent,
 			send: func(t *testing.T, project, session string) *httptest.ResponseRecorder {
 				return w.as(t, rlsOwner, http.MethodPut, "/api/v1/asks/"+asks[project]+"/followers/"+session, nil)
@@ -276,8 +291,16 @@ func (w *writesWorld) sessionWrites(t *testing.T) []sessionWrite {
 			written: func(t *testing.T, project, session string) bool {
 				return w.text(t, `select exists (select 1 from ask_followers where ask_id = $1 and session_id = $2)::text`, asks[project], session) == "true"
 			},
-		},
-		{
+		}
+	case writeClaim:
+		// The claim's writer is an agent of rlsOwner's whose list names every private project, so
+		// it sees the issue it claims on either side of the session's sight.
+		var listed []string
+		if _, private := w.issue[rlsHush]; private {
+			listed = append(listed, rlsHush)
+		}
+		token := w.ownerToken(t, listed...)
+		return sessionWrite{
 			what: "a claim made in the session's name", ok: http.StatusOK,
 			send: func(t *testing.T, project, session string) *httptest.ResponseRecorder {
 				return w.bearer(t, token, http.MethodPost, "/api/v1/issues/"+w.issue[project]+"/claim", map[string]any{
@@ -287,8 +310,9 @@ func (w *writesWorld) sessionWrites(t *testing.T) []sessionWrite {
 			written: func(t *testing.T, project, session string) bool {
 				return w.text(t, `select (coalesce(claimed_by ->> 'id', '') = $2)::text from issues where key = $1`, w.issue[project], session) == "true"
 			},
-		},
-		{
+		}
+	case writeSessionMention:
+		return sessionWrite{
 			what: "a comment's mention of the session", ok: http.StatusCreated,
 			send: func(t *testing.T, project, session string) *httptest.ResponseRecorder {
 				return mention("session:"+session)(t, project, session)
@@ -296,12 +320,14 @@ func (w *writesWorld) sessionWrites(t *testing.T) []sessionWrite {
 			written: func(t *testing.T, project, session string) bool {
 				return mentioned("session:"+session)(t, project, session)
 			},
-		},
-		{
+		}
+	case writeRoleMention:
+		return sessionWrite{
 			what: "a comment's mention of a role the session holds", ok: http.StatusCreated,
 			send: mention("role:" + writesRole), written: mentioned("role:" + writesRole),
-		},
-		{
+		}
+	case writeMessage:
+		return sessionWrite{
 			what: "a targeted message to the session", ok: http.StatusCreated,
 			send: func(t *testing.T, project, session string) *httptest.ResponseRecorder {
 				return w.as(t, rlsOwner, http.MethodPost, "/api/v1/issues/"+w.issue[project]+"/messages", map[string]any{
@@ -311,8 +337,10 @@ func (w *writesWorld) sessionWrites(t *testing.T) []sessionWrite {
 			written: func(t *testing.T, project, session string) bool {
 				return w.text(t, `select exists (select 1 from messages where issue_key = $1 and target = $2)::text`, w.issue[project], "session:"+session) == "true"
 			},
-		},
+		}
 	}
+	t.Fatalf("no write is of kind %d", kind)
+	return sessionWrite{}
 }
 
 // requireRefusedOutside is requireRefusedFrom for writesOutside, which does not see rlsHush and
@@ -348,49 +376,36 @@ func (w *writesWorld) requireRefusedFrom(t *testing.T, write sessionWrite, sessi
 	w.awaitWork(t)
 }
 
-// writeNamed is the one write of writes whose what starts with prefix.
-func writeNamed(t *testing.T, writes []sessionWrite, prefix string) sessionWrite {
-	t.Helper()
-	for _, write := range writes {
-		if strings.HasPrefix(write.what, prefix) {
-			return write
-		}
-	}
-	t.Fatalf("no write is %q", prefix)
-	return sessionWrite{}
-}
-
-// TestOutboxAndRoutesWithholdFromHiddenSessions (plan R4, D11 "403 SESSION_OUTSIDE_PROJECT"): a
-// write that routes an issue to a session, adds it to an ask's followers, claims in its name,
-// mentions it or a role it holds, or sends it a targeted message, is refused when the session does
-// not see the issue's project, and 503 ENVOY_UNAVAILABLE when that depends on a listener list the
-// listener does not renew; with no private project and no limited member every such write is made
-// as on main (R5, W6). A broker-issued token's requests tie its session to the person the token
-// names, which bounds what the session sees by that person's sight (W7). The outbox's rows of this
-// name are package outbox's.
+// TestOutboxAndRoutesWithholdFromHiddenSessions: a write that routes an issue to a session, adds
+// it to an ask's followers, claims in its name, mentions it or a role it holds, or sends it a
+// targeted message, is refused 403 SESSION_OUTSIDE_PROJECT when the session does not see the
+// issue's project, and 503 ENVOY_UNAVAILABLE when that depends on a listener list the listener
+// does not renew; with no private project and no limited member every such write is made as on
+// main (W6). A broker-issued token's requests tie its session to the person the token names,
+// which bounds what the session sees by that person's sight (W7). The outbox's rows of this name
+// are package outbox's.
 func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 	t.Parallel()
 	t.Run("W1_route_to_a_session_outside_priv_is_refused", func(t *testing.T) {
 		w := newWritesWorld(t, false)
-		w.requireRefusedOutside(t, writeNamed(t, w.sessionWrites(t), "a session route"))
+		w.requireRefusedOutside(t, w.writeOf(t, writeRoute))
 	})
 	t.Run("W2_ask_follower_outside_priv_is_refused", func(t *testing.T) {
 		w := newWritesWorld(t, false)
-		w.requireRefusedOutside(t, writeNamed(t, w.sessionWrites(t), "a follower"))
+		w.requireRefusedOutside(t, w.writeOf(t, writeFollower))
 	})
 	t.Run("W3_claim_in_the_name_of_a_session_outside_priv_is_refused", func(t *testing.T) {
 		w := newWritesWorld(t, false)
-		w.requireRefusedOutside(t, writeNamed(t, w.sessionWrites(t), "a claim"))
+		w.requireRefusedOutside(t, w.writeOf(t, writeClaim))
 	})
 	t.Run("W4_mention_of_the_session_or_its_role_is_refused", func(t *testing.T) {
 		w := newWritesWorld(t, false)
-		writes := w.sessionWrites(t)
-		w.requireRefusedOutside(t, writeNamed(t, writes, "a comment's mention of the session"))
-		w.requireRefusedOutside(t, writeNamed(t, writes, "a comment's mention of a role"))
+		w.requireRefusedOutside(t, w.writeOf(t, writeSessionMention))
+		w.requireRefusedOutside(t, w.writeOf(t, writeRoleMention))
 	})
 	t.Run("W5_targeted_message_is_refused_and_an_unrenewed_list_is_503", func(t *testing.T) {
 		w := newWritesWorld(t, false)
-		message := writeNamed(t, w.sessionWrites(t), "a targeted message")
+		message := w.writeOf(t, writeMessage)
 		w.requireRefusedOutside(t, message)
 		// writesListed sees rlsHush through its listener list alone: while the stored listener
 		// answer is fresh the message is made (the control), and once that answer has expired and
@@ -421,7 +436,8 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 	})
 	t.Run("W6_all_public_every_write_as_on_main", func(t *testing.T) {
 		w := newWritesWorld(t, true)
-		for _, write := range w.sessionWrites(t) {
+		for kind := range sessionWriteKinds {
+			write := w.writeOf(t, kind)
 			made := write.send(t, rlsOpen, writesOutside)
 			if made.Code != write.ok || !write.written(t, rlsOpen, writesOutside) {
 				t.Errorf("%s with no private project: %d %s, want %d and the write made", write.what, made.Code, cutBody(made.Body.String()), write.ok)
@@ -450,6 +466,6 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 		// rlsListed sees rlsList and not rlsOpen, though both are public, and so does the session
 		// tied to him: a route of rlsOpen's issue to it is refused, and of rlsList's is made, the
 		// control. A session tied to nobody would be shown both.
-		w.requireRefusedFrom(t, writeNamed(t, w.sessionWrites(t), "a session route"), writesTied, rlsOpen, rlsList)
+		w.requireRefusedFrom(t, w.writeOf(t, writeRoute), writesTied, rlsOpen, rlsList)
 	})
 }

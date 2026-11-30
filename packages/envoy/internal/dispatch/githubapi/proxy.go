@@ -292,7 +292,7 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	}
 	repository := responseKey{client: client, path: owner + "/" + repo, held: sight.Held}
 	if cache.knownAbsent(repository) {
-		unavailable(w, "the GitHub App is not installed on "+owner+"/"+repo)
+		notInstalled(w, owner, repo)
 		return
 	}
 	if sight.Hidden {
@@ -300,7 +300,7 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 			rateLimited(w, limited)
 			return
 		}
-		unavailable(w, "the GitHub App is not installed on "+owner+"/"+repo)
+		notInstalled(w, owner, repo)
 		return
 	}
 	// A held read sends GitHub every request held to the repository the gate passed
@@ -322,7 +322,7 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	// ErrNoInstallation.
 	case errors.Is(err, githubapp.ErrNoInstallation):
 		cache.rememberAbsent(repository)
-		unavailable(w, "the GitHub App is not installed on "+owner+"/"+repo)
+		notInstalled(w, owner, repo)
 		return
 	case err != nil:
 		if !accesslog.ClosedByClient(w, err) {
@@ -367,7 +367,7 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		return
 	}
 	if errors.Is(err, githubapp.ErrRedirectedOffRepository) {
-		unavailable(w, "the GitHub App is not installed on "+owner+"/"+repo)
+		notInstalled(w, owner, repo)
 		return
 	}
 	if err != nil {
@@ -395,6 +395,12 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 
 func unavailable(w http.ResponseWriter, message string) {
 	api.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": message, "code": codeTokenUnavailable})
+}
+
+// notInstalled answers owner/repo as a repository the App is not installed on. A repository the
+// viewer does not see answers through it too, so the two answers cannot differ.
+func notInstalled(w http.ResponseWriter, owner, repo string) {
+	unavailable(w, "the GitHub App is not installed on "+owner+"/"+repo)
 }
 
 // rateLimited answers a GitHub rate limit: 503 GITHUB_RATE_LIMITED, Retry-After the whole seconds

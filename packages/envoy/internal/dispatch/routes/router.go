@@ -70,9 +70,9 @@ type AppContext struct {
 	Identity   identity.Identity
 	// Store is the system store (AppContextOptions.System): the owner's pool, which the router's
 	// own routes read through People, Sessions, Identity and the event head - the /auth routes,
-	// which are no row of the API's table and run under no viewer (plan D3) - and on which the
-	// GitHub proxy resolves its person's viewer (repositoryGate). The API's rows run on
-	// AppContextOptions.Store, the request store, through the API's dependencies.
+	// which are no row of the API's table and run under no viewer - and on which the GitHub proxy
+	// resolves its person's viewer (repositoryGate). The API's rows run on AppContextOptions.Store,
+	// the request store, through the API's dependencies.
 	Store *store.Store
 	// SignIn is the sign-in issuer's authorization code flow and SignInRule who it admits: the
 	// members of a Cognito pool's group, or the people of a Google Workspace domain. A nil SignIn

@@ -1,10 +1,10 @@
 package api
 
-// rls_sockets_private_test.go holds the rows of the state table of the sockets of INFRA-6168's
-// plan ("The state table of the sockets") that need a private project or a limited member, which
-// INFRA-6668 carries: the live socket's events, agent and delivery views and the document socket
-// under the viewer their caller resolves to, each made again when an access change moves what
-// that caller sees. The rows with no private project and no limited member are
+// rls_sockets_private_test.go holds the rows of
+// TestLiveAndDocumentSocketsEnforceViewerAndRecheckOnAccessChange, the sockets' rows that need a
+// private project or a limited member: the live socket's events, agent and delivery views and the
+// document socket under the viewer their caller resolves to, each made again when an access change
+// moves what that caller sees. The rows with no private project and no limited member are
 // TestSocketsSendWhatMainSendsWithNoPrivateProject (rls_sockets_test.go), whose world and helpers
 // these rows share. Each row builds a world of its own (newSocketWorld) on the fixture of
 // rls_world_test.go, since most rows change an access list, a group or a table under it.
@@ -320,12 +320,12 @@ func (w *socketWorld) requireNoHiddenDelivery(t *testing.T, what string, frame a
 	}
 }
 
-// TestLiveAndDocumentSocketsEnforceViewerAndRecheckOnAccessChange (plan R4, D11): the live socket
-// sends each view only what its caller sees, and the document socket admits only a room its
-// caller reads; an access change, told by its event, by store.AccessChangedChannel or
-// events.SessionAccessChannel, or found at a heartbeat, makes each socket read its caller's sight
-// again and end what that sight no longer covers. With no private project and no limited member
-// every socket behaves as on main (TestSocketsSendWhatMainSendsWithNoPrivateProject).
+// TestLiveAndDocumentSocketsEnforceViewerAndRecheckOnAccessChange: the live socket sends each view
+// only what its caller sees, and the document socket admits only a room its caller reads; an
+// access change, told by its event, by store.AccessChangedChannel or events.SessionAccessChannel,
+// or found at a heartbeat, makes each socket read its caller's sight again and end what that sight
+// no longer covers. With no private project and no limited member every socket behaves as on main
+// (TestSocketsSendWhatMainSendsWithNoPrivateProject).
 func TestLiveAndDocumentSocketsEnforceViewerAndRecheckOnAccessChange(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

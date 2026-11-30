@@ -83,15 +83,15 @@ var apiOwnWork = map[string]apiWorkSite{
 	"delivery_live_hub.go newDeliveryHub System#1":                {apiSystemWork, "the delivery hub's Listener dial"},
 	"test_hooks_fanout.go testHookFanout.dial System#1":           {apiSystemWork, "the test hooks' Listener dial"},
 	"search.go server.search System#1":                            {apiSystemWork, "the keyword table's reach at a search's cut (TextVersionsAt): the fill's row, the newest event and the open transactions, the deployment's machinery and no content of the caller's, which the request role reads under the caller's viewer and so computes no reach while the newest event is hidden from it"},
-	"session_sight.go server.sightPool System#1":                  {apiSystemWork, "a session's sight and a delivery's project, read as the server (D11, 403 SESSION_OUTSIDE_PROJECT): the session's ties, the listener record and the issue or document a send belongs to, which neither the writer's nor the sender's viewer may narrow"},
+	"session_sight.go server.sightPool System#1":                  {apiSystemWork, "a session's sight and a delivery's project, read as the server (403 SESSION_OUTSIDE_PROJECT): the session's ties, the listener record and the issue or document a send belongs to, which neither the writer's nor the sender's viewer may narrow"},
 	"broker_token.go server.tieSessionToPerson System#1":          {apiSystemWork, "the tie of a broker-issued token's session to the person the token names (access.TieSession): the server's own record of a credential it verified, written before the request's work and under no viewer, since the caller's viewer may not see the session row the tie bounds"},
 	"live_events.go server.feedEvents System#1":                   {apiSystemWork, "the events view's read of the log's shape (eventSubscriptionCheck: max(id), the cursor row, and the gap of a viewer that sees every project): positions in the whole log, which a hidden newest event or cursor row would read as a reset under the viewer (row L11)"},
 	"live_events.go server.resumeAfterOverflow System#1":          {apiSystemWork, "the same read of the log's shape for an overflow's catch-up (row L11)"},
 	"events.go server.eventLogUnbrokenThrough System#1":           {apiSystemWork, "the ids unbroken from 1 of a log reset beneath the relay: an id is missing only where no event holds it, never where a viewer may not read the event that does"},
 
-	// The reads of D11 on a context taken from a lifetime or a socket: the delivery hub's
-	// recompute, whose change position stays system work and whose body reads under its view's
-	// viewer, and a live subscription's start.
+	// The reads on a context taken from a lifetime or a socket: the delivery hub's recompute,
+	// whose change position stays system work and whose body reads under its view's viewer, and a
+	// live subscription's start.
 	"delivery_live_hub_worker.go deliveryHub.read readContext#1":     {apiSystemWork, "the delivery hub's view recompute, on the hub's read context, which carries the mark: the change position and the open P0 issues, positions in the whole change log, are system work; a view keyed by a viewer that does not see every project reads its body under that viewer (deliveryLiveSpec.sighted, rows V1, V2), and a view of a viewer that sees every project reads it as system work, as on main"},
 	"live_subscriptions.go server.subscribeLive ForConcurrentRead#1": {apiViewerRead, "a live subscription's start, under the socket's viewer (row L1)"},
 
