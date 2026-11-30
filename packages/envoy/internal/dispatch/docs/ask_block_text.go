@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/reearth/ygo/crdt"
@@ -201,13 +202,24 @@ func askBlockBodyChanges(current askBlock, edit AskBlockEdit) bool {
 // idempotent retry sends the whole ask back, and rebuilding nodes that already say the same thing
 // would mint fresh inner block ids and orphan the anchors inside them for no change at all.
 func withoutUnchanged(current askBlock, edit AskBlockEdit) AskBlockEdit {
-	if edit.Question != nil && normalizeAskQuestion(*edit.Question) == current.question {
+	if edit.Question != nil && current.asksQuestion(normalizeAskQuestion(*edit.Question)) {
 		edit.Question = nil
 	}
 	if edit.Options != nil && reflect.DeepEqual(normalizeAskOptions(*edit.Options), current.options) {
 		edit.Options = nil
 	}
 	return edit
+}
+
+// asksQuestion reports whether block already asks question, as an ask edit sends it, normalized
+// (normalizeAskQuestion): its text is the block's question, or the paragraphs an edit writes it as
+// (questionParagraphs) render to what the block's own do (rendersTheSame). The block reads a code
+// span as its code without the backticks, so a retry sending a question back as it is stored,
+// inline code included, matches it by its rendering alone, as an option sent back as its stored
+// line matches its item by that line (heldOptionLines).
+func (block askBlock) asksQuestion(question string) bool {
+	return question == block.question ||
+		slices.EqualFunc(questionParagraphs(question), askBlockParagraphs(block.node), rendersTheSame)
 }
 
 // askBlockChildren is the block's children after edit: the parts it names rebuilt, the parts it
@@ -234,12 +246,7 @@ func withoutUnchanged(current askBlock, edit AskBlockEdit) AskBlockEdit {
 // (mergeAskOptions) and such a block gives it no way to say which, so rebuilding across them
 // would move a person's words from one list into another.
 func askBlockChildren(current askBlock, edit AskBlockEdit, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
-	paragraphs := []*pmdoc.Node{}
-	for _, child := range current.node.Children {
-		if child.Type != "bullet_list" {
-			paragraphs = append(paragraphs, child)
-		}
-	}
+	paragraphs := askBlockParagraphs(current.node)
 	lists := askBlockLists(current.node)
 
 	edit = withoutUnchanged(current, edit)
@@ -270,6 +277,18 @@ func askBlockChildren(current askBlock, edit AskBlockEdit, budget *pmdoc.WriteBu
 
 	children := append([]*pmdoc.Node{}, paragraphs...)
 	return append(children, lists...), nil
+}
+
+// askBlockParagraphs is every child of block but its bullet lists, in document order: the
+// paragraphs its question is read from (parseAskBlockLeniently).
+func askBlockParagraphs(block *pmdoc.Node) []*pmdoc.Node {
+	paragraphs := []*pmdoc.Node{}
+	for _, child := range block.Children {
+		if child.Type != "bullet_list" {
+			paragraphs = append(paragraphs, child)
+		}
+	}
+	return paragraphs
 }
 
 // askBlockLists is every bullet list block holds, in document order.
@@ -555,18 +574,10 @@ func inlineWithCode(text string) []*pmdoc.Node {
 	return withCode
 }
 
-// codeText is what parseAskBlock reads back of text an ask edit writes (inlineWithCode): each
-// code span's code without its backticks, line by line.
+// codeText is what parseAskBlock reads back of text an ask edit writes (inlineWithCode), as it
+// reads it (pmdoc.TextContent): each code span's code without its backticks.
 func codeText(text string) string {
-	lines := strings.Split(text, "\n")
-	for index, line := range lines {
-		var read strings.Builder
-		for _, node := range codeSpansOf(line) {
-			read.WriteString(node.Text)
-		}
-		lines[index] = read.String()
-	}
-	return strings.Join(lines, "\n")
+	return pmdoc.TextContent(&pmdoc.Node{Type: "paragraph", Children: inlineWithCode(text)})
 }
 
 // codeTextOptions is options as parseAskBlock reads them back from the lines an ask edit writes
@@ -580,9 +591,9 @@ func codeTextOptions(options []model.AskOption) []model.AskOption {
 }
 
 // codeSpansOf is line as text nodes, each code span in it a text node under the inlineCode mark,
-// read as CommonMark reads a code span: a backtick run opens one closed by the next run of the
-// same length, and the code drops one space at each end where it holds both and more than spaces.
-// A run no run of its length follows is text.
+// read as CommonMark reads a code span: its backtick runs paired as the parser pairs them
+// (pmdoc.CodeSpans), and its code what lies between them, less one character at each end where
+// the parser takes one off (pmdoc.CodeSpanPadded). A run no run of its length follows is text.
 func codeSpansOf(line string) []*pmdoc.Node {
 	var nodes []*pmdoc.Node
 	text := func(value string) {
@@ -591,45 +602,20 @@ func codeSpansOf(line string) []*pmdoc.Node {
 		}
 	}
 	start := 0
-	for at := 0; at < len(line); {
-		if line[at] != '`' {
-			at++
-			continue
+	for _, span := range pmdoc.CodeSpans(line) {
+		opened := span[0]
+		for line[opened] == '`' {
+			opened++
 		}
-		end := at
-		for end < len(line) && line[end] == '`' {
-			end++
-		}
-		closer := -1
-		for next := end; next < len(line); {
-			if line[next] != '`' {
-				next++
-				continue
-			}
-			run := next
-			for run < len(line) && line[run] == '`' {
-				run++
-			}
-			if run-next == end-at {
-				closer = next
-				break
-			}
-			next = run
-		}
-		if closer < 0 {
-			at = end
-			continue
-		}
-		code := line[end:closer]
-		if len(code) >= 2 && code[0] == ' ' && code[len(code)-1] == ' ' && strings.Trim(code, " ") != "" {
+		code := line[opened : span[1]-(opened-span[0])]
+		if pmdoc.CodeSpanPadded(code) {
 			code = code[1 : len(code)-1]
 		}
-		text(line[start:at])
+		text(line[start:span[0]])
 		if code != "" {
 			nodes = append(nodes, &pmdoc.Node{Type: "text", Text: code, Marks: []pmdoc.Mark{{Type: "inlineCode"}}})
 		}
-		at = closer + end - at
-		start = at
+		start = span[1]
 	}
 	text(line[start:])
 	return nodes

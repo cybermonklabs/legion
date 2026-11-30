@@ -3,7 +3,6 @@ package docs
 import (
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -189,9 +188,6 @@ func TestAWriteReferringToALaterDefinitionIsRefusedWhereTheBatchLeavesNone(t *te
 			want := "operation 0: invalid document operation field \"" + test.field + "\": " + misread
 			if !errors.As(err, &invalid) || err.Error() != want {
 				t.Fatalf("the batch answered %v, want %q", err, want)
-			}
-			if !strings.Contains(invalid.Reason, "reads back otherwise") {
-				t.Fatalf("the refusal's reason is %q, want the read-back's", invalid.Reason)
 			}
 		})
 	}

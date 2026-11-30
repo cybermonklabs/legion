@@ -397,11 +397,7 @@ func blockShape(node *pmdoc.Node) []string {
 			shape = append(shape, child.Type)
 			continue
 		}
-		var text strings.Builder
-		for _, run := range child.Children {
-			text.WriteString(run.Text)
-		}
-		shape = append(shape, text.String())
+		shape = append(shape, pmdoc.TextContent(child))
 	}
 	return shape
 }

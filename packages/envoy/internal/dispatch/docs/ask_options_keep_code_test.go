@@ -13,9 +13,11 @@ import (
 
 // An option sent back as its stored line, inline code included, is that option unchanged, so the
 // edit that adds another option beside it succeeds, keeps the line's code and leaves the ask open,
-// since an option an agent adds retracts no ask; and a question an ask edit writes keeps its
-// inline code as code (INFRA-4345 R4, from dispatch://INFRA-2374: the option was refused as a
-// rewrite of a line holding markup, and the question stored each backtick escaped).
+// since an option an agent adds retracts no ask; a question an ask edit writes keeps its inline
+// code as code; and a question sent back as its stored text, inline code included, is that
+// question unchanged, so the edit writes nothing and the question keeps its block ids, and the
+// anchors in it (INFRA-4345 R4, from dispatch://INFRA-2374: the option was refused as a rewrite
+// of a line holding markup, and the question stored each backtick escaped).
 func TestAnAskEditKeepsInlineCodeInItsOptionsAndItsQuestion(t *testing.T) {
 	t.Parallel()
 	const switchLine = "Switch only: `coqc` and `rocqchk` take a switch"
@@ -61,6 +63,28 @@ func TestAnAskEditKeepsInlineCodeInItsOptionsAndItsQuestion(t *testing.T) {
 		markdown := liveMarkdownOf(t, service, artifactID)
 		if !strings.Contains(markdown, "\nWhich build runs `coqc` first?\n") || strings.Contains(markdown, "\\`") {
 			t.Fatalf("the ask reads\n%s\nwant its question's code as code, with no escaped backtick", markdown)
+		}
+	})
+
+	t.Run("a question sent back as its stored text, inline code included", func(t *testing.T) {
+		service, artifactID := newTestService(t)
+		service.settle = time.Hour
+		const question = "Which build runs `coqc` first?"
+		seedServiceText(t, service, artifactID, strings.Replace(seed, "Which build?", question, 1))
+		settleCurrentGeneration(t, service, artifactID)
+		held := firstAsk(liveTree(t, service, artifactID))
+		versions := latestVersionNumber(t, service, artifactID)
+		sent := question
+		if err := sendAskOptions(service, artifactID, AskBlockEdit{Question: &sent}); err != nil {
+			t.Fatalf("the edit sending the question back as it is stored = %v, want it applied", err)
+		}
+		if ask := firstAsk(liveTree(t, service, artifactID)); !ask.EqualWithBlockIDs(held) {
+			t.Fatal("the edit sending the question back as it is stored rewrote the ask, " +
+				"want the very nodes the document held, its question's block ids among them")
+		}
+		settleCurrentGeneration(t, service, artifactID)
+		if latest := latestVersionNumber(t, service, artifactID); latest != versions {
+			t.Fatalf("the document stands at version %d after the edit, want the %d it stood at", latest, versions)
 		}
 	})
 

@@ -313,10 +313,7 @@ func insertDoesNotFit(boundary pmdoc.Boundary, fragment *pmdoc.Node, field, anch
 	if _, broken := pmdoc.TypedContentBreak(holder, holder.Children); broken != "" {
 		return nil
 	}
-	children := make([]*pmdoc.Node, 0, len(holder.Children)+len(fragment.Children))
-	children = append(children, holder.Children[:boundary.Index]...)
-	children = append(children, fragment.Children...)
-	children = append(children, holder.Children[boundary.Index:]...)
+	children := slices.Concat(holder.Children[:boundary.Index], fragment.Children, holder.Children[boundary.Index:])
 	rule, broken := pmdoc.TypedContentBreak(holder, children)
 	if broken == "" {
 		return nil
@@ -785,9 +782,9 @@ type editBatch struct {
 	// batch - every insertion is that operation's, with nothing to diff - from the rest.
 	operations int
 	written    []operationWrite
-	// moved is every block a move operation of the batch names, which the read-back names as the
-	// block that moved (movedDocumentBlocks).
-	moved map[string]bool
+	// moveBlocks is every block a move operation of the batch names, which the read-back names as
+	// the block that moved (movedDocumentBlocks).
+	moveBlocks map[string]bool
 }
 
 // operationWrite is one operation's W: the blocks whose own inline content it wrote. A block the
@@ -910,9 +907,8 @@ func (b editBatch) readBack(written pmdoc.ValidDocument) (string, error) {
 	}
 	before, after := documentBlockNodes(b.beforeTree), documentBlockNodes(written.Node())
 	held := make(map[string]*pmdoc.Node, len(before))
-	order := make(map[string]int, len(before))
-	for index, block := range before {
-		held[block.id], order[block.id] = block.node, index
+	for _, block := range before {
+		held[block.id] = block.node
 	}
 	standing := make(map[string]struct{}, len(after))
 	for _, block := range after {
@@ -920,16 +916,28 @@ func (b editBatch) readBack(written pmdoc.ValidDocument) (string, error) {
 	}
 	// A block a move took into another block, or out of one, is still the document's: it is named
 	// as moved, where a listing of the root's children alone would name it removed, or print it as
-	// new (INFRA-4345 R13).
-	wasNested, isNested := nestedBlockParents(b.beforeTree), nestedBlockParents(written.Node())
+	// new (INFRA-4345 R13). Each tree's nested blocks are read only once a block asks for them:
+	// the written tree's for a block the batch took off the root, and the earlier tree's for one
+	// it put there, so a batch that does neither reads neither.
+	var wasNested, isNested map[string]*pmdoc.Node
 	gone := func(block documentBlock) string {
+		if isNested == nil {
+			isNested = nestedBlockParents(written.Node())
+		}
 		if parent, nested := isNested[block.id]; nested {
 			return block.named("moved into " + parent.Type + " " + blockID(parent))
 		}
 		return block.named("removed")
 	}
+	fromInside := func(block documentBlock) bool {
+		if wasNested == nil {
+			wasNested = nestedBlockParents(b.beforeTree)
+		}
+		_, nested := wasNested[block.id]
+		return nested
+	}
 	first, removed := removedDocumentBlocks(before, standing)
-	moved := movedDocumentBlocks(before, after, order, b.moved)
+	moved := movedDocumentBlocks(before, after, b.moveBlocks)
 	entries := make([]string, 0, len(after)+len(first))
 	for _, block := range first {
 		entries = append(entries, gone(block))
@@ -937,9 +945,8 @@ func (b editBatch) readBack(written pmdoc.ValidDocument) (string, error) {
 	previous := ""
 	for _, block := range after {
 		prior, kept := held[block.id]
-		_, fromInside := wasNested[block.id]
 		switch {
-		case !kept && fromInside || kept && block.node.Equal(prior) && moved[block.id]:
+		case !kept && fromInside(block) || kept && block.node.Equal(prior) && moved[block.id]:
 			if previous == "" {
 				entries = append(entries, block.named("moved to the start of the document"))
 				break
@@ -960,8 +967,8 @@ func (b editBatch) readBack(written pmdoc.ValidDocument) (string, error) {
 			}
 			entries = append(entries, block.named("empty"))
 		}
-		for _, block := range removed[block.id] {
-			entries = append(entries, gone(block))
+		for _, removedBlock := range removed[block.id] {
+			entries = append(entries, gone(removedBlock))
 		}
 		previous = block.id
 	}
@@ -1041,31 +1048,33 @@ func removedDocumentBlocks(before []documentBlock, standing map[string]struct{})
 // place than before, the tree before the batch, had them: the ones left over once the longest run
 // of them that is still in the document's old order is taken out (longestRunInOrder). Taking that
 // run as the blocks that stayed is what makes one block moved past two others one move and not
-// two. A block a move operation of the batch names (ops) is left out of that run, so the block
-// the caller moved is the one named, where a run of equal length could have taken it as the one
-// that stayed and named its neighbour instead (INFRA-4345 R13); it is moved where the block before
-// it is another than before the batch.
-func movedDocumentBlocks(before, after []documentBlock, order map[string]int, ops map[string]bool) map[string]bool {
+// two. A block a move operation of the batch names (moveBlocks) is left out of that run, so the
+// block the caller moved is the one named, where a run of equal length could have taken it as the
+// one that stayed and named its neighbour instead (INFRA-4345 R13); it is moved where the block
+// before it is another than before the batch. A block whose id before holds twice stands where
+// the last of them does.
+func movedDocumentBlocks(before, after []documentBlock, moveBlocks map[string]bool) map[string]bool {
+	order := make(map[string]int, len(before))
+	for index, block := range before {
+		order[block.id] = index
+	}
 	places := make([]int, 0, len(after))
 	ids := make([]string, 0, len(after))
 	moved := map[string]bool{}
-	previousBefore := make(map[string]string, len(before))
-	for index, block := range before {
-		if index > 0 {
-			previousBefore[block.id] = before[index-1].id
-		}
-	}
 	for index, block := range after {
 		place, kept := order[block.id]
 		if !kept {
 			continue
 		}
-		if ops[block.id] {
-			previous := ""
+		if moveBlocks[block.id] {
+			previous, previousBefore := "", ""
 			if index > 0 {
 				previous = after[index-1].id
 			}
-			moved[block.id] = previous != previousBefore[block.id]
+			if place > 0 {
+				previousBefore = before[place-1].id
+			}
+			moved[block.id] = previous != previousBefore
 			continue
 		}
 		places = append(places, place)
@@ -1390,10 +1399,10 @@ func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidato
 			return editBatch{}, stampOperation(deferredAt, invalidSchemaOp(deferredField, err))
 		}
 	}
-	moves := map[string]bool{}
+	moveBlocks := map[string]bool{}
 	for _, op := range ops {
 		if op.Op == "move" && op.Block != "" {
-			moves[op.Block] = true
+			moveBlocks[op.Block] = true
 		}
 	}
 	return editBatch{
@@ -1403,7 +1412,7 @@ func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidato
 		unchanged:  unchanged,
 		operations: len(ops),
 		written:    written,
-		moved:      moves,
+		moveBlocks: moveBlocks,
 	}, nil
 }
 
