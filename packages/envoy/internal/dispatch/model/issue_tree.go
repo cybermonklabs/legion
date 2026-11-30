@@ -193,6 +193,19 @@ type IssueTreeNode struct {
 	*IssueTreeIssue
 }
 
+// IssueMemo is an issue's memo as GET /api/v1/issues/{key} answers it beside the issue: the
+// callout that opens its spec, by its id and its words, each member the new issue page's In short
+// draws, holding what the tree read's memo node (IssueTreeNode) holds of the same name - ID, its
+// node id; Supertag, its type, callout; Text, its words; and TextTree, their display tree, present
+// only for a caller that sent `Dispatch-Trees: 1`. It carries no Document: the tree read reads a
+// block's position from its document, which the issue read does not read.
+type IssueMemo struct {
+	ID       string      `json:"id"`
+	Supertag string      `json:"supertag"`
+	Text     string      `json:"text"`
+	TextTree DisplayTree `json:"text_tree,omitempty"`
+}
+
 // IssueTreeDecision is what a decision node, and an ask a person answered, answers of the decision
 // it is: every member the decisions read's Decision answers for it, the same names and values, and
 // beside them the decision's uncertainty (low, medium or high) and the reason for it, as the
