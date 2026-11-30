@@ -25,8 +25,8 @@ the fake-embedder job and the containerised visual review take one each, and one
 joins what the shard and alone legs wrote into a single report and publishes the run's flake
 rate.
 
-Two lanes, one input. `pull-request` runs the projects a pull request is held to - `chromium`,
-`iphone` and the two stubbed ones - over the rows tagged `@pr` and no others, with the
+Two lanes, one input. `pull-request` runs the projects a pull request is held to
+(.github/ci-notes/ci.md#what-the-lane-input-reads) over the rows tagged `@pr` and no others, with the
 fake-embedder job, which holds a check of the pull request it is on; `full` runs every
 parallel project, the three `-alone` ones, the two-process job, the visual review and that
 same embedder job, over every row. If a pull-request run selects `full`, the router does not

@@ -19,6 +19,11 @@
 # reading never fires. The verdict itself does not move: such a job was not selected, and ci-ok
 # accepts its skip exactly as before. `gated` marks it, so ci-ok.sh can name it apart from the
 # jobs that ran: its paths chose it and it did not run at this head.
+#
+# One other output reads `false` while its filter matched: dispatch_browser_pr, on a pull request
+# whose run selects the full dispatch-browser lane, which runs the subset's rows on the same head.
+# `selection` reads that case first, from `$out.dispatch_browser`, so the subset's skip is not
+# marked `gated` and its `why` names the full lane's coverage, not the merge queue.
 
 # `queue_runs` is where a suite a pull request held back runs, in the one wording `selection`'s
 # why and ci-ok.sh's not-run line both give it.
