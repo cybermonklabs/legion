@@ -596,6 +596,24 @@ func TestEveryRefusalPathOfAnAccountSettingReadsAsConfigDid(t *testing.T) {
 		// refusal is the whole sentence main's config.Load gave that input.
 		refusal string
 	}{
+		// A provider's own check against the broker's settings refuses before every setting the
+		// broker reads after its NATS services: a Google audience with no Google caller beside a
+		// lease out of range, and beside a BROKER_POD_OPERATORS entry of no form, is refused for
+		// the audience.
+		{
+			path:    "BROKER_GOOGLE_OIDC_AUDIENCE/no-caller-before-the-lease",
+			site:    "config.go:3733",
+			env:     map[string]string{"BROKER_GOOGLE_OIDC_AUDIENCE": "example-aud", "BROKER_LEASE_SECONDS": "0"},
+			nats:    false,
+			refusal: "BROKER_GOOGLE_OIDC_AUDIENCE needs a Google caller: a google: entry in BROKER_API_ACCOUNTS, a VM service in BROKER_VM_SERVICES or a google: edge-listener entry in BROKER_NATS_SERVICES; with none, no Google identity token for that audience could ever be accepted",
+		},
+		{
+			path:    "BROKER_GOOGLE_OIDC_AUDIENCE/no-caller-before-the-pod-operators",
+			site:    "config.go:3733",
+			env:     map[string]string{"BROKER_GOOGLE_OIDC_AUDIENCE": "example-aud", "BROKER_POD_OPERATORS": "not-an-entry"},
+			nats:    false,
+			refusal: "BROKER_GOOGLE_OIDC_AUDIENCE needs a Google caller: a google: entry in BROKER_API_ACCOUNTS, a VM service in BROKER_VM_SERVICES or a google: edge-listener entry in BROKER_NATS_SERVICES; with none, no Google identity token for that audience could ever be accepted",
+		},
 		{
 			path:    "BROKER_VM_SERVICES/no-google-audience",
 			site:    "config.go:3505",

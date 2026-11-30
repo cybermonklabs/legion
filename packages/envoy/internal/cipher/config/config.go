@@ -777,7 +777,7 @@ type Config struct {
 	// the other holds, by an enrollment or by a token exchange, and an enrollment under that name
 	// takes what the name carries: the grants, the pending requests and the withheld secrets the
 	// other account's enrollments of it hold that a login of the same account enrolled, since a
-	// pod's grants follow its account and its launcher's (enroll.carryPrincipal), so move the pods'
+	// pod's grants follow its account and its launcher's (enroll.Service.carryPrincipal), so move the pods'
 	// account and keep the launcher's. A pair works both ways, so moving the pods back needs no
 	// change here. A pair does not chain: with A=B and B=C, C does not take a name A holds. A
 	// name the configuration fixes for a principal, the session an entry of
@@ -1301,7 +1301,7 @@ func parseSessionAccountPairs(setting, value string) ([][2]string, error) {
 // It refuses, naming setting and the whole entry text as the other parsers' refusals do: an
 // entry not of that form; a name that is no agent-secret name, quoting policy.NameToSlug's own
 // refusal; an account that is not a user-managed service account's address; a Google-managed
-// service agent (googleServiceAgentPattern), refused as it is for BROKER_VM_SERVICES, since
+// service agent (secrets.IsServiceAgent), refused as it is for BROKER_VM_SERVICES, since
 // Google's own services run as those accounts and the broker must not be able to impersonate
 // one; and one secret named twice, since each secret is bound to one account. One account bound
 // to two secrets is allowed, and stays allowed: two secrets may name one account, and only the
@@ -2760,6 +2760,15 @@ func Load(getenv func(string) string) (Config, error) {
 			natsServices = append(natsServices, identity.NATSService{Kind: entry.Account.Kind, Name: entry.Name()})
 		}
 	}
+	// The checks that span a provider's settings and the broker's own: the google provider's,
+	// that its audience needs a Google caller of some kind, and the github provider's, that its
+	// result entries need the profiles file whose profile makes their placeholder a write. They
+	// run here, before the settings read below, so that a configuration with one of these faults
+	// and a fault below is refused for this one. Neither reads the sign-in domain, which is read
+	// below, so they run on a configuration that carries the rest and is kept nowhere.
+	if err := cfg.Identity.WithShared(identity.Shared{Callers: callerKinds, NATSServices: natsServices, ProfilesFile: cfg.ProfilesFile}).Check(); err != nil {
+		return Config{}, err
+	}
 	// BROKER_POD_REGISTRARS needs a pod provider that trusts a cluster: its registrars log in
 	// with those tokens and its pods' tokens are verified against the same issuer.
 	// BROKER_POD_REGISTRATION_AUDIENCE is the pod provider's own variable, which its LoadConfig
@@ -2816,20 +2825,12 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	// What the broker's own settings know reaches a provider one way, written once, here, where
-	// all of it is known: the kinds those settings name as callers, the NATS services, the
-	// profiles file and the sign-in domain. Then the checks that span a provider's settings and
-	// the broker's own: the google provider's, that its audience needs a Google caller of some
-	// kind, and the github provider's, that its result entries need the profiles file whose
-	// profile makes their placeholder a write. They run after the sign-in client is read, so a
-	// configuration with a fault in a setting read above and one these checks find is refused
-	// for the setting read above; each sentence is the broker's own.
+	// What the broker's own settings know reaches a provider one way, stored once, here, where all
+	// of it is known: the kinds those settings name as callers, the NATS services, the profiles
+	// file and the sign-in domain.
 	cfg.Identity = cfg.Identity.WithShared(identity.Shared{
 		Callers: callerKinds, NATSServices: natsServices, ProfilesFile: cfg.ProfilesFile, SignInDomain: cfg.SignIn.Domain,
 	})
-	if err := cfg.Identity.Check(); err != nil {
-		return Config{}, err
-	}
 	// A gap of up to leasetime.NotServingSweeps sweeps still reads as a broker serving, so none
 	// of it is given back and a lease that ran out inside it is simply over. Surviving one is
 	// not one wait but the whole retry schedule of whichever renewer holds the lease, each
