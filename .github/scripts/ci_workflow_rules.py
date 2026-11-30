@@ -65,9 +65,14 @@ from workflow_paths import REQUIRED_CHECKS, events
 
 
 # ---------------------------------------------------------------- the conditions ci.yaml cannot hold
-# ci.yaml runs on a pull request, a merge group and a workflow_dispatch, and on no push, so an if:
-# testing for a push event, or comparing github.ref with a branch ref, holds its job or step back
-# on every run there is. Either way round, as a GitHub expression may be written; its strings are
+# ci.yaml runs on a pull request, a merge group, a workflow_dispatch and a daily schedule, and on no
+# push, so an if: testing for a push event holds its job or step back on every run there is. One
+# comparing github.ref with a branch ref holds it back on every pull request and merge group, whose
+# ref is a merge ref or the queue's branch; a dispatch and a scheduled run, whose ref is a branch
+# (main's, for a scheduled run), are told from main by the changes job's ref step instead, whose
+# shell test does not ignore case as `==` does
+# (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own). Either
+# comparison is read either way round, as a GitHub expression may be written; its strings are
 # single-quoted, a double-quoted one being no expression at all. github.ref_name, and github.ref
 # in anything but such a comparison - startsWith against refs/heads/gh-readonly-queue/, the branch
 # a merge_group run does carry, among them - are left alone.
@@ -76,8 +81,8 @@ def comparison(left: str, right: str) -> str:
     return rf"{left}\s*[=!]=\s*{right}|{right}\s*[=!]=\s*{left}"
 
 
-PUSH_CONDITION = re.compile("|".join((comparison(r"github\.event_name", "'push'"),
-                                      comparison(r"github\.ref", r"'refs/heads/[^']*'"))))
+PUSH_EVENT = re.compile(comparison(r"github\.event_name", "'push'"))
+PUSH_CONDITION = re.compile("|".join((PUSH_EVENT.pattern, comparison(r"github\.ref", r"'refs/heads/[^']*'"))))
 # Where the work such a condition used to gate lives now.
 PUSH_INSTEAD = (f"a cache that must be filled on a push to main belongs in {CACHE_WORKFLOW}, and ci-caches-changes.yaml "
                 f"holds only the changes job's two entries, which must land once per commit; a job that must "
@@ -131,12 +136,14 @@ def ci_only_documents(documents: dict) -> dict:
 
 def check_push_conditions(documents: dict, problems: list) -> None:
     """A job or a step of ci.yaml, or of a workflow only ci.yaml calls, gated on a push event,
-    or on github.ref being a branch ref, is
-    dead: the workflow has no push trigger, and on its three events github.ref is a pull request's
-    merge ref or the merge queue's own branch, never the ref such a condition names. Dead code
+    or on github.ref being a branch ref, is refused. A push condition is
+    dead: the workflow has no push trigger. A github.ref one never holds on a pull request or in
+    the queue, where github.ref is the pull request's merge ref or the queue's own branch; on a
+    dispatch and on the daily scheduled run github.ref is a branch (main's, on the schedule), and
+    there the changes job's ref step, whose shell test reads case, is the one reader of whether
+    the run is of main (the comment above). Dead code
     that reads as live is worse than none - a step held back by `if: github.event_name ==
-    'push'`, or a job by `if: github.ref == 'refs/heads/main'`, runs in no run of this workflow
-    while its text says it runs on main - so a later pull
+    'push'` runs in no run of this workflow while its text says it runs on main - so a later pull
     request may not bring one back. Read off the if: text, one comparison at a time: a committer
     who writes the same test as a function call is the review's to catch. Which files it reads,
     and why it is not every file ci.yaml calls, is ci_only_documents above; each refusal names
@@ -150,10 +157,16 @@ def check_push_conditions(documents: dict, problems: list) -> None:
                     where = where_if(job_id, step)
                     runs = (f"{WORKFLOW} runs" if path == WORKFLOW
                             else f"{path} runs only as part of {WORKFLOW}, which runs")
+                    if PUSH_EVENT.fullmatch(found):
+                        why = f"{runs} on no push, so nothing that condition gates ever runs"
+                    else:
+                        why = (f"{runs} on a pull request and in the merge queue, where github.ref is a "
+                               f"merge ref or the queue's branch and never the ref the comparison names, and "
+                               f"on a dispatch and the daily scheduled run, where whether the run is of main "
+                               f"is read by the changes job's ref step, whose shell test reads case where "
+                               f"`==` does not")
                     problems.append(error(path, f"{where} has `if: {squash(condition)}`, which tests "
-                                                f"`{found}`: {runs} on a pull request, a merge group and a "
-                                                f"workflow_dispatch, never on a push to main, so nothing that condition "
-                                                f"gates ever runs; {PUSH_INSTEAD}"))
+                                                f"`{found}`: {why}; {PUSH_INSTEAD}"))
 
 
 # ------------------------------------------------------- the re-run of a merge-group run

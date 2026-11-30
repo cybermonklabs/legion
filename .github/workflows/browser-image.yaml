@@ -1,12 +1,14 @@
 name: Browser Image
 
 on:
-  # ci.yaml's browser-image job calls this file on every pull request and every merge group
-  # whose diff its `browser_image` filter matches, and on a workflow_dispatch run of ci.yaml,
-  # which forces that filter's output; ci.yaml runs on no other event, and in particular on no
-  # push to main. This is the one path that pushes this image. The build decides for itself
-  # whether to push (the decide step below), and that decision now gates the build itself, so a
-  # run whose change leaves the image's bytes as they were builds nothing and pushes nothing.
+  # ci.yaml's browser-image job calls this file on every pull request, merge group and
+  # approval-time run of a large pull request whose diff its `browser_image` filter matches, on a
+  # workflow_dispatch run of a branch whose diff that filter matches, and on every run of ci.yaml
+  # that selects every job: the bypass check's dispatch of main, a dispatch of a tag or one given
+  # every-job, and ci.yaml's daily scheduled run at main's tip. ci.yaml runs on no push to main.
+  # This is the one path that pushes this image. The build decides for itself whether to push (the
+  # decide step below), and that decision now gates the build itself, so a run whose change leaves
+  # the image's bytes as they were builds nothing and pushes nothing.
   workflow_call:
     inputs:
       ci-ok-changes:
@@ -67,16 +69,21 @@ jobs:
     # call included, and which tests-closed.yaml joins when the pull request closes, cancelling a
     # build still waiting or running then; this group also cancels a build that a re-run of an
     # older head's run starts. Only a head that starts a run of its own can do this. Another pull
-    # request's build is in another group. Other events key on github.sha, not github.ref, so a
-    # pending run of one main commit never drops another commit's, and no main commit is left
-    # without the image its `container:` jobs pin.
+    # request's build is in another group. A scheduled run keys on its run id (a called workflow's
+    # `github` context is its caller's), as ci.yaml's own group does: keyed on github.sha it shared
+    # main's tip's group with the bypass check's dispatch there, and GitHub cancels a pending job of
+    # a group when another is queued in it, whatever cancel-in-progress says
+    # (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip). Every
+    # other event keys on github.sha, not github.ref, so a pending run of one main commit never
+    # drops another commit's, and no main commit is left without the image its `container:` jobs
+    # pin.
     # On a pull request, the run that reaches the group last wins, and GitHub does not guarantee
     # arrival order: two pushes seconds apart, or a re-run of an older head's run, can cancel the
     # newest head's build, and ci.yaml's ci-ok then fails, or is never posted, for that run.
     # `gh run rerun` of the newest head's run restores it, so re-run an older head's run only
     # after the newest head's build has completed. The job has no draft or closed `if:`: `.github/workflows/ci.yaml#changes` skips a draft, and ci.yaml has no `closed` trigger.
     concurrency:
-      group: browser-image-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
+      group: browser-image-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     env:
       # The commit that is built: the PR head on a pull request (ci.yaml's call; github.sha would
@@ -399,9 +406,10 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       # This job's result, and ci-ok itself when this job is that run's last, from the step every
-      # ci.yaml job ends with. ci.yaml calls this workflow on a pull request, on a merge group
-      # and on a workflow_dispatch run, and ci-ok is required on the first two, so this reports
-      # on every call rather than on pull requests alone. This step and the checkout below run
+      # ci.yaml job ends with. ci.yaml calls this workflow on a pull request, on a merge group, on
+      # an approval's run of a large pull request, on a workflow_dispatch run and on the daily
+      # scheduled run, and ci-ok is required on the first two, so this reports on every call
+      # rather than on pull requests alone. This step and the checkout below run
       # on every call, whether or not this run built anything: a call that reported nothing
       # would leave ci-ok waiting on a job of its `needs:` that never answered. The build
       # checked out the pull request's head, which may predate that step, so the workspace is
@@ -442,12 +450,13 @@ jobs:
   # SO THE ATTESTATION OF A CI IMAGE NAMES THE BRANCH WHOSE RUN BUILT IT, NOT main. The
   # certificate names this workflow and the ref the run carried — `refs/pull/<n>/merge` for the
   # pull-request run that pushes, `refs/heads/gh-readonly-queue/…` for a merge group, the
-  # dispatched ref for a workflow_dispatch — so a `gh attestation verify` of the image a row pins
-  # is the one naming that run's ref; the `…@refs/heads/main` pair that stood here names an
-  # attestation this repository never makes, so it refused every one of them. That a CI image's
-  # attestation names a branch is acceptable HERE and nowhere else: this image is a CI input,
-  # pinned by digest in a row of .github/ci-images.yaml that main must contain before any job
-  # runs it.
+  # dispatched ref for a workflow_dispatch, refs/heads/main for ci.yaml's scheduled run — so a
+  # `gh attestation verify` of the image a row pins is the one naming that run's ref; the
+  # `…@refs/heads/main` pair that stood here names an attestation only a run on main makes, and
+  # the image every row pins is a pull request's push, so it refused every one of them. That a
+  # CI image's attestation names a branch is acceptable HERE and nowhere else: this image is a CI
+  # input, pinned by digest in a row of .github/ci-images.yaml that main must contain before any
+  # job runs it.
   #
   # WHAT THE GATES ON THAT ROW PROVE IS NARROWER THAN IT LOOKS, AND THE REST IS AN ACCEPTED
   # LIMIT. Rule 9 of .github/scripts/check-ci-images.sh reads only that the package holds the

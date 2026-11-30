@@ -120,10 +120,11 @@
 #      that name; ci-ok carrying any `name:` but `${{ github.event_name == 'workflow_dispatch' &&
 #      needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}`, pr-title
 #      any but `${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' ||
-#      'pr-title' }}`, since a job posts its own check under its display name, a skipped one posts
-#      a pass, and a dispatch of any ref but exactly refs/heads/main tests that ref's tree and
-#      lands its check runs on the branch's head, a pull request's head, beside the pull
-#      request's own, where a reader by name takes the newer; the ci-ok job's step "Set every
+#      github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}`, since a job
+#      posts its own check under its display name, a skipped one posts a pass, a dispatch of any
+#      ref but exactly refs/heads/main tests that ref's tree and lands its check runs on the
+#      branch's head, a pull request's head, beside the pull request's own, where a reader by name
+#      takes the newer, and a scheduled run's pr-title checks nothing; the ci-ok job's step "Set every
 #      other ci-ok on this head to this job's conclusion" carrying any `if:` but `${{ always() &&
 #      (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true')
 #      }}`, since on any other dispatch it would set a pull request's ci-ok check runs to that
@@ -134,8 +135,8 @@
 #      refs/heads/Main as main where the shell's `=` does not; a pr-title job that is missing, since nothing else
 #      reports that check on a pull request or a merge group, or whose `if:` is any but `${{
 #      !github.event.pull_request.draft }}`, since GitHub names a job it skips by its name
-#      expression's literal text, so a dispatch must run it to name it pr-title (dispatch); a
-#      ci-ok job — the verdict, whose own
+#      expression's literal text, so a dispatch and a scheduled run must run it to name it
+#      pr-title (dispatch) and pr-title (schedule); a ci-ok job — the verdict, whose own
 #      check run is the other check that ruleset requires — that is missing, that CI_OK_EXEMPT
 #      does not name, or whose
 #      needs: is not every job of the file but itself and the exempt ones, since a job outside
