@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,13 +11,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -37,11 +36,11 @@ const testGhShimPIDEnv = "LEGION_TEST_SHIM_PID"
 // its own directory so that its argv[1] is `worker-shim`, as the shim's is: it names itself to the
 // command (testGhShimPIDEnv) unless LEGION_TEST_SHIM_UNNAMED is set, and runs `legion gh <args>`
 // with that command's standard output and standard error in files of the test's (both in the
-// output's file, as `2>&1` puts them, under LEGION_TEST_SHIM_MERGE), as an agent's tool call reads
-// its own pipes, and keeps its own standard error, the container's log, a pipe the test reads. The
-// command runs in a subshell that execs it, since dash applies a simple command's redirections in
-// the shell itself before it forks, and the shim's own standard error would then be the file; the
-// shell waits for the subshell, so the shim stays the command's parent.
+// output's file, as `2>&1` puts them, under LEGION_TEST_SHIM_MERGE), and keeps its own standard
+// error, the container's log, a pipe the test reads. The command runs in a subshell that execs it,
+// since dash applies a simple command's redirections in the shell itself before it forks, and the
+// shim's own standard error would then be the file; the shell waits for the subshell, so the shim
+// stays the command's parent.
 const ghShimScript = `cd "$LEGION_TEST_SHIM_DIR" || exit 125
 [ -n "$LEGION_TEST_SHIM_UNNAMED" ] || { ` + testGhShimPIDEnv + `=$$; export ` + testGhShimPIDEnv + `; }
 if [ -n "$LEGION_TEST_SHIM_MERGE" ]; then
@@ -54,7 +53,8 @@ exit $status
 `
 
 // ghShimRun is one `legion gh` run under the stand-in shim: what the caller read on its standard
-// output and standard error, its exit status, and the container's log.
+// output (both streams, under LEGION_TEST_SHIM_MERGE) and standard error, its exit status, and the
+// container's log.
 type ghShimRun struct {
 	code           int
 	stdout, stderr string
@@ -139,12 +139,57 @@ func ghShim(t *testing.T, dir, callerErr string, env map[string]string, stdin st
 	}
 }
 
-// ghCountingStandIn is a stand-in real gh that writes, under GH_DEBUG, the lines gh 2.98.0 writes
-// there (ghDebugStream's shapes) among its own standard error, which is ghOwnStderrOf: two REST
-// reads of acme/widgets, one GraphQL request and one answered from gh's cache. It records the
-// GH_DEBUG it was handed in GH_STANDIN_DEBUG_SEEN. Where GH_STANDIN_RELEASE names a file it waits,
-// after the first two requests, until that file is there, and then makes one more REST read.
-// It answers help and the guard's visibility reads as ghStandInPrefix's stand-ins do, each read
+// ghStandInPart is one write of ghCountingStandIn's own output, to its standard error where err
+// is set, else to its standard output.
+type ghStandInPart struct {
+	err  bool
+	text string
+}
+
+// ghStandInOwn is ghCountingStandIn's own output, part by part, around its requests, numbered by
+// the request each part follows: a line on each stream, a partial line of standard error a debug
+// line is glued onto, and a partial line of standard error that ends with the start of a debug
+// line (`* Req`), whose end comes only after a line of standard output. The filter holds that start
+// until its line ends, so a standard output that reached the caller's file on its own would come
+// before it there.
+var ghStandInOwn = [][]ghStandInPart{
+	{{err: true, text: "gh: a line of its own\n"}},
+	{{text: "{\"number\":1}\n"}, {err: true, text: "Waiting"}},
+	{{err: true, text: " and done\n"}},
+	{{err: true, text: "progress * Req"}, {text: "out\n"}, {err: true, text: "uest is a word\n"}},
+	{{err: true, text: "gh: its last line\n"}},
+}
+
+// ghOwnOf is ghStandInOwn's bytes on standard error (err), on standard output, or both in the
+// order written (merged).
+func ghOwnOf(err, merged bool) string {
+	var b strings.Builder
+	for _, parts := range ghStandInOwn {
+		for _, part := range parts {
+			if merged || part.err == err {
+				b.WriteString(part.text)
+			}
+		}
+	}
+	return b.String()
+}
+
+// ghVerboseExchange is what `gh api --verbose` prints on standard output for one request, as gh
+// 2.98.0 prints it (httpretty's request lines, the request's and response's headers, the body).
+const ghVerboseExchange = ghDebugAtLine +
+	"* Request to https://api.github.com/repos/acme/widgets/pulls/1\n" +
+	"> GET /repos/acme/widgets/pulls/1 HTTP/1.1\n> Accept: */*\n\n" +
+	"< HTTP/2.0 200 OK\n< Content-Type: application/json\n\n" +
+	"{\"number\":1}\n" +
+	"* Request took 120ms\n"
+
+// ghCountingStandIn is a stand-in real gh. Under GH_DEBUG it writes the lines gh 2.98.0 writes
+// there (ghDebugStream's shapes) on its standard error beside ghStandInOwn's: a git command, then
+// two REST reads of acme/widgets, two GraphQL requests, the second answered from gh's cache. It
+// records the GH_DEBUG it was handed in GH_STANDIN_DEBUG_SEEN. Where GH_STANDIN_RELEASE names a
+// file it waits, before its last REST read, until that file is there. Under `api --verbose` it
+// prints ghVerboseExchange on standard output and one line of its own on standard error, and exits
+// 0. It answers help and the guard's visibility reads as ghStandInPrefix's stand-ins do, each read
 // with gh's three debug lines for its one request, and exits 7.
 func ghCountingStandIn(t *testing.T) string {
 	t.Helper()
@@ -159,9 +204,19 @@ func ghCountingStandIn(t *testing.T) string {
 		}
 		return b.String()
 	}
-	at := "* Request at 2026-11-29 21:20:21.669212072 +0000 UTC m=+0.108311120"
 	request := func(url, took string) string {
-		return debug(at, "* Request to "+url, "* Request took "+took)
+		return debug(strings.TrimSuffix(ghDebugAtLine, "\n"), "* Request to "+url, "* Request took "+took)
+	}
+	own := func(i int) string {
+		var b strings.Builder
+		for _, part := range ghStandInOwn[i] {
+			b.WriteString("printf '%s' '" + part.text + "'")
+			if part.err {
+				b.WriteString(" >&2")
+			}
+			b.WriteString("\n")
+		}
+		return b.String()
 	}
 	script := ghStandInHelp(help) +
 		"case \" $* \" in\n" +
@@ -170,20 +225,26 @@ func ghCountingStandIn(t *testing.T) string {
 		indent(request("https://api.github.com/repos/acme/widgets", "41ms")) +
 		"  echo \"${GH_STANDIN_VISIBILITY:-public}\"\n" +
 		"  exit 0;;\n" +
+		"*\" api --verbose \"*)\n" +
+		"  printf '%s\\n' \"${GH_DEBUG-unset}\" >\"${GH_STANDIN_DEBUG_SEEN:-/dev/null}\"\n" +
+		"  printf '%s' '" + ghVerboseExchange + "'\n" +
+		"  printf 'gh: a line of its own\\n' >&2\n" +
+		"  exit 0;;\n" +
 		"esac\n" +
 		"printf '%s\\n' \"${GH_DEBUG-unset}\" >\"${GH_STANDIN_DEBUG_SEEN:-/dev/null}\"\n" +
 		debug("[git remote -v]") +
-		"printf 'gh: a line of its own\\n' >&2\n" +
+		own(0) +
 		request("https://api.github.com/repos/acme/widgets/pulls/1", "180ms") +
-		"printf 'Waiting' >&2\n" +
+		own(1) +
 		request("https://api.github.com/graphql", "300ms") +
-		"printf ' and done\\n' >&2\n" +
+		own(2) +
 		request("https://api.github.com/graphql", "120µs") +
+		own(3) +
 		"if [ -n \"$GH_STANDIN_RELEASE\" ]; then\n" +
 		"  while [ ! -e \"$GH_STANDIN_RELEASE\" ]; do sleep 0.05; done\n" +
 		"fi\n" +
 		request("https://api.github.com/repos/acme/widgets/actions/runs/7/jobs?per_page=100", "90ms") +
-		"printf 'gh: its last line\\n' >&2\n" +
+		own(4) +
 		"exit 7\n"
 	stub := filepath.Join(t.TempDir(), "gh")
 	if err := execfile.Write(stub, []byte(script), 0o700); err != nil {
@@ -191,9 +252,6 @@ func ghCountingStandIn(t *testing.T) string {
 	}
 	return stub
 }
-
-// ghOwnStderrOf is what ghCountingStandIn writes to its standard error of its own.
-const ghOwnStderrOf = "gh: a line of its own\nWaiting and done\ngh: its last line\n"
 
 func indent(lines string) string {
 	var b strings.Builder
@@ -233,14 +291,75 @@ func number(line map[string]any, key string) int {
 	return -1
 }
 
-// A `legion gh` call counts the requests its gh made, from the lines gh writes under the GH_DEBUG
-// it is handed, and writes one JSON line for the call on the container's log — the standard error
-// of the role's shim — and nothing of it to the caller: the caller's standard error is byte for
-// byte gh's own, without a debug line, and its standard output and exit status are gh's. The line
-// names the role, the issue, the App the role's commits name, the owner whose token ran it and the
-// repository, gh's command path, the REST requests by path, the GraphQL ones and the one gh's cache
-// answered, how much of the guard ran, its time and its status. A caller that set GH_DEBUG itself
-// reads the same: ghChildKeeps never handed gh a caller's GH_DEBUG, and the call is counted.
+// ghOneCallLine is the one line of the call the run's container log holds.
+func ghOneCallLine(t *testing.T, run ghShimRun) map[string]any {
+	t.Helper()
+	lines := run.lines(t)
+	if len(lines) != 1 {
+		t.Fatalf("the container's log holds %d lines of the call, want 1: %q", len(lines), run.log.String())
+	}
+	return lines[0]
+}
+
+// A gh that exits while a process it started still holds its standard error ends `legion gh` once
+// that process has written nothing for ghStreamDrain: everything gh wrote reaches the caller, and
+// the call's line is written.
+func TestALegionGhCallEndsOnceGhsLeftoverProcessWritesNothing(t *testing.T) {
+	t.Parallel()
+	help, err := filepath.Abs(ghHelpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := filepath.Join(t.TempDir(), "held")
+	stub := filepath.Join(t.TempDir(), "gh")
+	script := ghStandInHelp(help) + "printf 'gh: its line\\n' >&2\nsleep 3600 &\necho $! >'" + held + "'\nexit 0\n"
+	if err := execfile.Write(stub, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if pid, err := strconv.Atoi(strings.TrimSpace(readRecord(t, held))); err == nil {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+	env, _ := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
+	env["LEGION_GH_PATH"] = stub
+	_, wait := ghShim(t, t.TempDir(), "", env, "", "pr", "view", "1", "-R", "acme/widgets")
+	ended := make(chan ghShimRun, 1)
+	go func() { ended <- wait() }()
+	run := testwait.Receive(t, "legion gh's end, gh having left a process holding its standard error", ended)
+	if run.code != 0 || run.stderr != "gh: its line\n" {
+		t.Fatalf("legion gh = exit %d, stderr %q; want gh's exit 0 and its line", run.code, run.stderr)
+	}
+	if line := ghOneCallLine(t, run); line["final"] != true || number(line, "status") != 0 {
+		t.Errorf("the call's line is %v, want its final line with status 0", line)
+	}
+}
+
+// wantStandInCounts checks line's counts of ghCountingStandIn's requests: two REST reads, one by
+// path each, two GraphQL requests, one of them from gh's cache, and no other host.
+func wantStandInCounts(t *testing.T, line map[string]any) {
+	t.Helper()
+	for key, want := range map[string]int{"rest": 2, "graphql": 2, "cached": 1, "other_hosts": 0} {
+		if got := number(line, key); got != want {
+			t.Errorf("the line's %s is %d, want %d: %v", key, got, want, line)
+		}
+	}
+	paths, _ := line["rest_paths"].(map[string]any)
+	if want := map[string]any{"pulls/*": float64(1), "actions/runs/*/jobs": float64(1)}; !maps.Equal(paths, want) {
+		t.Errorf("the line's rest_paths are %v, want %v", paths, want)
+	}
+}
+
+// A `legion gh` call whose standard output and standard error are two files counts the requests
+// its gh made, from the lines gh writes on its standard error under the GH_DEBUG it is handed,
+// and writes one JSON line for the call on the container's log — the standard error of the role's
+// shim — and nothing of it to the caller: the caller's standard error is byte for byte gh's own,
+// without a debug line, and its standard output and exit status are gh's. The line names its time
+// and its start, the role, the issue, the App the role's commits name, the owner whose token ran
+// it and the repository, gh's command path, the REST requests by path, the GraphQL ones and the
+// one gh's cache answered, how much of the guard ran, its seconds and its status. A caller that set
+// GH_DEBUG itself reads the same: ghChildKeeps never handed gh a caller's GH_DEBUG, and the call is
+// counted.
 func TestLegionGhLogsEachCallsRequestsOnTheContainersLog(t *testing.T) {
 	t.Parallel()
 	for _, callerDebug := range []string{"", "api"} {
@@ -250,45 +369,122 @@ func TestLegionGhLogsEachCallsRequestsOnTheContainersLog(t *testing.T) {
 			if callerDebug != "" {
 				env["GH_DEBUG"] = callerDebug
 			}
+			before := time.Now()
 			_, wait := ghShim(t, t.TempDir(), "", env, "", "pr", "view", "1", "-R", "acme/widgets")
 			run := wait()
-			if run.code != 7 || run.stderr != ghOwnStderrOf || run.stdout != "" {
-				t.Fatalf("legion gh = exit %d, stdout %q, stderr %q; want gh's own: exit 7, nothing, %q", run.code, run.stdout, run.stderr, ghOwnStderrOf)
+			if want, wantOut := ghOwnOf(true, false), ghOwnOf(false, false); run.code != 7 || run.stderr != want || run.stdout != wantOut {
+				t.Fatalf("legion gh = exit %d, stdout %q, stderr %q; want gh's own: exit 7, %q, %q", run.code, run.stdout, run.stderr, wantOut, want)
 			}
 			if got := strings.TrimSpace(readRecord(t, seen)); got != ghDebugValue {
 				t.Errorf("gh was handed GH_DEBUG=%q, want %q", got, ghDebugValue)
 			}
-			lines := run.lines(t)
-			if len(lines) != 1 {
-				t.Fatalf("the container's log holds %d lines of the call, want 1: %q", len(lines), run.log.String())
-			}
-			line := lines[0]
+			line := ghOneCallLine(t, run)
 			for key, want := range map[string]any{
 				"final": true, "counted": true, "role": "tester", "issue": "ACME-9", "app_slug": "legion-reviewer",
-				"owner": "acme", "repository": "acme/widgets", "command": "pr view", "guard": ghGuardCheckedOnly,
+				"owner": "acme", "repository": "acme/widgets", "command": "pr view", "guard": ghCheckedOnlyVisibility,
 			} {
 				if line[key] != want {
 					t.Errorf("the line's %s is %v, want %v: %v", key, line[key], want, line)
 				}
 			}
-			for key, want := range map[string]int{"rest": 2, "graphql": 2, "cached": 1, "other_hosts": 0, "status": 7} {
-				if got := number(line, key); got != want {
-					t.Errorf("the line's %s is %d, want %d: %v", key, got, want, line)
+			wantStandInCounts(t, line)
+			if number(line, "status") != 7 {
+				t.Errorf("the line's status is %d, want gh's 7: %v", number(line, "status"), line)
+			}
+			for _, key := range []string{"time", "started"} {
+				at, err := time.Parse(time.RFC3339Nano, line[key].(string))
+				if err != nil || at.Before(before.Add(-time.Second)) || at.After(time.Now()) {
+					t.Errorf("the line's %s is %v (%v), want a time of the call", key, line[key], err)
 				}
 			}
-			paths, _ := line["rest_paths"].(map[string]any)
-			if want := map[string]any{"pulls/*": float64(1), "actions/runs/*/jobs": float64(1)}; !maps.Equal(paths, want) {
-				t.Errorf("the line's rest_paths are %v, want %v", paths, want)
-			}
-			if strings.Contains(run.stderr+run.stdout, "legion_gh_calls") {
-				t.Errorf("the caller read the call's line: %q", run.stderr)
+			if seconds, ok := line["seconds"].(float64); !ok || seconds <= 0 || seconds > time.Since(before).Seconds() {
+				t.Errorf("the line's seconds are %v, want the call's time", line["seconds"])
 			}
 		})
 	}
 }
 
+// A caller whose standard output and standard error are one file, as an agent's shell gives a
+// command, reads gh's two streams in that file byte for byte in the order gh wrote them, without
+// a debug line: gh is handed one pipe for both under GH_DEBUG, which runGhChild reads on to that
+// file. A standard output gh wrote between the two halves of a line of its standard error whose
+// first half ends with the start of a debug line comes between them there too. The call is
+// counted as one with two files is.
+func TestALegionGhCallWhoseTwoStreamsAreOneFileKeepsGhsOrder(t *testing.T) {
+	t.Parallel()
+	env, seen := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
+	env["LEGION_TEST_SHIM_MERGE"] = "1"
+	_, wait := ghShim(t, t.TempDir(), "", env, "", "pr", "view", "1", "-R", "acme/widgets")
+	run := wait()
+	if want := ghOwnOf(false, true); run.code != 7 || run.stdout != want {
+		t.Fatalf("legion gh 2>&1 = exit %d, output\n%q\nwant gh's exit 7 and its own output in its order\n%q", run.code, run.stdout, want)
+	}
+	if got := strings.TrimSpace(readRecord(t, seen)); got != ghDebugValue {
+		t.Errorf("gh was handed GH_DEBUG=%q under 2>&1, want %q", got, ghDebugValue)
+	}
+	line := ghOneCallLine(t, run)
+	if line["counted"] != true {
+		t.Errorf("the line of a call under 2>&1 is %v, want it counted", line)
+	}
+	wantStandInCounts(t, line)
+}
+
+// `gh api --verbose` prints each request's HTTP exchange on its standard output, the caller's own
+// output, which `legion gh` passes on byte for byte and counts its requests from, with no GH_DEBUG
+// for gh: whether the caller's two streams are two files or one.
+func TestLegionGhCountsGhAPIVerboseFromItsOwnOutput(t *testing.T) {
+	t.Parallel()
+	for _, merge := range []bool{false, true} {
+		t.Run(map[bool]string{false: "two files", true: "one file"}[merge], func(t *testing.T) {
+			t.Parallel()
+			env, seen := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
+			wantOut, wantErr := ghVerboseExchange, "gh: a line of its own\n"
+			if merge {
+				env["LEGION_TEST_SHIM_MERGE"] = "1"
+				wantOut, wantErr = ghVerboseExchange+wantErr, ""
+			}
+			_, wait := ghShim(t, t.TempDir(), "", env, "", "api", "--verbose", "repos/acme/widgets/pulls/1")
+			run := wait()
+			if run.code != 0 || run.stdout != wantOut || run.stderr != wantErr {
+				t.Fatalf("legion gh api --verbose = exit %d, stdout %q, stderr %q; want gh's: exit 0, %q, %q", run.code, run.stdout, run.stderr, wantOut, wantErr)
+			}
+			if got := strings.TrimSpace(readRecord(t, seen)); got != "unset" {
+				t.Errorf("gh was handed GH_DEBUG=%q under --verbose, want none", got)
+			}
+			line := ghOneCallLine(t, run)
+			paths, _ := line["rest_paths"].(map[string]any)
+			if line["counted"] != true || number(line, "rest") != 1 || !maps.Equal(paths, map[string]any{"pulls/*": float64(1)}) || number(line, "graphql") != 0 {
+				t.Errorf("the line of gh api --verbose is %v, want it counted with its one REST read of pulls/*", line)
+			}
+		})
+	}
+}
+
+// ghroute.Target.Verbose reads `gh api`'s --verbose as pflag does, the last value deciding, and
+// never another option's value or another command's --verbose.
+func TestTargetVerboseIsGhAPIsVerboseAsPflagReadsIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"api", "--verbose", "repos/acme/widgets"}, true},
+		{[]string{"api", "repos/acme/widgets", "--verbose=true"}, true},
+		{[]string{"api", "--verbose", "--verbose=false", "repos/acme/widgets"}, false},
+		{[]string{"api", "--verbose=0", "--verbose", "repos/acme/widgets"}, true},
+		{[]string{"api", "repos/acme/widgets"}, false},
+		{[]string{"api", "-H", "--verbose", "repos/acme/widgets"}, false},
+		{[]string{"run", "view", "1", "--verbose", "-R", "acme/widgets"}, false},
+	} {
+		target, err := ghTargetOfKept(t, tc.args, nil, savedGhHelp, noGitRepository, ghroutetest.OwnersOwnDirectories)
+		if err != nil || target.Verbose != tc.want {
+			t.Errorf("ghroute.TargetOf(%q) = Verbose %v, %v; want %v", tc.args, target.Verbose, err, tc.want)
+		}
+	}
+}
+
 // A call that runs a while writes its line while it runs, at most ghCallReportEvery apart (set short
-// here), each with the requests made since the line before: the line written while gh waits counts
+// here), each with the requests made since the line before: a line written while gh waits counts
 // the requests made before the wait, the lines after it count the one after it, whichever of them
 // was written when it was made, and the lines' sum is every request once.
 func TestALongLegionGhCallWritesItsLineWhileItRuns(t *testing.T) {
@@ -297,21 +493,17 @@ func TestALongLegionGhCallWritesItsLineWhileItRuns(t *testing.T) {
 	release := filepath.Join(t.TempDir(), "release")
 	env["GH_STANDIN_RELEASE"], env[testGhCallReportEveryEnv] = release, "100ms"
 	log, wait := ghShim(t, t.TempDir(), "", env, "", "pr", "view", "1", "-R", "acme/widgets")
+	waiting := func(line map[string]any) bool { return line["final"] == false && number(line, "rest") == 1 }
 	testwait.Until(t, "a line of the call written while gh waits, counting the requests made before it", func() (string, bool) {
 		text := log.String()
-		for _, line := range ghCallLines(t, text) {
-			if line["final"] == false && number(line, "rest") == 1 {
-				return text, true
-			}
-		}
-		return text, false
+		return text, slices.ContainsFunc(ghCallLines(t, text), waiting)
 	})
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	run := wait()
-	if run.code != 7 || run.stderr != ghOwnStderrOf {
-		t.Fatalf("legion gh = exit %d, stderr %q; want exit 7 and %q", run.code, run.stderr, ghOwnStderrOf)
+	if run.code != 7 || run.stderr != ghOwnOf(true, false) {
+		t.Fatalf("legion gh = exit %d, stderr %q; want exit 7 and %q", run.code, run.stderr, ghOwnOf(true, false))
 	}
 	lines := run.lines(t)
 	last := lines[len(lines)-1]
@@ -332,13 +524,13 @@ func TestALongLegionGhCallWritesItsLineWhileItRuns(t *testing.T) {
 	if want := map[string]int{"rest": 2, "graphql": 2, "cached": 1}; !maps.Equal(sum, want) {
 		t.Errorf("the lines count %v in sum, want each request once, %v: %v", sum, want, lines)
 	}
-	waiting := slices.IndexFunc(lines, func(line map[string]any) bool { return line["final"] == false && number(line, "rest") == 1 })
+	at := slices.IndexFunc(lines, waiting)
 	after := 0
-	for _, line := range lines[waiting+1:] {
+	for _, line := range lines[at+1:] {
 		after += max(0, number(line, "rest"))
 	}
-	if waiting < 0 || after != 1 {
-		t.Errorf("the lines after the one written while gh waited (at %d) count %d REST requests, want the one made after the wait: %v", waiting, after, lines)
+	if after != 1 {
+		t.Errorf("the lines after the one written while gh waited (at %d) count %d REST requests, want the one made after the wait: %v", at, after, lines)
 	}
 }
 
@@ -358,7 +550,7 @@ func TestTheGuardsOwnVisibilityReadIsCountedOnTheCallsLine(t *testing.T) {
 		guardREST, ownRead int
 	}{
 		{name: "a write guarded whole", args: write, guard: ghGuardWhole, source: "github", guardREST: 1},
-		{name: "a read the check alone cleared", args: []string{"pr", "view", "1", "-R", "acme/widgets"}, guard: ghGuardCheckedOnly},
+		{name: "a read the check alone cleared", args: []string{"pr", "view", "1", "-R", "acme/widgets"}, guard: ghCheckedOnlyVisibility},
 		{name: "a write with no state directory", args: write, noState: true, guard: ghGuardWhole, source: "github", ownRead: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -401,191 +593,23 @@ func TestTheGuardsOwnVisibilityReadIsCountedOnTheCallsLine(t *testing.T) {
 	}
 }
 
-// A caller whose standard error is a terminal gets gh's standard error as it is, a terminal gh
-// reads its spinner and colour from: gh is handed no GH_DEBUG, and the call's line says its count
-// is missing and why.
-func TestALegionGhCallWithATerminalForStandardErrorIsNotCounted(t *testing.T) {
+// A guard's visibility read that ran past ghCallReportEvery wrote a line of its own with what it
+// had made by then; its hand-over to the call that ran the guard carries only what that line did
+// not, so the sum of the two counts each request once.
+func TestAVisibilityReadHandsOverOnlyWhatNoLineCarried(t *testing.T) {
 	t.Parallel()
-	master, slave := ghOpenPty(t)
-	go func() { _, _ = io.Copy(io.Discard, master) }()
-	env, seen := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
-	_, wait := ghShim(t, t.TempDir(), slave, env, "", "pr", "view", "1", "-R", "acme/widgets")
-	run := wait()
-	if run.code != 7 {
-		t.Fatalf("legion gh = exit %d; want gh's exit 7", run.code)
-	}
-	if got := strings.TrimSpace(readRecord(t, seen)); got != "unset" {
-		t.Errorf("gh was handed GH_DEBUG=%q under a terminal, want none", got)
-	}
-	lines := run.lines(t)
-	if len(lines) != 1 {
-		t.Fatalf("the container's log holds %d lines of the call, want 1: %q", len(lines), run.log.String())
-	}
-	line := lines[0]
-	if line["counted"] != false || !strings.Contains(line["uncounted"].(string), "terminal") || line["rest"] != nil {
-		t.Errorf("the line of a call under a terminal is %v, want counted false, why naming the terminal, and no count", line)
-	}
-}
-
-// ghOpenPty opens a pseudo-terminal and returns its master and the path of its slave.
-func ghOpenPty(t *testing.T) (*os.File, string) {
-	t.Helper()
-	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|unix.O_NOCTTY, 0)
-	if err != nil {
-		t.Fatalf("open a pseudo-terminal: %v", err)
-	}
-	t.Cleanup(func() { _ = master.Close() })
-	if err := unix.IoctlSetPointerInt(int(master.Fd()), unix.TIOCSPTLCK, 0); err != nil {
-		t.Fatalf("unlock the pseudo-terminal: %v", err)
-	}
-	n, err := unix.IoctlGetUint32(int(master.Fd()), unix.TIOCGPTN)
-	if err != nil {
-		t.Fatalf("name the pseudo-terminal: %v", err)
-	}
-	return master, "/dev/pts/" + strconv.FormatUint(uint64(n), 10)
-}
-
-// A `legion gh` with no shim above it, as in a tmux pane or a test, writes no line anywhere, and
-// a shim whose standard error is no pipe, as a pane's terminal, takes none: ghContainerLog opens
-// only a pipe.
-func TestNoContainersLogIsAShimsTerminal(t *testing.T) {
-	t.Parallel()
-	master, slave := ghOpenPty(t)
-	_ = master
-	if file := ghOpenPipe(slave); file != nil {
-		_ = file.Close()
-		t.Fatalf("ghOpenPipe opened the terminal %s", slave)
-	}
-	read, write, err := os.Pipe()
-	if err != nil {
+	path := filepath.Join(t.TempDir(), "guard-reads")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	defer read.Close()
-	defer write.Close()
-	file := ghOpenPipe("/proc/self/fd/" + strconv.Itoa(int(write.Fd())))
-	if file == nil {
-		t.Fatal("ghOpenPipe opened no pipe")
+	read := &ghCallRecord{env: map[string]string{ghGuardCountsVar: path}, kind: ghKindGuardRead}
+	read.gh = ghRequests{rest: map[string]int{"repo": 2}, graphql: 1}
+	read.sent = ghRequests{rest: map[string]int{"repo": 1}, graphql: 1}
+	if !read.handGuardCounts() {
+		t.Fatal("the hand-over was not taken")
 	}
-	defer file.Close()
-	if _, err := file.Write([]byte("line\n")); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := bufio.NewReader(read).ReadString('\n'); err != nil || got != "line\n" {
-		t.Fatalf("the pipe read %q, %v; want the line", got, err)
-	}
-}
-
-// Through the real gh, against the capture proxy standing in for GitHub, a `legion gh` call's line
-// counts the requests gh logged, and the guard's own read beside them, and the caller's standard
-// error is what the same gh writes run directly with no GH_DEBUG: gh's own debug framing is what
-// the filter reads, not a stand-in's copy of it. gh's on-disk cache answers a second `gh api
-// --cache` of one path with no request, which gh logs as a request all the same.
-func TestRealGhsRequestsAreCountedAsTheProxyReceivedThem(t *testing.T) {
-	t.Parallel()
-	candidates, named := realGHCandidates()
-	if len(candidates) == 0 {
-		t.Skip("no gh on this machine that is not a script: this test drives the real one")
-	}
-	git, err := exec.LookPath("git")
-	if err != nil {
-		t.Skip("no git on this machine")
-	}
-	proxy := startCaptureProxy(t)
-	root := filepath.Join(t.TempDir(), "gh")
-	if _, err := ghconfig.WriteBundle(root, ghconfig.Bundle{Default: "acme", Dirs: map[string]ghconfig.Rendered{
-		"acme": ghconfig.Render("ghs_acme_write", "implement", time.Now().Add(time.Hour)),
-	}}); err != nil {
-		t.Fatal(err)
-	}
-	home := t.TempDir()
-	env := map[string]string{
-		"PATH": ghWrapperDir(t) + ":" + filepath.Dir(git) + ":/usr/bin:/bin", "HOME": home,
-		"XDG_CONFIG_HOME": filepath.Join(home, ".config"), "XDG_STATE_HOME": filepath.Join(home, ".state"),
-		"XDG_DATA_HOME": filepath.Join(home, ".data"), "XDG_CACHE_HOME": filepath.Join(home, ".cache"),
-		"HTTPS_PROXY": proxy.url, "https_proxy": proxy.url, "NO_PROXY": "", "no_proxy": "",
-		"SSL_CERT_FILE": proxy.caFile, "NO_COLOR": "1", "GH_TOKEN": "", "GITHUB_TOKEN": "", "GH_HOST": "",
-		"GH_NO_UPDATE_NOTIFIER": "1", "GH_PROMPT_DISABLED": "1", "GH_TELEMETRY": "false",
-		"GH_CONFIG_DIR": ghconfig.Dir(root, "acme"), "LEGION_GH_OWNERS_DIR": root,
-		"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
-		"PUBLIC_LEAK_CHECK":    leakguardtest.Write(t, t.TempDir(), ghCheckPasses),
-		leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
-		testGhChildEnv:         "SSL_CERT_FILE=" + proxy.caFile + "\nSSL_CERT_DIR=" + t.TempDir(),
-		"LEGION_ROLE":          "implementer",
-		"LEGION_ISSUE":         "ACME-9",
-	}
-	direct := func(gh string, args ...string) (stderr string, err error) {
-		cmd := exec.Command(gh, args...)
-		cmd.Dir = home
-		for name, value := range env {
-			cmd.Env = append(cmd.Env, name+"="+value)
-		}
-		var errb strings.Builder
-		cmd.Stderr = &errb
-		err = cmd.Run()
-		return errb.String(), err
-	}
-	// The real gh is the first candidate that sends acme's token run directly, as
-	// TestRealGhAndGitSendTheTargetOwnersToken chooses it.
-	gh := ""
-	for _, candidate := range candidates {
-		_, err := direct(candidate, "api", "repos/acme/widgets/pulls/9")
-		if sent := proxy.take(); len(sent) > 0 && sent[0].auth == "token ghs_acme_write" {
-			gh = candidate
-			break
-		}
-		if _, exited := err.(*exec.ExitError); named && !exited {
-			t.Fatalf("LEGION_GH_PATH %s did not run: %v", candidate, err)
-		}
-	}
-	if gh == "" {
-		t.Skip("no gh on PATH reads GH_CONFIG_DIR as gh does; set LEGION_GH_PATH to the real gh")
-	}
-	env["LEGION_GH_PATH"] = gh
-	t.Logf("the real gh under test is %s", gh)
-	wantStderr, _ := direct(gh, "api", "repos/acme/widgets/pulls/9")
-	proxy.take()
-
-	// network is how many of gh's logged requests reached the proxy: the second cacheable read is
-	// answered from gh's on-disk cache, which gh logs as a request all the same. Whether the line
-	// counts it as cached rests on the time gh's cache took, which a loaded machine sets; the
-	// filter's own test holds that rule to fixed times.
-	type want struct{ rest, network, guardREST int }
-	for _, tc := range []struct {
-		name   string
-		args   []string
-		answer bool
-		stderr string
-		want   want
-	}{
-		{name: "a read GitHub refuses", args: []string{"api", "repos/acme/widgets/pulls/9"}, stderr: wantStderr, want: want{rest: 1, network: 1, guardREST: 1}},
-		{name: "a cacheable read", args: []string{"api", "--cache", "1h", "repos/acme/widgets/issues/1"}, answer: true, want: want{rest: 1, network: 1, guardREST: 1}},
-		{name: "the same read again", args: []string{"api", "--cache", "1h", "repos/acme/widgets/issues/1"}, answer: true, want: want{rest: 1, network: 0, guardREST: 1}},
-	} {
-		if tc.answer {
-			proxy.answer("GET /repos/acme/widgets/issues/1", `{"number":1,"title":"a title"}`)
-		}
-		_, wait := ghShim(t, home, "", env, "", tc.args...)
-		run := wait()
-		sent := proxy.take()
-		proxy.clearAnswers()
-		if run.stderr != tc.stderr {
-			t.Errorf("%s: the caller read %q on its standard error, want gh's own, %q", tc.name, run.stderr, tc.stderr)
-		}
-		lines := run.lines(t)
-		if len(lines) != 1 {
-			t.Fatalf("%s: the container's log holds %d lines of the call, want 1: %q", tc.name, len(lines), run.log.String())
-		}
-		line := lines[0]
-		guardREST := max(0, number(line, "guard_rest"))
-		got := want{rest: number(line, "rest"), network: len(sent) - guardREST, guardREST: guardREST}
-		if got != tc.want || number(line, "graphql") != 0 || number(line, "other_hosts") != 0 {
-			t.Errorf("%s: the line counts REST %d and the guard's %d, GraphQL %d, other hosts %d, and the proxy received %d of gh's; want %+v and none: %v %+v",
-				tc.name, got.rest, got.guardREST, number(line, "graphql"), number(line, "other_hosts"), got.network, tc.want, line, sent)
-		}
-		if cached := number(line, "cached"); cached < 0 || cached > got.rest {
-			t.Errorf("%s: the line counts %d cached of %d REST requests", tc.name, cached, got.rest)
-		}
-		t.Logf("%s: cached %d", tc.name, number(line, "cached"))
+	if got, want := strings.TrimSpace(readRecord(t, path)), `{"rest":1,"graphql":0}`; got != want {
+		t.Errorf("the read handed over %s, want what its own line did not carry, %s", got, want)
 	}
 }
 
@@ -603,35 +627,11 @@ func TestALegionGhCallWritesOnlyOnTheShimItIsGiven(t *testing.T) {
 	env["LEGION_TEST_SHIM_UNNAMED"] = "1"
 	_, wait := ghShim(t, t.TempDir(), "", env, "", "pr", "view", "1", "-R", "acme/widgets")
 	run := wait()
-	if run.code != 7 || run.stderr != ghOwnStderrOf {
-		t.Fatalf("legion gh = exit %d, stderr %q; want gh's exit 7 and %q", run.code, run.stderr, ghOwnStderrOf)
+	if run.code != 7 || run.stderr != ghOwnOf(true, false) {
+		t.Fatalf("legion gh = exit %d, stderr %q; want gh's exit 7 and %q", run.code, run.stderr, ghOwnOf(true, false))
 	}
 	if log := run.log.String(); log != "" {
 		t.Errorf("a shim the test did not name took %q", log)
-	}
-}
-
-// A caller whose standard output and standard error are one file, as under `2>&1`, reads gh's two
-// streams in the order gh wrote them: gh is handed no GH_DEBUG and writes both itself, and the
-// call's line says its count is missing and why.
-func TestALegionGhCallWhoseTwoStreamsAreOneFileIsNotCounted(t *testing.T) {
-	t.Parallel()
-	env, seen := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
-	env["LEGION_TEST_SHIM_MERGE"] = "1"
-	_, wait := ghShim(t, t.TempDir(), "", env, "", "pr", "view", "1", "-R", "acme/widgets")
-	run := wait()
-	if run.code != 7 || run.stdout != ghOwnStderrOf {
-		t.Fatalf("legion gh 2>&1 = exit %d, output %q; want gh's exit 7 and %q", run.code, run.stdout, ghOwnStderrOf)
-	}
-	if got := strings.TrimSpace(readRecord(t, seen)); got != "unset" {
-		t.Errorf("gh was handed GH_DEBUG=%q under 2>&1, want none", got)
-	}
-	lines := run.lines(t)
-	if len(lines) != 1 {
-		t.Fatalf("the container's log holds %d lines of the call, want 1: %q", len(lines), run.log.String())
-	}
-	if line := lines[0]; line["counted"] != false || !strings.Contains(line["uncounted"].(string), "one file") || line["rest"] != nil {
-		t.Errorf("the line of a call under 2>&1 is %v, want counted false, why naming the one file, and no count", line)
 	}
 }
 
@@ -676,22 +676,146 @@ func TestTheCredentialHelpersForkReadIsCountedOnItsLine(t *testing.T) {
 	}
 }
 
-// A guard's visibility read that ran past ghCallReportEvery wrote a line of its own with what it
-// had made by then; its hand-over to the call that ran the guard carries only what that line did
-// not, so the sum of the two counts each request once.
-func TestAVisibilityReadHandsOverOnlyWhatNoLineCarried(t *testing.T) {
+// Through the real gh, against the capture proxy standing in for GitHub, a `legion gh` call's line
+// counts the requests gh logged, the guard's own read beside them, and what the caller reads is
+// what the same gh writes run directly: its standard error alone where the caller's two streams
+// are two files; both, in gh's order, where they are one; its HTTP exchange on standard output
+// under `gh api --verbose`. gh's own debug and verbose output is what the filter reads, not a
+// stand-in's copy of it. gh's on-disk cache answers a second `gh api --cache` of one path with no
+// request, which gh logs as a request all the same.
+func TestRealGhsRequestsAreCountedAsTheProxyReceivedThem(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "guard-reads")
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
+	candidates, named := realGHCandidates()
+	if len(candidates) == 0 {
+		t.Skip("no gh on this machine that is not a script: this test drives the real one")
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("no git on this machine")
+	}
+	proxy := startCaptureProxy(t)
+	root := filepath.Join(t.TempDir(), "gh")
+	if _, err := ghconfig.WriteBundle(root, ghconfig.Bundle{Default: "acme", Dirs: map[string]ghconfig.Rendered{
+		"acme": ghconfig.Render("ghs_acme_write", "implement", time.Now().Add(time.Hour)),
+	}}); err != nil {
 		t.Fatal(err)
 	}
-	read := &ghCallRecord{env: map[string]string{ghGuardCountsVar: path}, visibilityRead: true}
-	read.gh = ghRequests{rest: map[string]int{"repo": 2}, graphql: 1}
-	read.sentGh = ghRequests{rest: map[string]int{"repo": 1}, graphql: 1}
-	if !read.handGuardCounts() {
-		t.Fatal("the hand-over was not taken")
+	home := t.TempDir()
+	env := map[string]string{
+		"PATH": ghWrapperDir(t) + ":" + filepath.Dir(git) + ":/usr/bin:/bin", "HOME": home,
+		"XDG_CONFIG_HOME": filepath.Join(home, ".config"), "XDG_STATE_HOME": filepath.Join(home, ".state"),
+		"XDG_DATA_HOME": filepath.Join(home, ".data"), "XDG_CACHE_HOME": filepath.Join(home, ".cache"),
+		"HTTPS_PROXY": proxy.url, "https_proxy": proxy.url, "NO_PROXY": "", "no_proxy": "",
+		"SSL_CERT_FILE": proxy.caFile, "NO_COLOR": "1", "GH_TOKEN": "", "GITHUB_TOKEN": "", "GH_HOST": "",
+		"GH_NO_UPDATE_NOTIFIER": "1", "GH_PROMPT_DISABLED": "1", "GH_TELEMETRY": "false",
+		"GH_CONFIG_DIR": ghconfig.Dir(root, "acme"), "LEGION_GH_OWNERS_DIR": root,
+		"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+		"PUBLIC_LEAK_CHECK":    leakguardtest.Write(t, t.TempDir(), ghCheckPasses),
+		leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
+		testGhChildEnv:         "SSL_CERT_FILE=" + proxy.caFile + "\nSSL_CERT_DIR=" + t.TempDir(),
+		"LEGION_ROLE":          "implementer",
+		"LEGION_ISSUE":         "ACME-9",
 	}
-	if got, want := strings.TrimSpace(readRecord(t, path)), `{"rest":1,"graphql":0,"other_hosts":0,"cached":0}`; got != want {
-		t.Errorf("the read handed over %s, want what its own line did not carry, %s", got, want)
+	// direct runs gh itself and answers what it wrote on its standard error, or on both its
+	// streams, one pipe, where merge is set.
+	direct := func(gh string, merge bool, args ...string) (string, error) {
+		cmd := exec.Command(gh, args...)
+		cmd.Dir = home
+		for name, value := range env {
+			cmd.Env = append(cmd.Env, name+"="+value)
+		}
+		var out strings.Builder
+		cmd.Stderr = &out
+		if merge {
+			cmd.Stdout = &out
+		}
+		err := cmd.Run()
+		return out.String(), err
 	}
+	// The real gh is the first candidate that sends acme's token run directly, as
+	// TestRealGhAndGitSendTheTargetOwnersToken chooses it.
+	gh := ""
+	for _, candidate := range candidates {
+		_, err := direct(candidate, false, "api", "repos/acme/widgets/pulls/9")
+		if sent := proxy.take(); len(sent) > 0 && sent[0].auth == "token ghs_acme_write" {
+			gh = candidate
+			break
+		}
+		if _, exited := err.(*exec.ExitError); named && !exited {
+			t.Fatalf("LEGION_GH_PATH %s did not run: %v", candidate, err)
+		}
+	}
+	if gh == "" {
+		t.Skip("no gh on PATH reads GH_CONFIG_DIR as gh does; set LEGION_GH_PATH to the real gh")
+	}
+	env["LEGION_GH_PATH"] = gh
+	t.Logf("the real gh under test is %s", gh)
+	refused := []string{"api", "repos/acme/widgets/pulls/9"}
+	wantStderr, _ := direct(gh, false, refused...)
+	wantMerged, _ := direct(gh, true, refused...)
+	proxy.take()
+
+	// network is how many of gh's logged requests reached the proxy: the second cacheable read is
+	// answered from gh's on-disk cache, which gh logs as a request all the same. Whether the line
+	// counts it as cached rests on the time gh's cache took, which a loaded machine sets; the
+	// filter's own test holds that rule to fixed times.
+	type want struct{ rest, network, guardREST int }
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		merge  bool
+		answer bool
+		output func(stdout, stderr string) string
+		want   want
+	}{
+		{name: "a read GitHub refuses", args: refused, want: want{rest: 1, network: 1, guardREST: 1},
+			output: func(_, stderr string) string { return diff(stderr, wantStderr) }},
+		{name: "the read under 2>&1", args: refused, merge: true, want: want{rest: 1, network: 1, guardREST: 1},
+			output: func(stdout, _ string) string { return diff(stdout, wantMerged) }},
+		{name: "the read under --verbose", args: []string{"api", "--verbose", "repos/acme/widgets/pulls/9"}, want: want{rest: 1, network: 1, guardREST: 1},
+			output: func(stdout, _ string) string {
+				if !strings.Contains(stdout, "* Request to https://api.github.com/repos/acme/widgets/pulls/9\n> GET /repos/acme/widgets/pulls/9 ") {
+					return "standard output " + stdout + " holds no request line of the read"
+				}
+				return ""
+			}},
+		{name: "a cacheable read", args: []string{"api", "--cache", "1h", "repos/acme/widgets/issues/1"}, answer: true, want: want{rest: 1, network: 1, guardREST: 1},
+			output: func(_, stderr string) string { return diff(stderr, "") }},
+		{name: "the same read again", args: []string{"api", "--cache", "1h", "repos/acme/widgets/issues/1"}, answer: true, want: want{rest: 1, network: 0, guardREST: 1},
+			output: func(_, stderr string) string { return diff(stderr, "") }},
+	} {
+		if tc.answer {
+			proxy.answer("GET /repos/acme/widgets/issues/1", `{"number":1,"title":"a title"}`)
+		}
+		runEnv := maps.Clone(env)
+		if tc.merge {
+			runEnv["LEGION_TEST_SHIM_MERGE"] = "1"
+		}
+		_, wait := ghShim(t, home, "", runEnv, "", tc.args...)
+		run := wait()
+		sent := proxy.take()
+		proxy.clearAnswers()
+		if wrong := tc.output(run.stdout, run.stderr); wrong != "" {
+			t.Errorf("%s: what the caller read is not what gh writes itself: %s", tc.name, wrong)
+		}
+		line := ghOneCallLine(t, run)
+		guardREST := max(0, number(line, "guard_rest"))
+		got := want{rest: number(line, "rest"), network: len(sent) - guardREST, guardREST: guardREST}
+		if got != tc.want || number(line, "graphql") != 0 || number(line, "other_hosts") != 0 {
+			t.Errorf("%s: the line counts REST %d and the guard's %d, GraphQL %d, other hosts %d, and the proxy received %d of gh's; want %+v and none: %v %+v",
+				tc.name, got.rest, got.guardREST, number(line, "graphql"), number(line, "other_hosts"), got.network, tc.want, line, sent)
+		}
+		if cached := number(line, "cached"); cached < 0 || cached > got.rest {
+			t.Errorf("%s: the line counts %d cached of %d REST requests", tc.name, cached, got.rest)
+		}
+	}
+}
+
+// diff is "" where got is want, and says how they differ otherwise.
+func diff(got, want string) string {
+	if got == want {
+		return ""
+	}
+	b, _ := json.Marshal(map[string]string{"got": got, "want": want})
+	return string(b)
 }
