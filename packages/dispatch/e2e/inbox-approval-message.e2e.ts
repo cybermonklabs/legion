@@ -23,7 +23,7 @@ import { asUser } from "./users";
  * or project. The seed is built from `e2e/api.ts`, `e2e/seed.ts` and `e2e/users.ts` alone, so this
  * file runs against the commit before the block and fails there.
  *
- * No row is tagged `@phone`: the column is drawn from `READING_PANE_WIDTH`, which the `chromium`
+ * No row is tagged `@phone`: the column is drawn from `SPLIT_WIDTH`, which the `chromium`
  * project's own 1280 px meets and the `iphone` project's 390 px never does.
  */
 

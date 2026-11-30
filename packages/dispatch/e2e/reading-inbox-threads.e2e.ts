@@ -32,7 +32,7 @@ import { expect, test } from "./test";
  * in it draw as their names and link nothing.
  *
  * Every row runs at the `chromium` project's 1280 px, where the Inbox draws its reading column
- * (`e2e/inbox-pane.ts`'s `READING_PANE_WIDTH`), since that column is where two of these surfaces
+ * (`e2e/reading-pane.ts`'s `SPLIT_WIDTH`), since that column is where two of these surfaces
  * are and where a thread row is the short row whose title is a link. No row carries `@phone`:
  * the `iphone` project's 390 px never draws the column.
  *

@@ -77,9 +77,9 @@ import {
   scrollHistoryBy,
   scrollHistoryTo,
 } from "./history-scroll";
-import { backToList, inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { focusAfterStaleness } from "./inbox-pane-scroll";
-import { replyRowId } from "./inbox-threads";
+import { COMPACT_VIEWPORT_WIDTH, replyRowId } from "./inbox-threads";
 import { seedConversationState } from "./issue-layout-seed";
 import { asPlanner, PROJECT } from "./issue-layout-seed-support";
 import { requirementText } from "./issue-layout-seed-text";
@@ -174,7 +174,6 @@ import { commentWithBody } from "./margin-helpers";
 import { withoutScrollAnchoring } from "./mermaid-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
-import { READING_PANE_WIDTH } from "./reading-pane";
 import { setCreatedAt, setEventCreatedAt, sqlLiteral } from "./seed";
 import { navigateInApp } from "./sends";
 import {
@@ -3032,12 +3031,13 @@ test("a person hands an ask to another person and it moves between the two Inbox
     bob = await asUser(browser, "bob");
     aliceNew = await reader(browser, "alice");
     bobNew = await reader(browser, "bob");
-    // Alice reads below the reading column's width, where the row she opens is read in place of
-    // the list. Bob reads above it, where the card is the reading column's.
+    // Alice reads at 1100 px, where the compact shell draws no sidebar and the reading column
+    // stands beside the list. Bob reads from the sidebar's width, where the sidebar stands
+    // beside both.
     const alicePage = await alice.newPage();
     await alicePage.setViewportSize({ height: 900, width: 1100 });
     const bobPage = await bob.newPage();
-    await bobPage.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await bobPage.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
     const aliceIssue = await aliceNew.newPage();
     await aliceIssue.setViewportSize(DESKTOP);
     const aliceAgents = await alice.newPage();
@@ -3066,17 +3066,15 @@ test("a person hands an ask to another person and it moves between the two Inbox
       agentRow(bobAgents, asker.actor.id).getByRole("link", { name: "Needs you 1" })
     ).toBeVisible();
 
-    // 2. Alice hands it to bob with the control on the question's card, in the view her row
-    // opens. The hand-on is her own write, so the view then reads her next question, as the
-    // column does, and she goes back to the list from there.
+    // 2. Alice hands it to bob with the control on the question's card, in the column her row
+    // opens. The hand-on is her own write, so the column then reads her next question.
     await selectRow(alicePage, moved.id);
     const rowControl = handOnControl(inboxPane(alicePage), moved.id);
     await expect(rowControl).toHaveCount(1);
     await expect(rowControl).toHaveValue("alice");
     await expect(inboxPane(alicePage)).toContainText("Asked of alice");
     await handTo(rowControl, "bob");
-    await expect(alicePage.locator(`[data-inbox-reading-row="${stays.id}"]`)).toBeVisible();
-    await backToList(alicePage);
+    await expect(inboxPane(alicePage).getByTestId(`ask-${stays.id}`)).toBeVisible();
     await handsOff(alicePage);
 
     // 3. Without a reload, the row leaves her list and enters his, and every count follows.

@@ -211,11 +211,13 @@ const deletedRoot = stubbed(async () => {
 });
 
 deletedRoot(
-  "below 1280 px a deleted root's line ends in an ellipsis inside the row's title, however long the deleting name @phone @pr",
+  "beside the reading column below 1280 px, a deleted root's line ends in an ellipsis inside the row's title, however long the deleting name @pr",
   async ({ page, scene }) => {
     // Below 1280 px the title's link is an `inline-flex` touch target, so the deleted line is a
-    // flex item of it, which the link's own ellipsis does not reach: the line cuts itself.
-    await page.setViewportSize({ height: 844, width: 390 });
+    // flex item of it, which the link's own ellipsis does not reach: the line cuts itself. A row
+    // draws the thread's line beside the reading column alone: the phone layout's row shows the
+    // reply instead.
+    await page.setViewportSize({ height: 900, width: 1100 });
     await page.goto("/");
     const line = page.locator(`[data-inbox-row="${scene.row}"] a [data-post-deleted]`);
     await expect(line).toContainText(LONG_LOGIN);

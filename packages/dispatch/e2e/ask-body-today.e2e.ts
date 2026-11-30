@@ -48,6 +48,7 @@ import { inboxAt } from "./inbox-pane-scroll";
 import { replyRowId } from "./inbox-threads";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { viewportAt } from "./issue-page";
+import { SPLIT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
@@ -117,8 +118,10 @@ async function wide(page: Page): Promise<void> {
   await page.setViewportSize(viewportAt(1440));
 }
 
+/** The phone layout's widest window, 2 px below the split width, where the Inbox's reading view
+ *  stands in place of the list. */
 async function narrow(page: Page): Promise<void> {
-  await page.setViewportSize(viewportAt(1279));
+  await page.setViewportSize(viewportAt(SPLIT_WIDTH - 2));
 }
 
 interface Surface {
@@ -147,13 +150,13 @@ const SURFACES: readonly Surface[] = [
   },
   {
     id: (seed) => seed.asks.byOption.id,
-    name: "Inbox reading view at 1279 px",
+    name: "Inbox reading view below the split width",
     question: ASK_TODAY.optionQuestion,
     async open(page, seed) {
       await narrow(page);
       await page.goto("/");
-      // Below 1280 px the list's short row only names the ask: the reading view the row opens in
-      // place of the list draws its card (INFRA-5200).
+      // Below the split width the list's phone row only names the ask: the reading view the row
+      // opens in place of the list draws its card (#6159).
       const row = inboxRow(page, seed.asks.byOption.id);
       await expect(row).toBeVisible();
       await expect(ask(row, seed.asks.byOption.id)).toHaveCount(0);
@@ -162,10 +165,11 @@ const SURFACES: readonly Surface[] = [
       // the pointer the click left, and a reference link it draws there - its head's owner link,
       // or a reference in the card's words - starts its hover card, whose prefetch is a read the
       // row's own script caused, not the view. So the pointer moves off right after the click,
-      // here rather than in `selectRow`, which rows that read no traffic share. Below 1280 px,
-      // (0, 0) is in the left padding of the top bar, which draws no reference link (`app.tsx`)
-      // and stays at the top of the window: the open view fills the window and scrolls in a box
-      // of its own (`useInboxFillsViewport`), so no scroll puts a link there.
+      // here rather than in `selectRow`, which rows that read no traffic share. Below the split
+      // width, (0, 0) is in the page's left inset beside the reading view's strip, which draws no
+      // reference link (`app.tsx`) and stays at the top of the window: the open view fills the
+      // window and scrolls in a box of its own (`useInboxFillsViewport`), so no scroll puts a link
+      // there.
       await row.locator("time").first().click();
       await page.mouse.move(0, 0);
       return ask(readingView(page), seed.asks.byOption.id);
@@ -621,7 +625,7 @@ test("in the Inbox 1 to 9 pick only real options and Enter reaches the box", asy
   await page.keyboard.press("Enter");
   await expect(field).toBeFocused();
 
-  // Below 1280 px the same question's short row holds no box: Enter on it opens its reading
+  // Below the split width the same question's row holds no box: Enter on it opens its reading
   // view, which lands the focus in its scroller, and Enter there reaches the box in the view.
   await narrow(page);
   await page.goto("/?assignee=everyone");
@@ -1101,7 +1105,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       if (surface === "ThreadBody") return replyPaneReads.has(path);
       // The reading view draws the one row it opened, as the column beside the list does: the
       // pane's read of that row's own ask, and nothing for the rows it hides with the list.
-      if (surface === "Inbox reading view at 1279 px") {
+      if (surface === "Inbox reading view below the split width") {
         return path === askRead(data.asks.byOption.id);
       }
       // Every row of the drawer holds its own card.

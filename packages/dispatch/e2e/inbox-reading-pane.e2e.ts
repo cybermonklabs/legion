@@ -378,8 +378,8 @@ test("Enter puts the focus in the selected decision block's answer field", async
   }
 });
 
-// The row of dispatch://INFRA-299 on the Inbox: below the reading pane's width the row a reader
-// opens is read in place of the list, its head carrying the question's priority picker, and while
+// The row of dispatch://INFRA-299 on the Inbox: at 1100 px, beside the list, the reading column's
+// head carries the question's priority picker, and while
 // a pick there is live - held by Playwright's route control at least `PICK_HOLD_MS`
 // (`holdIssuePatches`) - the head shows it over every answer of the Inbox's read, which a rename
 // of the issue starts (`api/event-refresh.ts`: an Inbox row shows its issue's title). The row
@@ -418,7 +418,7 @@ test("picker keeps a pick on screen: the priority on an Inbox row, over a read t
     // issue's rows again, and the answer, carrying P3, lands while the pick's save is held.
     const renamedAt = Date.now();
     await patchIssue(issue.key, { title: renamed });
-    // The head of the open row shows the new title; the list under it is hidden.
+    // The head of the open row shows the new title.
     await expect(inboxPane(page).getByText(renamed).first()).toBeVisible();
     held.release();
     await savesEnded(page, held);
