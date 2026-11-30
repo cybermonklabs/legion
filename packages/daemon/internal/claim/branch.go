@@ -34,6 +34,19 @@ func LegionBranchIssue(branch string) (string, bool) {
 	return issue, ok
 }
 
+// LegionHead is the issue a pull request's head is a Legion head of, and whether it is one: its
+// head branch is an issue's or a task's (LegionBranchIssue) and lives in the repository itself,
+// inRepository saying whether it does. A fork's pull request is no Legion head, whatever its branch
+// is named: anyone may open one on a public repository, at any commit and under any name. The
+// writer of legion-verdict and the side-review routes both ask it, so one rule tells a Legion head
+// on every path that reads a pull request.
+func LegionHead(branch string, inRepository bool) (string, bool) {
+	if !inRepository {
+		return "", false
+	}
+	return LegionBranchIssue(branch)
+}
+
 // branchTask is the issue of a task's branch and the task's part of it, and whether branch is one.
 // part is "" for the issue's own branch (IssueBranch), the task's slug for legion/<KEY>.<slug>, and
 // the slug, a dot and a number for legion/<KEY>.<slug>.<n>, the branch of a later task of one

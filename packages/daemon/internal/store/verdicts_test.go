@@ -57,6 +57,67 @@ func TestTheOutsidePullRequestsHeadIsItsNewestSightingByGitHubsClock(t *testing.
 	}
 }
 
+// The outside pull requests at a head are those whose newest sighting by GitHub's clock stands
+// there open: one that moved on, or closed, since it was sighted there is not among them, one that
+// reopened there is, and one sighted late at an older head is still at its newest. The open ones
+// of a repository are each whose newest sighting is open, wherever it stands. Each reads with
+// whether its head is a fork's, and another repository's at the same head is none of them.
+func TestTheOutsidePullRequestsAtAHeadAreTheOpenOnesStandingThere(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	widgets, gadgets := ghrepo.MustParse("acme/widgets"), ghrepo.MustParse("acme/gadgets")
+	at := time.Date(2026, 11, 22, 18, 0, 0, 0, time.UTC)
+	minute := func(n int) time.Time { return at.Add(time.Duration(n) * time.Minute) }
+	numbers := func(sighted []OutsidePullRequest) map[int]bool {
+		read := map[int]bool{}
+		for _, pr := range sighted {
+			read[pr.Number] = pr.Fork
+		}
+		return read
+	}
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		for _, sighted := range []OutsidePullRequest{
+			{Repository: widgets, Number: 50, Head: "h", Fork: true, UpdatedAt: minute(1)},
+			{Repository: widgets, Number: 51, Head: "h", UpdatedAt: minute(1)},
+			{Repository: widgets, Number: 51, Head: "h2", UpdatedAt: minute(2)},
+			{Repository: widgets, Number: 52, Head: "h", Fork: true, UpdatedAt: minute(1)},
+			{Repository: widgets, Number: 52, Head: "h", Fork: true, Closed: true, UpdatedAt: minute(2)},
+			{Repository: widgets, Number: 53, Head: "h", UpdatedAt: minute(1)},
+			{Repository: widgets, Number: 53, Head: "h", Closed: true, UpdatedAt: minute(2)},
+			{Repository: widgets, Number: 53, Head: "h", UpdatedAt: minute(3)},
+			{Repository: widgets, Number: 54, Head: "h", UpdatedAt: minute(2)},
+			{Repository: widgets, Number: 54, Head: "h0", UpdatedAt: minute(1)},
+			{Repository: gadgets, Number: 60, Head: "h", Fork: true, UpdatedAt: minute(1)},
+		} {
+			sighted.RecordedAt = minute(10)
+			if _, err := RecordOutsidePullRequestTx(ctx, tx, sighted); err != nil {
+				return err
+			}
+		}
+		atHead, err := OutsidePullRequestsAtTx(ctx, tx, ghrepo.MustParse("Acme/Widgets"), "h")
+		if err != nil {
+			return err
+		}
+		if got, want := numbers(atHead), map[int]bool{50: true, 53: false, 54: false}; !reflect.DeepEqual(got, want) {
+			t.Errorf("the outside pull requests at h read %v (number: fork), want %v", got, want)
+		}
+		open, err := OpenOutsidePullRequestsTx(ctx, tx, widgets)
+		if err != nil {
+			return err
+		}
+		if got, want := numbers(open), map[int]bool{50: true, 51: false, 53: false, 54: false}; !reflect.DeepEqual(got, want) {
+			t.Errorf("the open outside pull requests read %v (number: fork), want %v", got, want)
+		}
+		if pr, found, err := OutsidePullRequestTx(ctx, tx, widgets, 52); err != nil || !found || !pr.Closed || !pr.Fork || pr.Head != "h" {
+			t.Errorf("the outside pull request 52 reads %+v (found %v, %v), want its closing at h, a fork's", pr, found, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the store: %v", err)
+	}
+}
+
 // The five tables of the daemon's writes of legion-verdict (migration 20261129230834_verdicts) keep
 // what the store writes in them. Each row written through the store's write reads back through
 // its read with every field as it was written, the id the write answered and the repository's own
@@ -79,7 +140,7 @@ func TestTheVerdictTablesRoundTrip(t *testing.T) {
 	minute := func(n int) time.Time { return at.Add(time.Duration(n) * time.Minute) }
 
 	firstHead := OutsidePullRequest{Repository: widgets, Number: 42, Head: "h1", RecordedAt: minute(1)}
-	movedHead := OutsidePullRequest{Repository: widgets, Number: 42, Head: "h2", RecordedAt: minute(0)}
+	movedHead := OutsidePullRequest{Repository: widgets, Number: 42, Head: "h2", Fork: true, RecordedAt: minute(0)}
 	approval := VerdictReview{Repository: widgets, Number: 42, GitHubID: 5001, Head: "h2", Author: "a-writer",
 		AuthorCanWrite: true, State: "approved", SubmittedAt: minute(3), RecordedAt: minute(4)}
 	ciRefusal := VerdictReview{Repository: widgets, Number: 42, GitHubID: 5002, Head: "h2", Author: "example-ci-review[bot]",

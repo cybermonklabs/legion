@@ -950,7 +950,7 @@ func decodeGitHubFact(subject string, repositories []ghrepo.Repository, payload 
 }
 
 // decodeMergeGroup decodes a merge queue's group (MergeGroup): the pull request its head_ref names
-// (MergeGroupNumber), GitHub's action, and the group's own commit. One that names no action or no
+// (mergeGroupNumber), GitHub's action, and the group's own commit. One that names no action or no
 // commit is no fact: there is nothing to decide, or nothing to write on. One whose ref names no pull
 // request is no fact either, and where it asks for its checks it is answered as unnamed, its ref
 // and its commit, which the consumer warns of on a verdict repository: no legion-verdict reaches
@@ -963,7 +963,7 @@ func decodeMergeGroup(repository ghrepo.Repository, raw map[string]json.RawMessa
 		return nil, nil
 	}
 	group := MergeGroup{Repo: repository.String(), Action: action, HeadSHA: sha}
-	number, named := MergeGroupNumber(ref)
+	number, named := mergeGroupNumber(ref)
 	switch {
 	case named:
 		group.Number = number
@@ -972,6 +972,21 @@ func decodeMergeGroup(repository ghrepo.Repository, raw map[string]json.RawMessa
 		return nil, &unnamedGroup{repo: group.Repo, ref: ref, sha: sha}
 	}
 	return nil, nil
+}
+
+// mergeGroupRef is a merge queue's group branch, refs/heads/gh-readonly-queue/<base>/pr-<number>-
+// <sha>, with the number of the pull request whose group it is; the base may itself hold slashes.
+var mergeGroupRef = regexp.MustCompile(`^refs/heads/gh-readonly-queue/.+/pr-([1-9][0-9]*)-[0-9a-f]+$`)
+
+// mergeGroupNumber is the number of the pull request a merge queue's group ref names, and whether
+// it names one: the merge_group event's head_ref, which GitHub sends for a group its queue made.
+func mergeGroupNumber(ref string) (int, bool) {
+	match := mergeGroupRef.FindStringSubmatch(ref)
+	if match == nil {
+		return 0, false
+	}
+	number, err := strconv.Atoi(match[1])
+	return number, err == nil
 }
 
 // unnamedGroup is a merge queue's group of a heard repository that asks for its checks and whose
@@ -983,7 +998,7 @@ type unnamedGroup struct {
 // decodePullRequest decodes a pull request's lifecycle event. On an issue's branch
 // (claim.BranchIssue) whose head is in repository it is the fact of that action (pullRequestFact).
 // On any other branch, a task's branch among them, it is the sighting of an outside pull request at
-// its head (OutsidePullRequest) when it opens, reopens or moves, and no fact for every other
+// its head (OutsidePullRequest) when it opens, reopens, moves or closes, and no fact for every other
 // action: the daemon records such a pull request only to write legion-verdict on it. The consumer
 // acknowledges that sighting with no transaction on every repository but a verdict repository
 // (ConsumerSpec.VerdictRepositories), so a repository the daemon hears whose other pull requests
@@ -998,34 +1013,36 @@ type unnamedGroup struct {
 // another repository. A head_repo that is absent or empty (GitHub sends null once a fork is
 // deleted) names no repository and so not this one either. Such an event on an issue's branch is
 // no fact, and its branch and head_repo are returned (foreignHead) for the consumer to log. The
-// same rule tells a sighting whose head is a fork's (OutsidePullRequest.Fork): its head_repo names
-// another repository.
+// same rule tells a sighting whose head is a fork's (OutsidePullRequest.Fork): one whose head_repo
+// does not name repository, a head_repo that names none among them, as GitHub's REST answer
+// (githubrest.PullRequest.HeadInBase) and GraphQL's isCrossRepository read a deleted fork's.
 func decodePullRequest(repository ghrepo.Repository, raw map[string]json.RawMessage) (Fact, *foreignHead, error) {
 	branch, _ := rawString(raw, "head_ref")
 	headRepo, _ := rawString(raw, "head_repo")
+	inRepository := strings.EqualFold(headRepo, repository.String())
 	if _, isIssueBranch := claim.BranchIssue(branch); isIssueBranch {
-		if !strings.EqualFold(headRepo, repository.String()) {
+		if !inRepository {
 			return nil, &foreignHead{branch: branch, headRepo: headRepo}, nil
 		}
 		fact, err := pullRequestFact(repository, branch, raw)
 		return fact, nil, err
 	}
-	fork := headRepo != "" && !strings.EqualFold(headRepo, repository.String())
-	return outsideSighting(repository, branch, fork, raw), nil, nil
+	return outsideSighting(repository, branch, !inRepository, raw), nil, nil
 }
 
 // outsideSighting is the sighting of an outside pull request on branch of repository at its head
-// (OutsidePullRequest), fork being whether its head_repo names another repository, that an event
-// gives where it opens, reopens or moves the pull request; every other action, and an event that
-// names no head, is no fact.
+// (OutsidePullRequest), fork being whether its head_repo names another repository or none, that an
+// event gives where it opens, reopens, moves or closes the pull request, the last a closed sighting
+// whether it merged or not; every other action, and an event that names no head, is no fact.
 func outsideSighting(repository ghrepo.Repository, branch string, fork bool, raw map[string]json.RawMessage) Fact {
 	number, action, ok := githubIdentity(raw)
 	sha, _ := rawString(raw, "head_sha")
-	if !ok || sha == "" || action != "opened" && action != "reopened" && action != "synchronize" {
+	if !ok || sha == "" || !slices.Contains([]string{"opened", "reopened", "synchronize", "closed"}, action) {
 		return nil
 	}
 	updatedAt, _ := rawTimestamp(raw, "updated_at")
-	return OutsidePullRequest{Repo: repository.String(), Number: number, Branch: branch, HeadSHA: sha, UpdatedAt: updatedAt, Fork: fork}
+	return OutsidePullRequest{Repo: repository.String(), Number: number, Branch: branch, HeadSHA: sha, UpdatedAt: updatedAt, Fork: fork,
+		Closed: action == "closed"}
 }
 
 // pullRequestFact is the fact of a pull request's lifecycle event on branch, an issue's, whose

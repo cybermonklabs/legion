@@ -289,7 +289,7 @@ func (s *server) sidePullRequest(w http.ResponseWriter, r *http.Request, repo st
 	if pull.State != "open" {
 		return forbid("pull request #%d of %s is %s, and a side review decides only an open pull request", number, repository, pull.State)
 	}
-	if key, issueBranch := claim.LegionBranchIssue(pull.Head.Ref); issueBranch && pull.HeadInBase() {
+	if key, legion := claim.LegionHead(pull.Head.Ref, pull.HeadInBase()); legion {
 		return forbid("pull request #%d of %s is on %s, Legion issue %s's branch, whose own round's reviewer decides it", number, repository, pull.Head.Ref, key)
 	}
 	if pull.Head.SHA != head {
@@ -305,9 +305,10 @@ func (s *server) sidePullRequest(w http.ResponseWriter, r *http.Request, repo st
 // before and still standing (an intake.RetryLater: no call was made), is a 503 carrying the wait
 // (Retry-After). GitHub's answer is logged with its status. A 404 is refused
 // VERDICT_CALLER_FORBIDDEN: GitHub answers it for a pull request it does not have, and for a
-// repository the App's installation cannot read. A 401 or 403 that is no rate limit is a 502 a
-// retry does not mend (GITHUB_READ_REFUSED); any other answer, and a read that did not end within
-// its bound, is a 502 to send again (PULL_REQUEST_READ_FAILED).
+// repository the App's installation cannot read. A 403 that is no rate limit is a 502 a retry does
+// not mend (GITHUB_READ_REFUSED). A 401 is a token GitHub no longer takes, whose leases the read
+// drops (Options.ReadPullRequest), so it is a 502 to send again, as is any other answer and a read
+// that did not end within its bound (PULL_REQUEST_READ_FAILED).
 func (s *server) refuseGitHubRead(w http.ResponseWriter, r *http.Request, err error, repository ghrepo.Repository, number int) {
 	var mint PullRequestMintError
 	var held *intake.RetryLater
@@ -334,7 +335,7 @@ func (s *server) refuseGitHubRead(w http.ResponseWriter, r *http.Request, err er
 	case answer.Status == http.StatusNotFound:
 		s.writeFailure(w, r, http.StatusForbidden, "VERDICT_CALLER_FORBIDDEN", fmt.Sprintf(
 			"GitHub has no pull request #%d on %s that the App can read; nothing was recorded", number, repository))
-	case answer.Status == http.StatusUnauthorized || answer.Status == http.StatusForbidden:
+	case answer.Status == http.StatusForbidden:
 		s.writeFailure(w, r, http.StatusBadGateway, "GITHUB_READ_REFUSED", fmt.Sprintf(
 			"GitHub refused the App's read of pull request #%d of %s (%d), which a retry does not mend: the App's installation on %s must grant it; nothing was recorded",
 			number, repository, answer.Status, repository.Owner()))

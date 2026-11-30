@@ -207,7 +207,7 @@ type ConsumerSpec struct {
 	// it (OutsideReview), which recordedPullRequest would otherwise acknowledge unread
 	// (outsideFact); and so are a merge queue's group (MergeGroup) and a review's dismissal
 	// (ReviewDismissed), whoever's pull request it is. Every other repository's are acknowledged
-	// with no transaction, as before. Each is matched without case, as GitHub matches names.
+	// with no transaction. Each is matched without case, as GitHub matches names.
 	VerdictRepositories []ghrepo.Repository
 	// PrepareRepository readies what the workflow reads in memory of the repository a Dispatch
 	// issue event resolves to (DispatchIssue.ResolvedRepo), before the fact is applied, within

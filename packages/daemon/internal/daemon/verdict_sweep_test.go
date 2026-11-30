@@ -40,7 +40,8 @@ type sweptPull struct {
 
 // sweptReview is one review of a pull request: GitHub's id, which orders an author's reviews, the
 // author's login as REST spells it (a bot's ends in [bot], which GraphQL leaves off and marks by
-// its type), GraphQL's state (APPROVED, CHANGES_REQUESTED, COMMENTED) and the body.
+// its type), GraphQL's state (APPROVED, CHANGES_REQUESTED, COMMENTED, or DISMISSED for an approval
+// or a request for changes GitHub dismissed) and the body.
 type sweptReview struct {
 	id     int64
 	author string
@@ -49,11 +50,13 @@ type sweptReview struct {
 }
 
 // latestOpinionated is each author's last approval or request for changes of reviews, as GitHub's
-// latestOpinionatedReviews lists them.
+// latestOpinionatedReviews lists them: an author whose last such review GitHub dismissed is not
+// listed at all (grafana/grafana#139020 read 2026-11-30: an author's approval and its dismissal
+// after it, and no row of that author's).
 func latestOpinionated(reviews []sweptReview) []sweptReview {
 	var latest []sweptReview
 	for _, review := range reviews {
-		if review.state != "APPROVED" && review.state != "CHANGES_REQUESTED" {
+		if review.state != "APPROVED" && review.state != "CHANGES_REQUESTED" && review.state != "DISMISSED" {
 			continue
 		}
 		if at := slices.IndexFunc(latest, func(kept sweptReview) bool { return kept.author == review.author }); at >= 0 {
@@ -62,7 +65,19 @@ func latestOpinionated(reviews []sweptReview) []sweptReview {
 			latest = append(latest, review)
 		}
 	}
-	return latest
+	return slices.DeleteFunc(latest, func(review sweptReview) bool { return review.state == "DISMISSED" })
+}
+
+// dismissedOf is the id of each review of reviews GitHub dismissed, as the sweep's query lists
+// them (reviews(states:DISMISSED)).
+func dismissedOf(reviews []sweptReview) []map[string]any {
+	dismissed := []map[string]any{}
+	for _, review := range reviews {
+		if review.state == "DISMISSED" {
+			dismissed = append(dismissed, map[string]any{"fullDatabaseId": strconv.FormatInt(review.id, 10)})
+		}
+	}
+	return dismissed
 }
 
 // sweepGitHub is verdictGitHub with what the writers' sweep reads besides: the open pull requests of
@@ -213,8 +228,9 @@ func (g *sweepGitHub) listOpen(t *testing.T, w http.ResponseWriter, r *http.Requ
 				"path": []any{"repository", "pullRequests", "nodes", i, "commits", "nodes", 0, "commit", g.refuse}})
 		}
 		node := map[string]any{"number": pull.number, "headRefName": pull.ref, "headRefOid": pull.head, "isCrossRepository": pull.fork,
-			"updatedAt": time.Date(2026, 11, 21, 7, 0, 0, 0, time.UTC),
-			"commits":   map[string]any{"nodes": []any{map[string]any{"commit": commit}}}}
+			"updatedAt":        time.Date(2026, 11, 21, 7, 0, 0, 0, time.UTC),
+			"dismissedReviews": map[string]any{"nodes": dismissedOf(pull.reviews)},
+			"commits":          map[string]any{"nodes": []any{map[string]any{"commit": commit}}}}
 		if sent.Variables["reviews"] == true {
 			reviews := []map[string]any{}
 			for _, review := range latestOpinionated(pull.reviews) {
@@ -292,10 +308,10 @@ func (g *sweepGitHub) headChecks(head string) map[string]any {
 // rule ("Calculating a rate limit score", https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api):
 // each connection counts one request for each node its parents' first or last arguments could
 // answer, and the sum, divided by 100 and rounded, is the cost, one at least. The pull requests are
-// one request; each of them asks for its last commit, and its reviews where reviews is set; each
-// commit for its check suites; and each suite for its runs.
+// one request; each of them asks for its last commit, its dismissed reviews, and its reviews where
+// reviews is set; each commit for its check suites; and each suite for its runs.
 func sweepCost(reviews bool) int {
-	requests := 1 + sweptPullsPerPage + sweptPullsPerPage + sweptPullsPerPage*sweptSuitesPerHead
+	requests := 1 + sweptPullsPerPage + sweptPullsPerPage + sweptPullsPerPage + sweptPullsPerPage*sweptSuitesPerHead
 	if reviews {
 		requests += sweptPullsPerPage
 	}
@@ -950,6 +966,113 @@ func TestLegionVerdictAForksPullRequestIsNoLegionHead(t *testing.T) {
 	})
 }
 
+// Where only forks stand at a head, a fact's write, the sweep and a merge group's write decide the
+// head over the same pull requests: every open fork's the record holds there. Forks 97 and 98
+// stand at fork-h, and no pull request of the repository's own branch does. A person's request
+// for changes refuses 98 there, and another person approves 97 after it: the head stays at failure
+// through the approval's write and a pass of the sweep, and 97's merge group gets failure too.
+func TestLegionVerdictARefusedForkBeatsAnotherForksApprovalAtTheirHead(t *testing.T) {
+	t.Parallel()
+	approved := sweptPull{number: 97, ref: "feature/a", head: "fork-h", fork: true}
+	refused := sweptPull{number: 98, ref: "feature/b", head: "fork-h", fork: true}
+	rig := newSweepRig(t, nil, []config.VerdictRepository{widgetsEntry}, nothingSeeded, approved, refused)
+	refusal := outsideReview(1, "a-writer", "changes_requested")
+	refusal.Number, refusal.CommitID, refusal.HeadSHA = 98, "fork-h", "fork-h"
+	rig.review(t, refusal)
+	rig.written(t)
+	approval := outsideReview(2, "another-writer", "approved")
+	approval.Number, approval.CommitID, approval.HeadSHA = 97, "fork-h", "fork-h"
+	rig.review(t, approval)
+	rig.written(t)
+	failed := func(when string) {
+		t.Helper()
+		if runs := rig.github.legionRuns("fork-h"); len(runs) != 1 || runs[0].Conclusion != "failure" {
+			t.Fatalf("legion-verdict runs on fork-h %s = %+v, want the one run at failure: 98's refusal there beats 97's approval", when, runs)
+		}
+	}
+	failed("after 97's approval")
+	rig.swept(t)
+	failed("after a pass of the sweep")
+	rig.w.queueMergeGroupWrite(widgets, 97, "group-97", false)
+	rig.written(t)
+	groupConcluded(t, rig.github, rig.pool, "group-97", "failure")
+}
+
+// A fork that closed decides nothing at its head: its closing is a sighting of its own, recorded
+// from its webhook, or, where that is lost, by the sweep's next pass, which lists it no longer.
+// Forks 97 and 98 stand at fork-h, 98 refused and 97 approved, so the head is at failure; once 98
+// closes, 97's merge group gets success, and so does fork-h at the sweep's next pass.
+func TestLegionVerdictAClosedForkDecidesNothingAtItsHead(t *testing.T) {
+	t.Parallel()
+	approved := sweptPull{number: 97, ref: "feature/a", head: "fork-h", fork: true}
+	refused := sweptPull{number: 98, ref: "feature/b", head: "fork-h", fork: true}
+	for _, tc := range []struct {
+		name   string
+		closed func(*testing.T, *sweepRig)
+	}{
+		{"its webhook", func(t *testing.T, rig *sweepRig) {
+			rig.apply(t, intake.OutsidePullRequest{Repo: "acme/widgets", Number: 98, Branch: "feature/b", HeadSHA: "fork-h", Fork: true, Closed: true,
+				UpdatedAt: time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)})
+		}},
+		{"the sweep, its webhook lost", func(t *testing.T, rig *sweepRig) { rig.swept(t) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newSweepRig(t, nil, []config.VerdictRepository{widgetsEntry}, nothingSeeded, approved, refused)
+			refusal := outsideReview(1, "a-writer", "changes_requested")
+			refusal.Number, refusal.CommitID, refusal.HeadSHA = 98, "fork-h", "fork-h"
+			rig.review(t, refusal)
+			approval := outsideReview(2, "another-writer", "approved")
+			approval.Number, approval.CommitID, approval.HeadSHA = 97, "fork-h", "fork-h"
+			rig.review(t, approval)
+			rig.written(t)
+			rig.sweep.mu.Lock()
+			rig.sweep.open = []sweptPull{approved}
+			rig.sweep.mu.Unlock()
+			tc.closed(t, rig)
+			rig.w.queueMergeGroupWrite(widgets, 97, "group-97", false)
+			rig.written(t)
+			groupConcluded(t, rig.github, rig.pool, "group-97", "success")
+			rig.swept(t)
+			if runs := rig.github.legionRuns("fork-h"); len(runs) != 1 || runs[0].Conclusion != "success" {
+				t.Fatalf("legion-verdict runs on fork-h = %+v, want the one run at success: 98 closed, and its refusal decides nothing there", runs)
+			}
+		})
+	}
+}
+
+// A dismissal whose webhook event was lost is repaired by the sweep: its listing names the id of
+// each review of a pull request GitHub dismissed, and a pass records the dismissal of each such
+// review the record holds with no dismissal, so the approval it was counts for nothing and the
+// success it gave turns to failure. A person's approval of the outside pull request 90 at out-1,
+// delivered by webhook, wrote success there; GitHub dismissed it, and the dismissal's event never
+// came. A later pass records no second dismissal.
+func TestTheSweepRecordsADismissalWhoseWebhookWasLost(t *testing.T) {
+	t.Parallel()
+	dismissed := openOutside
+	dismissed.reviews = []sweptReview{{id: 1, author: "a-writer", state: "DISMISSED"}}
+	rig := newSweepRig(t, nil, []config.VerdictRepository{widgetsEntry}, nothingSeeded, dismissed)
+	rig.apply(t, outsideOpened)
+	rig.review(t, outsideReview(1, "a-writer", "approved"))
+	rig.written(t)
+	if runs := rig.github.legionRuns("out-1"); len(runs) != 1 || runs[0].Conclusion != "success" {
+		t.Fatalf("legion-verdict runs on out-1 = %+v, want one at success from the approval", runs)
+	}
+	rig.swept(t)
+	if runs := rig.github.legionRuns("out-1"); len(runs) != 1 || runs[0].Conclusion != "failure" {
+		t.Fatalf("legion-verdict runs on out-1 after a pass = %+v, want the run at failure: GitHub dismissed the approval", runs)
+	}
+	rig.swept(t)
+	var dismissals []store.VerdictReview
+	for _, review := range verdictReviews(t, rig.pool, 90) {
+		if review.State == verdict.StateDismissed {
+			dismissals = append(dismissals, review)
+		}
+	}
+	if len(dismissals) != 1 || dismissals[0].GitHubID != 1 || dismissals[0].Head != "out-1" || dismissals[0].Author != "a-writer" {
+		t.Fatalf("the dismissals recorded of pull request 90 = %+v, want one of review 1, a-writer's at out-1", dismissals)
+	}
+}
+
 // A daemon in token mode mints no verdict token, so its sweep reads nothing of GitHub, whose reads
 // could lead to no write, and the writer's line says why once.
 func TestLegionVerdictSweepInTokenModeReadsNothing(t *testing.T) {
@@ -1242,9 +1365,9 @@ const sweptPageRefusedLine = "verdict: GitHub answered a page of the open pull r
 // A page of the open pull requests that GitHub answers with errors beside its data - here each
 // head's check suites, or its status, refused, as GitHub answers a field the token may not read -
 // still lists the pull requests and their heads, so the pass goes on: it says so once, and each head
-// on that page is read and written over REST, as every head was before the listing read the App's
-// runs. A refused status reads as null, as a commit with no status does, so only the errors tell the
-// two apart. Pull request 90's head, whose CI reviewer's approval the record holds, gets its run;
+// on that page is read and written over REST. A refused status reads as null, as a commit with no
+// status does, so only the errors tell the two apart. Pull request 90's head, whose CI reviewer's
+// approval the record holds, gets its run;
 // pull request 92, with no verdict and nothing of the App's, costs those two reads and no write.
 func TestTheSweepReadsOverRESTEachHeadOfAPageGitHubAnsweredWithErrors(t *testing.T) {
 	t.Parallel()
@@ -1632,7 +1755,8 @@ func TestAHeldOwnerDelaysNoOtherOwnersSweep(t *testing.T) {
 // A merge-state read waits on no write that a rate limit holds: a write of CAPTURE-1's head on acme,
 // queued while GitHub's core limit stands on acme for an hour, cannot be made within the read's
 // bound, so the read goes on at once rather than wait the bound out. A write of CAPTURE-2's head on
-// beta, which no limit holds, is waited on as before, and the read past the bound says so.
+// beta, which no limit holds, is waited on, as any write no limit holds is, and the read past the
+// bound says so.
 func TestAMergeStateReadWaitsOnNoWriteARateLimitHolds(t *testing.T) {
 	t.Parallel()
 	writer := newVerdictWriter([]config.VerdictRepository{widgetsEntry, gadgetsEntry}, verdictAppID, nil, slog.New(slog.DiscardHandler))

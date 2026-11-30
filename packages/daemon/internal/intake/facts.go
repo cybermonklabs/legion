@@ -4,8 +4,6 @@ package intake
 import (
 	"context"
 	"fmt"
-	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -1077,27 +1075,30 @@ type ReviewDismissed struct {
 func (ReviewDismissed) namedIssue() (string, bool) { return "", false }
 
 // OutsidePullRequest is one sighting of a pull request on a branch that is no issue's own
-// (claim.BranchIssue), a task's branch among them, at its head: opened, reopened, or moved by a
-// push (decodePullRequest). It is a fact only on a repository the daemon writes legion-verdict on
-// (ConsumerSpec.VerdictRepositories); the consumer acknowledges it with no transaction on every
+// (claim.BranchIssue), a task's branch among them, at its head: opened, reopened, moved by a push,
+// or closed (decodePullRequest). It is a fact only on a repository the daemon writes legion-verdict
+// on (ConsumerSpec.VerdictRepositories); the consumer acknowledges it with no transaction on every
 // other repository. The daemon records the pull request with its head, since pull_requests holds
 // only a Legion issue's, unless it is a Legion head: a task's branch whose head is in the
 // repository itself. Fork is whether the event's head_repo names another repository than the
-// event's. UpdatedAt is GitHub's clock of the pull request's last change as the event carries it,
-// zero where it carries none, by which a sighting delivered late is ordered among the others.
+// event's, or none, as GitHub sends once a fork is deleted. Closed is whether the event closed the
+// pull request, merged or not: a closed pull request decides nothing at its head. UpdatedAt is
+// GitHub's clock of the pull request's last change as the event carries it, zero where it carries
+// none, by which a sighting delivered late is ordered among the others.
 type OutsidePullRequest struct {
 	Repo      string
 	Number    int
 	Branch    string
 	HeadSHA   string
 	Fork      bool
+	Closed    bool
 	UpdatedAt time.Time
 }
 
 func (OutsidePullRequest) namedIssue() (string, bool) { return "", false }
 
 // MergeGroup is a merge queue's group of pull request Number of Repo: GitHub's merge_group event as
-// Envoy publishes it, with the number read from the group's head_ref (MergeGroupNumber), and
+// Envoy publishes it, with the number read from the group's head_ref (mergeGroupNumber), and
 // HeadSHA the group's own commit, which the queue waits on every required check of. Action is
 // GitHub's: checks_requested asks for those checks, and the daemon writes legion-verdict on HeadSHA
 // from the pull request's verdict at its head (internal/daemon's verdictFacts); destroyed ends
@@ -1116,21 +1117,6 @@ func (MergeGroup) namedIssue() (string, bool) { return "", false }
 // ChecksRequested says whether the group asks for its required checks, legion-verdict among them.
 func (g MergeGroup) ChecksRequested() bool {
 	return g.Action == "checks_requested"
-}
-
-// mergeGroupRef is a merge queue's group branch, refs/heads/gh-readonly-queue/<base>/pr-<number>-
-// <sha>, with the number of the pull request whose group it is; the base may itself hold slashes.
-var mergeGroupRef = regexp.MustCompile(`^refs/heads/gh-readonly-queue/.+/pr-([1-9][0-9]*)-[0-9a-f]+$`)
-
-// MergeGroupNumber is the number of the pull request a merge queue's group ref names, and whether
-// it names one: the merge_group event's head_ref, which GitHub sends for a group its queue made.
-func MergeGroupNumber(ref string) (int, bool) {
-	match := mergeGroupRef.FindStringSubmatch(ref)
-	if match == nil {
-		return 0, false
-	}
-	number, err := strconv.Atoi(match[1])
-	return number, err == nil
 }
 
 // Order is where the review falls among the pull request's reviews (record.ReviewOrder): when it

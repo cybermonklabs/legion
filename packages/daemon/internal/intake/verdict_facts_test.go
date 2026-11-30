@@ -17,10 +17,11 @@ import (
 
 // A pull request event on a branch that is no issue's decodes to the sighting of an outside pull
 // request at its head, with GitHub's updated_at of the pull request, by which a sighting delivered
-// late is ordered among the others: opened, reopened, or moved by a push. Every other action of
-// such a pull request, and one that names no head, is no fact. The decoder reads no verdict
-// repository: the consumer acknowledges the sighting of a repository no verdict entry names with
-// no transaction (TestLegionVerdictAnOutsidePullRequestIsAFactOnAVerdictRepositoryAlone).
+// late is ordered among the others: opened, reopened, moved by a push, or closed, merged or not,
+// which the sighting says. Every other action of such a pull request, and one that names no head,
+// is no fact. The decoder reads no verdict repository: the consumer acknowledges the sighting of a
+// repository no verdict entry names with no transaction
+// (TestLegionVerdictAnOutsidePullRequestIsAFactOnAVerdictRepositoryAlone).
 func TestLegionVerdictAPullRequestOnNoIssueBranchDecodesAsOutside(t *testing.T) {
 	t.Parallel()
 	const subject = "notifications.github.sjawhar.legion.pr.42"
@@ -28,8 +29,8 @@ func TestLegionVerdictAPullRequestOnNoIssueBranchDecodesAsOutside(t *testing.T) 
 		t.Helper()
 		payload, err := json.Marshal(map[string]string{
 			"kind": "pr", "action": action, "repo": "sjawhar/legion", "number": "42", "title": "a person's change",
-			"author": "a-writer", "head_sha": head, "head_ref": "feature/faster-builds", "base_ref": "main", "merged": "false",
-			"updated_at": "2026-11-22T18:04:05Z",
+			"author": "a-writer", "head_sha": head, "head_ref": "feature/faster-builds", "head_repo": "sjawhar/legion", "base_ref": "main",
+			"merged": "false", "updated_at": "2026-11-22T18:04:05Z",
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -38,6 +39,8 @@ func TestLegionVerdictAPullRequestOnNoIssueBranchDecodesAsOutside(t *testing.T) 
 	}
 	outside := OutsidePullRequest{Repo: "sjawhar/legion", Number: 42, Branch: "feature/faster-builds", HeadSHA: "head-outside",
 		UpdatedAt: time.Date(2026, 11, 22, 18, 4, 5, 0, time.UTC)}
+	closed := outside
+	closed.Closed = true
 	for _, tc := range []struct {
 		action, head string
 		want         Fact
@@ -46,7 +49,8 @@ func TestLegionVerdictAPullRequestOnNoIssueBranchDecodesAsOutside(t *testing.T) 
 		{"reopened", "head-outside", outside},
 		{"synchronize", "head-outside", outside},
 		{"synchronize", "", nil},
-		{"closed", "head-outside", nil},
+		{"closed", "head-outside", closed},
+		{"closed", "", nil},
 		{"dequeued", "head-outside", nil},
 		{"edited", "head-outside", nil},
 	} {
