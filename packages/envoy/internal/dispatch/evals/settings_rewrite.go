@@ -1190,7 +1190,7 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 	// beside the last rows' stagings; then one short transaction publishes them all with the new
 	// rule (below).
 	staging := &ruleStaging{build: r.build}
-	sendRows, waitRows := staging.stageDayRowsBeside(ctx, r.store)
+	sendRows, waitRows, stagingCtx := staging.stageDayRowsBeside(ctx, r.store)
 	type dayWrite struct{ changed, gone []DayRow }
 	builtDays, builtRows, sent := len(days), 0, 0
 	buildErr := func() error {
@@ -1309,18 +1309,18 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 		return nil
 	}()
 	times.build = times.lap()
+	// The members are staged beside the last rows' stagings, on their context (stagingCtx), which
+	// the first failed row staging ends and waitRows ends once the members are staged: once a row
+	// staging has failed, the build's next send answers its error, no member staging begins, and
+	// one already running stops at its next statement or transaction.
 	var memberErr error
-	var stagingMembers sync.WaitGroup
 	if buildErr == nil {
-		stagingMembers.Go(func() {
-			keeping.Wait()
-			began := time.Now()
-			memberErr = staging.stageMovedMembers(ctx, r.store, stored, members, written)
-			times.stagedMembers, times.membersDiff = time.Since(began), staging.membersDiff
-		})
+		keeping.Wait()
+		began := time.Now()
+		memberErr = staging.stageMovedMembers(stagingCtx, r.store, stored, members, written)
+		times.stagedMembers, times.membersDiff = time.Since(began), staging.membersDiff
 	}
 	staged, span, stageErr := waitRows()
-	stagingMembers.Wait()
 	times.stagedRows = span
 	if stageErr != nil {
 		return stageErr
@@ -2421,8 +2421,7 @@ func movedMembers(stored, built map[memberKey]memberAt, written map[projectDay]b
 // process may use, so that its two passes together use them all, and one where it may use fewer
 // than four. On one goroutine a pass spends almost all its time looking up each key of one map in
 // the other, and a rule change's rewrite spent 118-133 ms of its 141-166 ms of member staging
-// finding the members (stagedMembersOf) after its build, at ten times the stated rate
-// (dispatch://INFRA-978).
+// finding the members (stagedMembersOf) after its build, at ten times the stated rate.
 func memberDiffShards() int {
 	return max(1, runtime.GOMAXPROCS(0)/2)
 }

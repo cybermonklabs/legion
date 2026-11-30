@@ -983,16 +983,19 @@ const ruleStagers = 4
 // flips: the rule, or the kept repositories, stand unrecorded, so the next pass builds them again.
 //
 // Its stagings may run on several goroutines at once, up to stagers (ruleStagers where zero) of
-// its rows and as many of its members: mu guards rb, and the first staging holds it through the
-// transaction that begins the rebuild, so exactly one transaction begins it and every later
-// staging runs beside the others; flip, writeRows and writeMembers read rb once every staging has
-// ended. membersDiff is how long the last stageMovedMembers took to find the members to stage
-// (stagedMembersOf), before its statements.
+// its rows and as many of its members: mu guards rb and begunErr, and the first staging holds it
+// through the transaction that begins the rebuild, so exactly one transaction begins it and every
+// later staging runs beside the others. Once the transaction that begins its rebuild has failed,
+// whose error begunErr records before mu is released, the staging begins no other and stages
+// nothing more: every later staging answers that error. flip, writeRows and writeMembers read rb
+// once every staging has ended. membersDiff is how long the last stageMovedMembers took to find
+// the members to stage (stagedMembersOf), before its statements.
 type ruleStaging struct {
 	build       string
 	stagers     int
 	mu          sync.Mutex
 	rb          *rebuildState
+	begunErr    error
 	membersDiff time.Duration
 }
 
@@ -1010,8 +1013,10 @@ func (s *ruleStaging) stagerLimit() int {
 // goroutines at once, each on a hold mark of its own (store.ForConcurrentRead): a call that finds
 // rb set releases mu at once and runs its own transaction beside any other; one that finds rb nil
 // holds mu through the transaction that begins the rebuild and stages its first rows or members,
-// records rb, and then releases mu. A call takes mu before its connection, so none waits on mu
-// holding one.
+// records rb, or, where that transaction fails, its error (begunErr), and then releases mu. A call
+// that finds rb nil and that error recorded answers it at once and sends no statement, so once the
+// transaction that begins the rebuild has failed, the staging begins no other and stages nothing
+// more. A call takes mu before its connection, so none waits on mu holding one.
 func (s *ruleStaging) stage(ctx context.Context, store *Store, what string, write func(tx pgx.Tx, rb *rebuildState) error) error {
 	s.mu.Lock()
 	rb := s.rb
@@ -1020,6 +1025,9 @@ func (s *ruleStaging) stage(ctx context.Context, store *Store, what string, writ
 		return store.inTx(ctx, what, func(tx pgx.Tx) error { return write(tx, rb) })
 	}
 	defer s.mu.Unlock()
+	if s.begunErr != nil {
+		return s.begunErr
+	}
 	if err := store.inTx(ctx, what, func(tx pgx.Tx) error {
 		var id int64
 		if err := tx.QueryRow(ctx, `insert into eval_rebuilds (reason, built_by, state) values ($1, $2, 'abandoned') returning id`,
@@ -1029,6 +1037,7 @@ func (s *ruleStaging) stage(ctx context.Context, store *Store, what string, writ
 		rb = &rebuildState{id: id, reason: rebuildSettings, build: s.build}
 		return write(tx, rb)
 	}); err != nil {
+		s.begunErr = err
 		return err
 	}
 	s.rb = rb
@@ -1074,16 +1083,22 @@ func (s *ruleStaging) stageDayRows(ctx context.Context, store *Store, changed, g
 // goroutines, side by side, while its caller goes on building the next chunks (rewriteSettings).
 // Each goroutine stages one chunk at a time on a hold mark of its own (store.ForConcurrentRead):
 // the pool refuses a second connection on a mark that holds one, so stagers sharing their
-// caller's mark would refuse each other's transactions. send hands one chunk on, waiting while
-// every stager is busy and stagerLimit chunks wait, and answers ctx's error alone: once a staging
-// fails, each stager takes every later chunk and stages none, so send never waits on a stager that
-// has stopped. wait, called once after the last send, ends the sends and answers, once every
+// caller's mark would refuse each other's transactions. The stagings run on stagingCtx, ctx ended
+// by the first staging error with that error as its cause, on which the caller stages the members
+// (stageMovedMembers): once a row staging has failed no member is staged, and a member staging
+// already running stops at its next statement or transaction. send hands one chunk on, waiting
+// while every stager is busy and stagerLimit chunks wait, and answers nil, or, where stagingCtx
+// ends first, hands nothing on and answers its cause (the first staging error, or ctx's own), so
+// the build stops at its next chunk. Once a staging fails, each stager takes every later chunk and
+// stages none, so send never waits on a stager that has stopped. wait, called once after the last
+// send and once nothing runs on stagingCtx any more, ends the sends and answers, once every
 // staging has ended, the moment each day's rows were staged at (stageDayRows), by the day, the
 // stagings' wall span (the earliest start to the latest end, none where nothing was staged) and
-// the first staging error.
-func (s *ruleStaging) stageDayRowsBeside(ctx context.Context, registry *Store) (send func(changed, gone []DayRow) error, wait func() (map[time.Time]time.Time, time.Duration, error)) {
+// the first staging error; it then ends stagingCtx, so no context outlives the staging.
+func (s *ruleStaging) stageDayRowsBeside(ctx context.Context, registry *Store) (send func(changed, gone []DayRow) error, wait func() (map[time.Time]time.Time, time.Duration, error), stagingCtx context.Context) {
 	type chunk struct{ changed, gone []DayRow }
 	chunks := make(chan chunk, s.stagerLimit())
+	stagingCtx, stop := context.WithCancelCause(ctx)
 	// mu guards staged, first, last and failed, which every stager writes.
 	var mu sync.Mutex
 	staged := map[time.Time]time.Time{}
@@ -1094,12 +1109,13 @@ func (s *ruleStaging) stageDayRowsBeside(ctx context.Context, registry *Store) (
 		defer mu.Unlock()
 		if failed == nil {
 			failed = err
+			stop(err)
 		}
 	}
 	var stagers sync.WaitGroup
 	for range s.stagerLimit() {
 		stagers.Go(func() {
-			stagerCtx, err := store.ForConcurrentRead(ctx)
+			stagerCtx, err := store.ForConcurrentRead(stagingCtx)
 			if err != nil {
 				fail(err)
 			}
@@ -1129,23 +1145,29 @@ func (s *ruleStaging) stageDayRowsBeside(ctx context.Context, registry *Store) (
 		})
 	}
 	send = func(changed, gone []DayRow) error {
+		// A select whose cases are both ready takes either, so send asks first whether the
+		// staging has ended, and a send after it hands nothing on.
+		if stagingCtx.Err() != nil {
+			return context.Cause(stagingCtx)
+		}
 		select {
 		case chunks <- chunk{changed: changed, gone: gone}:
 			return nil
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-stagingCtx.Done():
+			return context.Cause(stagingCtx)
 		}
 	}
 	wait = func() (map[time.Time]time.Time, time.Duration, error) {
 		close(chunks)
 		stagers.Wait()
+		stop(nil)
 		var span time.Duration
 		if !first.IsZero() {
 			span = last.Sub(first)
 		}
 		return staged, span, failed
 	}
-	return send, wait
+	return send, wait, stagingCtx
 }
 
 // stageMovedMembers stages the members built moves of stored over the days written (by project),
@@ -1154,8 +1176,13 @@ func (s *ruleStaging) stageDayRowsBeside(ctx context.Context, registry *Store) (
 // hold mark of its own (store.ForConcurrentRead), as stageDayRowsBeside's. stagedMembersOf yields
 // each member key at most once (either moved or gone, never both), and chunksOfDays puts each in
 // one chunk, so no two transactions write one key. It records how long stagedMembersOf took
-// (membersDiff), which its caller reads once it has returned.
+// (membersDiff), which its caller reads once it has returned. Where ctx has ended (a settings
+// rewrite stages on stageDayRowsBeside's stagingCtx, which a failed row staging ends), it answers
+// ctx's cause, and neither finds the members nor stages any.
 func (s *ruleStaging) stageMovedMembers(ctx context.Context, registry *Store, stored, built map[memberKey]memberAt, written map[projectDay]bool) error {
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
 	began := time.Now()
 	members := stagedMembersOf(stored, built, written)
 	s.membersDiff = time.Since(began)
