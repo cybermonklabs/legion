@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    The reviewer reads the change from a clone of its own, which no other role writes. The clone is a partial clone of the issue's shared clone over its `file://` URL, `git clone --no-checkout --filter=blob:none` with `git -c uploadpack.allowFilter=true upload-pack` as its upload-pack, so it shares no object file with the shared clone and holds only the blobs the review reads.
+    It stands on the head of the issue's pull request the daemon records, and the reviewer is refused, naming both commits, where `git rev-parse HEAD` in the clone is another commit. Under tmux the daemon makes it at `<state_dir>/reviews/<owner>/<repo>/<issue>`; in a pod the reviewer's role-init makes it at `/legion/reviews/<owner>/<repo>/<issue>`, which every other role's namespace covers.
+    Every git command of the reviewer reads no global or system configuration, runs no fsmonitor and no hook, and runs a diff, log or show with `--no-ext-diff --no-textconv`. The working copy line of a reviewer's task names its own clone.
+    The daemon API floor is the entry `reviewer-own-clone` (id 20261130013039): a reviewer starts only in an issue pod at or above it. A reviewer that would start, or whose process runs, in a pod below it opens that pod's update round at once, outside `pod_update_max_open_rounds` and `pod_update_rounds_per_minute`, gets no task or held message there, and starts in the pod that replaces it; the daemon logs `supervise: the issue pod is replaced before its reviewer starts, because it is below the contract floor` once for each such pod.
+time: 2026-11-30T02:20:37Z
+custom:
+    Issue: reviewer-own-clone

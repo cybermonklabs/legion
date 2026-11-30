@@ -1231,6 +1231,14 @@ type Deps struct {
 	// that prompt's adoption go out (ClaimView.SendInFlight) — which is read without waiting on
 	// any decision in flight (Machine.View). nil holds no delivery back.
 	IssueInTurn func(issue string, except claim.Token) (claim.Token, bool)
+	// DeliveryWaits is the wait c's pending task waits on, unsent, for a reason of the daemon's
+	// that nothing of the claim records, and nil where it waits on none: a reviewer works only in
+	// an issue pod at or above the contract floor, so a task for a reviewer whose process runs in
+	// a pod below the floor waits for the pod that replaces it (internal/daemon's reviewerPods,
+	// whose wait names the pod and its update round). The task stays pending and charged nothing,
+	// and the next decision asks again (sendPending). A message the daemon holds for a reviewer
+	// waits on it too (internal/daemon's deliverHeld). nil holds no delivery back.
+	DeliveryWaits func(c Claim) error
 	// PhaseHolds says whether issue is still in phase p on run generation: the workflow enqueues a
 	// task for the phase and run its issue was in, and the outbox refuses to start a role for a
 	// phase the issue has left (daemon/outbox.go), so a delivery queued before the phase or the run

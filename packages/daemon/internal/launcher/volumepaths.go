@@ -114,6 +114,9 @@ var ProtectedPaths = []string{
 	VolumeRoot + "/workspaces",
 	// The shared clones every workspace is cut from, `/legion/repos/github.com/<owner>/<repo>`.
 	VolumeRoot + "/repos",
+	// The reviewer's own clone of the issue, which its role-init makes beside the workspace and no
+	// other role sees (workspace.ReviewLocation): a partial clone the reviewer reads the change from.
+	VolumeRoot + "/reviews",
 	// XDG_STATE_HOME's parent: one state home per role (roleStateHome), holding Oh My Pi's
 	// profile, its logs and the browser broker's lock, none of it a cache.
 	VolumeRoot + "/scratch/state",

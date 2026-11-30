@@ -1265,11 +1265,32 @@ then `jj -R <clone> --ignore-working-copy config set --repo git.abandon-unreacha
 A directory there without `.jj` is removed and cloned again; one without `.git` is not a store.
 Boot rewrites every store's credential helper to `legion git-credential`.
 
+The reviewer works in no issue workspace. At every reviewer launch the daemon makes, or brings to
+the head, a clone of the issue's repository that is the reviewer's own, at
+`<state_dir>/reviews/<owner>/<repo>/<issue, lowercased>`, and the reviewer's pane starts there
+(`workspace.ProvisionReviewClone`, `workspace.ReviewLocation`). It is a partial clone of the
+issue's shared clone over that clone's `file://` URL:
+`git clone --no-checkout --filter=blob:none --upload-pack='git -c uploadpack.allowFilter=true upload-pack'`,
+with that upload-pack recorded as the clone's own `remote.origin.uploadpack`. Over `file://` git
+copies each object it reads through `upload-pack` and checks it against its name, so the review
+clone shares no object file with the shared clone, which every other role writes; a clone from a
+plain path would hard-link the object files and ignore `--filter`. The review clone holds the
+shared clone's commits and trees, and only the blobs the review reads, which git fetches from the
+shared clone at the first read. The head is the head of the issue's pull request that the daemon
+records; a head the shared clone lacks is fetched from GitHub straight into a clone made for it,
+with the implement App's read token, and never through the shared clone's configuration. Where the
+daemon records no pull request, the head is the issue's branch as the shared clone last fetched it,
+or else the default branch. The launch is refused, naming both commits, where `git rev-parse HEAD`
+in the clone is not that head. Every git command the reviewer runs reads no global or system
+configuration, runs with `core.fsmonitor` off and `core.hooksPath=/dev/null`, and a diff, log or
+show runs with `--no-ext-diff --no-textconv` (`workspace/reviewgit.go`, the shim at
+`<state_dir>/review-git/bin/git`). The clone goes with the issue's workspace when that is removed.
+
 When Dispatch moves an admitted issue onto another repository, the daemon corrects its record
 ([An issue's repository](kubernetes.md#operator-configuration)) and replaces nothing here, because
 a pane runs in no pod: each pane goes on in the workspace of the repository the issue left until
-its next launch, which provisions the new repository's workspace, as above. Whatever that pane
-never pushed stays in the old workspace directory.
+its next launch, which provisions the new repository's workspace, as above, and the reviewer's
+own clone of it. Whatever that pane never pushed stays in the old workspace directory.
 
 ## Moving a project onto tmux
 

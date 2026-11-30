@@ -449,7 +449,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 // daemon's contract, which each pod it makes records, and the floor and first floor of
 // internal/api's version.go (dispatch://INFRA-4754 R5).
 func sandboxContracts() sandbox.Contracts {
-	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor, FirstFloor: api.DaemonAPIFirstFloor}
+	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor}
 }
 
 // launcherMemoryGuard is one pod kind's settled memory guard as its launchers are handed it on the

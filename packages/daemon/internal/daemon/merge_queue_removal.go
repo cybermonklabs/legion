@@ -200,7 +200,10 @@ type heldMessage struct {
 //
 // It reads, in this order, what ends or holds the row. The row finishes undelivered, logging
 // m.claimEnded, once the role's claim has failed or retired, since that launch will not hold its
-// role again. A released merger is held by the rule that holds its start
+// role again. A reviewer whose issue pod is below the contract floor is told nothing in that pod
+// (supervise's Deps.DeliveryWaits, reviewerPods.waits): the row waits, routinely, for the pod's
+// update round, which the sweep opens at once, and the reviewer is told in the pod that replaces
+// it. A released merger is held by the rule that holds its start
 // (mergerWaitsForTheDesignGate: the design gate, and the news of the approved design it is owed),
 // and a released role of another kind while the root's design gate is closed (designGateClosed):
 // such a role is neither woken nor told, and the row waits, since a role the gate holds may not
@@ -239,6 +242,11 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		}
 		r.log.Info(m.claimEnded, append(m.attributes, "state", held.State)...)
 		return nil
+	}
+	if m.role == claim.RoleReviewer && r.supervisor != nil && r.supervisor.deps.DeliveryWaits != nil {
+		if err := r.supervisor.deps.DeliveryWaits(held.Claim); err != nil {
+			return err
+		}
 	}
 	if held.Released() {
 		if m.role == claim.RoleMerger {
