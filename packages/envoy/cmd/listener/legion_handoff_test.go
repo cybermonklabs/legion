@@ -45,7 +45,8 @@ type handoffRig struct {
 }
 
 // newHandoffRig builds a handoffRig. liveWindow is how long a registration counts as live, so a
-// test can put a session that is unresponsive but not gone.
+// test can put a session that is unresponsive but not gone. Its interest and session registries
+// and its Legion agent registry store take the time left to the shared give-up (untilGiveUp).
 func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
@@ -53,7 +54,7 @@ func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 		t.Fatalf("connect the bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
@@ -68,7 +69,7 @@ func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("warm the session cache: %v", err)
 	}
-	agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1))
+	agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
@@ -669,7 +670,8 @@ func TestHandOffToLegionHandsARoleOnlyToItsTokensOwnProject(t *testing.T) {
 // hand-off's read contexts and its window (legionHandoff.clock,
 // listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks nothing moves, and the registry
 // store opens with handoffRegistryOptions: its listings' scan idle bound on a clock nothing moves,
-// and the time left to the shared give-up as the JetStream MaxWait of each get and put it makes.
+// and the time left to the shared give-up as the JetStream MaxWait of the bucket's open and of
+// each get and put it makes.
 func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWithoutTheHandoff(t *testing.T) {
 	t.Parallel()
 	harness := unplaceableHarness(t)
@@ -737,10 +739,11 @@ func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWit
 
 // handoffRegistryOptions are the Legion agent registry store's options for t's hand-off rows: a
 // listing's scan idle bound (legionagents.ReadTimeout) on a clock nothing moves (unmovedClock), and
-// the time left to the shared give-up (untilGiveUp) as the JetStream MaxWait of each get and put
-// the store makes (legionagents.WithReadWait), where production's is ReadTimeout.
+// the time left to the shared give-up (untilGiveUp) as the JetStream MaxWait of the bucket's open
+// (legionagents.WithOpenWait) and of each get and put the store makes (legionagents.WithReadWait),
+// where production's are 10 s and ReadTimeout.
 func handoffRegistryOptions(t testing.TB) []legionagents.Option {
-	return []legionagents.Option{legionagents.WithScanClock(unmovedClock()), legionagents.WithReadWait(untilGiveUp(t))}
+	return []legionagents.Option{legionagents.WithScanClock(unmovedClock()), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t))}
 }
 
 // untilGiveUp is the time left to the shared give-up (testwait.GiveUpAt(t)), read on the clock the

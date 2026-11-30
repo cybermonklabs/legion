@@ -1760,7 +1760,7 @@ func TestAdminInterestsHandler_RowsCarryAnExpiredSessionsLastHeartbeat(t *testin
 }
 
 // setupSessionsTest opens an interest registry and a session registry on one bus and seeds them
-// with interests and live sessions. Its session registry takes the time left to the shared give-up
+// with interests and live sessions. Both registries take the time left to the shared give-up
 // (untilGiveUp), so no call a row needs answered ends at 10 s.
 func setupSessionsTest(t *testing.T, interests map[string][]string, live []string) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
@@ -1769,7 +1769,7 @@ func setupSessionsTest(t *testing.T, interests map[string][]string, live []strin
 		t.Fatalf("failed to connect bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
 	}
@@ -1841,9 +1841,7 @@ func claimRoles(t *testing.T, registry *store.Registry, sessionID string, roles 
 // waits before the freeze, never after.
 func waitForRegistry(t *testing.T, registry *store.Registry) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := registry.WaitForCacheReady(ctx); err != nil {
+	if err := registry.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the registry's caches: %v", err)
 	}
 }
@@ -4034,12 +4032,13 @@ func newListenerDeliveryHarness(t *testing.T) listenerDeliveryHarness {
 // newListenerDeliveryHarnessOn is newListenerDeliveryHarness over client, a listener's connection
 // to a server the test chose (one whose grant it sets, say), with sessionOptions on the session
 // registry it opens: a test that must cross a session window without waiting it out passes its
-// own clock and windows (session.WithSessionClock, session.WithSessionLiveWindow). Its session
-// registry takes the time left to the shared give-up (untilGiveUp) by default, so no call a row
-// needs answered ends at 10 s, while any session.WithSessionRequestWait in sessionOptions still wins.
+// own clock and windows (session.WithSessionClock, session.WithSessionLiveWindow). Its interest
+// registry, and its session registry by default, take the time left to the shared give-up
+// (untilGiveUp), so no call a row needs answered ends at 10 s, while any
+// session.WithSessionRequestWait in sessionOptions still wins.
 func newListenerDeliveryHarnessOn(t *testing.T, client *bus.Client, sessionOptions ...session.SessionRegistryOption) listenerDeliveryHarness {
 	t.Helper()
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}

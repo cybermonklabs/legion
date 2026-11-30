@@ -245,20 +245,23 @@ const defaultSessionReapInterval = time.Minute
 // after a holder is gone its role is free.
 const defaultRoleClaimReapInterval = 5 * time.Minute
 
-// storeRequestWaitBuild is a test build's JetStream request wait for the listener's session
-// registry (session.WithSessionRequestWait) and known-session store (session.WithKnownSessionServeWait),
-// as time.ParseDuration reads it, which the rigs that run the listener's binary set with
-// -ldflags "-X main.storeRequestWaitBuild=2h0m0s" (agent_subject_wake_test.go's aloneListenerBinary,
-// which new_durable_replay_test.go's rig builds too, and send_state_test.go's secondListenerBinary).
+// storeRequestWaitBuild is a test build's JetStream request wait for the listener's interest and
+// role claim registry (store.WithRequestWait), session registry (session.WithSessionRequestWait),
+// known-session store (session.WithKnownSessionServeWait) and Legion agent registry store
+// (legionagents.WithOpenWait, legionagents.WithReadWait), as time.ParseDuration reads it. The
+// rigs that run the listener's binary set it with -ldflags "-X main.storeRequestWaitBuild=2h0m0s"
+// (agent_subject_wake_test.go's aloneListenerBinary, which new_durable_replay_test.go's rig builds
+// too, and send_state_test.go's secondListenerBinary).
 // No shared test give-up reaches a child process, so those rigs set a value past every guard that
 // runs their rows, today envoy-go-race's 30-minute -timeout for cmd/listener
-// (.github/workflows/ci-job-envoy-go-race.yaml). It is empty in every deployed build, where both
-// stores keep their 10 s default.
+// (.github/workflows/ci-job-envoy-go-race.yaml). It is empty in every deployed build, where each
+// of those stores keeps its default: legionagents.ReadTimeout for the Legion agent registry's
+// reads, and 10 s for the rest.
 var storeRequestWaitBuild string
 
 // storeRequestWait is storeRequestWaitBuild when a test build set it, and 0 otherwise, which leaves
-// both stores at their 10 s default. A build that set it to anything but a positive duration is a
-// broken build, and stops.
+// each store it reaches at its default. A build that set it to anything but a positive
+// duration is a broken build, and stops.
 func storeRequestWait() time.Duration {
 	if storeRequestWaitBuild == "" {
 		return 0
@@ -1457,7 +1460,7 @@ func runListener(credentialWait time.Duration) {
 	// The registry and its cache watcher log through the listener's own handler, so its role-restore
 	// count, its warm-up and its reaper cycles are JSON records with this machine's id. Never
 	// slog.SetDefault instead: see store.WithLogger for the CloudWatch filters that breaks.
-	registry, err := store.Open(starting, client.Conn, store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects))
+	registry, err := store.Open(starting, client.Conn, store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects), store.WithRequestWait(storeRequestWait()))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -1584,7 +1587,8 @@ func runListener(credentialWait time.Duration) {
 	// 503 while it retries the open in the background, with a backoff and at once after a reconnect
 	// (legionAgentRegistry). Its reconnect hook runs after the caches' rewatch, and moves its bucket
 	// handle onto a connection the bus dialled to replace a closed one; its drain hook ends the retry.
-	legionAgents := openLegionAgentRegistry(client.Conn, logger, legionagents.WithReplicas(cfg.NATSReplicas), legionagents.WithLogger(logger.Slog()))
+	legionAgents := openLegionAgentRegistry(client.Conn, logger, legionagents.WithReplicas(cfg.NATSReplicas), legionagents.WithLogger(logger.Slog()),
+		legionagents.WithOpenWait(storeRequestWait()), legionagents.WithReadWait(storeRequestWait()))
 
 	// The known-session store answers which sessions registered in the last 30 days, whether or
 	// not they are registered now, and the principal each last registered as, which a handover is

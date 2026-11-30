@@ -82,7 +82,7 @@ func TestReleasedAgentsSendIsHandedToItsDaemonAndRaisesNoWake(t *testing.T) {
 	rig := newKnownSessionRig(t)
 	const released, unnamed = "ses_released_send", "ses_unnamed_send"
 	entry := legionAgentEntry(released, "INFRA-204", "tester")
-	agents := withLegionAgent(t, rig.deps, entry)
+	agents := withLegionAgent(t, rig.deps, entry, legionagents.WithReadWait(untilGiveUp(t)), legionagents.WithOpenWait(untilGiveUp(t)))
 	putReleasedEntry(t, rig.harness.client, agents, entry)
 	for _, id := range []string{released, unnamed} {
 		rig.register(t, id, nil)
@@ -130,7 +130,7 @@ func TestReleasedRolesPublishIsHandedToItsDaemonAndRaisesNoWake(t *testing.T) {
 	const released = "ses_released_publish"
 	entry := legionAgentEntry(released, "INFRA-207", "reviewer")
 	role := entry.RoleToken
-	agents := withLegionAgent(t, d, entry)
+	agents := withLegionAgent(t, d, entry, legionagents.WithReadWait(untilGiveUp(t)), legionagents.WithOpenWait(untilGiveUp(t)))
 	putReleasedEntry(t, client, agents, entry)
 	wakes := reportWakes(t, d)
 	publish := func(role string) string {
@@ -177,7 +177,7 @@ func TestReleasedRolesMarkedSendIsHandedToItsDaemonAndRaisesNoWake(t *testing.T)
 	const released = "ses_released_marked"
 	entry := legionAgentEntry(released, "INFRA-209", "planner")
 	role := entry.RoleToken
-	agents := withLegionAgent(t, rig.deps, entry)
+	agents := withLegionAgent(t, rig.deps, entry, legionagents.WithReadWait(untilGiveUp(t)), legionagents.WithOpenWait(untilGiveUp(t)))
 	putReleasedEntry(t, rig.harness.client, agents, entry)
 	rig.register(t, released, nil)
 	rig.stop(t, released)
@@ -222,7 +222,8 @@ func TestReleasedRolesMarkedSendIsHandedToItsDaemonAndRaisesNoWake(t *testing.T)
 // no delivery exception. The hand-off's read contexts and its window (legionHandoff.clock,
 // listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks nothing moves, and the registry
 // store opens with handoffRegistryOptions: its listings' scan idle bound on a clock nothing moves,
-// and the time left to the shared give-up as the JetStream MaxWait of each get and put it makes.
+// and the time left to the shared give-up as the JetStream MaxWait of the bucket's open and of
+// each get and put it makes.
 func TestReleasedAgentsThreadReplyIsHandedToItsDaemonAndRaisesNoWake(t *testing.T) {
 	t.Parallel()
 	harness := unplaceableHarness(t)

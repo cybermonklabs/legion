@@ -54,12 +54,13 @@ type brokerRig struct {
 // newBrokerRig opens the stores on one bus, opens the spent-proof bucket through the very call
 // main makes, and mounts /v1 behind apiAuth with no bearer configured: an open listener, which
 // is what a dev box and the dev stack run, so the session binding below is proved where it has
-// to hold rather than behind a bearer that already keeps strangers out. Its session registry takes
-// the time left to the shared give-up (untilGiveUp), so no call a row needs answered ends at 10 s.
+// to hold rather than behind a bearer that already keeps strangers out. Its interest and session
+// registries, its Legion agent registry store and its spent-proof bucket take the time left to the
+// shared give-up (untilGiveUp), so no call a row needs answered ends at its production wait.
 func newBrokerRig(t *testing.T) *brokerRig {
 	t.Helper()
 	client := setupPublishTestClient(t)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the interest and role registry: %v", err)
 	}
@@ -77,7 +78,7 @@ func newBrokerRig(t *testing.T) *brokerRig {
 	// connection, a listener without which refuses every registration (consumer_error). It
 	// needs the Legion agent registry too, which the /v1/legion/agents routes read: main always
 	// hands them one (openLegionAgentRegistry), so they read it with no nil check of their own.
-	agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1))
+	agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
@@ -99,7 +100,7 @@ func newBrokerRig(t *testing.T) *brokerRig {
 		AccountTokenFile: accountFile,
 		Origin:           listenerBrokerOrigin,
 	})
-	if err := tokens.open(t.Context(), client.Conn, 1); err != nil {
+	if err := tokens.open(t.Context(), client.Conn, 1, withSpentProofRequestWait(untilGiveUp(t))); err != nil {
 		t.Fatalf("open the spent-proof bucket: %v", err)
 	}
 

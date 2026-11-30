@@ -28,7 +28,8 @@ import (
 // route answers inside the listener's 10 s HTTP write timeout while NATS does not.
 const ReadTimeout = 2 * time.Second
 
-// openTimeout bounds the bucket's open, which creates it on a first start, as store.Open's.
+// openTimeout bounds the bucket's open, which creates it on a first start, as store.Open's, unless
+// a test sets another (WithOpenWait).
 const openTimeout = 10 * time.Second
 
 // Store reads and writes the registry. It keeps no cache: every read is a key read or a filtered
@@ -56,6 +57,7 @@ type options struct {
 	log       *slog.Logger
 	scanClock clock.Clock
 	readWait  time.Duration
+	openWait  time.Duration
 }
 
 // WithReplicas sets the bucket's replica count when Open creates it, the listener's NATS replicas.
@@ -94,6 +96,14 @@ func WithReadWait(d time.Duration) Option {
 	return func(o *options) { o.readWait = d }
 }
 
+// WithOpenWait sets the JetStream MaxWait of the bucket's open (Open's create or raise of the
+// bucket, bus.EnsureKeyValue), openTimeout (10 s) unless a test sets it: a test whose rows need
+// each call answered sets the time left to its shared give-up, so an open the server answers late
+// is not ended at 10 s. A d of zero or less keeps openTimeout. No deployment sets it.
+func WithOpenWait(d time.Duration) Option {
+	return func(o *options) { o.openWait = d }
+}
+
 // Open opens the registry's bucket on conn, creating it when it does not exist: file storage, no
 // TTL, one value per key, the replicas WithReplicas names. ctx bounds the open's waits on the
 // cluster (bus.EnsureKeyValue).
@@ -105,7 +115,10 @@ func Open(ctx context.Context, conn *nats.Conn, opts ...Option) (*Store, error) 
 	if o.readWait <= 0 {
 		o.readWait = ReadTimeout
 	}
-	js, err := conn.JetStream(nats.MaxWait(openTimeout))
+	if o.openWait <= 0 {
+		o.openWait = openTimeout
+	}
+	js, err := conn.JetStream(nats.MaxWait(o.openWait))
 	if err != nil {
 		return nil, fmt.Errorf("open legion agent registry JetStream: %w", err)
 	}
