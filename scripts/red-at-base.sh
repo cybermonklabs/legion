@@ -6,8 +6,9 @@
 #
 # How it works. The tool reads the whole list first, and refuses it (exit 2, no test run) when a
 # line is malformed or names a path the checkout does not have. Then, for each line, it makes a git
-# worktree of the base in a directory of its own (mktemp -d under TMPDIR), removes from the line's
-# own directories what the change deletes or renames away, copies the line's files into it from the
+# worktree of the base in a directory of its own (mktemp -d under TMPDIR), removes from it, for a go
+# line or an e2e line's driver, each Go test file that the change's commits delete or rename away
+# in that package (below, "What the change removed"), copies the line's files into it from the
 # checkout it runs in, runs the line's test there, prints one line that says how the test ended at
 # the base, and removes the worktree before the next line, so that each line runs on the base and
 # its own files alone. The verdicts:
@@ -26,16 +27,22 @@
 # one, a database test with no database, a timeout on a service that is absent - reads RED here as
 # well, and the caller is the one that knows its line passes at the head.
 #
-# What the change removed. A file the change deletes, or renames away, is in the worktree of the
-# base still, and no list can name it, since a path the checkout does not hold is refused. Beside
-# the line's own files it can keep the package from building - two declarations of one test, where
-# the change renames the file that holds it - which is no failure of the line's files. So before it
-# reads the base's own build, the tool removes from the worktree each path that the diff from the
-# base to HEAD deletes, a path renamed away among them, in a directory of the line: the directory
-# the line runs in, and the directory each of its files lands in. A base that needs such a file
-# then does not build without the line's files, and the line reads NO-TEST. As a second guard, a
-# build whose errors say a name is redeclared, or name another declaration of it, reads NO-TEST:
-# no list of files can avoid that error.
+# What the change removed. A Go test file the change deletes, or renames away, is in the worktree
+# of the base still, and no list can name it, since a path the checkout does not hold is refused.
+# Beside the line's own test files it can keep the package's test binary from building - two
+# declarations of one test, where the change renames the file that holds it - which is no failure
+# of the line's files. So for a go line, in <dir>, and for an e2e line, in each directory of its
+# driver, the tool removes from the worktree each *_test.go file that the change's commits delete,
+# a file renamed away among them, before it builds the base's own package there; a base whose test
+# binary needs such a file then does not build, and the line reads NO-TEST. The change's commits
+# are the diff from the merge base of the base and HEAD to HEAD, so that a base that is no ancestor
+# of HEAD keeps each file it gained after that merge base. The tool removes nothing else: a source
+# file the change removes is the base's code that the line's test runs against, a bun line runs
+# only the test files it names, and a cmd line's command is the caller's own (cmd, below). The
+# removal reads the commits alone, and matches the directory of a file to the directory as the
+# line writes it: a rename the checkout has not committed, or a directory written another way
+# (./calc for calc), removes nothing. Behind it, a build whose errors say a name is redeclared, or
+# name another declaration of it, reads NO-TEST: no list of files can avoid that error.
 #
 # RED and BUILD-FAILED count as red. The tool exits 0 when every line is red, 1 when a line is not,
 # and 2 when it refuses its arguments or the list, or cannot make a worktree. A refusal of the
@@ -317,15 +324,17 @@ while IFS= read -r raw || [[ -n $raw ]]; do
 done <"$list"
 ((${#kinds[@]} > 0)) || refuse "the list $list holds no line to run, and a run over nothing proves nothing"
 
-# ---- what the change removed, and the base still holds -------------------------------------------
-# Each path the diff from the base to HEAD deletes, a path renamed away among them (rename
-# detection off reads a rename as the deletion it is at its old path). No line can name one, since
-# a path the checkout does not hold is refused, and the base's copy stands beside the line's files
-# until the tool removes it (the header's "What the change removed").
-removed_at_head=()
+# ---- the test files the change removed, and the base still holds ----------------------------------
+# Each Go test file that the change's commits delete, a file renamed away among them (rename
+# detection off reads a rename as the deletion it is at its old path): the diff from the merge base
+# of the base and HEAD to HEAD. No line can name one, since a path the checkout does not hold is
+# refused, and the base's copy stands beside the line's files until the tool removes it (the
+# header's "What the change removed").
+removed_tests=()
 while IFS= read -r -d '' removed_path; do
-  removed_at_head+=("$removed_path")
-done < <(git -C "$repo" diff -z --no-renames --diff-filter=D --name-only "$base_commit" HEAD 2>/dev/null)
+  [[ $removed_path == *_test.go ]] || continue
+  removed_tests+=("$removed_path")
+done < <(git -C "$repo" diff -z --no-renames --diff-filter=D --name-only "${base_commit}...HEAD" 2>/dev/null)
 
 # ---- the tool's own directory, and its removal at every exit -------------------------------------
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/red-at-base.XXXXXX")"
@@ -405,37 +414,19 @@ parent_directory() {
   printf '%s' "$parent"
 }
 
-# line_directories <kind> <dir> <file>...: the directories of the line, once each and in its
-# order: the one it runs in, where that is a directory of the checkout, and the one each of its
-# files lands in.
-line_directories() {
-  local kind=$1 directory=$2 path seen=$'\n'
-  shift 2
-  if [[ $kind != e2e ]]; then
-    seen+="$directory"$'\n'
-    printf '%s\n' "$directory"
-  fi
-  for path in "$@"; do
-    directory="$(parent_directory "$path")"
-    [[ $seen != *$'\n'"$directory"$'\n'* ]] || continue
-    seen+="$directory"$'\n'
-    printf '%s\n' "$directory"
-  done
-}
-
-# remove_changed_files <directory>...: from the worktree, each path the change removed in one of
-# the directories given, before the base's own build is read, so that the base the line runs
-# against is the one the change leaves (the header's "What the change removed").
-remove_changed_files() {
+# remove_changed_tests <directory>...: from the worktree, each Go test file the change's commits
+# removed in one of the package directories given, before the base's own package is built there
+# (the header's "What the change removed").
+remove_changed_tests() {
   local path directory
-  ((${#removed_at_head[@]} > 0)) || return 0
-  for path in "${removed_at_head[@]}"; do
+  ((${#removed_tests[@]} > 0)) || return 0
+  for path in "${removed_tests[@]}"; do
     [[ -e ${wt}/${path} || -L ${wt}/${path} ]] || continue
     for directory in "$@"; do
       [[ "$(parent_directory "$path")" == "$directory" ]] || continue
       inside "${wt}/${path}" || continue
       rm -f -- "${wt}/${path}"
-      echo "   removed $path, which the change removes from $directory" >&2
+      echo "   removed $path, a test file the change removes from $directory" >&2
       break
     done
   done
@@ -790,14 +781,14 @@ for i in "${!kinds[@]}"; do
     echo "== line $number: $kind $dir $test ${line_files[i]}"
   } >&2
   make_worktree
-  mapfile -t directories < <(line_directories "$kind" "$dir" "${files[@]}")
-  remove_changed_files "${directories[@]}"
   result=''
   drivers=()
   if [[ $kind == go ]]; then
+    remove_changed_tests "$dir"
     check_base_package "$dir"
   elif [[ $kind == e2e ]]; then
     mapfile -t drivers < <(e2e_packages "${files[@]}")
+    remove_changed_tests "${drivers[@]}"
     for driver in "${drivers[@]}"; do
       [[ -z $result ]] || break
       check_base_package "$driver" -tags e2e

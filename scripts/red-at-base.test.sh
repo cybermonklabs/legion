@@ -27,6 +27,11 @@
 #   command that exits 127 itself, a script bash finds on PATH, the line's own TMPDIR, a bash
 #   command string, exported BASHOPTS and SHELLOPTS unchanged by the launcher, PWD and OLDPWD for
 #   a non-shell command);
+# - a source file the change renames away stays at the base, where the line's test reads it: a bun
+#   module that another module imports, a Go file beside one that does not read it, and a Go file
+#   beside one that reads it; and a test file the checkout renames and has not committed stays at
+#   the base too, and its second declaration of a test reads NO-TEST at a go line and at an e2e
+#   driver;
 # - four controls run in the checkout before the cases, so that the base and not the test is what
 #   fails there: the teardown that checks the empty total, the subtest whose name holds a no-break
 #   space, the version check and the e2e driver cases. The other lines that must read red are not
@@ -202,6 +207,54 @@ assert os.environ.get("PWD") == cwd, "PWD does not identify the working director
 assert os.environ.get("OLDPWD") == sys.argv[1], "OLDPWD does not identify the launch directory"
 print("PWD matches the working directory; OLDPWD matches the launch directory")'
 write version.txt '1'
+# Files of the base that the change renames away: a module that another module imports, a Go file
+# beside one that does not read it, and a Go file beside one that reads it.
+write web/src/util.ts 'export function twice(n: number): number {
+  return n * 2;
+}'
+write web/src/sum.ts 'import { twice } from "./util";
+
+export function sumTwice(a: number, b: number): number {
+  return twice(a + b);
+}'
+write shape/area.go 'package shape
+
+func Area(w, h int) int { return w * h }'
+write shape/shape.go 'package shape
+
+type Rect struct{ W, H int }'
+write scale/scale.go 'package scale
+
+// Double is wrong at the base: it adds one too many.
+func Double(a int) int { return a + a + 1 }'
+write scale/quad.go 'package scale
+
+func Quad(a int) int { return Double(Double(a)) }'
+# Test files of the base that the checkout renames and has not committed: one of go test, and one
+# of the e2e driver.
+write staged/staged.go 'package staged
+
+func One() int { return 1 }'
+write staged/one_test.go 'package staged
+
+import "testing"
+
+func TestOne(t *testing.T) {
+	if One() != 1 {
+		t.Fatal("One() is not 1")
+	}
+}'
+write staged/one_e2e_test.go '//go:build e2e
+
+package staged
+
+import "testing"
+
+func TestOneE2E(t *testing.T) {
+	if One() != 1 {
+		t.Fatal("One() is not 1")
+	}
+}'
 # A directory of the base that is a symlink out of the checkout, and the Go test file it leads to,
 # which lives beside the repository and not in it: a line that names a file through the link reads
 # a path of the worktree that leads out of the worktree, and the tool refuses it.
@@ -618,6 +671,44 @@ case $TMPDIR in */red-at-base.*/cmd-tmp) ;; *) echo "TMPDIR is $TMPDIR, no direc
 [[ -d $TMPDIR && -z $(ls -A "$TMPDIR") ]] || { echo "TMPDIR $TMPDIR is no empty directory"; exit 6; }
 : >"$TMPDIR/written"
 echo "TMPDIR is the line'"'"'s own, and empty"'
+# The change renames util.ts to format.ts, and adds a test of the module that imports it.
+scratch_git mv web/src/util.ts web/src/format.ts
+write web/src/sum.ts 'import { twice } from "./format";
+
+export function sumTwice(a: number, b: number): number {
+  return twice(a + b);
+}'
+write web/src/sum.test.ts 'import { expect, test } from "bun:test";
+import { sumTwice } from "./sum";
+
+test("sums twice", () => {
+  expect(sumTwice(1, 2)).toBe(6);
+});'
+# It renames area.go to rect.go, and adds a test of Area.
+scratch_git mv shape/area.go shape/rect.go
+write shape/area_test.go 'package shape
+
+import "testing"
+
+func TestAreaOfTwoByThree(t *testing.T) {
+	if Area(2, 3) != 6 {
+		t.Fatal("Area(2, 3) is not 6")
+	}
+}'
+# It renames scale.go to double.go as it fixes Double, and adds a test of the fix.
+scratch_git mv scale/scale.go scale/double.go
+write scale/double.go 'package scale
+
+func Double(a int) int { return a + a }'
+write scale/double_test.go 'package scale
+
+import "testing"
+
+func TestDoubleOfTwoIsFour(t *testing.T) {
+	if Double(2) != 4 {
+		t.Fatalf("Double(2) = %d, want 4", Double(2))
+	}
+}'
 write version.txt '2'
 scratch_git add -A
 scratch_git commit -q -m 'the change'
@@ -629,6 +720,42 @@ import "testing"
 func TestWorkInProgress(t *testing.T) {
 	if Add(5, 5) != 10 {
 		t.Fatal("Add(5, 5) is not 10")
+	}
+}'
+# Renames of test files that the checkout stages and has not committed, each to a file that
+# declares the test of the base's file again and adds one.
+scratch_git mv staged/one_test.go staged/first_test.go
+write staged/first_test.go 'package staged
+
+import "testing"
+
+func TestOne(t *testing.T) {
+	if One() != 1 {
+		t.Fatal("One() is not 1")
+	}
+}
+
+func TestFirst(t *testing.T) {
+	if One() != 1 {
+		t.Fatal("the first is not 1")
+	}
+}'
+scratch_git mv staged/one_e2e_test.go staged/first_e2e_test.go
+write staged/first_e2e_test.go '//go:build e2e
+
+package staged
+
+import "testing"
+
+func TestOneE2E(t *testing.T) {
+	if One() != 1 {
+		t.Fatal("One() is not 1")
+	}
+}
+
+func TestFirstE2E(t *testing.T) {
+	if One() != 1 {
+		t.Fatal("the first is not 1")
 	}
 }'
 
@@ -852,10 +979,52 @@ run_tool "$(list renamed 'go calc ^TestNegOfZero$ calc/negation_test.go')"
 expect_status 1
 expect_lines 1
 # The base holds calc/neg_test.go, which the change renames away, and it declares TestNeg as the
-# line's file does: a list cannot name a path the checkout no longer has, so the tool removes what
-# the change removes in the line's directory. TestNegOfZero passes at the base, and a line that
-# proves nothing must say so rather than read red from two declarations of one name.
+# line's file does: a list cannot name a path the checkout no longer has, so the tool removes the
+# test file the change removes in the line's package. TestNegOfZero passes at the base, and a line
+# that proves nothing must say so rather than read red from two declarations of one name.
 expect_verdict 1 GREEN 'TestNegOfZero'
+expect_nothing_left
+
+# A source file the change renames away stays at the base, as code the line tests. Each line runs
+# alone, so that the exit says what its one verdict is.
+case_name='bun: a module the change renames away stays at the base'
+run_tool "$(list renamed-module 'bun web ^sums\stwice$ web/src/sum.test.ts')"
+expect_status 1
+expect_lines 1
+# The base's sum.ts imports util.ts, which the change renames to format.ts: the test loads, and
+# passes, only where the base keeps util.ts.
+expect_verdict 1 GREEN '1 pass'
+expect_nothing_left
+
+case_name='go: a Go file the change renames away stays at the base'
+run_tool "$(list renamed-go 'go shape ^TestAreaOfTwoByThree$ shape/area_test.go')"
+expect_status 1
+expect_lines 1
+# The base's area.go declares Area, which the change renames to rect.go, and the test reads Area.
+expect_verdict 1 GREEN 'TestAreaOfTwoByThree'
+expect_nothing_left
+
+case_name='go: a Go file the change renames away as it fixes it stays at the base, where the test of the fix fails'
+run_tool "$(list renamed-fix 'go scale ^TestDoubleOfTwoIsFour$ scale/double_test.go')"
+expect_status 0
+expect_lines 1
+# The base's quad.go reads Double from scale.go, which the change renames to double.go as it fixes
+# Double: the base builds only where it keeps scale.go, and there the test of the fix fails.
+expect_verdict 1 RED '--- FAIL: TestDoubleOfTwoIsFour'
+expect_nothing_left
+
+case_name='a test file the checkout renames and has not committed declares its test twice, and reads no red'
+run_tool "$(list staged \
+  'go staged ^TestFirst$ staged/first_test.go' \
+  'e2e scripts/e2e/scratch-driver.sh first scripts/e2e/scratch-driver.sh staged/first_e2e_test.go')"
+expect_status 1
+expect_lines 2
+# The tool removes only what the change's commits remove, so the base's one_test.go stays beside
+# first_test.go, and both declare TestOne: the reader of go's stream reads that build as no test.
+expect_verdict 1 NO-TEST 'the build declares one name twice'
+# The base's one_e2e_test.go stays beside first_e2e_test.go, and both declare TestOneE2E: the
+# build of the e2e driver reads it as no test.
+expect_verdict 2 NO-TEST 'the e2e driver in staged declares one name twice'
 expect_nothing_left
 
 case_name='go: the caller GOFLAGS reaches go test'

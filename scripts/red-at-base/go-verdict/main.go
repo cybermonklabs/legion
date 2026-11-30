@@ -218,10 +218,11 @@ func verdict(regex string, status int, stream io.Reader, text io.Writer) string 
 		return "NO-TEST\tthe build needs what the module cache does not hold, and the tool reads no network: " + offline
 	}
 	if !built {
-		// A name declared twice is no failure of the line's files: the base's own copy of a file
-		// the change renames away declares it as well, and no list of files can leave that copy
-		// out. red-at-base.sh removes what the change deletes in the line's directories, and this
-		// is the guard behind that.
+		// A name declared twice is no failure of the line's files: the base's own copy of a test
+		// file the change renames away declares it as well, and no list of files can leave that
+		// copy out. red-at-base.sh removes such a copy where the change's commits remove the file,
+		// and this guard reads what that leaves: a rename not committed, or a directory the line
+		// writes another way.
 		for _, out := range build {
 			if strings.Contains(out, "redeclared") || strings.Contains(out, "other declaration of") {
 				return "NO-TEST\tthe build declares one name twice, which no list of files can avoid: " + out
