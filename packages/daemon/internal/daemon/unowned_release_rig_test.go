@@ -253,16 +253,48 @@ func idleRigAwaitIdleCandidates(t *testing.T, rig *idleWakeRig, issues []idleRig
 // idleRigIdleCandidatesStand reads that each of those pods stands as the wait above left it: the
 // pass released the pod no role can use and left every pod a live claim holds alone, which is
 // the shut gate holding the idle release off.
+//
+// It is a wait and not a reading, for one state alone. A phase task can reach one of those roles
+// after the wait above read it ready. In CI run 46438596715 one did: the daemon sent it once its
+// ask whether the agent was in a turn had run out its time, the claim was in that task's turn for
+// 13 ms, and a reading taken then failed the test. Its claim is then in a turn, which ends by
+// itself, and a pod in a turn is one the idle release keeps for a reason of its own, so that
+// claim is read again until it is ready or idle. Every other reading fails the test at once,
+// because none of them comes back while the gate is shut: a pod or a Sandbox gone, or a claim in
+// any state but ready, idle or working, such as the suspended claim that an idle release leaves.
 func idleRigIdleCandidatesStand(t *testing.T, rig *idleWakeRig, issues []idleRigIssue) {
 	t.Helper()
-	claims := rig.api.claims()
-	for _, issue := range issues {
-		state := listedClaim(t, claims, rig.token(issue)).State
-		pod, sandbox := rig.kube.pod(issue.pod), rig.kube.sandbox(issue.pod) != nil
-		if !idleRigReleasable(state) || !pod || !sandbox {
-			t.Errorf("after the release %s is %s with pod %t and sandbox %t, want the claim ready or idle in the pod it stood in: the gate the idle release reads is shut",
-				issue.key, state, pod, sandbox)
+	broken, inTurn := "", ""
+	defer func() {
+		// Each poll clears inTurn, and a poll that holds reads it empty, so a reading is left
+		// here only by a wait that gave up.
+		if broken == "" && inTurn != "" {
+			t.Logf("the rig's other pods in a turn, as the wait last read them: %s", inTurn)
 		}
+	}()
+	idleRigEventually(t, "the rig's other pods standing ready or idle after the release", func() bool {
+		claims := rig.api.claims()
+		inTurn = ""
+		for _, issue := range issues {
+			state := listedClaim(t, claims, rig.token(issue)).State
+			pod, sandbox := rig.kube.pod(issue.pod), rig.kube.sandbox(issue.pod) != nil
+			reading := fmt.Sprintf("%s is %s with pod %t and sandbox %t", issue.key, state, pod, sandbox)
+			switch {
+			case !pod || !sandbox || (!idleRigReleasable(state) && state != string(supervise.StateWorking)):
+				broken = reading
+				return true
+			case !idleRigReleasable(state):
+				if inTurn != "" {
+					inTurn += "; "
+				}
+				inTurn += reading
+			}
+		}
+		return inTurn == ""
+	})
+	if broken != "" {
+		t.Errorf("after the release %s, want the claim ready or idle in the pod it stood in: the gate the idle release reads is shut",
+			broken)
 	}
 }
 
