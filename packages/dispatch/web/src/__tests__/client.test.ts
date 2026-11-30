@@ -6,6 +6,7 @@ import {
   ApiError,
   apiErrorMessage,
   createApiClient,
+  type DispatchApiClient,
   type FetchImplementation,
   isCredentialFeatureOff,
   isDeliveryNotConfigured,
@@ -24,6 +25,7 @@ import {
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
 import { onFakeClock, settle } from "./fake-clock";
+import { FIRST_LOAD_ISSUE, firstLoadRecord } from "./first-load-fixtures";
 
 interface RecordedRequest {
   body?: BodyInit | null;
@@ -781,6 +783,171 @@ test("API client encodes list filters and artifact version query parameters", as
     "/api/v1/issues/CORE-1/events?ids=42%2C10",
     "/api/v1/issues/CORE-1/comments?artifact=spec",
   ]);
+});
+
+/** Each read of the issue page's first load that an option of dispatch://INFRA-6679 narrows, as
+ *  the client sends it: the whole read, by the function a page read it with before the options,
+ *  and each narrowed one, each with the record of the real server's answer to that request
+ *  (`first-load-fixtures.ts`) and the URL it goes to. */
+const FIRST_LOAD_READS: readonly (readonly [
+  record: string,
+  url: string,
+  read: (api: DispatchApiClient) => Promise<unknown>,
+])[] = [
+  ["issue", "/api/v1/issues/FLD-1", (api) => api.getIssue(FIRST_LOAD_ISSUE)],
+  [
+    "issue.artifacts-brief",
+    "/api/v1/issues/FLD-1?artifacts=brief",
+    (api) => api.getIssueBrief(FIRST_LOAD_ISSUE),
+  ],
+  ["results", "/api/v1/issues/FLD-1/results", (api) => api.getIssueResults(FIRST_LOAD_ISSUE)],
+  [
+    "results.drawn",
+    "/api/v1/issues/FLD-1/results?results=drawn",
+    (api) => api.getNarrowedIssueResults(FIRST_LOAD_ISSUE, { results: "drawn" }),
+  ],
+  [
+    "results.standing",
+    "/api/v1/issues/FLD-1/results?results=standing",
+    (api) => api.getNarrowedIssueResults(FIRST_LOAD_ISSUE, { results: "standing" }),
+  ],
+  [
+    "results.none",
+    "/api/v1/issues/FLD-1/results?results=none",
+    (api) => api.getNarrowedIssueResults(FIRST_LOAD_ISSUE, { results: "none" }),
+  ],
+  [
+    "results.check-words-none",
+    "/api/v1/issues/FLD-1/results?check_words=none",
+    (api) => api.getNarrowedIssueResults(FIRST_LOAD_ISSUE, { check_words: "none" }),
+  ],
+  [
+    "results.standing.check-words-none",
+    "/api/v1/issues/FLD-1/results?results=standing&check_words=none",
+    (api) =>
+      api.getNarrowedIssueResults(FIRST_LOAD_ISSUE, { results: "standing", check_words: "none" }),
+  ],
+  [
+    "results.check",
+    "/api/v1/issues/FLD-1/results?check=k-drawn",
+    (api) => api.getNarrowedIssueResults(FIRST_LOAD_ISSUE, { check: "k-drawn" }),
+  ],
+  [
+    "results.check.none",
+    "/api/v1/issues/FLD-1/results?check=k-drawn&results=none",
+    (api) => api.getNarrowedIssueResults(FIRST_LOAD_ISSUE, { check: "k-drawn", results: "none" }),
+  ],
+  ["coverage", "/api/v1/issues/FLD-1/coverage", (api) => api.getIssueCoverage(FIRST_LOAD_ISSUE)],
+  [
+    "coverage.words-none",
+    "/api/v1/issues/FLD-1/coverage?words=none",
+    (api) => api.getIssueCoverageWithoutWords(FIRST_LOAD_ISSUE),
+  ],
+  ["agents", "/api/v1/agents", (api) => api.listAgents()],
+  ["agents.id", "/api/v1/agents?id=ses-planner", (api) => api.listAgents({ id: ["ses-planner"] })],
+  [
+    "agents.role",
+    "/api/v1/agents?role=implementer",
+    (api) => api.listAgents({ role: ["implementer"] }),
+  ],
+  [
+    "agents.id-role",
+    "/api/v1/agents?id=ses-planner&role=reviewer",
+    (api) => api.listAgents({ id: ["ses-planner"], role: ["reviewer"] }),
+  ],
+  ["asks", "/api/v1/issues/FLD-1/asks?state=all", (api) => api.listIssueAsks(FIRST_LOAD_ISSUE)],
+  [
+    "asks.words-none",
+    "/api/v1/issues/FLD-1/asks?state=all&words=none",
+    (api) => api.listIssueAsksWithoutWords(FIRST_LOAD_ISSUE),
+  ],
+  [
+    "asks-threads",
+    "/api/v1/issues/FLD-1/asks?limit=20&thread=1&order=activity",
+    (api) => api.listAskThreads(FIRST_LOAD_ISSUE, { limit: 20, thread: "1" }),
+  ],
+  [
+    "asks-threads.replies-heads",
+    "/api/v1/issues/FLD-1/asks?limit=20&thread=1&order=activity&replies=heads",
+    (api) => api.listAskThreadHeads(FIRST_LOAD_ISSUE, { limit: 20 }),
+  ],
+  ["comments", "/api/v1/issues/FLD-1/comments", (api) => api.listComments(FIRST_LOAD_ISSUE)],
+  [
+    "comments-threads",
+    "/api/v1/issues/FLD-1/comments?limit=20&person=in&order=activity",
+    (api) => api.listCommentThreads(FIRST_LOAD_ISSUE, { limit: 20, person: "in" }),
+  ],
+  [
+    "comments-threads.replies-heads",
+    "/api/v1/issues/FLD-1/comments?limit=20&person=in&order=activity&replies=heads",
+    (api) => api.listCommentThreadHeads(FIRST_LOAD_ISSUE, { limit: 20, person: "in" }),
+  ],
+  ["messages", "/api/v1/issues/FLD-1/messages", (api) => api.listIssueMessages(FIRST_LOAD_ISSUE)],
+  [
+    "messages.outline",
+    "/api/v1/issues/FLD-1/messages?outline=true",
+    (api) => api.listIssueMessages(FIRST_LOAD_ISSUE, { outline: "true" }),
+  ],
+  [
+    "messages-threads",
+    "/api/v1/issues/FLD-1/messages?limit=20&person=in&order=activity",
+    (api) => api.listMessageThreads(FIRST_LOAD_ISSUE, { limit: 20, person: "in" }),
+  ],
+  [
+    "messages-threads.replies-heads",
+    "/api/v1/issues/FLD-1/messages?limit=20&person=in&order=activity&replies=heads",
+    (api) => api.listMessageThreadHeads(FIRST_LOAD_ISSUE, { limit: 20, person: "in" }),
+  ],
+  [
+    "events",
+    "/api/v1/issues/FLD-1/events?limit=200&order=desc",
+    (api) => api.getIssueEvents(FIRST_LOAD_ISSUE, { limit: 200, order: "desc" }),
+  ],
+  [
+    "events.fields-marks",
+    "/api/v1/issues/FLD-1/events?limit=200&order=desc&fields=marks",
+    (api) => api.getIssueEventMarks(FIRST_LOAD_ISSUE, { limit: 200, order: "desc" }),
+  ],
+  [
+    "events-head",
+    "/api/v1/issues/FLD-1/events?limit=1&order=desc",
+    (api) => api.getIssueEvents(FIRST_LOAD_ISSUE, { limit: 1, order: "desc" }),
+  ],
+  [
+    "events-head.fields-marks",
+    "/api/v1/issues/FLD-1/events?limit=1&order=desc&fields=marks",
+    (api) => api.getIssueEventMarks(FIRST_LOAD_ISSUE, { limit: 1, order: "desc" }),
+  ],
+];
+
+// A read that takes no first-load option sends the request it sent before the options existed,
+// and each narrowed read sends its option's request: each the very request the real server
+// answered in its record, the default reads' recorded at the base (`first_load_options_test.go`).
+test("each first-load read sends its whole URL without its option, and its option's URL with it", async () => {
+  const stub = stubFetch(() => Response.json({}));
+  const api = createApiClient(stub.fetch);
+  for (const [, , read] of FIRST_LOAD_READS) {
+    await read(api);
+  }
+  expect(stub.requests.map(({ path }) => path)).toEqual(FIRST_LOAD_READS.map(([, url]) => url));
+  expect(stub.requests.map(({ init, path }) => `${init?.method ?? "GET"} ${path}`)).toEqual(
+    FIRST_LOAD_READS.map(([record]) => firstLoadRecord(record).request)
+  );
+});
+
+// An option changes the query string alone: every narrowed read goes out with the headers of the
+// whole read beside it, the display trees Dispatch answers every read of the page with included.
+test("each first-load read sends the headers of its whole read", async () => {
+  const stub = stubFetch(() => Response.json({}));
+  const api = createApiClient(stub.fetch);
+  for (const [, , read] of FIRST_LOAD_READS) {
+    await read(api);
+  }
+  const headersOf = ({ init }: RecordedRequest) => [...new Headers(init?.headers).entries()].sort();
+  const [whole] = stub.requests;
+  if (whole === undefined) throw new Error("no read went out");
+  expect(headersOf(whole).length).toBeGreaterThan(0);
+  expect(stub.requests.map(headersOf)).toEqual(stub.requests.map(() => headersOf(whole)));
 });
 test("API client searches with the documented query parameters", async () => {
   const stub = stubFetch(() => Response.json({ results: [], took_ms: 1 }));

@@ -1,12 +1,14 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { IssueBriefDetail } from "@legion/contracts";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { api } from "../api/client";
 import { mergeIssue } from "../api/issue-cache";
-import { issueQuery } from "../api/queries";
-import type { IssueDetails } from "../api/types";
+import { issueBriefQuery, issueQuery } from "../api/queries";
+import type { Issue, IssueDetails } from "../api/types";
 import { issue as fixture } from "../features/margin/margin-fixture";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
+import { FIRST_LOAD_ISSUE, firstLoadRecord } from "./first-load-fixtures";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -103,5 +105,70 @@ test("a slow GET answered after a PATCH leaves the PATCH's answer in place", asy
   } finally {
     unsubscribe();
     getIssue.mockRestore();
+  }
+});
+
+// The new issue page reads the issue brief (`issueBriefQuery`, dispatch://INFRA-6679 K2): each
+// artifact with its newest version alone. A PATCH's answer lands in that read as in the whole one,
+// and the brief read keeps its own artifacts, so it stays brief even where the answer carries the
+// whole ones. Both reads are the real server's (`first-load-fixtures.ts`).
+test("a PATCH's answer lands in the brief issue read too, which stays brief", () => {
+  const whole = firstLoadRecord<IssueDetails>("issue").body;
+  const brief = firstLoadRecord<IssueBriefDetail>("issue.artifacts-brief").body;
+  const client = new QueryClient();
+  client.setQueryData(issueQuery(FIRST_LOAD_ISSUE).queryKey, whole);
+  client.setQueryData(issueBriefQuery(FIRST_LOAD_ISSUE).queryKey, brief);
+  const { artifacts, children: _children, open_asks: _asks, ...fields } = whole;
+  const answer: Issue = Object.assign(
+    { ...fields, status: "done", updated_at: "2030-01-01T00:00:00Z" },
+    { artifacts }
+  );
+  mergeIssue(client, answer);
+  const cached = client.getQueryData<IssueBriefDetail>(issueBriefQuery(FIRST_LOAD_ISSUE).queryKey);
+  expect(cached).toMatchObject({ status: "done", updated_at: "2030-01-01T00:00:00Z" });
+  expect(cached?.artifacts).toEqual(brief.artifacts);
+  expect(
+    (cached?.artifacts ?? []).every(
+      (artifact) => (artifact.versions?.length ?? 0) <= 1 && artifact.version_count > 0
+    )
+  ).toBe(true);
+  expect(client.getQueryData<IssueDetails>(issueQuery(FIRST_LOAD_ISSUE).queryKey)).toMatchObject({
+    artifacts: whole.artifacts,
+    status: "done",
+  });
+});
+
+// W35 for the brief read: a brief read already out when a PATCH's answer landed answers the issue
+// as it was before the write, and the cache keeps the PATCH's answer over it.
+test("a slow brief read answered after a PATCH leaves the PATCH's answer in place", async () => {
+  const brief = firstLoadRecord<IssueBriefDetail>("issue.artifacts-brief").body;
+  const read: IssueBriefDetail = { ...brief, status: "todo", updated_at: "2026-10-01T00:00:00.1Z" };
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const slow = Promise.withResolvers<IssueBriefDetail>();
+  const getIssueBrief = spyOn(api, "getIssueBrief")
+    .mockResolvedValueOnce(read)
+    .mockImplementationOnce(() => slow.promise);
+  const observer = new QueryObserver(queryClient, issueBriefQuery(FIRST_LOAD_ISSUE));
+  const unsubscribe = observer.subscribe(() => {});
+  const cached = () =>
+    queryClient.getQueryData<IssueBriefDetail>(issueBriefQuery(FIRST_LOAD_ISSUE).queryKey);
+  try {
+    await observer.refetch();
+    expect(cached()?.status).toBe("todo");
+    const refetch = observer.refetch();
+    const whole = firstLoadRecord<IssueDetails>("issue").body;
+    const { artifacts: _artifacts, children: _children, open_asks: _asks, ...fields } = whole;
+    mergeIssue(queryClient, {
+      ...fields,
+      status: "done",
+      updated_at: "2026-10-01T00:00:00.123456Z",
+    });
+    slow.resolve(read);
+    await refetch;
+    expect(cached()).toMatchObject({ status: "done", updated_at: "2026-10-01T00:00:00.123456Z" });
+    expect(cached()?.artifacts).toEqual(brief.artifacts);
+  } finally {
+    unsubscribe();
+    getIssueBrief.mockRestore();
   }
 });

@@ -1,12 +1,14 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { IssueBriefDetail } from "@legion/contracts";
 import { hashKey, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
+import { firstLoadRecord } from "../../__tests__/first-load-fixtures";
 import { answerIssuePatches } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
-import { issueCoverageQuery, issueQuery } from "../../api/queries";
+import { ApiError, api } from "../../api/client";
+import { issueBriefQuery, issueCoverageQuery, issueQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type {
   ArchitectureTree,
@@ -697,6 +699,92 @@ test("a read of the issue's coverage already out at a components press is not ca
     getIssueCoverage.mockRestore();
     getArchitecture.mockRestore();
     getIssue.mockRestore();
+    patchIssue.mockRestore();
+  }
+});
+
+// The new issue page reads the issue brief (`issueBriefQuery`, dispatch://INFRA-6679 K2), the real
+// server's answer here (`first-load-fixtures.ts`), which the save writes as it writes the issue's
+// detail: the pick shows there while the save is out, a read of it asked meanwhile waits for the
+// save's answer, and Dispatch's refusal puts back the brief read the press found, still brief.
+test("a components save shows in the brief issue read while it is out, holds its reads, and a refusal puts it back brief", async () => {
+  const brief = firstLoadRecord<IssueBriefDetail>("issue.artifacts-brief").body;
+  const client = new DispatchQueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const briefKey = issueBriefQuery(brief.key).queryKey;
+  const asked: string[] = [];
+  const stopListening = client.onAttempt((queryHash) => {
+    if (queryHash === hashKey(briefKey)) asked.push(queryHash);
+  });
+  const briefReads: ReturnType<typeof Promise.withResolvers<IssueBriefDetail>>[] = [];
+  const getIssueBrief = spyOn(api, "getIssueBrief").mockImplementation(() => {
+    const read = Promise.withResolvers<IssueBriefDetail>();
+    briefReads.push(read);
+    return read.promise;
+  });
+  const save = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
+  const saved = {
+    key: brief.key,
+    project: brief.project,
+    status: brief.status,
+    title: brief.title,
+  };
+  const hook = renderHook(
+    () => ({
+      brief: useQuery(issueBriefQuery(saved.key)).data,
+      write: useIssueComponents(saved),
+    }),
+    {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
+  );
+  try {
+    await waitFor(() => expect(getIssueBrief).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      briefReads[0]?.resolve(brief);
+    });
+    await waitFor(() => expect(hook.result.current.brief).toEqual(brief));
+
+    act(() => {
+      void hook.result.current.write.submit({ mode: "none", reason: "Hiring" });
+    });
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    expect(hook.result.current.brief).toEqual({ ...brief, components: notArchitectural });
+
+    // A refresh of the brief read asked while the save is out is asked, and waits.
+    await act(async () => {
+      void client.invalidateQueries({ exact: true, queryKey: briefKey });
+    });
+    await waitFor(() => expect(asked).toHaveLength(2));
+    expect(getIssueBrief).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.brief).toEqual({ ...brief, components: notArchitectural });
+
+    // Dispatch refuses the save: the brief read is the one the press found, with its brief
+    // artifacts, before any read after the refusal answers.
+    await act(async () => {
+      save.reject(
+        new ApiError(400, { code: "COMPONENTS_INPUT", error: "FLD has no component ghost" })
+      );
+    });
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    expect(client.getQueryData<IssueBriefDetail>(briefKey)).toEqual(brief);
+    expect(hook.result.current.brief?.artifacts).toEqual(brief.artifacts);
+    expect(hook.result.current.write.error).toBe("FLD has no component ghost");
+    await waitFor(() => expect(getIssueBrief.mock.calls.length).toBeGreaterThan(1));
+    getIssueBrief.mockResolvedValue(brief);
+    await act(async () => {
+      for (const read of briefReads) read.resolve(brief);
+    });
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+  } finally {
+    hook.unmount();
+    stopListening();
+    getIssueBrief.mockRestore();
     patchIssue.mockRestore();
   }
 });

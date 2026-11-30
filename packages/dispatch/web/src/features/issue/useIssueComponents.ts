@@ -1,3 +1,4 @@
+import type { IssueBriefDetail } from "@legion/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { issuePatchRequest } from "../../api/client";
@@ -26,6 +27,9 @@ export interface IssueComponentsWrite {
 
 interface Snapshot {
   details: IssueDetails | undefined;
+  /** The issue's brief read (`issueBriefQuery`, dispatch://INFRA-6679 K2), which the save writes
+   *  as it writes the details. */
+  brief: IssueBriefDetail | undefined;
   tree: ArchitectureTree | undefined;
 }
 
@@ -51,23 +55,25 @@ function predictComponents(input: IssueComponentsInput): IssueComponents | undef
  * The one way the SPA writes an issue's component attachment (`PATCH /issues/{key}`
  * `components`), from the Architecture pane's Unassigned and Not architectural lists and from
  * the issue header's editor: the new attachment lands optimistically in the issue detail (when
- * that cache exists) and in the project's architecture tree (the issue moves between lists and
- * rows, the counts with it — `predictTree`), rolls back on failure, and both refetch once the
- * server has answered so descendants that inherit the change appear too.
+ * that cache exists), in its brief read (likewise) and in the project's architecture tree (the
+ * issue moves between lists and rows, the counts with it — `predictTree`), rolls back on failure,
+ * and all refetch once the server has answered so descendants that inherit the change appear too.
  */
 export function useIssueComponents(
   issue: ArchitectureTreeIssueRef & { project: string }
 ): IssueComponentsWrite {
   const queryClient = useQueryClient();
   const detailKey = ["issue", issue.key] as const;
+  const briefKey = ["issue", issue.key, "brief"] as const;
   const treeKey = ["architecture", issue.project] as const;
   const mutation = useKeyedWrite({
     // A read of the issue or the tree asked while the save is out waits until Dispatch has taken
     // it - its answer, or the viewer's `issue.updated` that changed its components - for at most
     // `SEND_DEADLINE_MS`: Dispatch can answer it before, with the components from before the
-    // press. Only those two queries, by their exact keys: the issue's other reads under its key
-    // (coverage, results, steps) are none of this write's.
-    holds: () => ({ endsOn: componentsWritten(issue.key), keys: [detailKey, treeKey] }),
+    // press. Only those queries, by their exact keys - the issue's detail, its brief read and the
+    // tree: the issue's other reads under its key (coverage, results, steps) are none of this
+    // write's.
+    holds: () => ({ endsOn: componentsWritten(issue.key), keys: [detailKey, briefKey, treeKey] }),
     // The components line says why a save was refused, beside the picker it came from.
     inline: true,
     label: () => `Components of ${issue.key}`,
@@ -75,19 +81,24 @@ export function useIssueComponents(
     target: () => `issue:${issue.key}`,
     request: (input: IssueComponentsInput) => issuePatchRequest(issue.key, { components: input }),
     onMutate: async (input): Promise<Snapshot> => {
-      // The two queries the save writes, by their exact keys, as the hold names them: a coverage,
+      // The queries the save writes, by their exact keys, as the hold names them: a coverage,
       // results or steps read under the issue's key is none of the save's.
       await Promise.all([
         queryClient.cancelQueries({ exact: true, queryKey: detailKey }),
+        queryClient.cancelQueries({ exact: true, queryKey: briefKey }),
         queryClient.cancelQueries({ exact: true, queryKey: treeKey }),
       ]);
       const snapshot: Snapshot = {
+        brief: queryClient.getQueryData<IssueBriefDetail>(briefKey),
         details: queryClient.getQueryData<IssueDetails>(detailKey),
         tree: queryClient.getQueryData<ArchitectureTree>(treeKey),
       };
       const components = predictComponents(input);
       if (components !== undefined) {
         queryClient.setQueryData<IssueDetails>(detailKey, (current) =>
+          current === undefined ? undefined : { ...current, components }
+        );
+        queryClient.setQueryData<IssueBriefDetail>(briefKey, (current) =>
           current === undefined ? undefined : { ...current, components }
         );
       }
@@ -101,6 +112,9 @@ export function useIssueComponents(
     onError: (_error, _input, snapshot) => {
       if (snapshot?.details !== undefined) {
         queryClient.setQueryData<IssueDetails>(detailKey, snapshot.details);
+      }
+      if (snapshot?.brief !== undefined) {
+        queryClient.setQueryData<IssueBriefDetail>(briefKey, snapshot.brief);
       }
       if (snapshot?.tree !== undefined) {
         queryClient.setQueryData<ArchitectureTree>(treeKey, snapshot.tree);

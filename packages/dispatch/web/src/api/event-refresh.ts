@@ -1,4 +1,9 @@
-import { ISSUE_KEY_PATTERN, isIdPrefix, PROJECT_KEY_PATTERN } from "@legion/contracts";
+import {
+  ISSUE_KEY_PATTERN,
+  type IssueBriefDetail,
+  isIdPrefix,
+  PROJECT_KEY_PATTERN,
+} from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 
 import { askProject } from "../features/inbox/list-row";
@@ -213,6 +218,7 @@ function cachedIssueDocumentIds(issue: string, client: QueryClient | undefined):
   return [
     ...(client?.getQueryData<IssueReferenceSummary>(["issue-summary", issue])?.documents ?? []),
     ...(client?.getQueryData<IssueDetails>(["issue", issue])?.artifacts ?? []),
+    ...(client?.getQueryData<IssueBriefDetail>(["issue", issue, "brief"])?.artifacts ?? []),
     ...(client?.getQueryData<Artifact[]>(["artifacts", issue]) ?? []),
   ].map((document) => document.id);
 }
@@ -259,6 +265,14 @@ function pinnedRow(key: string): RefreshTarget {
     queryKey: pinnedKey,
     when: (data) => rowsOf<IssueSummary>(data).some((issue) => issue.key === key),
   };
+}
+
+/** The brief read of issue `key` (`issueBriefQuery`, dispatch://INFRA-6679 K2): its detail with
+ *  each artifact's newest version alone, which moves wherever the detail moves, so every rule that
+ *  names the detail by its exact key (`["issue", key]`) names this read beside it. A rule that
+ *  names the issue's reads by a prefix (`["issue"]`) reaches it already. */
+function briefRead(key: string): RefreshTarget {
+  return { exact: true, queryKey: ["issue", key, "brief"] };
 }
 
 /**
@@ -878,6 +892,7 @@ function issueWriteTargets(
   } else {
     for (const ancestor of ancestors) {
       targets.push({ exact: true, queryKey: ["issue", ancestor] });
+      targets.push(briefRead(ancestor));
     }
   }
 
@@ -1449,6 +1464,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   const targets: RefreshTarget[] = [
     // The issue's own detail; a read under it (`["issue", key, "references"]`) has its own rule.
     { exact: true, queryKey: ["issue", key] },
+    briefRead(key),
     { queryKey: ["events", key] },
     // Every event an issue owns moves its `last_seq`, which a project list's unread dot reads.
     { queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project] },
@@ -1519,9 +1535,12 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       issueSummaryOf(key, event),
       // A version of the spec moves which requirements it marks and what serves them, and a
       // version of the Verification document moves which checks there are: the two reads hang
-      // under the issue's key but are named here, since every issue target is `exact`.
-      { exact: true, queryKey: ["issue", key, "coverage"] },
-      { exact: true, queryKey: ["issue", key, "results"] }
+      // under the issue's key but are named here, since the issue's own target is `exact`. Each
+      // is named by its prefix, which reaches the narrowed reads beneath it too
+      // (`issueCoverageWithoutWordsQuery`, `issueResultsViewQuery`, `issueCheckResultsQuery`,
+      // dispatch://INFRA-6679 K1, K8) and no other read.
+      { queryKey: ["issue", key, "coverage"] },
+      { queryKey: ["issue", key, "results"] }
     );
     if (event.type === "artifact.version") {
       targets.push({ queryKey: ["artifact", event.payload.artifact_id] });
@@ -1581,18 +1600,20 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   // its test pins it.
   //
   // A retraction moves the same two reads: the result stays in both listings and stops counting
-  // as evidence there, so a page that did not refetch would keep showing it as proof.
+  // as evidence there, so a page that did not refetch would keep showing it as proof. Each
+  // results read is named by its prefix, which reaches the narrowed reads beneath it too
+  // (`issueResultsViewQuery`, `issueCheckResultsQuery`, dispatch://INFRA-6679 K1).
   if (event.type === "result.recorded" || event.type === "result.retracted") {
-    targets.push({ exact: true, queryKey: ["issue", key, "results"] });
+    targets.push({ queryKey: ["issue", key, "results"] });
     if (event.payload.issue !== key) {
-      targets.push({ exact: true, queryKey: ["issue", event.payload.issue, "results"] });
+      targets.push({ queryKey: ["issue", event.payload.issue, "results"] });
     }
     return targets;
   }
   // Attribution changes arrive at both issues. Deploy events name each affected result owner.
-  // Each receiver refetches only its own verification results.
+  // Each receiver refetches only its own verification results, the narrowed ones among them.
   if (event.type === "issue.pull_request_attribution_changed" || event.type === "deploy.recorded") {
-    targets.push({ exact: true, queryKey: ["issue", key, "results"] });
+    targets.push({ queryKey: ["issue", key, "results"] });
     return targets;
   }
   if (isAskEvent(event)) {
@@ -1768,6 +1789,7 @@ function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
     if (target.kind === "issue") {
       targets.push(
         { exact: true, queryKey: ["issue", target.id] },
+        briefRead(target.id),
         { exact: true, queryKey: ["issue", target.id, "references"] },
         referencePanel(buildDispatchReference({ key: target.id, kind: "issue" }))
       );

@@ -15,6 +15,7 @@ import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
 import {
   api,
+  type IssueResultsOptions,
   isGitHubTokenUnavailable,
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
@@ -103,6 +104,20 @@ export const issueQuery = (key: string | undefined) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
   });
 
+/** The issue as the new issue page reads it (`GET /api/v1/issues/{key}?artifacts=brief`,
+ *  dispatch://INFRA-6679 K2): each artifact with its newest version alone and `version_count`.
+ *  Its key is its own, beside the whole read's and never it, so no reader of the whole read draws
+ *  a brief answer; each refresh of the whole read refreshes it too (`api/event-refresh.ts`), and
+ *  every write of the whole read writes it (`mergeIssue`, `useIssueComponents`). An answer older
+ *  than the cached issue is dropped, by `issueQuery`'s rule. */
+export const issueBriefQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["issue", key, "brief"],
+    queryFn: () => api.getIssueBrief(key),
+    structuralSharing: (cached: unknown, next: unknown) =>
+      olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
+  });
+
 /** What each requirement of the issue's spec lacks (`GET /api/v1/issues/{key}/coverage`), which
  *  the Spec tab draws beside the requirement. It hangs under the issue's own key for the
  *  reader's sake, not for its invalidation: every issue target in `event-refresh` is `exact`,
@@ -114,6 +129,16 @@ export const issueCoverageQuery = (key: string) =>
     queryFn: () => api.getIssueCoverage(key),
   });
 
+/** The coverage without the requirements' words (`GET /api/v1/issues/{key}/coverage?words=none`,
+ *  dispatch://INFRA-6679 K8), which a view row's counts read: each requirement marked
+ *  `words_omitted`. Beneath the whole read's key, and refreshed by every event that refreshes it
+ *  (`api/event-refresh.ts`). */
+export const issueCoverageWithoutWordsQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["issue", key, "coverage", { words: "none" }],
+    queryFn: () => api.getIssueCoverageWithoutWords(key),
+  });
+
 /** The checks of the issue's Verification document and the results recorded against them
  *  (`GET /api/v1/issues/{key}/results`), which the Verification tab draws. Under the issue's key
  *  for the same reason as the coverage. */
@@ -121,6 +146,59 @@ export const issueResultsQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "results"],
     queryFn: () => api.getIssueResults(key),
+  });
+
+/** The issue's results narrowed for a view's first draw (dispatch://INFRA-6679 K1): which results
+ *  each check carries whole (`results`, the route's `results`) and whether each keeps its words
+ *  (`checkWords`, the route's `check_words`), under a key that names both, beneath the whole
+ *  read's key, so every event that refreshes the whole read refreshes it (`api/event-refresh.ts`)
+ *  and no reader of the whole read draws it. */
+export const issueResultsViewQuery = <
+  const V extends {
+    readonly results?: IssueResultsOptions["results"];
+    readonly checkWords?: IssueResultsOptions["check_words"];
+  },
+>(
+  key: string,
+  view: V
+) =>
+  queryOptions({
+    queryKey: ["issue", key, "results", { checkWords: view.checkWords, results: view.results }],
+    queryFn: () =>
+      api.getNarrowedIssueResults<{
+        readonly check_words: V["checkWords"];
+        readonly results: V["results"];
+      }>(key, { check_words: view.checkWords, results: view.results }),
+  });
+
+/** One check of the issue's results (`GET /api/v1/issues/{key}/results?check=<block id>`,
+ *  dispatch://INFRA-6679 K1): its results whole, or, under `results: "none"`, its words alone.
+ *  The key names the result mode beside the check, so Details' words-alone read of a refused
+ *  check and Verification's whole read of the same check never share an answer. */
+export const issueCheckResultsQuery = <
+  const C extends { readonly check: string; readonly results?: "none" },
+>(
+  key: string,
+  check: C
+) =>
+  queryOptions({
+    queryKey: ["issue", key, "results", { check: check.check, results: check.results }],
+    queryFn: () =>
+      api.getNarrowedIssueResults<{ readonly check: string; readonly results: C["results"] }>(key, {
+        check: check.check,
+        results: check.results,
+      }),
+  });
+
+/** The issue's newest event with its marks alone
+ *  (`GET /api/v1/issues/{key}/events?limit=1&order=desc&fields=marks`, dispatch://INFRA-6679 K7a),
+ *  whose `seq` is the head the read mark reads (`features/issue-page/IssueReadMark.tsx`): beside the
+ *  whole head read (`["events", key, "head"]`) and never it, beneath the log's key, which every
+ *  event of the issue refreshes (`api/event-refresh.ts`). */
+export const issueHeadMarkQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["events", key, "head", { fields: "marks" }],
+    queryFn: () => api.getIssueEventMarks(key, { limit: 1, order: "desc" }),
   });
 
 /** Everyone who worked one issue, running or not (`GET /api/v1/issues/{key}/collaborators`).

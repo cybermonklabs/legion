@@ -35,6 +35,17 @@ generated.
   `Body<"/api/v1/artifacts/{id}/reviews", "post">`, `ErrorCandidate` is the union of the
   candidate shapes a refusal carries, and `ReferenceSourceKind` is read off that route's own
   query schema. Each is derived from the document rather than declared beside it.
+- **`client.ts`'s projections of the first-load reads (dispatch://INFRA-6679)** —
+  `IssueResultsOptions` is `Pick<Query<"/api/v1/issues/{key}/results", "get">, …>`, the route's
+  own `results`, `check_words` and `check`. `NarrowedResults<O>` is the generated
+  `NarrowedCheckResults` with each check's `results` and `words_omitted` said per option, through
+  `OptionOf`, `ResultsUnder` and `WordsUnder`: the document leaves both optional, since the option
+  sent is what decides them, and these say which the option gives (`StandingResult`s under
+  `standing`, none under `none`, the generated `CheckResult`s with no option), as `narrowCheck` in
+  `api/results.go` writes them. `AskThreadHeadsPageWithThreads` is the generated
+  `AskThreadHeadsPage` with each row's `thread` present, as `thread=1` answers it, the refinement
+  `AskThreadPageWithThreads` is of `AskThreadPage`. None declares a field the generated types do
+  not; each narrows a generated one.
 - **`types.ts`'s `IssueCollaboratorLegionAgent`** — the generated `IssueCollaboratorAgent` with
   its `legion` entry narrowed to non-null. The two readers that keep the registry's sessions
   apart from the rest - the Collaborators tab's Legion sections and the composer's "Not running"

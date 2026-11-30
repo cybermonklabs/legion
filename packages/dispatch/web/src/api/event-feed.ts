@@ -1,4 +1,4 @@
-import { isEventType } from "@legion/contracts";
+import { type EventFeedMark, isEventType } from "@legion/contracts";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 
@@ -7,6 +7,7 @@ import {
   markPendingAskThreadInvalidation,
   markPendingAskThreadsOnIssue,
 } from "../features/inbox/ask-thread-freshness";
+import { issueProject } from "../lib/issue-key";
 
 import { markCorrectedPost } from "./corrected-post";
 import { requireEventReload } from "./event-compatibility";
@@ -19,9 +20,11 @@ import type { AuthenticatedUser, DispatchEvent } from "./types";
 
 const inboxQueryKey = inboxQuery().queryKey;
 
-export interface EventPages {
+/** A log's pages as an infinite read holds them: of whole events (`DispatchEvent`), or of each
+ *  event's marks alone (`EventFeedMark`, the feed's `fields=marks`). */
+export interface EventPages<E = DispatchEvent> {
   pageParams: unknown[];
-  pages: DispatchEvent[][];
+  pages: E[][];
 }
 
 /**
@@ -32,7 +35,10 @@ export interface EventPages {
  * the next refetch. The response is authoritative for the range it covers; the cached events
  * above its head stay in front of it. A response at or beyond the cached head replaces the page.
  */
-export function mergeEventPages(current: EventPages | undefined, incoming: EventPages): EventPages {
+export function mergeEventPages<E extends { readonly seq: number } = DispatchEvent>(
+  current: EventPages<E> | undefined,
+  incoming: EventPages<E>
+): EventPages<E> {
   const cached = current?.pages[0];
   const fetched = incoming.pages[0];
   if (cached === undefined || fetched === undefined) {
@@ -46,23 +52,63 @@ export function mergeEventPages(current: EventPages | undefined, incoming: Event
   return { ...incoming, pages: [[...newer, ...fetched], ...incoming.pages.slice(1)] };
 }
 
+/** `event`, an event of issue `issueKey`, as the feed's marks answer it
+ *  (`GET /api/v1/issues/{key}/events?fields=marks`, dispatch://INFRA-6679 K7a; `eventFeedMarks` in
+ *  `api/events.go`): its id, sequence, type, actor, owner and time, and of its payload the id of
+ *  the entry it names, where it names one by a string id. An issue's event names its project; one
+ *  this build reads without it is of the issue's project, which the issue's key begins with. */
+export function eventFeedMark(event: DispatchEvent, issueKey: string): EventFeedMark {
+  const { payload } = event;
+  const named =
+    typeof payload === "object" && payload !== null ? Reflect.get(payload, "id") : undefined;
+  return {
+    actor: event.actor,
+    artifact_id: event.artifact_id ?? null,
+    created_at: event.created_at,
+    id: event.id,
+    issue_key: issueKey,
+    project: event.project ?? issueProject(issueKey),
+    seq: event.seq,
+    type: event.type,
+    ...(typeof named === "string" ? { payload: { id: named } } : {}),
+  };
+}
+
+/** `current`, a log's pages, with `event` in front of its first page where it is newer than that
+ *  page's newest; `current` itself where the log is not held or already holds the event. */
+function withNewerEvent<E extends { readonly seq: number }>(
+  current: EventPages<E> | undefined,
+  event: E
+): EventPages<E> | undefined {
+  if (current === undefined) {
+    return current;
+  }
+  const first = current.pages[0] ?? [];
+  if (event.seq <= (first[0]?.seq ?? 0)) {
+    return current;
+  }
+  return {
+    ...current,
+    pages: [[event, ...first], ...current.pages.slice(1)],
+  };
+}
+
+/** Puts a published event in front of its issue's log (`["events", key]`, the Activity tab's and
+ *  Threads' whole log), and, cut to its marks (`eventFeedMark`), in front of the log of marks
+ *  (`["events", key, { fields: "marks" }]`, `threadEventMarksQuery`), each where it is held. */
 export function prependEventToLog(queryClient: QueryClient, event: DispatchEvent): void {
-  if (event.issue_key === null) {
+  const issueKey = event.issue_key;
+  if (issueKey === null) {
     return;
   }
-  queryClient.setQueryData<EventPages>(["events", event.issue_key], (current) => {
-    if (current === undefined) {
-      return current;
-    }
-    const first = current.pages[0] ?? [];
-    if (event.seq <= (first[0]?.seq ?? 0)) {
-      return current;
-    }
-    return {
-      ...current,
-      pages: [[event, ...first], ...current.pages.slice(1)],
-    };
-  });
+  queryClient.setQueryData<EventPages>(["events", issueKey], (current) =>
+    withNewerEvent(current, event)
+  );
+  queryClient.setQueryData<EventPages<EventFeedMark>>(
+    ["events", issueKey, { fields: "marks" }],
+    (current) =>
+      current === undefined ? current : withNewerEvent(current, eventFeedMark(event, issueKey))
+  );
 }
 
 // Leading window for a burst: a cold-start replay or a flurry of events on one issue is handed to

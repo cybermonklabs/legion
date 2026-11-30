@@ -1,10 +1,18 @@
 import {
+  type AskThreadHeads,
+  type AskThreadHeadsPage,
+  type AskThreadHeadsRow,
   type AskThreadPage,
   type AskThreadRow,
+  type AskWordsOmitted,
   AUTH_NO_IDENTITY,
   answerNotKept,
+  type CheckResult,
+  type CheckResultRow,
+  type CommentThreadHeadsPage,
   type CommentThreadPage,
   DISPATCH_LOGIN_HEADER,
+  type EventFeedMark,
   everyBuildReadsSearch,
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
@@ -14,12 +22,18 @@ import {
   IDEMPOTENCY_REPLAYED_HEADER,
   type IdempotencyLandedCode,
   type InboxThreadKind,
+  type IssueBriefDetail,
+  type IssueCoverageWordsOmitted,
+  type MessageThreadHeadsPage,
   type MessageThreadPage,
+  type NarrowedCheckBlock,
+  type NarrowedCheckResults,
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
   REFERENCE_TARGETS_MAX,
   retryNoRoute,
   type Sleep,
+  type StandingResult,
   sleep,
 } from "@legion/contracts";
 
@@ -548,13 +562,69 @@ function threadPageNotOffered(): ApiError {
 }
 
 /** The query a page read of one of an issue's three thread lists takes: the route's own, from
- *  the document, but `order`, which the read sends itself as `activity`. */
-type ThreadPageQuery<P extends PathsOf<"get">> = Omit<Query<P, "get">, "order">;
+ *  the document, but `order`, which the read sends itself as `activity`, and `replies`, which only
+ *  a read typed by the page it answers sends (`replies: "heads"`, dispatch://INFRA-6679 K7b). */
+type ThreadPageQuery<P extends PathsOf<"get">> = Omit<Query<P, "get">, "order" | "replies">;
 
 /** The ask page as `thread=1` answers it: each row carries its ask's thread, which the document
  *  leaves optional since asking for it is what makes it present (`IssueAskThreadRow`). */
 type AskThreadPageWithThreads = Omit<AskThreadPage, "threads"> & {
   threads: (AskThreadRow & IssueAskThreadRow)[] | null;
+};
+
+/** The ask page as `thread=1&replies=heads` answers it (dispatch://INFRA-6679 K7b): each row
+ *  carries its ask's thread, as `AskThreadPageWithThreads` says of the page without the option,
+ *  and each reply of a thread that joins its parent's record comes as its head
+ *  (`AskThreadHeads`). */
+type AskThreadHeadsPageWithThreads = Omit<AskThreadHeadsPage, "threads"> & {
+  threads: (AskThreadHeadsRow & { thread: AskThreadHeads })[] | null;
+};
+
+/** What `getIssueResults` takes beside the issue (dispatch://INFRA-6679 K1), read off the route's
+ *  own query: which results it answers whole (`results`), whether each check keeps its words
+ *  (`check_words`), and the one check it answers (`check`). */
+export type IssueResultsOptions = Pick<
+  Query<"/api/v1/issues/{key}/results", "get">,
+  "check" | "check_words" | "results"
+>;
+
+/** The value `options` gives option `K`, and `undefined` where it names none. */
+type OptionOf<O, K extends string> = K extends keyof O ? O[K] : undefined;
+
+/** The results each check of a narrowed results read carries under `results` (`narrowCheck` in
+ *  `api/results.go`): none at all under `none`, each one standing-only under `standing`, the drawn
+ *  one whole and each other standing-only under `drawn`, and each one whole with no `results`.
+ *  A mode the type does not tell (a union) carries what any of them may. */
+type ResultsUnder<R> = [R] extends ["none"]
+  ? { readonly results?: undefined }
+  : [R] extends ["standing"]
+    ? { readonly results: StandingResult[] }
+    : [R] extends ["drawn"]
+      ? { readonly results: CheckResultRow[] }
+      : [R] extends [undefined]
+        ? { readonly results: CheckResult[] }
+        : { readonly results?: CheckResultRow[] };
+
+/** The mark each check of a narrowed results read carries under `check_words`: `words_omitted`
+ *  under `none`, and none with no `check_words`. */
+type WordsUnder<W> = [W] extends ["none"]
+  ? { readonly words_omitted: true }
+  : [W] extends [undefined]
+    ? { readonly words_omitted?: undefined }
+    : { readonly words_omitted?: true };
+
+/** `GET /api/v1/issues/{key}/results` as it answers `O` (`NarrowedCheckResults`): each check says
+ *  which results it carries and whether it carries the mark of its words left out, which the
+ *  document leaves optional, since the option sent is what decides them. */
+export type NarrowedResults<O extends IssueResultsOptions> = Omit<
+  NarrowedCheckResults,
+  "checks"
+> & {
+  readonly checks:
+    | (Omit<NarrowedCheckBlock, "results" | "words_omitted"> &
+        ResultsUnder<OptionOf<O, "results">> &
+        WordsUnder<OptionOf<O, "check_words">>)[]
+    | null;
 };
 
 /** What every view says while Envoy's agent list refills: the server's own `ENVOY_REFILLING`
@@ -1138,7 +1208,12 @@ export class DispatchApiClient {
    *  shaped read, so the trees are part of the body the document holds. A read states a response
    *  shape of its own only where the document cannot hold it, each saying beside it what that
    *  is: `getIssueEvents` and `listIssueAskThreads`, which go through `json` with `routeUrl`, and
-   *  `getIssueReferences`, which a build older than the document answers with less. */
+   *  `getIssueReferences`, which a build older than the document answers with less. A read under a
+   *  first-load option of dispatch://INFRA-6679 (`artifacts=brief`, `results=…`, `words=none`,
+   *  `fields=marks`, `replies=heads`) goes through `json` with `routeUrl` too, typed by the answer
+   *  the document declares for that option beside the route's own (an arm marked `x-narrowed`),
+   *  which the render leaves out of the route's `200` (`packages/contracts/scripts/gen-api.ts`),
+   *  so every read that sends no option reads the type it always read. */
   private async read<P extends PathsOf<"get">>(
     pattern: P,
     params: PathParams<Op<P, "get">>,
@@ -1370,6 +1445,15 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}", { key });
   }
 
+  /** `GET /api/v1/issues/{key}?artifacts=brief` (dispatch://INFRA-6679 K2): the issue with each
+   *  artifact's newest version alone, with no authors, and `version_count`
+   *  (`IssueBriefDetail`). */
+  getIssueBrief(key: string) {
+    return this.json<IssueBriefDetail>(
+      routeUrl("/api/v1/issues/{key}", { key }, { artifacts: "brief" })
+    );
+  }
+
   /** What a reference to the issue or one of its documents shows: title, status and each
    *  document's name, kind and latest version, without the full issue read. */
   getIssueSummary(key: string) {
@@ -1397,6 +1481,18 @@ export class DispatchApiClient {
     return this.json<DispatchEvent[]>(routeUrl("/api/v1/issues/{key}/events", { key }, query));
   }
 
+  /** `GET /api/v1/issues/{key}/events?fields=marks` (dispatch://INFRA-6679 K7a): a page of the
+   *  issue's event log, `query` as `getIssueEvents` takes it, with each event's marks alone
+   *  (`EventFeedMark`): its id, sequence, type, actor, owner and time, and its payload's id. */
+  getIssueEventMarks(
+    key: string,
+    query: Omit<Query<"/api/v1/issues/{key}/events", "get">, "fields"> = {}
+  ) {
+    return this.json<EventFeedMark[]>(
+      routeUrl("/api/v1/issues/{key}/events", { key }, { ...query, fields: "marks" })
+    );
+  }
+
   /** `GET /api/v1/issues/{key}/results`: the checks of the issue's Verification document in
    *  document order, each with the commits and branches its results are compared with, whether a
    *  pass of it stands, and every result recorded against it from any issue, newest first, each
@@ -1405,11 +1501,28 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/results", { key });
   }
 
+  /** `GET /api/v1/issues/{key}/results` under `options` (dispatch://INFRA-6679 K1,
+   *  `IssueResultsOptions`): `NarrowedCheckResults`, each check saying which results and which
+   *  marks it carries (`NarrowedResults`). */
+  getNarrowedIssueResults<O extends IssueResultsOptions>(key: string, options: O) {
+    return this.json<NarrowedResults<O>>(
+      routeUrl("/api/v1/issues/{key}/results", { key }, options)
+    );
+  }
+
   /** `GET /api/v1/issues/{key}/coverage`: what each requirement of the issue's spec lacks. The
    *  server decides the gaps - a requirement with no plan task is no gap until the issue has a
    *  plan document - so a reader draws its answer rather than judging again. */
   getIssueCoverage(key: string) {
     return this.read("/api/v1/issues/{key}/coverage", { key });
+  }
+
+  /** `GET /api/v1/issues/{key}/coverage?words=none` (dispatch://INFRA-6679 K8): the coverage with
+   *  each requirement's words left out and marked so (`IssueCoverageWordsOmitted`). */
+  getIssueCoverageWithoutWords(key: string) {
+    return this.json<IssueCoverageWordsOmitted>(
+      routeUrl("/api/v1/issues/{key}/coverage", { key }, { words: "none" })
+    );
   }
 
   /** `GET /api/v1/priorities`: every live priority in rank order, each with the work that
@@ -1465,8 +1578,11 @@ export class DispatchApiClient {
     return this.put("/api/v1/asks/{id}/asked-of", { id }, { asked_of: askedOf }, bounds);
   }
 
-  listAgents() {
-    return this.read("/api/v1/agents", {});
+  /** `GET /api/v1/agents`: the registry's sessions. With `query` (dispatch://INFRA-6679 K4), the
+   *  rows of the sessions `id` names and of the sessions holding a role `role` names alone, 1 to
+   *  `KNOWN_SESSIONS_MAX` values in all; with none, every session. */
+  listAgents(query?: Pick<Query<"/api/v1/agents", "get">, "id" | "role">) {
+    return this.read("/api/v1/agents", {}, query);
   }
 
   /** `GET /api/v1/agents/known`: which of `sessions` Dispatch holds any record of - listed in its
@@ -1492,6 +1608,15 @@ export class DispatchApiClient {
     const answer = await this.read("/api/v1/issues/{key}/asks", { key }, { state });
     // The route pages only under `order=activity`, never sent here; a page reads as its rows.
     return Array.isArray(answer) ? answer : (answer.threads ?? []);
+  }
+
+  /** `GET /api/v1/issues/{key}/asks?words=none` (dispatch://INFRA-6679 K8): the asks of
+   *  `listIssueAsks` without their words, each with its kind, state, block and the marks of its
+   *  answer, its options and its resolution alone (`AskWordsOmitted`). */
+  listIssueAsksWithoutWords(key: string, state: "all" | "open" | "answered" = "all") {
+    return this.json<AskWordsOmitted[]>(
+      routeUrl("/api/v1/issues/{key}/asks", { key }, { state, words: "none" })
+    );
   }
 
   /** `GET /api/v1/issues/{key}/asks?thread=1`: the same rows carrying each ask's thread. The
@@ -1530,6 +1655,34 @@ export class DispatchApiClient {
       { key },
       { ...query, order: "activity" }
     );
+    if (Array.isArray(answer)) throw threadPageNotOffered();
+    return answer;
+  }
+
+  /** `GET /api/v1/issues/{key}/asks?thread=1&order=activity&replies=heads`
+   *  (dispatch://INFRA-6679 K7b): the page `listAskThreads` reads under `thread: "1"`, `query` as
+   *  it takes it, with each reply of a thread that joins its parent's record as its head. */
+  listAskThreadHeads(
+    key: string,
+    query: Omit<ThreadPageQuery<"/api/v1/issues/{key}/asks">, "thread"> = {}
+  ) {
+    return this.threadHeadsPage<AskThreadHeadsPageWithThreads>(
+      routeUrl(
+        "/api/v1/issues/{key}/asks",
+        { key },
+        { ...query, thread: "1", order: "activity", replies: "heads" }
+      )
+    );
+  }
+
+  /** One page of an issue's ask, comment or message threads under `replies=heads`
+   *  (dispatch://INFRA-6679 K7b), read from `url`, the route's page read with the option after
+   *  its `order=activity`, and answered by `P`, the page the document declares for the option
+   *  (`AskThreadHeadsPage`, `CommentThreadHeadsPage`, `MessageThreadHeadsPage`), in which each
+   *  reply of a thread that joins its parent's record comes as its head. A build that answers the
+   *  bare list rejects, as each page read does (`threadPageNotOffered`). */
+  private async threadHeadsPage<P extends object>(url: string): Promise<P> {
+    const answer = await this.json<P | unknown[]>(url);
     if (Array.isArray(answer)) throw threadPageNotOffered();
     return answer;
   }
@@ -1621,6 +1774,22 @@ export class DispatchApiClient {
     );
     if (Array.isArray(answer)) throw threadPageNotOffered();
     return answer;
+  }
+
+  /** `GET /api/v1/issues/{key}/comments?order=activity&replies=heads` (dispatch://INFRA-6679
+   *  K7b): the page `listCommentThreads` reads, `query` as it takes it, with each reply that joins
+   *  its parent's record as its head (`CommentThreadHeadsPage`). */
+  listCommentThreadHeads(
+    key: string,
+    query: ThreadPageQuery<"/api/v1/issues/{key}/comments"> = {}
+  ) {
+    return this.threadHeadsPage<CommentThreadHeadsPage>(
+      routeUrl(
+        "/api/v1/issues/{key}/comments",
+        { key },
+        { ...query, order: "activity", replies: "heads" }
+      )
+    );
   }
 
   createComment(
@@ -1727,9 +1896,14 @@ export class DispatchApiClient {
   }
 
   /** `GET /api/v1/issues/{key}/messages`: every root message of the issue, oldest first, each
-   *  with its deliveries and its replies. */
-  async listIssueMessages(key: string): Promise<MessageRead[]> {
-    const answer = await this.read("/api/v1/issues/{key}/messages", { key });
+   *  with its deliveries and its replies. Under `outline: "true"` (dispatch://INFRA-6679 K3), the
+   *  threads an issue's outline draws alone, in the same shape: each thread with an entry a person
+   *  wrote whose root the issue project's Legion daemon did not write. */
+  async listIssueMessages(
+    key: string,
+    query?: { readonly outline: "true" }
+  ): Promise<MessageRead[]> {
+    const answer = await this.read("/api/v1/issues/{key}/messages", { key }, query);
     // The route pages only under `order=activity`, never sent here; a page reads as its rows.
     return Array.isArray(answer) ? answer : (answer.threads ?? []);
   }
@@ -1749,6 +1923,22 @@ export class DispatchApiClient {
     );
     if (Array.isArray(answer)) throw threadPageNotOffered();
     return answer;
+  }
+
+  /** `GET /api/v1/issues/{key}/messages?order=activity&replies=heads` (dispatch://INFRA-6679
+   *  K7b): the page `listMessageThreads` reads, `query` as it takes it, with each reply that joins
+   *  its parent's record as its head (`MessageThreadHeadsPage`). */
+  listMessageThreadHeads(
+    key: string,
+    query: ThreadPageQuery<"/api/v1/issues/{key}/messages"> = {}
+  ) {
+    return this.threadHeadsPage<MessageThreadHeadsPage>(
+      routeUrl(
+        "/api/v1/issues/{key}/messages",
+        { key },
+        { ...query, order: "activity", replies: "heads" }
+      )
+    );
   }
 
   /** `GET /api/v1/issues/{key}/handoffs`: every phase handoff of the issue, newest first, without

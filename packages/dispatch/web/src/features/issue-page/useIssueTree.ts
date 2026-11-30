@@ -220,6 +220,17 @@ export const issueAsksQuery = (key: string) =>
     queryFn: () => api.listIssueAsks(key, "all"),
   });
 
+/** The issue's asks without their words (`listIssueAsksWithoutWords` with `all`,
+ *  dispatch://INFRA-6679 K8): each ask's kind, state, block and the marks of its answer and its
+ *  options, which a view row's counts read. Beneath the whole read's key, so every rule that
+ *  refreshes `["asks", key]` refreshes it, and never that key, so no reader of the whole read
+ *  draws an answer without words. */
+export const issueAsksWithoutWordsQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["asks", key, { words: "none" }],
+    queryFn: () => api.listIssueAsksWithoutWords(key, "all"),
+  });
+
 /** The issue's comments as the tree reads them (`listComments`), under the key the feed's rules
  *  refresh (`["comments", key]`); a view of the same read takes its key from here. */
 export const issueCommentsQuery = (key: string) =>
@@ -234,6 +245,17 @@ export const issueMessagesQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue-messages", key],
     queryFn: () => api.listIssueMessages(key),
+  });
+
+/** The threads the outline draws (`listIssueMessages` with `outline: "true"`,
+ *  dispatch://INFRA-6679 K3): those a person wrote in whose root the project's Legion daemon did
+ *  not write, in the whole read's shape. Beneath the whole read's key, so every message event that
+ *  refreshes `["issue-messages", key]` refreshes it, and never that key, so a reader of every
+ *  message never draws this one's fewer threads. */
+export const issueMessagesOutlineQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["issue-messages", key, { outline: true }],
+    queryFn: () => api.listIssueMessages(key, { outline: "true" }),
   });
 
 /**

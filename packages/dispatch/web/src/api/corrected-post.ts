@@ -1,7 +1,15 @@
 import type {
+  AskThreadHeadsPage,
   AskThreadPage,
   AskThreadRow,
+  CommentHead,
+  CommentReplyRow,
+  CommentThreadHeadsPage,
   CommentThreadPage,
+  IssueBriefDetail,
+  MessageHead,
+  MessageReplyRow,
+  MessageThreadHeadsPage,
   MessageThreadPage,
 } from "@legion/contracts";
 import {
@@ -143,8 +151,18 @@ export const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
   /** An issue's comments, or a document's on it (`["comments", key, …]`). */
   comments: ofKind("comment", markedComments),
   /** An issue's event log (`["events", key]`, pages), its unread line and head, and the margin's
-   *  pinned events: each event of the post's own that carries its body. */
-  events: (answer, post) => {
+   *  pinned events: each event of the post's own that carries its body. The feed's marks
+   *  (`["events", key, …, { fields: "marks" }]`, dispatch://INFRA-6679 K7a) carry no body and no
+   *  mark of a post, as the server's read of them gives them, and are written nothing. */
+  events: (answer, post, queryKey) => {
+    const options = queryKey.at(-1);
+    if (
+      typeof options === "object" &&
+      options !== null &&
+      Reflect.get(options, "fields") === "marks"
+    ) {
+      return undefined;
+    }
     const marked = (event: DispatchEvent) => markedEvent(event, post);
     return isPages<DispatchEvent[]>(answer)
       ? markedPages(answer, (page) => markEach(page, marked))
@@ -152,16 +170,22 @@ export const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
   },
   /** The Inbox's ask rows (`inboxQuery`, `["inbox", project]`), each with its thread. */
   inbox: ofKind("comment", markedAskRows),
-  /** An issue's details (`["issue", key]`): the name of each version of each of its documents.
-   *  Its references read (`["issue", key, "references"]`, the Artifacts tab's): each row of
-   *  `links` and `linked_from` whose node is the post or a block of it, which the row names by the
-   *  head of its words. The other reads under it (coverage, results, collaborators and steps)
-   *  hold no comment or message. */
+  /** An issue's details (`["issue", key]`), and its brief read (`["issue", key, "brief"]`,
+   *  dispatch://INFRA-6679 K2): the name of each version of each of its documents it lists. Its
+   *  references read (`["issue", key, "references"]`, the Artifacts tab's): each row of `links`
+   *  and `linked_from` whose node is the post or a block of it, which the row names by the head of
+   *  its words. The other reads under it (coverage, results, collaborators and steps) hold no
+   *  comment or message. */
   issue: (answer, post, queryKey) => {
     if (queryKey.length === 2) {
       return post.renamedVersion === undefined
         ? undefined
         : renamedVersionInIssue(answer as IssueDetails, post);
+    }
+    if (queryKey.length === 3 && queryKey[2] === "brief") {
+      return post.renamedVersion === undefined
+        ? undefined
+        : renamedVersionInIssue(answer as IssueBriefDetail, post);
     }
     return queryKey[2] === "references"
       ? markedIssueReferences(answer as IssueReferencesAnswer, post)
@@ -213,29 +237,49 @@ export const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
  * pages of such a read, each `{ threads, before, remaining }`: each thread's root and replies, or
  * the replies of an ask's thread, with the quote a reply holds of a block of the post, as the
  * family's writer writes a row of its flat list; every other field of a thread and of a page,
- * `last_activity_at` among them, stays as it was. Every other answer of the family is written by
- * the family's own writer, as before (`familyWrite`).
+ * `last_activity_at` among them, stays as it was. A page read under `replies=heads`
+ * (dispatch://INFRA-6679 K7b, `readsHeads`) holds a reply that joins its parent's record as its
+ * head, which only the post's own delete writes (`markedCommentReply`). Every other answer of the
+ * family is written by the family's own writer, as before (`familyWrite`).
  */
 const THREADS_PAGE_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
-  /** Threads' ask pages (`askThreadsQuery`, `["asks", key, "threads", …]`). */
+  /** Threads' ask pages (`askThreadsQuery`, `askThreadHeadsQuery`, `["asks", key, "threads", …]`). */
   asks: ofKind("comment", (answer, post, queryKey) =>
-    isPages<AskThreadPage>(answer)
-      ? markedPages(answer, (page) => markedAskThreadPage(page, post))
-      : CORRECTED_POST_FAMILIES.asks(answer, post, queryKey)
+    readsHeads(queryKey) && isPages<AskThreadHeadsPage>(answer)
+      ? markedPages(answer, (page) => markedAskThreadHeadsPage(page, post))
+      : isPages<AskThreadPage>(answer)
+        ? markedPages(answer, (page) => markedAskThreadPage(page, post))
+        : CORRECTED_POST_FAMILIES.asks(answer, post, queryKey)
   ),
-  /** Threads' comment pages (`commentThreadsQuery`, `["comments", key, "threads", …]`). */
+  /** Threads' comment pages (`commentThreadsQuery`, `commentThreadHeadsQuery`,
+   *  `["comments", key, "threads", …]`). */
   comments: ofKind("comment", (answer, post, queryKey) =>
-    isPages<CommentThreadPage>(answer)
-      ? markedPages(answer, (page) => markedCommentThreadPage(page, post))
-      : CORRECTED_POST_FAMILIES.comments(answer, post, queryKey)
+    readsHeads(queryKey) && isPages<CommentThreadHeadsPage>(answer)
+      ? markedPages(answer, (page) => markedCommentThreadHeadsPage(page, post))
+      : isPages<CommentThreadPage>(answer)
+        ? markedPages(answer, (page) => markedCommentThreadPage(page, post))
+        : CORRECTED_POST_FAMILIES.comments(answer, post, queryKey)
   ),
-  /** Threads' message pages (`messageThreadsQuery`, `["issue-messages", key, "threads", …]`). */
+  /** Threads' message pages (`messageThreadsQuery`, `messageThreadHeadsQuery`,
+   *  `["issue-messages", key, "threads", …]`). */
   "issue-messages": ofKind("message", (answer, post, queryKey) =>
-    isPages<MessageThreadPage>(answer)
-      ? markedPages(answer, (page) => markedMessageThreadPage(page, post))
-      : CORRECTED_POST_FAMILIES["issue-messages"](answer, post, queryKey)
+    readsHeads(queryKey) && isPages<MessageThreadHeadsPage>(answer)
+      ? markedPages(answer, (page) => markedMessageThreadHeadsPage(page, post))
+      : isPages<MessageThreadPage>(answer)
+        ? markedPages(answer, (page) => markedMessageThreadPage(page, post))
+        : CORRECTED_POST_FAMILIES["issue-messages"](answer, post, queryKey)
   ),
 };
+
+/** Whether `queryKey` is a Threads page read under `replies=heads` (dispatch://INFRA-6679 K7b:
+ *  `commentThreadHeadsQuery`, `messageThreadHeadsQuery`, `askThreadHeadsQuery`), whose replies
+ *  that join their parent's record come as their heads. */
+function readsHeads(queryKey: QueryKey): boolean {
+  const options = queryKey[3];
+  return (
+    typeof options === "object" && options !== null && Reflect.get(options, "replies") === "heads"
+  );
+}
 
 /**
  * Every query family of `CORRECTED_POST_FAMILIES` whose read Dispatch can refuse with a list of
@@ -339,6 +383,8 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
  *   with no text, as a read of the reply answers it;
  * - each of those in a thread of Threads' pages (`THREADS_PAGE_FAMILIES`): the thread's root, its
  *   replies, or the replies of an ask's thread, with the quotes they hold of a block of the post;
+ *   in a page under `replies=heads` (dispatch://INFRA-6679 K7b) a reply that came as its head
+ *   carries no words, quote or edit's time, and takes the delete's `deleted_at` alone;
  * - each event of the post's own that carries its body, in an issue's log and the margin's pinned
  *   events: no `body`, `body_truncated`, `suggestion` or body tree, and the anchor quote the
  *   delete emptied, as the server's read of the event log gives it (`attachPostMarks` in
@@ -366,9 +412,10 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
  * - the name of the document version a comment's accepted suggestion had named after the
  *   comment's body, where the delete renamed it (`renamed_version`): that version's `summary`, in
  *   the document's own read (`["artifact", id]`), a project document's read by its slug
- *   (`["artifact-ref", …]`) and the issue's details (`["issue", key]`), each of which lists the
- *   document's versions, and in each read of that version alone (`["artifact", id, "version", n]`,
- *   `["artifact", id, n]`).
+ *   (`["artifact-ref", …]`), the issue's details (`["issue", key]`) and its brief read
+ *   (`["issue", key, "brief"]`, which lists each document's newest version alone), each of which
+ *   lists the document's versions, and in each read of that version alone
+ *   (`["artifact", id, "version", n]`, `["artifact", id, n]`).
  *
  * An edit writes its time (`edited_at`) on each of those copies that carries one, unless the copy
  * carries a later edit's already (`editedAfter`), and nothing else: an edit event's body can be
@@ -820,19 +867,21 @@ function markEach<T>(
     : undefined;
 }
 
-/** A document read - the document's own, or one of an issue's documents - with the version a
- *  comment's delete renamed (`post.renamedVersion`) given the name the delete gave it; undefined
- *  for another document, one that lists no such version or lists it so named already, and every
- *  other correction. */
-function withRenamedVersion<D extends Pick<Artifact, "id" | "versions">>(
-  document: D,
-  post: CorrectedPost
-): D | undefined {
+/** A document read - the document's own, or one of an issue's documents, whole or brief - with the
+ *  version a comment's delete renamed (`post.renamedVersion`) given the name the delete gave it;
+ *  undefined for another document, one that lists no such version or lists it so named already,
+ *  and every other correction. */
+function withRenamedVersion<
+  D extends {
+    readonly id: string;
+    readonly versions: readonly Pick<Version, "number" | "summary">[] | null;
+  },
+>(document: D, post: CorrectedPost): D | undefined {
   const renamed = post.renamedVersion;
   if (renamed === undefined || document.id !== renamed.artifact_id) {
     return undefined;
   }
-  const versions = markEach<Version>(document.versions, (version) =>
+  const versions = markEach(document.versions, (version) =>
     version.number === renamed.number && version.summary !== renamed.summary
       ? { ...version, summary: renamed.summary }
       : undefined
@@ -840,10 +889,16 @@ function withRenamedVersion<D extends Pick<Artifact, "id" | "versions">>(
   return versions === undefined ? undefined : { ...document, versions };
 }
 
-/** An issue's details with the version a comment's delete renamed given its new name, among the
- *  issue's documents; undefined where the issue lists no such version or it is so named already. */
-function renamedVersionInIssue(issue: IssueDetails, post: CorrectedPost): IssueDetails | undefined {
-  const artifacts = markEach(issue.artifacts, (artifact) => withRenamedVersion(artifact, post));
+/** An issue's details, or its brief read (`["issue", key, "brief"]`, dispatch://INFRA-6679 K2,
+ *  which lists each document's newest version alone), with the version a comment's delete renamed
+ *  given its new name, among the issue's documents; undefined where the issue lists no such
+ *  version or it is so named already. */
+function renamedVersionInIssue<
+  I extends Pick<IssueDetails, "artifacts"> | Pick<IssueBriefDetail, "artifacts">,
+>(issue: I, post: CorrectedPost): I | undefined {
+  const artifacts = markEach<NonNullable<I["artifacts"]>[number]>(issue.artifacts, (artifact) =>
+    withRenamedVersion(artifact, post)
+  );
   return artifacts === undefined ? undefined : { ...issue, artifacts };
 }
 
@@ -1093,6 +1148,96 @@ function markedMessageThreadPage(
   const threads = markEach(page.threads, (thread) => {
     const read = markedMessageRead(thread, post);
     return read === undefined ? undefined : { ...thread, ...read };
+  });
+  return threads === undefined ? undefined : { ...page, threads };
+}
+
+/** Whether `reply`, a reply of a thread page under `replies=heads` (dispatch://INFRA-6679 K7b),
+ *  came as its head (`words_omitted`) rather than whole. */
+function isHead(reply: CommentReplyRow | MessageReplyRow): reply is CommentHead | MessageHead {
+  return "words_omitted" in reply && reply.words_omitted === true;
+}
+
+/** A reply of a comment or an ask thread under `replies=heads` once `post`, a comment, is
+ *  corrected: kept whole, as a read's reply is written (`markedComment`); come as its head, which
+ *  carries no words, no quote and no edit's time, the post's own delete alone, its `deleted_at`,
+ *  as the server answers the head of a deleted reply (`commentHeadOf` in
+ *  `api/narrowed_reads.go`). Undefined where it holds no copy of the post. */
+function markedCommentReply(
+  reply: CommentReplyRow,
+  post: CorrectedPost
+): CommentReplyRow | undefined {
+  if (!isHead(reply)) {
+    return markedComment(reply, post);
+  }
+  return reply.id === post.id && post.mark.kind === "deleted"
+    ? { ...reply, deleted_at: post.mark.deletion.at }
+    : undefined;
+}
+
+/** A reply of a message thread under `replies=heads` once `post`, a message, is corrected, as
+ *  `markedCommentReply` writes a comment thread's (`messageHead` in `api/narrowed_reads.go`). */
+function markedMessageReply(
+  reply: MessageReplyRow,
+  post: CorrectedPost
+): MessageReplyRow | undefined {
+  if (!isHead(reply)) {
+    return markedMessage(reply, post);
+  }
+  return reply.id === post.id && post.mark.kind === "deleted"
+    ? { ...reply, deleted_at: post.mark.deletion.at }
+    : undefined;
+}
+
+/** One page of Threads' comment threads under `replies=heads` (`commentThreadHeadsQuery`) once
+ *  `post` is corrected: each thread's root, as a read's is written (`markedComment`), and each
+ *  reply, whole or its head (`markedCommentReply`), with its `last_activity_at` as it was;
+ *  undefined where no thread holds a copy of the post. */
+function markedCommentThreadHeadsPage(
+  page: CommentThreadHeadsPage,
+  post: CorrectedPost
+): CommentThreadHeadsPage | undefined {
+  const threads = markEach(page.threads, (thread) => {
+    const comment = markedComment(thread.comment, post);
+    const replies = markEach(thread.replies, (reply) => markedCommentReply(reply, post));
+    return comment === undefined && replies === undefined
+      ? undefined
+      : { ...thread, comment: comment ?? thread.comment, replies: replies ?? thread.replies };
+  });
+  return threads === undefined ? undefined : { ...page, threads };
+}
+
+/** One page of Threads' message threads under `replies=heads` (`messageThreadHeadsQuery`) once
+ *  `post` is corrected, as `markedCommentThreadHeadsPage` writes a page of comment threads. */
+function markedMessageThreadHeadsPage(
+  page: MessageThreadHeadsPage,
+  post: CorrectedPost
+): MessageThreadHeadsPage | undefined {
+  const threads = markEach(page.threads, (thread) => {
+    const message = markedMessage(thread.message, post);
+    const replies = markEach(thread.replies, (reply) => markedMessageReply(reply, post));
+    return message === undefined && replies === undefined
+      ? undefined
+      : { ...thread, message: message ?? thread.message, replies: replies ?? thread.replies };
+  });
+  return threads === undefined ? undefined : { ...page, threads };
+}
+
+/** One page of Threads' asks under `replies=heads` (`askThreadHeadsQuery`) once `post`, a
+ *  comment, is corrected: the replies of each ask's thread, whole or their heads
+ *  (`markedCommentReply`); undefined where no thread holds a copy of the post. */
+function markedAskThreadHeadsPage(
+  page: AskThreadHeadsPage,
+  post: CorrectedPost
+): AskThreadHeadsPage | undefined {
+  const threads = markEach(page.threads, (row) => {
+    const replies =
+      row.thread === undefined
+        ? undefined
+        : markEach(row.thread.replies, (reply) => markedCommentReply(reply, post));
+    return row.thread === undefined || replies === undefined
+      ? undefined
+      : { ...row, thread: { ...row.thread, replies } };
   });
   return threads === undefined ? undefined : { ...page, threads };
 }

@@ -62,6 +62,21 @@ export const agentsQuery = () =>
     staleTime: 10_000,
   });
 
+/** The registry's rows of the sessions `ids` names and of the sessions holding a role `roles`
+ *  names (`GET /api/v1/agents?id=&role=`, dispatch://INFRA-6679 K4), which a page that names a few
+ *  sessions reads in place of the whole list. Each set is keyed sorted and once, so two readers
+ *  naming the same sessions and roles share one read. Beneath the whole list's key, so a refresh of
+ *  the list by its prefix reaches it, and never that key, so no reader of the whole list draws
+ *  these few rows as all of them. */
+export const namedAgentsQuery = (ids: readonly string[], roles: readonly string[]) => {
+  const named = { ids: [...new Set(ids)].sort(), roles: [...new Set(roles)].sort() };
+  return queryOptions({
+    queryKey: ["agents", named],
+    queryFn: () => api.listAgents({ id: named.ids, role: named.roles }),
+    staleTime: 10_000,
+  });
+};
+
 interface RegistryLookup {
   readonly byId: ReadonlyMap<string, Agent>;
   readonly titles: ReadonlyMap<string, string>;

@@ -1,3 +1,4 @@
+import type { IssueBriefDetail } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 
 import type { Artifact, ArtifactWithTrees, DocumentRole, Issue, IssueDetails } from "./types";
@@ -63,7 +64,8 @@ export function artifactAtAddress<T extends Pick<Artifact, "kind" | "name" | "sl
  * the `Issue` fields, so they are merged over the details-only fields until the next full fetch.
  * `route_status` is one of those, judged for the route the details were read with: a new route
  * clears it, its holder and its reason rather than wear the old route's, and the issue's own
- * event refetches them.
+ * event refetches them. The issue's brief read (`issueBriefQuery`, dispatch://INFRA-6679 K2) takes
+ * the same merge and stays brief: its artifacts are its own, whatever the response carries.
  */
 export function mergeIssue(queryClient: QueryClient, next: Issue): void {
   queryClient.setQueryData<IssueDetails>(["issue", next.key], (current) => {
@@ -75,6 +77,16 @@ export function mergeIssue(queryClient: QueryClient, next: Issue): void {
         ? {}
         : { route_status: null, route_holder: null, route_status_reason: null };
     return { ...current, ...next, ...reach };
+  });
+  queryClient.setQueryData<IssueBriefDetail>(["issue", next.key, "brief"], (current) => {
+    if (current === undefined) {
+      return undefined;
+    }
+    const reach =
+      current.route === next.route
+        ? {}
+        : { route_status: null, route_holder: null, route_status_reason: null };
+    return { ...current, ...next, ...reach, artifacts: current.artifacts };
   });
 }
 
