@@ -106,15 +106,12 @@ func checkRepositoryResponseAt(status int, header http.Header, body []byte, repo
 // "ahead" and "diverged" both mean the branch does not contain sha.
 //
 // This request asks for page 2 with one commit per page and decodes only status.
-// [GitHub's compare documentation] says the list of changed files appears only on page 1.
-// In a 2026-11-30 measurement, page 1 returned 1,218,135 bytes with 300 files, exceeding
-// the 1 MiB limit. Page 2 returned 15,363 bytes with no files and the same "ahead" status.
-// Page 2 also matched page 1's "identical" and "behind" statuses in three other comparisons.
+// [GitHub's compare documentation] says the list of changed files appears only on page 1: up
+// to 300 files with their patches, which can put page 1 over the client's 1 MiB limit, while
+// every page carries status.
 //
-// A 403 or 404 that is not a rate limit returns ErrRepositoryUnreadable. The results read
-// treats it as unknown for the default branch and "not on it" for an after-merge check's
-// base branch. GitHub also returns 404 for a missing commit, so a 404 does not prove that
-// the branch lacks the commit.
+// A 403 or 404 that is not a rate limit returns ErrRepositoryUnreadable. GitHub also returns
+// 404 for a missing commit, so a 404 does not prove that the branch lacks the commit.
 //
 // [GitHub's compare documentation]: https://docs.github.com/en/rest/commits/commits#compare-two-commits
 func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch, sha string) (bool, error) {
