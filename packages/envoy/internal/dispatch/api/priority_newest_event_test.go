@@ -74,18 +74,9 @@ const mainNewestEventWalk = `members_spread as (
 // issues. It is derived from main's rather than written out, so the read's walk differs from
 // main's in that step alone, and the buffers the plan test holds the read's walk to, main's
 // walk's, are a bound on the same walk over the same rows. The plan test requires this text of
-// priorityReadQuery before it reads anything of the walk's plan, as it required main's text
-// while the read ran it.
+// priorityReadQuery before it reads anything of the walk's plan.
 var priorityReadWalk = strings.Replace(mainNewestEventWalk,
 	"join issues c on c.parent_key = m.key", "join "+priorityMemberChildrenTerm+" c on c.parent_key = m.key", 1)
-
-// priorityMemberChildrenRead is the children term the read's walk steps through, frozen letter
-// for letter: one read of issues, materialized, of the (parent, child) pair of every issue that
-// has a parent. The plan test requires this text of priorityReadQuery too, so the one read of
-// issues it holds the walk to is a read this term makes.
-const priorityMemberChildrenRead = `member_children as materialized (
-		select parent_key collate "C" as parent_key, key from issues where parent_key is not null
-	)`
 
 // newestEventIndex is the unique (issue_key, seq) of events: the one index the newest event under
 // a priority reads, once for each member issue.

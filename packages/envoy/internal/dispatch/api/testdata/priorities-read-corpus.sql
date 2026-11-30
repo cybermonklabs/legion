@@ -3,8 +3,8 @@
 -- it on one connection, after it has written the projects and the first issue of each, and holds
 -- what it wrote to its counts.
 --
--- Every count below was read from production. The shape the architect named is held exactly;
--- what this file could not reach is named at the end of this comment. Each
+-- Every count below was read from production. This shape is held exactly; what this file could
+-- not reach is named at the end of this comment. Each
 -- row has the shape its writer stores: prioritystore's Create and Advance for the priorities and
 -- the advances tuples, events.Broker's append for the events of the issues, and the ask writer's
 -- row for the open asks. No value is random: what is drawn is drawn by the md5 of a fixed text.
@@ -257,13 +257,12 @@ with written as (
   select t.id, t.parent, t.stated, t.part from corpus_tree t
   union all
   select (select max(id) from corpus_tree) + n, null, null, 'unadvanced'
-  from corpus_counts c
-  cross join lateral generate_series(1, (select sum(n) from corpus_shares where part = 'unadvanced')) n
+  from generate_series(1, (select sum(n) from corpus_shares where part = 'unadvanced')) n
 ), placed as (
   select w.*, row_number() over (partition by w.part order by md5('priorities-read-corpus status/' || w.id)) as place
   from written w
 )
-select p.id, p.parent, p.stated, p.part,
+select p.id, p.parent, p.part,
        (select drawn.status
         from (select s.status, sum(s.n) over (order by s.turn) as reach
               from corpus_shares s where s.part = p.part) drawn
@@ -629,8 +628,9 @@ order by i.updated_at, i.key;
 -- vector carries the issue's primary document (20261105145242's issue_search_vector), which is
 -- what makes it kilobytes wide; here each width is a vector of its own, built from lexemes drawn
 -- by md5 so that no two lexemes of one vector share a prefix and nothing of it compresses, with
--- the positions that give it production's bytes: about 6.3 KB for the vector 11,871 issues hold,
--- 156 KB for the 20 widest, and a few hundred bytes for the rest, which stay in the row.
+-- the positions that give the table production's bytes: about 6.5 KB for the vector 11,871
+-- issues hold, 156 KB for the 20 widest, and a few hundred bytes for the rest, which stay in
+-- the row.
 create temp table corpus_vectors as
 select v.class, (
   select string_agg(substr(md5('priorities-read-corpus lexeme/' || n), 1, 10) || ':' ||

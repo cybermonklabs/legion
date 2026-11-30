@@ -95,9 +95,8 @@ func TestThePrioritiesReadKeepsItsPlansWithAProjectNamed(t *testing.T) {
 // read's statement (priorityReadQuery) takes, main's walk with its step taken through the
 // children term (priorityReadWalk) seeded from the relations the statement reads itself, on the
 // corpus of production's counts (seedPrioritiesReadCorpus), with no project named and with the
-// largest project named (the corpus's readCorpusLargestProject), under the generic plan a
-// prepared statement settles on and under the plan made for its values, each run at the planner's
-// default settings:
+// largest project named, under the generic plan a prepared statement settles on and under the
+// plan made for its values, each run at the planner's default settings:
 //
 //   - one read of issues for the walk, which runs once (requireWalkReadsIssuesOnce): the walk
 //     steps through the children term (priorityMemberChildrenCTE), which is where it reads
@@ -140,9 +139,6 @@ func TestThePrioritiesReadWalksIssuesOnceOnTheCorpus(t *testing.T) {
 	if !strings.Contains(priorityReadQuery, priorityReadWalk) {
 		t.Fatalf("the priorities read's statement does not carry its walk as priorityReadWalk freezes it, so the walk holds hold no text the read runs")
 	}
-	if !strings.Contains(priorityReadQuery, priorityMemberChildrenRead) {
-		t.Fatalf("the priorities read's statement does not carry the children term as priorityMemberChildrenRead freezes it, so the walk's one read of issues is no read the statement makes")
-	}
 	corpus := seedPrioritiesReadCorpus(t)
 	t.Log(corpus.census)
 	corpus.census.hold(t)
@@ -156,6 +152,7 @@ func TestThePrioritiesReadWalksIssuesOnceOnTheCorpus(t *testing.T) {
 	}
 	defer connection.Release()
 
+	project := readCorpusLargestProjects(t, corpus.database, 1)[0]
 	probedQuery := priorityMemberIssueProbedQuery(t)
 	const mains, statement, keyed, probed = 0, 1, 2, 3
 	for scopeNumber, scope := range []struct {
@@ -163,7 +160,7 @@ func TestThePrioritiesReadWalksIssuesOnceOnTheCorpus(t *testing.T) {
 		projects []string
 	}{
 		{"no project named", []string{}},
-		{"project " + readCorpusLargestProject + " named", []string{readCorpusLargestProject}},
+		{"project " + project + " named", []string{project}},
 	} {
 		seeded := []any{seedKeys, seedIDs, scope.projects}
 		texts := []struct {

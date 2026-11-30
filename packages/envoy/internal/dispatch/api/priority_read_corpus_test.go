@@ -48,12 +48,6 @@ var readCorpusProjects = []string{
 
 var readCorpusEmptyProjects = []string{"PRDX", "PRDY"}
 
-// readCorpusLargestProject is the first of them, which holds 6,796 of the 15,771 issues, the 43%
-// production's largest project holds: the file gives the projects their issues in the order the
-// caller writes them, largest first. It is the project the readings name
-// (readCorpusLargestProjects answers it from the rows).
-var readCorpusLargestProject = readCorpusProjects[0]
-
 // The counts R1 names, as production answered them, which the corpus prints in its first line
 // and is held to before anything is read over it (readCorpusCensus.hold).
 const (
@@ -82,10 +76,9 @@ const (
 	readCorpusEventsMost   = 500
 	// What the issues cost to read, which is what the planner sizes every plan over them from.
 	// Production holds 3,512 heap pages for 15,802 rows, 13,379 TOAST pages and rows of 7,133
-	// bytes (pg_column_size); the corpus holds 3,401, 12,265 and 5,884 for its 15,771, the same
-	// count in a build Job and in a pod on PostgreSQL 18.7. Each is held as a floor:
-	// which page a row lands on is the server's to decide, and a corpus narrower than this is one
-	// whose plans are not production's.
+	// bytes (pg_column_size); the corpus holds 3,401, 12,265 and 5,884 for its 15,771. Each is
+	// held as a floor: which page a row lands on is the server's to decide, and a corpus
+	// narrower than this is one whose plans are not production's.
 	readCorpusHeapPagesLeast  = 3200
 	readCorpusToastPagesLeast = 11000
 	readCorpusRowBytesLeast   = 5000

@@ -108,19 +108,19 @@ const (
 // values, which sizes the walk from the relations of the live priorities and hashes issues once
 // for it; under the generic plan it is not. The generic plan cannot know that $1 holds every live
 // priority id: it sizes members_seed from the table's statistics alone, some 17 rows, and for a
-// walk of so few rows it probes issues_parent_key once for each row the walk makes. On
-// production that probing read 67,676 shared buffers for the full read under the generic plan
-// against the 12,827 of the plan made for its values. The list is one scan of issues on both
-// plans, and the walk steps through its rows: for the full read 20,986 buffers under the generic
-// plan and 12,833 under the plan made for its values, and for the summary 9,461 under the
-// generic plan, where main's text read 38,480 under that same plan. On the corpus of
-// production's counts the generic plan ran the walk's scan of issues 11,336 times, one for each
-// row of the walk, for 33,093 shared buffers against the 3,401 of main's walk; through the list
-// the walk reads 3,401 under both plans, which is one read of the table. Its parent_key carries
-// `collate "C"`, so each step compares the bytes of a key rather than calling the database's
-// collation, and it joins the same rows: a non-default implicit collation on one side of a
-// comparison decides it, and en_US is deterministic, so it holds two keys equal exactly when
-// their bytes are (issueAdvancesChainOf says the same of its own start).
+// walk of so few rows a step written against issues probes issues_parent_key once for each row
+// the walk makes. On production that probing read 67,676 shared buffers for the full read under
+// the generic plan against the 12,827 of the plan made for its values; on the corpus of
+// production's counts it ran 11,336 times, one for each row of the walk, for 33,093 shared
+// buffers. Through the term the walk reads 3,401 buffers under both plans, which is one read of
+// the table, and the full read reads 20,986 shared buffers under the generic plan and 12,833
+// under the plan made for its values, the summary 9,461 under the generic plan. The term's
+// parent_key carries `collate "C"`, which keeps issues_parent_key from serving the step: every
+// index on issues is in the database's default collation, so a comparison in "C" can read none
+// of them, and the step stays on the term's own rows. It joins the same rows a comparison in the
+// default collation would: a non-default implicit collation on one side of a comparison decides
+// it, and en_US is deterministic, so it holds two keys equal exactly when their bytes are
+// (issueAdvancesChainOf says the same of its own start).
 //
 // `members` is distinct because an issue inherits the same priority from every issue above it
 // that states it. It is materialized: every part of the full read takes its rows, so the walk runs
@@ -162,19 +162,14 @@ const priorityProjectFilter = `(cardinality($2::text[]) = 0 or i.project_key = a
 // `backlog_stated` that no such issue states too.
 //
 // It is the priorities read's own writing of advancesOriginTerms' rule, which the listing keeps
-// for its own text: advancesOriginTerms tests each relation with a correlated `not exists` over the
-// climb and the relations, and under the generic plan of the summary the planner ran that test for
-// every one of the 1,600 relations of the corpus of production's counts before it kept the 393
-// of issues in backlog or icebox, scanning the relations again inside each test: 278 ms of the
-// summary's 294 (c-both-forms, Job infra5791-fin-both-forms-5rcm8, PostgreSQL 18.6,
-// 2026-11-25). Here the test is one anti-join against `backlog_carried`, from a climb of a few
-// rows, over `backlog_stated`. `backlog_stated` is read once, in `backlog_origins`, so without
+// for its own text: advancesOriginTerms tests each relation with a correlated `not exists` over
+// the climb and the relations, and under the generic plan of the summary the planner ran that
+// test for every relation before it kept the ones whose issues stand in backlog or icebox,
+// scanning the relations again inside each test, which took most of the summary's time. Here the
+// test is one anti-join against `backlog_carried`, from a climb of a few rows, over
+// `backlog_stated`. `backlog_stated` is read once, in `backlog_origins`, so without
 // `materialized` Postgres would fold it into that join; the fence keeps it a set of its own,
-// narrowed to `backlog_keys` before the anti-join reads it. With the fence, on the corpus of
-// production's counts the summary reads a p90 of 15.6 ms under
-// the generic plan and 15.7 ms under the plan made for its values, and the full read 34.7 and
-// 34.0 ms (c-both-forms, Job infra5791-fin-both-forms-rvfsv, PostgreSQL 18.6, 2026-11-25); this
-// anti-join was not measured without the fence.
+// narrowed to `backlog_keys` before the anti-join reads it.
 func priorityBacklogTerms(stated string) string {
 	return `backlog_keys as (
 		select distinct s.key
@@ -239,10 +234,11 @@ const (
 // issues_pkey for each member issue; one key of each member issue comes out of the distinct,
 // whatever number of priorities it advances, so the join answers one row of each issue. The keys
 // are made distinct under `collate "C"`, as the walk's step through the children term is
-// compared, and by a `distinct` below the join rather than a `group by` above it: the generic
-// plan sizes the join from the keys it is given, where under a `group by` above the join it
-// probed issues_pkey once for each of the corpus's 10,242 (issue, priority) pairs rather than
-// reading the 9,586 member issues from one scan (the corpus of production's counts).
+// compared: with m.key in "C" the comparison i.key = m.key runs in "C", and every index on issues
+// is in the database's default collation, so no plan can probe issues_pkey for this join, which
+// is what keeps the generic plan from reading issues a row at a time. The distinct stands below
+// the join rather than a `group by` above it, so the generic plan sizes the join from the keys it
+// is given.
 //
 // `member_event` is the newest event of each member issue that has one (last_seq > 0): the time
 // of its event of issues.last_seq. Each append sets last_seq to the seq it took, in the statement
@@ -270,12 +266,12 @@ const (
 // statistics of a column of a union, so it took the key of such a member_event for 200 distinct
 // values and sized its join to members at 23,027 rows on the seed of R1, and under the plan made
 // for the values it merged the two after sorting both by key: that aggregation of the newest
-// event took 21.9 ms under the plan made for the values against 4.9 ms under the generic plan
-// (lab Job infra5791-fin-lab-pk8gq, dispatch://INFRA-5791, 2026-11-25). Over member_issue alone
-// the key is that of member_issue's group by, which the planner takes for distinct, so both plans
-// hash member_event, in about 4 ms. `materialized` is a fence: the planner plans the CTE on its
-// own, so the join to `members` cannot move below the probe, and the probe runs once for each
-// member issue rather than once for each (issue, priority) pair. That reading was of #5316's text,
+// event took 21.9 ms under the plan made for the values against 4.9 ms under the generic plan.
+// Over member_issue the newest event is one scan of that term, filtered on last_seq > 0, which
+// both plans hash for its join to `members`. `materialized` is a fence: the planner plans the
+// CTE on its own, so the join to `members` cannot move below the probe, and the probe runs
+// once for each member issue rather than once for each (issue, priority) pair. That reading
+// was of #5316's text,
 // whose member_event probed the event of last_seq in a lateral: without the fence, on the database
 // cmd/dispatch-seed fills at --scale 1, the planner probed each member row, 14,712 probes for 6,362
 // member issues (TestStatementTimings, PostgreSQL 18.6, 2026-11-24); the `case` over member_issue

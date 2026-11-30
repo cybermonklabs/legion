@@ -42,9 +42,7 @@ import (
 // The copy is read once, by TestThePrioritiesReadAnswersAsTheMergeBaseAnswers.
 
 // prioritiesReadMergeBase is the commit the copy below is frozen at: 36267ca7, main, on which
-// this branch is built. The read's statements and the terms they splice (priorities.go,
-// priority_queries.go, prioritystore, issueAdvancesTerms and the status lists) are the same text
-// at it as at 90ad5088.
+// this branch is built.
 const prioritiesReadMergeBase = "36267ca7f326fe9dc622d65c27a76e24c028df27"
 
 var (
