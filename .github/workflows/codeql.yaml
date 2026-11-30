@@ -114,19 +114,21 @@ jobs:
       # unlike autobuild, it leaves out a module outside that directory, which the run of the
       # go.work whose directory holds it extracts, and a module an earlier run extracted.
       # packages/envoy/infra/go.work uses `..`, so autobuild's run for it (`./... ./../...`)
-      # extracted every file of packages/envoy a second time after the root run had: 2,076
-      # files, 125 s of its 338 s in job 142029709342. Before any run autobuild also ran
-      # `go mod tidy -e` and `go get -v ./...` in each module, envoy's once for each workspace,
-      # and after them one run for each module and loose .go file no go.work uses, each of which
-      # extracted nothing ("directory prefix . does not contain modules listed in go.work"). The
-      # extractor's own package load fetches the modules it needs, so none of that is kept. A
-      # package of packages/envoy that infra imports is still loaded by infra's run for its
-      # types, as every dependency is; its code is the root run's. The step fails when it finds
-      # no go.work, or when no go.work whose directory holds a module left out uses it, so
-      # nothing is dropped unread. go-extractor is the program autobuild ran, and the CodeQL
-      # bundle's own go/tools/index.sh runs it the same way; init's environment names its path
-      # and the database it writes, and traces this step as it traced autobuild.
+      # extracted every file of packages/envoy a second time after the root run had. Before any
+      # run autobuild also ran `go mod tidy -e` and `go get -v ./...` in each module, envoy's
+      # once for each workspace, and after them one run for each module and loose .go file no
+      # go.work uses, each of which extracted nothing ("directory prefix . does not contain
+      # modules listed in go.work"). The extractor's own package load fetches the modules it
+      # needs, so none of that is kept. A package of packages/envoy that infra imports is still
+      # loaded by infra's run for its types, as every dependency is; its code is the root run's.
+      # The step fails when it finds no go.work, when go cannot read one (`shell: bash` runs it
+      # with pipefail, so a failed `go work edit` fails the step rather than reading as a
+      # go.work that uses nothing), and when no go.work whose directory holds a module left out
+      # uses it, so nothing is dropped unread. go-extractor is the program autobuild ran, and the
+      # CodeQL bundle's own go/tools/index.sh runs it the same way; init's environment names its
+      # path and the database it writes, and traces this step as it traced autobuild.
       - name: Extract the Go code for CodeQL
+        shell: bash
         run: |
           extract="$CODEQL_EXTRACTOR_GO_ROOT/tools/$CODEQL_PLATFORM/go-extractor"
           works=$(git ls-files -- '*go.work')
