@@ -23,13 +23,16 @@ import (
 // a key an earlier build stored past the write bound still lists and deletes, and still reads
 // while its get fits: a store serves it or skips it, and a reaper removes it.
 //
-// Every read and write goes through the bucket's legacy nats.KeyValue, except what nats.go runs as
-// a watcher and the reads beside them: a watch of the bucket (WatchKeys), a key's history
-// (ReadHistory) and its stream's state (ReadStreamState) go through the same bucket's
-// jetstream.KeyValue instead, and the reads of one key's messages on the bucket's stream make
-// nats.go's legacy GetLastMsg or GetMsg call on that jetstream context's connection: the
-// leader-answered reads of one key (leaderMessage, for NewestFromLeader, ReadFromLeader,
-// GetFromLeader and GetLatestFromLeader, and for GetRevisionFromLeader) and GetLatest's marker
+// Every read and write goes through the bucket's legacy nats.KeyValue, except these. What
+// nats.go runs as a watcher, a watch of the bucket (WatchKeys, WatchFilteredKeys) and a key's
+// history (ReadHistory), goes through the same bucket's jetstream.KeyValue instead.
+// ReadStreamState, tooLarge's read of the bucket's largest value and internal/kvchunk's
+// PurgeMarkers, which purges chunk markers, reach the bucket's stream through the connection's
+// jetstream context (streams), while Status reads the stream through the legacy handle. The
+// reads of one key's messages on the bucket's stream make nats.go's legacy GetLastMsg or GetMsg
+// call on that jetstream context's connection: the leader-answered reads of one key
+// (leaderMessage, for NewestFromLeader, ReadFromLeader, GetFromLeader and GetLatestFromLeader,
+// and for GetRevisionFromLeader) and GetLatest's marker
 // read (newestMessage, for newestMarker) each make one. nats.go's legacy KV watcher, which its
 // legacy Watch, History and Keys all run, arms an init timer while its scan is pending whose
 // callback can send on the channels the subscription's end has just closed, a "send on closed
@@ -50,14 +53,14 @@ type KeyValue struct {
 	// legacy is the bucket's legacy handle, which every checked read and write goes through. It is
 	// not embedded, so none of its watcher calls is promoted.
 	legacy nats.KeyValue
-	// watch is the same bucket as a jetstream handle, the one every watch, history and stream read
-	// goes through.
+	// watch is the same bucket as a jetstream handle, the one every watch of the bucket and every
+	// read of a key's history go through.
 	watch jetstream.KeyValue
 	// streams is the same connection's jetstream context. ReadStreamState, tooLarge's read of the
-	// bucket's largest value and internal/kvchunk's reads through Streams read the bucket's stream
-	// through it, each fetching the stream afresh; Status reads it through the legacy handle
-	// instead. leaderMessage, and newestMessage for GetLatest's marker read, take its connection
-	// for their reads of one key's messages.
+	// bucket's largest value and internal/kvchunk's PurgeMarkers (through Streams) reach the
+	// bucket's stream through it, each fetching the stream afresh; Status reads it through the
+	// legacy handle instead. leaderMessage, and newestMessage for GetLatest's marker read, take
+	// its connection for their reads of one key's messages.
 	streams jetstream.JetStream
 	// owner is the client that owns the connection streams is on, found once when the handle is
 	// built (clientOwning), whose record of the server's refusals the handle's calls read
@@ -65,9 +68,9 @@ type KeyValue struct {
 	owner *Client
 }
 
-// RequestTimeout bounds one send of a read through the jetstream handle whose caller holds no
-// deadline of its own: the STREAM.INFO that opens the handle, a read of the bucket's stream, a
-// key's history. It is the JetStream MaxWait the listener and Dispatch open their legacy handles
+// RequestTimeout bounds one send of a request to a bucket's stream where a call sets it, such as
+// the STREAM.INFO that opens the jetstream handle, a read of that stream or a key's history.
+// It is the JetStream MaxWait the listener and Dispatch open their legacy handles
 // with, so a read moved off the legacy handle waits no longer than it did there, and no less,
 // whatever MaxWait the legacy handle carries. A start that sends a request again because the
 // server left it unanswered takes that bound once per send (sentAgain, wrapKeyValue for a
