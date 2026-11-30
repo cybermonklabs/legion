@@ -50,14 +50,14 @@ func checkStatesWayBack(t *testing.T) string {
 	return ""
 }
 
-// 20261126110300 creates the three tables of the check states, empty, and gives every issue the
-// release before recorded a catch-up cursor of 0, so its first catch-up reads its event log from
-// the start. The release before names none of them, and its insert of an issue still lands, at
-// that cursor.
+// 20261126110300 creates the two tables of the check states, empty, and keeps every issue the
+// release before recorded. The release before names neither table, and its insert of an issue
+// still lands.
 //
 // The way back in the header, run as an operator runs it through psql (one exec, the simple
-// protocol), drops the three tables and the column and deletes the migration's own row, keeping
-// every issue; the roll-forward's Migrate then applies the migration again, and only it.
+// protocol), drops the two tables and deletes the migration's own row, keeping every issue; the
+// roll-forward's Migrate then applies the migration again, and only it, and the tables come back
+// empty.
 func TestTheCheckStatesMigrationAndItsWayBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -69,44 +69,36 @@ func TestTheCheckStatesMigrationAndItsWayBack(t *testing.T) {
 			t.Fatalf("run %q: %v", statement, err)
 		}
 	}
-	// The release before's insert names none of the new columns.
+	// The release before's insert of an issue.
 	const releaseBeforesInsert = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values `
 	exec(releaseBeforesInsert + `('ACME-1', 'ACME-1', 'ACME', 'root', 'testing', 1, 'in_progress', 'A', 3)`)
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through the check states: %v", err)
 	}
 	exec(releaseBeforesInsert + `('ACME-2', 'ACME-2', 'ACME', 'root', 'testing', 1, 'in_progress', 'B', 4)`)
-	const cursors = `select row(key, check_states_seq)::text from issues order by key`
-	if got, want := rowsAsText(t, store, cursors), []string{"(ACME-1,0)", "(ACME-2,0)"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the catch-up cursors after the migration = %v, want %v", got, want)
-	}
-	const tables = `select coalesce(to_regclass(name)::text, '') from unnest(array['check_states', 'check_state_sets', 'check_state_serials'])
+	const tables = `select coalesce(to_regclass(name)::text, '') from unnest(array['check_states', 'check_state_sets'])
 		with ordinality as listed(name, place) order by place`
-	if got, want := rowsAsText(t, store, tables), []string{"check_states", "check_state_sets", "check_state_serials"}; !reflect.DeepEqual(got, want) {
+	if got, want := rowsAsText(t, store, tables), []string{"check_states", "check_state_sets"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the tables after the migration = %v, want %v", got, want)
 	}
 	exec(`insert into check_states (issue, repo, head, check_id, state, dispatch_seq) values ('ACME-1', 'acme/widgets', 'h', 'k1', 'yes', 5)`)
 	exec(`insert into check_state_sets (issue, repo, head, checks, dispatch_seq) values ('ACME-1', 'acme/widgets', 'h', '{k1}', 5)`)
-	exec(`insert into check_state_serials (issue, serial) values ('ACME-1', 1)`)
 
 	exec(checkStatesWayBack(t))
-	const left = `select row((select count(*) from issues), (select count(*) from schema_version where version = 20261126110300),
-		(select count(*) from information_schema.columns where table_schema = current_schema() and table_name = 'issues' and column_name = 'check_states_seq'))::text`
-	if got, want := rowsAsText(t, store, tables), []string{"", "", ""}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the tables after the way back = %v, want none of the three", got)
+	const left = `select row((select count(*) from issues), (select count(*) from schema_version where version = 20261126110300))::text`
+	if got, want := rowsAsText(t, store, tables), []string{"", ""}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the tables after the way back = %v, want neither", got)
 	}
-	if got, want := rowsAsText(t, store, left), []string{"(2,0,0)"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("after the way back (issues, the migration's row, the cursor column) = %v, want %v: both issues kept, the row and the column gone", got, want)
+	if got, want := rowsAsText(t, store, left), []string{"(2,0)"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("after the way back (issues, the migration's row) = %v, want %v: both issues kept, the row gone", got, want)
 	}
 
 	applied, err := store.Migrate(ctx)
 	if err != nil || applied != 1 {
 		t.Fatalf("the roll-forward's migrate applied %d, %v; want the check states' migration alone", applied, err)
 	}
-	if got, want := rowsAsText(t, store, cursors), []string{"(ACME-1,0)", "(ACME-2,0)"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the catch-up cursors after the roll-forward = %v, want %v", got, want)
-	}
-	if got, want := rowsAsText(t, store, `select count(*)::text from check_states`), []string{"0"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("check_states after the roll-forward holds %v rows, want none", got)
+	const held = `select row((select count(*) from check_states), (select count(*) from check_state_sets))::text`
+	if got, want := rowsAsText(t, store, held), []string{"(0,0)"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("(check_states, check_state_sets) after the roll-forward = %v, want %v: no state until its next event", got, want)
 	}
 }

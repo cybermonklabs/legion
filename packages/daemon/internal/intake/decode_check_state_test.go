@@ -15,8 +15,8 @@ import (
 )
 
 // checkStateChangedFixture is packages/contracts/fixtures/dispatch-events/check-state-changed.json,
-// which Envoy's TestCheckStateChangedEventPayloadGolden writes from the Go payload Dispatch
-// publishes: the event's type and actor, and its payload in the check form and in the set form.
+// which Envoy's TestCheckStateChangedEventPayloadGolden writes from the Go payload struct: the
+// event's type and actor, and its payload in the check form and in the set form.
 type checkStateChangedFixture struct {
 	Type      string          `json:"type"`
 	Actor     json.RawMessage `json:"actor"`
@@ -77,11 +77,12 @@ func withPayloadField(t *testing.T, payload json.RawMessage, field string, value
 }
 
 // A check.state_changed event decodes to one DispatchCheckState, from the live consumer's decoder
-// and from the decoder of the boot catch-up alike: each field of the payload the workflow reads, and
-// the event's place in the issue's event log. Both forms of the shared fixture decode, the set form
-// with no check and no state. An event of another project's issue is no fact. A payload the
-// workflow cannot read is an error, so the consumer terminates it as poison rather than passing it
-// over in silence.
+// and from DecodeDispatchEvent alike: each field of the payload the workflow reads, and the event's
+// place in the issue's event log. Both forms of the shared fixture decode, the set form with no
+// check and no state. An event of another project's issue is no fact. A payload the workflow
+// cannot read is an error, so the consumer terminates it as poison rather than passing it over in
+// silence. The payload's pull requests, check version and serial are not read, so a payload with
+// no serial decodes.
 func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 	t.Parallel()
 	fixture := readCheckStateChangedFixture(t)
@@ -94,20 +95,24 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 	}{
 		{"the check form", "ACME-1", 41, fixture.CheckForm, DispatchCheckState{
 			Key: "ACME-1", Mark: record.EventMark{Seq: 41, At: checkStateEventAt}, Repo: "acme/widgets",
-			Head: "1111111111111111111111111111111111111111", PullRequests: []int{70}, Checks: []string{"k1", "k2"},
-			Check: "k1", CheckVersion: 1, State: "no", Reason: "fail", Roles: []string{}, CICase: "", Serial: 1}},
+			Head: "1111111111111111111111111111111111111111", Checks: []string{"k1", "k2"},
+			Check: "k1", State: "no", Reason: "fail", Roles: []string{}, CICase: ""}},
 		{"the set form", "ACME-2", 42, fixture.SetForm, DispatchCheckState{
 			Key: "ACME-2", Mark: record.EventMark{Seq: 42, At: checkStateEventAt}, Repo: "acme/widgets",
-			Head: "2222222222222222222222222222222222222222", PullRequests: []int{71}, Checks: []string{},
-			Check: "", CheckVersion: 0, State: "", Reason: "", Roles: []string{}, CICase: "", Serial: 1}},
+			Head: "2222222222222222222222222222222222222222", Checks: []string{},
+			Check: "", State: "", Reason: "", Roles: []string{}, CICase: ""}},
 		// The fixture's forms carry no role and no CI case, so a decoder that dropped either would
 		// pass both; this form names each.
 		{"the check form with roles and a CI run going on", "ACME-1", 44,
 			withPayloadField(t, withPayloadField(t, fixture.CheckForm, "roles", []string{"implementer", "tester"}), "ci_case", "not_completed"),
 			DispatchCheckState{
 				Key: "ACME-1", Mark: record.EventMark{Seq: 44, At: checkStateEventAt}, Repo: "acme/widgets",
-				Head: "1111111111111111111111111111111111111111", PullRequests: []int{70}, Checks: []string{"k1", "k2"},
-				Check: "k1", CheckVersion: 1, State: "no", Reason: "fail", Roles: []string{"implementer", "tester"}, CICase: "not_completed", Serial: 1}},
+				Head: "1111111111111111111111111111111111111111", Checks: []string{"k1", "k2"},
+				Check: "k1", State: "no", Reason: "fail", Roles: []string{"implementer", "tester"}, CICase: "not_completed"}},
+		{"the check form with no serial", "ACME-1", 45, withPayloadField(t, fixture.CheckForm, "serial", nil), DispatchCheckState{
+			Key: "ACME-1", Mark: record.EventMark{Seq: 45, At: checkStateEventAt}, Repo: "acme/widgets",
+			Head: "1111111111111111111111111111111111111111", Checks: []string{"k1", "k2"},
+			Check: "k1", State: "no", Reason: "fail", Roles: []string{}, CICase: ""}},
 	} {
 		t.Run(tc.form, func(t *testing.T) {
 			event := checkStateEvent(t, fixture, tc.key, tc.seq, tc.payload)
@@ -118,14 +123,14 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 			}
 			caught, unread, err := DecodeDispatchEvent("ACME", tc.key, event)
 			if err != nil || !reflect.DeepEqual(caught, tc.want) || len(unread) != 0 {
-				t.Fatalf("the catch-up decoded %s to %#v, unread %q, %v; want %#v and nothing unread", tc.form, caught, unread, err, tc.want)
+				t.Fatalf("DecodeDispatchEvent decoded %s to %#v, unread %q, %v; want %#v and nothing unread", tc.form, caught, unread, err, tc.want)
 			}
 			other, err := decodeMessage(subject, "LEGION", nil, envelopeJSON(t, "dispatch-check-state", "dispatch", string(event)))
 			if err != nil || other.Fact != nil {
 				t.Fatalf("a LEGION daemon's consumer decoded ACME's %s to %#v, %v; want no fact", tc.form, other.Fact, err)
 			}
 			if fact, _, err := DecodeDispatchEvent("LEGION", tc.key, event); err != nil || fact != nil {
-				t.Fatalf("a LEGION daemon's catch-up decoded ACME's %s to %#v, %v; want no fact", tc.form, fact, err)
+				t.Fatalf("a LEGION daemon's DecodeDispatchEvent decoded ACME's %s to %#v, %v; want no fact", tc.form, fact, err)
 			}
 		})
 	}
@@ -143,10 +148,9 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 		{"a check with no state", withPayloadField(t, fixture.CheckForm, "state", nil), "state"},
 		{"a state of no check", withPayloadField(t, fixture.SetForm, "state", "yes"), "state"},
 		{"another issue's payload", withPayloadField(t, fixture.CheckForm, "issue", "ACME-9"), "ACME-9"},
-		{"no serial", withPayloadField(t, fixture.CheckForm, "serial", 0), "serial"},
-		// The case is one of contracts' closed list (github.com/sjawhar/envoy/cicase), which the
-		// workflow waits on or judges by; a case outside it says nothing the workflow can read.
-		{"a CI case Dispatch does not publish", withPayloadField(t, fixture.CheckForm, "ci_case", "a_case_no_dispatch_writes"), "ci_case"},
+		// The case is one of contracts' closed list (github.com/sjawhar/envoy/cicase), the list the
+		// event's schema accepts; a case outside it says nothing the workflow can keep.
+		{"a CI case outside the list", withPayloadField(t, fixture.CheckForm, "ci_case", "a_case_no_dispatch_writes"), "ci_case"},
 	} {
 		t.Run(poison.shape, func(t *testing.T) {
 			event := checkStateEvent(t, fixture, "ACME-1", 43, poison.payload)
@@ -156,7 +160,7 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 				t.Fatalf("the live consumer decoded %s to %#v, %v; want an error naming %s", poison.shape, live.Fact, err, poison.names)
 			}
 			if fact, _, err := DecodeDispatchEvent("ACME", "ACME-1", event); err == nil || fact != nil || !strings.Contains(err.Error(), poison.names) {
-				t.Fatalf("the catch-up decoded %s to %#v, %v; want an error naming %s", poison.shape, fact, err, poison.names)
+				t.Fatalf("DecodeDispatchEvent decoded %s to %#v, %v; want an error naming %s", poison.shape, fact, err, poison.names)
 			}
 		})
 	}
