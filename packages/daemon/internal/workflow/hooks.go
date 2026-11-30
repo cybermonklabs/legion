@@ -112,7 +112,7 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, issue record.Issue, w 
 		if slices.Contains(prompted, string(role)) {
 			continue
 		}
-		if !plan.IsLegionName(string(role)) && plan.Overrides(string(role), w.planRole(string(role)) != nil) {
+		if plan.Overrides(string(role), w.planRole(string(role)) != nil) {
 			continue
 		}
 		prompted = append(prompted, string(role))
