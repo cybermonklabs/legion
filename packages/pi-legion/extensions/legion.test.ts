@@ -955,10 +955,8 @@ interface ClaimPane {
   readonly title: HostTitle;
   readonly models: HostModels;
   readonly handlers: Map<string, Handler>;
-  /** The handlers one extension of this pane registered for an event, in bind order
-   * (`createPi`'s `handlersFor`): the last is legion.ts's own, unless the pane was bound with
-   * `order: "legion.ts"`, where legion.ts's handlers come first and envoy.ts's last when the
-   * Envoy entry is bound; with `bindEnvoy: false` legion.ts's are both first and last. */
+  /** The handlers one extension of this pane registered for an event, in bind order:
+   * `createPi`'s `handlersFor` says whose come first and whose last. */
   readonly handlersFor: (event: string) => readonly Handler[];
   readonly context: SessionContext;
   /** Runs `session_start` for the pane's session, as Oh My Pi does when the process starts. */
@@ -1209,10 +1207,7 @@ async function bootPane(options: Parameters<typeof claimPane>[0]): Promise<Claim
  * The session's first turn, which is when the claim boot takes its Envoy name (INFRA-1573): the
  * entry's own `agent_start` handler — the last registered for the event, the Envoy entry's
  * running before it — and then the claim that signal fires, which nothing of the host awaits,
- * having reached the listener. It is for a pane bound in the default order: a pane bound with
- * `order: "legion.ts"` has legion.ts's handlers first and envoy.ts's last when the Envoy entry
- * is bound, so its last `agent_start` handler is the Envoy entry's; with `bindEnvoy: false`
- * legion.ts's are both first and last.
+ * having reached the listener.
  */
 async function firstTurn(pane: ClaimPane): Promise<void> {
   const agentStart = pane.handlersFor("agent_start").at(-1);
@@ -2519,10 +2514,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     // turn: here its pass, once, whose settle is the run's first and is answered by the run's own
     // continuation. Red when an end at which the host holds a message is taken for a turn closed
     // with no pass: the phase worker then settles at no turn's end, warns that the reminder it
-    // earned is not sent, and reports, and the steered run's pass gets no continuation. With that
-    // settle in place, CI's run of the real host's steering case
-    // (legion-stall-watchdog-omp.test.ts) found the message gone by the time the pane's next
-    // `agent_end` handler read it.
+    // earned is not sent, and reports.
     test("an end at which the host holds a message to go on with sends no activity report", async () => {
       const worker = await bootStalling({});
       await worker.starts();
@@ -2594,6 +2586,50 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(activityReports(worker)).toEqual([
         reportOf(worker, new Date(settledAt + DEFAULT_STALL_LIMITS.waitingMs).toISOString()),
       ]);
+    });
+
+    // A run that added no reply of its own ends on the context's last, an earlier run's
+    // (`createRunEnds` in src/turn-end.ts): the cost cap stops a run before its model call, and
+    // the host closes it with no pass where, as that pass is due, an abort is in progress, the
+    // session is disposed or the prompt generation moved. Its settle reads no reply, as its
+    // turn-outcome report does, so the earlier run's WAITING line buys this run no quiet wait: the
+    // run's first reminder is due, and not sent. Red when the settle reads the end's last
+    // assistant message: the record then quotes the earlier reply as this run's, the wait it
+    // bought is armed again, and no warning is written.
+    test("a phase worker's turn closed with no session_stop pass that added no reply of its own is settled on no reply, not on an earlier run's", async () => {
+      const worker = await bootStalling({});
+      await worker.starts();
+      await worker.arrives(assignment);
+      // The earlier run: its pass settles on its WAITING reply, and its end carries that reply.
+      const said = "Pushed.\nWAITING: CI on the pull request";
+      const reply = saying(said);
+      expect(await worker.settles(said)).toBeUndefined();
+      await worker.ends({ messages: [reply] });
+      expect(recorded(worker).at(-1)).toEqual({
+        state: "waiting",
+        count: 0,
+        reported: false,
+        lastMessage: said,
+      });
+
+      // The run an Envoy message starts, which adds no reply, ends on the earlier one.
+      await worker.starts();
+      await worker.arrives(envoyEvent);
+      const { warnings } = await loggedWarnings(async () => {
+        await worker.ends({ messages: [reply, envoyEvent.message] });
+      });
+
+      // The record quotes nothing: this run said nothing, and the earlier run's words are not its.
+      expect(recorded(worker).at(-1)).toEqual({ state: "active", count: 0, reported: false });
+      // The boot's resume reminder and the wait the earlier reply bought; none for this run.
+      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([
+        DEFAULT_STALL_LIMITS.resumeMs,
+        DEFAULT_STALL_LIMITS.waitingMs,
+      ]);
+      expect(warnings).toEqual([
+        { message: expect.stringContaining("no session_stop pass"), context: { issue: "REPO-43" } },
+      ]);
+      expect(activityReports(worker).at(-1)).toEqual(reportOf(worker, null));
     });
 
     // The one step of the pass a phase worker's `agent_end` cannot take: the run's first

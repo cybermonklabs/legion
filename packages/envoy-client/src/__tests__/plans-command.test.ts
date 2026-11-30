@@ -21,7 +21,8 @@ import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
 import { executeDispatchTool } from "../dispatch-execute";
 
-// `dispatch plans --project <KEY>`: each finished issue of a project, as Dispatch's
+// `dispatch plans --project <KEY>`: the newest finished issues of a project that have a plan or a
+// rating, or with `--since` every finished issue closed since then, as Dispatch's
 // `GET /api/v1/projects/{key}/plans` answers them, one header line and one line per issue: its
 // plan, each rating its retros gave the plan with the reason, its time, its count of failed steps,
 // its step records counted on, off or unknown against their set model, and, where the records of
@@ -346,6 +347,30 @@ describe("dispatch plans", () => {
       "INFRA-9 closed 2026-11-14T08:00:00Z plan none ratings none time - failed steps 0 on set model 0 off 0 unknown 0"
     );
     expect(result.details).toEqual({ project: "INFRA", issues });
+  });
+
+  // Dispatch reads `since=` as no bound, so a blank since sent as it stands would print every
+  // finished issue of the project, the unbounded read the default list is there to stop. A blank
+  // since, or one of spaces alone, is no since: the command asks for the default list and prints
+  // its header.
+  test("a blank since, or one of spaces alone, asks for the 20 newest with a plan or a rating, under the default header", async () => {
+    for (const since of ["", "   "]) {
+      const answer: ProjectPlans = {
+        project: "INFRA",
+        issues: [ratedOnce, unrated],
+        total: 2,
+        finished_total: 40,
+      };
+
+      const { result, requests } = await readPlans({ project: "INFRA", since }, answer);
+
+      expect(requests, JSON.stringify(since)).toEqual([
+        `GET /api/v1/projects/INFRA/plans?${DEFAULT_QUERY}`,
+      ]);
+      expect(result.text.split("\n")[0], JSON.stringify(since)).toBe(
+        defaultHeader("INFRA", 2, 2, 40)
+      );
+    }
   });
 
   test("prints a header, then one line per finished issue, a rated one and an unrated one", async () => {

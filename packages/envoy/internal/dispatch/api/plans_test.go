@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The plan of an issue's run and the rating of its retro, as the Legion daemon writes them
@@ -87,6 +88,16 @@ func readPlans(t *testing.T, handler http.Handler, project, query string) model.
 		t.Fatalf("read the plans of %s: status=%d body=%s, want 200", project, response.Code, response.Body.String())
 	}
 	return decodeBody[model.ProjectPlans](t, response)
+}
+
+// closeIssueAt closes key through the route a person uses and then sets its close to closed in the
+// database, so a test orders the closes the plans read sorts by.
+func closeIssueAt(t *testing.T, handler http.Handler, database *store.Store, key string, closed time.Time) {
+	t.Helper()
+	closeIssue(t, handler, key)
+	if _, err := database.Pool.Exec(context.Background(), "update issues set closed_at = $2 where key = $1", key, closed); err != nil {
+		t.Fatalf("close %s at %s: %v", key, closed, err)
+	}
 }
 
 // run is one run of one step as the daemon records it: its start and its end, either nil where the
@@ -160,13 +171,6 @@ func TestTheReadOfAProjectListsEachFinishedIssue(t *testing.T) {
 	// The closes, oldest first: fitted, hurried, reviewed. So the read lists reviewed, hurried,
 	// fitted: issues 0, 2, 1, which is neither ascending nor descending by key or by title.
 	fittedClosed, hurriedClosed, reviewedClosed := at(1000), at(2000), at(3000)
-	closeAt := func(key string, closed time.Time) {
-		t.Helper()
-		closeIssue(t, handler, key)
-		if _, err := database.Pool.Exec(context.Background(), "update issues set closed_at = $2 where key = $1", key, closed); err != nil {
-			t.Fatalf("close %s at %s: %v", key, closed, err)
-		}
-	}
 
 	putPlanRecordOK(t, handler, reviewed, reviewedPlan.ID, defaultPlanBody(daemon, 1))
 	runs := recordRuns(t, handler, "LEG", reviewed,
@@ -212,9 +216,9 @@ func TestTheReadOfAProjectListsEachFinishedIssue(t *testing.T) {
 	hurriedRetro := runs[7]
 	rateRetro(t, handler, "LEG", hurried, hurriedRetro, 1, 2, "The tests came last and failed twice.")
 
-	closeAt(fitted, fittedClosed)
-	closeAt(hurried, hurriedClosed)
-	closeAt(reviewed, reviewedClosed)
+	closeIssueAt(t, handler, database, fitted, fittedClosed)
+	closeIssueAt(t, handler, database, hurried, hurriedClosed)
+	closeIssueAt(t, handler, database, reviewed, reviewedClosed)
 
 	putPlanRecordOK(t, handler, running, uuid.NewString(), defaultPlanBody(daemon, 1))
 	recordRuns(t, handler, "LEG", running, run{"step", "reviewer", 4, new(at(200)), new(at(205)), "failed"})
@@ -691,11 +695,7 @@ func TestTheReadOfPlansKeepsASubMicrosecondBoundsMeaning(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createTestIssue(t, handler, "LEG", "A run of steps")
-	closeIssue(t, handler, issue)
-	closed := time.Date(2026, time.November, 3, 0, 0, 0, 123456000, time.UTC)
-	if _, err := database.Pool.Exec(context.Background(), "update issues set closed_at = $2 where key = $1", issue, closed); err != nil {
-		t.Fatalf("close %s at %s: %v", issue, closed, err)
-	}
+	closeIssueAt(t, handler, database, issue, time.Date(2026, time.November, 3, 0, 0, 0, 123456000, time.UTC))
 	const (
 		stored = "2026-11-03T00:00:00.123456Z"
 		after  = "2026-11-03T00:00:00.123456001Z"
@@ -736,10 +736,7 @@ func plannedOrRatedProject(t *testing.T) (http.Handler, []string) {
 	retro = recordRuns(t, handler, "LEG", issues[5], run{"retro", "implementer", 0, new(at(20)), new(at(21)), "passed"})
 	rateRetro(t, handler, "LEG", issues[5], retro[0], 1, 5, "The plan fit the work.")
 	for index, key := range issues {
-		closeIssue(t, handler, key)
-		if _, err := database.Pool.Exec(context.Background(), "update issues set closed_at = $2 where key = $1", key, at(1000*(index+1))); err != nil {
-			t.Fatalf("close %s: %v", key, err)
-		}
+		closeIssueAt(t, handler, database, key, at(1000*(index+1)))
 	}
 	return handler, issues
 }
@@ -838,6 +835,24 @@ func TestTheReadOfPlansRefusesALimitOutOfItsRange(t *testing.T) {
 	}
 	for _, limit := range []int{1, projectPlansLimitMax} {
 		readPlans(t, handler, "LEG", "?planned_or_rated=true&limit="+strconv.Itoa(limit))
+	}
+}
+
+// A ?planned_or_rated= other than true or false is refused 400 INVALID_QUERY naming
+// planned_or_rated, as GET /api/v2/projects/{key}/plans refuses it, rather than read as false,
+// which would answer every finished issue of the project with no bound; true and false are each
+// taken.
+func TestTheReadOfPlansRefusesAPlannedOrRatedOtherThanTrueOrFalse(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	createTestIssue(t, handler, "LEG", "A run of steps")
+
+	for _, value := range []string{"yes", "1", "True"} {
+		refused := dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/LEG/plans?planned_or_rated="+value, nil, "alice")
+		expectRefusal(t, "the plans of LEG with planned_or_rated="+value, refused, http.StatusBadRequest, "INVALID_QUERY", "planned_or_rated")
+	}
+	for _, value := range []string{"true", "false"} {
+		readPlans(t, handler, "LEG", "?planned_or_rated="+value)
 	}
 }
 

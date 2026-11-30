@@ -370,12 +370,12 @@ func (s *server) listProjectPlansV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "from must be before to")
 		return
 	}
-	finished, _, _, err := projectFinishedIssues(r.Context(), s.deps.Store.Pool, key, workflowstore.Window{Since: query.From, Until: query.To}, workflowstore.PlansFilter{PlannedOrRated: query.PlannedOrRated})
+	finished, err := projectFinishedIssues(r.Context(), s.deps.Store.Pool, key, workflowstore.Window{Since: query.From, Until: query.To}, workflowstore.PlansFilter{PlannedOrRated: query.PlannedOrRated})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(finished, query.pageQuery))
+	WriteJSON(w, http.StatusOK, pageOf(finished.Issues, query.pageQuery))
 }
 
 // architectureSourcesV2Query is GET /api/v2/projects/{key}/architecture-sources's query: one page.
