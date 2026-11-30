@@ -213,9 +213,10 @@ the next of them:
   last.
 
 - **A close or a merge.** A pull request recorded open that GitHub shows closed has its close
-  applied, or its merge with its merge commit: the merge closes an issue waiting on it in
-  `merging` and otherwise tells the architect `pr-merged`, and a close without merging tells
-  the architect `pr-closed-unmerged`.
+  applied, or its merge with its merge commit: a merge into the default branch closes an issue
+  waiting on it in `merging` and otherwise tells the architect `pr-merged`, a merge into another
+  branch closes nothing and tells the architect above a child, or the root's own architect,
+  `pr-merged-into-base`, and a close without merging tells the architect `pr-closed-unmerged`.
 - **A head that moved.** When GitHub shows the pull request open at a head the record does not
   hold, the read applies the synchronize its webhook would have carried, under GitHub's
   `updated_at` as its clock, so the same fence decides it: a read older than the record's clock

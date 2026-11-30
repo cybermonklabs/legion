@@ -2874,8 +2874,8 @@ type Store interface {
 	// SetStackedCheckWait records the next base branch a close waits for, and the merge time
 	// that branch must follow. An empty base clears the wait. Replacing the pull request clears it too.
 	SetStackedCheckWait(ctx context.Context, tx pgx.Tx, issue, base string, after time.Time) error
-	// StackedCheckWaits reads only closes waiting for this repository and branch.
-	StackedCheckWaits(ctx context.Context, tx pgx.Tx, repo, branch string) ([]StackedCheckWait, error)
+	// StackedCheckWaits reads only closes in this project waiting for this repository and branch.
+	StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, repo, branch string) ([]StackedCheckWait, error)
 	// ProductionCheck is issue's production check, nil for none; PutProductionCheck writes it,
 	// one per issue.
 	ProductionCheck(ctx context.Context, tx pgx.Tx, issue string) (*ProductionCheck, error)

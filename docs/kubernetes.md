@@ -4739,7 +4739,10 @@ To return to a release before the notice, run this migration's way back first wi
 It removes the queued notices the earlier daemon cannot decode, drops the column and deletes the version row.
 20261130100000_stacked_check_waits, of dispatch://INFRA-5581, adds `pull_requests.merged_at`, `pull_requests.stacked_check_base` and `pull_requests.stacked_check_after`, null or empty on existing rows, with the check `pull_requests_stacked_check_shape` and the index `pull_requests_stacked_check_wait`.
 The phase entry block does not touch them, and the earlier release names none of them in a statement.
-To return to a release before it, run this migration's way back first with every daemon stopped: it drops the three columns, the check and the index and deletes the version row, and keeps every production check already opened; a closed stacked issue whose check still waited then gets none.
+To return to a release before it, run this migration's way back first with every daemon stopped.
+It deletes unsent `pr-merged-into-base` notices that the earlier release cannot decode.
+It also drops the three columns, the check and the index and deletes the version row.
+It keeps every production check already opened, but a closed stacked issue whose check still waited gets none.
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.
 The SQL was run on 2026-11-13 at 04:00Z against PostgreSQL 18.6, on a scratch database that `internal/store`'s own `Migrate` took to the head of the branch the run was made on, as that head stood at that time, applying 133 migrations and leaving 133 versions recorded, the highest 20261112180548, and that held four outbox rows:

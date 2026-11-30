@@ -527,6 +527,33 @@ func TestRepoNoteRoundTrips(t *testing.T) {
 	})
 }
 
+func TestStackedCheckWaitsReadOnlyTheProjectsWaits(t *testing.T) {
+	ctx := t.Context()
+	st := migratedStore(t)
+	records := NewStore()
+	after := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	const base, repo = "legion/LEGION-200", "acme/widgets"
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, issue := range []Issue{issueFixture("LEGION-208"), {Key: "OTHER-1", Tree: "OTHER-1", Project: "OTHER",
+			Repo: repo, GitHubRepo: repo, DefaultBranch: "main", Title: "another project",
+			Phase: phase.Done, Generation: 1, Status: DoneStatus, Rank: "A"}} {
+			must(t, records.PutIssue(ctx, tx, issue))
+			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: repo, Number: 43,
+				Branch: "legion/" + issue.Key, Base: base, State: PullRequestMerged, MergedAt: after}))
+			must(t, records.SetStackedCheckWait(ctx, tx, issue.Key, base, after))
+		}
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		for project, key := range map[string]string{"LEGION": "LEGION-208", "OTHER": "OTHER-1"} {
+			waits, err := records.StackedCheckWaits(ctx, tx, project, "Acme/Widgets", base)
+			must(t, err)
+			if len(waits) != 1 || waits[0].Issue != key || !waits[0].After.Equal(after) {
+				t.Errorf("%s's waits on %s = %+v, want only %s after %s", project, base, waits, key, after)
+			}
+		}
+	})
+}
+
 func TestStoreRoundTripsEveryRecord(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)

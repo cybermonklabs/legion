@@ -429,10 +429,10 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // merger's claim, an escalation, its owner's stop of its task at its merge or the upgrade's data
 // move, since the merge is the one fact GitHub never sends again and it puts the work on main. A
 // merge before merging is the architect's to act on, as the shipped daemon routes it: it is told,
-// and the merge closes the issue once it reaches merging (transition). While the issue is not
-// done, a merge into a known base that is not the default branch only records the merge and tells
-// the architect once (mergedIntoOtherBase): it closes nothing, moves no phase and settles no
-// review round. In either case, a merge advances production checks waiting for its branch:
+// and the merge closes the issue once it reaches merging (transition). A merge into a known
+// base that is not the default branch records the merge and tells the owning architect once
+// (mergedIntoOtherBase). It closes no issue, moves no phase and settles no review round.
+// In either case, a merge advances production checks waiting for its branch:
 // they open when the change reaches the default branch.
 // A redelivered merge changes nothing.
 //
@@ -481,12 +481,15 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	if issue.Phase != phase.Done && mergedIntoNonDefaultBase(*issue, pr) {
-		path, err := e.stackedMergePath(ctx, tx, *issue, pr)
-		if err != nil {
-			return intake.Result{}, err
+	if mergedIntoNonDefaultBase(*issue, pr) {
+		var path stackedCheckPath
+		if issue.Phase != phase.Done {
+			path, err = e.stackedMergePath(ctx, tx, *issue, pr)
+			if err != nil {
+				return intake.Result{}, err
+			}
 		}
-		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-merged", Role: claim.RoleArchitect,
+		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.PRMergedIntoBaseNotice, Role: claim.RoleArchitect,
 			Reason: mergedIntoOtherBase(*issue, pr, path)}); err != nil {
 			return intake.Result{}, err
 		}
@@ -550,35 +553,38 @@ func (e *Engine) stackedMergePath(ctx context.Context, tx pgx.Tx, issue record.I
 // openStackedChecks advances only closes waiting for the branch that merged. An intermediate
 // merge can move the wait to another branch; a merge into the default branch spends it.
 func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project string, merged *record.PullRequest) error {
-	if merged.Branch == "" || merged.Base == "" {
+	if merged.Branch == "" || merged.Base == "" || merged.MergedAt.IsZero() {
 		return nil
 	}
-	waits, err := e.store.StackedCheckWaits(ctx, tx, merged.Repo, merged.Branch)
+	waits, err := e.store.StackedCheckWaits(ctx, tx, project, merged.Repo, merged.Branch)
 	if err != nil {
 		return err
 	}
 	if other, ok := e.cfg.RepositoryRenames.Partner(merged.Repo); ok {
-		also, err := e.store.StackedCheckWaits(ctx, tx, other.String(), merged.Branch)
+		also, err := e.store.StackedCheckWaits(ctx, tx, project, other.String(), merged.Branch)
 		if err != nil {
 			return err
 		}
 		waits = append(waits, also...)
 	}
 	for _, wait := range waits {
+		if !merged.MergedAt.After(wait.After) {
+			continue
+		}
 		issue, err := e.store.Issue(ctx, tx, wait.Issue)
 		if err != nil {
 			return err
 		}
-		if issue != nil && issue.Project != project {
+		if issue == nil || issue.Project != project || issue.Phase != phase.Done || issue.Status != record.DoneStatus ||
+			issue.DefaultBranch == "" || !e.sameRepository(issue.GitHubRepo, merged.Repo) {
 			continue
 		}
-		var path stackedCheckPath
-		if issue != nil && issue.Phase == phase.Done && issue.Status == record.DoneStatus && issue.DefaultBranch != "" &&
-			e.sameRepository(issue.GitHubRepo, merged.Repo) && merged.MergedAt.After(wait.After) {
-			path, err = e.stackedMergePath(ctx, tx, *issue, merged)
-			if err != nil {
-				return err
-			}
+		path, err := e.stackedMergePath(ctx, tx, *issue, merged)
+		if err != nil {
+			return err
+		}
+		if path.carrier == nil && path.waitFor == "" {
+			continue
 		}
 		if err := e.store.SetStackedCheckWait(ctx, tx, wait.Issue, path.waitFor, path.after); err != nil {
 			return err
@@ -614,6 +620,10 @@ func waitingForTree(issue string, number int, waiting []string) string {
 // how the issue leaves the workflow. A child's departure does not depend on the base merging.
 func mergedIntoOtherBase(issue record.Issue, pr *record.PullRequest, path stackedCheckPath) string {
 	reason := fmt.Sprintf("Pull request #%d merged into `%s`. This merge closes nothing and moves no phase.", pr.Number, pr.Base)
+	if issue.Phase == phase.Done {
+		return reason + fmt.Sprintf(" The change reaches the default branch `%s` only if `%s` carries it there, directly or through later base merges.", issue.DefaultBranch, pr.Base) +
+			" The issue was already done before this merge. Do not write its status."
+	}
 	switch {
 	case path.carrier != nil:
 		reason += fmt.Sprintf(" The production check uses pull request #%d's merge into the default branch `%s`.",

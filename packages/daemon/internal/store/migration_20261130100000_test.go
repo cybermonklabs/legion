@@ -1,6 +1,7 @@
 package store
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -46,10 +47,19 @@ func TestStackedCheckWaitMigrationAndWayBack(t *testing.T) {
 		t.Fatalf("waiting without a time = %v, want the wait constraint to refuse it", err)
 	}
 	exec(`update pull_requests set merged_at = now(), stacked_check_after = now(), stacked_check_base = 'legion/ACME-0'`)
+	exec(`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
+		('notice', 'ACME-1', '{"kind":"pr-merged-into-base"}', 0, now(), ''),
+		('notice', 'ACME-1', '{"kind":"pr-merged"}', 0, now(), ''),
+		('dispatch_message', 'ACME-1', '{"kind":"pr-merged-into-base"}', 0, now(), '')`)
 	wayBack, err := migrations.WayBack(version)
 	if err != nil {
 		t.Fatal(err)
 	}
 	exec(wayBack)
+	const queued = `select kind || ' ' || (payload->>'kind') from outbox order by id`
+	want := []string{"notice pr-merged", "dispatch_message pr-merged-into-base"}
+	if got := rowsAsText(t, st, queued); !slices.Equal(got, want) {
+		t.Fatalf("outbox after the way back = %q, want %q: only pr-merged-into-base notices are deleted", got, want)
+	}
 	migrateAndRead()
 }
