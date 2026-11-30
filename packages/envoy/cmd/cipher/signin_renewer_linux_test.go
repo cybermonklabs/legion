@@ -40,8 +40,9 @@ import (
 // renewalLease is the lease the rig's broker grants, so each test sees several leases pass. 2 s is
 // its floor: a command that waits looks for a dead renewer once each renewerWatch (1 s,
 // signin_renewer.go), and the renewer has a third of the lease for each renewal call. Under -race on
-// a loaded dev box, 3 s once failed the grant test in about one run in ten. CI runs these tests
-// without -race (envoy-go leg 2 alone lists cmd/cipher).
+// a loaded dev box, 3 s once failed TestAPersonApprovedGrantOutlivesTheSignInsLease in about one
+// run in ten of these tests together. CI runs these tests without -race (envoy-go leg 2 alone lists
+// cmd/cipher).
 //
 // The margin: the first lease starts at the update in newRenewalRig, so the first command, the
 // start of the two-process renewer and its first renewal fit in one lease while the other rows run
@@ -51,15 +52,17 @@ import (
 // renewer stops once nothing has used the sign-in for a lease. The waits (testwait.Until) ask
 // every 10 ms, and several rows scan /proc and ask Postgres at that pace at once.
 //
-// The stress Job runs each of these tests 20 times in one go test on 4 CPUs, then envoy-go leg
-// 2's packages as CI does. At 2 s, one run in 20 of the request_cancelled row lapsed its first
+// Run 20 times each in one go test on 4 CPUs, and then beside envoy-go leg 2's packages as CI runs
+// them, these tests failed twice at 2 s: in one run in 20 the request_cancelled row lapsed its first
 // lease before the renewer's first renewal, and in one run in 20 of TestCommandsAtOnceKeepOneRenewer
-// a round of eight commands outlasted the half lease left, so the renewer stopped as unused.
-// So the lease is 3 s.
+// a round of eight commands outlasted the half lease left, so the renewer stopped as unused. So the
+// lease is 3 s.
 const renewalLease = 3 * time.Second
 
 // idleLease is the lease of the idle row of TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment,
-// whose time bound is in leases.
+// whose bound is two leases plus a slack of a third of a lease, one renewer cycle. At 5 s that slack
+// is about 1.7 s, above the more than half a second a loaded machine has added to a cycle (the
+// comment at that bound); at renewalLease it would be 1 s.
 const idleLease = 5 * time.Second
 
 // renewalSecretValue is the value the rig's human-tier TEST_SECRET holds; the use command's child

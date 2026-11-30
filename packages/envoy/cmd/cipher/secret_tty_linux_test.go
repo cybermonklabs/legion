@@ -780,7 +780,9 @@ func TestPromptAcceptsABracketedPasteOfOneLine(t *testing.T) {
 		if n := unread(t, terminal); n != 0 {
 			t.Fatalf("paste %q: the terminal holds %d bytes unread, want none", writes, n)
 		}
-		reads.requireAllReturned(t)
+		if reads.returned != reads.written {
+			t.Fatalf("paste %q: the prompt's reads returned %d of %d bytes written", writes, reads.returned, reads.written)
+		}
 	}
 }
 
