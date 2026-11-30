@@ -158,7 +158,6 @@ const issueReaders = (key: string): QueryKey[] => [
   handoffsQuery(key).queryKey,
   ["subscribers", key],
   ["decisions", key],
-  legionIssueQuery(key).queryKey,
   myRepliesOwnerQuery({ issue: key }).queryKey,
   [...myRepliesKey, "dashboard", key],
 ];
@@ -233,6 +232,28 @@ for (const [owner, raw, own, others] of [
     }
   });
 }
+
+// A live reader keyed by the issue is the socket's (`meta.live`), which keeps it current: a refresh
+// passes it by. The control is the same key without the live options, which the selector reaches.
+test("unknown issue event leaves the issue's live Legion state to its socket", () => {
+  const live = new QueryClient();
+  const plain = new QueryClient();
+  try {
+    const legion = legionIssueQuery("CORE-1");
+    live.getQueryCache().build(live, legion);
+    live.setQueryData(legion.queryKey, {});
+    plain.setQueryData(legion.queryKey, {});
+    refreshQueries(live, unknownEventTargets({ issue_key: "CORE-1" }));
+    refreshQueries(plain, unknownEventTargets({ issue_key: "CORE-1" }));
+    expect({
+      live: live.getQueryState(legion.queryKey)?.isInvalidated,
+      plain: plain.getQueryState(legion.queryKey)?.isInvalidated,
+    }).toEqual({ live: false, plain: true });
+  } finally {
+    live.clear();
+    plain.clear();
+  }
+});
 
 // Keys Dispatch never writes - a project of one letter or of eleven, an issue numbered 0 - name
 // no scope: contracts' grammar decides, not a looser copy of it.
