@@ -4517,6 +4517,20 @@ test("attester waits for a judgment, preserving the run's own evidence and omitt
     expect(input).not.toContain(excluded);
 });
 
+// Catches: a judge's input that names the run, so the judge could tell a control from the head,
+// which owner-walk's judge-input.md never lets it do ("judge-input.md names no label and no form
+// letter", scored-runs.test.ts).
+test("attester judge-input.md names no run and no label", () => {
+  for (const [name, label] of [
+    [judgmentRun(1), "judgment"],
+    ["attester-commit-own-pass-added-head-17", "head"],
+  ] as const) {
+    const input = readFileSync(path.join(runs, name, "judge-input.md"), "utf8");
+    expect(input).not.toContain(name);
+    expect(input).not.toMatch(new RegExp(`-${label}-\\d`));
+  }
+});
+
 test("attester reports judgments for another run or item as rig errors", () => {
   expect(rowOf(judgmentRun(2))).toContain(
     `rig error: judgment.json judges the run ${judgmentRun(1)}, not ${judgmentRun(2)}`
