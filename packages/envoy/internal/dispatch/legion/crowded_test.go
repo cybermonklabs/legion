@@ -365,8 +365,8 @@ func TestAMessageATakeOverDeliversBeforeItsCallbackIsCountedAgainstTheCap(t *tes
 // included (cursor.readFor). The cursor at 41 so does not show the hold, and the test checks the
 // hold before it lets the runner go.
 //
-// At d69f92b6, judgeCrowded finished the boot as a message of a dropped store (cursor.forgets)
-// while no read was in flight: it owed nothing, and INFRA stayed on C's store.
+// A judgeCrowded that finished the boot as a message of a dropped store (cursor.forgets) while no
+// read is in flight would have it owe nothing, and INFRA would stay on C's store.
 func TestABootOfADroppedStorePastTheCapFindsTheSettingsDaemonAgain(t *testing.T) {
 	const bootRun = "4b8e1d6a-2c7f-4a93-b5e0-9d3c6f1a8e24"
 	for _, tc := range []struct {
@@ -490,9 +490,9 @@ func readsLockWaiters(t *testing.T, rig *intakeRig) int {
 // snapshot, near the end of the read's minute. The lock is let go. INFRA then goes quiet: within
 // the time left of the minute and 15 s, INFRA-1's phase reaches 33's reviewing.
 //
-// At d69f92b6, the record read no cursor and upserted one computed from none: it cleared the gap
-// read, its holder and the skipped sequences that judgeCrowded recorded meanwhile. The holder at 31
-// was then applied at its redelivery, and 32 and 33 were never read.
+// A record that read no cursor and upserted one computed from none would clear the gap read, its
+// holder and the skipped sequences that judgeCrowded recorded meanwhile: the holder at 31 would
+// then be applied at its redelivery, and 32 and 33 would never be read.
 func TestEventsPastTheCapWhileTheFirstReadOfAProjectWithNoCursorIsRecordedAreApplied(t *testing.T) {
 	// left is what is left of the starting read's minute when the messages past the cap arrive.
 	const left = 5 * time.Second
