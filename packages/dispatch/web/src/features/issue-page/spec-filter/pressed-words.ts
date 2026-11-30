@@ -130,12 +130,12 @@ const DRAWN_BESIDE =
  * atom or the reference that a place inside it reads as stands before the picture too. So a place
  * in a text outside every marked element, with only spaces after it in that text, or a place right
  * after an element - one the browser answered, or the one a place inside a marked element reads
- * as - with nothing after it before a hard break, the end of its paragraph or the words' end but
+ * as - with nothing after it before a hard break, the end of its textblock or the words' end but
  * texts of spaces alone and elements that draw no box, stands at the end of that line
  * (`toLineEnd`): the count goes past all of it, the spaces as the text they are and an atom among
  * those elements as the last thing counted, so the press says it fell past that atom. A place with
  * an element drawn in a box or a character that is no space after it stays where it is. Only such
- * a place reads the boxes of the elements after it, and only of those in its paragraph, so no
+ * a place reads the boxes of the elements after it, and only of those in its textblock, so no
  * other press lays the words out. A text with no characters - the link pass leaves one where a
  * reference starts or ends a text (`row-references.ts`'s `linkRowReferences`) - holds nothing to
  * press or count, so the walk passes it: no drawn text begins there, and an atom before it is

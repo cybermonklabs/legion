@@ -42,8 +42,9 @@ function firstPlace(block: HTMLElement): Point {
  *  where one ends there, for a press whose `after` is `"text"`; right after a hard break, in its
  *  parent, or at the start of a paragraph, where the count lands right after its "\n"; at the end
  *  of the paragraph before, where the count lands right before a paragraph's "\n"
- *  (`beforeParagraph`); or its last editable place. A press whose `after` is `"atoms"` goes on
- *  past the atoms that follow that place (`afterAtoms`). Where the text there is not the word
+ *  (`beforeParagraph`); or, where the count runs past the block's text, the block's end (below).
+ *  A press whose `after` is `"atoms"` goes on past the atoms that follow that place
+ *  (`afterAtoms`). Where the text there is not the word
  *  pressed between its neighbours, it goes as far into the nearest place that is, if one is. A
  *  count past the end of the block's text - a press on words the row draws outside the block,
  *  as a decision's row draws the section under its heading - searches for no word, and lands at
