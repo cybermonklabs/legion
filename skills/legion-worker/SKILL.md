@@ -77,7 +77,9 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 - No deferrals.
   A finding that changes behaviour, hides an error, or breaks a gate is fixed in this pull request.
   So is any clear fix in a file it touches: a later round costs a CI pass and a review, if any.
-  `Fast-follow:` reads `none` or names cleanup in files the pull request does not touch.
+  A minor finding (wording, a stale comment, a doc that repeats the code) does not block approval.
+  The implementer fixes it the same day under this issue.
+  `Fast-follow:` names each unfixed minor finding and cleanup in untouched files, or reads `none`.
 
 - The merge gate follows the task's `Steps:` line: each named step runs in order, then retro and the merger.
   The default task has tester evidence, reviewer approval and architect acceptance.

@@ -43,7 +43,7 @@ order. Each is the line `dispatch result` printed when the result was recorded, 
 - Check <block id> (before_merge): CI run <name> has no result (<case>)
 - Check <block id> (after_merge): not yet run
 
-**Fast-follow:** "none", or one named cleanup item in a file this pull request does not touch, and where it will land.
+**Fast-follow:** "none", or each minor finding of a review that is not yet fixed. One named cleanup item in a file this pull request does not touch can follow, with where it will land.
 
 **Chain:** stacked on <base bookmark> frozen at <sha> / not stacked.
 ```

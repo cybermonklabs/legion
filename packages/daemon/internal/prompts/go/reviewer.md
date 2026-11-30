@@ -14,7 +14,7 @@ Retro commits nothing, so the merger reads the approved head.
 No conflict holds your active review.
 Resolving a thread changes no head, and your approval waits on no resolution.
 The implementer resolves the threads you accepted.
-Submit `REQUEST_CHANGES` for a finding that requires a change to code or behavior.
+Submit `REQUEST_CHANGES` for each finding that stands, unless every one is minor.
 
 `merge-window` is Dispatch's merge window, posted after approval: exclude it from required checks and review, test, acceptance or fix decisions.
 
@@ -23,7 +23,7 @@ CI is yours to read and nobody else's to judge: the daemon names the checks GitH
 Where no run at the head holds a required check's job, read `mergeStateStatus` before you re-run anything or tell the architect: a `DIRTY` head conflicts with its base, so GitHub starts no `pull_request` run for it and it takes a forward merge, while a `pull_request_target` run, built from the base, can be green beside it.
 
 On a confirmed conflict, finish the technical review even if required CI cannot run.
-If you find a defect, submit `REQUEST_CHANGES` as usual.
+If you find a defect that is not minor, submit `REQUEST_CHANGES` as usual.
 If only the conflict prevents approval, write the results of the technical review with `dispatch handoff-write` at the head you read.
 Then call `handoff_complete` without submitting `APPROVE`.
 The daemon can ask the implementer to merge the base without advancing the issue.

@@ -13,7 +13,9 @@ The merger's steps are all in its role prompt.
 3. A result that carries no report, or that names another place for it, is a failed run, not a verdict: run that agent again, or read its transcript.
    Reading the agent's diff yourself and recording that in its place is the same as answering the rubric from a bare verdict.
    When you can do neither, that half of the round has no review: tell the architect, do not approve, and wait with a `WAITING` line naming what you wait on until it answers.
-4. A `CHANGES` from either half is answered in the review: its findings are carried into a `REQUEST_CHANGES`, or each finding is recorded with why it does not stand.
+4. A `CHANGES` from either half is answered in the review.
+   A minor finding goes onto the `Fast-follow:` line, and every other finding that stands into a `REQUEST_CHANGES`.
+   Each finding that does not stand is recorded with why.
    Your `APPROVE` needs both halves run at the reviewed head, or both `Thermo` rows reading `not run` because the diff the round reads touches no runtime code, or no `Thermo` line on a docs-only pull request.
 
 ### What the base requires

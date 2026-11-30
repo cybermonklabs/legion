@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The reviewer no longer requests changes for a minor finding alone. A minor finding is wording, a stale comment or a doc that repeats the code. The review names it inline and on its `Fast-follow:` line, for the implementer to fix the same day under the same issue. Every other finding in a file the pull request touches still requests changes. Before, a minor finding in such a file requested changes too.
+time: 2026-11-30T07:05:44Z
+custom:
+    Issue: INFRA-3577

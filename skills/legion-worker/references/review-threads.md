@@ -32,7 +32,8 @@ At retro it answers the threads it finds; a run still going may open more, so re
 
 - GitHub cannot tell a CI bot from a person whose `gh` acts as an App, so accept such a thread only when its finding is settled.
 
-- A reviewer who disagrees with a resolution replies and unresolves it; a finding it cannot accept becomes its own `REQUEST_CHANGES`.
+- A reviewer who disagrees with a resolution replies and unresolves it.
+  A finding it cannot accept becomes its own, and it requests changes unless the finding is minor.
 
 - The reviewer verifies thread state in `gh api graphql`, never from the `Threads` section, and its approval never waits on a resolution.
   The merger resolves nothing.

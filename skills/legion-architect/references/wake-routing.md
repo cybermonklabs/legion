@@ -46,7 +46,7 @@ Read what every counted round found, choose one, act on it, and post the rounds 
 
 - **Narrow**: the change is sound but each round finds more around it.
   Tell the implementer, and a reviewer step where there is one, which checks the next round answers, dropping no requirement.
-  A correctness finding or a clear fix in a touched file stays in this pull request.
+  Every finding stays on this issue, and only one that is not minor blocks approval.
 
 - **Split**: part of the work cannot settle here.
   On a child, it becomes a child of this issue's parent (a child's own architect sends it up with `envoy_publish`);

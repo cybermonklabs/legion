@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The worker and architect skills say that a minor finding of a review does not block approval. A minor finding is wording, a stale comment or a doc that repeats the code. The implementer fixes it the same day under the same issue, and the `Fast-follow:` line names it until then. Every other finding in a file the pull request touches still requests changes.
+time: 2026-11-30T07:05:44Z
+custom:
+    Issue: INFRA-3577
