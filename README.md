@@ -206,8 +206,10 @@ duration changes by minutes, from CI's runner: `bun test --parallel=4 --timings=
 --update-timings` writes each file's duration into the copy.
 
 Envoy's Go tests start NATS in Docker, and the tests that need a Postgres read its address from the
-environment (`LEGION_TEST_PG_DSN` for the daemon's). On a host without Docker, the daemon's NATS
-tests use a running nats-server with JetStream instead when `LEGION_TEST_NATS_URL` (its client URL)
+environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the pgvector row of
+`.github/ci-images.yaml` (`pgvector-2358fcba`, PostgreSQL 18.6), started as [docs/testing.md](docs/testing.md#the-server-legion_test_pg_dsn-names)
+shows; a plan test can fail on another major. On a host without Docker, the daemon's NATS tests
+use a running nats-server with JetStream instead when `LEGION_TEST_NATS_URL` (its client URL)
 and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring endpoint) are both set, one package at a time
 (`go test -p 1`). That server's JetStream store must be on this host, writable by the user running
 the tests, and named by an absolute path (`nats-server -js -sd /abs/path`): one `testnats` row
