@@ -1,6 +1,6 @@
 # Spec-file check
 
-This composite action checks the Dispatch spec files of a repository by the rules of the package `specgraph`.
+This composite action checks the Dispatch spec files of a repository by the rules of the packages `specgraph` and `specform`.
 A repository that calls the action runs it in a workflow job, after a checkout of its own tree.
 The action builds the `spec-check` command (`packages/envoy/cmd/spec-check`) from this repository at the commit the caller pins.
 Then it runs `spec-check tree` over the spec directory of the caller's checkout.
@@ -12,7 +12,7 @@ Add a new item next to the item it belongs with, never at the end of a list unle
 
 ## What it checks
 
-The command takes every rule from the package `packages/envoy/internal/dispatch/specgraph`.
+The command takes every rule from the packages `packages/envoy/internal/dispatch/specgraph` and `packages/envoy/internal/dispatch/specform`.
 
 - **Which entries are spec files.**
   A spec file is a regular file whose name ends in `.yaml`, directly in the directory (`specgraph.IsFile`).
@@ -81,11 +81,19 @@ The command takes every rule from the package `packages/envoy/internal/dispatch/
   Say such a word in other words, for example "input and output" or "the client and the server".
   `go doc ./internal/dispatch/specgraph Validate` in `packages/envoy` lists each rule.
 
+- **The form and the terms of each text.**
+  `specform.Check`, the function that Dispatch also runs on each approval request, reads the text of each statement, the claim, the procedure and the failing example of each check, the name and the purpose of each component, and the definition of each term.
+  It refuses a statement of more than two sentences, a sentence of more than 25 words, a hard finding of the ASD-STE100 program, a procedure sentence that gives two instructions, and a definition of more than one sentence.
+  It also refuses a link to a record of Dispatch, the name of an incident, the number of a pull request, an email address and an `@` handle, and a second definition of a term, also in another file.
+  The line of each finding names the id of the node and the rule, for example `sentences`, `ste100-semicolon`, `dispatch-link` or `term-second-definition`.
+  A value of the text that the line quotes and that is longer than 100 bytes shows as its first and its last 50 bytes, with `…` between them.
+
 ## What it does not check
 
-- An id that the approved spec removed.
-  `spec-check tree` checks ids against such a list only with `--retired <file>`, and the action gives no list.
-  So the log of each run that judges the tree, on exit 0 and on exit 1, holds the line `spec-check: <directory>: no --retired list, so no id is checked against the ids the approved spec removed`.
+- An id that the approved spec removed, the name of a person who signed in, a bare issue key and the full address of a record of Dispatch.
+  `spec-check tree` checks these only with the flags `--retired <file>`, `--people <file>`, `--projects <file>` and `--server-url <url>`, and the action gives none of them.
+  So the log of each run that judges the tree, on exit 0 and on exit 1, holds one line for each flag, for example `spec-check: <directory>: no --retired list, so no id is checked against the ids the approved spec removed`.
+  The full address of a record has a path, so the rule on a name of code still refuses it.
 
 - Whether the statements are the statements that a person approved.
   The action reads only the files of the caller's checkout.

@@ -1,0 +1,18 @@
+---
+type: requirement
+id: a-claim-survives-a-restart
+kind: behavior
+text:
+  - Legion keeps the claim of an issue after a restart, as INC-42 shows.
+---
+type: check
+id: a-lost-claim-is-reported
+serves: a-claim-survives-a-restart
+subject: production
+procedure: agent
+claim: The daemon reports a claim that it cannot read after a restart.
+procedure_text:
+  - An agent stops the database during a restart and reads the log of the daemon.
+  - It must find one report for the claim.
+failing_example:
+  - A daemon that starts with no claims and writes no report.

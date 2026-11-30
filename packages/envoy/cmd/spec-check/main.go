@@ -1,18 +1,19 @@
 // Command spec-check judges a directory of spec files, a checkout's .dispatch/spec, by the rules
-// of package specgraph, lists what changed between two such directories, compares one with an
-// approved spec and prints the approved text into the files, checks that no CI file of a
-// repository runs that comparison, derives the states of a scenario, names each program check that
-// CI refuses at a commit, and lists the files that changed between two commits. It reads the
-// directory as the Dispatch server's importer reads .dispatch/architecture: notes.ReadSet takes
-// each specgraph.IsFile entry, a *.yaml file directly in it, within the size bound, and passes
-// over every other entry. Every rule of the spec files and of a scenario is specgraph's (Parse,
-// its schema, Validate, Compare, Layout.Place, ReadScenario, Derive, WaitCycle and Citations); the
-// command states none of its own. The rule of guard is the command's (cifiles.go), since it reads
-// CI files and no spec file.
+// of package specgraph and the form and the terms of package specform, lists what changed between
+// two such directories, compares one with an approved spec and prints the approved text into the
+// files, checks that no CI file of a repository runs that comparison, derives the states of a
+// scenario, names each program check that CI refuses at a commit, and lists the files that changed
+// between two commits. It reads the directory as the Dispatch server's importer reads
+// .dispatch/architecture: notes.ReadSet takes each specgraph.IsFile entry, a *.yaml file directly
+// in it, within the size bound, and passes over every other entry. Every rule of the spec files and
+// of a scenario is specgraph's (Parse, its schema, Validate, Compare, Layout.Place, ReadScenario,
+// Derive, WaitCycle and Citations) or, for the form and the terms of a text, specform's (Check);
+// the command states none of its own. The rule of guard is the command's (cifiles.go), since it
+// reads CI files and no spec file.
 //
 // Usage:
 //
-//	spec-check tree --dir <dir> [--allow-empty] [--retired <file>]
+//	spec-check tree --dir <dir> [--allow-empty] [--retired <file>] [--people <file>] [--projects <file>] [--server-url <url>]
 //	spec-check changes --base <dir> --dir <dir>
 //	spec-check checks --dir <dir> --job <job>
 //	spec-check compare --dir <dir> --approved <approved.json> [--allow-empty]
@@ -40,6 +41,20 @@
 // line that names --allow-empty. --retired names a file of the ids the approved spec removed, one
 // id a line, "#" lines and blank lines passed over; without it, a line on standard error says that
 // no id was checked against them.
+// tree also gives each text of the tree to specform.Check, the one function that decides the form
+// of a text of The Spec (R49) and the rules of its terms (R50): the text of a statement, the
+// claim, the procedure and the failing example of a check, the name and the purpose of a component,
+// and the definition of a term, the terms of the files being the whole list. Each finding is one
+// problem line, its node the id of the node whose text it judged and its detail the finding's
+// rule, such as sentences, ste100-semicolon, dispatch-link or term-second-definition, then the
+// finding's detail, each value of the input that it quotes cut. Three flags say what Check knows
+// of the system, and each one that is absent gives one line on standard error that says what is
+// not checked: --people names a file of the emails of the people who signed in (without it, no
+// text is checked for a person's name), --projects a file of the project keys (without it, no key
+// is a project), each read as --retired is, and --server-url the address of the Dispatch server,
+// with a scheme and a host (without it, no full address is a link; an address with no scheme or no
+// host is exit 2). Every other subcommand judges spec files by the rules of specgraph alone: print
+// writes approved texts, whose form Dispatch judged when a person approved them.
 //
 // changes prints one line for each statement that only one of the two directories holds, or whose
 // text, parent, relations or checks differ between them, "spec-check: <id>: text, checks", or
@@ -243,7 +258,7 @@ import (
 	"github.com/sjawhar/envoy/internal/runnerlog"
 )
 
-const usage = `usage: spec-check tree --dir <dir> [--allow-empty] [--retired <file>]
+const usage = `usage: spec-check tree --dir <dir> [--allow-empty] [--retired <file>] [--people <file>] [--projects <file>] [--server-url <url>]
        spec-check changes --base <dir> --dir <dir>
        spec-check checks --dir <dir> --job <job>
        spec-check compare --dir <dir> --approved <approved.json> [--allow-empty]
@@ -400,11 +415,12 @@ func judge(stderr io.Writer, dir string, o specgraph.Options) (judged, error) {
 	return judgeFiles(dir, files, o), nil
 }
 
-// judgeFiles is the judgment of tree over files in memory: notes.CheckSize of each file, then the
-// one reading of spec files that each of their readers shares, Parse and Validate with o, its
-// problems sorted (specgraph.Judge). A file above the bound is in oversize, and then no file is
-// parsed, as the importer refuses a set before it parses any. print judges the files that a run
-// would leave with it, so print and tree judge by one rule.
+// judgeFiles is the judgment of the rules of specgraph over files in memory: notes.CheckSize of
+// each file, then the one reading of spec files that each of their readers shares, Parse and
+// Validate with o, its problems sorted (specgraph.Judge). A file above the bound is in oversize,
+// and then no file is parsed, as the importer refuses a set before it parses any. print judges the
+// files that a run would leave with it, so print and tree judge by one rule of specgraph; tree
+// then judges the form of the texts too (formProblems).
 func judgeFiles(dir string, files map[string][]byte, o specgraph.Options) judged {
 	j := judged{dir: dir, files: len(files)}
 	for _, name := range slices.Sorted(maps.Keys(files)) {

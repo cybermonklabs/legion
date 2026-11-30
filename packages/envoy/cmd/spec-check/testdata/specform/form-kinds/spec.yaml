@@ -1,0 +1,30 @@
+---
+type: requirement
+id: a-claim-survives-a-restart
+kind: behavior
+text:
+  - Legion keeps the claim of an issue. The daemon reads the claim after a restart. Then the daemon continues the work.
+---
+type: check
+id: a-lost-claim-is-reported
+serves: a-claim-survives-a-restart
+subject: production
+procedure: agent
+claim: The daemon reports a lost claim; it writes one line for it.
+procedure_text:
+  - Open the log of the daemon and count each report of a lost claim.
+failing_example:
+  - A daemon that starts with no claims; it writes no report.
+---
+type: component
+id: claim-store
+name: Claim store; daemon
+kind: component
+purpose:
+  - It keeps the claims; the daemon reads them after a restart.
+---
+type: term
+id: work-unit
+name: work unit
+definition:
+  - A work unit is work; an owner plans it.

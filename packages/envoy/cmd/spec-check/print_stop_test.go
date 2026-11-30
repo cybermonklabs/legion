@@ -453,7 +453,8 @@ func (r renamesFS) exchange(a, b string) error {
 }
 
 // stopClaims is n statements, claim-aa, claim-ab and on, each with its check, by id: version 2 of
-// each statement of second, and version 1 of each other.
+// each statement of second, and version 1 of each other. The three lines of a statement are one
+// sentence of 21 words, so its text has the form that tree judges (R49).
 func stopClaims(n int, second ...string) map[string]string {
 	documents := map[string]string{}
 	for i := range n {
@@ -464,8 +465,8 @@ func stopClaims(n int, second ...string) map[string]string {
 		}
 		var b strings.Builder
 		b.WriteString("---\ntype: requirement\nid: " + id + "\nkind: behavior\ntext:\n")
-		for line := range 3 {
-			fmt.Fprintf(&b, "  - The daemon keeps each claim of the group %s, line %d of version %d.\n", id[len("claim-"):], line+1, version)
+		for line, end := range []string{",", ",", "."} {
+			fmt.Fprintf(&b, "  - Claim %s keeps line %d at version %d%s\n", id[len("claim-"):], line+1, version, end)
 		}
 		documents[id] = b.String()
 		documents[id+"-check"] = "---\ntype: check\nid: " + id + "-check\nserves: " + id + "\nsubject: graph\nprocedure: query\nclaim: The graph holds each claim.\n" +
@@ -474,14 +475,23 @@ func stopClaims(n int, second ...string) map[string]string {
 	return documents
 }
 
-// stopTerm is the document of the term id at version, with lines lines of definition: about 46
-// bytes each.
+// stopTerm is the document of the term id at version, with a definition about as large as lines
+// lines of 46 bytes. A definition is one sentence of at most 25 words (R49, R50), so it is five
+// short words and then 19 long ones, one word a line, whose length follows lines.
 func stopTerm(id string, lines, version int) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "---\ntype: term\nid: %s\nname: %s\ndefinition:\n", id, strings.ReplaceAll(id, "-", " "))
-	for line := range lines {
-		fmt.Fprintf(&b, "  - Line %d of %s, version %d of the text.\n", line+1, id, version)
+	name := strings.ReplaceAll(id, "-", " ")
+	fmt.Fprintf(&b, "---\ntype: term\nid: %s\nname: %s\ndefinition:\n", id, name)
+	first := fmt.Sprintf("  - Version %d of %s holds\n", version, name)
+	b.WriteString(first)
+	const long = 19
+	// Each long word is a line "  - <word>\n", 5 bytes besides the word, and the last word ends
+	// the sentence with ".".
+	word := strings.Repeat("y", (lines*46-len(first))/long-5)
+	for range long - 1 {
+		b.WriteString("  - " + word + "\n")
 	}
+	b.WriteString("  - " + word + ".\n")
 	return b.String()
 }
 

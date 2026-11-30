@@ -31,7 +31,7 @@ func TestTheBoundRefusesTheTreeBeforeAnyFileIsParsed(t *testing.T) {
 		{[]string{"tree", "--dir", dir}, result{
 			code:   1,
 			stdout: "spec-check: " + dir + ": 0 statements, 0 checks, 0 components, 0 interfaces, 0 terms; the tree is refused\n",
-			stderr: "spec-check: " + dir + noList + refusal,
+			stderr: notChecked(dir) + refusal,
 		}},
 		{[]string{"changes", "--base", t.TempDir(), "--dir", dir}, result{code: 2, stderr: refusal}},
 		{[]string{"checks", "--dir", dir, "--job", "go-checks"}, result{code: 2, stderr: refusal}},
