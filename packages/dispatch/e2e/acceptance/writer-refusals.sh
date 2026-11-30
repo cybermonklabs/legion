@@ -112,10 +112,77 @@
 #                                                       alice reads its issue's and document's
 #                                                       subscriber lists (200), the shared bearer
 #                                                       gets 404 ISSUE_NOT_FOUND/ARTIFACT_NOT_FOUND
+#   kept        c-kept: the refusals that stay. First the OpenAPI comparison, the base's documents
+#               (git show 51af16d8 in WRITER_REFUSALS_HEAD_TREE, default this repository) against the
+#               documents committed there, x-oauth-scopes and each x-authorities rule's scopes of
+#               every operation in both; each difference is printed as a DIFF: line:
+#                 openapi-compare                       exactly R4's and R13's units lose their
+#                                                       scopes (R6's document delete may), none gains
+#                                                       one, and no base operation is gone
+#                 kept-openapi-more                     control: a head that also takes the scopes
+#                                                       off POST /api/v1/asks/{id}/answer fails it
+#                 kept-openapi-fewer                    control: a head that keeps the person scope
+#                                                       on PATCH /api/v1/artifacts/{id} fails it
+#               then one row a pair: the refused request answers its code, and the same request
+#               from the writer the rule admits succeeds and reads back:
+#                 ask-answer                            POST /api/v1/asks/{id}/answer: the shared
+#                                                       bearer 403 OAUTH_SCOPE_REQUIRED (person);
+#                                                       alice's cookie
+#                 proven-sessions-off                   DELETE /api/v1/projects/{key}/proven-sessions:
+#                                                       the shared bearer 403 (person); alice's cookie
+#                 p0-priority                           PATCH /api/v1/issues/{key} priority 0: the
+#                                                       shared bearer 403 OAUTH_SCOPE_REQUIRED (p0);
+#                                                       alice's cookie
+#                 p0-child                              POST /api/v1/issues with no priority under a
+#                                                       P0 parent: ses-other 403 (p0); the parent's
+#                                                       architect ses-architect
+#                 rebuild                               POST /api/v1/artifacts/{id}/rebuild of a
+#                                                       document that does not load: the shared
+#                                                       bearer 403 (person); alice's cookie
+#                 not-author-{comment,message}          PATCH /api/v1/{comments,messages}/{id} of
+#                                                       ses-other's post: ses-intruder 403 NOT_AUTHOR;
+#                                                       ses-other
+#                 claim-force                           POST /api/v1/issues/{key}/claim with force over
+#                                                       a live session's claim (the fake Envoy's PUT
+#                                                       /__fixture/sessions): the shared bearer 403
+#                                                       (person); alice's cookie
+#                 subscription-other                    DELETE /api/v1/issues/{key}/subscribers/
+#                                                       ses-watcher: ses-other 403 (person); alice's
+#                                                       cookie
+#                 actor-session-mismatch                POST /api/v1/issues/{key}/messages on a broker
+#                                                       token naming another session: 403
+#                                                       ACTOR_SESSION_MISMATCH; naming its own
+#                 read-only-token                       that post on alice's personal token holding
+#                                                       read: 403 READ_ONLY_TOKEN; on one that writes
+#                 role-holder-forbidden                 PUT /api/v1/issues/{key}/role-holders naming
+#                                                       ses-other: 403 ROLE_HOLDER_FORBIDDEN; the
+#                                                       shared bearer naming legion-daemon:<project>
+#                 role-holder-not-proven                that publication on a project whose
+#                                                       proven_sessions is on, the shared bearer naming
+#                                                       the daemon: 403 ROLE_HOLDER_NOT_PROVEN; the
+#                                                       daemon's own broker token
+#                                                       (writer-refusals-broker.ts)
+#                 project-scope                         a message post on another project's issue (a
+#                                                       private one) on a token named to one project:
+#                                                       403 PROJECT_SCOPE; on its own project's issue
+#   setting     c-setting (plan.md's Departure D1): envoy-dispatch built from this tree, started
+#               with no subcommand, each run on a new database of its own on the stack's PostgreSQL
+#               server (the stack's live server would hold a run that reads the setting), a bound of
+#               20 s each:
+#                 boot-on, boot-off                     DISPATCH_LEGION_STATUS_SCOPE=on, then off,
+#                                                       exits 1 naming the setting as removed
+#               then, on a new project, the daemon's own broker token publishes ses-architect as an
+#               issue's architect with PUT /api/v2/issues/{key}/role-holder-set, and psql counts the
+#               rows of project_role_holder_marks and the issue_role_holders rows with daemon_proven:
+#                 marks-changed                         the publication that adds the pair: 200, no
+#                                                       mark and no daemon_proven row of the project,
+#                                                       and both counts as before it
+#                 marks-unchanged                       the same publication again: the same
 #
 # Output:
 #   PASS: <section>/<row>
 #   FAIL: <section>/<row>: <status> <code> <message>
+#   DIFF: kept/openapi-compare: <ok|FAIL> <difference>
 #   <section>: <n> rows, <f> failed
 #
 # A failed row does not stop the section; exit is 1 when any row failed, 0 when every row passed,
@@ -139,6 +206,10 @@ sections:
   own-post      own edits and deletes of comments and issue messages under three credentials,
                 and NOT_AUTHOR naming both writers
   reads         people, known sessions and subscriber lists, self-unsubscribe, a private project
+  kept          the OpenAPI scope comparison and its two controls, then each refusal that stays,
+                refused and then admitted
+  setting       the removed status-scope setting refuses the server's boot, and a daemon's
+                publication writes no role-holder mark
 USAGE
 }
 
@@ -149,7 +220,7 @@ fi
 
 readonly section="$1"
 case "$section" in
-  close | close-rule | spec | tree | person-scope | own-post | reads) ;;
+  close | close-rule | spec | tree | person-scope | own-post | reads | kept | setting) ;;
   *)
     printf 'unknown section: %s\n' "$section" >&2
     usage
@@ -188,9 +259,11 @@ work_dir
 cli_env
 printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
-# Used by close-rule's child database teardown when set.
+# The database of this run's own that make_child_db made, which the EXIT trap drops when
+# drop_child_db has not: close-rule's stack and the setting section's server boots use one.
 child_db=""
 child_db_maint_url=""
+child_db_url=""
 
 cleanup() {
   if [[ -n "$child_db" && -n "$child_db_maint_url" ]]; then
@@ -204,6 +277,36 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# make_child_db PREFIX: creates a database of this run's own, PREFIX_<time>_<pid>, on the server
+# DATABASE_URL names, and sets child_db_url to its URL: DATABASE_URL's with the new database's name
+# in place of its own.
+make_child_db() {
+  local db_no_query="${database_url%%\?*}" db_query=""
+  if [[ "$database_url" == *\?* ]]; then
+    db_query="?${database_url#*\?}"
+  fi
+  child_db="$1_$(date +%s)_$$"
+  child_db_maint_url="$database_url"
+  child_db_url="${db_no_query%/*}/${child_db}${db_query}"
+  env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE \
+    createdb --maintenance-db="$database_url" "$child_db" 2>"$work/createdb" ||
+    fixture_fail "createdb ${child_db}" "$(<"$work/createdb")"
+}
+
+# drop_child_db: drops the database make_child_db made, and the <db>_broker a stack started on it
+# makes, ending any connection a stopped server of it left behind (--force).
+drop_child_db() {
+  env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE \
+    dropdb --if-exists --force --maintenance-db="$database_url" "${child_db}_broker" 2>"$work/dropdb" ||
+    fixture_fail "dropdb ${child_db}_broker" "$(<"$work/dropdb")"
+  env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE \
+    dropdb --if-exists --force --maintenance-db="$database_url" "$child_db" 2>"$work/dropdb" ||
+    fixture_fail "dropdb ${child_db}" "$(<"$work/dropdb")"
+  child_db=""
+  child_db_maint_url=""
+  child_db_url=""
+}
 
 # --- accounting ----------------------------------------------------------------------------------
 
@@ -278,9 +381,11 @@ fixture_want_status() {
 
 # request AS METHOD PATH [JSON]: sends METHOD PATH to Dispatch as AS: `agent` (the shared bearer),
 # `person` (alice's cookie + Origin), `bearer:<name>` (the personal token mint_personal_token
-# minted as <name>), or `broker` (the broker token in $work/broker.token, with a DPoP proof
-# broker-session.ts signs for this one request). Writes the body to $work/body, the answer's
-# headers to $work/headers (none for `broker`) and the HTTP status to $status.
+# minted as <name>), `broker` (the broker token in $work/broker.token, bound to the key in
+# $work/broker.key) or `broker:<name>` (the one in $work/broker.<name>.token, bound to the key in
+# $work/broker.<name>.key, as mint_daemon_token mints `broker:daemon`), each with a DPoP proof
+# broker-session.ts signs for this one request. Writes the body to $work/body, the answer's
+# headers to $work/headers (none for a broker token) and the HTTP status to $status.
 request() {
   local as="$1" method="$2" path="$3"
   local -a auth data=()
@@ -288,8 +393,12 @@ request() {
   case "$as" in
     person) auth=(-b "$work/jar" -H "Origin: $origin") ;;
     bearer:*) auth=(-H "@$work/auth.${as#bearer:}") ;;
-    broker)
-      status="$(bun "$script_dir/broker-session.ts" send "$work/broker.key" "$work/broker.token" \
+    broker | broker:*)
+      local held="$work/broker"
+      if [[ "$as" == broker:* ]]; then
+        held="$work/broker.${as#broker:}"
+      fi
+      status="$(bun "$script_dir/broker-session.ts" send "$held.key" "$held.token" \
         "$method" "${base}${path}" "$work/body" ${4+"$4"} 2>"$work/curl")" || status="broker_send_error"
       return
       ;;
@@ -348,6 +457,16 @@ mint_personal_token() {
   printf 'Authorization: Bearer %s\n' "$secret" >"$work/auth.${name}"
   printf '%s' "$secret" >"$work/token.${name}"
   : >"$work/body"
+}
+
+# mint_daemon_token PROJECT: writer-refusals-broker.ts mints the broker token the Legion daemon of
+# PROJECT writes with - named to PROJECT alone, for alice as the operator entry's person, proving
+# session legion-daemon:PROJECT and holding legion-status - bound to a fresh key. The token goes to
+# $work/broker.daemon.token and the key to $work/broker.daemon.key, for `request broker:daemon`,
+# replacing any daemon token minted before. Neither is printed.
+mint_daemon_token() {
+  bun "$script_dir/writer-refusals-broker.ts" "$work/broker.daemon.key" "$1" "$dev_login" \
+    >"$work/broker.daemon.token" 2>"$work/curl" || fixture_fail "mint the daemon token of $1" "$(<"$work/curl")"
 }
 
 # check_whoami ROW SCOPES SESSION: the last answer, a GET /api/v1/whoami, takes the credential for
@@ -499,6 +618,18 @@ make_issue() {
     '{project: $p, title: $t, force: true}')"
   fixture_want_status 201 "create issue ${tree_seq} in ${in}"
   plain_issue="$(jq -er '.key' "$work/body")" || fixture_fail "read issue key" "$(body)"
+}
+
+side_project=""
+
+# make_project LETTER: a fresh project of alice's beside $project, its key W<LETTER> and $project's
+# digits, with alice as its default assignee. Sets side_project.
+make_project() {
+  side_project="W${1}${project#WR}"
+  [[ "$side_project" =~ ^[A-Z][A-Z0-9]{1,9}$ ]] || fixture_fail "name a project" "${side_project} is no project key"
+  person_send POST "/api/v1/projects" "$(jq -cn --arg k "$side_project" --arg n "Writer refusals $side_project" \
+    --arg d "$dev_login" '{key: $k, name: $n, default_assignee: $d}')"
+  fixture_want_status 201 "create project ${side_project}"
 }
 
 # --- read-back assertion helpers -----------------------------------------------------------------
@@ -755,19 +886,7 @@ run_close() {
 
   # 9. close-rule on a separate stack with DISPATCH_PARENT_STATUS_RULE=on and a new database
   row="close-rule"
-  local db_no_query="${database_url%%\?*}"
-  local db_query=""
-  if [[ "$database_url" == *\?* ]]; then
-    db_query="?${database_url#*\?}"
-  fi
-  local db_prefix="${db_no_query%/*}"
-  child_db="e2e_6654_cr_$(date +%s)_$$"
-  child_db_maint_url="$database_url"
-  local child_db_url="${db_prefix}/${child_db}${db_query}"
-
-  env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE \
-    createdb --maintenance-db="$database_url" "$child_db" 2>"$work/createdb" ||
-    fixture_fail "createdb ${child_db}" "$(<"$work/createdb")"
+  make_child_db e2e_6654_cr
 
   local child_rc=0
   (
@@ -795,14 +914,7 @@ run_close() {
       bash e2e/acceptance/with-harness.sh bash e2e/acceptance/writer-refusals.sh close-rule
   ) >"$work/close-rule.out" 2>&1 || child_rc=$?
 
-  env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE \
-    dropdb --if-exists --maintenance-db="$database_url" "${child_db}_broker" 2>"$work/dropdb" ||
-    fixture_fail "dropdb ${child_db}_broker" "$(<"$work/dropdb")"
-  env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE \
-    dropdb --if-exists --maintenance-db="$database_url" "$child_db" 2>"$work/dropdb" ||
-    fixture_fail "dropdb ${child_db}" "$(<"$work/dropdb")"
-  child_db=""
-  child_db_maint_url=""
+  drop_child_db
 
   if ((child_rc == 0)) && grep -qxF "PASS: close-rule/parent-status-conflict" "$work/close-rule.out"; then
     row_pass "$row"
@@ -2086,6 +2198,679 @@ run_reads() {
   reads_private_project
 }
 
+# --- section: kept -------------------------------------------------------------------------------
+
+# The two OpenAPI documents, as paths in a tree, and the commit the base's are read at.
+readonly -a openapi_documents=(
+  packages/contracts/schemas/dispatch-openapi.json
+  packages/contracts/schemas/dispatch-openapi-v2.json
+)
+readonly openapi_base_commit="51af16d8"
+
+# The scope units R4 and R13 free (plan.md, "The four kinds of requirement", R12's row): each must
+# lose its scopes at the head, and no other unit may lose one.
+readonly -a openapi_expected_losers=(
+  'PATCH /api/v1/artifacts/{id}'
+  'POST /api/v1/comments/{id}/accept'
+  'POST /api/v1/comments/{id}/reject'
+  'POST /api/v1/comments/{id}/reopen'
+  'GET /api/v1/users'
+  'GET /api/v1/agents/known'
+  'GET /api/v1/issues/{key}/subscribers'
+  'GET /api/v1/artifacts/{id}/subscribers'
+  'DELETE /api/v1/issues/{key}/subscribers/{session_id}'
+  'DELETE /api/v1/artifacts/{id}/subscribers/{session_id}'
+  'PATCH /api/v2/artifacts/{id}'
+  'PUT /api/v2/comments/{id}/state authority body:state=open'
+  'PUT /api/v2/comments/{id}/state authority body:state=accepted'
+  'PUT /api/v2/comments/{id}/state authority body:state=rejected'
+  'GET /api/v2/users'
+  'GET /api/v2/known-sessions'
+  'GET /api/v2/issues/{key}/subscribers'
+  'GET /api/v2/artifacts/{id}/subscribers'
+  'DELETE /api/v2/issues/{key}/subscribers/{session_id}'
+  'DELETE /api/v2/artifacts/{id}/subscribers/{session_id}'
+)
+
+# The units that may lose their scopes or keep them: the document delete of R6, which
+# dispatch://INFRA-6655 decides.
+readonly -a openapi_optional_losers=(
+  'DELETE /api/v1/artifacts/{id}'
+  'DELETE /api/v2/artifacts/{id}'
+)
+
+# openapi_units_filter: the scope units of one OpenAPI document, each {op, unit, scopes} with its
+# scopes sorted once each: one per operation, unit "<METHOD> <path>", with its x-oauth-scopes, and
+# one per rule of its x-authorities, unit "<METHOD> <path> authority <in>:<name>=<value>", with that
+# rule's scopes. A member of a path that is no operation (its parameters) has none.
+readonly openapi_units_filter='[.paths | to_entries[] | .key as $path | .value | to_entries[]
+  | select(.key as $m | ["get", "put", "post", "delete", "patch", "head", "options", "trace"] | any(. == $m))
+  | "\(.key | ascii_upcase) \($path)" as $op
+  | {op: $op, unit: $op, scopes: (.value["x-oauth-scopes"] // [] | unique)},
+    (.value["x-authorities"] // [] | .[]
+      | {op: $op, unit: "\($op) authority \(.in):\(.name)=\(.value)", scopes: (.scopes // [] | unique)})]'
+
+# openapi_compare_filter: compares the units of the base's documents ($base, one array a document)
+# with the head's ($head), and answers one line per difference, "FAIL<TAB>text" where the
+# comparison refuses it and "ok<TAB>text" where it takes it: an operation only at the base (FAIL),
+# or only at the head (ok: listed, not compared); for each operation of both, each unit's scopes
+# lost (ok for one of $expected or $optional, FAIL for any other) and gained (FAIL); and each unit
+# of $expected that lost none (FAIL).
+readonly openapi_compare_filter='
+  def byunit: map({key: .unit, value: .scopes}) | from_entries;
+  def ops: map({key: .op, value: true}) | from_entries;
+  def set: map({key: ., value: true}) | from_entries;
+  ($base | add) as $b | ($head | add) as $h
+  | ($b | byunit) as $bu | ($h | byunit) as $hu | ($b | ops) as $bo | ($h | ops) as $ho
+  | ($expected | set) as $want | ($optional | set) as $may
+  | [($bo | keys[] | select($ho[.] | not) | {fail: true, text: "only at the base: \(.)"}),
+     ($ho | keys[] | select($bo[.] | not) | {fail: false, text: "only at the head, not compared: \(.)"}),
+     ($b[] | select($ho[.op]) | . as $u | ($u.scopes - ($hu[$u.unit] // [])) as $lost | select($lost != [])
+       | {lost: $u.unit, fail: (($want[$u.unit] // $may[$u.unit] // false) | not),
+          text: "lost \($lost | join(",")) at \($u.unit): \(if $want[$u.unit] then "an expected loser"
+            elif $may[$u.unit] then "it may lose it or keep it" else "not an expected loser" end)"}),
+     ($h[] | select($bo[.op]) | . as $u | ($u.scopes - ($bu[$u.unit] // [])) as $gained | select($gained != [])
+       | {fail: true, text: "gained \($gained | join(",")) at \($u.unit)"})] as $differences
+  | ($differences | map(.lost // empty) | set) as $lost
+  | $differences + [$expected[] | select($lost[.] | not) | {fail: true, text: "kept its scopes at \(.): an expected loser"}]
+  | .[] | "\(if .fail then "FAIL" else "ok" end)\t\(.text)"'
+
+# openapi_units OUT DOCUMENT...: the scope units of each OpenAPI document named
+# (openapi_units_filter), one array a line, into OUT.
+openapi_units() {
+  local out="$1" document
+  shift
+  : >"$out"
+  for document in "$@"; do
+    jq -c "$openapi_units_filter" "$document" >>"$out" 2>"$work/jq" ||
+      fixture_fail "read the operations of ${document}" "$(<"$work/jq")"
+  done
+}
+
+# openapi_compare NAME HEAD_UNITS: compares the base's units ($work/openapi-base.units) with
+# HEAD_UNITS (openapi_compare_filter), each difference a line of $work/openapi-NAME.diff. Succeeds
+# when no difference fails.
+openapi_compare() {
+  jq -nr --slurpfile base "$work/openapi-base.units" --slurpfile head "$2" \
+    --argjson expected "$(jq -cn '$ARGS.positional' --args "${openapi_expected_losers[@]}")" \
+    --argjson optional "$(jq -cn '$ARGS.positional' --args "${openapi_optional_losers[@]}")" \
+    "$openapi_compare_filter" >"$work/openapi-$1.diff" 2>"$work/jq" ||
+    fixture_fail "compare the OpenAPI documents (${1})" "$(<"$work/jq")"
+  ! grep -q '^FAIL' "$work/openapi-$1.diff"
+}
+
+# openapi_failures NAME: the differences of openapi_compare NAME that fail, on one line.
+openapi_failures() {
+  sed -n 's/^FAIL\t//p' "$work/openapi-$1.diff" | paste -sd ';' | sed 's/;/; /g'
+}
+
+# openapi_control ROW FILTER WANT: the head's /api/v1 document changed by the jq FILTER, beside its
+# /api/v2 document, must fail the comparison, and WANT must be one of the differences that fail.
+openapi_control() {
+  local row="$1"
+  jq "$2" "$head_tree/${openapi_documents[0]}" >"$work/${row}.json" 2>"$work/jq" ||
+    fixture_fail "change the head's /api/v1 document for ${row}" "$(<"$work/jq")"
+  openapi_units "$work/${row}.units" "$work/${row}.json" "$head_tree/${openapi_documents[1]}"
+  if openapi_compare "$row" "$work/${row}.units"; then
+    row_fail "$row" "openapi" "CONTROL_PASSED" "the comparison took a head document changed by ${2}"
+  elif ! grep -qxF "FAIL"$'\t'"$3" "$work/openapi-${row}.diff"; then
+    row_fail "$row" "openapi" "CONTROL_MISSED" "the comparison failed without ${3}: $(openapi_failures "$row")"
+  else
+    row_pass "$row"
+  fi
+}
+
+# kept_openapi: the row openapi-compare, the base's documents (git show 51af16d8 in $head_tree)
+# against the documents committed in $head_tree, each difference printed as a DIFF: line before
+# the row's own; then its two controls, each a head document changed by one scope.
+kept_openapi() {
+  local document verdict text
+  local -a base_documents=() head_documents=()
+  for document in "${openapi_documents[@]}"; do
+    git -C "$head_tree" show "${openapi_base_commit}:${document}" >"$work/base-${document##*/}" 2>"$work/git" ||
+      fixture_fail "read ${document} at ${openapi_base_commit} in ${head_tree}" "$(<"$work/git")"
+    base_documents+=("$work/base-${document##*/}")
+    [[ -s "$head_tree/$document" ]] || fixture_fail "read ${document} in ${head_tree}" "no such file"
+    head_documents+=("$head_tree/$document")
+  done
+  openapi_units "$work/openapi-base.units" "${base_documents[@]}"
+  openapi_units "$work/openapi-head.units" "${head_documents[@]}"
+
+  local row="openapi-compare" compared=0
+  openapi_compare "$row" "$work/openapi-head.units" || compared=1
+  while IFS=$'\t' read -r verdict text; do
+    printf 'DIFF: %s/%s: %s %s\n' "$section" "$row" "$verdict" "$text"
+  done <"$work/openapi-${row}.diff"
+  if ((compared == 0)); then
+    row_pass "$row"
+  else
+    row_fail "$row" "openapi" "SCOPES_DIFFER" "$(openapi_failures "$row")"
+  fi
+
+  openapi_control kept-openapi-more '.paths["/api/v1/asks/{id}/answer"].post |= del(.["x-oauth-scopes"])' \
+    'lost person at POST /api/v1/asks/{id}/answer: not an expected loser'
+  openapi_control kept-openapi-fewer '.paths["/api/v1/artifacts/{id}"].patch["x-oauth-scopes"] = ["person"]' \
+    'kept its scopes at PATCH /api/v1/artifacts/{id}: an expected loser'
+}
+
+readonly live_session="ses-live"
+readonly kept_broker_session="ses-kept-broker"
+
+# kept_refused ROW STATUS CODE [SCOPE]: the last answer, to the refused request of ROW's pair, is
+# STATUS CODE, and where SCOPE is given its challenge (WWW-Authenticate) names that scope. Returns
+# 0, or 1 after recording row_fail.
+kept_refused() {
+  local row="$1" code
+  code="$(api_code)"
+  if [[ "$status" != "$2" || "$code" != "$3" ]]; then
+    row_fail "$row" "$status" "$code" "the refused request must answer $2 $3: $(api_error)"
+    return 1
+  fi
+  if [[ $# -ge 4 ]] && ! grep -qi "^www-authenticate:.*scope=\"$4\"" "$work/headers"; then
+    row_fail "$row" "$status" "$code" "its challenge names no $4 scope: $(api_error)"
+    return 1
+  fi
+}
+
+# kept_admitted ROW STATUS: the last answer, to the admitted request of ROW's pair, is STATUS.
+# Returns 0, or 1 after recording row_fail.
+kept_admitted() {
+  if [[ "$status" != "$2" ]]; then
+    row_fail "$1" "$status" "$(api_code)" "the admitted request must answer $2: $(api_error)"
+    return 1
+  fi
+}
+
+# kept_holds ROW PATH FILTER [JQ-ARG...]: GET PATH on the shared bearer answers 200, and FILTER holds
+# of its body (jq -e, with each JQ-ARG before the filter). Returns 0, or 1 after recording row_fail.
+kept_holds() {
+  local row="$1" path="$2" filter="$3"
+  shift 3
+  get "$path"
+  if [[ "$status" != "200" ]]; then
+    row_fail_http "$row"
+    return 1
+  fi
+  if ! jq -e "$@" "$filter" "$work/body" >/dev/null 2>&1; then
+    row_fail "$row" "$status" "ASSERT_READ" "${filter} does not hold of GET ${path}: $(body)"
+    return 1
+  fi
+}
+
+# role_holders_body [SESSION]: a role-holder publication naming ses-architect as the architect, its
+# actor SESSION where one is given, for a credential that names its writer.
+role_holders_body() {
+  jq -cn --arg s "${1:-}" --arg arch "$architect_session" \
+    '{holders: [{role: "architect", session: $arch}]} + (if $s == "" then {} else {actor: {kind: "session", id: $s}} end)'
+}
+
+# holds_architect: the last answer's set of role holders is ses-architect as the architect alone.
+holds_architect() {
+  jq -e --arg a "$architect_session" '[.holders[] | {role, session}] == [{role: "architect", session: $a}]' \
+    "$work/body" >/dev/null 2>&1
+}
+
+# seed_sessions SESSION...: the fake Envoy's live sessions are exactly SESSION... (PUT
+# /__fixture/sessions on e2e/fake-envoy.ts), each as the listener lists a running session.
+seed_sessions() {
+  local code
+  code="$(curl -sS -X PUT -o "$work/envoy" -w '%{http_code}' -H 'Content-Type: application/json' \
+    --data-binary "$(jq -cn '$ARGS.positional | map({session_id: ., title: "Session \(.)"})' --args "$@")" \
+    "${fake_envoy}/__fixture/sessions" 2>"$work/curl")" || code="curl_error"
+  [[ "$code" == "200" ]] ||
+    fixture_fail "seed the fake Envoy's sessions" "HTTP ${code}: $(head -c 300 "$work/envoy") $(<"$work/curl")"
+}
+
+# kept_post KIND ISSUE: ses-other posts a KIND (comment or message) on ISSUE on the shared bearer.
+# Sets kept_post_id.
+kept_post_id=""
+kept_post() {
+  send POST "/api/v1/issues/$2/$1s" "$(jq -cn --arg b "A $1 ${session} posts." --argjson a "$(actor_json)" \
+    '{body: $b, actor: $a}')"
+  fixture_want_status 201 "post a $1 as ${session} on $2"
+  kept_post_id="$(jq -er '.id' "$work/body")" || fixture_fail "read the $1's id" "$(body)"
+}
+
+# The person scope's pairs: the shared bearer naming ses-other is refused 403 OAUTH_SCOPE_REQUIRED
+# naming the person scope, and alice's cookie is admitted.
+
+kept_ask_answer() {
+  local row="ask-answer" ask
+  make_issue
+  send POST "/api/v1/issues/${plain_issue}/asks" "$(jq -cn --arg q "Which way does ${plain_issue} go?" \
+    --argjson a "$(actor_json)" '{question: $q, options: [{label: "Left"}, {label: "Right"}], actor: $a}')"
+  fixture_want_status 201 "open an ask on ${plain_issue}"
+  ask="$(jq -er '.id' "$work/body")" || fixture_fail "read the ask's id" "$(body)"
+  send POST "/api/v1/asks/${ask}/answer" "$(jq -cn --argjson a "$(actor_json)" \
+    '{selected: ["Left"], expected_edited_at: null, actor: $a}')"
+  kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED person || return 0
+  kept_holds "$row" "/api/v1/asks/${ask}" '.ask.state == "open"' || return 0
+  person_send POST "/api/v1/asks/${ask}/answer" '{"selected":["Left"],"expected_edited_at":null}'
+  kept_admitted "$row" 200 || return 0
+  kept_holds "$row" "/api/v1/asks/${ask}" \
+    '.ask.state == "answered" and .ask.answer.user == $l and .ask.answer.selected == ["Left"]' \
+    --arg l "$dev_login" || return 0
+  row_pass "$row"
+}
+
+kept_proven_sessions_off() {
+  local row="proven-sessions-off" listed='any(.[]; .key == $k and .proven_sessions == ($on == "on"))'
+  make_project A
+  person_send PUT "/api/v1/projects/${side_project}/proven-sessions"
+  fixture_want_status 200 "turn proven_sessions on in ${side_project}"
+  send DELETE "/api/v1/projects/${side_project}/proven-sessions"
+  kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED person || return 0
+  kept_holds "$row" "/api/v1/projects" "$listed" --arg k "$side_project" --arg on on || return 0
+  person_send DELETE "/api/v1/projects/${side_project}/proven-sessions"
+  kept_admitted "$row" 200 || return 0
+  kept_holds "$row" "/api/v1/projects" "$listed" --arg k "$side_project" --arg on off || return 0
+  row_pass "$row"
+}
+
+# rebuild: the document cannot load once its stored updates do not decode, which the driver writes
+# in the stack's database, as the api package's tests do (issue_close_unloadable_test.go's
+# makeDocumentUnloadable): the quiesce test hook first closes its room, which the upload left open
+# for a minute and which a rebuild refuses as live, and finishes its settlement, and the write
+# clears any settlement still owed.
+kept_rebuild() {
+  local row="rebuild" doc
+  make_issue
+  person_send POST "/api/v1/issues/${plain_issue}/artifacts" "$(jq -cn --arg c "Notes of ${plain_issue}." \
+    '{name: "notes.md", content: $c}')"
+  fixture_want_status 201 "upload notes.md on ${plain_issue}"
+  doc="$(jq -er '.artifact.id' "$work/body")" || fixture_fail "read notes.md id" "$(body)"
+  person_send POST "/api/v1/artifacts/_test/quiesce"
+  fixture_want_status 200 "close every live document"
+  psql_fixture "make notes.md of ${plain_issue} unloadable" \
+    "delete from doc_settlements_pending where artifact_id = '${doc}';
+     update doc_updates set update = '\\xff'::bytea where artifact_id = '${doc}'"
+  send POST "/api/v1/artifacts/${doc}/rebuild" "$(jq -cn --argjson a "$(actor_json)" '{actor: $a}')"
+  kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED person || return 0
+  person_send POST "/api/v1/artifacts/${doc}/rebuild" '{}'
+  kept_admitted "$row" 200 || return 0
+  if ! jq -e '.removed_updates > 0 and (.validation_error // "") != ""' "$work/body" >/dev/null 2>&1; then
+    row_fail "$row" "$status" "ASSERT_REBUILT" "the rebuild replaced no history that failed to load: $(body)"
+    return 0
+  fi
+  kept_holds "$row" "/api/v1/artifacts/${doc}/text" '.markdown | startswith($m)' \
+    --arg m "Notes of ${plain_issue}." || return 0
+  row_pass "$row"
+}
+
+kept_claim_force() {
+  local row="claim-force"
+  make_issue
+  seed_sessions "$live_session"
+  send POST "/api/v1/issues/${plain_issue}/claim" "$(jq -cn --argjson a "$(actor_json "$live_session")" '{actor: $a}')"
+  fixture_want_status 200 "${live_session} claims ${plain_issue}"
+  send POST "/api/v1/issues/${plain_issue}/claim" "$(jq -cn --argjson a "$(actor_json)" '{force: true, actor: $a}')"
+  kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED person || return 0
+  kept_holds "$row" "/api/v1/issues/${plain_issue}" '.claim.actor.id == $s' --arg s "$live_session" || return 0
+  person_send POST "/api/v1/issues/${plain_issue}/claim" '{"force":true}'
+  kept_admitted "$row" 200 || return 0
+  kept_holds "$row" "/api/v1/issues/${plain_issue}/events?order=desc&limit=20" \
+    '[.[] | select(.type == "issue.claimed")][0]
+     | .payload.reason == "forced" and .payload.previous_claim.actor.id == $s
+       and .actor.kind == "user" and .actor.id == $l' \
+    --arg s "$live_session" --arg l "$dev_login" || return 0
+  row_pass "$row"
+}
+
+kept_subscription_other() {
+  local row="subscription-other"
+  reads_owner issue
+  seed_interests "$(interests_of "$reads_base")"
+  send DELETE "/api/v1${reads_path}/subscribers/${watcher_session}" "$(jq -cn --argjson a "$(actor_json)" '{actor: $a}')"
+  kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED person || return 0
+  if unsubscribed "$watcher_session" "${reads_base}.>"; then
+    row_fail "$row" "$status" "ASSERT_KEPT" "the fake Envoy recorded an unsubscribe of ${watcher_session} from ${reads_base}.>"
+    return 0
+  fi
+  person_send DELETE "/api/v1${reads_path}/subscribers/${watcher_session}"
+  kept_admitted "$row" 204 || return 0
+  if ! unsubscribed "$watcher_session" "${reads_base}.>"; then
+    row_fail "$row" "$status" "ASSERT_UNSUBSCRIBED" "the fake Envoy recorded no unsubscribe of ${watcher_session} from ${reads_base}.>"
+    return 0
+  fi
+  row_pass "$row"
+}
+
+# The p0 scope's pairs: the shared bearer naming ses-other is refused 403 OAUTH_SCOPE_REQUIRED
+# naming p0; alice's cookie, and a parent's architect for its child, are admitted.
+
+kept_p0_priority() {
+  local row="p0-priority"
+  make_issue
+  send PATCH "/api/v1/issues/${plain_issue}" "$(jq -cn --argjson a "$(actor_json)" '{priority: 0, actor: $a}')"
+  kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED p0 || return 0
+  kept_holds "$row" "/api/v1/issues/${plain_issue}" '.priority == null' || return 0
+  person_send PATCH "/api/v1/issues/${plain_issue}" '{"priority":0}'
+  kept_admitted "$row" 200 || return 0
+  kept_holds "$row" "/api/v1/issues/${plain_issue}" '.priority == 0' || return 0
+  row_pass "$row"
+}
+
+# p0-child: a parent with no legion label, so no tree rule of the base judges the child it takes.
+kept_p0_child() {
+  local row="p0-child" parent child
+  make_issue
+  parent="$plain_issue"
+  person_send PATCH "/api/v1/issues/${parent}" '{"priority":0}'
+  fixture_want_status 200 "alice makes ${parent} P0"
+  send PUT "/api/v1/issues/${parent}/role-holders" "$(role_holders_body "legion-daemon:${project}")"
+  fixture_want_status 200 "publish ${architect_session} as the architect of ${parent}"
+  send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg parent "$parent" --argjson a "$(actor_json)" \
+    '{project: $p, title: "A child of a P0 issue", parent: $parent, force: true, actor: $a}')"
+  kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED p0 || return 0
+  send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg parent "$parent" \
+    --argjson a "$(actor_json "$architect_session")" \
+    '{project: $p, title: "A child of a P0 issue", parent: $parent, force: true, actor: $a}')"
+  kept_admitted "$row" 201 || return 0
+  child="$(jq -r '.key' "$work/body")"
+  kept_holds "$row" "/api/v1/issues/${child}" '.parent == $p and .priority == null' --arg p "$parent" || return 0
+  row_pass "$row"
+}
+
+# not-author-KIND: ses-intruder's edit of ses-other's KIND (comment or message) is refused 403
+# NOT_AUTHOR, and its author's own edit is admitted.
+kept_not_author() {
+  local kind="$1" row="not-author-$1" corrected="The $1 ${session} corrected."
+  make_issue
+  kept_post "$kind" "$plain_issue"
+  send PATCH "/api/v1/${kind}s/${kept_post_id}" "$(jq -cn --argjson a "$(actor_json "$intruder_session")" \
+    '{body: "Intruded.", actor: $a}')"
+  kept_refused "$row" 403 NOT_AUTHOR || return 0
+  send PATCH "/api/v1/${kind}s/${kept_post_id}" "$(jq -cn --arg b "$corrected" --argjson a "$(actor_json)" \
+    '{body: $b, actor: $a}')"
+  kept_admitted "$row" 200 || return 0
+  kept_holds "$row" "$(post_path "$kind" "$kept_post_id")" '.[$k].body == $b and .[$k].author.id == $s' \
+    --arg k "$kind" --arg b "$corrected" --arg s "$session" || return 0
+  row_pass "$row"
+}
+
+# actor-session-mismatch: a broker token of ses-kept-broker from broker-session.ts posts a message
+# naming ses-other as its actor, refused 403 ACTOR_SESSION_MISMATCH, and naming its own session.
+kept_actor_session_mismatch() {
+  local row="actor-session-mismatch" post='{body: "A message on a broker token.", actor: $a}'
+  make_issue
+  bun "$script_dir/broker-session.ts" mint "$work/broker.key" "$kept_broker_session" "$dev_login" "$project" \
+    >"$work/broker.token" 2>"$work/curl" || fixture_fail "mint a broker token of ${kept_broker_session}" "$(<"$work/curl")"
+  request broker POST "/api/v1/issues/${plain_issue}/messages" "$(jq -cn --argjson a "$(actor_json)" "$post")"
+  kept_refused "$row" 403 ACTOR_SESSION_MISMATCH || return 0
+  request broker POST "/api/v1/issues/${plain_issue}/messages" \
+    "$(jq -cn --argjson a "$(actor_json "$kept_broker_session")" "$post")"
+  kept_admitted "$row" 201 || return 0
+  kept_holds "$row" "/api/v1/messages/$(jq -r '.id' "$work/body")" '.message.author.id == $s' \
+    --arg s "$kept_broker_session" || return 0
+  row_pass "$row"
+}
+
+# read-only-token: alice's personal token holding read posts a message as ses-other, refused 403
+# READ_ONLY_TOKEN, and her token that holds no scope, which may write, posts it.
+kept_read_only_token() {
+  local row="read-only-token" post
+  make_issue
+  mint_personal_token kept-read '["read"]'
+  mint_personal_token kept-write '[]'
+  post="$(jq -cn --argjson a "$(actor_json)" '{body: "A message on a personal token.", actor: $a}')"
+  request bearer:kept-read POST "/api/v1/issues/${plain_issue}/messages" "$post"
+  kept_refused "$row" 403 READ_ONLY_TOKEN || return 0
+  request bearer:kept-write POST "/api/v1/issues/${plain_issue}/messages" "$post"
+  kept_admitted "$row" 201 || return 0
+  kept_holds "$row" "/api/v1/messages/$(jq -r '.id' "$work/body")" \
+    '.message.author.id == $s and .message.author.owner == $l' --arg s "$session" --arg l "$dev_login" || return 0
+  row_pass "$row"
+}
+
+# role-holder-forbidden: the shared bearer naming ses-other publishes role holders, refused 403
+# ROLE_HOLDER_FORBIDDEN, and naming legion-daemon:<project>, as make_tree publishes.
+kept_role_holder_forbidden() {
+  local row="role-holder-forbidden"
+  make_issue
+  send PUT "/api/v1/issues/${plain_issue}/role-holders" "$(role_holders_body "$session")"
+  kept_refused "$row" 403 ROLE_HOLDER_FORBIDDEN || return 0
+  kept_holds "$row" "/api/v1/issues/${plain_issue}/role-holders" '.holders == []' || return 0
+  send PUT "/api/v1/issues/${plain_issue}/role-holders" "$(role_holders_body "legion-daemon:${project}")"
+  kept_admitted "$row" 200 || return 0
+  get "/api/v1/issues/${plain_issue}/role-holders"
+  if [[ "$status" != "200" ]] || ! holds_architect; then
+    row_fail "$row" "$status" "ASSERT_HOLDERS" "the role holders read $(body)"
+    return 0
+  fi
+  row_pass "$row"
+}
+
+# role-holder-not-proven: on a project whose proven_sessions is on, the shared bearer naming
+# legion-daemon:<project> is refused 403 ROLE_HOLDER_NOT_PROVEN, and the daemon's own broker token
+# (writer-refusals-broker.ts), which proves that session, publishes.
+kept_role_holder_not_proven() {
+  local row="role-holder-not-proven"
+  make_project B
+  make_issue "$side_project"
+  person_send PUT "/api/v1/projects/${side_project}/proven-sessions"
+  fixture_want_status 200 "turn proven_sessions on in ${side_project}"
+  send PUT "/api/v1/issues/${plain_issue}/role-holders" "$(role_holders_body "legion-daemon:${side_project}")"
+  kept_refused "$row" 403 ROLE_HOLDER_NOT_PROVEN || return 0
+  mint_daemon_token "$side_project"
+  request broker:daemon PUT "/api/v1/issues/${plain_issue}/role-holders" "$(role_holders_body)"
+  kept_admitted "$row" 200 || return 0
+  get "/api/v1/issues/${plain_issue}/role-holders"
+  if [[ "$status" != "200" ]] || ! holds_architect; then
+    row_fail "$row" "$status" "ASSERT_HOLDERS" "the role holders read $(body)"
+    return 0
+  fi
+  row_pass "$row"
+}
+
+# project-scope: the daemon token of $project, a token named to that one project, posts a message
+# on an issue of another project, refused 403 PROJECT_SCOPE, and on an issue of its own project. The
+# other project is private (its projects.visibility, which no route writes), since a named token's
+# list narrows the private projects alone (withinProjectScope, project_scope.go).
+kept_project_scope() {
+  local row="project-scope" hidden post='{"body":"A message on a project token."}'
+  make_project C
+  make_issue "$side_project"
+  hidden="$plain_issue"
+  psql_fixture "make project ${side_project} private" \
+    "update projects set owner = '${dev_login}', visibility = 'private' where key = '${side_project}'"
+  make_issue
+  mint_daemon_token "$project"
+  request broker:daemon POST "/api/v1/issues/${hidden}/messages" "$post"
+  kept_refused "$row" 403 PROJECT_SCOPE || return 0
+  request broker:daemon POST "/api/v1/issues/${plain_issue}/messages" "$post"
+  kept_admitted "$row" 201 || return 0
+  kept_holds "$row" "/api/v1/messages/$(jq -r '.id' "$work/body")" '.message.author.id == $s' \
+    --arg s "legion-daemon:${project}" || return 0
+  row_pass "$row"
+}
+
+run_kept() {
+  require_env DATABASE_URL
+  require_commands psql paste
+  loopback_database_url "$database_url" || fixture_fail "read DATABASE_URL" "it names no one loopback PostgreSQL"
+
+  kept_openapi
+  kept_ask_answer
+  kept_proven_sessions_off
+  kept_p0_priority
+  kept_p0_child
+  kept_rebuild
+  kept_not_author comment
+  kept_not_author message
+  kept_claim_force
+  kept_subscription_other
+  kept_actor_session_mismatch
+  kept_read_only_token
+  kept_role_holder_forbidden
+  kept_role_holder_not_proven
+  # Last: from here on the deployment holds a private project.
+  kept_project_scope
+}
+
+# --- section: setting ----------------------------------------------------------------------------
+
+# How long a boot of the setting section may run, and what a build that removed the setting says.
+readonly setting_bound_s=20
+readonly removed_setting_text="DISPATCH_LEGION_STATUS_SCOPE is no longer read and must be unset"
+
+setting_bin=""
+setting_app_pem=""
+setting_issue=""
+setting_counts=""
+
+# boot_setting ROW VALUE: starts $setting_bin with no subcommand and DISPATCH_LEGION_STATUS_SCOPE set
+# to VALUE, in the environment e2e/run-server.sh gives the stack's own server and nothing else,
+# serving on a socket held-port.py opens on 127.0.0.1 port 0, so the kernel picks the port. It
+# must exit 1 within setting_bound_s with a message that names the setting as removed
+# (removedSettings, packages/envoy/cmd/dispatch/settings.go). A run still alive at the bound is
+# stopped by its PID and fails the row, and so does any other exit.
+#
+# Its database is a new one of its own on the stack's PostgreSQL server (make_child_db), dropped
+# once the run has ended, not the stack's own: a build that reads the setting would wait on the
+# stack's database for the stack's live server, whose dev sign-in key it does not hold, to lapse
+# (processes.ErrKeySetMismatch, internal/dispatch/processes), and exit 1 after about 20 s, and a
+# second run there would wait the same for the first.
+boot_setting() {
+  local row="$1" value="$2" log="$work/boot-$2.log" pid rc=0 started listening setting
+  local -a settings=(
+    "DISPATCH_LEGION_STATUS_SCOPE=${value}"
+    "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=${dispatch_dir}/e2e/fake-broker-account-token"
+    "DISPATCH_AGENT_SECRETS_URL=http://127.0.0.1:${FAKE_BROKER_PORT}"
+    DISPATCH_DEV_SIGNIN=1
+    DISPATCH_AGENT_TOKEN=e2e-token
+    DISPATCH_APP_CLIENT_ID=Iv1.e2efake
+    "DISPATCH_GITHUB_API_BASE=http://127.0.0.1:${FAKE_GITHUB_PORT}"
+    DISPATCH_IDENTITY=cookie
+    DISPATCH_INSECURE_COOKIE=1
+    DISPATCH_LISTEN_HOST=127.0.0.1
+    DISPATCH_NATS_DISABLED=1
+    'DISPATCH_PORT={port}'
+    'DISPATCH_SERVER_URL=http://127.0.0.1:{port}'
+    DISPATCH_SPEC_ROOTS=STE-1
+    DISPATCH_TEST_EMBEDDER_OFF=1
+    DISPATCH_TEST_HOOKS=1
+    DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW=500ms
+    DISPATCH_TEST_MARK_WAIT=250ms
+    DISPATCH_TEST_ROSTER_UNCACHED=1
+    DISPATCH_TEST_SETTLE_DELAY=250ms
+    DISPATCH_TEST_UNRECORDED_MARK_TTL=4s
+    "DISPATCH_WEB_DIST=${dispatch_dir}/web/dist"
+    "ENVOY_URL=${fake_envoy}"
+    "ENVOY_ACCOUNT_TOKEN_FILE=${dispatch_dir}/e2e/fake-listener-account-token"
+    HOME=/nonexistent
+    XDG_CACHE_HOME=/nonexistent
+    XDG_CONFIG_HOME=/nonexistent
+    XDG_DATA_HOME=/nonexistent
+  )
+  # The server's environment is exactly what held-port.py's --pass and --env name. The two settings
+  # that hold a secret, the database URL and the App key, reach it through the environment rather
+  # than through any process's arguments, as run-server.sh hands them.
+  local -a held=(--fd-env DISPATCH_LISTEN_FD --pass PATH --pass DATABASE_URL --pass DISPATCH_APP_PEM_B64)
+  if [[ -n "$saved_tmpdir" ]]; then
+    held+=(--pass TMPDIR)
+  fi
+  for setting in "${settings[@]}"; do
+    held+=(--env "$setting")
+  done
+  make_child_db e2e_6654_set
+  (
+    export DATABASE_URL="$child_db_url" DISPATCH_APP_PEM_B64="$setting_app_pem"
+    exec python3 "$repo_root/scripts/e2e/lib/held-port.py" exec "${held[@]}" -- "$setting_bin"
+  ) >"$log" 2>&1 &
+  pid=$!
+  started="${EPOCHREALTIME/[.,]/}"
+  while kill -0 "$pid" 2>/dev/null && ((${EPOCHREALTIME/[.,]/} - started < setting_bound_s * 1000000)); do
+    sleep 0.2
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    stop_setting_server "$pid"
+    rc="alive"
+  else
+    wait "$pid" || rc=$?
+  fi
+  drop_child_db
+  if [[ "$rc" == "alive" ]]; then
+    listening="$(grep -m 1 -o 'msg="dispatch: listening" addr=[^ ]*' "$log" || true)"
+    row_fail "$row" "alive" "STILL_RUNNING" "envoy-dispatch with DISPATCH_LEGION_STATUS_SCOPE=${value} was still running at the ${setting_bound_s}s bound, and was stopped; ${listening:-it named no address}"
+  elif [[ "$rc" != 1 ]] || ! grep -qF "$removed_setting_text" "$log"; then
+    row_fail "$row" "exit=$rc" "BOOT_MESSAGE" "want exit 1 naming the setting as removed: $(tail -c 400 "$log")"
+  else
+    row_pass "$row"
+  fi
+}
+
+# stop_setting_server PID: ends the server boot_setting started, by its PID: SIGTERM, then SIGKILL
+# when it is still running ten seconds later, and reaps it.
+stop_setting_server() {
+  local pid="$1" waited=0
+  kill "$pid" 2>/dev/null || true
+  while kill -0 "$pid" 2>/dev/null && ((waited < 50)); do
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+  kill -KILL "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+}
+
+# read_setting_counts: sets setting_counts to "<marks>|<daemon_proven>|<marks of P>|<daemon_proven of
+# P>": the rows of project_role_holder_marks and the issue_role_holders rows with daemon_proven true,
+# of the whole database and of side_project (P).
+read_setting_counts() {
+  psql_fixture "count the role-holder marks" "select (select count(*) from project_role_holder_marks),
+    (select count(*) from issue_role_holders where daemon_proven),
+    (select count(*) from project_role_holder_marks where project_key = '${side_project}'),
+    (select count(*) from issue_role_holders h join issues i on i.key = h.issue_key
+     where i.project_key = '${side_project}' and h.daemon_proven)"
+  setting_counts="$(<"$work/psql.out")"
+}
+
+# setting_publication ROW BEFORE: the daemon's own token publishes ses-architect as the architect of
+# setting_issue with PUT /api/v2/issues/{key}/role-holder-set. It must answer 200 with that set, and
+# the counts must then show no mark of side_project, no daemon_proven row of it, and the whole
+# database's two counts as BEFORE, read_setting_counts' answer before the first publication, holds
+# them.
+setting_publication() {
+  local row="$1" want="${2%|*|*}|0|0"
+  request broker:daemon PUT "/api/v2/issues/${setting_issue}/role-holder-set" "$(role_holders_body)"
+  if [[ "$status" != "200" ]]; then
+    row_fail_http "$row"
+    return
+  fi
+  if ! holds_architect; then
+    row_fail "$row" "$status" "ASSERT_HOLDERS" "the publication answered $(body)"
+    return
+  fi
+  read_setting_counts
+  if [[ "$setting_counts" != "$want" ]]; then
+    row_fail "$row" "$status" "ROLE_HOLDER_MARKS" "marks|daemon_proven|marks of ${side_project}|daemon_proven of ${side_project} = ${setting_counts}, want ${want}"
+    return
+  fi
+  row_pass "$row"
+}
+
+run_setting() {
+  require_env DATABASE_URL FAKE_GITHUB_PORT FAKE_BROKER_PORT
+  require_commands go psql python3 openssl createdb dropdb
+  loopback_database_url "$database_url" || fixture_fail "read DATABASE_URL" "it names no one loopback PostgreSQL"
+
+  setting_bin="$work/envoy-dispatch"
+  (cd -- "$dispatch_dir/../envoy" && go build -o "$setting_bin" ./cmd/dispatch) >"$work/go-build" 2>&1 ||
+    fixture_fail "build envoy-dispatch in ${dispatch_dir}/../envoy" "$(tail -c 600 "$work/go-build")"
+  setting_app_pem="$(openssl genrsa 2048 2>/dev/null)" || fixture_fail "make the GitHub App key" "openssl genrsa failed"
+  boot_setting boot-on on
+  boot_setting boot-off off
+
+  local before
+  make_project S
+  make_issue "$side_project"
+  setting_issue="$plain_issue"
+  read_setting_counts
+  before="$setting_counts"
+  mint_daemon_token "$side_project"
+  setting_publication marks-changed "$before"
+  setting_publication marks-unchanged "$before"
+}
+
 # --- dispatch ------------------------------------------------------------------------------------
 
 case "$section" in
@@ -2096,6 +2881,8 @@ case "$section" in
   person-scope) run_person_scope ;;
   own-post)   run_own_post ;;
   reads)      run_reads ;;
+  kept)       run_kept ;;
+  setting)    run_setting ;;
 esac
 
 printf '%s: %d rows, %d failed\n' "$section" "$row_total" "$row_failed"
