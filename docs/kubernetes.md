@@ -7057,8 +7057,8 @@ reviewer, merger):
    `jj git fetch --branch <name>`, `jj git fetch --tag <name>`, or
    `git fetch origin <ref>:refs/remotes/origin/<ref>`.
    Until then a revset naming another branch's `<branch>@origin` or a tag fails.
-   The leak guard counts a commit as published only when a branch or tag the destination advertises at push time reaches it and the clone has that tip.
-   A push built on a branch the clone has not fetched can therefore scan more commits.
+   The leak guard counts a commit as published only where a tip the destination advertises and the
+   clone has reaches it, so a push built on a branch the clone lacks can scan more commits.
 
    The init container takes no lock and waits on no other issue pod.
    A kubelet retry finds a clone already in place and fetches its GitHub delta, after removing the

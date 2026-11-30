@@ -398,24 +398,45 @@ exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 // digits) holds nothing. In the clone, cat-file can resolve a revision name, a revision
 // expression, an abbreviated SHA or an upper-case SHA to the pushed commit. The stand-in
 // advertises each in turn, but the commit must still be read and refused.
+// A full SHA-256 ID counts as held, so the same push passes.
 func TestALineOfTheDestinationsRefsWhoseFieldIsNoObjectIDHoldsNothing(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		field func(string) string
+		name   string
+		field  func(string) string
+		sha256 bool
 	}{
-		{"a revision name", func(string) string { return "HEAD" }},
-		{"a revision expression", func(string) string { return "main~0" }},
-		{"an abbreviated sha", func(head string) string { return head[:12] }},
-		{"an upper-case sha", strings.ToUpper},
+		{name: "a revision name", field: func(string) string { return "HEAD" }},
+		{name: "a revision expression", field: func(string) string { return "main~0" }},
+		{name: "an abbreviated sha", field: func(head string) string { return head[:12] }},
+		{name: "an upper-case sha", field: strings.ToUpper},
+		{name: "a full SHA-256 ID", field: func(head string) string { return head }, sha256: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, req := pushOverHeldBase(t)
+			var req PushRequest
+			if tc.sha256 {
+				repo := t.TempDir()
+				fixture := fixturegit.Isolated(t, t.TempDir())
+				fixture.Run(repo, "git", "init", "--quiet", "--object-format=sha256", "--initial-branch=main")
+				base := commitHeldFile(t, fixture, repo, "README.md", "one\n")
+				head := commitHeldFile(t, fixture, repo, "notes.md", heldLine)
+				if len(head) != 64 {
+					t.Fatalf("HEAD has %d hex digits, want 64", len(head))
+				}
+				req = mainPush(repo, base, head, "origin", filepath.Join(repo, "destination.git"))
+			} else {
+				_, req = pushOverHeldBase(t)
+			}
 			guard := gitFirst(t, `case " $* " in
 *" ls-remote "*) printf '%s\trefs/heads/main\n' `+shQuote(tc.field(req.Updates[0].LocalSHA))+`; exit 0 ;;
 esac
 exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 `)
-			wantReport(t, guard.Push(bound(t), req), heldReport)
+			err := guard.Push(bound(t), req)
+			if tc.sha256 {
+				wantReport(t, err)
+				return
+			}
+			wantReport(t, err, heldReport)
 		})
 	}
 }
