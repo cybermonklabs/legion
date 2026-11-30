@@ -261,15 +261,14 @@ func TestAnIssueOfTheReleaseBeforeGoesOn(t *testing.T) {
 }
 
 // approvedIntoRetro is the reviewer of the walk's issue taking its round in the session it was
-// resumed in and approving the pull request (approve), and says whether the approval moved the
-// issue into its retro, the step after the review on the plan `implementer reviewer`. The error
+// resumed in and approving the head with its verdict (approve), and says whether the approval moved
+// the issue into its retro, the step after the review on the plan `implementer reviewer`. The error
 // names where the issue stands instead.
 func (r *inFlightRig) approvedIntoRetro() error {
 	r.t.Helper()
 	reviewer := r.worker(claim.RoleReviewer)
 	reviewer.take()
-	reviewer.endTurn()
-	r.approve(reviewer, r.number)
+	r.approve(reviewer)
 	var stands string
 	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave reviewing at its reviewer's approval", func() bool {
 		stands = string(r.d.state().Issues[r.key].Phase)

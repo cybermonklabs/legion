@@ -254,8 +254,7 @@ func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.
 		len(refusal.Reasons) != 1 || refusal.Reasons[0].Task != "a" || !strings.Contains(refusal.Reasons[0].Reason, "task a is running") {
 		t.Fatalf("register_plan of version 3, which changes a's steps while it runs, = %d %s, want 409 PLAN_REFUSED naming task a as running", status, body)
 	}
-	reviewer.endTurn()
-	r.approve(reviewer, r.number)
+	r.approve(reviewer)
 	r.waitPhase(phase.Retro)
 	holdsText(t, "retro", takeText(fresh), two, one)
 

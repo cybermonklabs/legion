@@ -2326,13 +2326,14 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		review intake.PullRequestReview
-		accept bool
-		want   string
+		name string
+		// verdict and summary are the reviewer's verdict on round 2's head and what it says.
+		verdict, summary string
+		accept           bool
+		want             string
 	}{
-		{name: "approved, accepted into retro", review: intake.PullRequestReview{State: "APPROVED"}, accept: true, want: "Phase: retro."},
-		{name: "changes requested into the next round", review: intake.PullRequestReview{State: "CHANGES_REQUESTED", Body: "scripted changes requested, round 3"}, want: "round 3"},
+		{name: "approved, accepted into retro", verdict: "approve", summary: "approved", accept: true, want: "Phase: retro."},
+		{name: "changes requested into the next round", verdict: "changes", summary: "scripted changes requested, round 3", want: "round 3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
@@ -2346,9 +2347,7 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 			// waits for no row at all: retro keeps none, so that start carries no mark and is
 			// claimable the moment it commits (record.PhaseKeepsSlot, workflow.StartOrOwe).
 			holdSlot(t, pool, issue.Key)
-			// The head is spelled as GitHub spells one, since a review the review App submits
-			// decides a round only when its Legion footer names the pull request's head
-			// (workflow's refusesRound).
+			// The head is spelled as GitHub spells one: the reviewer's verdict names it.
 			const head = "16973163c4b8a90d2e5f1736a8b0c4d9e2f51637"
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				// The settlement is the head's own, which the approval reads nothing of; GitHub's
@@ -2359,11 +2358,8 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 				t.Fatalf("put the pull request: %v", err)
 			}
 			// The reviewer's claim, which the daemon started it on, under the token it names the
-			// claim by, holding the session its agent registered, which the review's footer names
-			// (workflow's ReviewerSession): its completion arrives after its own review has moved
-			// the issue, and is recorded on its row (workflow's leftItsPhase).
+			// claim by: its verdict is taken from that claim (workflow's stepCallerRefusal).
 			const reviewerClaim = "legion-legion-legion-208-reviewer"
-			seedReviewerSession(t, pool, "LEGION", "LEGION-208", "ses-reviewer")
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleReviewer, Claim: reviewerClaim, Entry: 1, EntryTask: "review this change"})
 			}); err != nil {
@@ -2408,13 +2404,10 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 			conn := fake.NewConn()
 			sup.deps.Conns.(*fake.Conns).Register(implementer, conn)
 
-			// The reviewer asks for round 2, and the implementer starts on its task.
-			apply("review:round-2", intake.PullRequestReview{Repo: "acme/widgets", Number: 118, State: "CHANGES_REQUESTED", CommitID: head, HeadSHA: head, Author: reviewApp,
-				Body: "scripted changes requested, round 2" + legionFooter("ses-reviewer", head)})
-			// The review itself ended the round; the reviewer's completion follows it, recorded on
-			// the reviewer's own row with the issue already in implementing.
+			// The reviewer asks for round 2 with its verdict, and the implementer starts on its task.
 			apply("handoff:reviewer:reviewing:1", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleReviewer,
-				Claim: reviewerClaim, HandoffRecord: "review-round-1", HandoffVersion: 1})
+				Claim: reviewerClaim, Verdict: "changes", Commit: head, Summary: "scripted changes requested, round 2",
+				HandoffRecord: "review-round-1", HandoffVersion: 1})
 			due("the round-2 start")
 			machine, found := sup.Machine(implementer)
 			if !found {
@@ -2459,15 +2452,11 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 					got.State, got.Pending, len(rt.CallsOf("Suspend")))
 			}
 
-			// The tester passes, and the reviewer decides.
+			// The tester passes, and the reviewer decides with its verdict.
 			apply("handoff:tester:testing:2", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleTester, Claim: tester, HandoffRecord: "test-round-2", HandoffVersion: 1, Verdict: "pass"})
 			due("the move to reviewing")
-			review := tc.review
-			review.Repo, review.Number, review.CommitID, review.HeadSHA, review.Author = "acme/widgets", 118, head, head, reviewApp
-			review.Body += legionFooter("ses-reviewer", head)
-			apply("review:after-round-2", review)
 			apply("handoff:reviewer:reviewing:2", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleReviewer,
-				Claim: reviewerClaim, HandoffRecord: "review-round-2", HandoffVersion: 2})
+				Claim: reviewerClaim, Verdict: tc.verdict, Commit: head, Summary: tc.summary, HandoffRecord: "review-round-2", HandoffVersion: 2})
 			if tc.accept {
 				// The sign-off names the root's architect, the generation and the run of accepting,
 				// as the route reads them (api's signOff).
