@@ -211,10 +211,6 @@ test("Details follows the focused row of every view", async ({ browser }) => {
   });
 });
 
-/** The widest a view draws its content (R24): the whole width inside the page's inset, up to
- *  this. */
-const CONTENT_MOST_WIDTH = 1300;
-
 /** Where one box stands across the window: its left and right edges, in CSS pixels. */
 interface Edges {
   readonly left: number;
@@ -277,22 +273,22 @@ function insideTheInset(page: Page): Promise<Edges> {
   });
 }
 
-// R24: every view draws its content by one rule, the whole width inside the page's inset up to
-// 1300 px, so the page's edges stand still as the reader changes views. On R7's seed with long
-// counts (`seedLongCounts`), with Details shut, at 1440 px and at 1024 px, each control of the view
+// R24: every view draws its content by one rule, the whole width inside the page's inset with no
+// maximum, so the page's edges stand still as the reader changes views. On R7's seed with long
+// counts (`seedLongCounts`), with Details shut, at 1024 px, 1440 px and 3840 px, each control of the view
 // row is turned on at its address, and the issue's spec, the first row of Documents' list, is
 // opened from the list by a press, so its address carries Documents' state. Once the page has
 // stopped reading, the row reads the edges of each view's content column
 // (`CONTENT_COLUMN_ATTRIBUTE`). Every view but Conversation draws its column at Dashboard's width
 // and left edge, within 1 px, and that width is the width inside the inset, read off the view row,
-// or 1300 px where that is wider. On Conversation, the Contents pane starts at the other views' left
+// at every window width. On Conversation, the Contents pane starts at the other views' left
 // edge, and its outline and the box at its foot end at their right edge, within 1 px. The views are
-// compared first, at 1440 px first and in the row's order, so a view that draws a width of its own
+// compared first, at 1024 px first and in the row's order, so a view that draws a width of its own
 // fails first, by its name.
-// SLOW(>=2s): R7's seed with fifteen answered remarks, and at each of two widths nine loads, each
-// waited out until the page has stopped reading for 1.5 s.
+// SLOW(>=2s): R7's seed with fifteen answered remarks, and at each of three widths nine loads,
+// each waited out until the page has stopped reading for 1.5 s.
 test("every view draws its content at one width", async ({ browser }) => {
-  test.setTimeout(300_000);
+  test.setTimeout(450_000);
   await phase(browser, seedLongCounts, async (page, seeded) => {
     const settling = watchApiRequests(page);
     /** Waits until the page has stopped reading and has drawn what the reads gave, then reads where
@@ -311,7 +307,7 @@ test("every view draws its content at one width", async ({ browser }) => {
         name,
       };
     };
-    for (const width of [DESKTOP.width, 1024]) {
+    for (const width of [1024, DESKTOP.width, 3840]) {
       const at = `at ${width} px`;
       await page.setViewportSize(viewportAt(width));
       // Every view but Conversation, in the row's order, and the spec opened from Documents'
@@ -367,10 +363,9 @@ test("every view draws its content at one width", async ({ browser }) => {
       for (const view of views) {
         const drawn = widthOf(view.column);
         const inside = widthOf(view.inside);
-        const rule = Math.min(inside, CONTENT_MOST_WIDTH);
         expect(
-          Math.abs(drawn - rule),
-          `${at} ${view.name} draws its content ${px(drawn)} px wide, where the width inside the page's inset is ${px(inside)} px and the rule's width ${px(rule)} px, that width at most ${CONTENT_MOST_WIDTH} px`
+          Math.abs(drawn - inside),
+          `${at} ${view.name} draws its content ${px(drawn)} px wide, where the width inside the page's inset is ${px(inside)} px, which the content takes whole with no maximum`
         ).toBeLessThanOrEqual(1);
       }
       expect(
