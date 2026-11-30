@@ -440,6 +440,24 @@ var (
 	WaitInput       = both("WAIT_INPUT", http.StatusBadRequest)
 )
 
+// The refusals of an opened hit, POST /api/v1/search-records/{id}/opened-hits and its /api/v2
+// path, the hit a person opened from a search's answer in the command bar (the api package's
+// search_opened_hits.go). One row serves both versions, so both answer each code alike.
+var (
+	// SearchRecordNotFound answers an {id} that names no search record: an id no search made, or
+	// the id of a search whose record is not stored yet, since a search stores its record only once
+	// it has answered. The command bar sends a hit this refuses once more, a second later, under a
+	// new Idempotency-Key.
+	SearchRecordNotFound = both("SEARCH_RECORD_NOT_FOUND", http.StatusNotFound)
+	// SearchRecordNotYours refuses a hit of a search another caller made: the record's caller kind
+	// and id are not the caller's, compared as both are stored, cut as the request's access-log
+	// line cuts them.
+	SearchRecordNotYours = both("SEARCH_RECORD_NOT_YOURS", http.StatusForbidden)
+	// OpenedHitNotAtRank refuses a hit the search's record does not hold at its rank: no result of
+	// the hit's kind and id at its place in the answer's results plus the answer's offset.
+	OpenedHitNotAtRank = both("OPENED_HIT_NOT_AT_RANK", http.StatusConflict)
+)
+
 // The codes the contracts package names for its clients, whose names are those constants, so a
 // client's code and the server's cannot drift apart.
 var (

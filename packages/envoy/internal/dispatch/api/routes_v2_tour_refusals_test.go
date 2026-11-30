@@ -66,6 +66,11 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a status that is no issue status", Change: refusalQuery("status", "nope"), Code: apicode.InvalidStatus},
 		{Name: "an author that is no actor id", Change: refusalQuery("author", "has space"), Code: apicode.InvalidAuthor},
 	},
+	"POST /api/v2/search-records/{id}/opened-hits": {
+		{Name: "an id that is no uuid", Change: refusalPath("id", "not-a-uuid"), Code: apicode.SearchRecordNotFound},
+		{Name: "another person's search", Change: refusalAsBob, Code: apicode.SearchRecordNotYours},
+		{Name: "a hit the search did not answer at that rank", Change: refusalBody("id", "a-hit-the-search-never-answered"), Code: apicode.OpenedHitNotAtRank},
+	},
 	"GET /api/v2/related-check-stats": {
 		{Name: "a project that is no project key", Change: refusalQuery("project", "lower"), Code: apicode.InvalidProject},
 	},
@@ -310,6 +315,14 @@ func refusalQuery(name, value string) func(*testing.T, *routeTour, tourRequest) 
 		request.Query = withQueryValue(request.Query, name, value)
 		return request
 	}
+}
+
+// refusalAsBob is a tourRefusal's change that sends its step's request as bob signed in at a
+// browser, a person other than alice, who made what the step's request names (for an opened hit,
+// the search it was opened from).
+func refusalAsBob(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+	request.As = tourPerson("bob")
+	return request
 }
 
 // withoutDeliverySettings deletes the deployment's delivery settings for the length of the
