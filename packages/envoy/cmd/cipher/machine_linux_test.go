@@ -74,18 +74,18 @@ func TestMachineListAndRevokeUnderTheMachinesLogin(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	binary := buildAgentSecrets(t)
-	_, sock := serveRealHelper(t, rig.URL, rig.Operator)
-	if code, exit, stderr := machineLoginThen(t, rig, binary, sock, "approve", nil); exit != 0 {
+	h := serveLoginHelper(t, rig.URL, rig.Operator, 5*time.Second, nil)
+	if code, exit, stderr := machineLoginThen(t, rig, binary, h, "approve", nil); exit != 0 {
 		t.Fatalf("machine login (code %s): exit %d, stderr %q", code, exit, stderr)
 	}
 	machine := func(args ...string) (string, string, int) {
 		t.Helper()
-		return runAgentSecrets(t, binary, rig.URL, t.TempDir(), []string{"AGENT_SECRETS_HELPER_SOCK=" + sock}, append([]string{"machine"}, args...)...)
+		return runAgentSecrets(t, binary, rig.URL, t.TempDir(), []string{"AGENT_SECRETS_HELPER_SOCK=" + h.sock}, append([]string{"machine"}, args...)...)
 	}
 	laptop, laptopID := loggedInElsewhere(t, rig, "example-host-laptop")
 
 	stdout, stderr, exit := machine("list")
-	if exit != 0 || !strings.Contains(stdout, "testhost") { // serveRealHelper's Hostname is the HOST column
+	if exit != 0 || !strings.Contains(stdout, "testhost") { // serveRealHelperWith's Hostname is the HOST column
 		t.Fatalf("machine list: %d %q %q", exit, stdout, stderr)
 	}
 	header, rows := tableRows(t, stdout)
@@ -147,13 +147,13 @@ func TestGrantListAndRevokeUnderTheMachinesLogin(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	binary := buildAgentSecrets(t)
-	_, sock := serveRealHelper(t, rig.URL, rig.Operator)
-	if code, exit, stderr := machineLoginThen(t, rig, binary, sock, "approve", nil); exit != 0 {
+	h := serveLoginHelper(t, rig.URL, rig.Operator, 5*time.Second, nil)
+	if code, exit, stderr := machineLoginThen(t, rig, binary, h, "approve", nil); exit != 0 {
 		t.Fatalf("machine login (code %s): exit %d, stderr %q", code, exit, stderr)
 	}
 	grant := func(args ...string) (string, string, int) {
 		t.Helper()
-		return runAgentSecrets(t, binary, rig.URL, t.TempDir(), []string{"AGENT_SECRETS_HELPER_SOCK=" + sock}, append([]string{"grant"}, args...)...)
+		return runAgentSecrets(t, binary, rig.URL, t.TempDir(), []string{"AGENT_SECRETS_HELPER_SOCK=" + h.sock}, append([]string{"grant"}, args...)...)
 	}
 	boxKey, err := proof.NewKey()
 	if err != nil {
@@ -164,7 +164,7 @@ func TestGrantListAndRevokeUnderTheMachinesLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	runtimeID := "grant-box-" + t.Name()
-	enrolled, err := helper.Call(sock, helper.Request{Op: "enroll-session-key", RuntimeID: runtimeID, Thumbprint: thumbprint}, testwait.UntilGiveUp(t))
+	enrolled, err := helper.Call(h.sock, helper.Request{Op: "enroll-session-key", RuntimeID: runtimeID, Thumbprint: thumbprint}, testwait.UntilGiveUp(t))
 	if err != nil || !enrolled.OK {
 		t.Fatalf("enroll-session-key: %+v %v", enrolled, err)
 	}
@@ -388,16 +388,16 @@ func TestGrantRevokeInsideASessionEndsItsOwnGrant(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	binary := buildAgentSecrets(t)
-	_, sock := serveRealHelper(t, rig.URL, rig.Operator)
-	if code, exit, stderr := machineLoginThen(t, rig, binary, sock, "approve", nil); exit != 0 {
+	h := serveLoginHelper(t, rig.URL, rig.Operator, 5*time.Second, nil)
+	if code, exit, stderr := machineLoginThen(t, rig, binary, h, "approve", nil); exit != 0 {
 		t.Fatalf("machine login (code %s): exit %d, stderr %q", code, exit, stderr)
 	}
 	grantOutside := func(args ...string) (string, string, int) {
 		t.Helper()
-		return runAgentSecrets(t, binary, rig.URL, t.TempDir(), []string{"AGENT_SECRETS_HELPER_SOCK=" + sock}, append([]string{"grant"}, args...)...)
+		return runAgentSecrets(t, binary, rig.URL, t.TempDir(), []string{"AGENT_SECRETS_HELPER_SOCK=" + h.sock}, append([]string{"grant"}, args...)...)
 	}
 
-	session := startGrantSession(t, binary, sock, rig.URL)
+	session := startGrantSession(t, binary, h.sock, rig.URL)
 	grantID := session.requestAutoSecret()
 	if stdout, _, exit := grantOutside("list"); exit != 0 || !strings.Contains(stdout, grantID) {
 		t.Fatalf("grant list outside the session before the revoke: exit %d, stdout %q; want it to list %s", exit, stdout, grantID)
@@ -425,19 +425,19 @@ func TestGrantRevokeInsideASessionRefusesAnotherEnrollmentsGrant(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	binary := buildAgentSecrets(t)
-	_, sock := serveRealHelper(t, rig.URL, rig.Operator)
-	if code, exit, stderr := machineLoginThen(t, rig, binary, sock, "approve", nil); exit != 0 {
+	h := serveLoginHelper(t, rig.URL, rig.Operator, 5*time.Second, nil)
+	if code, exit, stderr := machineLoginThen(t, rig, binary, h, "approve", nil); exit != 0 {
 		t.Fatalf("machine login (code %s): exit %d, stderr %q", code, exit, stderr)
 	}
 	grantOutside := func(args ...string) (string, string, int) {
 		t.Helper()
-		return runAgentSecrets(t, binary, rig.URL, t.TempDir(), []string{"AGENT_SECRETS_HELPER_SOCK=" + sock}, append([]string{"grant"}, args...)...)
+		return runAgentSecrets(t, binary, rig.URL, t.TempDir(), []string{"AGENT_SECRETS_HELPER_SOCK=" + h.sock}, append([]string{"grant"}, args...)...)
 	}
 
-	holder := startGrantSession(t, binary, sock, rig.URL)
+	holder := startGrantSession(t, binary, h.sock, rig.URL)
 	grantID := holder.requestAutoSecret()
 
-	other := startGrantSession(t, binary, sock, rig.URL)
+	other := startGrantSession(t, binary, h.sock, rig.URL)
 	res := other.run("grant", "revoke", grantID)
 	if want := notYoursStderr(grantID); res.Code != 1 || res.Stdout != "" || res.Stderr != want {
 		t.Fatalf("another session's grant revoke: exit %d, stdout %q, stderr %q; want 1 and exactly %q", res.Code, res.Stdout, res.Stderr, want)

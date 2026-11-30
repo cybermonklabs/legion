@@ -207,8 +207,8 @@ func TestRegisterSessionIDInsideAnUnregisteredOmpAttachesTheOmpTree(t *testing.T
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	binary := buildAgentSecrets(t)
-	_, sock := serveRealHelper(t, rig.URL, rig.Operator)
-	if code, exit, stderr := machineLoginThen(t, rig, binary, sock, "approve", nil); exit != 0 {
+	h := serveLoginHelper(t, rig.URL, rig.Operator, 5*time.Second, nil)
+	if code, exit, stderr := machineLoginThen(t, rig, binary, h, "approve", nil); exit != 0 {
 		t.Fatalf("machine login (code %s): exit %d, stderr %q", code, exit, stderr)
 	}
 	self, err := os.Executable()
@@ -224,7 +224,7 @@ func TestRegisterSessionIDInsideAnUnregisteredOmpAttachesTheOmpTree(t *testing.T
 		"AGENT_SECRETS_LAUNCHER_HELPER=1",
 		"AGENT_SECRETS_LAUNCHER_BINARY="+binary,
 		"AGENT_SECRETS_LAUNCHER_SESSION=s-3890",
-		"AGENT_SECRETS_HELPER_SOCK="+sock,
+		"AGENT_SECRETS_HELPER_SOCK="+h.sock,
 		"AGENT_SECRETS_URL="+rig.URL,
 		"AGENT_SECRETS_KEY_DIR=",
 		"XDG_RUNTIME_DIR="+t.TempDir(),
@@ -278,7 +278,7 @@ func TestRegisterSessionIDInsideAnUnregisteredOmpAttachesTheOmpTree(t *testing.T
 		t.Fatalf("identity after register --session-id: exit %d, stderr %q; want 0 — the session must be the launcher's tree",
 			report.IdentityCode, report.IdentityErr)
 	}
-	sessions := helperSessions(t, sock)
+	sessions := helperSessions(t, h.sock)
 	if len(sessions) != 1 || sessions[0].PID != report.PID || sessions[0].RuntimeID != "session-s-3890" {
 		t.Fatalf("the helper's sessions are %+v, want one rooted at the launcher %d as session-s-3890", sessions, report.PID)
 	}
@@ -319,12 +319,12 @@ func TestRegisterSessionIDInsideAnExecSessionWithNoOmpNamesIt(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	binary := buildAgentSecrets(t)
-	_, sock := serveRealHelper(t, rig.URL, rig.Operator)
-	if code, exit, stderr := machineLoginThen(t, rig, binary, sock, "approve", nil); exit != 0 {
+	h := serveLoginHelper(t, rig.URL, rig.Operator, 5*time.Second, nil)
+	if code, exit, stderr := machineLoginThen(t, rig, binary, h, "approve", nil); exit != 0 {
 		t.Fatalf("machine login (code %s): exit %d, stderr %q", code, exit, stderr)
 	}
 	code, stdout, stderr := runWithNoLauncherAbove(t, binary,
-		[]string{"AGENT_SECRETS_HELPER_SOCK=" + sock, "AGENT_SECRETS_URL=" + rig.URL, "AGENT_SECRETS_KEY_DIR=", "HOME=" + t.TempDir(), "XDG_RUNTIME_DIR=" + t.TempDir()},
+		[]string{"AGENT_SECRETS_HELPER_SOCK=" + h.sock, "AGENT_SECRETS_URL=" + rig.URL, "AGENT_SECRETS_KEY_DIR=", "HOME=" + t.TempDir(), "XDG_RUNTIME_DIR=" + t.TempDir()},
 		"register", "--exec", "--", "sh", "-c", `"$0" register --session-id s-exec --wait 5 || exit $?; "$0" identity >/dev/null || exit 10`, binary)
 	if code != 0 || !strings.HasPrefix(stdout, "session-s-exec\t") || !strings.HasSuffix(strings.TrimSpace(stdout), "enrolled") {
 		t.Fatalf("register --session-id inside an --exec session with no omp: exit %d (10: identity refused), stdout %q, stderr %q; want 0 and session-s-exec enrolled", code, stdout, stderr)
