@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,6 +15,7 @@ import (
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 // The reasons a role started in a kept pod is not told an overlay entry, as told words them.
@@ -658,6 +660,57 @@ func TestAKeptPodsHeldTestReadsItsOwnTemplate(t *testing.T) {
 			{"unseen under a mount of the pod", overlayAnswer{hold: overlayUnseen, volume: "share"}, "", unseenReason},
 		} {
 			checkTold(t, "told-rule "+tc.name, "the entry", tc.answer, tc.recorded, tc.unrecorded)
+		}
+	})
+
+	// An arm's file under a ConfigMap volume that lists no items is one the template cannot show.
+	// A launch that keeps the pod tells it where the pod's record lists it among the arms' files,
+	// the files the pod was made to hold, and carries the arm; it leaves the file out of a pod
+	// with no record, naming the key the operator wrote it under, and carries no arm.
+	t.Run("arm-file-no-items", func(t *testing.T) {
+		const (
+			armFile = "/etc/acme/arm.yml"
+			field   = "projects.ACME.experiments.acme.variants.on.config_files"
+		)
+		declared := runtimeWithOptions(t, func(o *Options) {
+			o.Pod = acmeConfiguration()
+			o.ExperimentVariants = []runtime.Variant{
+				{Experiment: "acme", Name: "on", ConfigFiles: []string{armFile}, ConfigFilesField: field},
+				{Experiment: "acme", Name: "off"},
+			}
+		})
+		spec := workerSpec(t)
+		spec.Variants = []runtime.Variant{{Experiment: "acme", Name: "on", ConfigFiles: []string{armFile}}}
+		l := launchOf(t, declared, spec)
+		template := declared.podTemplate(l)
+		checkHeld(t, "arm-file-no-items", declared, template.Spec, unseenAt(armFile, "acme-config"))
+		kept := func(t *testing.T) keptPod {
+			t.Helper()
+			kept, readable := declared.keptBy(&sandbox{Spec: sandboxSpec{PodTemplate: template}}, "", l)
+			if !readable {
+				t.Fatal("arm-file-no-items: keptBy could not read the pod's template")
+			}
+			return kept
+		}
+		recorded := kept(t)
+		if !slices.Contains(recorded.told, armFile) {
+			t.Errorf("arm-file-no-items: a kept pod whose record lists the arm's file tells %q, want %s among it", recorded.told, armFile)
+		}
+		if !reflect.DeepEqual(recorded.carried, spec.Variants) || len(recorded.leftOut) > 0 || len(recorded.notCarried) > 0 {
+			t.Errorf("arm-file-no-items: a kept pod whose record lists the arm's file carries %+v, leaves out %q and does not carry %q, want the arm carried and nothing left out",
+				recorded.carried, recorded.leftOut, recorded.notCarried)
+		}
+		delete(template.Metadata.Annotations, settingsOverlaysAnnotation)
+		unrecorded := kept(t)
+		if slices.Contains(unrecorded.told, armFile) {
+			t.Errorf("arm-file-no-items: a kept pod with no record tells %q, want no %s: nothing shows that the pod holds it", unrecorded.told, armFile)
+		}
+		if want := []string{field + " " + armFile + ": " + unseenReason}; !slices.Equal(unrecorded.leftOut, want) {
+			t.Errorf("arm-file-no-items: a kept pod with no record leaves out %q, want exactly %q", unrecorded.leftOut, want)
+		}
+		if want := []string{"acme/on"}; len(unrecorded.carried) > 0 || !slices.Equal(unrecorded.notCarried, want) {
+			t.Errorf("arm-file-no-items: a kept pod with no record carries %+v and does not carry %q, want none carried and %q not carried",
+				unrecorded.carried, unrecorded.notCarried, want)
 		}
 	})
 }
