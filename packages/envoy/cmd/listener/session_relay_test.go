@@ -1878,7 +1878,7 @@ func TestARelayWhoseFramePublishFailedOnItsConnectionBeforeItLostTheSessionStill
 // the drain (bus.SessionPull.Detach), keep the drain's failure, and write the failed hand-over line
 // although it gave its frame back.
 //
-// The row forces that order. The term's context stays live, and its bound is a deadline 5 s after
+// The row forces that order. The term's context stays live, and its bound is a deadline 20 s after
 // the row hands the term over (untilLoss), so once the frame is out the pull's own wait ends the
 // pull at that deadline with bus.ErrSessionPullBound, with nothing else waking it. The row cuts the
 // session-consumer link before the deadline, holding the connection's disconnect callback so that
@@ -1927,7 +1927,11 @@ func TestARelayWhosePullEndedAtItsBoundWhileItsConnectionWasDownHandsOverWholeAf
 	// ends it with bus.ErrSessionPullBound once the deadline passes.
 	termCtx, cancelTerm := context.WithCancel(context.Background())
 	t.Cleanup(cancelTerm)
-	deadline := time.Now().Add(5 * time.Second)
+	// The bound is 20 s away: that covers the row's setup up to the cut, whose frame wait alone
+	// allows 10 s, and stays under the pull's 30 s stall (twice bus's sessionPullHeartbeat with
+	// nothing heard from the server) and its request's 30 s expiry (bus's sessionPullExpires), so
+	// the term's bound, not either of those, ends the pull.
+	deadline := time.Now().Add(20 * time.Second)
 	rig.relays.setOwned(&relayTerm{
 		ctx:       termCtx,
 		untilLoss: func() time.Duration { return time.Until(deadline) },
