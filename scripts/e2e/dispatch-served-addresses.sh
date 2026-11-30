@@ -28,8 +28,8 @@
 # hold that commit.
 # BASE_COMMIT defaults to the commit of main that the branch's latest merge of main took (the
 # default below): c-l-served (6) holds this build's answers with no list equal to that build's, so
-# the default answers what main answers, #4274's code ORIGIN_REFUSED among them. It is past
-# INFRA-5491 (#5550), so the negative control builds the earlier commit that scripts/e2e/README.md
+# the default answers what main answers, the code ORIGIN_REFUSED among them. It already serves the
+# address lists, so the negative control builds the earlier commit that scripts/e2e/README.md
 # names. A later merge of main into the branch moves the base: set the default below to the main
 # commit that merge took (the merge commit's second parent, `git rev-parse <merge>^2`);
 # scripts/e2e/README.md and .github/e2e-scripts.json name the default and repeat no commit.
