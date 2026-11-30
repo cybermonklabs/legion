@@ -1,12 +1,19 @@
+import { INBOX_THREAD_KINDS } from "@legion/contracts";
+import { listMyReplies } from "./api";
+import { inboxPane } from "./inbox-pane";
+import { holdReadMarks, replyRowId } from "./inbox-threads";
 import { expect, test } from "./test";
 import {
+  collapsedParts,
   DECISION_BLOCK,
   expand,
   FOLD_ORDERS,
   foldParts,
+  openInPane,
   REPLIES,
   ROOT,
   readAskThrough,
+  readThrough,
   seedThreads,
   setThreadOrder,
   verticalOrder,
@@ -14,11 +21,13 @@ import {
 import { asUser } from "./users";
 
 /**
- * One thread order everywhere (INFRA-450), in the two surfaces that sit on the live document: a
- * document block's thread in the spec, and the margin thread beside the passage it is about,
- * with the Conversation card next to it. The Inbox's own surfaces - its reading pane, its card
- * and an ask's own thread - are in `threads-order.stub.e2e.ts`, and the three threads both
- * files are read over are in `threads-order.ts`.
+ * One thread order everywhere, in the surfaces that sit on the live document: a
+ * document block's thread in the spec, the margin thread beside the passage it is about, with
+ * the Conversation card next to it, and the Inbox's reading pane over the comment thread. That
+ * thread is anchored to the spec, so the pane draws it inside the spec's live room, under its
+ * block (the in-document pane, R3). An ask's own thread in the Inbox is in
+ * `threads-order.stub.e2e.ts`, and the three threads both files are read over are in
+ * `threads-order.ts`.
  *
  * Everything here is made up: this repository is public, so nothing names a real person, host or
  * project.
@@ -123,6 +132,92 @@ test("a margin thread and the Conversation show every reply in the chosen order"
         root: margin.getByText(ROOT).first(),
       })
     ).toEqual(["root", "box", "first"]);
+  } finally {
+    await alice.close();
+  }
+});
+
+test("the Inbox's pane reads a thread in the chosen order, and keeps it over a reload", async ({
+  browser,
+}) => {
+  // The comment thread read through its fourth reply, so the fold holds four.
+  const scene = await seedThreads();
+  await readThrough(scene.commentIssue, scene.comment, 4);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await holdReadMarks(page);
+    await page.goto("/");
+    const id = replyRowId(scene.comment);
+
+    // Oldest first: the root, the fold over the four read replies, 5, 6, then the reply box.
+    await setThreadOrder(page, "oldest");
+    let body = await openInPane(page, id);
+    const box = body.getByRole("textbox", { name: "Reply" });
+    expect(await verticalOrder(collapsedParts(body, 4, box))).toEqual([
+      "root",
+      "fold",
+      "reply-5",
+      "reply-6",
+      "box",
+    ]);
+    // The fifth reply, the first unread, is on screen. The pane draws this thread inside the
+    // spec and opens at the thread's section, not at its first unread reply; the spec is one
+    // heading and one sentence, so the whole thread is in view.
+    expect(
+      await inboxPane(page).evaluate((pane, text) => {
+        let scroller = pane;
+        for (const candidate of pane.querySelectorAll<HTMLElement>("*")) {
+          const overflow = window.getComputedStyle(candidate).overflowY;
+          if (overflow === "auto" || overflow === "scroll") {
+            scroller = candidate;
+            break;
+          }
+        }
+        const fifth = [...pane.querySelectorAll<HTMLElement>("[data-inbox-thread-turn]")].find(
+          (turn) => (turn.textContent ?? "").includes(text)
+        );
+        if (fifth === undefined) return false;
+        const box = scroller.getBoundingClientRect();
+        const rect = fifth.getBoundingClientRect();
+        return rect.bottom > box.top && rect.top < box.bottom;
+      }, REPLIES[4] ?? "")
+    ).toBe(true);
+
+    // Newest first: the root, the box, 6, 5, then the fold.
+    await setThreadOrder(page, "newest");
+    // The choice is the reader's, kept for their browser across a reload.
+    await page.reload();
+    body = await openInPane(page, id);
+    expect(
+      await verticalOrder(collapsedParts(body, 4, body.getByRole("textbox", { name: "Reply" })))
+    ).toEqual(["root", "box", "reply-6", "reply-5", "fold"]);
+  } finally {
+    await alice.close();
+  }
+});
+
+test("an unread reply is never folded: with 3 to 6 unread the fold holds only 1 and 2", async ({
+  browser,
+}) => {
+  // The comment thread read through its second reply, which the server counts as four unread.
+  const scene = await seedThreads();
+  await readThrough(scene.commentIssue, scene.comment, 2);
+  const { rows } = await listMyReplies({ kind: INBOX_THREAD_KINDS, state: "unread" });
+  expect(rows?.find((row) => row.thread_id === scene.comment)?.unread_count).toBe(4);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await holdReadMarks(page);
+    await page.goto("/");
+    await setThreadOrder(page, "oldest");
+    const body = await openInPane(page, replyRowId(scene.comment));
+    await expect(body.getByRole("button", { name: "Show 2 earlier replies" })).toBeVisible();
+    await expect(body.locator("[data-inbox-thread-turn]")).toHaveCount(5);
+    for (const reply of REPLIES.slice(2)) {
+      await expect(body.getByText(reply)).toBeVisible();
+    }
+    await expect(body.getByText(REPLIES[1] ?? "")).toHaveCount(0);
   } finally {
     await alice.close();
   }
