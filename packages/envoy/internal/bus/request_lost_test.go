@@ -125,9 +125,8 @@ func requireLostWithTheConnection(t *testing.T, relay *testnats.UnansweredRelay,
 // the reconnect the row cuts its connection into (nats.go dials the same server again after its
 // ReconnectWait, 1 s), which the row requires to take at most a quarter of it, so a read that fails
 // before half of it failed at the reconnect and not at its bound. roles.Buckets holds its reads to
-// 2 s (readTimeout), which leaves no such margin over that second; the takeover records and the
-// kept lanes are read within their caller's context, the claim route's handover window of 10
-// minutes among them.
+// 2 s (readTimeout), which leaves no such margin over that second; the takeover records are read
+// within their caller's context, the claim route's handover window of 10 minutes among them.
 const lostReadBound = 8 * time.Second
 
 // requireLostBeforeHalfItsBound makes call within bound on conn's client, loses its request with
@@ -375,10 +374,11 @@ func TestARoleReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testi
 // (store.Registry.RoleClaimFromLeader), and the read of a controller role's claim that decides
 // whether a session's consumer filter keeps the role's notice lane (store's roleClaimFromLeader,
 // under store.Registry.ReadLaneHolders).
-// cistore's two, the reads of a CI record (Store.casState and Store.ClaimStillHeld),
-// are not waited for through BoundedOn: each passes context.Background, so
-// RequestTimeout alone bounds it (GetFromLeader), and one whose request died with its connection
-// waits all of that bound out. A leader read is a stream message get,
+// cistore's three, the reads of a CI record (Store.casState, Store.ClaimStillHeld and
+// Store.storedAt), are not waited for through BoundedOn: casState and ClaimStillHeld pass
+// context.Background, so RequestTimeout alone bounds each (GetFromLeader), and storedAt holds its
+// read to recordWait (GetRevisionFromLeader); one whose request died with its connection waits all
+// of its bound out. A leader read is a stream message get,
 // `$JS.API.STREAM.MSG.GET.KV_<bucket>` (NewestFromLeader), whose answer nats.go waits for on its
 // shared response subscription, and nats.go fails no request its connection drops, so a bare
 // leader read whose request died with the old socket waits out its whole bound. The read is

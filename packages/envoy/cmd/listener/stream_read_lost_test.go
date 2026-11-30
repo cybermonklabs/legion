@@ -29,8 +29,8 @@ const registrationBehindALostStreamRead = time.Second
 // the relay drops it on a connection that stays up, so nothing answers it for its whole 5 s. Session
 // B then registers for the first time: its consumer create joins the next read of the stream's
 // state, which starts once A's has been out the overlap bound, so B is answered 200 well inside the
-// registration's 3.5 s store budget. Behind A's whole 5 s that budget ran out, and B was answered
-// 503 though nothing was wrong with B or with the bus (2fdc4f23, run 2 of the hand-back row).
+// registration's 3.5 s store budget. Behind A's whole 5 s, that budget would run out, and B would be
+// answered 503 although nothing was wrong with B or with the bus.
 func TestARegistrationBehindAnotherSessionsLostStreamReadIsAnswered(t *testing.T) {
 	// Not parallel: the registration must answer in 1 s, 750 ms past its overlap bound.
 	const (
