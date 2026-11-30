@@ -1,10 +1,10 @@
 // The constants of this contract that a reader may need without the tool schemas live beside
 // this module, in `dispatch-tools-constants.ts`, and are re-exported here whole: a reader that
 // needs one of them must not be given the tool schemas below with it, which is what any import of
-// this module costs (dispatch://INFRA-1109, R13). The constants this module keeps,
+// this module costs. The constants this module keeps,
 // `DISPATCH_ITEM_BLOCKS` and `SEARCH_KIND_DEPTH` among them, have no reader that does not take
-// the schemas anyway. Every import of this module, and of the package index, answers exactly
-// what it answered before.
+// the schemas anyway. This module and the package index answer every name of
+// `dispatch-tools-constants.ts` beside the tool schemas.
 export * from "./dispatch-tools-constants";
 
 import {

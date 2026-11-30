@@ -55,11 +55,11 @@
  * published as `@legion/contracts/dispatch-api-constants`, beside other constants, header names,
  * limits and small rules a reader may need without the schemas, and this file re-exports that
  * module whole: a reader that needs one of them must not be given the zod schemas of the area
- * modules with it, which is what any import of this module costs (dispatch://INFRA-1109, R13).
+ * modules with it, which is what any import of this module costs.
  * Some constants the dashboard does not read stay in their area modules, most of them in
  * `dispatch-api-limits.ts`. An area module that reads a constant of `dispatch-api-constants.ts`
- * imports it from there. Every import of this module, and of the package index, answers what it
- * always answered.
+ * imports it from there. This module and the package index answer every name of the area modules
+ * and of `dispatch-api-constants.ts`.
  */
 export type * from "./dispatch-api.generated";
 export * from "./dispatch-api-asks";

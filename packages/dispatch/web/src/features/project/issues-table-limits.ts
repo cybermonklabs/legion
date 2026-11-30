@@ -1,10 +1,9 @@
 /**
- * `WRITES_IN_FLIGHT` in a module of its own, and not in `issues-table-model.ts` where it stood,
- * because of who reads it: the table's write kind (`issues-table-recovery.ts`) loads with the
- * app's shell, so that a reload finds a kept table write's kind (`features/writes/kinds.ts`), and
- * this one number would pull the whole table model and its match ranking into the shell with it
- * (dispatch://INFRA-1109, R13). Every reader imports it from here; the model does not re-export
- * it.
+ * `WRITES_IN_FLIGHT` in a module of its own, apart from the table model, because of who reads it:
+ * the table's write kind (`issues-table-recovery.ts`) loads with the app's shell, so that a
+ * reload finds a kept table write's kind (`features/writes/kinds.ts`), and this one number would
+ * pull the whole table model and its match ranking into the shell with it. Every reader imports it
+ * from here; the model does not re-export it.
  */
 
 /** How many of one action's writes are in flight at once, whether it is sending them for the

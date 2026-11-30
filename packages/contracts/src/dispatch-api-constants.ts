@@ -10,12 +10,12 @@
  * Why they are a module of their own rather than beside the schemas of their area. The area
  * modules `dispatch-api.ts` re-exports build about two hundred zod schemas at their top level,
  * and a bundler may drop none of them: a value is used, so its module is kept, and the schemas
- * are kept with it. A reader who only needs a header's name was therefore given zod as well, on
- * a page that validates nothing (dispatch://INFRA-1109, R13). A constant a reader
+ * are kept with it. A reader who only needs a header's name would therefore be given zod as well,
+ * on a page that validates nothing. A constant a reader
  * needs must not drag a schema builder into a browser, so each one the dashboard reads lives
  * here, an area module that reads one imports it from here, and `dispatch-api.ts` re-exports
- * every one of them: an import of that module, or of the package index, answers exactly what it
- * answered before. A new constant of the contract goes here too, rather than beside the schemas,
+ * every one of them, so that module and the package index answer each of them beside the names
+ * of the area modules. A new constant of the contract goes here too, rather than beside the schemas,
  * whether or not a browser reads it.
  *
  * The dashboard takes a value of this module through its own subpath,

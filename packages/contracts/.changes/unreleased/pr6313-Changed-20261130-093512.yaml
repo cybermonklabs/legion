@@ -26,3 +26,6 @@ body: |-
   `PLAIN_ISSUE_TABS`, now in `dispatch-issue-tabs`, and of `dispatch-mentions.ts` for
   `MENTION_SIGN` and `mentionName`, now in `dispatch-mention-sign`: two modules that import
   nothing, so a reader of those names takes no other module with them.
+time: 2026-11-30T09:35:12Z
+custom:
+  Issue: pr6313

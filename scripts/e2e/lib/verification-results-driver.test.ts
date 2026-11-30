@@ -5,9 +5,8 @@ import { fileURLToPath } from "node:url";
 // and no check of a pull request runs that proof. The driver reads a value of @legion/contracts by
 // the file path of the module that exports it, since the root package does not depend on that
 // package, so a value moved to another module fails the driver as it loads, before it reads one
-// argument: dispatch://INFRA-1109 moved MAX_ISSUE_PAGE_LIMIT out of dispatch-api-limits.ts and
-// the driver exited 1 with "Export named 'MAX_ISSUE_PAGE_LIMIT' not found". A driver that loads
-// answers a call with no arguments with its usage line and exit 2, and touches nothing.
+// argument. A driver that loads answers a call with no arguments with its usage line and exit 2,
+// and touches nothing.
 test("the verification-results driver loads and answers a call with no arguments with its usage", () => {
   const driver = fileURLToPath(new URL("../verification-results.ts", import.meta.url));
   const env: Record<string, string> = {};

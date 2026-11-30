@@ -141,8 +141,8 @@ export default defineConfig({
       // to a path inside `index.ts`. The subpaths are what keeps the barrel out of this bundle
       // - one import of it reaches every module of the package, and rollup may drop none whose
       // top level builds anything, so one constant read through it would bring the whole
-      // `DISPATCH_TEXT_REFERENCES` table and zod's schema modules with it
-      // (dispatch://INFRA-1109, R13). Each is published by that package's own `exports`, which
+      // `DISPATCH_TEXT_REFERENCES` table and zod's schema modules with it. Each is published by
+      // that package's own `exports`, which
       // is what Bun, tsc and every other consumer read. Three keys are read by no shipped module
       // of this bundle today - `dispatch-api` by nothing in the repository,
       // `dispatch-text-references` by two Bun tests, and `dispatch-tools` by a type import
