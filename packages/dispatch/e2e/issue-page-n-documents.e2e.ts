@@ -130,6 +130,7 @@ import {
 import { drawnContentsEntries } from "./issue-page-j";
 import {
   daemonOf,
+  focusedNodeFacts,
   historyItem,
   historyPanel,
   rowFacts,
@@ -3259,11 +3260,20 @@ test("a Rebuild by keyboard keeps the focus in the opened document", async ({ br
 // 560), and the task's row opens the address of its block: the document in the main column with
 // its head, and the task's block on screen, at 1440 px and at 390 px. A block of a document the
 // outline draws is part M's own check.
+// At 1440 px the row follows the same reference from the Spec view, which draws the requirement
+// the task serves, and leaves the document by Escape alone: Escape leaves the caret, shuts
+// Details and closes the document, which returns to Documents' list (R1); Escape on the list then
+// returns to the view the reader came from, the Spec view, since the list is not the first view
+// of the load (R2).
 // SLOW(>=2s): a load of the issue at each width, with Details and its list opened, and the
-// document opened from the list.
+// document opened from the list; at 1440 px one more load, of the Spec view, and its Escapes.
 test("a reference to a block of a document the outline does not draw opens that document on the block @phone", async ({
   browser,
 }) => {
+  // Three loads on chromium, each with Details and its list opened and a document opened from it,
+  // and after the last up to four Escapes, each waited out for up to 2 s: near the 60 s default,
+  // so the bound is twice that, for a slow leg.
+  test.setTimeout(120_000);
   const taskWords = "Draw the task that a reference to it opens on.";
   await phase(
     browser,
@@ -3371,6 +3381,74 @@ test("a reference to a block of a document the outline does not draw opens that 
           tree(page),
           `the outline is drawn beside the document the task's row opened ${where}`
         ).toHaveCount(0);
+      }
+      if (desktopProject) {
+        const where = `at ${DESKTOP.width} px`;
+        await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
+        await gotoIssue(page, presetPath(seeded.key, "spec"));
+        const statement = page.locator(`[data-spec-body] ${rowSelector(seeded.statement)}`);
+        await expect(
+          statement,
+          `the Spec view draws no row of the requirement the task serves ${where}`
+        ).toBeVisible();
+        await statement.focus();
+        await expect
+          .poll(() => focusedNodeId(page), {
+            message: `the requirement's row in the Spec view did not take the focus ${where}`,
+          })
+          .toBe(seeded.statement);
+        await openDetails(page);
+        const facts = focusedNodeFacts(page);
+        await expect(facts).toHaveAttribute("data-focused-node", seeded.statement);
+        const references = facts.locator("[data-node-references]");
+        await references
+          .getByRole("button", { exact: true, name: NODE_REFERENCES_WORDS.what_references })
+          .click();
+        await references.getByRole("link", { exact: true, name: taskWords }).click();
+        await expect(
+          page,
+          `the task's row, pressed over the Spec view, does not open the address of its block ${where}`
+        ).toHaveURL(seeded.address);
+        await expect(
+          openedEditor(page).locator(`[data-block-id="${TASKS_BLOCK}"]`),
+          `the document did not open on the referenced block from the Spec view ${where}`
+        ).toBeInViewport();
+        await expect
+          .poll(
+            () =>
+              page.evaluate(
+                () =>
+                  (document.activeElement?.closest('[data-testid="opened-artifact"]') ?? null) !==
+                  null
+              ),
+            {
+              message: `the focus is not in the document a reference opened from the Spec view ${where}`,
+            }
+          )
+          .toBe(true);
+        // Escape until Documents' list is drawn: one for the caret, one for Details and one for
+        // the document, each waited out before the next, and one to spare. No press is made once
+        // the list is drawn.
+        for (let press = 0; press < 4 && !(await documentsList(page).isVisible()); press += 1) {
+          await page.keyboard.press("Escape");
+          await documentsList(page)
+            .waitFor({ state: "visible", timeout: 2_000 })
+            .catch(() => undefined);
+        }
+        await expect(
+          documentsList(page),
+          `Escape did not draw Documents' list from the document a reference opened from the Spec view ${where}`
+        ).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect
+          .poll(() => activePreset(page), {
+            message: `Escape on Documents' list, reached from a reference followed from the Spec view, does not return to the Spec view ${where}`,
+          })
+          .toBe(PRESET_NAMES.spec);
+        await expect(
+          page,
+          `Escape on Documents' list, reached from a reference followed from the Spec view, does not return to the Spec view's address ${where}`
+        ).toHaveURL(new RegExp(`/issues/${seeded.key}/spec(?:[?#]|$)`, "u"));
       }
     }
   );
