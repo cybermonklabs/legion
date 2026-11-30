@@ -13,7 +13,8 @@ import { createHash } from "node:crypto";
 // reads run `gh api`: a session of this fleet may not read a person's own `gh auth token`, and
 // `gh` routes each call to the role App of the repository its path names.
 //
-// A return is a step record of kind `retro` or `merge` whose result is `failed`, for each task.
+// A return is a failed `retro` or `merge` step record, or a `request_backward_move` call from
+// one of those roles that no failed step record holds (`addStoreOnly`).
 // `collect` reads Dispatch for the returns and their reasons, GitHub for the pull request's
 // timeline, and the role's own transcript, and writes one line per return to `<out>/returns.jsonl`
 // with the state of each stated cause's record. `resolve` adds the readers' readings and writes
@@ -46,6 +47,7 @@ import type {
 } from "@legion/contracts";
 
 const DAY_MS = 86_400_000;
+const STORE_RESULT_BYTES = 40_000;
 
 type Phase = "retro" | "merge";
 type ReadState = "read" | "unread";
@@ -273,6 +275,8 @@ export interface TranscriptEntry {
   command?: string;
   args?: Record<string, unknown>;
   text?: string;
+  /** Full byte length when the store returns only a prefix of the result. */
+  resultLength?: number;
   isError?: boolean;
 }
 
@@ -499,20 +503,21 @@ function backwardMoveCall(entry: TranscriptEntry): boolean {
 }
 
 /**
- * The answers a session holds about the merge, in transcript order: the result of each GitHub read
- * that stands before the role's own `request_backward_move` call. A result that holds no payload
- * about the merge gives no answer, and a `gh pr merge` that GitHub refused in its own words
- * (MERGE_REFUSAL_WORDS) gives a `blocked` answer about the head its own `--match-head-commit`
- * names, which the transcript joins to the result by the call's id. Nothing else is an answer: no
- * assistant message, no tool call's arguments, no delivery, no result of a command that is not a
- * GitHub read, and no failure of a `gh pr merge` that says nothing about the head.
+ * Reads a session's answers about the merge in transcript order, before the role's own
+ * `request_backward_move` call. A cut GitHub result with no usable answer leaves the read
+ * `unread`. A complete result with no payload about the merge gives no answer. A `gh pr merge`
+ * that GitHub refused in its own words (MERGE_REFUSAL_WORDS) gives a `blocked` answer about the
+ * head its own `--match-head-commit` names. The transcript joins each result to the call by id.
+ * Assistant text, call arguments, deliveries and results from other tools give no answer.
  */
-export function transcriptAnswers(
-  entries: TranscriptEntry[],
+export function transcriptReadOf(
+  entries: TranscriptEntry[] | undefined,
   options: { apiHosts: string[] }
-): Answer[] {
+): MergeBlockedRead["transcript"] {
+  if (entries === undefined) return { state: "unread", answers: [] };
   const cut = entries.findIndex(backwardMoveCall);
   const upTo = cut === -1 ? entries : entries.slice(0, cut);
+  let state: ReadState = "read";
   const calls = new Map<string, TranscriptEntry>();
   for (const entry of upTo)
     if (entry.kind === "call" && entry.callId !== undefined) calls.set(entry.callId, entry);
@@ -533,7 +538,15 @@ export function transcriptAnswers(
       });
       continue;
     }
-    const payload = answerOfPayload(entry.text ?? "");
+    const text = entry.text ?? "";
+    const payload = answerOfPayload(text);
+    if (
+      entry.resultLength !== undefined &&
+      entry.resultLength > STORE_RESULT_BYTES &&
+      (payload === null || payload.head === null || payload.value === "indeterminate")
+    ) {
+      state = "unread";
+    }
     if (payload === null) continue;
     answers.push({
       source: "transcript",
@@ -543,7 +556,7 @@ export function transcriptAnswers(
       head: payload.head,
     });
   }
-  return answers;
+  return { state, answers };
 }
 
 // ---------------------------------------------------------------------------
@@ -1221,16 +1234,17 @@ function ghApi(args: string[]): unknown {
   }
 }
 
-/** The last 50 merge queue removals and reviews of the pull request. */
-const TIMELINE_QUERY = `query($owner:String!,$name:String!,$number:Int!){
+/** One page of merge queue removals and reviews, newest page first. */
+const TIMELINE_QUERY = `query($owner:String!,$name:String!,$number:Int!,$before:String){
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
-      timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT,PULL_REQUEST_REVIEW],last:50){
+      timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT,PULL_REQUEST_REVIEW],last:50,before:$before){
         nodes{
           __typename
           ... on RemovedFromMergeQueueEvent{createdAt beforeCommit{oid}}
           ... on PullRequestReview{createdAt submittedAt state commit{oid}}
         }
+        pageInfo{hasPreviousPage startCursor}
       }
     }
   }
@@ -1301,9 +1315,11 @@ function storeSessions(sessions: string[], from: string): Map<string, Transcript
   const rows = tqSql(
     `SELECT c.session_id AS session_id, c.call_id AS call_id, c.tool AS tool,
             toString(c.started_at) AS started_at, toString(c.ended_at) AS ended_at,
-            c.is_error AS is_error, c.command AS command, m.result AS result
+            c.is_error AS is_error, c.command AS command,
+            tupleElement(m.payload, 1) AS result, tupleElement(m.payload, 2) AS result_length
      FROM calls c
-     LEFT JOIN (SELECT session_id, host, tool_call_id, any(substring(text, 1, 40000)) AS result
+     LEFT JOIN (SELECT session_id, host, tool_call_id,
+                       any(tuple(substring(text, 1, ${STORE_RESULT_BYTES}), length(text))) AS payload
                 FROM messages
                 WHERE kind = 'tool_result' AND ts >= '${start}' AND session_id IN (${list})
                 GROUP BY session_id, host, tool_call_id) m
@@ -1333,6 +1349,7 @@ function storeSessions(sessions: string[], from: string): Map<string, Transcript
       tool: text(row, "tool"),
       callId: text(row, "call_id"),
       text: text(row, "result"),
+      resultLength: Number(row.result_length),
       isError: row.is_error === true || row.is_error === 1 || row.is_error === "1",
     });
     held.set(session, entries);
@@ -1464,7 +1481,8 @@ interface CollectArgs {
   out: string;
 }
 
-async function collect(args: CollectArgs): Promise<void> {
+export async function collect(args: CollectArgs): Promise<void> {
+  const started = new Date();
   const dispatch = new Dispatch(args.dispatchUrl, args.token);
   const heldReads = new Map<string, Promise<unknown>>();
   const returnDispatch: DispatchReader = {
@@ -1488,19 +1506,24 @@ async function collect(args: CollectArgs): Promise<void> {
   const lines: ReturnLine[] = [];
   const windowFrom = Date.parse(`${args.from}T00:00:00Z`);
   const windowTo = Date.parse(`${args.to}T00:00:00Z`) + DAY_MS;
+  const days = daysOf(args.from, args.to);
+  const unfinished = days.filter(
+    (day) => Date.parse(`${day}T00:00:00Z`) + DAY_MS > started.getTime()
+  );
   let directoryTranscripts: Map<string, TranscriptEntry[]> | undefined;
   let storeMoves: { rows: StoreBackwardMove[] } | { error: unknown } | undefined;
 
   /** Every day of a project is unknown once one of its reads did not answer. */
   const cannotRead = (project: string, why: string) => {
     process.stderr.write(`unknown: ${project}: ${why}\n`);
-    for (const day of daysOf(args.from, args.to)) {
+    for (const day of days) {
       if (!unknown.some((entry) => entry.project === project && entry.day === day))
         unknown.push({ project, day });
     }
   };
 
   for (const project of args.projects) {
+    for (const day of unfinished) unknown.push({ project, day });
     let issues: { key: string }[] = [];
     try {
       issues = await listIssues(dispatch, project, args.from);
@@ -1584,9 +1607,7 @@ async function collect(args: CollectArgs): Promise<void> {
         if ("error" in storeMoves) throw storeMoves.error;
         addStoreOnly(lines, found, project, storeMoves.rows, args, phaseSteps);
       } catch (error) {
-        process.stderr.write(
-          `${project}: the store's backward moves did not answer: ${messageOf(error)}\n`
-        );
+        cannotRead(project, `the store's backward moves did not answer: ${messageOf(error)}`);
       }
     }
   }
@@ -1609,7 +1630,7 @@ async function collect(args: CollectArgs): Promise<void> {
     transcripts:
       args.transcripts.kind === "dir" ? `dir:${args.transcripts.path}` : args.transcripts.kind,
     reasons: args.reasons,
-    collectedAt: new Date().toISOString(),
+    collectedAt: started.toISOString(),
     lastStepsPassed,
     unknown,
   };
@@ -1651,7 +1672,6 @@ async function lineOf(input: {
   const record = row.record;
   const at = record.ended_at ?? record.started_at ?? "";
   const kind = record.kind === "retro" ? "retro" : "merge";
-  const id = `${row.issue}/${row.task}/${kind}/${record.attempt}`;
 
   let events: EventRead[] | null = null;
   try {
@@ -1720,11 +1740,9 @@ async function lineOf(input: {
 
   const approvals = events === null ? null : approvalsOf(events);
 
-  const entries = transcripts.get(record.session);
-  const transcriptRead: MergeBlockedRead["transcript"] =
-    entries === undefined
-      ? { state: "unread", answers: [] }
-      : { state: "read", answers: transcriptAnswers(entries, { apiHosts: github.hosts() }) };
+  const transcript = transcriptReadOf(transcripts.get(record.session), {
+    apiHosts: github.hosts(),
+  });
 
   const stated = statedCauses(reasonFacts({ kind, reason, reasonRead, checks, requirementIds }));
   let timeline: MergeBlockedRead["timeline"] = { state: "read", items: [] };
@@ -1746,32 +1764,54 @@ async function lineOf(input: {
     approvals,
     taskSteps: row.steps.map((step) => ({ role: step.role, kind: step.kind, type: step.type })),
     requirementIds,
-    mergeBlocked: { head, transcript: transcriptRead, timeline },
+    mergeBlocked: { head, transcript, timeline },
     personRequest,
   };
+  return buildReturnLine(
+    {
+      project,
+      issue: row.issue,
+      task: row.task,
+      attempt: record.attempt,
+      role: record.role,
+      session: record.session,
+      heldBy: ["steps"],
+    },
+    facts,
+    stated
+  );
+}
+
+type ReturnIdentity = Pick<
+  ReturnLine,
+  "project" | "issue" | "task" | "attempt" | "role" | "session" | "heldBy"
+>;
+
+/** Build the same return line from either source, with unread sources kept distinct from empty ones. */
+export function buildReturnLine(
+  identity: ReturnIdentity,
+  facts: ReturnFacts,
+  stated?: StatedCause[]
+): ReturnLine {
+  const { kind, at, head, reason, reasonRead, checks, requirementIds, mergeBlocked } = facts;
+  const { transcript, timeline } = mergeBlocked;
   return {
-    id,
-    project,
-    issue: row.issue,
-    task: row.task,
+    id: `${identity.issue}/${identity.task}/${kind}/${identity.attempt}`,
+    ...identity,
     kind,
-    attempt: record.attempt,
-    role: record.role,
-    session: record.session,
     at,
     day: at.slice(0, 10),
     head,
     reason,
     reasonRead,
-    heldBy: ["steps"],
     sources: {
-      transcript: transcriptRead.state,
+      transcript: transcript.state,
       timeline: timeline.state,
       results: checks === null ? "unread" : "read",
       coverage: requirementIds === null ? "unread" : "read",
     },
     causes: causeRecords(facts, stated),
-    answers: [...transcriptRead.answers, ...timeline.items],
+    answers: [...transcript.answers, ...timeline.items],
   };
 }
 
@@ -1941,19 +1981,50 @@ export async function reasonOf(
   return found === null ? null : found.reason;
 }
 
+/** Read back to the page that crosses the return or to the start of the timeline. */
+async function timelineNodes(
+  github: GitHub,
+  pull: { repo: string; number: number },
+  moment: number | null
+): Promise<unknown[]> {
+  const [owner, name] = pull.repo.split("/");
+  const pages: unknown[][] = [];
+  const seen = new Set<string>();
+  let before: string | null = null;
+  type Page = { nodes?: unknown[]; pageInfo?: { hasPreviousPage?: boolean; startCursor?: string } };
+  for (;;) {
+    const data = (await github.graphql(TIMELINE_QUERY, {
+      owner,
+      name,
+      number: pull.number,
+      ...(before === null ? {} : { before }),
+    })) as { repository?: { pullRequest?: { timelineItems?: Page } } };
+    const page = data?.repository?.pullRequest?.timelineItems;
+    if (!Array.isArray(page?.nodes)) throw new ReadFailed("the timeline page holds no nodes array");
+    pages.push(page.nodes);
+    const oldest: unknown = page.nodes[0];
+    const when =
+      isObject(oldest) && typeof oldest.createdAt === "string" ? timeOf(oldest.createdAt) : null;
+    if (moment !== null && when !== null && when < moment) break;
+    if (page.pageInfo?.hasPreviousPage === false) break;
+    const cursor = page.pageInfo?.startCursor;
+    if (page.pageInfo?.hasPreviousPage !== true || !cursor || seen.has(cursor))
+      throw new ReadFailed("the timeline page holds no usable previous cursor");
+    seen.add(cursor);
+    before = cursor;
+  }
+  return pages.reverse().flat();
+}
+
 /** The timeline items of a pull request that count: each about a head, before the return. */
 async function timelineOf(
   github: GitHub,
   pull: { repo: string; number: number },
   at: string
 ): Promise<MergeBlockedRead["timeline"]> {
-  const [owner, name] = pull.repo.split("/");
+  const moment = timeOf(at);
   try {
-    const data = (await github.graphql(TIMELINE_QUERY, { owner, name, number: pull.number })) as {
-      repository?: { pullRequest?: { timelineItems?: { nodes?: unknown[] } } };
-    };
-    const nodes = data.repository?.pullRequest?.timelineItems?.nodes ?? [];
-    const moment = timeOf(at);
+    const nodes = await timelineNodes(github, pull, moment);
     const items: Answer[] = [];
     for (const node of nodes) {
       if (!isObject(node)) continue;
@@ -1979,6 +2050,8 @@ async function timelineOf(
         const commit =
           isObject(node.commit) && typeof node.commit.oid === "string" ? node.commit.oid : null;
         const submitted = typeof node.submittedAt === "string" ? node.submittedAt : createdAt;
+        const reviewed = timeOf(submitted);
+        if (moment !== null && reviewed !== null && reviewed >= moment) continue;
         items.push({
           source: "timeline",
           place: "PULL_REQUEST_REVIEW CHANGES_REQUESTED",
@@ -2032,33 +2105,43 @@ export function addStoreOnly(
     if (when === null || when < windowFrom || when >= windowTo) continue;
     if (!step.issue.startsWith(`${project}-`)) continue;
     const kind = step.record.kind === "retro" ? "retro" : "merge";
-    const id = `${step.issue}/${step.task}/${kind}/${step.record.attempt}`;
-    if (byId.has(id)) continue;
-    const line: ReturnLine = {
-      id,
-      project,
-      issue: step.issue,
-      task: step.task,
-      kind,
-      attempt: step.record.attempt,
-      role: step.record.role,
-      session: call.session,
-      at: call.at,
-      day: call.at.slice(0, 10),
-      head: null,
-      reason: null,
-      reasonRead: false,
-      heldBy: ["transcript"],
-      sources: {
-        transcript: "read",
-        timeline: "unread",
-        results: "unread",
-        coverage: "unread",
+    const line = buildReturnLine(
+      {
+        project,
+        issue: step.issue,
+        task: step.task,
+        attempt: step.record.attempt,
+        role: step.record.role,
+        session: call.session,
+        heldBy: ["transcript"],
       },
-      causes: [],
-      answers: [],
-    };
-    byId.set(id, line);
+      {
+        kind,
+        at: call.at,
+        stepStartedAt: step.record.started_at,
+        head: null,
+        reason: null,
+        reasonRead: false,
+        checks: null,
+        approvals: null,
+        taskSteps: [],
+        requirementIds: null,
+        mergeBlocked: {
+          head: null,
+          transcript: { state: "read", answers: [] },
+          timeline: { state: "unread", items: [] },
+        },
+        personRequest: {
+          ref: null,
+          state: "unread",
+          authorKind: null,
+          at: null,
+          asksForReturn: null,
+        },
+      }
+    );
+    if (byId.has(line.id)) continue;
+    byId.set(line.id, line);
     lines.push(line);
   }
 }
@@ -2098,8 +2181,8 @@ export function plantedForReaders(planted: PlantedLine[]): string {
 /**
  * Each reading of a planted return that is wrong, by its reader. The planted returns are the
  * readers' own control: a reader that reads one of them wrongly has shown that it reads the rule
- * wrongly, so `resolve` refuses its readings rather than counting them. A reader that read no
- * planted return is not refused here; the run that gave it none is.
+ * wrongly, so `resolve` refuses its readings rather than counting them. `resolve` also refuses
+ * live readings from each reader that did not read every planted return.
  */
 export function plantedFaults(planted: PlantedLine[], readings: Reading[]): string[] {
   const faults: string[] = [];
@@ -2131,14 +2214,43 @@ export function plantedFaults(planted: PlantedLine[], readings: Reading[]): stri
 // resolve
 // ---------------------------------------------------------------------------
 
+/** Each reader and model that read a live return must read every plant. */
+function missingPlants(
+  planted: PlantedLine[],
+  returns: ReturnLine[],
+  readings: Reading[]
+): string[] {
+  const ids = new Set(returns.map((ret) => ret.id));
+  const liveReaders = new Set<string>();
+  const readBy = new Map<string, Set<string>>();
+  for (const reading of readings) {
+    const reader = `reader ${reading.reader} (${reading.model})`;
+    if (ids.has(reading.return)) liveReaders.add(reader);
+    const idsRead = readBy.get(reader) ?? new Set<string>();
+    idsRead.add(reading.return);
+    readBy.set(reader, idsRead);
+  }
+  const faults: string[] = [];
+  for (const reader of liveReaders) {
+    const missing = planted.filter((line) => !readBy.get(reader)?.has(line.id));
+    if (missing.length > 0)
+      faults.push(
+        `${reader} did not read planted returns: ${missing.map((line) => line.id).join(", ")}`
+      );
+  }
+  return faults;
+}
+
 function resolve(out: string, readingsFile: string): void {
   const returns = parseJsonLines<ReturnLine>(readFileSync(path.join(out, "returns.jsonl"), "utf8"));
   const batch = JSON.parse(readFileSync(path.join(out, "batch.json"), "utf8")) as Batch;
   const readings =
     readingsFile === "" ? [] : parseJsonLines<Reading>(readFileSync(readingsFile, "utf8"));
 
+  const planted = plantedLines();
   const faults = [
-    ...plantedFaults(plantedLines(), readings),
+    ...plantedFaults(planted, readings),
+    ...missingPlants(planted, returns, readings),
     ...readerTwoFaults(returns, readings),
   ];
   if (faults.length > 0) {

@@ -75,9 +75,10 @@ Two errors are possible, and the count avoids both by leaving a return `pending`
 - a false clearance: a return for the role's own defect alone, cleared because the readers agree on
   a block that GitHub never showed.
 
-So a block that you confirm and that no eligible answer establishes neither clears the return nor
-counts it. The return keeps the verdict `unknown` until a person reads it and decides. Answer what
-the reason states. The program's records, not your answer alone, decide what holds.
+If no eligible answer establishes or contradicts a block you confirm, the return stays `pending`
+and prevents the window from passing. If the last eligible answer is `clear` and the complete
+timeline has no item after it, the return counts against R23 when you identify the role's own defect.
+Answer what the reason states. The records, not your answer alone, decide what holds.
 
 ## The form of a reading
 
