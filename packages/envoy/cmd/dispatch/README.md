@@ -7611,8 +7611,9 @@ Each item below names a path with its method and identity, then its purpose.
 
   - Every answer carries `coverage`, one line per requirement of the issue's spec with no check, or the single line `the spec marks no requirements` for a spec that marks none (`GET /api/v1/issues/{key}/coverage`), and no line at all for a covered spec;
     it is empty for a document that is not a spec.
-    It never names a missing plan task, since the plan comes after the approval;
-    a spec with gaps still opens the request, and a coverage read that failed answers `coverage_unread: true` with no lines.
+    It never names a missing plan task, even for an issue that already holds a plan.
+    A spec with gaps still opens the request.
+    A coverage read that failed answers `coverage_unread: true` with no lines.
 
   - The form of The Spec: `DISPATCH_SPEC_ROOTS` names the roots of The Spec, issue keys separated by commas.
     A document is covered when its issue has a root as its nearest named ancestor and the document is the issue's spec or Verification document.

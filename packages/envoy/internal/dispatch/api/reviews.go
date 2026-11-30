@@ -632,9 +632,9 @@ type approvalRequestResponse struct {
 	Version    int                  `json:"version"`
 	Approval   artifactApprovalRead `json:"approval"`
 	// Coverage is one line per requirement of the spec with no check, as the approver reads
-	// them (coverage.go); never a missing plan task, since the plan comes after the
-	// approval, and empty for any document that is not an issue's spec. A gap refuses
-	// nothing: the request is recorded as it always was.
+	// them (coverage.go); never a missing plan task, even where the issue already has a plan,
+	// and empty for any document that is not an issue's spec. A gap refuses nothing: the
+	// request is recorded as it always was.
 	Coverage []string `json:"coverage"`
 	// CoverageUnread says the spec's coverage could not be read, so the empty Coverage is
 	// no answer about it. The request is recorded either way.
