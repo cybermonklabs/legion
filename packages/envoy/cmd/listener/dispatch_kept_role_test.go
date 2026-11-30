@@ -91,10 +91,13 @@ func runOutbox(t *testing.T, harness listenerDeliveryHarness, database *dispatch
 }
 
 // runOutboxThrough is runOutbox publishing through publisher, for a test that takes a hand in
-// what one of the outbox's own publishes does (keptUnderAClaim).
+// what one of the outbox's own publishes does (keptUnderAClaim). The outbox judges each role
+// holder's record at the harness's session clock (roles.Windows.Now), the still fake the harness's
+// session registry stamps each registration with, so a holder the row registered live stays live
+// to the outbox however long the row runs.
 func runOutboxThrough(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker, publisher outbox.Publisher) {
 	t.Helper()
-	holders := roles.NewBuckets(harness.client, roles.Windows{})
+	holders := roles.NewBuckets(harness.client, roles.Windows{Now: harness.sessionClock.Now})
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {

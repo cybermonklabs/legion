@@ -56,7 +56,7 @@ type staleHolderRig struct {
 func newStaleHolderRig(t *testing.T, role, holder string, since time.Duration) staleHolderRig {
 	t.Helper()
 	harness := newListenerDeliveryHarness(t)
-	storeSessionHeartbeat(t, harness.client, holder, time.Now().Add(-since))
+	storeSessionHeartbeat(t, harness.client, holder, harness.sessionClock.Now().Add(-since))
 	if _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("claim the role: %v", err)
 	}

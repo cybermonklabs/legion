@@ -126,13 +126,13 @@ func keptRoleDeps(t *testing.T) (*listenerDeps, *bus.Client) {
 }
 
 // heldSessionHarness is newListenerDeliveryHarnessOn over client with its session registry on a
-// clock the row holds (session.WithSessionClock over a clocktest fake), returned with the fake. The
-// registry stamps a registration with its clock and judges it with the same clock, live for
-// session.LiveWindow (5 minutes): on the real clock a holder a row registered live reads
-// unresponsive once the row has run that long, which a run's deadline leaves room for, so a row
-// slowed past it changes verdict. The fake reads the moment the harness was built until the row
-// moves it, so a holder registered live stays live however long the row takes; a heartbeat the row
-// writes itself (storeSessionHeartbeat) is stamped from the fake.
+// fake clock of its own (session.WithSessionClock over a clocktest fake), and hands that fake back
+// to the row. The registry stamps each registration with the fake and judges it by the fake, live
+// for session.LiveWindow; the fake reads the moment the harness was built until the row moves it,
+// so a holder registered live stays live however long the row takes. The harness's own
+// sessionClock then stamps and judges nothing: a heartbeat the row writes itself
+// (storeSessionHeartbeat) is stamped from the returned fake, and the row moves that fake to age a
+// session.
 func heldSessionHarness(t *testing.T, client *bus.Client) (listenerDeliveryHarness, *clocktest.Fake) {
 	t.Helper()
 	held := clocktest.New(time.Now())
@@ -140,9 +140,10 @@ func heldSessionHarness(t *testing.T, client *bus.Client) (listenerDeliveryHarne
 }
 
 // heldSessionKeptRoleDeps is keptRoleDeps with its session registry on a clock the row holds
-// (heldSessionHarness), for a row whose holder must stay live however long the row takes. Its
-// stores are a held-session harness's, over a connection of their own as keptRoleDeps' are, since
-// setupSessionsTest opens its session registry with no option.
+// (heldSessionHarness), returned with that clock, for a row that stamps a record it writes into
+// the session bucket itself, or moves the clock its sessions are judged by. Its stores are a
+// held-session harness's, over a connection of their own as keptRoleDeps' are, since
+// setupSessionsTest runs its session registry on a still fake that it does not return.
 func heldSessionKeptRoleDeps(t *testing.T) (*listenerDeps, *bus.Client, *clocktest.Fake) {
 	t.Helper()
 	client := setupPublishTestClient(t)
@@ -210,20 +211,21 @@ func TestAPublishToALapsedClaimIsKeptAndTheClaimStands(t *testing.T) {
 		name   string
 		holder string
 		// register leaves the holder's record as the row needs it, and returns when the holder
-		// last registered, 0 when nothing can date it.
-		register func(t *testing.T, d *listenerDeps, client *bus.Client, holder string) int64
+		// last registered, 0 when nothing can date it. A record it writes into the session bucket
+		// itself is stamped from held, the clock the session registry judges it by.
+		register func(t *testing.T, d *listenerDeps, client *bus.Client, held *clocktest.Fake, holder string) int64
 		state    session.State
 	}{
 		{
 			name:     "a holder that never registered",
 			holder:   "ses_kept_lapsed_unregistered",
-			register: func(*testing.T, *listenerDeps, *bus.Client, string) int64 { return 0 },
+			register: func(*testing.T, *listenerDeps, *bus.Client, *clocktest.Fake, string) int64 { return 0 },
 			state:    session.Gone,
 		},
 		{
 			name:   "a holder whose registration is gone",
 			holder: "ses_kept_lapsed_departed",
-			register: func(t *testing.T, d *listenerDeps, _ *bus.Client, holder string) int64 {
+			register: func(t *testing.T, d *listenerDeps, _ *bus.Client, _ *clocktest.Fake, holder string) int64 {
 				t.Helper()
 				if err := d.sessions.Put(holder, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 					t.Fatalf("register %s: %v", holder, err)
@@ -242,9 +244,9 @@ func TestAPublishToALapsedClaimIsKeptAndTheClaimStands(t *testing.T) {
 		{
 			name:   "a holder past the live window",
 			holder: "ses_kept_lapsed_unresponsive",
-			register: func(t *testing.T, _ *listenerDeps, client *bus.Client, holder string) int64 {
+			register: func(t *testing.T, _ *listenerDeps, client *bus.Client, held *clocktest.Fake, holder string) int64 {
 				t.Helper()
-				heartbeat := time.Now().Add(-(session.LiveWindow + time.Minute))
+				heartbeat := held.Now().Add(-(session.LiveWindow + time.Minute))
 				storeSessionHeartbeat(t, client, holder, heartbeat)
 				return heartbeat.UnixMilli()
 			},
@@ -253,8 +255,8 @@ func TestAPublishToALapsedClaimIsKeptAndTheClaimStands(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			d, client := keptRoleDeps(t)
-			lastSeen := tc.register(t, d, client, tc.holder)
+			d, client, held := heldSessionKeptRoleDeps(t)
+			lastSeen := tc.register(t, d, client, held, tc.holder)
 			if _, err := d.registry.SetRole(tc.holder, "test-machine", role, false); err != nil {
 				t.Fatalf("claim %s for %s: %v", role, tc.holder, err)
 			}
