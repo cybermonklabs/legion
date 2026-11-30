@@ -282,17 +282,7 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 	if err != nil {
 		return fmt.Errorf("%w: open the write of the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
 	}
-	// The rollback runs on a context of its own, not the caller's: the caller's is cancelled
-	// exactly when the rollback matters — a webhook consumer shutting down mid-write, a results
-	// read whose browser went away — and pgx answers a rollback on a cancelled context by
-	// destroying the connection instead of returning it to the pool, which leaves a backend on
-	// the database for as long as the process lives (api/duplicates.go makes the same argument
-	// for its own read). A commit that already ran absorbs this one (store.Pool's trackedTx).
-	defer func() {
-		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), headWriteRollback)
-		defer cancel()
-		_ = tx.Rollback(rollback)
-	}()
+	defer rollbackOnItsOwnContext(ctx, tx)
 	var left *string
 	if records {
 		if left, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
@@ -419,10 +409,23 @@ func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int
 	return issue, nil
 }
 
-// headWriteRollback bounds the rollback of that transaction, which runs on a context of its
-// own and so is bounded by nothing else. Two seconds is longer than the one statement each
-// rollback here can be undoing and far inside any caller's own patience.
-const headWriteRollback = 2 * time.Second
+// ownContextRollbackBound bounds a rollback rollbackOnItsOwnContext runs, which runs on a context
+// of its own and so is bounded by nothing else. A rollback discards what its transaction wrote
+// without undoing it statement by statement, and two seconds is far inside any caller's own
+// patience.
+const ownContextRollbackBound = 2 * time.Second
+
+// rollbackOnItsOwnContext rolls tx back on a context of its own, not the caller's: the caller's
+// is cancelled exactly when the rollback matters — a webhook consumer shutting down mid-write, a
+// results read whose browser went away — and pgx answers a rollback on a cancelled context by
+// destroying the connection instead of returning it to the pool, which leaves a backend on the
+// database for as long as the process lives (api/duplicates.go makes the same argument for its
+// own read). A commit that already ran absorbs this one (store.Pool's trackedTx).
+func rollbackOnItsOwnContext(ctx context.Context, tx pgx.Tx) {
+	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), ownContextRollbackBound)
+	defer cancel()
+	_ = tx.Rollback(rollback)
+}
 
 // headLaidColumns is the columns of a pull_request_heads row that the reads of the results path
 // read besides its key, (repo, number), in the order headLaidRules writes them.

@@ -933,6 +933,37 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		}
 	})
 
+	t.Run("a_merge_window_row_of_hushs_repository_is_read_only_by_a_viewer_who_sees_hush", func(t *testing.T) {
+		// HUSH's default repository is acme/widgets (class R-repo): alice (and lena, a limited
+		// member HUSH lists) reads HUSH's merge-window rows, and bob, an unlisted open viewer while
+		// HUSH is private, reads none.
+		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
+		seed(t, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+			values ('acme/widgets', 'main', 'base-81', '{}', now())`)
+		seed(t, `insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha)
+			values ('acme/widgets', 'group-81', 'gh-readonly-queue/main/pr-81', 'base-81')`)
+		seed(t, `insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at, write_access)
+			values ('acme/widgets', 81, 'alice', 8101, 'APPROVED', 'head-81', now(), true)`)
+		seed(t, `insert into pull_request_window_facts (repo, number, head_sha)
+			values ('acme/widgets', 81, 'head-81')`)
+		seed(t, `insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks)
+			values ('acme/widgets', 81, 'head-81', '{}'::jsonb, '{}')`)
+		const windowRows = `select (select count(*) from merge_window_repositories where repo = 'acme/widgets')
+			+ (select count(*) from merge_window_merge_groups where repo = 'acme/widgets' and head_sha = 'group-81')
+			+ (select count(*) from pull_request_reviews where repo = 'acme/widgets' and number = 81)
+			+ (select count(*) from pull_request_window_facts where repo = 'acme/widgets' and number = 81)
+			+ (select count(*) from pull_request_window_checks where repo = 'acme/widgets' and number = 81)`
+		if read := countAs(t, bobSees, windowRows); read != 0 {
+			t.Errorf("bob, an unlisted open viewer while HUSH is private, reads %d of HUSH's merge-window rows, want none", read)
+		}
+		if read := countAs(t, aliceSees, windowRows); read != 5 {
+			t.Errorf("alice, who sees HUSH, reads %d of HUSH's merge-window rows, want all 5", read)
+		}
+		if read := countAs(t, personViewer(t, w.database, rlsGrouped), windowRows); read != 5 {
+			t.Errorf("lena, a limited member HUSH lists, reads %d of HUSH's merge-window rows, want all 5", read)
+		}
+	})
+
 	t.Run("a_reference_to_a_component_or_a_block_is_judged_by_its_project_or_its_item", func(t *testing.T) {
 		// lena, a limited member HUSH lists, cites a component of HUSH in a remark on HUSH-1: the
 		// write answers 201 and she reads the reference back.
