@@ -16,7 +16,7 @@ import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import type { Window as HappyWindow } from "happy-dom";
-import { prosemirrorToYXmlFragment } from "y-prosemirror";
+import { prosemirrorToYXmlFragment, ySyncPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 
 import { constructProofEditor, createProofEditor, type ProofEditorConstruction } from "../src/lib";
@@ -603,6 +603,29 @@ describe("a reader's edit in a block the batches have built", () => {
     expect(pasted).toEqual(["Otter one", "Otter two", "Otter three of the ledger.", paragraph(3)]);
     expect(built.markdown).toContain("Otter two");
     expect(built.markdown).toContain(paragraph(BLOCKS - 1));
+  });
+
+  // Dispatch's pending store keeps a local write of y-prosemirror's origin only when it carries
+  // the `addToHistory` meta, and y-prosemirror's undo manager skips one whose meta is false. The
+  // binding's typed path sets that meta from the editor's transaction, and the write path the
+  // build runs before the binding sets it the same way (dispatch://INFRA-6248, R5).
+  test("is written with the editor transaction's addToHistory as its Yjs meta", async () => {
+    const metas: unknown[] = [];
+    await build(paragraphs(BLOCKS), ({ view, ydoc }) => {
+      const read = (transaction: Y.Transaction): void => {
+        if (transaction.origin === ySyncPluginKey) metas.push(transaction.meta.get("addToHistory"));
+      };
+      ydoc.on("afterTransaction", read);
+      try {
+        caretIn(view, 0, 0);
+        view.dispatch(view.state.tr.insertText("Pangolin. "));
+        view.dispatch(view.state.tr.insertText("Otter. ").setMeta("addToHistory", false));
+      } finally {
+        ydoc.off("afterTransaction", read);
+      }
+    });
+
+    expect(metas).toEqual([true, false]);
   });
 });
 

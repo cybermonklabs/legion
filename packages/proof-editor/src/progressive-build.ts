@@ -368,10 +368,20 @@ export async function buildTheDocumentInBatches({
    *  those blocks. The editor's document is that prefix, so what `updateYFragment` reads as the
    *  fragment's children are the blocks the batches built and what it writes lands at their
    *  real indices; the fragment itself is left out of the mapping the binding will adopt, since
-   *  the window is not the type that binding draws. */
-  const writeTheReadersEdits = (): void => {
+   *  the window is not the type that binding draws.
+   *
+   *  The write carries `tr`'s own `addToHistory` as the Yjs transaction's meta, as
+   *  y-prosemirror's typed path does (`sync-plugin.js`, the plugin view's `update`); the
+   *  `transact` inside `updateYFragment` joins this one, so meta and origin are one transaction.
+   *  Dispatch's pending store (`pending-sync.ts`) and y-prosemirror's undo manager read that
+   *  meta: without it a reader's edit made during the build reads as the editor's repair, and
+   *  the pending store does not keep it (dispatch://INFRA-6248, R5). */
+  const writeTheReadersEdits = (tr: Transaction): void => {
     const { doc } = view.state;
-    updateYFragment(ydoc, liveWindow, doc, meta);
+    ydoc.transact((ytr) => {
+      ytr.meta.set("addToHistory", tr.getMeta("addToHistory") !== false);
+      updateYFragment(ydoc, liveWindow, doc, meta);
+    }, ySyncPluginKey);
     meta.mapping.delete(liveWindow);
     built = doc.childCount;
   };
@@ -387,7 +397,7 @@ export async function buildTheDocumentInBatches({
       if (writing || !tr.docChanged || isTheDocumentsOwn(tr)) return;
       writing = true;
       try {
-        writeTheReadersEdits();
+        writeTheReadersEdits(tr);
       } finally {
         writing = false;
       }
