@@ -75,6 +75,7 @@ func stepVerdictOf(t *testing.T, pool *pgxpool.Pool, head string, place int) (st
 // VERDICT_CALLER_FORBIDDEN, left unspent, and record and move nothing, as review_verdict refuses
 // such a claim past review (TestAReviewVerdictTheRecordNoLongerTakesIsRefused).
 func TestReviewStepVerdictFromItsOwnClaim(t *testing.T) {
+	t.Parallel()
 	t.Run("the reviewer's verdict is its step's, under its claim", func(t *testing.T) {
 		pool := migratedPool(t)
 		seedReviewOf(t, pool, headOne, "green")
@@ -207,6 +208,7 @@ func seedAcceptingAfterAMergeForward(t *testing.T, pool *pgxpool.Pool) {
 // would, is refused VERDICT_HEAD_NOT_CURRENT: the issue stays in accepting and no verdict of the
 // acceptance is recorded at either head.
 func TestTheOwnersAcceptanceIsAtTheHeadItNames(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		call  func(t *testing.T, pool *pgxpool.Pool, engine *Engine, commit string) intake.Fact
@@ -276,6 +278,7 @@ func TestTheOwnersAcceptanceIsAtTheHeadItNames(t *testing.T) {
 // After a later push the daemon asks no agent for a verdict (spec R5), and the recorded agent's
 // review_verdict at the new head is taken where the root's is refused.
 func TestTheOwnersCallAfterAChangeOfOwnerIsTheRecordedAgentsAlone(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	stepRoot(t, pool, phase.Implementing)
@@ -416,6 +419,7 @@ func storedDecision(t *testing.T, pool *pgxpool.Pool) (state, head string) {
 // person's approval decides none either, while a person's request for changes still refuses the
 // head. A round is stuck for want of a decision only when its reviewer completed with no verdict.
 func TestReviewRoundFromTheReviewersVerdict(t *testing.T) {
+	t.Parallel()
 	t.Run("an approve at the head decides the round at that commit", func(t *testing.T) {
 		pool := migratedPool(t)
 		seedReviewOf(t, pool, headOne, "green")
@@ -622,6 +626,7 @@ const decisionWithAKeyNoBuildReads = `{"state": "approved", "head": "` + headTwo
 // head, and nothing refuses the row. The strict decode beside it is the control: it refuses the
 // same bytes, so the key is there to skip.
 func TestADecisionWithAKeyNoBuildReadsReadsBack(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	seedMergeStateRound(t, pool, record.MergeStateUnread)
 	if _, err := pool.Exec(context.Background(), "update phases set decision = $1::jsonb where issue = 'LEGION-208' and role = 'reviewer'",

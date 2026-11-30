@@ -93,6 +93,7 @@ func TestAReviewFromBeforeAReadmissionAppliedBeforeThePromotionMovesNoCommit(t *
 // decides the round and moves no commit), and the next round's task names the commit the verdict
 // recorded.
 func TestAVerdictAfterThePromotionRecordsItsCommit(t *testing.T) {
+	t.Parallel()
 	pool, engine, apply := reviewedChild(t)
 	mergeStateUnknown(t, apply)
 	entered := engine.now()

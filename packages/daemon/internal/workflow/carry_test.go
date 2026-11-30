@@ -95,6 +95,7 @@ func writingEngine(asked *[]string) *Engine {
 // claim, the claim that step's role runs under, is that step's agent: its verdict past review is
 // taken and recorded as that step's, and any other claim's is still refused.
 func TestAReviewerStepNoStartRecordedTakesTheReviewersClaim(t *testing.T) {
+	t.Parallel()
 	pool := seedPastReviewUnrecorded(t, phase.Retro, "retro")
 	var asked []string
 	engine := writingEngine(&asked)
@@ -118,6 +119,7 @@ func TestAReviewerStepNoStartRecordedTakesTheReviewersClaim(t *testing.T) {
 // legion-verdict asked at that head on the fact's commit. Without its case in Engine.apply's
 // switch, the fact falls to the default, which records nothing.
 func TestReviewVerdictFactIsRouted(t *testing.T) {
+	t.Parallel()
 	pool := seedPastReview(t, phase.Retro, "retro")
 	var asked []string
 	applyRefusingNothing(t, pool, writingEngine(&asked), pastReviewVerdict("approve", headTwo))
@@ -141,6 +143,7 @@ func handoffFields(row record.PhaseRow) []any {
 // legion-verdict at that head in its own pass. In accepting the owner's acceptance is the step that
 // runs, which review_verdict refuses, so the owner's verdict is sent here in retro and merging.
 func TestAReviewVerdictPastReviewMovesNoPhase(t *testing.T) {
+	t.Parallel()
 	for _, stand := range []struct {
 		at     phase.Phase
 		status string
@@ -189,6 +192,7 @@ func TestAReviewVerdictPastReviewMovesNoPhase(t *testing.T) {
 // request has moved off are refused, and a lingering tree records nothing. Each refusal records
 // nothing and asks for no write.
 func TestAReviewVerdictTheRecordNoLongerTakesIsRefused(t *testing.T) {
+	t.Parallel()
 	withClaim := func(fact intake.ReviewVerdict, by claim.Token) intake.ReviewVerdict {
 		fact.Claim = by
 		return fact
@@ -261,6 +265,7 @@ func askedOfReviewSteps(t *testing.T, pool *pgxpool.Pool) []string {
 // verdict with review_verdict at a head it chooses to read. The control is an ask of the review
 // steps at such a push: the queued message to either of them fails the case.
 func TestAPushPastReviewAsksNoReviewStep(t *testing.T) {
+	t.Parallel()
 	push := intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main", Before: headTwo, HeadSHA: headThree}
 	for _, tc := range []struct {
 		name    string

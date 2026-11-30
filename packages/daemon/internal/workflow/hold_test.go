@@ -808,8 +808,10 @@ func TestATodoOnARootWithAHoldNoPlanMadeKeepsTheCountsUntilAReviewRoundSettles(t
 	// is a fourth counted one, which tells the cap no second time.
 	before := record.ReturnCounts{Pass: 4, Rounds: 4, ConflictRounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 3}, CapTold: 3}
 	raised := record.ReturnCounts{Pass: 5, Rounds: 5, ConflictRounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 4}, CapTold: 3}
+	// A person's request for changes, delivered by its webhook: the one GitHub review that decides
+	// a round (RefusesRound), and one a round held from reviewing records (record.StandsIn).
 	changesRequested := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "changes_requested", CommitID: headOne,
-		Author: testReviewApp, Body: reviewBody("Name the rollback path.", headOne)}
+		Author: "a-writer", AuthorCanWrite: true, Body: "Name the rollback path."}
 	todo := intake.DispatchIssue{Key: root, ResolvedRepo: "sjawhar/legion", Seq: 5, Type: "issue.updated", Status: "todo",
 		Title: "root", Rank: "U", HandedOver: true}
 	// heldFromReviewing is the root in reviewing with the rounds before behind it, held from

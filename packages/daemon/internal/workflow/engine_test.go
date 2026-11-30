@@ -277,6 +277,7 @@ func TestCapturedArtifactVersionAndApprovalFlowThroughConsume(t *testing.T) {
 // is processed, and the issue stays in reviewing with no decision and nothing written to the
 // outbox.
 func TestCapturedApprovedReviewFlowsThroughConsumeAndDecidesNothing(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "captured review", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"})
@@ -562,9 +563,11 @@ func assertOutboxCount(t *testing.T, pool *pgxpool.Pool, kind string, want int) 
 // TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace.)
 func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 	t.Parallel()
-	// The root's architect, whose sign-off the route names it by; the seeded issue has no run of a
-	// step the record counts, so its route reads none.
+	// The root's architect, whose sign-off the route names it by, and the run of accepting its route
+	// reads: the start of the acceptance step, which names that architect, the one claim the
+	// acceptance's verdict is taken from (stepCallerRefusal).
 	architect := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
+	accepting := record.StepEntry{Place: record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: acceptanceStep}, Starts: 1}
 	cases := []struct {
 		name       string
 		current    phase.Phase
@@ -619,8 +622,11 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 		},
 		{
 			name: "sign-off", current: phase.Accepting,
+			setup: func(t *testing.T, pool *pgxpool.Pool) {
+				seedStepAgent(t, pool, acceptanceStep, architect, false)
+			},
 			fact: func() intake.Fact {
-				return intake.SignOff{Issue: "LEGION-208", By: architect, Generation: 1}
+				return intake.SignOff{Issue: "LEGION-208", By: architect, Generation: 1, Entry: accepting}
 			},
 			wantPhase: phase.Retro, wantStatus: "retro", wantOutbox: []string{"dispatch_status", "supervise"},
 		},

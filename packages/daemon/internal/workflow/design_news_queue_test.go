@@ -31,8 +31,6 @@ func TestAMoveIntoAcceptingOfAnOwedMemberQueuesTheReconcile(t *testing.T) {
 				Tree: gatedRoot, Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"})
 			seedPhase(t, pool, record.PhaseRow{Issue: gatedRoot, Role: claim.RoleReviewer, Claim: "review-claim", HandoffRecord: "review-1",
 				HandoffVersion: 1, Summary: "looks right"})
-			// The approval below decides the round only as the reviewer's own review: a review of
-			// the review App whose footer names the session its claim records (byReviewer).
 			seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: gatedRoot, Repo: "sjawhar/legion", Number: 42,
 				Branch: "legion/" + gatedRoot, HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})
@@ -40,9 +38,11 @@ func TestAMoveIntoAcceptingOfAnOwedMemberQueuesTheReconcile(t *testing.T) {
 			seedTold(t, pool, gatedRoot, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: tc.took})
 			seedTold(t, pool, gatedRoot, record.AudienceArchitect, map[record.DesignStep]int{record.DesignStepSpec: 4})
 
+			// The reviewer's approve of the head, its verdict sent with a completion naming a
+			// handoff record of its own, decides the round (handoff).
 			applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil),
-				intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne,
-					Author: testReviewApp, Body: reviewBody("ship it", headOne)})
+				intake.HandoffComplete{Generation: 1, Issue: gatedRoot, Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "ship it",
+					Verdict: "approve", Commit: headOne, HandoffRecord: "review-2", HandoffVersion: 1})
 
 			assertPhase(t, pool, phase.Accepting)
 			assertOutboxCount(t, pool, "design_changes", tc.want)

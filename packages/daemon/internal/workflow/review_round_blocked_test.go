@@ -142,8 +142,9 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		seedMergeStateRound(t, pool, record.MergeStateUnread)
 		return pool, newGitHubFake(t, pool, testEngine(config.DesignGateRootIssues, nil), state)
 	}
-	approve := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
-		HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)}
+	// The reviewer's approve of the head, its verdict sent with its completion of reviewing, which
+	// decides the round (handoff) and asks GitHub for the head's merge state.
+	approve := reviewerVerdict("approve", headOne)
 
 	t.Run("GitHub answers blocked once every check run on the head concluded", func(t *testing.T) {
 		pool, github := rig(t, record.MergeStateBlocked)

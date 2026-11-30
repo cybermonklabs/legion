@@ -85,12 +85,13 @@ func confirmsConflict(t *testing.T, pool *pgxpool.Pool, rules *record.BaseRules)
 }
 
 // approvesAsTheReviewer is the reviewer's approve of head, its verdict sent with its completion of
-// reviewing (handoff) and applied by engine, naming a handoff record of its own for id. id and
-// submitted name the review GitHub would have shown, which decides nothing now (RefusesRound).
+// reviewing (handoff) and applied by engine, naming a handoff record of its own for id, written
+// since any technical review the reviewer completed before it. id and submitted name the review
+// GitHub would have shown, which decides nothing now (RefusesRound).
 func approvesAsTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine, id int64, head string, _ time.Time) {
 	t.Helper()
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
-		Summary: "ship it", Verdict: "approve", Commit: head, HandoffRecord: fmt.Sprintf("review-%d", id), HandoffVersion: 1})
+		Summary: "ship it", Verdict: "approve", Commit: head, HandoffRecord: fmt.Sprintf("review-approve-%d", id), HandoffVersion: 1})
 }
 
 // mergeForwardMessages is every merge-forward message the outbox holds, in the order written, each

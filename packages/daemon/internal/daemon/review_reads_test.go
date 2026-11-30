@@ -108,10 +108,10 @@ func reviewsStandInWith(t *testing.T, reviews func() string, reads *atomic.Int64
 		case "/repos/acme/widgets/branches/main":
 			w.Write([]byte(`{"name":"main","protected":false}`))
 		case "/repos/acme/widgets/collaborators/a-writer/permission":
-			w.Write([]byte(`{"permission":"write","user":{"login":"a-writer"}}`))
+			w.Write([]byte(`{"permission":"write","user":{"login":"a-writer","type":"User"}}`))
 		case "/repos/acme/widgets/collaborators/an-outsider/permission":
 			outsiderReads.Add(1)
-			w.Write([]byte(`{"permission":"` + outsider() + `","user":{"login":"an-outsider"}}`))
+			w.Write([]byte(`{"permission":"` + outsider() + `","user":{"login":"an-outsider","type":"User"}}`))
 		default:
 			http.NotFound(w, r)
 		}

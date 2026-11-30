@@ -1461,14 +1461,18 @@ func prepareArtifact(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, e
 
 // resolveReviewPermission fills a review's AuthorCanWrite from ConsumerSpec.ReviewPermission
 // (ResolveAuthorCanWrite), before the fact enters its transaction, within AckWait: a
-// PullRequestReview's, and an OutsideReview's, whose author's approval is the verdict of a head no
-// Legion issue owns. Every other fact passes through untouched.
+// PullRequestReview's request for changes, the one review of a Legion head's pull request that
+// decides anything (a person's refuses the head and ends its review round), and an
+// OutsideReview's approval or request for changes, whose author's word is the verdict of a head no
+// Legion issue owns. A Legion head's approval decides nothing whoever writes it, so it costs no
+// GitHub call. Every other fact passes through untouched.
 func resolveReviewPermission(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, error) {
 	review, ok := fact.(PullRequestReview)
 	outside, isOutside := fact.(OutsideReview)
-	if isOutside {
+	switch {
+	case isOutside:
 		review = outside.PullRequestReview
-	} else if !ok {
+	case !ok || !strings.EqualFold(review.State, "changes_requested"):
 		return fact, nil
 	}
 	read, cancel := context.WithTimeout(ctx, spec.AckWait)

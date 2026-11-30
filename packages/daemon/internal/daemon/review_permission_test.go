@@ -185,7 +185,7 @@ func TestA401ForTheReviewAppsTokenIsRetriedWithAFreshOne(t *testing.T) {
 					http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
 					return
 				}
-				fmt.Fprint(w, `{"permission":"write","user":{"login":"a-writer"}}`)
+				fmt.Fprint(w, `{"permission":"write","user":{"login":"a-writer","type":"User"}}`)
 			}))
 			defer server.Close()
 			w := reviewPermissionRuntime(pool, server.URL, quietLogger())
@@ -255,7 +255,7 @@ func TestAReviewersPermissionIsReadOncePerWindow(t *testing.T) {
 		if strings.Contains(login, "reader") {
 			permission = "read"
 		}
-		fmt.Fprintf(w, `{"permission":%q,"user":{"login":%q}}`, permission, login)
+		fmt.Fprintf(w, `{"permission":%q,"user":{"login":%q,"type":"User"}}`, permission, login)
 	}))
 	defer server.Close()
 	review := func(author string) intake.PullRequestReview {
@@ -390,7 +390,7 @@ func TestAPendingGrantForOneOwnerHoldsNoOtherOwnersPermissionRead(t *testing.T) 
 			permissionReads = append(permissionReads, r.URL.Path)
 			parts := strings.Split(r.URL.Path, "/")
 			login := parts[len(parts)-2]
-			fmt.Fprintf(w, `{"permission":"write","user":{"login":%q}}`, login)
+			fmt.Fprintf(w, `{"permission":"write","user":{"login":%q,"type":"User"}}`, login)
 		default:
 			http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusInternalServerError)
 		}
@@ -553,7 +553,7 @@ func TestAReviewNamingARenamedRepositoryReadsThePermissionOfTheRecordedPullReque
 			var asked []string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				asked = append(asked, r.URL.Path)
-				fmt.Fprint(w, `{"permission":"write","user":{"login":"a-writer"}}`)
+				fmt.Fprint(w, `{"permission":"write","user":{"login":"a-writer","type":"User"}}`)
 			}))
 			defer server.Close()
 			w := reviewPermissionRuntimeRenamed(pool, server.URL, quietLogger(), tc.renames)
@@ -621,7 +621,7 @@ func TestAReviewPublishedBeforeATransferIsReadOnTheRepositoryGitHubHoldsItUnderN
 		{
 			name:    "a person's review, whose permission decides the round",
 			asked:   "/repos/cybermonklabs/legion/collaborators/a-writer/permission",
-			answers: `{"permission":"write","user":{"login":"a-writer"}}`,
+			answers: `{"permission":"write","user":{"login":"a-writer","type":"User"}}`,
 			read: func(t *testing.T, w *workflowRuntime) error {
 				t.Helper()
 				author := review

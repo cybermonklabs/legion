@@ -240,12 +240,15 @@ func (g *verdictGitHub) serve(t *testing.T) http.HandlerFunc {
 			_, _ = w.Write([]byte(pull))
 		case r.Method == http.MethodGet && len(parts) == 3 && parts[0] == "collaborators" && parts[2] == "permission":
 			// a-writer and another-writer have write access, a-reader read access; every bot is an
-			// App, which GitHub may give write access and the daemon never reads as a person.
+			// App, which GitHub may give write access and names of type Bot, so the daemon never reads
+			// it as a person.
 			switch login := parts[1]; {
-			case login == "a-writer" || login == "another-writer" || strings.HasSuffix(login, "[bot]"):
-				answer(map[string]any{"permission": "write", "user": map[string]any{"login": login}})
+			case strings.HasSuffix(login, "[bot]"):
+				answer(map[string]any{"permission": "write", "user": map[string]any{"login": login, "type": "Bot"}})
+			case login == "a-writer" || login == "another-writer":
+				answer(map[string]any{"permission": "write", "user": map[string]any{"login": login, "type": "User"}})
 			case login == "a-reader":
-				answer(map[string]any{"permission": "read", "user": map[string]any{"login": login}})
+				answer(map[string]any{"permission": "read", "user": map[string]any{"login": login, "type": "User"}})
 			default:
 				http.NotFound(w, r)
 			}

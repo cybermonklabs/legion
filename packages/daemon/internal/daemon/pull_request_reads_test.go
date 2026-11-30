@@ -514,7 +514,7 @@ func (g *activityGitHub) serve(t *testing.T) *httptest.Server {
 			}
 			w.Write([]byte(g.reviews))
 		case "/repos/acme/widgets/collaborators/a-writer/permission":
-			w.Write([]byte(`{"permission":"write","user":{"login":"a-writer"}}`))
+			w.Write([]byte(`{"permission":"write","user":{"login":"a-writer","type":"User"}}`))
 		case "/repos/acme/widgets/rules/branches/main":
 			w.Write([]byte(`[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"pr-checks-result"}]}}]`))
 		case "/repos/acme/widgets/branches/main":

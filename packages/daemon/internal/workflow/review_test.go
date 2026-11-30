@@ -31,6 +31,7 @@ import (
 // row with the issue where the request left it, rather than refused as a phase it no longer runs -
 // or after a completion that named no verdict; it moves no commit.
 func TestTheReviewEventDecidesAndTheCompletionRecordsItsFindings(t *testing.T) {
+	t.Parallel()
 	person := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "changes_requested", CommitID: headOne,
 		Author: "a-writer", AuthorCanWrite: true, Body: "rename the widget", SubmittedAt: reviewTestedAt}
 	noVerdict := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed",
@@ -429,6 +430,7 @@ func TestASynchronizeBeforeItsPushLeavesNoVerdictToMoveAnApprovalOn(t *testing.T
 // GitHub kept answering the same way. A push to the branch moves no head of the record - its
 // synchronize does - so it asks only for a round left waiting on GitHub.
 func TestEveryFactThatCanChangeGitHubsAnswerAsksForAMergeStateRead(t *testing.T) {
+	t.Parallel()
 	push := intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo}
 	for _, tc := range []struct {
 		name string
@@ -1009,6 +1011,7 @@ func TestAReviewOutsideReviewingRecordsNoRound(t *testing.T) {
 // the issue back in reviewing the round ends on it, and the work goes back to implementing. It
 // moves no commit the reviewer read: the reviewer did not read the person's.
 func TestAReviewWhileHeldFromReviewingDecidesTheRound(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedReview(t, pool, "green")
@@ -1241,6 +1244,7 @@ func TestALateDeliveredApprovalEndsAStuckRound(t *testing.T) {
 // reviewer completes tells nobody: the completion is still to come. The reviewer's verdict, sent
 // with a completion of its own, still ends the round.
 func TestARoundNoReviewDecidesTellsTheArchitect(t *testing.T) {
+	t.Parallel()
 	late := time.Date(2026, 9, 23, 0, 0, 30, 0, time.UTC)
 	for _, tc := range []struct {
 		name     string
@@ -1363,6 +1367,7 @@ func TestOnlyTheReviewAppOrAWriterDecidesARound(t *testing.T) {
 // not stuck, and tells nobody: the push's new head decides whether the approval stands. No CI
 // verdict is read anywhere here (TestAnApprovalEndsTheRoundWhateverCISays).
 func TestARoundItsApprovalCannotEndTellsTheArchitect(t *testing.T) {
+	t.Parallel()
 	approve := func(id int64, head string) intake.Fact { return reviewAt(id, "approved", head) }
 	sync := func(head string) intake.Fact {
 		return intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: head}
