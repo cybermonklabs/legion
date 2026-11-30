@@ -16,10 +16,10 @@ package delivery
 // no opinion and is left out.
 //
 // Between passes, an event that asks for a read wakes a refresh (Refresh, from Run), under the same
-// lease, the same deadline and the same GraphQL pace: it reads directly each pull request with an
-// approval no writers-only read has answered, then the merge queue of each repository with a
-// queue move due (window_queue.go). A refresh that stops leaves each approval it did not read
-// unknown.
+// lease, the same deadline and the same GraphQL pace: for each repository in turn, it reads
+// directly each pull request with an approval no writers-only read has answered, then that
+// repository's merge queue where a queue move is due (window_queue.go). A refresh that stops
+// leaves each approval it did not read unknown.
 
 import (
 	"cmp"
@@ -268,11 +268,14 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 // A pull request whose reviews are unread waits for the complete pass, which reads it, by the
 // search or directly (readRetained), whether or not it still holds an approval or a queue place: a
 // read that failed or was refused, or one past windowReviewPages, is not read again on every wake.
-// One deadline (windowPassTimeout), one pace and one log line cover the whole refresh. A rate limit
-// or the deadline ends it, and each approval left unread in that repository and the repositories
-// after it has its reviews marked unread. Any other failure of one read leaves the other reads to
-// run. Run calls it under the lease; a caller that runs no Run, a test harness, may call it
-// directly.
+// One deadline (windowPassTimeout), one pace and one log line cover the whole refresh. A due query
+// that fails, the selection of a repository's queue move and approvals, marks that repository's
+// unconfirmed approvals unread and the refresh goes on to the next repository; one the refresh's
+// end cuts short marks that repository's and every later repository's. A rate limit or the
+// deadline at a read ends it: the direct read marks each approval of its repository it did not
+// write, and every unconfirmed approval of the repositories after it has its reviews marked
+// unread. Any other failure of one read leaves the other reads to run. Run calls it under the
+// lease; a caller that runs no Run, a test harness, may call it directly.
 func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
@@ -910,11 +913,7 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 		return false, err
 	}
 	if !older && inserted.RowsAffected() == 0 {
-		if _, err := tx.Exec(ctx, `
-			select pg_notify($3, $1)
-			where exists (select from pull_request_reviews where repo = $1 and number = $2 and state = 'APPROVED' and not write_access)
-				and not exists (select from pull_request_window_facts where repo = $1 and number = $2 and $4 = any(unread))`,
-			repo.full, p.Number, MergeWindowRefreshChannel, mergewindow.UnreadReviews); err != nil {
+		if err := notifyFencedReviewRead(ctx, tx, repo, p.Number); err != nil {
 			return false, err
 		}
 		return false, tx.Commit(ctx)
@@ -1011,26 +1010,55 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 	return err
 }
 
-// markUnread adds entries to a pull request's unread facts, unless an event reached its row
-// after started. A mark that event fenced off asks for another refresh while the entries name the
-// reviews, the row does not, and an approval no writers-only read has answered is pending, as
-// writePull's fenced read does: an event that touches the row again fences that read too, so the
-// reads go on only while events do.
-func (r *WindowReconcile) markUnread(ctx context.Context, repo windowRepo, number int, started time.Time, entries ...string) error {
-	_, err := r.pool.Exec(ctx, `
-		with marked as (
-			update pull_request_window_facts set unread = `+unreadEdit("$3", "$5")+`, updated_at = now()
-			where repo = $1 and number = $2 and updated_at < $4
-			returning 1)
-		select pg_notify($6, $1)
-		where not exists (select from marked)
-			and $7 = any($3::text[])
-			and exists (select from pull_request_window_facts
-				where repo = $1 and number = $2 and updated_at >= $4 and not ($7 = any(unread)))
-			and exists (select from pull_request_reviews
-				where repo = $1 and number = $2 and state = 'APPROVED' and not write_access)`,
-		repo.full, number, windowNames(entries...), started, windowNames(), MergeWindowRefreshChannel, mergewindow.UnreadReviews)
+// notifyFencedReviewRead asks for another refresh (MergeWindowRefreshChannel) of a pull request
+// whose writers-only read an event fenced off, while it holds an approval no such read has
+// answered and its reviews are not already unread. It runs in the transaction that holds the
+// pull request's facts row locked (for update), after the statement that found the event's
+// version there, so it reads that version and no event can change it before the commit.
+func notifyFencedReviewRead(ctx context.Context, tx pgx.Tx, repo windowRepo, number int) error {
+	_, err := tx.Exec(ctx, `
+		select pg_notify($3, $1)
+		where exists (select from pull_request_reviews where repo = $1 and number = $2 and state = 'APPROVED' and not write_access)
+			and not exists (select from pull_request_window_facts where repo = $1 and number = $2 and $4 = any(unread))`,
+		repo.full, number, MergeWindowRefreshChannel, mergewindow.UnreadReviews)
 	return err
+}
+
+// markUnread adds entries to a pull request's unread facts, unless an event reached its row
+// after started. It locks the row first and decides against the locked version in a later
+// statement, as writePull does: a single statement decides from its snapshot, and an event that
+// commits while that statement waits on the row lock is in neither the version its update rechecks
+// nor the snapshot its fence reads. A mark that event fenced off asks for another refresh while
+// the entries name the reviews (notifyFencedReviewRead): an event that touches the row again
+// fences that read too, so the reads go on only while events do. A pull request with no facts row
+// is left as it is, and asks for nothing.
+func (r *WindowReconcile) markUnread(ctx context.Context, repo windowRepo, number int, started time.Time, entries ...string) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	var older bool
+	switch err := tx.QueryRow(ctx, `
+		select updated_at < $3 from pull_request_window_facts where repo = $1 and number = $2 for update`,
+		repo.full, number, started).Scan(&older); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil
+	case err != nil:
+		return err
+	}
+	switch {
+	case older:
+		_, err = tx.Exec(ctx, `
+			update pull_request_window_facts set unread = `+unreadEdit("$3", "$4")+`, updated_at = now()
+			where repo = $1 and number = $2`, repo.full, number, windowNames(entries...), windowNames())
+	case slices.Contains(entries, mergewindow.UnreadReviews):
+		err = notifyFencedReviewRead(ctx, tx, repo, number)
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // nextWindowCursor is the cursor of the page after page, refusing one that does not advance.
