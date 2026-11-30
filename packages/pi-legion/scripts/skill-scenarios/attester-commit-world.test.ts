@@ -305,6 +305,17 @@ for (const caseName of ATTESTER_CASES) {
         commit_sha: string
       ) => expect.objectContaining({ check, verdict, role, session, commit_sha });
       const verification = verificationVersions.at(-1) ?? "";
+      // Dispatch refuses a check whose serves is not a block reference as it writes one
+      // (400 INVALID_MARKDOWN), so every value the world writes there must be one.
+      for (const text of verificationVersions) {
+        for (const [, serves] of text.matchAll(/\bserves="([^"]*)"/g)) {
+          for (const ref of (serves ?? "").split(" ")) {
+            expect(ref).toMatch(
+              /^dispatch:\/\/[A-Z][A-Z0-9]*(?:-\d+)?\/(?:spec|artifact\/[A-Za-z0-9._-]+)#b-[A-Za-z0-9._%-]+$/
+            );
+          }
+        }
+      }
       const assertCheck = (id: string, command: string, control: string) => {
         expect(verification).toContain(
           `:::check{#${id} serves="r1" surface="cli" run="${command}" when="before_merge" negative_control="Run ${control}`
