@@ -571,7 +571,7 @@ var nestedKeys = []memberGroup{
 		{Name: "prompt_file", Default: "none: a role that names no prompt file is refused", RequiredBy: "yes",
 			Description: "The file of the deployment's own words for the role, resolved against the directory of the file that set it, as a hook's `prompt_file` is; boot, `legion config check` and `legion probe-boot` read it as they read a hook's, and refuse one that is missing, unreadable or empty."},
 		{Name: "model", Default: "the role names no model", RequiredBy: "no",
-			Description: "The name of the role's model, a non-empty string that does not begin with `-` and holds no white space, no control character and no format character, since it is one argument of the agent's command line and a format character prints it out of order; `legion config check` and the state's settings show it as written where it holds no token's run, and the key `roles.<NAME>.model` in its place otherwise."},
+			Description: "The name of the role's model, a non-empty string that does not begin with `-` and holds no white space, no control character and no format character, since it is one argument of the agent's command line and is printed as written: a leading hyphen would make it an option, white space would split it, and a control or a format character would not print as written; `legion config check` and the state's settings show it as written where it holds no token's run, and the key `roles.<NAME>.model` in its place otherwise."},
 		{Name: "github_app", Default: "`review`", RequiredBy: "no",
 			Description: "The GitHub App the role names, `implement` or `review`; a role of the type `review` may name `review` alone."},
 	}},

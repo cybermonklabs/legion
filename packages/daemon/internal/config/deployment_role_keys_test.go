@@ -32,7 +32,7 @@ func TestWorkerBackendsTakesARoleOfTheDeployment(t *testing.T) {
 
 // The check across keys runs once every key it judges is set, so a name no role holds is refused
 // through the daemon's load and through the check's load alike, with a list that names the roles
-// of the deployment beside Legion's; it is the one refusal of such a name, on any backend, so the
+// of the deployment beside Legion's; it is the one refusal of a name no claim can be on, so the
 // sub-owner and the controller, names of the grammar that are no issue role, and `foo_bar`, a
 // key's name outside the role grammar, are refused with that list too, on `claude` as on `omp`,
 // and never with Claude Code's refusal of a role it does not run. A name with neither a key's
