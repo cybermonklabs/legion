@@ -604,17 +604,30 @@ quint_row() {
 YAML
 }
 
+# quint_pins <root> <row> ...: prints the named row versions in argument order.
+quint_pins() {
+  python3 -B -c '
+import runpy
+import sys
+
+versions = runpy.run_path(sys.argv[1])["ROW_VERSIONS"]
+print(*(versions[name] for name in sys.argv[2:]))
+' "$1/$model_tools/quint_bundles.py" "${@:2}"
+}
+
 # quint_fixture <name> [Quint version]: a tree with the five rows for quint_bundles.py's ROW_VERSIONS.
 quint_fixture() {
-  local root version=${2:-0.35.0}
+  local root versions quint quint_aarch64 evaluator evaluator_aarch64 apalache
   root=$(fixture "$1")
   mkdir -p "$root/$model_tools"
   ln -s "$script_dir/../../$model_tools/quint_bundles.py" "$root/$model_tools/quint_bundles.py"
-  quint_row "$root" quint "$version" "$TOOL"
-  quint_row "$root" quint-aarch64 "$version" "$MISE"
-  quint_row "$root" quint-evaluator 0.8.0 "$JJ"
-  quint_row "$root" quint-evaluator-aarch64 0.8.0 "$BUN"
-  quint_row "$root" apalache 0.62.4 "$SOLO"
+  versions=$(quint_pins "$root" quint quint-aarch64 quint-evaluator quint-evaluator-aarch64 apalache)
+  read -r quint quint_aarch64 evaluator evaluator_aarch64 apalache <<<"$versions"
+  quint_row "$root" quint "${2:-$quint}" "$TOOL"
+  quint_row "$root" quint-aarch64 "${2:-$quint_aarch64}" "$MISE"
+  quint_row "$root" quint-evaluator "$evaluator" "$JJ"
+  quint_row "$root" quint-evaluator-aarch64 "$evaluator_aarch64" "$BUN"
+  quint_row "$root" apalache "$apalache" "$SOLO"
   printf '%s\n' "$root"
 }
 
@@ -627,8 +640,9 @@ echo "case: rule 2 — the Quint version disagrees with the release pairing"
 root=$(quint_fixture pin-quint-version 999.0.0)
 run_gate "$root"
 check "refuses the Quint version change" "$(is "$status" 1)"
+quint_expected=$(quint_pins "$root" quint)
 check "names the quint row and the pairing file" \
-  "$(contains "$out" "the quint row's version is '999\\.0\\.0', but $model_tools/quint_bundles.py pins 0\\.35\\.0")"
+  "$(grep -Fq -- "the quint row's version is '999.0.0', but $model_tools/quint_bundles.py pins $quint_expected" <<<"$out" && echo true || echo false)"
 
 # installer_fixture <name> <uname -s result>: a minimal tree that must never try to fetch.
 installer_fixture() {

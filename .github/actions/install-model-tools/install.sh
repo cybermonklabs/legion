@@ -2,7 +2,7 @@
 # .github/actions/install-model-tools/install.sh [--java] <tools dir>
 #
 # The action beside this script runs it in CI. To install the tools yourself, pass a directory of your choice.
-# Requires Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later, curl, tar, and Python 3 with PyYAML.
+# To install, use Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later, curl, tar, and Python 3 with PyYAML.
 # This script installs Quint and its Rust evaluator. With --java, it also installs the Temurin JRE and Apalache.
 # Each tool comes from its row of .github/ci-tools.yaml through ci_tools_fetch, which checks the pinned digest.
 # Quint downloads its evaluator and Apalache without checking a checksum when it cannot find them.
@@ -15,15 +15,6 @@
 # same digest is not fetched again. This script never runs Java.
 set -euo pipefail
 
-if [[ $(uname -s) != Linux ]]; then
-  printf 'install-model-tools: Linux is required\n' >&2
-  exit 1
-fi
-if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 2) )); then
-  printf 'install-model-tools: bash 4.2 or later is required\n' >&2
-  exit 1
-fi
-
 with_java=false
 if [[ ${1:-} == --java ]]; then
   with_java=true
@@ -32,6 +23,15 @@ fi
 if [[ $# != 1 || -z ${1:-} || $1 == --* || $1 == *$'\n'* || $1 == *$'\r'* ]]; then
   printf 'Usage: %s [--java] <tools dir>\n' "$0" >&2
   exit 2
+fi
+
+if [[ $(uname -s) != Linux ]]; then
+  printf 'install-model-tools: Linux is required\n' >&2
+  exit 1
+fi
+if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 2) )); then
+  printf 'install-model-tools: bash 4.2 or later is required\n' >&2
+  exit 1
 fi
 
 missing=()

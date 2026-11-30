@@ -10,11 +10,6 @@
 # It runs elan-init without a default toolchain, so lake installs the project's toolchain on its first build.
 set -euo pipefail
 
-if [[ $(uname -s) != Linux ]]; then
-  printf 'install-elan: Linux is required\n' >&2
-  exit 1
-fi
-
 if [[ $# != 1 || -z $1 ]]; then
   echo 'usage: install.sh <elan home>' >&2
   exit 2
@@ -22,6 +17,11 @@ fi
 elan_home=$1
 if [ -x "$elan_home/bin/elan" ]; then
   exit 0
+fi
+
+if [[ $(uname -s) != Linux ]]; then
+  printf 'install-elan: Linux is required\n' >&2
+  exit 1
 fi
 
 if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 2) )); then
