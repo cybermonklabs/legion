@@ -174,7 +174,7 @@ func readRole(value *yaml.Node, field string) (Role, error) {
 		return Role{}, err
 	}
 	if role.Model != "" && !modelArgument(role.Model) {
-		return Role{}, fmt.Errorf("%s.model begins with a hyphen or holds white space, a control character or a format character: a model is one argument of the agent's command line", field)
+		return Role{}, fmt.Errorf("%s.model begins with a hyphen or holds white space, a control character or a format character: a model is one argument of the agent's command line, which a hyphen would make an option and white space or a control character would split, and a format character prints the model out of order", field)
 	}
 	app, err := optionalString(fields["github_app"], field+".github_app")
 	switch {

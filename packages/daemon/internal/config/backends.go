@@ -44,8 +44,11 @@ func (c Config) Backends() []runtime.Backend {
 // entry for, and a backend that does not run a role a claim can be on (claim.IsRole) are each
 // refused naming the entry. Whether a name is an issue role, Legion's or one of `roles`, is
 // checkDeploymentRoleKeys', once both keys are read: it is the one refusal of a name that is none,
-// on any backend, the controller, the sub-owner and a key's name outside the role grammar
-// (`foo_bar`) among them, so this reader asks no backend whether it runs such a name.
+// the controller, the sub-owner and a key's name outside the role grammar (`foo_bar`) among them,
+// so this reader asks no backend whether it runs such a name. A name of the role grammar that the
+// deployment does not define (`ghost`) is a role a claim can be on, so a backend is asked about it
+// first: one that runs a role of the deployment (runtime.BackendInfo.StepRoles) passes it to that
+// check, and one that runs none refuses it with its own reason.
 func readWorkerBackends(value *yaml.Node, key string) (map[claim.Role]runtime.Backend, error) {
 	if value.Tag == "!!null" {
 		return nil, nil

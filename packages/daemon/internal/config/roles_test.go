@@ -317,7 +317,7 @@ func TestARolesModelHoldingATokenIsShownByItsKey(t *testing.T) {
 // naming the key alone and printing nothing of the value. A model that holds a token's run is no
 // such fault: a dated model's id (`claude-sonnet-4-5-20250929`, 8 digits) loads, as `gpt-4o` does.
 func TestARolesModelIsOneArgumentOfTheAgentsCommandLine(t *testing.T) {
-	const want = "roles.checker.model begins with a hyphen or holds white space, a control character or a format character: a model is one argument of the agent's command line"
+	const want = "roles.checker.model begins with a hyphen or holds white space, a control character or a format character: a model is one argument of the agent's command line, which a hyphen would make an option and white space or a control character would split, and a format character prints the model out of order"
 	for written, value := range map[string]string{
 		"--resume=x": "--resume=x",
 		"-x":         "-x",

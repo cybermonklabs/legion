@@ -10,7 +10,8 @@ body: |-
   `settings` do. Boot, `legion config check` and `legion probe-boot` refuse a role whose
   `prompt_file` is missing, unreadable or empty, as they refuse a hook's. The loader refuses a
   `model` that begins with `-` or holds white space, a control character or a format character, by
-  its key alone, since a model is one argument of the agent's command line.
+  its key alone, since a model is one argument of the agent's command line and a format character
+  prints it out of order.
   `worker_stall_backstop_hours` takes a role of `roles` as `worker_backends` does, and the loader
   refuses that role's bound below its own stall ladder as it refuses one of Legion's roles. The
   refusal of a role Claude Code does not run names each role of the deployment beside the phase

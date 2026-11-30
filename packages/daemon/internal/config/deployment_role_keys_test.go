@@ -39,7 +39,7 @@ func TestWorkerBackendsTakesARoleOfTheDeployment(t *testing.T) {
 // shape nor the role grammar's, such as one holding an upper-case letter, is refused when the key
 // is read, by its line alone (unknownKeyAt).
 func TestTheCheckAcrossKeysSeesEveryKeyItJudges(t *testing.T) {
-	for _, entry := range []string{"ghost: omp", "sub-owner: omp", "controller: omp", "controller: claude", "sub-owner: claude", "foo_bar: claude"} {
+	for _, entry := range []string{"ghost: omp", "sub-owner: omp", "controller: omp", "ghost: claude", "controller: claude", "sub-owner: claude", "foo_bar: claude"} {
 		name, _, _ := strings.Cut(entry, ":")
 		want := `worker_backends names "` + name + `", which is not an issue role (architect, planner, implementer, tester, reviewer, merger, checker)`
 		path := rolesFile(t, checkerRole+"worker_backends: {"+entry+"}\n")
