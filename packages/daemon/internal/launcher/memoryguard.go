@@ -523,10 +523,15 @@ func protectAgent(t *memoryguard.Table, agent *memoryguard.Process, protected ma
 // script under its shell until the exec (argument 1 is the script, or argument 0 where it runs as
 // itself) and as node on codegraph.js after it. Each is matched by a whole base name, `codegraph`
 // or `codegraph.js`, never by a part of one, so an agent whose arguments name the CodeGraph plugin
-// (`pi-codegraph`) is not taken for the warm-up.
+// (`pi-codegraph`) is not taken for the warm-up. `codegraph.js` counts only in a process whose
+// argument 0 is node: the script's exec puts it after node's own flags (argument 4 at
+// /opt/codegraph/bin/codegraph's exec), so no place in the arguments tells it, and an agent's
+// command line holds words a deployment writes, its role's model after `--model` among them,
+// which may end in `/codegraph.js`.
 func codegraphWarmUp(p *memoryguard.Process) bool {
+	node := filepath.Base(argument(p, 0)) == "node"
 	for i, arg := range p.Args {
-		if base := filepath.Base(arg); (base == "codegraph" && i <= 1) || base == "codegraph.js" {
+		if base := filepath.Base(arg); (base == "codegraph" && i <= 1) || (base == "codegraph.js" && node) {
 			return true
 		}
 	}

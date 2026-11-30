@@ -11,6 +11,8 @@ import (
 	"syscall"
 
 	"github.com/sjawhar/envoy/fileerr"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 // DeploymentInstructionsFile is the copy of the operator's instructions every pane's prompt reads,
@@ -413,4 +415,39 @@ func variantCopyNamed(experiment string, variant Variant) string {
 		return field
 	}
 	return variantNamed(experiment, variant.Name)
+}
+
+// rolePromptsDir is the directory under the state directory holding the daemon's copy of the
+// prompt file of each role of `roles`, one `<name>.md` per role (RolePromptCopy).
+const rolePromptsDir = "role-prompts"
+
+// RolePromptCopy is the daemon's copy under stateDir of the prompt file of the role of `roles`
+// named name: the one path WriteRolePrompt writes and a launch of the role reads
+// (internal/daemon's specs.rolePromptPaths), never the operator's file. A role's name holds no
+// `/`, so no two roles share a copy.
+func RolePromptCopy(stateDir string, name claim.Role) string {
+	return filepath.Join(stateDir, rolePromptsDir, string(name)+".md")
+}
+
+// WriteRolePrompt writes the copy of words, the prompt of the role of `roles` named name as
+// ReadRolePrompt answered it, at RolePromptCopy: a blank line, the words and a newline. A launch
+// joins the copy byte for byte to the end of mechanics/headless.md (runtime.ComposePrompt), whose
+// last line ends with a newline, so the blank line puts the role's words in a paragraph of their
+// own. Boot writes the copy before the first pane opens, and the daemon writes it again whenever a
+// launch reads an edited file. The copy is replaced whole (writeAtomically), so a launch composing
+// its prompt while it is written reads the old copy or the new one, never half of one. A failure
+// names the role and the os error's cause alone (osCause): an os error repeats its path, and the
+// temporary file writeAtomically renames onto the copy has a new name at each try, whose random
+// digits can hold a token's run, so a refusal that stands would read as a new one at each launch
+// (internal/daemon's instructionsCopy.refused).
+func WriteRolePrompt(words []byte, stateDir string, name claim.Role) error {
+	target := RolePromptCopy(stateDir, name)
+	err := os.MkdirAll(filepath.Dir(target), 0o700)
+	if err == nil {
+		err = writeAtomically(target, "\n"+string(words)+"\n")
+	}
+	if err != nil {
+		return fmt.Errorf("write the prompt's copy of role %s: %w", name, osCause(err))
+	}
+	return nil
 }

@@ -4,16 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
-	"io/fs"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"sync"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 // instructionsCopies is the daemon's copy, under its state directory, of each instructions file
@@ -45,7 +39,8 @@ type instructionsCopy struct {
 	source string
 	// read is source read with boot's refusal of it, and write the copy replaced whole, so a
 	// launch composing its prompt beside a refresh reads the old copy or the new one, never half
-	// of one (config.WriteDeploymentInstructions, config.WriteVariantInstructions).
+	// of one (config.WriteDeploymentInstructions, config.WriteVariantInstructions,
+	// config.WriteRolePrompt).
 	read  func() ([]byte, error)
 	write func([]byte) error
 	// contents is what the copy holds, and failure the refusal last logged for this file: "" while
@@ -66,45 +61,6 @@ func readArmInstructions(experiment string, variant config.Variant) ([]byte, err
 	return config.ReadVariantInstructions(experiment, variant.Name, variant.InstructionsPath)
 }
 
-// rolePromptsDir is the directory under the state directory holding the daemon's copy of the
-// prompt file of each role of `roles`, one `<name>.md` per role (rolePromptCopy).
-const rolePromptsDir = "role-prompts"
-
-// rolePromptCopy is the daemon's copy under stateDir of the prompt file of the role of `roles`
-// named name: the one path writeRolePrompt writes and a launch of the role reads
-// (specs.rolePromptPaths), never the operator's file. A role's name holds no `/`, so no two roles
-// share a copy.
-func rolePromptCopy(stateDir string, name claim.Role) string {
-	return filepath.Join(stateDir, rolePromptsDir, string(name)+".md")
-}
-
-// writeRolePrompt writes words, the prompt of the role of `roles` named name as
-// config.ReadRolePrompt answered it, and a newline to rolePromptCopy, replaced whole
-// (runtime.ReplaceFile), so a launch composing its prompt while it is written reads the old copy or
-// the new one, never half of one. A failure names the role and the os error's cause alone: an os
-// error repeats its path, and the temporary file ReplaceFile renames onto the copy has a new name
-// at each try, whose random digits can hold a token's run, so a refusal that stands would read as
-// a new one at each launch (refused).
-func writeRolePrompt(words []byte, stateDir string, name claim.Role) error {
-	target := rolePromptCopy(stateDir, name)
-	err := os.MkdirAll(filepath.Dir(target), 0o700)
-	if err == nil {
-		err = runtime.ReplaceFile(target, string(words)+"\n")
-	}
-	if err == nil {
-		return nil
-	}
-	var pathErr *fs.PathError
-	var linkErr *os.LinkError
-	switch {
-	case errors.As(err, &pathErr):
-		err = pathErr.Err
-	case errors.As(err, &linkErr):
-		err = linkErr.Err
-	}
-	return fmt.Errorf("write the prompt's copy of role %s: %w", name, err)
-}
-
 // writeInstructionsCopies writes the copy of each instructions file and of each role's prompt file
 // boot read (readBoot) before the first pane opens, and returns the copies a launch refreshes with
 // the path of the deployment's own, "" when the configuration names none. The deployment's copy is
@@ -112,8 +68,8 @@ func writeRolePrompt(words []byte, stateDir string, name claim.Role) error {
 // experiment's own directory, since two names may hold `-` and neither may hold `/`, and the
 // `memory` block's arm at the block's own `memory-instructions.md`
 // (config.VariantInstructionsFile, where a launch's arms read the copies back from:
-// experiment.Launch); each role's is rolePromptCopy, where a launch of the role reads it back from
-// (specs.rolePromptPaths).
+// experiment.Launch); each role's is config.RolePromptCopy, where a launch of the role reads it
+// back from (specs.rolePromptPaths).
 func writeInstructionsCopies(cfg config.Config, reads bootReads, log *slog.Logger) (*instructionsCopies, string, error) {
 	copies := &instructionsCopies{log: log}
 	keep := func(file instructionsCopy) error {
@@ -160,7 +116,7 @@ func writeInstructionsCopies(cfg config.Config, reads bootReads, log *slog.Logge
 				return []byte(words), err
 			},
 			write: func(contents []byte) error {
-				return writeRolePrompt(contents, cfg.StateDir, role.Name)
+				return config.WriteRolePrompt(contents, cfg.StateDir, role.Name)
 			},
 		}); err != nil {
 			return nil, "", err

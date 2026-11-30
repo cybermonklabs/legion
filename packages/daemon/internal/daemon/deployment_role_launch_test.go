@@ -19,10 +19,17 @@ import (
 // checkerWords are the words of the checker's prompt file when its daemon boots.
 const checkerWords = "You are the checker. Run the checks and report pass or fail."
 
-// bootedChecker is the specs a daemon launches with (openSupervision's, of the fields a launch of
-// a role of `roles` reads) once boot has read its configuration and written its copies (prepare),
-// for a deployment whose `roles` defines checker, of the type testing and the model checker-model,
-// whose prompt file holds checkerWords; and the path of that prompt file.
+// bootedChecker is the specs a daemon launches with (launchSpecs, as openSupervision builds them,
+// on a runtime that provisions each claim's workspace itself and with no experiment) once boot has
+// read its configuration and written its copies (prepare), for a deployment whose `roles` defines
+// checker, of the type testing and the model checker-model, whose prompt file holds checkerWords;
+// and the path of that prompt file. It still runs launchSpecs, the helper openSupervision calls,
+// but names no owner a role's App reaches (appOwners nil): appauth.AppRoleFor, which the boot's
+// appOwners asks, panics on a role of the deployment until cybermonklabs/legion#6516 (the launch
+// App slice, whose AppRoleFor takes the deployment's roles) lands, and at this head no production
+// path launches such a role: the operator's spawn refuses a role that is not built in
+// (api/operator.go:95, claim.IsBuiltin), and register_plan judges a plan against Legion's own
+// roles (api/plan.go:189).
 func bootedChecker(t *testing.T) (specs, string) {
 	t.Helper()
 	promptFile := filepath.Join(t.TempDir(), "checker.md")
@@ -35,7 +42,9 @@ func bootedChecker(t *testing.T) (specs, string) {
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
-	return specs{stateDir: cfg.StateDir, project: p.project, copies: p.instructionsCopies, prompts: p.prompts, roleOf: cfg.RoleOf}, promptFile
+	s := launchSpecs(cfg, &p, quietLogger(), false, nil)
+	s.appOwners = nil
+	return s, promptFile
 }
 
 // launchOf is s's spawn spec of role on issue, a child of the tree S1-1.
@@ -49,12 +58,13 @@ func launchOf(t *testing.T, s specs, issue string, role claim.Role) (runtime.Spa
 }
 
 // A role the deployment defines launches with the daemon's copy of its prompt file between the
-// headless mechanics and Legion's worker part (prompts.ComposeStep), and with the model its
-// settings give it; one of Legion's roles names no model; a role the deployment does not define is
-// refused, with no prompt and no panic. The test plants a marker in its own snapshot of
-// go/worker-common.md, the part whose SEPARATE-POD line tells a phase worker of its own pod, and
-// finds that marker in the checker's prompt as a live launch composes it (runtime.ComposePrompt): a
-// planted string, so the test quotes no phrase of Legion's own text.
+// headless mechanics and Legion's worker part (prompts.Composer.ComposeStep), its words in a
+// paragraph of their own, and with the model its settings give it; one of Legion's roles names no
+// model; a role the deployment does not define is refused, with no prompt and no panic. The test
+// plants a marker in its own snapshot of go/worker-common.md, the part whose SEPARATE-POD line
+// tells a phase worker of its own pod, and finds that marker in the checker's prompt as a live
+// launch composes it (runtime.ComposePrompt): a planted string, so the test quotes no phrase of
+// Legion's own text.
 func TestADeploymentRoleLaunchesWithItsPromptAndModel(t *testing.T) {
 	t.Parallel()
 	s, _ := bootedChecker(t)
@@ -77,7 +87,7 @@ func TestADeploymentRoleLaunchesWithItsPromptAndModel(t *testing.T) {
 	}
 	want := []string{
 		filepath.Join(s.stateDir, "prompts", "shared", "mechanics", "headless.md"),
-		rolePromptCopy(s.stateDir, "checker"),
+		config.RolePromptCopy(s.stateDir, "checker"),
 		filepath.Join(s.stateDir, "prompts", "go", "worker-common.md"),
 	}
 	if !slices.Equal(spec.Prompt.RolePromptPaths, want) {
@@ -89,6 +99,9 @@ func TestADeploymentRoleLaunchesWithItsPromptAndModel(t *testing.T) {
 	}
 	if !strings.Contains(prompt, checkerWords) {
 		t.Errorf("the checker's composed prompt lacks the text of its own prompt file:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "\n\n"+checkerWords) {
+		t.Errorf("the checker's own prompt joins the paragraph before it, the last of mechanics/headless.md: want a blank line before %q:\n%s", checkerWords, prompt)
 	}
 	if !strings.Contains(prompt, marker) {
 		t.Errorf("the checker's composed prompt lacks the marker planted in go/worker-common.md, the part that tells a phase worker of its own pod:\n%s", prompt)
@@ -139,39 +152,5 @@ func TestARolesPromptFileRenamedAfterBootLaunchesWithTheWordsBootRead(t *testing
 	writeInstructions(t, promptFile, edited+"\n")
 	if got := prompt("S1-3"); !strings.Contains(got, edited) || strings.Contains(got, checkerWords) {
 		t.Errorf("the launch after a new file at the path, want it to hold %q and not %q:\n%s", edited, checkerWords, got)
-	}
-}
-
-// The copy of a role's prompt file is the words boot read and a newline, at
-// `role-prompts/<name>.md` under the state directory, and each write replaces it whole. A copy
-// that cannot be replaced is refused naming the role and the os error's cause alone, never the
-// temporary file, whose new name at each try would make a refusal that stands read as a new one
-// (instructionsCopy.refused).
-func TestARolesPromptCopyIsItsWordsAndItsRefusalNamesTheRole(t *testing.T) {
-	t.Parallel()
-	stateDir := t.TempDir()
-	copied := rolePromptCopy(stateDir, "checker")
-	if want := filepath.Join(stateDir, "role-prompts", "checker.md"); copied != want {
-		t.Errorf("rolePromptCopy = %q, want %q", copied, want)
-	}
-	for _, words := range []string{checkerWords, "You are the checker. Report each failing check by name."} {
-		if err := writeRolePrompt([]byte(words), stateDir, "checker"); err != nil {
-			t.Fatalf("writeRolePrompt: %v", err)
-		}
-		if got, err := os.ReadFile(copied); err != nil || string(got) != words+"\n" {
-			t.Errorf("the copy = %q, %v; want %q", got, err, words+"\n")
-		}
-	}
-
-	// A directory that holds a file where the copy was: no rename of a file replaces it.
-	if err := os.Remove(copied); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(copied, "held"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	const want = "write the prompt's copy of role checker: file exists"
-	if err := writeRolePrompt([]byte(checkerWords), stateDir, "checker"); err == nil || err.Error() != want {
-		t.Errorf("writeRolePrompt over a directory = %v, want %q", err, want)
 	}
 }

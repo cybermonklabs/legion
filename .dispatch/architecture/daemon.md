@@ -23,7 +23,7 @@ The daemon's Dispatch client (`internal/dispatch`, `dispatch.New`) still calls `
 
 The role prompts that the daemon gives Legion's workers are embedded under `internal/prompts/roles` and `internal/prompts/go`, and boot copies them below the state directory (`prompts.New`).
 So the role prompt of one of Legion's roles is the text of this repository, and no key of `legion.yaml` replaces it.
-A role the deployment defines in `roles` has its `prompt_file` instead, which the daemon's start refuses when it cannot read it (`config.ReadRolePrompt`) and copies below the state directory, to `role-prompts/<name>.md` (`rolePromptCopy`), as it copies the instructions.
+A role the deployment defines in `roles` has its `prompt_file` instead, which the daemon's start refuses when it cannot read it (`config.ReadRolePrompt`) and copies below the state directory, to `role-prompts/<name>.md` (`config.RolePromptCopy`), as it copies the instructions.
 Each launch reads the file again into that copy first, and a file that no longer reads keeps the copy last read (`instructionsCopies.refresh`).
 The daemon joins the copy to the embedded headless part and `worker-common.md` (`Composer.ComposeStep`).
 Only the operator's `legion claims spawn --prompt-file` replaces its role-prompt files, for that one claim, whatever its role (`specs.rolePromptPaths`).

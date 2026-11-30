@@ -430,34 +430,57 @@ func TestWriteVariantInstructionsWritesTheHeadedCopyPerVariant(t *testing.T) {
 	}
 }
 
-// A write under the state directory that fails at a path of a path's shape names the path and the
-// os error's cause alone (writeFailure, osCause), never the os error's own text: that names the
-// temporary file writeAtomically renames onto the copy, `.<base>.<N>`, whose N, up to 10 random
-// digits, holds a token's run (tokenShaped) wherever it has 8 or more. Each row writes at a path
+// The copy of a role's prompt file is a blank line, the words ReadRolePrompt answered and a
+// newline, at `role-prompts/<name>.md` under the state directory, and each write replaces it whole:
+// a launch joins it byte for byte to the end of mechanics/headless.md, so the blank line puts the
+// role's words in a paragraph of their own.
+func TestWriteRolePromptWritesTheWordsAsAParagraphOfTheirOwn(t *testing.T) {
+	stateDir := t.TempDir()
+	copied := RolePromptCopy(stateDir, "checker")
+	if want := filepath.Join(stateDir, "role-prompts", "checker.md"); copied != want {
+		t.Errorf("RolePromptCopy = %q, want %q", copied, want)
+	}
+	for _, words := range []string{"You are the checker. Run the checks and report pass or fail.", "You are the checker. Report each failing check by name."} {
+		if err := WriteRolePrompt([]byte(words), stateDir, "checker"); err != nil {
+			t.Fatalf("WriteRolePrompt: %v", err)
+		}
+		if got, err := os.ReadFile(copied); err != nil || string(got) != "\n"+words+"\n" {
+			t.Errorf("the copy = %q, %v; want %q", got, err, "\n"+words+"\n")
+		}
+	}
+}
+
+// A write under the state directory that fails at a path of a path's shape names the os error's
+// cause alone (osCause), never the os error's own text: that names the temporary file
+// writeAtomically renames onto the copy, `.<base>.<N>`, whose N, up to 10 random digits, holds a
+// token's run (tokenShaped) wherever it has 8 or more. An instructions copy is named by its path
+// (writeFailure), and a role's prompt copy by its role (WriteRolePrompt), whose refusal a launch
+// logs once while it stands (internal/daemon's instructionsCopy.refused). Each row writes at a path
 // relative to a test's own directory (instructionsDir), a path of a path's shape, onto a copy a
 // directory holding a file stands in, so the rename fails.
 func TestAFailedWriteAtAPathOfAPathsShapeNamesNoTemporaryFile(t *testing.T) {
 	instructionsDir(t)
 	long := Variant{Name: "long"}
 	for _, tc := range []struct {
-		name, copy string
-		write      func() error
+		name, copy, want string
+		write            func() error
 	}{
-		{name: "the deployment's copy", copy: DeploymentInstructionsCopy("state"),
+		{name: "the deployment's copy", copy: DeploymentInstructionsCopy("state"), want: "write " + DeploymentInstructionsCopy("state") + ": file exists",
 			write: func() error { return WriteDeploymentInstructions([]byte("Look first.\n"), "state", "DEMO") }},
-		{name: "a variant's copy", copy: VariantInstructionsFile("state", "plan", long),
+		{name: "a variant's copy", copy: VariantInstructionsFile("state", "plan", long), want: "write " + VariantInstructionsFile("state", "plan", long) + ": file exists",
 			write: func() error { return WriteVariantInstructions([]byte("Look first.\n"), "state", "DEMO", "plan", long) }},
+		{name: "a role's prompt copy", copy: RolePromptCopy("state", "checker"), want: "write the prompt's copy of role checker: file exists",
+			write: func() error { return WriteRolePrompt([]byte("You are the checker."), "state", "checker") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !pathShape(tc.copy) {
-				t.Fatalf("the copy %s has no path's shape, so the row does not reach the refusal that names it", tc.copy)
+				t.Fatalf("the copy %s has no path's shape, so the row writes at no path of a path's shape", tc.copy)
 			}
 			if err := os.MkdirAll(filepath.Join(tc.copy, "held"), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			err := tc.write()
-			if want := "write " + tc.copy + ": file exists"; err == nil || err.Error() != want {
-				t.Fatalf("err = %v, want %q", err, want)
+			if err := tc.write(); err == nil || err.Error() != tc.want {
+				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
 		})
 	}

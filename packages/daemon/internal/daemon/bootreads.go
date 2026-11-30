@@ -48,7 +48,7 @@ type variantInstructions struct {
 
 // rolePrompt is the prompt file of a role of `roles` as boot read it: the role and the file's words
 // (config.ReadRolePrompt). Boot writes one copy per entry under the state directory
-// (writeInstructionsCopies, rolePromptCopy), each launch reads the file again into that
+// (writeInstructionsCopies, config.RolePromptCopy), each launch reads the file again into that
 // copy (instructionsCopies.refresh), and a launch of the role reads the copy
 // (prompts.Composer.ComposeStep), never the operator's file.
 type rolePrompt struct {
