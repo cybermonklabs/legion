@@ -3084,7 +3084,7 @@ Then start the release before.
 The rollback loses two things:
 
 - The deleted notices.
-  The release before tells the owner its acceptance as the reviewer's `phase-finished`, as it always did, and its catch-up names each acceptance that waits.
+  The release before tells the owner its acceptance as the reviewer's `phase-finished`, and its catch-up names each acceptance that waits.
 
 - The marks of whom an `owner-step` reached, and of when the last one ended.
   After the roll-forward the next launch of each owner at an acceptance that waits tells it the acceptance once more, and the owner's silence runs from its last step alone until a notice of the run ends again.
@@ -3096,7 +3096,7 @@ Name it by its contract entry rather than by its number: it is the release whose
 The release before it is the one that holds the owner's acceptance of the section above, whose `owner-step` notices it reads and delivers.
 
 **Park each issue whose plan the release before refuses, before its image is pinned.**
-This release takes five shapes of a task that the release before refuses, as an owner gives its plan (`Supported` and `stepReasons` in that release's `plan/validate.go`) and as its loader reads a project's `default_steps` (`readDefaultSteps` in that release's `config/stage3.go`).
+This release takes five shapes of a task that the release before refuses, as an owner gives its plan (`Supported` and `stepReasons` in that release's `plan/validate.go`) and as its loader checks a project's `default_steps` (`checkDefaultSteps` in that release's `config/roles.go`).
 They are a step of the key `owner` on a role but `acceptance`, such as `implementer:owner`; `acceptance` with no key, which this release runs as a fresh agent of the role `acceptance`, or with a key but `owner`; a task with no step `implementer`, which opens no pull request and is done when its retro ends; a step of `tester`, `reviewer` or `acceptance` with no step `implementer` before it; and a step whose role is of the type `implementation` after the step `implementer`.
 The release before checks a plan only as an owner gives it, and it walks a plan its rows already hold as the rows say, so it runs such a task wrongly.
 Its retro of a task with no step `implementer` moves the issue on to `merging` alone, which only the merge of a pull request ends, so the task waits there for a pull request nobody opens.
@@ -3340,9 +3340,9 @@ The daemon takes a person's `todo` in every place, and its own admission decides
 - A child the daemon never recorded is recorded by that `todo` under its tree, where its parent is recorded, and runs as the others in its place do.
   Under a parent the daemon never recorded either, the `todo` with the label records it as a root of its own, which takes no slot while a live ancestor holds it and starts once that tree closes, without waiting for its parent.
 
-- An issue left at `icebox` or at `triage`, its label set again with no `todo`, stays as it stood, to resume when a person moves it, and its parent, as before.
+- An issue left at `icebox` or at `triage`, its label set again with no `todo`, stays as it stood, to resume when a person moves it and its parent.
 
-In a rollback past several releases, run these steps first, before the ways back of the older releases below: the statements read the plan rows, which the way back of the release whose owner's plan picks the steps drops.
+In a rollback past several releases, run these steps first, before the way back of the release whose owner does a step (the section above) and the ways back of the older releases below: the statements read the plan rows, which the way back of the release whose owner's plan picks the steps drops.
 Once the check's last run selects nothing, clear the queued rows that the release before cannot decode, below.
 
 This release adds what that release cannot read:
@@ -3354,23 +3354,26 @@ This release adds what that release cannot read:
 
 - The field `covers` of a merge-forward message: the step of the message it stands in for where one claim holds the recipients of both, the ask covering the hold and the review the landed (`addressMergeForward` in `workflow/merge_forward.go`, and `askOwnerAgain` in `workflow/owner_merge_forward.go` through `MergeForward.Ask` in `record/record.go`).
 
-The release before decodes an outbox payload strictly (`validSuperviseOp` and `validNoticeKinds` in `record/outbox.go`, and each field of a merge-forward payload, `DisallowUnknownFields`), so such a row still queued when its image is pinned can never be decoded.
+- A merge-forward `hold` or `landed` row of the role `acceptance`, queued while an issue stands in `accepting` for `acceptance:owner` or for a fresh `acceptance` agent: outside `step`, the release before holds each `hold` and `landed` row to `phase.RoleFor(phase)`, which answers `architect` for `accepting`, so it refuses the row on every attempt.
+
+The release before decodes an outbox payload strictly (`validSuperviseOp` and `validNoticeKinds` in `record/outbox.go`, each field of a merge-forward payload with `DisallowUnknownFields`, and its hold/landed role rule), so such a row still queued when its image is pinned can never be decoded.
 A `slot_credential` row fails every read of the runs of its claim's role on its issue (`RoleRuns` in `record/store.go`), each admission pass of its issue among them.
 A `merge-forward-lost` row fails `GET /legion/v1/state` for the whole project once its first attempt failed, by the chain the `volume-near-full` row below sets out (`WaitingNotices` in `record/store.go`, `pacedCatchUps` in `daemon/daemon.go`).
-A merge-forward row that carries `covers` is refused at every attempt, and that row retries for ever on its issue's lane.
+A merge-forward row that carries `covers`, and a merge-forward `hold` or `landed` row of the role `acceptance`, are refused at every attempt, and each such row retries for ever on its issue's lane.
 No migration of the release before deletes or changes these rows, so the statements below are the operator's.
 They keep every `owner-step` row: the release before reads and delivers it, so a queued `owner-step` of an acceptance survives the rollback and reaches its owner there.
-They keep every merge-forward row too, and take `covers` off each one that carries it.
+They delete each `acceptance` merge-forward `hold` or `landed` row, and keep every other merge-forward row, taking `covers` off each one that carries it.
 Run them with the daemon of the project that rolls back stopped, before the earlier image is pinned, in one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session ([Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand)), with `<PROJECT>` the key of that project.
 They delete or change rows of that project alone:
 
 ```sql
 delete from outbox where kind = 'supervise' and payload->>'op' = 'slot_credential' and split_part(issue, '-', 1) = '<PROJECT>';
 delete from outbox where kind = 'notice' and payload->>'kind' = 'merge-forward-lost' and split_part(issue, '-', 1) = '<PROJECT>';
+delete from outbox where kind = 'merge_forward' and payload->>'step' in ('hold', 'landed') and payload->>'role' = 'acceptance' and split_part(issue, '-', 1) = '<PROJECT>';
 update outbox set payload = payload - 'covers' where kind = 'merge_forward' and payload ? 'covers' and split_part(issue, '-', 1) = '<PROJECT>';
 ```
 
-The fields `agent`, `role` and `told` that this release writes on a pull request's merge-forward record (`pull_requests.merge_forward`) need no statement: the release before reads that record leniently and drops the three when it writes the record again.
+The fields `agent` and `told` that this release writes on a pull request's merge-forward record (`pull_requests.merge_forward`) need no statement: the release before reads that record leniently and drops the two when it writes the record again.
 Then start the release before.
 The rollback loses:
 
@@ -3378,6 +3381,9 @@ The rollback loses:
 
 - Each deleted `merge-forward-lost` row, an ask or a review that did not reach its agent, which the architect is never told of.
   The release before tells it of no such message either: it ends the message undelivered with a log line alone.
+
+- Each deleted merge-forward `hold` or `landed` row of the role `acceptance`.
+  The release before never queues a merge-forward hold or landed for `accepting`, where its `checks-red` notice tells the architect of a conflict instead; an owner or acceptance agent waiting on a deleted `landed` message is not told the new head by that row.
 
 - What `covers` added to each merge-forward row that carried it.
   The row stays without the key, and the release before sends it as it sends an ask or a review of its own, to the claim the row names.
@@ -3689,6 +3695,7 @@ Leave the agent of such a retro running, or resume it with `legion claims resume
 it works the retro in its token's role, and a suspended claim works no turn to report the retro in, so the retro would end at its bound with no rating.
 Before this block, run the ways back of the plan roles' three migrations, newest first: `20261129080003_claim_launched_definition.up.sql`, `20261129080002_merge_forward_own.up.sql` and `20261129080001_plan_roles.up.sql`; the one migration newer than them, `20261129221754_last_step_pull_request.up.sql`, carries a way back that changes nothing.
 Then run the way back of `20261129060709_plan_step_leave_session_dropped.up.sql`, which adds `plan_steps.leave_session` again, at the empty string, and deletes its version row, so that the roll-forward drops the column again once the plan step agent's migration has added it.
+Then run the rollback of `20261128211638_step_owner_told.up.sql` ([Rolling back below the release whose owner does a step](#rolling-back-below-the-release-whose-owner-does-a-step)): its section's per-project delete of queued `owner-step` rows, and then, where every daemon of the database rolls back, its header's way back, which drops the three `step_starts` columns and deletes its version row.
 Then run the way back of `20261128190001_claim_session_agent.up.sql`, which removes `claims.session_agent`.
 Then run the way back of `20261128180707_phase_step_key.up.sql` before dropping either `step_task` or `step_place`.
 That way back keeps each role's highest entry, restores `(issue, role)` as the primary key of `phases`, and deletes the migration's version row.
@@ -3896,7 +3903,7 @@ where i.phase <> 'done' and t.state not in ('done', 'stopped', 'left')
 ```
 
 At the rollback, with this release's daemon stopped and before the earlier image is pinned, run the way back in the migration's header (`migrations.WayBack`): it takes the key `agent` off each queued `supervise` row and leaves every other key, drops the function `claim_agent_from_steps` and the column, and deletes the migration's version row, so the roll-forward's `Migrate` adds the column and the function again and records the agents again.
-Before it, run the ways back of any newer migration in descending version order (the newest, `20261129221754_last_step_pull_request.up.sql`, carries one that changes nothing) — the plan roles' three migrations (`20261129080003_claim_launched_definition.up.sql`, `20261129080002_merge_forward_own.up.sql` and `20261129080001_plan_roles.up.sql`), then `20261129060709_plan_step_leave_session_dropped.up.sql`, the newer migration that drops `plan_steps.leave_session`, which adds the column again at the empty string (a release before that migration names it in each read and write of a plan) and deletes that migration's version row.
+Before it, run the ways back of any newer migration in descending version order (the newest, `20261129221754_last_step_pull_request.up.sql`, carries one that changes nothing) — the plan roles' three migrations (`20261129080003_claim_launched_definition.up.sql`, `20261129080002_merge_forward_own.up.sql` and `20261129080001_plan_roles.up.sql`), then `20261129060709_plan_step_leave_session_dropped.up.sql`, the newer migration that drops `plan_steps.leave_session`, which adds the column again at the empty string (a release before that migration names it in each read and write of a plan) and deletes that migration's version row, then `20261128211638_step_owner_told.up.sql` ([Rolling back below the release whose owner does a step](#rolling-back-below-the-release-whose-owner-does-a-step)): its section's per-project delete of queued `owner-step` rows, and then, where every daemon of the database rolls back, its header's way back, which drops the three `step_starts` columns and deletes its version row.
 Run those rollbacks first and this migration's next, then each older migration's rollback in descending version order, starting with [Rolling back the release that keys a phases row by its step](#rolling-back-the-release-that-keys-a-phases-row-by-its-step).
 `20261129060709` first carried each session the earlier release wrote for a default step's agent to leave, where the agent took a name a key's agent held, into the claim's `session_agent` and the queued start's `agent`, which this migration's way back removes, so a start it carried that is still queued at the rollback resumes the session its claim holds under the earlier release.
 What the way back costs is the record of each claim's agent and each stripped start's agent: the earlier release resumes the session a claim holds for whichever step's agent it starts next, and after the roll-forward a claim records only the agent its latest kept start or the plan's rows give it, or none, so the next start of that agent, or of any agent where it records none, resumes the session it holds and records that agent.

@@ -143,7 +143,7 @@ func (r *lastStepRig) pullRequest(key string) {
 	})
 }
 
-// dropPullRequest removes key's pull request record, as a rename collision does (R5's known limit).
+// dropPullRequest removes key's pull request record, as a rename collision does.
 func (r *lastStepRig) dropPullRequest(key string) {
 	r.t.Helper()
 	r.exec(`delete from pull_requests where issue = $1`, key)
@@ -160,8 +160,8 @@ func (r *lastStepRig) boot() int {
 	return applied
 }
 
-// wayBack runs the statements of the way back of rule 8 for the project LEGION, as the operator
-// runs them with its daemon stopped (store.OwnerStepsOfAnyRoleWayBack).
+// wayBack runs the operator's way-back statements for the project LEGION, as the operator runs
+// them with its daemon stopped (store.OwnerStepsOfAnyRoleWayBack).
 func (r *lastStepRig) wayBack() {
 	r.t.Helper()
 	r.exec(strings.ReplaceAll(store.OwnerStepsOfAnyRoleWayBack(r.t), "<PROJECT>", "LEGION"))
@@ -263,18 +263,20 @@ func (r *lastStepRig) assertDoneWithNoMerge(key string) {
 // An issue whose task's last step had passed when lastStepMigration ran keeps whether it had a pull
 // request record then, for the run of that step the migration read: the migration fills the value
 // from the record and the current run of the last step of the issue's current task, and the move
-// out of the retro reads it, whatever happens to the record after the boot. Each row seeds, by
-// plain SQL in the columns of the release before, a database that release wrote, boots this
-// release (its Migrate), and runs the rest through this release's engine. An issue standing in its
-// retro with a record moves to merging after the record is removed, and one with no record is done
-// after a record is put, with no merger and no production check. A parent held before its retro
-// for its children (held with From retro, as TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt
-// holds one) with a record moves to merging once its child leaves and its retro ends, its record
-// removed. An issue standing in merging, and one held from merging that the operator's retry
-// releases, move back to the retro by their merger and to merging again at its end, their record
-// removed. The controls are three mutations of the migration: one that fills nothing (the first row
-// ends done), one that fills the issues in retro and held from it alone (the fourth row ends done),
-// and one that skips the issues held from merging (the fifth row ends done).
+// out of the retro reads it, whatever happens to the record after the boot. Each row seeds a
+// database migrated through lastStepMigration-1 (step_starts by plain SQL, and the issue, plan,
+// tree lifecycle and pull-request rows through record.Store writers, whose writes touch only
+// columns that schema holds), boots this release (its Migrate), and runs the rest through this
+// release's engine. An issue standing in its retro with a record moves to merging after the record
+// is removed, and one with no record is done after a record is put, with no merger and no
+// production check. A parent held before its retro for its children (held with From retro, as
+// TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt holds one) with a record moves to
+// merging once its child leaves and its retro ends, its record removed. An issue standing in
+// merging, and one held from merging that the operator's retry releases, move back to the retro by
+// their merger and to merging again at its end, their record removed. The controls are three
+// mutations of the migration: one that fills nothing (the first row ends done), one that fills the
+// issues in retro and held from it alone (the fourth row ends done), and one that skips the issues
+// held from merging (the fifth row ends done).
 func TestATaskInItsRetroAtTheUpgradeKeepsWhetherItHadAPullRequest(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -350,11 +352,12 @@ func TestATaskInItsRetroAtTheUpgradeKeepsWhetherItHadAPullRequest(t *testing.T) 
 }
 
 // A value stored on an issue is read only for the run that wrote it: the issue's current task has
-// the task id it names, and that task's last step the same kind, place and count of starts. The way
-// back of rule 8 (the statements of owner_steps_way_back_extract.txt) leaves both columns, and the
+// the task id it names, and that task's last step the same kind, place and count of starts. The
+// operator's way-back statements (owner_steps_way_back_extract.txt) leave these columns, and the
 // migration runs once for a database, so a roll forward finds the value written before the
-// rollback. Each row runs over a database the release before wrote, which that release, by plain
-// SQL in its own columns, changes between the way back and the boot that follows.
+// rollback. Each row runs over a database migrated through lastStepMigration-1, then changes rows
+// between the way back and the roll forward using plain SQL and record.Store writes that touch
+// none of the new columns.
 //
 // Row 1: the last step passes under this release with no record (the value is no pull request for
 // run 1); after the way back the release before puts a record and starts and passes the last step

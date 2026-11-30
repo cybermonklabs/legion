@@ -20,7 +20,7 @@
 -- retro, held with held_from retro (a parent held before its retro for its children), standing in
 -- merging, or held from merging. The value is whether the issue has a pull request record now, and
 -- the run is the current run of the last step of its current task: the one task of its plan rows at
--- its generation, the task default with today's five steps where it has none, kind step, the last
+-- its generation, the task default with the five default steps where it has none, kind step, the last
 -- step's place, and its count of starts in step_starts, 0 where that place has no row, which names
 -- the run while no start of it is counted. An issue whose plan rows at its generation hold more than
 -- one task gets no value. Every other issue, its last step still open among them, gets its value at

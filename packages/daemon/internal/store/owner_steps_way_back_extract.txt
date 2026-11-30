@@ -5,8 +5,9 @@
 # carries that block, since no migration of the earlier release clears or changes those rows, so
 # the guide is where an operator reads it and this file is its copy. It goes back to the release
 # that holds the owner's acceptance (owner_does_a_step_way_back_extract.txt is the way back below
-# that one), so it keeps the owner-step rows that release reads and delivers, and it keeps each
-# merge-forward row, taking off it the key covers that release refuses.
+# that one), so it keeps the owner-step rows that release reads and delivers, deletes the
+# merge-forward hold and landed rows of the role acceptance that release refuses, and keeps each
+# other merge-forward row, taking off it the key covers that release refuses.
 #
 # This package's owner_steps_way_back_test.go runs this copy over queued rows of two projects and
 # reads what it leaves; packages/daemon/internal/textcheck's
@@ -20,4 +21,5 @@
 
 delete from outbox where kind = 'supervise' and payload->>'op' = 'slot_credential' and split_part(issue, '-', 1) = '<PROJECT>';
 delete from outbox where kind = 'notice' and payload->>'kind' = 'merge-forward-lost' and split_part(issue, '-', 1) = '<PROJECT>';
+delete from outbox where kind = 'merge_forward' and payload->>'step' in ('hold', 'landed') and payload->>'role' = 'acceptance' and split_part(issue, '-', 1) = '<PROJECT>';
 update outbox set payload = payload - 'covers' where kind = 'merge_forward' and payload ? 'covers' and split_part(issue, '-', 1) = '<PROJECT>';

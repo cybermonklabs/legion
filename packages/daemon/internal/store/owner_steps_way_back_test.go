@@ -354,32 +354,78 @@ func ownerStepsOfAnyRoleWayBack(t *testing.T) string {
 	return ""
 }
 
+// noticeKindsBeforeOwnerStepsOfAnyRole is the release before the one whose owner does a step of
+// any role's list of notice kinds (its validNoticeKinds): every notice kind that release decodes,
+// owner-step among them, without merge-forward-lost.
+// controllerKindsBeforeOwnerStepsOfAnyRole is its list of controller-only notice kinds,
+// superviseOpsBeforeOwnerStepsOfAnyRole its list of supervise ops (without slot_credential), and
+// mergeForwardFieldsBeforeOwnerStepsOfAnyRole the JSON keys of its MergeForwardMessage (without
+// covers). They are copies because that release's code is not in the tree.
+var (
+	noticeKindsBeforeOwnerStepsOfAnyRole = []record.NoticeKind{
+		"phase-finished", "worker-died", "worker-stalled", "worker-silent", "worker-background-stalled", "held",
+		"pr-blocked", "pr-merged", "pr-closed-unmerged", "pull-request-missing", "message-refused",
+		"design-approved", "design-changes-requested", "carried-gate-opened",
+		"basis-ended", "basis-changes-requested", "resting-root",
+		"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",
+		"catch-up", "checks-red", "review-stuck", "status-reasserted", record.VolumeNearFullNotice,
+		"session-lost", "session-forgotten", "session-store-fault", "merge-holds-changed", record.ProviderErrorsNotice,
+		record.ClaimWriteRefusedNotice,
+		"task-stopped", "plan-not-taken", "retro-held",
+		record.WorkspaceKeptNotice, record.WorkspaceTakenNotice,
+		record.HookPromptUndeliveredNotice,
+		record.OwnerStepNotice,
+	}
+	controllerKindsBeforeOwnerStepsOfAnyRole = []record.NoticeKind{
+		record.TriageNotice, record.SlotFreeNotice, record.TodoNotice, record.TickNotice, record.ParkedDecisionNotice,
+		record.UpdateStalledNotice, record.TreeStalledNotice, record.ArchitectStalledNotice, record.PodWaitHeldNotice,
+		record.MemoryGuardKillNotice, record.ProjectPausedNotice, record.ProjectResumedNotice, record.IntakeGaveUpNotice,
+	}
+	superviseOpsBeforeOwnerStepsOfAnyRole = []record.SuperviseOp{
+		"start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop",
+	}
+	mergeForwardFieldsBeforeOwnerStepsOfAnyRole = []string{
+		"role", "claim", "step", "head", "landed", "base", "phase", "pullRequest", "why", "sentLaunch", "worker", "oneAgent",
+	}
+)
+
 // refusedBeforeOwnerStepsOfAnyRole is why the release before the one whose owner does a step of
 // any role refuses row, "" where it takes it. That release holds the owner's acceptance, so it
-// decodes and delivers the notice owner-step, and it decodes every payload this release decodes,
-// strictly, but for what this release adds: the supervise op slot_credential, the notice kind
-// merge-forward-lost, and the field covers of a merge-forward message, which its decoder refuses as
-// an unknown field (DisallowUnknownFields). It fails such a row at every attempt. This is a
-// hand-written stand-in for that release's decode, since its code is not in the tree: it reads each
-// row with this release's decoder and names what that release lacks.
+// decodes and delivers the notice owner-step. It checks each notice kind, controller notice kind,
+// supervise op and merge-forward JSON field against its own lists above (strict decoding,
+// DisallowUnknownFields), and outside phase.Step requires a merge-forward hold or landed row's
+// role to equal phase.RoleFor(phase). It fails a row outside those rules at every attempt.
 func refusedBeforeOwnerStepsOfAnyRole(t *testing.T, row record.OutboxRow) string {
 	t.Helper()
 	switch value := decodedRow(t, row).(type) {
 	case record.SuperviseRequest:
-		if value.Op == "slot_credential" {
+		if !slices.Contains(superviseOpsBeforeOwnerStepsOfAnyRole, value.Op) {
 			return fmt.Sprintf("unknown supervise operation %q", value.Op)
 		}
 	case record.Notice:
-		if value.Kind == record.MergeForwardLostNotice {
+		if !slices.Contains(noticeKindsBeforeOwnerStepsOfAnyRole, value.Kind) {
 			return fmt.Sprintf("unknown notice kind %q", value.Kind)
+		}
+	case record.ControllerNotice:
+		if !slices.Contains(noticeKindsBeforeOwnerStepsOfAnyRole, value.Kind) &&
+			!slices.Contains(controllerKindsBeforeOwnerStepsOfAnyRole, value.Kind) {
+			return fmt.Sprintf("unknown controller notice kind %q", value.Kind)
 		}
 	case record.MergeForwardMessage:
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(row.Payload, &fields); err != nil {
 			t.Fatalf("read the fields of row %d: %v", row.ID, err)
 		}
-		if _, carries := fields["covers"]; carries {
-			return `json: unknown field "covers"`
+		for key := range fields {
+			if !slices.Contains(mergeForwardFieldsBeforeOwnerStepsOfAnyRole, key) {
+				return fmt.Sprintf("json: unknown field %q", key)
+			}
+		}
+		if (value.Step == record.MergeForwardHold || value.Step == record.MergeForwardLanded) && value.Phase != phase.Step {
+			if worker := phase.RoleFor(value.Phase); worker != value.Role {
+				return fmt.Sprintf("a merge-forward hold or landed goes to the worker of the phase it names; a %s naming %q goes to %q, not %q",
+					value.Step, value.Phase, worker, value.Role)
+			}
 		}
 	}
 	return ""
@@ -388,8 +434,10 @@ func refusedBeforeOwnerStepsOfAnyRole(t *testing.T, row record.OutboxRow) string
 // The operator's statements of the release whose owner does a step of any role
 // (ownerStepsOfAnyRoleWayBack) leave the project whose daemon rolls back only queued rows the
 // release before reads: they delete its writes of the owner's slot back to its own App
-// (slot_credential) and its notices of a merge-forward message that did not reach its agent
-// (merge-forward-lost), and they take the key covers off each merge-forward message that carries
+// (slot_credential), its notices of a merge-forward message that did not reach its agent
+// (merge-forward-lost), and its merge-forward hold and landed rows of the role acceptance, which
+// the release before refuses because phase.RoleFor(accepting) is architect rather than acceptance;
+// and they take the key covers off each merge-forward message that carries
 // it and keep the row: the review that covers the landed and the owner's ask that covers the hold
 // stay queued without the key, and the release before then sends each as it sends a review or an
 // ask of its own. They keep its owner-step rows, which the release before, the one that holds the
@@ -455,6 +503,12 @@ func TestTheOwnerDoesAStepWayBackLeavesItsProjectOnlyRowsTheReleaseBeforeReads(t
 				Why: record.ConflictCheckNotGreen, Covers: record.MergeForwardHold}},
 			{name: "an ask that covers nothing", payload: record.MergeForwardMessage{Role: claim.RoleImplementer, Claim: token(claim.RoleImplementer),
 				Step: record.MergeForwardAsk, Head: "beef", Base: "main", Phase: phase.Testing, PullRequest: 42, Why: record.ConflictCheckNotGreen}},
+			{name: "an owner's landed of acceptance", does: deletesIt, payload: record.MergeForwardMessage{Role: claim.RoleAcceptance,
+				Claim: token(claim.RoleArchitect), Step: record.MergeForwardLanded, Head: "c0de", Landed: "d00d", Base: "main",
+				Phase: phase.Accepting, PullRequest: 42}},
+			{name: "an acceptance hold", does: deletesIt, payload: record.MergeForwardMessage{Role: claim.RoleAcceptance,
+				Claim: token(claim.RoleArchitect), Step: record.MergeForwardHold, Head: "c0de", Base: "main",
+				Phase: phase.Accepting, PullRequest: 42, Why: record.ConflictCheckNotGreen}},
 		}
 	}
 	scoped := ownerStepsOfAnyRoleWayBack(t)

@@ -383,14 +383,21 @@ func duePodBackstops(ctx context.Context, tx pgx.Tx, project string, now time.Ti
 // ReleasedOwnersWithNoBackstop is the backstop each issue of project that stands in accepting
 // lacks whose own architect's claim, the owner of its acceptance, an idle release released and
 // that holds no open backstop of that claim, in key order: an owner the release before this one
-// released with no backstop, since that release armed none for an architect. Each carries its
-// project, issue, claim and role, and no arm or due time: the first wake tick after the boot arms
-// each at its own moment (internal/daemon's armMissedOwnerBackstops), so its fire tells the owner
-// its acceptance where it is silent (workflow's ownerBackstopFired).
+// released with no backstop, since that release armed none for an architect. An accepting issue
+// is the owner's only where it has no plan rows at its generation, or where the step at its task's
+// place has the key owner: a plan step `acceptance` with no key, or with another key, is worked by
+// a separate agent rather than the owner. Each entry carries its project, issue, claim and role,
+// and no arm or due time: the first wake tick after the boot arms each at its own moment
+// (internal/daemon's armMissedOwnerBackstops), so its fire tells the owner its acceptance where it
+// is silent (workflow's ownerBackstopFired).
 func (s *Store) ReleasedOwnersWithNoBackstop(ctx context.Context, project string) ([]PodWakeBackstop, error) {
 	return ReadOnly(ctx, s.pool, "read the released owners with no backstop of "+project, func(ctx context.Context, tx pgx.Tx) ([]PodWakeBackstop, error) {
 		rows, err := tx.Query(ctx, `select c.issue, c.token from claims c join issues i on i.key = c.issue
 			where c.project = $1 and c.role = $2 and c.state = $3 and c.suspended_by = $4 and i.phase = $5
+			and (not exists (select 1 from issue_plans p where p.issue = i.key and p.generation = i.generation)
+				or exists (select 1 from plan_tasks t join plan_steps s
+					on s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = t.position
+					where t.issue = i.key and t.generation = i.generation and t.running_kind = 'step' and s.agent_key = 'owner'))
 			and not exists (select 1 from pod_wake_backstops b where b.project = $1 and b.issue = c.issue and b.claim = c.token and not b.fired)
 			order by c.issue`, project, string(claim.RoleArchitect), string(supervise.StateSuspended), string(supervise.SuspendedByReleased),
 			string(phase.Accepting))
