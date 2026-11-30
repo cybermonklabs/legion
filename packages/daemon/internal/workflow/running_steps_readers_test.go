@@ -143,10 +143,10 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		}
 		var got []claim.Role
 		for _, owner := range owners.suspended {
-			if owner.issue.Key == key {
+			if owner.scope.issue.Key == key {
 				got = append(got, owner.role)
-				if owner.issue.Phase != stepPhase[owner.role] {
-					t.Errorf("the boot's owner %s of %s stands at %s, want %s, the phase its step runs as", owner.role, key, owner.issue.Phase, stepPhase[owner.role])
+				if owner.scope.issue.Phase != stepPhase[owner.role] {
+					t.Errorf("the boot's owner %s of %s stands at %s, want %s, the phase its step runs as", owner.role, key, owner.scope.issue.Phase, stepPhase[owner.role])
 				}
 			}
 		}

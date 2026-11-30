@@ -209,8 +209,8 @@ var ErrSessionStore = errors.New("the session store could not be asked")
 // sandbox runtime's relaunch). There are two such pods. Under dispatch_token_broker a launch
 // carries no Dispatch token, and its role trades its pod's exchange identity for one of its own,
 // but this pod was built before that identity and dispatch_token_transition_file, the shared token
-// such a pod's launch carries instead, is not set. Or the pod was built before the deployment
-// defined the slot of the launch's claim or the role of its step (AwaitsPodUpdate,
+// such a pod's launch carries instead, is not set. Or the pod was built without the slot of the
+// launch's claim, or before the deployment defined the role of its step (AwaitsPodUpdate,
 // ErrAwaitsPodUpdate). It is not the claim's own
 // failure: the caller charges nothing and starts again every minute until the pod it finds can run
 // the role (supervise's startWaitsForPodRound). Nothing of the pod was touched and nothing was
@@ -455,8 +455,8 @@ type IssuePodReader interface {
 }
 
 // ErrAwaitsPodUpdate is a launch of a claim into its issue's live pod that the pod cannot run until
-// its update round or its release replaces it. Either the pod was built before the deployment
-// defined the slot the claim runs in (its agent's name) or the role of its step: it has no
+// its update round or its release replaces it. Either the pod was built without the slot the claim
+// runs in (its agent's name), or before the deployment defined the role of its step: it has no
 // launcher, Secret or volume of that slot, or none of that role's own resources, and a launch that
 // replaced it would end every role in it and delete the issue's disk with everything a role did not
 // push. Or the slot's launcher is of an image before the credential wait, and the launch would
@@ -486,9 +486,10 @@ func (e PodRefusal) Error() string { return e.Reason + ": " + ErrAwaitsPodUpdate
 
 func (e PodRefusal) Unwrap() error { return ErrAwaitsPodUpdate }
 
-// AwaitsPodUpdate is a runtime's refusal of a launch into the issue's live pod, which was built
-// before the deployment defined lacks, the slot of the launch's claim or the role of its step as
-// PodLacks names it (a claim named for its role names that role alone): an error that is
+// AwaitsPodUpdate is a runtime's refusal of a launch into the issue's live pod, where lacks
+// (PodLack.String) names what that pod lacks: it was built without the slot of the launch's claim,
+// or before the deployment defined the role of its step (a claim named for its role names that
+// role alone). It is an error that is
 // ErrAwaitsPodUpdate, and also an AwaitingPodRound whose Pod is pod, the locator a process of the
 // launch's claim in that pod would have had, so it names the claim by its token. A launch with no
 // start row to wait on reaches the runtime this way — an operator's spawn, a resume, a retry, the
@@ -524,33 +525,52 @@ type IssuePodRoles interface {
 	SlotWaitsForCredential(issue string, slot claim.Agent) (pod string, waits bool, err error)
 }
 
-// PodLacks is what an issue pod lacks of a launch whose claim runs in slot (claim.Token.Slot, its
-// agent's name, which the pod's launcher of the role of that name serves) on a step of role, where
-// lacks says whether the pod was built without a name: the role's name alone for a claim named for
-// its role, whose slot and role are one name; "<role>, the role of its step" or "<slot>, the slot
-// of the claim's agent" where the pod lacks one of two names; both where it lacks the two; and ""
-// where it holds both. An empty slot, a token that names no agent, asks the role alone. It is the
-// one decision of what a pod lacks: the outbox's start waits on it before it creates or re-roles a
-// claim, and the Sandbox runtime refuses a launch into a kept pod on it, each naming what it
-// answers.
-func PodLacks(lacks func(name claim.Role) bool, slot claim.Agent, role claim.Role) string {
-	lacksRole := lacks(role)
-	if claim.Role(slot) == role {
-		if lacksRole {
-			return string(role)
-		}
-		return ""
-	}
-	lacksSlot := slot != "" && lacks(claim.Role(slot))
+// PodLack is what an issue pod lacks of a launch whose claim runs in Slot (claim.Token.Slot, its
+// agent's name, which the pod's launcher of the role of that name serves) on a step of Role, as
+// PodLacks decides it: SlotLacked, whether the pod was built without the slot, and RoleLacked,
+// whether it was built without the role. A claim named for its role, whose slot and role are one
+// name, and a token that names no agent, an empty Slot, are asked the role alone, so SlotLacked is
+// false for them. A PodLack that lacks neither is a pod that holds both.
+type PodLack struct {
+	Slot       claim.Agent
+	Role       claim.Role
+	SlotLacked bool
+	RoleLacked bool
+}
+
+// Lacks is whether the pod lacks the slot or the role of the launch.
+func (l PodLack) Lacks() bool { return l.SlotLacked || l.RoleLacked }
+
+// String is what the pod lacks, in the words each wait on it and each refusal of a launch into it
+// names it by: the role's name alone for a claim named for its role, whose slot and role are one
+// name; "<role>, the role of its step" or "<slot>, the slot of the claim's agent" where it lacks
+// one of two names; both where it lacks the two; and "" where it lacks neither.
+func (l PodLack) String() string {
 	switch {
-	case lacksSlot && lacksRole:
-		return string(slot) + ", the slot of the claim's agent, and " + string(role) + ", the role of its step"
-	case lacksRole:
-		return string(role) + ", the role of its step"
-	case lacksSlot:
-		return string(slot) + ", the slot of the claim's agent"
+	case l.SlotLacked && l.RoleLacked:
+		return string(l.Slot) + ", the slot of the claim's agent, and " + string(l.Role) + ", the role of its step"
+	case l.SlotLacked:
+		return string(l.Slot) + ", the slot of the claim's agent"
+	case !l.RoleLacked:
+		return ""
+	case claim.Role(l.Slot) == l.Role:
+		return string(l.Role)
 	}
-	return ""
+	return string(l.Role) + ", the role of its step"
+}
+
+// PodLacks is what an issue pod lacks of a launch whose claim runs in slot on a step of role
+// (PodLack), where lacks says whether the pod was built without a name. It is the one decision of
+// what a pod lacks, and each reader takes its typed answer: the outbox's start waits on it before
+// it creates or re-roles a claim, the daemon's walk reads it of each start and claim that waits on
+// the pod (the round's drift and how a wait says the pod was made), and the Sandbox runtime
+// refuses a launch into a kept pod on it, each naming what it answers (PodLack.String).
+func PodLacks(lacks func(name claim.Role) bool, slot claim.Agent, role claim.Role) PodLack {
+	lack := PodLack{Slot: slot, Role: role, RoleLacked: lacks(role)}
+	if claim.Role(slot) != role {
+		lack.SlotLacked = slot != "" && lacks(claim.Role(slot))
+	}
+	return lack
 }
 
 // IssuePodDriftReader reads the drift of the pod issue's Sandbox holds, asked by the issue alone,

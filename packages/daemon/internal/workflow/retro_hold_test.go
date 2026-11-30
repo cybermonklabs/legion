@@ -78,8 +78,8 @@ func lastStepEnd(t *testing.T, pool *pgxpool.Pool, key, role string) string {
 
 // A parent whose plan has no acceptance step passes its last step while an issue beneath it is in
 // the workflow. A parent is accepted only once no issue beneath it is still in the workflow, so
-// Legion holds it before its retro: issues.phase held, from retro for its children, at the
-// retro's place, with no slot
+// Legion holds it before its retro: issues.phase held, from retro for its children, its task held
+// at the retro's place for its children, with no slot
 // and no retro started, its owner told once in a retro-held notice naming the child. The child's
 // leave is the last one, so the hold ends, the parent stands in retro, its Dispatch status is
 // written retro, and the implementer starts the retro once, at a raised entry, with the task the
@@ -134,8 +134,9 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		if held.Phase != phase.Held || held.Hold == nil || *held.Hold != (record.Hold{From: phase.Retro, Reason: record.HoldForChildren}) {
 			t.Fatalf("LEGION-208 after the approval stands in %s with hold %+v, want held from retro for its children", held.Phase, held.Hold)
 		}
-		if task := taskOf(t, pool, engine, "LEGION-208"); task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceRetro}) {
-			t.Fatalf("task a after the approval is %s at %+v, want running at its retro", task.State, task.Place)
+		if task := taskOf(t, pool, engine, "LEGION-208"); task.State != record.TaskHeld || task.HoldReason != record.HoldForChildren ||
+			task.Place != (record.TaskPlace{Kind: record.PlaceRetro}) {
+			t.Fatalf("task a after the approval is %s (hold reason %q) at %+v, want held at its retro for its children", task.State, task.HoldReason, task.Place)
 		}
 		if record.KeepsSlot(held) {
 			t.Fatal("the held parent keeps a slot, want none: its retro holds none, and its child may need the slot")
@@ -319,8 +320,9 @@ func TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt(t *testing.T) {
 // issue beneath it in the workflow, and a child enters the workflow beneath it after that. No
 // sign-off is left to refuse the parent while the child runs, and a parent is accepted after the
 // work beneath it, so the pass of its last step, the reviewer's approval, holds it before its retro:
-// issues.phase held, from retro for its children, its task at the retro's place, no retro
-// started, and its owner told once in a retro-held notice naming the child. The child's leave
+// issues.phase held, from retro for its children, its task held at the retro's place for its
+// children, no retro started, and its owner told once in a retro-held notice naming the child. The
+// child's leave
 // starts the retro, told the review the reviewer passed. The control changes one thing, the child:
 // the same plan with no issue beneath the parent, whose approval moves it into its retro with no
 // hold. The known pass is a plan whose sign-off is its last step, which the sign-off moves into its
@@ -347,8 +349,9 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 		if held.Phase != phase.Held || held.Hold == nil || *held.Hold != (record.Hold{From: phase.Retro, Reason: record.HoldForChildren}) {
 			t.Fatalf("%s after the approval stands in %s with hold %+v, want held from retro for its children", root.Key, held.Phase, held.Hold)
 		}
-		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceRetro}) {
-			t.Fatalf("task a after the approval is %s at %+v, want running at its retro", task.State, task.Place)
+		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskHeld || task.HoldReason != record.HoldForChildren ||
+			task.Place != (record.TaskPlace{Kind: record.PlaceRetro}) {
+			t.Fatalf("task a after the approval is %s (hold reason %q) at %+v, want held at its retro for its children", task.State, task.HoldReason, task.Place)
 		}
 		if got := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Retro); len(got) != 0 {
 			t.Fatalf("the approval wrote the retro's starts %+v, want none", got)

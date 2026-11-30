@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -588,11 +589,17 @@ func (p *projectPause) applyResumePass(ctx context.Context, ended store.Pause) {
 }
 
 // endLiveHolds ends the hold of each pod of the project in which a role is live (decision 13): that
-// pod is already in the state a released pod's wake leaves it in. Each hold is ended in a short
-// transaction of its own under its issue's lock, and the live role is read under that lock, so a
-// stop transaction of a role of the same pod commits first and the read sees it. A hold whose pod
-// has no live role stays until a role of it is ready again or the pod is deleted. A failed end is
-// logged and the hold stays.
+// pod is already in the state a released pod's wake leaves it in. It also ends the hold of a pod
+// that can run no claim the pause still owes a launch in it (lackedClaims): no such launch can
+// run in the pod, so no role of it would come back to end the hold, and the start of such a claim
+// would wait for a round or a release the hold holds back for as long as the pod stands. That
+// wait ends with the pause: the update round or the idle release then reads the pod's workspace
+// before it replaces the pod, as for any pod no hold keeps. Each hold is ended in a short
+// transaction of its own under its issue's lock, and the live role and the owed claims are read
+// under that lock, so a stop transaction of a role of the same pod commits first and the read sees
+// it (store.Store.EndLivePausePodHold). Any other hold stays until a role of its pod is ready again
+// or the pod is deleted, and where a start waits on such a pod the walk tells the controller
+// (tellPauseHeldWait). A failed end is logged and the hold stays.
 func (p *projectPause) endLiveHolds(ctx context.Context, ended store.Pause) {
 	holds, err := p.store.OpenPausePodHolds(ctx, p.project)
 	if err != nil {
@@ -601,16 +608,60 @@ func (p *projectPause) endLiveHolds(ctx context.Context, ended store.Pause) {
 		return
 	}
 	for _, hold := range holds {
-		released, err := p.store.EndLivePausePodHold(ctx, p.token, hold.Issue, store.PausePodHoldResumed, p.now().UTC())
+		lacked := p.lackedClaims(hold)
+		released, err := p.store.EndLivePausePodHold(ctx, p.token, hold.Issue, store.PausePodHoldResumed, p.now().UTC(), lacked)
 		switch {
 		case err != nil:
 			p.log.Error("pause: the resume could not end a pod's hold; it stays until a role of the pod is ready",
 				"pause", ended.ID, "issue", hold.Issue, "held_by", hold.Pause, "error", err)
 		case released:
-			p.log.Info("pause: the resume ended a pod's hold; a role of the pod is live", "pause", ended.ID,
-				"issue", hold.Issue, "held_by", hold.Pause)
+			p.log.Info("pause: the resume ended a pod's hold; a role of the pod is live, or the pod can run no claim the pause owes a launch",
+				"pause", ended.ID, "issue", hold.Issue, "held_by", hold.Pause, "owed", hold.Owed, "lacked", lacked)
 		}
 	}
+}
+
+// lackedClaims is each claim of hold.Owed, the claims its pause still owes a launch in the issue's
+// pod, whose launch the issue's live pod cannot run until its update round or its release replaces
+// it, as a start's wait reads the pod (startWait): the pod was built without the slot the claim
+// runs in or the role it holds (livePodLacking, runtime.AwaitsPodUpdate), or the pod's launcher of
+// its slot was built before the credential wait and refused the claim's launch, which the claim's
+// machine records while that pod stands (supervise.Machine.RefusedPod, runtime.PodRefusal). The
+// role is the one the claim holds as its machine last published it (claims.role); a claim the
+// daemon does not supervise is read as its slot's own role, and one whose token names no slot is
+// lacked by nothing. A runtime with no pods lacks none.
+func (p *projectPause) lackedClaims(hold store.PausePodHold) []claim.Token {
+	podRoles, ok := p.supervisor.deps.Runtime.(runtime.IssuePodRoles)
+	if !ok {
+		return nil
+	}
+	var lacked []claim.Token
+	for _, token := range hold.Owed {
+		m, supervised := p.supervisor.Machine(token)
+		var role claim.Role
+		switch slot, named := token.Slot(); {
+		case supervised:
+			role = m.Published().Role
+		case named:
+			role = claim.Role(slot)
+		default:
+			continue
+		}
+		slot := waitSlot(token, role)
+		if _, lack := livePodLacking(podRoles, hold.Issue, slot, role); lack.Lacks() {
+			lacked = append(lacked, token)
+			continue
+		}
+		if !supervised {
+			continue
+		}
+		if refused := m.RefusedPod(); refused != "" {
+			if live, waits, err := podRoles.SlotWaitsForCredential(hold.Issue, slot); err == nil && !waits && live == refused {
+				lacked = append(lacked, token)
+			}
+		}
+	}
+	return lacked
 }
 
 // askBootStops is the boot's pass while the project is paused (decision 18 and R5): once every

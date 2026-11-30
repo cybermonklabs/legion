@@ -644,34 +644,40 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 
 	// The front door, one thing and registered as one: the Tailscale Service svc:<hostname> itself
-	// (newDispatchTailscaleService), the Secret holding the key its pods join the tailnet with, the
-	// children newDispatchFrontDoor builds and renders its pod from (its TLS Secret, its Serve
-	// config, its account and that account's Role and RoleBinding), frontDoorReplicas pods hosting
-	// that Service, the name every reader reaches Dispatch at, the Service the app and the listener
-	// dial their SOCKS5 proxy at without natsInCluster, and the policy fencing that proxy. The
-	// Deployment is recreated at one pod and rolled above it, so by default a roll never leaves the
-	// name to a single pod, and only the auth key's checksum is on its template: a renewed
-	// certificate in its TLS Secret rolls no pod. Without the tailnet inputs none of this is
-	// registered: nothing here has a value to render from, the auth key and the tags the front
-	// door's nodes advertise among them, and readers reach the app inside the cluster instead. The
-	// gate is also what keeps a nil tailnetAuthKey away from refuseDispatchSeedInSecret, which would
-	// dial ToStringOutput on it and take the provider down with it.
+	// (newDispatchTailscaleService), with tailnetAuthKey the Secret holding the key its pods join the
+	// tailnet with, the children newDispatchFrontDoor builds and renders its pod from (its TLS
+	// Secret, its Serve config, its account and that account's Role and RoleBinding),
+	// frontDoorReplicas pods hosting that Service, the name every reader reaches Dispatch at, the
+	// Service the app and the listener dial their SOCKS5 proxy at without natsInCluster, and the
+	// policy fencing that proxy. The Deployment is recreated at one pod and rolled above it, so by
+	// default a roll never leaves the name to a single pod, and only the auth key's checksum is on
+	// its template, none with tailnetIdentity, which joins by a federated identity and needs no
+	// Secret: a renewed certificate in its TLS Secret rolls no pod. Without the tailnet inputs none
+	// of this is registered: nothing here has a value to render from, the credential and the tags
+	// the front door's nodes advertise among them, and readers reach the app inside the cluster
+	// instead. The two gates, the tailnet inputs and tailnetIdentity unset, are also what keep a nil
+	// tailnetAuthKey away from refuseDispatchSeedInSecret, which would dial ToStringOutput on it and
+	// take the provider down with it: the resolver requires the key where both pass.
 	var frontDoorResources []pulumi.Resource
 	if s.frontDoor {
-		authKeyName := s.hostname + "-tailnet-auth-key"
-		authKeySecret, err := corev1.NewSecret(ctx, authKeyName, &corev1.SecretArgs{Metadata: metadata(authKeyName), StringData: pulumi.StringMap{"TS_AUTHKEY": refuseDispatchSeedInSecret(args.TailnetAuthKey, dispatch, "tailnetAuthKey")}}, child...)
-		if err != nil {
-			return dispatchAccountUIDs{}, err
+		var checksums map[string]*corev1.Secret
+		if args.TailnetIdentity == nil {
+			authKeyName := s.hostname + tailnetAuthKeySuffix
+			authKeySecret, err := corev1.NewSecret(ctx, authKeyName, &corev1.SecretArgs{Metadata: metadata(authKeyName), StringData: pulumi.StringMap{"TS_AUTHKEY": refuseDispatchSeedInSecret(args.TailnetAuthKey, dispatch, "tailnetAuthKey")}}, child...)
+			if err != nil {
+				return dispatchAccountUIDs{}, err
+			}
+			checksums = map[string]*corev1.Secret{authKeyName: authKeySecret}
 		}
 		tailscaleService, err := newDispatchTailscaleService(ctx, comp, s, database.waitFor)
 		if err != nil {
 			return dispatchAccountUIDs{}, err
 		}
-		frontDoorPod, frontDoorOpts, err := newDispatchFrontDoor(ctx, s, tailscaleService, database.waitFor, authKeyName, metadata, child)
+		frontDoorPod, frontDoorOpts, err := newDispatchFrontDoor(ctx, s, tailscaleService, database.waitFor, args.TailnetIdentity, metadata, child)
 		if err != nil {
 			return dispatchAccountUIDs{}, err
 		}
-		tailnet, err := deployment(tailnetName, s.frontDoorReplicas, s.disruption.frontDoorPDBMinAvailable, map[string]*corev1.Secret{authKeyName: authKeySecret}, frontDoorPod, false, frontDoorOpts...)
+		tailnet, err := deployment(tailnetName, s.frontDoorReplicas, s.disruption.frontDoorPDBMinAvailable, checksums, frontDoorPod, false, frontDoorOpts...)
 		if err != nil {
 			return dispatchAccountUIDs{}, err
 		}

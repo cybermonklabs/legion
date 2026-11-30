@@ -83,20 +83,49 @@ var runningStepsReaders = map[readerSite]roleForReader{
 	{file: "internal/workflow/idle.go", fn: "idleOpenSteps"}: {calls: 1, tests: []string{
 		"TestTheIdleReleaseTakesNoClaimOfARunningStep", "TestAPhaseReminderIsArmedOnlyForTheClaimTheStepNames"}},
 	{file: "internal/workflow/line.go", fn: "Engine.moveTask"}: {calls: 2, tests: []string{"TestAMoveOfTheTaskSetsTheRoleOfItsStep"}},
-	{file: "internal/workflow/plan_stop.go", fn: "rolesAt"}:    {calls: 1, tests: []string{"TestAStopReachesTheDeploymentRoleThatRuns"}},
+	// The running steps of the issue a leave writes: those the move of its last task left, read
+	// fresh by that move (moveTask), none for a task moved to done or left.
+	{file: "internal/workflow/linger.go", fn: "Engine.endTaskWithLeave"}: {calls: 2, tests: []string{"TestTheTaskPlaceAndThePhaseMoveInOneWrite"}},
+	// The task whose running step a role's agent holds, whose pull request a merge forward owed to
+	// that agent, or holding it, is read on (agentTask: holdSentWorker, askAgain, owedAskClause).
+	{file: "internal/workflow/merge_forward.go", fn: "agentTask"}: {calls: 1, tests: []string{
+		"TestAConflictOfATaskThatDoesNotMergeIsAskedForItsOwnPullRequest"}},
+	{file: "internal/workflow/plan_stop.go", fn: "rolesAt"}: {calls: 1, tests: []string{"TestAStopReachesTheDeploymentRoleThatRuns"}},
+	// The role of a held task's own step, which a retry of its hold starts again, whatever other
+	// task works a step of the same phase.
+	{file: "internal/workflow/plan_stop.go", fn: "heldStepRole"}: {calls: 1, tests: []string{
+		"TestAFailedClaimHoldsItsTaskAndTheOtherGoesOn", "TestARetryOfADeploymentStepRestartsItsRole"}},
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.taskStopped"}: {calls: 1, tests: []string{
 		"TestStopTaskHoldsTheIssueAndStopsTheStep", "TestAStopReachesTheDeploymentRoleThatRuns"}},
 	{file: "internal/workflow/resume.go", fn: "Engine.suspendedPhaseOwners"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestTheResumePathsGiveTheRunningDeploymentRoleItsWork"}},
 	{file: "internal/workflow/review.go", fn: "Engine.tellChecks"}: {calls: 1, tests: []string{
 		"TestASettlementMovesNothingAndTellsTheThreeRoles", "TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole"}},
+	// The readers that turn a fact into a task's scope: the step of the claim's agent, a held step
+	// among them (StepOfAgent), and the first running step of the role for a fact that names no
+	// agent (scopeOfAgent); the step of a completion's agent (completionScope); the step of a worker's
+	// move back (backwardScope); the held step of the claim a retry names (heldScopes); and the open
+	// step of the role a promotion starts (PromotedScope, OpenStepsOf).
+	{file: "internal/workflow/scope.go", fn: "Engine.scopeOfAgent"}: {calls: 2, tests: []string{
+		"TestEveryPlannedStartNamesItsStepsClaim", "TestARetryOfADeploymentStepRestartsItsRole"}},
+	{file: "internal/workflow/scope.go", fn: "Engine.completionScope"}: {calls: 1, tests: []string{"TestADeploymentRoleOfAnyTypeStartsAndReports"}},
+	{file: "internal/workflow/scope.go", fn: "Engine.backwardScope"}:   {calls: 1, tests: []string{"TestEveryBackwardMoveIsCountedByItsPair"}},
+	{file: "internal/workflow/scope.go", fn: "Engine.heldScopes"}: {calls: 1, tests: []string{
+		"TestEveryPlannedStartNamesItsStepsClaim", "TestAFailedClaimHoldsItsTaskAndTheOtherGoesOn"}},
+	{file: "internal/workflow/scope.go", fn: "Engine.PromotedScope"}: {calls: 1, tests: []string{
+		"TestAPromotionStartsEachRunningStepOfAMember", "TestEveryPlannedStartNamesItsStepsClaim"}},
 	{file: "internal/workflow/steps.go", fn: "workerAt"}: {calls: 1, tests: []string{
 		"TestTheStartOfADeploymentStepNamesItsAgent", "TestAKeyedAgentsStepOfAnotherRoleCountsOnlyThatRolesLaunch",
 		"TestParentWaitsHoldsEveryPhaseStart", "TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole"}},
 	{file: "internal/workflow/stranded.go", fn: "strandedStep"}: {calls: 2, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestTheResumePathsGiveTheRunningDeploymentRoleItsWork"}},
 	{file: "internal/workflow/wake.go", fn: "Engine.settlementWaker"}: {calls: 1, tests: []string{
-		"TestEachResumePathReachesEachRunningStep", "TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt"}},
+		"TestEachResumePathReachesEachRunningStep", "TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt",
+		"TestAHeldTasksStepTakesNoWork"}},
+	// The owner's acceptance a task stands at, which a CI settlement wakes its owner for whatever the
+	// issue's other tasks do.
+	{file: "internal/workflow/wake.go", fn: "ownersAcceptance"}: {calls: 1, tests: []string{
+		"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker", "TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt"}},
 	{file: "internal/workflow/wake.go", fn: "OpenStepsOf"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestAnArchitectGetsNoBackstop"}},
 	{file: "internal/workflow/wake.go", fn: "OpenWorkers"}: {calls: 1, tests: []string{

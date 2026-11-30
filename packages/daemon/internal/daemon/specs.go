@@ -425,9 +425,9 @@ func (s specs) otherAppIdentity(ctx context.Context, role claim.Role, repository
 // root, whatever its role, is the tree's architect, the root's own, so a planner launched while its
 // child's own architect holds its role is told that architect, and one launched while that
 // architect does not hold its role (it failed, for example) is told the architect above it; for a
-// phase worker, that walk's architect is the owner of the task the issue's run is on
-// (record.RunOwnerClaim). A specs with no owner reader addresses every claim to its tree's
-// architect. A read that fails fails the launch, as a repository read does.
+// phase worker, that walk's architect is the owner of the task of the step its agent works
+// (owningArchitect, record.RunOwnerClaim). A specs with no owner reader addresses every claim to
+// its tree's architect. A read that fails fails the launch, as a repository read does.
 func (s specs) ownerOf(ctx context.Context, c supervise.Claim) (claim.Token, error) {
 	if s.owner == nil {
 		return claim.NewToken(s.project, c.Tree, claim.RoleArchitect)
@@ -440,10 +440,12 @@ func (s specs) ownerOf(ctx context.Context, c supervise.Claim) (claim.Token, err
 // the architect the daemon tells when this claim fails is the one it answers to. For a phase worker
 // the walk starts at its issue, so it is the issue's own architect while that claim holds its role,
 // else the nearest one above it that does, else the tree root's, and the answer is the owner of the
-// task the issue's run is on (record.RunOwnerClaim): that architect for a task of the top level and
-// for an issue with no plan rows. For the issue's own architect the walk starts at the issue's
-// parent (record.NoticeStartsAtParent), which is the architect above it, and an architect works no
-// task. A claim on its tree's root needs no walk: every walk from the root ends there. An issue the
+// task of the running step c's agent works (record.Issue.StepOfAgent, the agent that c's token
+// names; record.RunOwnerClaim): that architect for a task of the top level, for an issue with no
+// plan rows, and for a claim whose agent runs no step of the issue now, which acts for no one task.
+// For the issue's own architect the walk starts at the issue's parent
+// (record.NoticeStartsAtParent), which is the architect above it, and an architect works no task. A
+// claim on its tree's root needs no walk: every walk from the root ends there. An issue the
 // workflow does not record, such as an operator's claim, has no tree to walk, so its claim is its
 // tree's architect's. project is the claim project token every token of the launch is spelled in.
 // It reads in a read-only transaction of its own, as the supervisor's predicates read a record.
@@ -469,7 +471,12 @@ func (w *workflowRuntime) owningArchitect(ctx context.Context, project string, c
 		if c.Role == claim.RoleArchitect {
 			return nil
 		}
-		owner, err = record.RunOwnerClaim(ctx, w.records, tx, *issue, owner)
+		_, agent, _ := c.Token.Cut()
+		var task string
+		if step, ok := issue.StepOfAgent(agent); ok {
+			task = step.Task
+		}
+		owner, err = record.RunOwnerClaim(ctx, w.records, tx, *issue, owner, task)
 		return err
 	}); err != nil {
 		return "", fmt.Errorf("read the claim that owns %s: %w", c.Token, err)

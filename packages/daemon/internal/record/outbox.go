@@ -2,6 +2,7 @@ package record
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -232,13 +234,11 @@ type HeldRow struct {
 // launcher was built before the credential wait, or the pod refused the launch of the start's claim.
 // Role is the role of its step. Claim is the claim the start reaches when it runs: the claim the
 // row names, else the claim of the worker on Role's step (WorkerClaim), as the outbox's start
-// reaches it, "" only where Role yields no token. QueuedAt is the moment the oldest such row of
-// that role and claim was queued: the wait began no earlier, so the daemon's update round reads it
-// against a decline of the pod (internal/daemon's podKeepStands, waitBegan).
+// reaches it, "" only where Role yields no token. When the wait began is the daemon's to date, by
+// its own clock and for each role and claim (internal/daemon's dateStartWaits), not the row's.
 type WaitingStart struct {
-	Role     claim.Role
-	Claim    claim.Token
-	QueuedAt time.Time
+	Role  claim.Role
+	Claim claim.Token
 }
 
 // pauseHold is one shape of outbox row a project's pause holds: every row of kind, or, where op
@@ -1055,9 +1055,11 @@ type CatchUpGate struct {
 }
 
 // CatchUpBasis is the ancestor's approval a step stands open on, or the ancestor's open approval
-// request it waits on, as a catch-up names it (GateBasis): the ancestor, its document and
-// the version a person approved or is asked to approve; for an approval, who gave it and
-// Dispatch's time of it; for a request, its ask id.
+// request it waits on, as a catch-up names it (GateBasis): the ancestor, its document and a
+// version of it, which for an approval is the ancestor's latest version whose approval by a
+// person Dispatch reported standing when the root registered, and so names no version a person
+// approved (GateBasis.Version), and for a request the version it asks a person to approve; for an
+// approval, who gave it and Dispatch's time of it; for a request, its ask id.
 type CatchUpBasis struct {
 	Issue      string    `json:"issue"`
 	Artifact   string    `json:"artifact"`
@@ -1228,19 +1230,22 @@ func (n ControllerNotice) MarshalJSON() ([]byte, error) {
 // architect is the role that would be, and each arm is a reading that it did not take, cannot be
 // reached, or has not moved (dispatch://INFRA-2614).
 //
-// A pod-wait-held notice names an issue whose pod a start waits for: one built without the slot
-// of the start's claim or before the deployment defined the role of its step (the
-// outbox's roleWaitsForItsPod), or one whose launcher of a re-roled claim's slot starts a child
-// before its gh files hold the new role's credential (reroleWaitsForCredential). The workflow
-// also tells it of a claim whose launch that pod refused, at the first refusal and hourly while
-// the pod stands (podRefusedLaunch), which the pod's replacement ends. Otherwise nothing ends
-// that wait until
-// an operator acts: the idle rule keeps the pod because an operator's suspension holds a claim of
-// it (the daemon's releaseUnownedPod, told once per streak of that hold), or the deployment's idle
-// release is off and no claim records a process in the pod, so no update round opens over it
-// (told once per wait that finds no process there). Its Role is the waiting role, and its Reason
-// what the controller is told, in words built from structured fields alone. It tells nobody to
-// delete the pod: the pod's disk can hold work a role did not push.
+// A pod-wait-held notice names an issue whose pod a start or a claim waits for: one built without
+// the slot of the claim or before the deployment defined the role of its step — a start (the
+// outbox's roleWaitsForItsPod) or a claim whose launch the runtime refused for the pod's update
+// round — or one whose launcher of a re-roled claim's slot starts a child before its gh files hold
+// the new role's credential (reroleWaitsForCredential). The workflow also tells it of a claim whose
+// launch that pod refused, at the first refusal and hourly while the pod stands
+// (podRefusedLaunch), which the pod's replacement ends. Otherwise it is told where something holds
+// back what would end that wait: the idle rule keeps the pod because an operator's suspension holds
+// a claim of it (the daemon's releaseUnownedPod, told once per streak of that hold); no claim
+// records the pod, so no update round opens over it, and the deployment's idle release is off or a
+// decline of the pod stands (told once per wait by the start's fence); the hold of a pause that has
+// ended keeps the pod; or a claim records the pod and a decline of it or a limit of the project on
+// its update rounds holds that round back (the last two told by the daemon's walk, once per
+// holder). Its Role is the first waiting role, and its Reason what the controller is told, in words
+// built from structured fields alone. It tells nobody to delete the pod: the pod's disk can hold
+// work a role did not push.
 //
 // A memory-guard-kill notice names one of the controller's own programs that the memory guard of
 // the controller's pod ended with SIGKILL because the pod was near its memory limit. Its issue is
@@ -1430,11 +1435,19 @@ type SuperviseRequest struct {
 	// worker on Role's step (WorkerClaim), which is what a row the release before wrote reaches.
 	Claim claim.Token `json:"claim,omitempty"`
 	Task  string      `json:"task,omitempty"`
+	// PlanTask is the id of the plan task whose step a phase worker's start starts
+	// (workflow's startRequest), for a run with plan rows; Task is that start's text. Every other
+	// request names none: a start of a run with no plan rows, every other op, and a row the release
+	// before wrote. EnqueueStart takes out only a pending start of the same plan task, or one that
+	// names none, so the starts of two tasks' steps stand side by side, whatever agents work them.
+	PlanTask string `json:"planTask,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps
 	// (workflow.Engine.ParkedDecisionTask). The start settles them once it has run (the outbox's
 	// settleKept): a task the root architect's claim queued forgets them
-	// (Store.ForgetKeptDecisions), and a start that reached no claim hands them over to a fresh
-	// catch-up (workflow.HandOverKept). Every other request carries none.
+	// (Store.ForgetKeptDecisions), but for a kept approval that the told standing alone withholds
+	// from the task at its send, which stays KEPT (workflow.KeptApprovalWithheld), and a start that
+	// reached no claim hands them over to a fresh catch-up (workflow.HandOverKept). Every other
+	// request carries none.
 	Kept *KeptDecisions `json:"kept,omitempty"`
 	// Awaiting is the wait an architect start answers when it is the resume task of a root a
 	// person answered (workflow.Engine.ResumeAwaitedRoot), and nil for every other start, which
@@ -1756,6 +1769,62 @@ type GateSeed struct {
 
 func (GateSeed) OutboxKind() OutboxKind { return OutboxKindGateSeed }
 
+// EnqueueGateSeed queues seed, the gate seed of a step of issue, due at at, unless the outbox
+// holds a gate_seed row of issue with the same payload that no live lease holds: that row reads
+// Dispatch when it runs, the read this one would make, so it queues nothing. A row a lane holds
+// may have read Dispatch already, so a row is queued beside it. It answers whether it queued one.
+// Three queues of a seed go through it, each of which can repeat before the row runs: the
+// workflow's seed of a review of an older version in hash mode (dispatch://INFRA-6065 R3), the
+// read of Dispatch before a start the design gate holds, which a held start makes again at each
+// try (R4), and the boot's seeds of many steps (EnqueueGateSeeds: each closed step, and every
+// registered step after an earlier release's boot), which a restart loop makes again (R2). It
+// adds no kind and no field: the row is the gate seed every queue writes.
+func EnqueueGateSeed(ctx context.Context, tx pgx.Tx, store Store, issue string, seed GateSeed, at time.Time) (bool, error) {
+	row, err := NewOutboxRow(issue, seed, at)
+	if err != nil {
+		return false, err
+	}
+	var pending bool
+	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2 and payload = $3::jsonb
+		and (lease_until is null or lease_until <= $4))`, string(OutboxKindGateSeed), issue, string(row.Payload), at).Scan(&pending); err != nil {
+		return false, fmt.Errorf("read whether %s has the gate seed of %s pending: %w", issue, seed.Step, err)
+	}
+	if pending {
+		return false, nil
+	}
+	return true, store.Enqueue(ctx, tx, row)
+}
+
+// EnqueueGateSeeds queues, due at now, the gate seed (GateSeed) of each of gates whose step the
+// deployment takes (TakesStep, asked once for each gate) and whose issue is recorded in a tree
+// whose root is in the workflow (InWorkflow), each through EnqueueGateSeed, which queues none
+// beside a seed still pending, and answers how many it queued. issues is the records of the gates'
+// issues and of their trees' roots, by key, as ReadIssuesAndTreeRoots reads them: a gate whose
+// issue or root it lacks is one of an issue the record does not hold, and gets none. It is the one
+// rule of which steps a pass over many rows seeds: the boot's seed of each closed step (the
+// daemon's queueRecordedGatesPublish), and the seed of every registered step by the boot's reset
+// after an earlier release's boot (ResetGatesAfterEarlierRelease).
+func EnqueueGateSeeds(ctx context.Context, tx pgx.Tx, store Store, steps []DesignStep, gates []DesignGate, issues map[string]Issue,
+	now time.Time) (int, error) {
+	seeded := 0
+	for _, gate := range gates {
+		step := gate.Step.OrSpec()
+		issue, recorded := issues[gate.Issue]
+		if root, ok := issues[issue.Tree]; !TakesStep(steps, step) || !recorded || !ok || !InWorkflow(root) {
+			continue
+		}
+		added, err := EnqueueGateSeed(ctx, tx, store, gate.Issue,
+			GateSeed{ArtifactID: gate.ArtifactID, Step: step, Version: gate.LatestVersion, Generation: issue.Generation}, now)
+		if err != nil {
+			return 0, err
+		}
+		if added {
+			seeded++
+		}
+	}
+	return seeded, nil
+}
+
 // PendingBasisSeed reads, from Dispatch, the ancestor's document and issue a root's step waits on
 // through the ancestor's approval request (DesignGate.Basis.Pending) and applies what it finds, as
 // a fact of its own rather than the gate seed's: a person's approval of the version opens the
@@ -1805,9 +1874,10 @@ func PendingBasisSeedOf(gate DesignGate, generation uint64) PendingBasisSeed {
 // person has made a child of a live tree (workflow's tellReparented), and applies what it finds
 // as a fact that posts the message on the row's issue, the re-parented root, and queues the
 // child-status notice to the architect of the parent's tree. The engine does no I/O, so the read
-// of whether the parent carries the legion label, holds a person's approval of its primary
-// document's latest version and marks requirement blocks in it, which decides whether the words
-// name the path of a view on that parent, waits on this row.
+// of whether the parent carries the legion label, whether a person's approval of its primary
+// document stands for that document's latest version (dispatch.Approval.Stands, whatever version
+// the person approved), and whether that latest version marks requirement blocks, which decides
+// whether the words name the path of a view on that parent, waits on this row.
 type ReparentSeed struct {
 	// Parent is the root's new Dispatch parent, whose labels and primary document the row reads.
 	Parent string `json:"parent"`

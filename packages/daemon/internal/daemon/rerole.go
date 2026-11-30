@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // readyClaimForStart makes machine's claim, which the start payload reaches, the claim that start
@@ -20,7 +21,9 @@ import (
 // (reroleForStep), and it leaves the session a key's agent recorded where the start leaves one
 // (suspendToLeave). That work is a step's entry (stepStart), a look of the issue's production
 // check (lookStart) or the retro Legion runs after the issue's close (retroAgentStart), and a start
-// of each carries its standing (stepStands, lookStands, retroStands). Each act asks a claim that
+// of each carries its standing (stepStands, lookStands, retroStands). The role of a step's entry
+// and of a look is the one the start names; the role of the retro is the retro's
+// (workflow.RetroAgentRole), whatever role the start names. Each act asks a claim that
 // still runs a process to suspend and is a wait (wait.ErrWaiting) until it runs nothing, each
 // judges that standing again under the machine's lock, and work the record no longer asks of the
 // claim there is supervise.ErrStepLeft with nothing of the claim changed: the outbox's start then
@@ -35,7 +38,14 @@ func (r *outbox) readyClaimForStart(ctx context.Context, machine *supervise.Mach
 	// the claim that role (R3 of dispatch://INFRA-4112/spec). A start of no entry, no look and no
 	// retro — a wake, a resume, a role admission brings back — starts the claim with the role it
 	// holds. Whether the start leaves a session is suspendToLeave's one test.
+	//
+	// A start of the retro's agent is given the retro's role here, the one place every start of it
+	// passes, and not the role it names: a wake of that agent names the role its claim held at its
+	// release (workflow's wakeReleased), a cancelled release's resume of it the role the claim held
+	// at the cancel (releaseResume), and a look of the production check, or a step of another role,
+	// may have given the claim that role.
 	var stands func(context.Context) (bool, error)
+	role := startRole(payload)
 	switch {
 	case stepStart(payload):
 		stands = func(ctx context.Context) (bool, error) { return r.stepStands(ctx, row, payload) }
@@ -43,19 +53,20 @@ func (r *outbox) readyClaimForStart(ctx context.Context, machine *supervise.Mach
 		stands = func(ctx context.Context) (bool, error) { return r.lookStands(ctx, row, payload, token) }
 	case retroAgentStart(payload):
 		stands = func(ctx context.Context) (bool, error) { return r.retroStands(ctx, row, payload, token) }
+		// role is the retro's (startRole).
 	}
 	if stands != nil {
 		ctx = supervise.Standing(ctx, stands)
-		if machine.Claim().Role != payload.Role {
-			if err := r.reroleWaitsForCredential(ctx, row, issue, token, payload.Role); err != nil {
+		if machine.Claim().Role != role {
+			if err := r.reroleWaitsForCredential(ctx, row, issue, token, role); err != nil {
 				return err
 			}
-			if err := reroleForStep(ctx, machine, token, row.Issue, payload.Role); err != nil {
+			if err := reroleForStep(ctx, machine, token, row.Issue, role); err != nil {
 				return err
 			}
 		}
 	}
-	return suspendToLeave(ctx, machine, token, row.Issue, payload.Role, work)
+	return suspendToLeave(ctx, machine, token, row.Issue, role, work)
 }
 
 // stepStart is whether a start names the entry of a phase's step rather than a production check's
@@ -73,10 +84,22 @@ func lookStart(payload record.SuperviseRequest) bool {
 
 // retroAgentStart is whether a start is of the agent of the retro Legion runs after its issue's
 // close (workflow's openRetroAfterClose, or a wake or a cancelled release's resume of that agent):
-// a start that carries the run (record.SuperviseRequest.RetroRun) and names no phase, whose role
-// is the one that works the retro.
+// a start that carries the run (record.SuperviseRequest.RetroRun) and names no phase. Its claim
+// works the retro in the retro's role (workflow.RetroAgentRole), whatever role the start names
+// (startRole).
 func retroAgentStart(payload record.SuperviseRequest) bool {
 	return payload.RetroRun > 0
+}
+
+// startRole is the role a start runs its claim in: the retro's role for a start of the retro's
+// agent (workflow.RetroAgentRole), whatever role the row names, and the row's role for every other
+// start. The start's fence on its pod (the outbox's roleWaitsForItsPod) and its readying of the
+// claim (readyClaimForStart) read this one role, so a pod is judged for the role the claim will run.
+func startRole(payload record.SuperviseRequest) claim.Role {
+	if retroAgentStart(payload) {
+		return workflow.RetroAgentRole()
+	}
+	return payload.Role
 }
 
 // reroleForStep gives machine's claim the role of the work its agent is started for, a step, a look
@@ -217,9 +240,10 @@ const launchersWaitedForCredential = "its launchers waited for a new role's cred
 // backoff. The wait is what opens the pod's update round: the image of that launcher
 // drains, so the pod is no drift that opens a round until such a start waits here, and the sweep
 // then opens the round over the pod at once (waitingStartDrift, runtime.DriftCredentialWait), whose
-// replacement, or the pod's release, brings launchers that wait. Where nothing ends the wait, the
-// deployment's idle release off and no process recorded in the pod, so the sweep reads no drift of
-// it, the controller is told once, as roleWaitsForItsPod tells it (podWaitPrefix). A runtime
+// replacement, or the pod's release, brings launchers that wait. Where a claim of the issue records
+// a pod, the walk alone tells what holds that round back (tellWaitHeld, tellPauseHeldWait,
+// tellLimitHeldWait); where none does, no round can open, and the controller is told once, as
+// roleWaitsForItsPod tells it (podWaitPrefix, podlessWaitNotice). A runtime
 // with no pods answers nothing, and a start that re-roles nothing never asks. A slot with no
 // launcher connected answers that it waits, which is what a daemon that has just restarted reads of
 // every slot: the launch then judges the launcher it reaches, and refuses a start of another App

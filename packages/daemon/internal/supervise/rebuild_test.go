@@ -1298,6 +1298,48 @@ func TestAReroleWhileAReadOfTheRowIsOwedWaitsForIt(t *testing.T) {
 	}
 }
 
+// A look's retirement while a read of the claim's row is owed after a refused claim write decides
+// nothing (Machine.rereadOwed), as a re-role does: a report of a newer look answers a wait until the
+// read's next try, and the claim keeps the look it serves, as Claim reads it and as the store holds
+// it, with no claim write asked for. Once the read lands and the window after it ends, the
+// retirement records the look.
+func TestALooksRetirementWhileAReadOfTheRowIsOwedWaitsForIt(t *testing.T) {
+	t.Parallel()
+	h, s := refusingHarness(t, queuedClaim())
+	h.reach(StateSuspended)
+	h.store.fail("ReadClaim", brokenConnection())
+	s.refuseWhere(func(string, Claim) bool { return true })
+	next := h.clock.Now().Add(testProbe)
+	if err := h.m.Rerole(stepStands(h.ctx), claim.RoleTester); !errors.Is(err, s.err) {
+		t.Fatalf("the re-role whose write is refused = %v, want the store's refusal", err)
+	}
+	s.refuseWhere(nil)
+	writes := s.mark()
+	look := CheckLook{Look: 1, OpenedAt: h.clock.Now()}
+
+	_, err := h.m.RetireLookTask(h.ctx, look, true)
+	if at, until := wait.UntilAt(err); !errors.Is(err, wait.ErrWaiting) || !until || !at.Equal(next) ||
+		!strings.Contains(err.Error(), "until its row is read again") {
+		t.Fatalf("the look's retirement while the read is owed = %v, want a wait for the read of the row, until its next try at %s", err, next)
+	}
+	if asked := s.since(writes); len(asked) != 0 {
+		t.Fatalf("the look's retirement while the read is owed asked for the claim writes %v, want none", asked)
+	}
+	if got, stored := h.claim().ServingCheckLook, h.store.load(h.token).ServingCheckLook; got != (CheckLook{}) || stored != (CheckLook{}) {
+		t.Fatalf("while the read is owed the claim serves look %+v and the store %+v, want none in both", got, stored)
+	}
+
+	h.store.fail("ReadClaim", nil)
+	h.advance(testProbe)
+	h.advance(testProbe)
+	if _, err := h.m.RetireLookTask(h.ctx, look, true); err != nil {
+		t.Fatalf("the look's retirement once the read landed and its window ended = %v, want it taken", err)
+	}
+	if got, stored := h.claim().ServingCheckLook, h.store.load(h.token).ServingCheckLook; !got.same(look) || !stored.same(look) {
+		t.Fatalf("once the read landed the claim serves look %+v and the store %+v, want %+v in both", got, stored, look)
+	}
+}
+
 // A launch that meets the window after a refused claim write's read is made after the window, once,
 // and is never dropped. Each row refuses one claim write once, which opens the window, posts the
 // launch inside it as the daemon posts it, and moves the clock past the window's end

@@ -157,7 +157,7 @@ func (r *ownerStepsRig) waitBoots(count int) {
 // second one boots on the same store: once its boot has applied its resume by rule, neither issue
 // has a start queued or a launch, the tester is still suspended by the daemon, and each hold stands.
 // The control clears the stop with SQL before the second boot, the issue's hold and its task's
-// stopped state, which the workflow writes and clears together (stopTask, restartTask): a stopped
+// stopped state, which the workflow writes and clears together (stopTask, startAtFirstStep): a stopped
 // task's step is no running step (record.Issue.Running), whatever the issue's phase. The boot's
 // resume by rule then starts the tester again.
 func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {

@@ -475,7 +475,11 @@ func TestTheStartOfADeploymentStepNamesItsAgent(t *testing.T) {
 	}
 	var got claim.Token
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		got, err = engine.startAgent(ctx, tx, issue, phase.Step)
+		s, err := firstScope(ctx, tx, engine, issue)
+		if err != nil {
+			return err
+		}
+		got, err = engine.startAgent(ctx, tx, s, phase.Step)
 		return err
 	})
 	if got != want {
@@ -822,6 +826,107 @@ func TestABootStopsATaskWhoseAgentIsNamedForARoleTheDeploymentLost(t *testing.T)
 	applyRefusingNothing(t, kept, deploymentEngine(), intake.DaemonBooted{Boot: 1})
 	if task := taskOf(t, kept, deploymentEngine(), defined.Key); task.State != record.TaskRunning {
 		t.Fatalf("task a under a deployment that defines the checker = %s (%q) after the boot, want running", task.State, task.StoppedReason)
+	}
+}
+
+// A boot that stops several tasks of one issue for a role the deployment lost stops each task on
+// the record as the stops before it left it (stopLostRoles, scopeAgain): each task stops where it
+// stands with its own reason and its own task-stopped notice, the issue stands held for its
+// stopped tasks where its tasks put it, and the record keeps the status the stops last queued to
+// Dispatch. In "b needs a", a runs at its implementer's step and b waits for it, and each has a
+// step of the checker, which the deployment no longer defines. In "a and b both run", a runs at
+// implementing and b at testing, each before a step of the checker, and c, which needs both,
+// waits: a's stop leaves b running, so the issue moves to testing and the status testing is
+// queued, and b's stop then holds the issue.
+//
+// The fault it catches is a stop that acts on a copy of the issue read before an earlier task's
+// stop wrote it (its control: stopLostRoles reading each task's scope once, before any stop, so
+// b's stop writes back the status a's copy was read with, in_progress, over the testing a's stop
+// queued).
+func TestABootStopsEachLostTaskOnWhatTheStopsBeforeItWrote(t *testing.T) {
+	t.Parallel()
+	lost := func(step int) string {
+		return fmt.Sprintf("step %d names the role checker, which the deployment no longer defines", step)
+	}
+	// stop is a task the boot stops, the place it keeps and the reason it stops for.
+	type stop struct {
+		task  string
+		place record.TaskPlace
+		why   string
+	}
+	for _, tc := range []struct {
+		name  string
+		tasks []planTask
+		stops []stop // in task id order
+	}{
+		{
+			name: "b needs a",
+			tasks: []planTask{
+				{id: "a", steps: []string{"implementer:a", "checker"}, agents: []claim.Agent{"impl-a", "checker"}, state: record.TaskRunning, place: stepPlace(1)},
+				{id: "b", steps: []string{"checker"}, agents: []claim.Agent{"checker"}, needs: []string{"a"}, state: record.TaskWaiting},
+			},
+			stops: []stop{{task: "a", place: stepPlace(1), why: lost(2)}, {task: "b", why: lost(1)}},
+		},
+		{
+			name: "a and b both run",
+			tasks: []planTask{
+				{id: "a", steps: []string{"implementer:a", "reviewer:r", "checker"}, agents: []claim.Agent{"impl-a", "rev-x", "checker"},
+					state: record.TaskRunning, place: stepPlace(1)},
+				{id: "b", steps: []string{"tester:b", "checker"}, agents: []claim.Agent{"test-c", "checker"}, state: record.TaskRunning, place: stepPlace(1)},
+				{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting},
+			},
+			stops: []stop{{task: "a", place: stepPlace(1), why: lost(3)}, {task: "b", place: stepPlace(1), why: lost(2)}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := definingAgents(lostChecker())
+			root := stepRoot(t, pool, phase.Implementing)
+			seedTasks(t, pool, root.Key, root.Generation, tc.tasks...)
+
+			applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
+
+			tasks := tasksOf(t, pool, engine, root.Key)
+			stopped := noticesOf(t, pool, root.Key, "task-stopped")
+			if len(stopped) != len(tc.stops) {
+				t.Fatalf("the task-stopped notices = %+v, want one for each of the %d tasks the boot stops", stopped, len(tc.stops))
+			}
+			for i, s := range tc.stops {
+				assertTask(t, tasks, s.task, record.TaskStopped, s.place)
+				if got := tasks[s.task].StoppedReason; got != s.why {
+					t.Fatalf("task %s stopped for %q, want %q", s.task, got, s.why)
+				}
+				said := fmt.Sprintf("task %s of %s was stopped: %s", s.task, root.Key, s.why)
+				if stopped[i].Role != "checker" || stopped[i].Reason != said {
+					t.Fatalf("task-stopped notice %d = %+v, want the checker's with %q", i, stopped[i], said)
+				}
+			}
+			var issue record.Issue
+			var stored *record.StoredPlan
+			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				read, err := engine.store.Issue(ctx, tx, root.Key)
+				if err != nil {
+					return err
+				}
+				issue = *read
+				stored, err = engine.store.Plan(ctx, tx, root.Key, issue.Generation)
+				return err
+			})
+			at, hold := issuePhaseOfTasks(walksOf(root.Key, stored))
+			if issue.Phase != phase.Held || !record.HeldFor(issue, record.HoldTaskStopped) || at != issue.Phase || hold == nil || *hold != *issue.Hold {
+				t.Fatalf("%s after the boot stands in %s with hold %+v, want held for its stopped tasks where they put it: %s with hold %+v",
+					root.Key, issue.Phase, issue.Hold, at, hold)
+			}
+			want := root.Status
+			writes := statusWrites(t, pool, root.Key)
+			t.Logf("the status writes queued for %s: %+v", root.Key, writes)
+			if len(writes) > 0 {
+				want = writes[len(writes)-1].Status
+			}
+			if issue.Status != want {
+				t.Fatalf("%s after the boot records status %q, want %q, the status the stops last queued to Dispatch", root.Key, issue.Status, want)
+			}
+		})
 	}
 }
 
