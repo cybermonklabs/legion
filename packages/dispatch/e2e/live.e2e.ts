@@ -706,19 +706,17 @@ test("live: a fresh page load opens the socket at the current head and stays wit
   const firstLoad = [
     // The one read the page makes for its viewer, which carries the shell every page draws and
     // the issue this address names (`web/src/api/queries.ts`, `readLanding`). The sidebar's
-    // Inbox, Pinned and Projects, the viewer's state, the issue's detail, its comments, the
-    // margin's own ask list, its subscribers, the agent registry, the project's architecture
-    // sources, the Agents badge's state and the Inbox badge's reply count each ride this one
-    // answer and are seeded under the key that read's own reader holds (`seedShell`,
-    // `seedIssuePage`), so the page asks none of their routes at all and none is below. The
-    // header's repository control shares the Projects list for the project's default
+    // Inbox, Pinned and Projects, the viewer's state, the issue's detail, its comments, its
+    // message threads, the margin's own ask list, its subscribers, the agent registry, the
+    // project's architecture sources, the Agents badge's state and the Inbox badge's reply count
+    // each ride this one answer and are seeded under the key that read's own reader holds
+    // (`seedShell`, `seedIssuePage`), so the page asks none of their routes at all and none is
+    // below. The header's repository control shares the Projects list for the project's default
     // repository, so it asks no route of its own either.
     `${LANDING_PATH}?page=issue&key=${issue.key}`,
     // The Conversation's own ask list, which asks the same route for each ask's thread
     // (`?thread=1`) and so is a request of its own, not the margin's shared.
     `/api/v1/issues/${issue.key}/asks?state=all&thread=1`,
-    // The issue's message threads.
-    `/api/v1/issues/${issue.key}/messages`,
     // The Conversation's list of the issue's phase handoffs, which it shows beside the
     // messages.
     `/api/v1/issues/${issue.key}/handoffs`,
