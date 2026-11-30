@@ -184,6 +184,10 @@ EOF
     chmod a+x "$ancestor" || fail "$ancestor could not be opened for the daemon user to walk through"
   done
   chmod -R a+rX "$root" || fail "the checkout could not be made readable to the daemon user"
+  # git refuses a repository another user owns ("dubious ownership") to every command the daemon
+  # user's run makes in it (lib/built-from.sh reads the head it builds from), so the checkout is
+  # named safe for every user of this throwaway box.
+  git config --system --add safe.directory "$root" || fail "the checkout could not be named a safe directory for git"
   chown -R "$daemon_user" "$evidence" || fail "the evidence directory could not be given to the daemon user"
   pass
 
