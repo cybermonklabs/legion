@@ -19,7 +19,14 @@ set -euo pipefail
 set +x
 umask 077
 
-fail() { printf 'corpus-copy: %s\n' "$*" >&2; exit 1; }
+reporting=false
+# A refusal names a table, a file, a version or an account, never a row's text, so it also goes
+# to the report, which a caller frames: a copy Job's stderr reaches no reader.
+fail() {
+  printf 'corpus-copy: %s\n' "$*" >&2
+  if $reporting; then jq -cn --arg message "$*" '{kind: "refused", $message}' >> "$report" || true; fi
+  exit 1
+}
 usage_error() { printf 'corpus-copy: %s\nSee the usage in corpus-copy.sh.\n' "$*" >&2; exit 2; }
 
 # schema_migrations supplies versions, not data. Keep the two inventories in sync by construction.
@@ -90,6 +97,7 @@ database_url="postgresql://postgres@127.0.0.1:$port/dispatch_corpus?sslmode=disa
 psql_copy() { "$pg_bin/psql" -XqAt --no-password --set=ON_ERROR_STOP=1 --set=VERBOSITY=terse "$database_url" "$@"; }
 json() { jq -cn "$@" >> "$report"; }
 : > "$report"
+reporting=true
 work=$(mktemp -d)
 started=false
 stage= start=$EPOCHREALTIME stage_start=

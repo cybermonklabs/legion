@@ -4,7 +4,7 @@
     "round_trip": {
       "prepare_vectors": true,
       "delete_parents": [
-        {"table": "issues", "id": "SEED1-11"},
+        {"table": "issues", "id": "SEED1-71"},
         {"table": "asks", "id": "7664a95e-75f2-4140-b742-6f653336ffaa"},
         {"table": "comments", "id": "c5ba4a20-2b18-4525-9dd0-a538513b18ca"}
       ]

@@ -190,7 +190,8 @@ pass
 
 case_name='a listed table the schema lacks is refused'
 COPY_TEST_MISSING=asks run_copy --source "$whole" --no-textsearch
-[[ $status == 1 && ! -s $work/loads ]] && grep -Fq 'migrated schema lacks listed table(s): asks' "$work/err" || fail
+[[ $status == 1 && ! -s $work/loads ]] && grep -Fq 'migrated schema lacks listed table(s): asks' "$work/err" &&
+  report_has '.kind == "refused" and .message == "migrated schema lacks listed table(s): asks"' || fail
 pass
 
 case_name='the pg_textsearch library missing is refused by name'
@@ -208,6 +209,7 @@ case_name='a bucket source under another account is refused before contacting Cl
 COPY_TEST_EMAIL=other@example.invalid run_copy --source gs://example-bucket/dump --account eval@example.invalid --no-textsearch
 [[ $status == 1 && ! -s $work/loads ]] &&
   grep -Fq "metadata account 'other@example.invalid'; evaluation account 'eval@example.invalid' required" "$work/err" &&
+  report_has '.kind == "refused" and (.message | startswith("metadata account"))' &&
   ! grep -Eq 'storage.googleapis.com|/default/token' "$work/calls" || fail
 pass
 
