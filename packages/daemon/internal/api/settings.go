@@ -562,7 +562,8 @@ type HookSettings struct {
 
 // RoleSettings is one role of `roles` as the state shows it: its name, its type, its model
 // (absent where the file names none, and the key `roles.<name>.model` where it holds a token's run,
-// config.Role.ModelShown, since the reader takes any string there), the GitHub App it names and
+// config.Role.ModelShown, since the reader takes a token there and refuses only what config's
+// modelArgument refuses), the GitHub App it names and
 // the path of its prompt file. The words of the prompt are never shown, as a hook's are not
 // (HookSettings).
 type RoleSettings struct {

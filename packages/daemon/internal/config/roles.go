@@ -102,11 +102,6 @@ var legionNames = func() []claim.Role {
 	return names
 }()
 
-// legionName is whether name is one of legionNames.
-func legionName(name string) bool {
-	return slices.Contains(legionNames, claim.Role(name))
-}
-
 // readRoles is `roles`: a mapping of a role's name to its block, read in the file's order. A name
 // outside the role grammar (roleWordShape: one holding an upper-case letter, a "_" or a token's
 // run, or longer than Dispatch's step record takes) is refused by its line alone, since it can be
@@ -132,7 +127,7 @@ func readRoles(value *yaml.Node, key string) ([]Role, error) {
 		}
 		field := key + "." + name
 		switch {
-		case legionName(name):
+		case slices.Contains(legionNames, claim.Role(name)):
 			return nil, fmt.Errorf("%s names a role of Legion's own: a deployment defines roles of its own names", field)
 		case slices.ContainsFunc(roles, func(r Role) bool { return string(r.Name) == name }):
 			return nil, fmt.Errorf("%s names %s twice", key, name)
@@ -179,7 +174,7 @@ func readRole(value *yaml.Node, field string) (Role, error) {
 		return Role{}, err
 	}
 	if role.Model != "" && !modelArgument(role.Model) {
-		return Role{}, fmt.Errorf("%s.model begins with a hyphen or holds white space or a control character: a model is one argument of the agent's command line", field)
+		return Role{}, fmt.Errorf("%s.model begins with a hyphen or holds white space, a control character or a format character: a model is one argument of the agent's command line, which a hyphen would make an option and white space or a control character would split, and a format character prints the model out of order", field)
 	}
 	app, err := optionalString(fields["github_app"], field+".github_app")
 	switch {
@@ -200,12 +195,13 @@ func readRole(value *yaml.Node, field string) (Role, error) {
 
 // modelArgument reports whether model may stand as one argument of the agent's command line, as a
 // launch passes it after `--model`: it does not begin with "-", which the command would read as an
-// option of its own (`--resume=…`), and holds no white space and no control character, NUL among
-// them (unicode.IsSpace, unicode.IsControl). A model that is not is refused by its key alone, never
-// as written, since the reader takes any other word there, a token among them.
+// option of its own (`--resume=…`), and holds no white space, no control character, NUL among them,
+// and no format character, such as U+202E, which turns the text after it around where the model is
+// printed (unicode.IsSpace, unicode.IsControl, unicode.Cf). A model that is not is refused by its
+// key alone, never as written; the reader takes every other word there, a token among them.
 func modelArgument(model string) bool {
 	return !strings.HasPrefix(model, "-") && !strings.ContainsFunc(model, func(r rune) bool {
-		return unicode.IsSpace(r) || unicode.IsControl(r)
+		return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
 	})
 }
 

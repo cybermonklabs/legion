@@ -270,8 +270,10 @@ func TestAReviewRoleActsAsTheReviewApp(t *testing.T) {
 	}
 }
 
-// A role's model is any non-empty string, so a token pasted where the model goes loads, and what
-// prints it (`legion config check`'s line, the state's settings) prints ModelShown: the key
+// A role's model is one argument of the agent's command line, which the loader takes whatever
+// token's run it holds (TestARolesModelIsOneArgumentOfTheAgentsCommandLine), so a token pasted
+// where the model goes loads, and what prints it (`legion config check`'s line, the state's
+// settings) prints ModelShown: the key
 // `roles.<name>.model` in place of a model that holds a token's run in any case, and the model as
 // written otherwise (`checker-model`). The rule is the token rule of the daemon's printing
 // (tokenShaped), so of fakeTokens, each that holds a run (holdsFakeRun, read in lower case) is
@@ -311,11 +313,11 @@ func TestARolesModelHoldingATokenIsShownByItsKey(t *testing.T) {
 
 // A role's model is one argument of the agent's command line, so the loader refuses one that
 // begins with `-`, which the command would read as an option of its own (`--resume=x`), or holds
-// white space or a control character, NUL among them, naming the key alone and printing nothing
-// of the value. A model that holds a token's run is no such fault: a dated model's id
-// (`claude-sonnet-4-5-20250929`, 8 digits) loads, as `gpt-4o` does.
+// white space, a control character, NUL among them, or a format character (U+202E, U+200B),
+// naming the key alone and printing nothing of the value. A model that holds a token's run is no
+// such fault: a dated model's id (`claude-sonnet-4-5-20250929`, 8 digits) loads, as `gpt-4o` does.
 func TestARolesModelIsOneArgumentOfTheAgentsCommandLine(t *testing.T) {
-	const want = "roles.checker.model begins with a hyphen or holds white space or a control character: a model is one argument of the agent's command line"
+	const want = "roles.checker.model begins with a hyphen or holds white space, a control character or a format character: a model is one argument of the agent's command line, which a hyphen would make an option and white space or a control character would split, and a format character prints the model out of order"
 	for written, value := range map[string]string{
 		"--resume=x": "--resume=x",
 		"-x":         "-x",
@@ -323,6 +325,8 @@ func TestARolesModelIsOneArgumentOfTheAgentsCommandLine(t *testing.T) {
 		`"a\tb"`:     "a\tb",
 		`"a\0b"`:     "a\x00b",
 		`"a\nb"`:     "a\nb",
+		`"a\u202eb"`: "a\u202eb",
+		`"a\u200bb"`: "a\u200bb",
 	} {
 		t.Run(written, func(t *testing.T) {
 			_, err := Load(rolesFile(t, "roles: {checker: {type: testing, prompt_file: checker.md, model: "+written+"}}\n"), noEnv)

@@ -866,7 +866,7 @@ The `prompt_file` is the deployment's own words for the role, resolved against t
 The role part of the agent's prompt is `mechanics/headless.md`, the role's `prompt_file` and the daemon's `worker-common.md`, in that order.
 The rest of the prompt follows as for Legion's roles: `claude-mechanics.md` on Claude Code, the sentence that says which claim it is, the deployment's `instructions` and each drawn arm's (below, "A role's system prompt is a file").
 The `model` is a non-empty string.
-The loader refuses one that begins with `-` or holds white space or a control character, naming its key alone, since a model is one argument of the agent's command line and such a model would be read as an option or split into more.
+The loader refuses one that begins with `-` or holds white space, a control character or a format character (such as U+202E), naming its key alone, since a model is one argument of the agent's command line and such a model would be read as an option, split into more or printed out of order.
 Where it names one, the `model` is the model the role's agent runs (`--model <model>`).
 Without it, the agent's own settings choose, as for Legion's roles: Oh My Pi runs its `default` model role (`--model @default`), and Claude Code its own default.
 The `github_app` is `implement` or `review`, `review` by default, and the loader refuses `implement` for a role of the type `review`.
