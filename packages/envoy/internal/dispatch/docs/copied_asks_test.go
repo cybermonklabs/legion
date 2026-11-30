@@ -334,20 +334,20 @@ func newTestServiceOnFakeClock(t *testing.T) (*Service, *clocktest.Fake, string)
 	return service, fake, artifactID
 }
 
-// cutSourceAndSettleCopies cuts original down to its first keep blocks and settles it: that
+// cutSourceArmingCopies cuts original down to its first keep blocks and settles it: that
 // settlement retracts the ask of each open block the cut took out and, once it commits, arms the
 // settlement of every copy it marked owed, a settle delay on. It requires the settlement of each
-// of copies armed, and moves fake to the moment they are due, which runs them. Before the cut it
-// moves fake a settle delay on from the moment it has stood at since newTestServiceOnFakeClock
-// started the service, which runs every settlement the test's writes have armed so far: each
-// document's, which settleCurrentGeneration has settled already. So a copy settles at the last
-// move only by the arming the retraction made, not by the one its own seed made, which that move
-// would run as well. The cut, a browser's edit (editLiveTree), arms original's own settlement for
-// the moment the copies' are due, as nothing moves fake between the cut and the retraction's
-// commit, so the wait counts that timer beside the copies'. The last move runs every settlement
-// armed for that moment, each on its timer's goroutine, one after another in the order they were
-// armed, and returns once the last has.
-func cutSourceAndSettleCopies(t *testing.T, service *Service, fake *clocktest.Fake, original string, keep int, copies ...string) {
+// of copies armed, and answers the moment they are due. Before the cut it moves fake a settle
+// delay on from the moment it has stood at since newTestServiceOnFakeClock started the service,
+// which runs every settlement the test's writes have armed so far: each document's, which
+// settleCurrentGeneration has settled already. So a copy's settlement is armed for the moment it
+// answers only by the arming the retraction made, not by the one its own seed made, which that
+// move has run. The cut, a browser's edit (editLiveTree), arms original's own settlement for the
+// moment the copies' are due, as nothing moves fake between the cut and the retraction's commit,
+// so the wait counts that timer beside the copies'. That settlement finds nothing owed when it
+// runs: settleCurrentGeneration has settled the cut already, and that is the settlement whose
+// retraction armed the copies.
+func cutSourceArmingCopies(t *testing.T, service *Service, fake *clocktest.Fake, original string, keep int, copies ...string) time.Time {
 	t.Helper()
 	fake.Advance(DefaultSettle)
 	editLiveTree(t, service, original, func(tree *pmdoc.Node) *pmdoc.Node {
@@ -366,7 +366,16 @@ func cutSourceAndSettleCopies(t *testing.T, service *Service, fake *clocktest.Fa
 		}
 	}
 	fake.AwaitArmedCountAt(t, "the copies' settlements, which the retraction arms a settle delay on, and the source edit's own,", due, len(copies)+1)
-	fake.Set(due)
+	return due
+}
+
+// cutSourceAndSettleCopies cuts original down to its first keep blocks, which arms the settlement
+// of each of copies (cutSourceArmingCopies), and moves fake to the moment they are due. That move
+// runs every settlement armed for that moment, each on its timer's goroutine, one after another in
+// the order they were armed, and returns once the last has.
+func cutSourceAndSettleCopies(t *testing.T, service *Service, fake *clocktest.Fake, original string, keep int, copies ...string) {
+	t.Helper()
+	fake.Set(cutSourceArmingCopies(t, service, fake, original, keep, copies...))
 }
 
 // requireOneOpenAskOn waits for what the settlement a retraction armed on document leaves once that
@@ -1033,9 +1042,16 @@ func pendingSettlements(t *testing.T, service *Service) int {
 // Three copies of one open ask whose block then leaves its document share one ask: retracting the
 // source settles every copy, the first to settle opens the block's own ask, and the other two are
 // copies of that ask and name it, never the retracted source, so the question waits in one place in
-// one person's Inbox. The retraction arms the three copies' settlements for one moment on the fake,
-// and one move runs them all (cutSourceAndSettleCopies). Which copy settles first is not fixed,
-// so the test names none.
+// one person's Inbox. The copies are an issue's documents, so what orders their settlements is the
+// issue's owner lock, which each takes first (lockArtifactOwner); no copy lock does
+// (lockProjectCopies). The retraction arms the three copies' settlements (cutSourceArmingCopies),
+// and the test runs them itself, each on a goroutine of its own at the generation that arming left
+// (settleRoom), all three at once. Each is held past its reconciliation until the others have
+// reconciled too or wait on the owner lock: without the lock all three would read their copy
+// sources before any committed, and each would open an ask. The fake stays short of the moment the
+// armed timers are due, so none of them settles a copy again, and the source edit's own settlement,
+// armed for that moment too, never runs, which changes nothing: it would find nothing owed. Which
+// copy settles first is not fixed, so the test names none.
 func TestThreeCopiesOfARetractedAskShareTheOneAskTheFirstOpens(t *testing.T) {
 	t.Parallel()
 	service, fake, original := newTestServiceOnFakeClock(t)
@@ -1053,22 +1069,42 @@ func TestThreeCopiesOfARetractedAskShareTheOneAskTheFirstOpens(t *testing.T) {
 		settleCurrentGeneration(t, service, copies[index])
 		requireCopiedStates(t, service, copies[index], `copied_from="`+source+`"`)
 	}
-	cutSourceAndSettleCopies(t, service, fake, original, 1, copies...)
+	cutSourceArmingCopies(t, service, fake, original, 1, copies...)
 
-	testwait.Until(t, "one open ask under shared on a copy that the other two name, and no settlement pending", func() (string, bool) {
-		open := openAsksUnder(t, service, "shared")
-		shown := map[string]string{}
-		for _, copy := range copies {
-			text, err := service.Text(context.Background(), copy)
-			if err != nil {
-				t.Fatalf("read a copy: %v", err)
-			}
-			shown[copy] = text
+	generations := make([]uint64, len(copies))
+	for index, copy := range copies {
+		generations[index] = roomGeneration(t, service, copy)
+	}
+	reconciled := newSettlementBarrier(t, service, len(copies), issueOwnerLock)
+	service.afterSettleReconcile = reconciled.hook
+	var settling sync.WaitGroup
+	for index, copy := range copies {
+		settling.Go(func() { service.settleRoom(copy, generations[index]) })
+	}
+	reconciled.open(t)
+	testwait.Returns(t, "the three copies' settlements to return once the barrier opened", settling.Wait)
+	service.afterSettleReconcile = nil
+	requireCopiesShareOneAsk(t, service, copies)
+}
+
+// requireCopiesShareOneAsk requires what the settlements of copies leave once each has returned:
+// one open ask under shared, on a copy that the other copies name (sharesOneAsk), and no
+// settlement pending. It fails naming what it read.
+func requireCopiesShareOneAsk(t *testing.T, service *Service, copies []string) {
+	t.Helper()
+	open := openAsksUnder(t, service, "shared")
+	shown := map[string]string{}
+	for _, copy := range copies {
+		text, err := service.Text(context.Background(), copy)
+		if err != nil {
+			t.Fatalf("read a copy: %v", err)
 		}
-		pending := pendingSettlements(t, service)
-		reading := fmt.Sprintf("open asks under shared = %v, pending settlements = %d; copies:\n%v", open, pending, shown)
-		return reading, len(open) == 1 && pending == 0 && sharesOneAsk(t, service, copies, open[0], shown)
-	})
+		shown[copy] = text
+	}
+	pending := pendingSettlements(t, service)
+	if len(open) != 1 || pending != 0 || !sharesOneAsk(t, service, copies, open[0], shown) {
+		t.Fatalf("open asks under shared = %v, pending settlements = %d, want one open ask on a copy that the other two name, none pending; copies:\n%v", open, pending, shown)
+	}
 }
 
 // sharesOneAsk reports whether opener, a copy holding the block's one open ask, is one of copies
@@ -1099,26 +1135,43 @@ func sharesOneAsk(t *testing.T, service *Service, copies []string, opener string
 // copyLockWait is the LIKE pattern of a statement waiting on a project's copy lock.
 const copyLockWait = "%" + projectCopiesLock + "%"
 
+// ownerLockWait is the LIKE pattern of a statement waiting on an owner lock: store.LockOwner's
+// statement names its result owner_lock.
+const ownerLockWait = "%as owner_lock%"
+
+// orderingLock is a lock that orders sibling settlements, so while a barrier holds the settlement
+// that took it the others wait on it: its name, for the barrier's reading, and the LIKE pattern of
+// the statement a settlement waiting on it runs (lockWaits).
+type orderingLock struct{ name, wait string }
+
+var (
+	// projectCopyLock orders the copy bookkeeping of a project's documents (lockProjectCopies).
+	projectCopyLock = orderingLock{name: "the project's copy lock", wait: copyLockWait}
+	// issueOwnerLock orders every settlement of an issue's documents, each of which takes it first
+	// (lockArtifactOwner).
+	issueOwnerLock = orderingLock{name: "the issue's owner lock", wait: ownerLockWait}
+)
+
 // settlementBarrier holds each settlement that calls its hook (afterSettleLock,
 // afterSettleReconcile) until the test opens it, which the test does once all n have called it or
-// wait on their project's copy lock (lockProjectCopies). The hook runs on settlement's goroutine,
-// where no wait may fail the test, so it holds the settlement and does nothing else: the wait for
-// the n is the test goroutine's (open), which fails naming what it read last. A settlement that
-// calls the hook once the barrier is open goes straight on. The hook also lets its settlement go
-// once the shared wait's context ends (testwait.Context), at the give-up or as the test ends,
-// before the service's shutdown, so a row that fails before it opens the barrier leaves no
-// settlement held.
+// wait on the lock that orders them (lock). The hook runs on settlement's goroutine, where no wait
+// may fail the test, so it holds the settlement and does nothing else: the wait for the n is the
+// test goroutine's (open), which fails naming what it read last. A settlement that calls the hook
+// once the barrier is open goes straight on. The hook also lets its settlement go once the shared
+// wait's context ends (testwait.Context), at the give-up or as the test ends, before the service's
+// shutdown, so a row that fails before it opens the barrier leaves no settlement held.
 type settlementBarrier struct {
 	service *Service
 	n       int
+	lock    orderingLock
 	arrived atomic.Int32
 	gate    chan struct{}
 	ended   <-chan struct{}
 }
 
-func newSettlementBarrier(t *testing.T, service *Service, n int) *settlementBarrier {
+func newSettlementBarrier(t *testing.T, service *Service, n int, lock orderingLock) *settlementBarrier {
 	t.Helper()
-	return &settlementBarrier{service: service, n: n, gate: make(chan struct{}), ended: testwait.Context(t).Done()}
+	return &settlementBarrier{service: service, n: n, lock: lock, gate: make(chan struct{}), ended: testwait.Context(t).Done()}
 }
 
 // hook is the settlement hook: it counts the settlement in and holds it until the barrier opens.
@@ -1130,14 +1183,14 @@ func (b *settlementBarrier) hook(string) {
 	}
 }
 
-// open waits until each of the n settlements has called the hook or waits on the project's copy
-// lock, then lets every settlement it holds go on.
+// open waits until each of the n settlements has called the hook or waits on the barrier's lock,
+// then lets every settlement it holds go on.
 func (b *settlementBarrier) open(t *testing.T) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("%d settlements to reach the barrier or wait on the copy lock", b.n), func() (string, bool) {
-		waiting := lockWaits(t, context.Background(), b.service.store, copyLockWait)
+	testwait.Until(t, fmt.Sprintf("%d settlements to reach the barrier or wait on %s", b.n, b.lock.name), func() (string, bool) {
+		waiting := lockWaits(t, context.Background(), b.service.store, b.lock.wait)
 		reached := int(b.arrived.Load())
-		return fmt.Sprintf("%d at the barrier, %d waiting on the copy lock", reached, waiting), reached+waiting >= b.n
+		return fmt.Sprintf("%d at the barrier, %d waiting on %s", reached, waiting, b.lock.name), reached+waiting >= b.n
 	})
 	close(b.gate)
 }
@@ -1206,8 +1259,8 @@ func TestThreeProjectCopiesOfARetractedAskSettlingAtOnceShareOneAsk(t *testing.T
 	for index, copy := range copies {
 		generations[index] = roomGeneration(t, service, copy)
 	}
-	locked := newSettlementBarrier(t, service, len(copies))
-	reconciled := newSettlementBarrier(t, service, len(copies))
+	locked := newSettlementBarrier(t, service, len(copies), projectCopyLock)
+	reconciled := newSettlementBarrier(t, service, len(copies), projectCopyLock)
 	service.afterSettleLock = locked.hook
 	service.afterSettleReconcile = reconciled.hook
 	var settling sync.WaitGroup
@@ -1218,20 +1271,7 @@ func TestThreeProjectCopiesOfARetractedAskSettlingAtOnceShareOneAsk(t *testing.T
 	reconciled.open(t)
 	testwait.Returns(t, "the three copies' settlements to return once the barriers opened (a deadlock on the project's copy lock never does)", settling.Wait)
 	service.afterSettleLock, service.afterSettleReconcile = nil, nil
-
-	open := openAsksUnder(t, service, "shared")
-	shown := map[string]string{}
-	for _, copy := range copies {
-		text, err := service.Text(context.Background(), copy)
-		if err != nil {
-			t.Fatalf("read a copy: %v", err)
-		}
-		shown[copy] = text
-	}
-	pending := pendingSettlements(t, service)
-	if len(open) != 1 || pending != 0 || !sharesOneAsk(t, service, copies, open[0], shown) {
-		t.Fatalf("open asks under shared = %v, pending settlements = %d, want one open ask on a copy that the other two name, none pending; copies:\n%v", open, pending, shown)
-	}
+	requireCopiesShareOneAsk(t, service, copies)
 }
 
 // A copy settling while its source is answered: the answer runs in the answer route's order (the

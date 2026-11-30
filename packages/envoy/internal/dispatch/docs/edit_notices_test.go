@@ -63,15 +63,15 @@ func readEditNotice(t *testing.T, service *Service, artifactID string) (editNoti
 }
 
 // requireDueQuietAfterItsWrite requires the notice to be due the service's quiet time
-// (editNoticeQuiet) after the moment the statement that wrote it ran (openEditNotice's
-// clock_timestamp()), read from the database's own stamps on either side of that statement: the
-// created_at of the version the notice names, which is the now() of the transaction that wrote
-// both (versionSlot), before it, and the database's now() at the notice's read after it. The
-// statement runs in that transaction's write phase, after the transaction began, so a window
-// counted from the write starts strictly after created_at, and one counted from the transaction's
-// start (now()) starts at it. Every stamp is the database's, so however long the machine takes
-// between the write and the read, a notice due quiet after its write passes, and one due quiet
-// after its transaction began, or at any other moment, does not.
+// (editNoticeQuiet) after a moment strictly after its settlement's transaction began and no later
+// than the notice's read. Both bounds are the database's own stamps: the created_at of the version
+// the notice names, which is the now() of the transaction that wrote both (versionSlot), and the
+// database's now() at the read. So a notice counted from its write (openEditNotice's
+// clock_timestamp()) passes however long the machine takes between the write and the read, and one
+// counted from its transaction's start (now()) fails. One counted from any moment between the two,
+// such as the grant of a lock the transaction waited on before its write, passes too: a test that
+// must tell such a moment from the write reads a stamp of its own between them
+// (TestEditNoticeQuietStartsWhenTheNoticeIsWrittenNotWhenItsTransactionBegan).
 func requireDueQuietAfterItsWrite(t *testing.T, service *Service, artifactID string, row editNoticeRow) {
 	t.Helper()
 	quiet := service.editNoticeQuiet
@@ -170,12 +170,18 @@ func TestEditNoticeNamesThePersonWhoEditedLast(t *testing.T) {
 	}
 }
 
-// The quiet window starts when the settlement writes the notice, not when its transaction began:
-// a settlement that waited on its locks writes a window that still has its whole quiet time to
-// run, so the card never goes out before the document has been quiet that long. The locks a busy
-// document makes it wait on, the owner's and the advisory ones, come after the transaction began
-// and before the notice's write (requireDueQuietAfterItsWrite). The quiet time is staged past the
-// run (stagedAhead), so the notice is still inside it at the read and at the sweep.
+// The quiet window starts when the settlement writes the notice, not when its transaction began or
+// took its locks: a settlement that waited on its locks writes a window that still has its whole
+// quiet time to run, so the card never goes out before the document has been quiet that long. The
+// settlement is held at its hook after its version write (afterSettleVersionWrite), which comes
+// after the owner's and the advisory locks a busy document makes it wait on and before its write
+// phase, where the notice's statement runs. While it is held the test reads the database's
+// clock_timestamp() on a connection of its own, and only then lets it go: the notice must be due
+// its quiet time after a moment strictly after that stamp, as well as inside the window
+// requireDueQuietAfterItsWrite checks, so a window counted from the transaction's start or from
+// the grant of any of its locks fails. The settlement runs on a goroutine of its own and its hook
+// only holds it, so every wait is the test goroutine's. The quiet time is staged past the run
+// (stagedAhead), so the notice is still inside it at the read and at the sweep.
 func TestEditNoticeQuietStartsWhenTheNoticeIsWrittenNotWhenItsTransactionBegan(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -185,12 +191,53 @@ func TestEditNoticeQuietStartsWhenTheNoticeIsWrittenNotWhenItsTransactionBegan(t
 	settleCurrentGeneration(t, service, artifactID)
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
 	editAsConnectedPeer(t, service, artifactID, 1, alice, replaceRun("First.", "First, edited."))
-	settleCurrentGeneration(t, service, artifactID)
+	// The hook holds the first settlement of the document that reaches it until the test lets it
+	// go. A row that fails while it is held lets it go in its cleanup, which runs before the
+	// service's shutdown.
+	held, proceed := make(chan struct{}), make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(proceed) })
+	testcleanup.Add(t, letGo)
+	var reached atomic.Int32
+	service.afterSettleVersionWrite = func(room string) error {
+		if room == artifactID && reached.Add(1) == 1 {
+			close(held)
+			<-proceed
+		}
+		return nil
+	}
+	waitForLandedAppends(t, service, artifactID)
+	settled := make(chan struct{})
+	go func() {
+		defer close(settled)
+		settleNow(service, artifactID)
+	}()
+	testwait.Until(t, "alice's settlement to reach the hold after its version write", func() (bool, bool) {
+		select {
+		case <-held:
+			return true, true
+		case <-settled:
+			t.Fatal("alice's settlement returned without reaching the hold after its version write")
+		default:
+		}
+		return false, false
+	})
+	var heldAt time.Time
+	if err := service.store.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&heldAt); err != nil {
+		t.Fatalf("read the database's clock while the settlement is held: %v", err)
+	}
+	letGo()
+	testwait.Receive(t, "alice's settlement to commit once it went on", settled)
+	service.afterSettleVersionWrite = nil
+
 	row, open := readEditNotice(t, service, artifactID)
 	if !open {
 		t.Fatal("alice's settled edit opened no edit notice")
 	}
 	requireDueQuietAfterItsWrite(t, service, artifactID, row)
+	if written := row.dueAt.Add(-service.editNoticeQuiet); !written.After(heldAt) {
+		t.Fatalf("the notice is due at %v, %v after %v; want %v after a moment after %v, when the settlement was held past its locks and before its write phase",
+			row.dueAt, service.editNoticeQuiet, written, service.editNoticeQuiet, heldAt)
+	}
 	if !row.dueAt.After(row.now) {
 		t.Fatalf("the notice was due at %v, %v before it could be read, want it still inside its quiet window", row.dueAt, row.now.Sub(row.dueAt))
 	}
