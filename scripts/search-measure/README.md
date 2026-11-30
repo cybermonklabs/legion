@@ -265,6 +265,7 @@ The command leaves these placeholders for the Job:
 | `record_issue` | Issue key for the run record. |
 | `rates_issue` | Issue holding the newest `embedder-rates.json` and `copy-run-times.json`. Required for export runs. A seeded run without it uses the default restore time and has no measured rates. |
 | `set` | `{"issue":"ACME-1","version":null}` picks the newest frozen set. An integer selects that set version. Omit the field or use `null` for runs without a set. |
+| `models_under_test` | List of model names under test. Required when `set` is not `null`, and not allowed otherwise. Use `["none"]` if the run tests no model. |
 | `builds` | List of objects with `name`, `commit`, `rows`, `mark`, `production_model`, and `scripts`. Defaults to `[]`. |
 | `cache` | `null` or `{"mode":"cache","upstreams":[URL, ...]}`. Use `passthrough` to count calls without caching. |
 | `gateway_token` | `null` or `{"period_seconds":1200}`. A build row with `{gateway_token_file}` also requests the token writer. The period defaults to 1,200 seconds. |
@@ -273,6 +274,13 @@ The command leaves these placeholders for the Job:
 | `probe` | Optional object. `action` is `check` (the default), `oom`, or `deadline`. `memory_limit` sets the probe's memory request and limit, for example `"512Mi"`. |
 | `gate` | Optional `{"issue":"ACME-3","aim":["short"],"main":"main","change":"change","steps":{"ranking":"step-1"}}`. The command checks the change's gate before it contacts Kubernetes. |
 | `dry_run` | Optional comparison with the same fields as `gate`. It writes its aims and verdict to `record_issue` without counting a gate run. |
+
+Before contacting Kubernetes, the command checks the listed models against the set's judge and the second judge.
+It uses the sample's judge if the set has a second-judge sample, or the scorer's default second judge otherwise.
+The two judges must be from different model families, and neither family may match a model under test.
+
+A gate or dry run saves the answers it compares on the set's issue under the names in the run record.
+For a plain scored run, the copy-run command uploads the answers to the same issue.
 
 Use `main`, `head`, or a 40-hex SHA for each build's `commit`.
 `main` means the current head of `origin`'s `main` branch.

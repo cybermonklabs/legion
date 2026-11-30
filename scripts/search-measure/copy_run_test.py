@@ -44,6 +44,8 @@ def spec(kind="seeded", builds=None, **settings):
     elif kind == "export":
         source["night"] = None
         defaults["rates_issue"] = "ACME-1"
+    if settings.get("set") is not None:
+        defaults["models_under_test"] = ["none"]
     return {"source": source, "record_issue": "ACME-2", **defaults,
             "builds": builds if builds is not None else [build()] if kind == "seeded" else [], **settings}
 
@@ -601,6 +603,43 @@ class RefusalTest(CommandTest):
         self.runner.heads = f"{MAIN}\trefs/heads/main\n{HEAD}\trefs/tags/example\n"
         self.refused(spec(), f"tool commit {HEAD} is not the head of a branch on origin")
 
+    def test_models_under_test_requires_a_set(self):
+        for settings in ({}, {"set": None}):
+            with self.subTest(settings=settings):
+                self.refused(spec(models_under_test=["none"], **settings), "models_under_test requires a set")
+
+    def test_a_scored_run_requires_a_nonempty_list_of_models_or_none(self):
+        missing = "specify --model-under-test at least once. Use --model-under-test none if testing no model."
+        without_models = spec(set={"issue": "ACME-2"})
+        del without_models["models_under_test"]
+        self.refused(without_models, missing)
+        for models, reason in (
+            (None, "models_under_test: expected an array"),
+            ("none", "models_under_test: expected an array"),
+            (["none", 1], "models_under_test: expected a string without NUL"),
+            ([], missing),
+            (["none", "voyage-3"], "do not combine --model-under-test none with a model name"),
+        ):
+            with self.subTest(models=models):
+                self.refused(without_models | {"models_under_test": models}, reason)
+
+    def test_a_model_in_either_judges_family_is_refused_before_kubernetes(self):
+        query = quality_set_test.agent(context=quality_set_test.context())
+        queries = quality_set_test.data(query, meta=quality_set_test.header(2))
+        for tested, sample, reason in (
+            ("claude-sonnet-4", None, "judge claude-opus-5-5 shares the anthropic family with a model under test"),
+            ("gpt-6", None, "second judge openai/gpt-6.2-sol shares the openai family with a model under test"),
+            ("gemini-embedding-001", "gemini-2.5-pro",
+             "second judge gemini-2.5-pro shares the google family with a model under test"),
+        ):
+            with self.subTest(tested=tested):
+                client = Dispatch(queries)
+                if sample is not None:
+                    pair = f"{query['id']}|issue:ACME-1"
+                    row = {"pair": pair, "score": 2, "model": sample}
+                    client.files["judge2-sample-v2.jsonl"] = ("judge2-sample-v2-jsonl", json.dumps(row).encode())
+                self.refused(spec(set={"issue": "ACME-2"}, models_under_test=[tested]), reason, client=client)
+
     def test_a_gate_run_the_start_check_refuses_creates_no_job(self):
         with patch("copy_run.start_check", side_effect=ScoreRefused("gate refused")) as check:
             self.refused(spec(builds=[build("main", "main"), build("change")],
@@ -658,6 +697,9 @@ class ScoringJoinTest(CommandTest):
         query = quality_set_test.agent(context=quality_set_test.context())
         return Dispatch(quality_set_test.data(query, meta=quality_set_test.header(2))), query
 
+    def assert_models(self, argv, models):
+        self.assertEqual([argv[i + 1] for i, arg in enumerate(argv) if arg == "--model-under-test"], models)
+
     def test_saved_runs_rebuilt_from_frames_equal_the_runners_files(self):
         client, query = self.query_set()
         source = self.directory / "set.gz"
@@ -674,13 +716,28 @@ class ScoringJoinTest(CommandTest):
             frames.append({"kind": "saved_run", "build": "local", "mode": mode,
                            "lines": [{"saved_run": saved.header}, *saved.lines]})
         self.runner.frames = self.runner.frame_log(*frames)
-        self.assertEqual(self.invoke(spec(set={"issue": "ACME-2"}), client=client), 0, self.error)
-        answers = [(name, content) for _, name, content in self.uploads if name.startswith("answers-")]
+        self.assertEqual(self.invoke(spec(set={"issue": "ACME-1"}), client=client), 0, self.error)
+        [score] = self.runner.scores
+        self.assertEqual(score[0], "score")
+        self.assertIn("--no-save", score)
+        self.assert_models(score, ["none"])
+        answers = [(issue, name, content) for issue, name, content in self.uploads if name.startswith("answers-")]
         self.assertEqual(len(answers), len(MODES))
+        self.assertEqual({issue for issue, _, _ in answers}, {"ACME-1"})
         for mode, original in files.items():
-            data, = [data for name, data in answers if name.endswith(f"-{mode}.jsonl.gz")]
+            data, = [data for _, name, data in answers if name.endswith(f"-{mode}.jsonl.gz")]
             self.assertEqual(gzip.decompress(data), gzip.decompress(original.read_bytes()))
             self.assertNotIn(query["text"].encode(), gzip.decompress(data))
+
+    def test_each_score_call_receives_model_flags_in_spec_order(self):
+        client, _ = self.query_set()
+        models = ["voyage-3", "gemini-embedding-001"]
+        request = spec(builds=[build("main", "main"), build("change")],
+                       set={"issue": "ACME-1"}, models_under_test=models)
+        self.assertEqual(self.invoke(request, client=client), 0, self.error)
+        self.assertEqual([argv[0] for argv in self.runner.scores], ["score", "score"])
+        for argv in self.runner.scores:
+            self.assert_models(argv, models)
 
     def test_a_saved_run_missing_a_query_is_refused(self):
         client, query = self.query_set()
@@ -735,11 +792,15 @@ class ScoringJoinTest(CommandTest):
         dry_run = {"aim": ["question"], "main": "base", "change": "control"}
         builds = [build("base", "main"), build("change"), build("step-one"), build("control", "main")]
         self.runner.score_status = [(1, "Recorded\nGate verdict: fail\n"), (0, "Recorded\nDry run verdict: pass\n")]
+        models = ["voyage-3", "gemini-embedding-001"]
         with patch("copy_run.start_check") as check:
             self.assertEqual(self.invoke(spec(builds=builds, set={"issue": REFERENCE_SET_ISSUE},
-                                              gate=gate, dry_run=dry_run), client=client), 1, self.error)
+                                              gate=gate, dry_run=dry_run, models_under_test=models),
+                                         client=client), 1, self.error)
         check.assert_called_once_with("ACME-9", ["short"])
         primary, control = self.runner.scores
+        for argv in (primary, control):
+            self.assert_models(argv, models)
         self.assertEqual(primary[0], "gate")
         self.assertNotIn("--dry-run", primary)
         self.assertIn("short", primary)
@@ -753,6 +814,28 @@ class ScoringJoinTest(CommandTest):
         self.assertLess(self.out.index("Recorded\nGate verdict: fail"), self.out.index("Recorded\nDry run verdict: pass"))
         self.assertEqual(sum(cmd[0] == "create" and "--dry-run=server" not in cmd for cmd in self.runner.kube), 1)
         self.assertEqual(self.error, "")
+
+    def test_only_the_scorer_saves_answers_for_gate_or_dry_run(self):
+        for field in ("gate", "dry_run"):
+            with self.subTest(field=field), patch("copy_run.start_check"):
+                self.runner = Runner()
+                self.uploads.clear()
+                request = spec(builds=[build("main", "main"), build("change")], set={"issue": REFERENCE_SET_ISSUE},
+                               **{field: {"issue": "ACME-9", "aim": ["short"]}})
+                self.assertEqual(self.invoke(request, client=reference_set()), 0, self.error)
+                [argv] = self.runner.scores
+                self.assertEqual(argv[0], "gate")
+                self.assertEqual("--dry-run" in argv, field == "dry_run")
+                self.assert_models(argv, ["none"])
+                [(issue, name, data)] = self.uploads
+                plan = copy_run.decode_run_plan(container(self.runner.manifests[-1])["args"][0])
+                record = json.loads(data)
+                self.assertEqual(issue, "ACME-2")
+                self.assertEqual(name, f"copy-run-{plan['run_id']}.json")
+                for index, build_name in enumerate(("main", "change"), 1):
+                    self.assertEqual(record["builds"][build_name]["answers"], {
+                        mode: f"answers-{plan['run_id']}-build-{index}-{mode}.jsonl.gz" for mode in MODES
+                    })
 
     def test_a_scorer_error_does_not_start_the_dry_run(self):
         client = reference_set()

@@ -264,7 +264,7 @@ class JobFixture(unittest.TestCase):
         self.profile = load_profile(HERE / "testdata/copy_run_profile.example.json")
         self.commit, self.other = "a" * 40, "b" * 40
         self.plan = {"source": {"kind": "seeded", "scale": 0.01}, "profile": self.profile,
-                     "tool_commit": self.commit, "main_commit": self.commit, "test": {},
+                     "tool_commit": self.commit, "main_commit": self.commit, "run_id": "example-run", "test": {},
                      "set": {"issue": "ACME-1"}, "cache": None, "gateway_token": None, "builds": []}
         self.profile["azure"]["token_path"] = "/example/azure-token"
         self.output = io.StringIO()
@@ -339,6 +339,7 @@ class ScoringJoinTest(JobFixture):
         for row in saved:
             index = 1 if row["build"] == "main" else 2
             original = read_saved_run(run.work / f"build-{index}" / f"{row['mode']}.jsonl.gz")
+            self.assertEqual(original.header["label"], f"example-run-build-{index}-{row['mode']}")
             rebuilt = self.scratch / "rebuilt.gz"
             write_saved_run(rebuilt, row["lines"][0]["saved_run"], row["lines"][1:])
             self.assertEqual(read_saved_run(rebuilt), original)
@@ -363,7 +364,6 @@ class ScoringJoinTest(JobFixture):
 class RunRefusalTest(JobFixture):
     def run_with_stderr(self, mode, stderr, status):
         build = self.build("main")
-        plan = self.plan | {"run_id": "example-run"}
         set_path = self.scratch / "set.jsonl.gz"
         output = io.StringIO()
 
@@ -381,7 +381,7 @@ class RunRefusalTest(JobFixture):
                 run.run_mode(build, "http://127.0.0.1:12345", directory, set_path, mode)
 
         with (patch.object(job.CopyJob, "run", run_set),
-              patch("copy_run.decode_run_plan", return_value=plan),
+              patch("copy_run.decode_run_plan", return_value=self.plan),
               patch.object(job, "installed_versions", return_value={"kind": "versions"}),
               patch.object(job, "resources", return_value={"kind": "resources"})):
             self.assertEqual(job.main(["plan"], out=output, scratch=self.scratch), 1)

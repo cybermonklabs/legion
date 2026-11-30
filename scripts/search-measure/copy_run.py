@@ -26,13 +26,14 @@ from urllib.parse import quote
 import copy_cache
 import copy_frames
 import copy_rates
+import quality_judge
 import quality_run
 from copy_run_job import SET_PART, TABLES
 from copy_token import DEFAULT_PERIOD
 from dispatch_read import DispatchRefused, ReadOnlyDispatch
 from quality_dispatch import ItemReads, SetArtifacts, read_seeded_items, write_artifact
 from quality_gate import aimed_classes, start_check
-from quality_score import TOP
+from quality_score import TOP, ScoreRefused
 from quality_set import REFERENCE_SET_ISSUE, item_key
 
 HERE = Path(__file__).resolve().parent
@@ -253,7 +254,7 @@ def load_spec(path, profile, *, env=None):
     raw = expand(_json(path), profile, os.environ if env is None else env)
     _object(raw, "spec", required=("source", "record_issue"), optional=(
         "rates_issue", "set", "builds", "cache", "gateway_token", "test", "deadline_seconds", "probe",
-        "gate", "dry_run"))
+        "gate", "dry_run", "models_under_test"))
     spec = {"rates_issue": None, "set": None, "builds": [], "cache": None, "gateway_token": None,
             "test": {}, "probe": None, "gate": None, "dry_run": None, **raw}
     source = spec["source"]
@@ -328,6 +329,14 @@ def load_spec(path, profile, *, env=None):
         _string(spec["set"]["issue"], "set.issue")
         if spec["set"].get("version") is not None:
             _int(spec["set"]["version"], "set.version")
+        models = spec.get("models_under_test", [])
+        _strings(models, "models_under_test")
+        try:
+            quality_judge.parse_models_under_test(models)
+        except ScoreRefused as exc:
+            raise Refused(str(exc)) from None
+    elif "models_under_test" in raw:
+        raise Refused("models_under_test requires a set")
     if spec["gate"] is not None:
         spec["gate"] = _comparison(spec["gate"], "gate", spec["record_issue"])
     if spec["dry_run"] is not None:
@@ -653,13 +662,16 @@ def select_set(spec, builds, main_commit, read_dispatch):
             raise Refused(f"comparison build {comparison['main']} must serve the main commit")
     artifacts = SetArtifacts(selection["issue"], client=read_dispatch())
     version = selection.get("version")
-    if not comparisons:
-        return artifacts.read(version)
     # The scorer's gate command always reads the newest frozen set.
-    newest = artifacts.read()
-    if version is not None and version != newest.version:
-        raise Refused(f"gate or dry run requires the newest frozen set (version {newest.version})")
-    return newest
+    query_set = artifacts.read(None if comparisons else version)
+    if comparisons and version is not None and version != query_set.version:
+        raise Refused(f"gate or dry run requires the newest frozen set (version {query_set.version})")
+    try:
+        sample_model, _ = quality_judge.sample_grades(artifacts.read_sample(query_set))
+        quality_judge.check_models_under_test(query_set.meta["judge_model"], spec["models_under_test"], sample_model)
+    except ScoreRefused as exc:
+        raise Refused(str(exc)) from None
+    return query_set
 
 
 def rebuild_saved_runs(records, builds, query_set, scratch):
@@ -729,6 +741,8 @@ def _score_runs(spec, builds, query_set, paths, items, runner, out):
         return 0
     by_name = {build["name"]: build for build in builds}
     shared = ["--set-issue", spec["set"]["issue"]]
+    for model in spec["models_under_test"]:
+        shared += ["--model-under-test", model]
     if items is not None:
         shared += ["--items", str(items)]
     status = 0
@@ -878,8 +892,9 @@ def _finish_run(spec, plan, estimate, profile_source, manifest, job, records, qu
         _write_json(publish, spec["record_issue"], name, record, scratch)
         out(f"Run record: {spec['record_issue']} / {name}")
         record_restore_time(spec, record, scratch, publish)
-        for path in paths.values():
-            publish(spec["set"]["issue"], _answer_artifact(plan, path), path)
+        if spec["gate"] is None and spec["dry_run"] is None:
+            for path in paths.values():
+                publish(spec["set"]["issue"], _answer_artifact(plan, path), path)
         return _score_runs(spec, plan["builds"], query_set, paths, items, runner, out)
 
 

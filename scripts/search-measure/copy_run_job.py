@@ -706,9 +706,10 @@ class CopyJob:
     def run_mode(self, build, url, directory, set_path, mode):
         path = directory / f"{mode}.jsonl.gz"
         error_log = directory / f"{mode}.stderr.log"
+        label = f"{self.plan['run_id']}-{directory.name}-{mode}"
         status, _ = self.command([sys.executable, self.tool_tree / "scripts/search-measure/score_set.py", "run",
                                   "--set", set_path, "--url", url, "--bearer-file", self.token_file,
-                                  "--mode", mode, "--pace", "1", "--label", build["name"], "--out", path,
+                                  "--mode", mode, "--pace", "1", "--label", label, "--out", path,
                                   "--commit", build["commit"], "--settings", json.dumps(build["rows"])],
                                  capture=True, check=False, error_log=error_log)
         if status:
