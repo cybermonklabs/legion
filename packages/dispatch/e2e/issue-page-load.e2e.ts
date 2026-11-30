@@ -54,6 +54,7 @@ import {
   printReading,
   printUnshown,
   test,
+  untilReadings,
 } from "./issue-page-load";
 import { WAITING_QUESTION } from "./issue-page-t-scale";
 import { owedUnless } from "./issue-page-t-tree";
@@ -356,8 +357,10 @@ async function holdMoves(
  *   in the viewport whose children are drawn under it is folded (`FOLD_AT_THE_END`). From the
  *   fold's first frame to the end of the load, no row in the viewport changes its place, but in a
  *   frame of the typeface's swap, and the folded row keeps its place in the viewport, while the
- *   next slices draw rows below it (`drawnBelow`): a load in which none was drawn there made the
- *   fold after the rows below were drawn, and fails.
+ *   next slices draw rows below it (`drawnBelow`). A load in which none was drawn there made the
+ *   fold after the rows below were drawn and tested nothing: it is no reading, and the row makes
+ *   one more load in its place, up to five more in all, and fails unless five loads give a
+ *   reading (`untilReadings`).
  *
  * The rows of one worker share its seed (`test` of `e2e/issue-page-load.ts`), so they run in the
  * order they are written, and Row 2, whose first focus seeds an ask that waits on the reader in
@@ -920,26 +923,33 @@ test("the block editor is made ready after the load in tasks of 100 ms or less",
   }
 });
 
-// SLOW(>=2s): five cold loads of Conversation at the slowed rate, a fold made in each at the end of
-// the drawn outline while rows below are still to come, each waited out to its end.
+// SLOW(>=2s): five to ten cold loads of Conversation at the slowed rate, a fold made in each at the
+// end of the drawn outline while rows below are still to come, each waited out to its end.
 test("a fold during the load moves no row in view", async ({ browser, loadSeeds }, testInfo) => {
   refuseASharedRun();
   test.setTimeout(LOAD_ROW_MS);
   const rate = loadCpuRate(testInfo.project.name);
   const seeded = await loadSeeds.shape();
-  const loads = await fiveLoads(
-    browser,
-    rate,
-    { address: presetPath(seeded.key, "conversation"), boxes: "all" },
-    async ({ page, requests }) => {
-      const made = await makeSteps(page, 0, [FOLD_AT_THE_END], "rows");
-      const end = await waitForLoadEnd(page, requests);
-      const below = await drawnBelow(page, made.last);
-      return { below, end, last: made.last, record: await recordOf(page) };
-    }
+  // A load whose fold had no row drawn below it before the load ended folded after the last slice
+  // and tested nothing: it is no reading, and another load is made in its place. A fold that
+  // pressed no row or heard no event (`below` null) is a reading, which its assertions fail.
+  const { failure, loads, readings } = await untilReadings(
+    () =>
+      oneLoad(
+        browser,
+        rate,
+        { address: presetPath(seeded.key, "conversation"), boxes: "all" },
+        async ({ page, requests }) => {
+          const made = await makeSteps(page, 0, [FOLD_AT_THE_END], "rows");
+          const end = await waitForLoadEnd(page, requests);
+          const below = await drawnBelow(page, made.last);
+          return { below, end, last: made.last, record: await recordOf(page) };
+        }
+      ),
+    (load) => load.below !== 0
   );
-  for (const [at, load] of loads.entries()) {
-    const which = `load ${at + 1} of ${LOADS}`;
+  for (const [at, { load, reading }] of loads.entries()) {
+    const which = `load ${at + 1} of ${loads.length}`;
     const act = load.record.acts[load.last];
     const shown = act?.result ?? null;
     const folded = act?.aimed ?? null;
@@ -950,9 +960,11 @@ test("a fold during the load moves no row in view", async ({ browser, loadSeeds 
         : rowPlaceSince(load.record, folded, shown, load.end);
     const stood = place?.at ? `${place.at.x},${place.at.y}` : "none";
     printReading(
-      `fold-at-the-end rate=${rate} load=${at + 1} folded="${folded ?? "none"}" at=${stood} ` +
-        `drawn-below=${load.below ?? "none"} rows-moved=${moves.length}`
+      `fold-at-the-end rate=${rate} load=${at + 1} reading=${reading ? "yes" : "no"} ` +
+        `folded="${folded ?? "none"}" at=${stood} drawn-below=${load.below ?? "none"} ` +
+        `rows-moved=${moves.length}`
     );
+    if (!reading) continue;
     expect
       .soft(shown, `${which}: the fold at the end of the drawn outline showed no result`)
       .not.toBeNull();
@@ -983,6 +995,10 @@ test("a fold during the load moves no row in view", async ({ browser, loadSeeds 
       )
       .toEqual([]);
   }
+  printReading(`fold-at-the-end rate=${rate} loads=${loads.length} readings=${readings.length}`);
+  expect
+    .soft(failure, `${LOADS} loads in which a row was drawn below the folded row before the end`)
+    .toBeNull();
 });
 
 /** Prints one load's raw readings as one line of the run's log, `LOAD-CAPTURE <name> <json>`,

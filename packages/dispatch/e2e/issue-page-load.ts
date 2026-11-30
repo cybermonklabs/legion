@@ -1039,6 +1039,41 @@ export async function fiveLoads<T>(
   return loads;
 }
 
+/** The loads a row made until `LOADS` of them gave a reading (`untilReadings`). */
+export interface MadeLoads<T> {
+  /** Every load made, in order, with whether it gave a reading. */
+  readonly loads: readonly { readonly load: T; readonly reading: boolean }[];
+  /** The loads that gave a reading, in order. */
+  readonly readings: readonly T[];
+  /** Why the row fails where fewer than `LOADS` loads gave a reading, else null. */
+  readonly failure: string | null;
+}
+
+/**
+ * Makes loads with `load`, one after another, until `LOADS` of them give a reading, as `reads`
+ * tells of each. A load that gives none tested nothing, so one more load is made in its place, up
+ * to `LOADS` more in all: no load passes with nothing tested, and the row fails unless `LOADS`
+ * loads give a reading (Row 7 of `c-load-1440` and `c-load-390`).
+ */
+export async function untilReadings<T>(
+  load: () => Promise<T>,
+  reads: (made: T) => boolean
+): Promise<MadeLoads<T>> {
+  const loads: { readonly load: T; readonly reading: boolean }[] = [];
+  const readings: T[] = [];
+  while (readings.length < LOADS && loads.length < 2 * LOADS) {
+    const made = await load();
+    const reading = reads(made);
+    loads.push({ load: made, reading });
+    if (reading) readings.push(made);
+  }
+  const failure =
+    readings.length < LOADS
+      ? `${readings.length} of ${loads.length} loads gave a reading, and the row needs ${LOADS}`
+      : null;
+  return { failure, loads, readings };
+}
+
 /**
  * Makes `steps` on the load's page, the first under the index `first` and each after it under the
  * next: each armed once it can be made (the first at `when`, every other at once), made, and
