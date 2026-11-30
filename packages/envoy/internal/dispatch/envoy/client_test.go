@@ -356,8 +356,7 @@ func TestEveryCallIsSentThroughTheHTTPClientWithHTTPClientNames(t *testing.T) {
 // "readLoopPeekFailLocked: %w", which its transport picks by a race between its read and write
 // loops. *url.Error's own Timeout asks only the error it directly wraps, so a rule that stops at
 // it reads the second shape as no timeout, and the send then does not tell a person the message
-// may already be published. A probe of 400 timed-out reads through a real net/http client in
-// dispatch://INFRA-2811's fourth test round met the second shape 1 to 2 times.
+// may already be published.
 func TestASentRequestWhoseReadTimedOutIsAReceiptTimeoutInEitherShape(t *testing.T) {
 	read := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ETIMEDOUT)}
 	for _, tc := range []struct {

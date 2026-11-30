@@ -2,9 +2,10 @@ kind: Added
 body: |-
     The consumer delivery hands a relayed task frame to its `onTaskValue` handler. A task frame is
     never answered, counted in the ledger or ordered with messages, and changes no resume point.
-    `answered` says whether an answer is the first of the current epoch of the relay. Both hold on
-    the listener's relay socket as on NATS: a task frame is a `msg` of the session's relay subject
-    whose headers are the frame's, and each reopen of the socket begins a new epoch.
+    `answered` says whether an answer is the first of the current epoch of the relay. A session on
+    the listener's relay socket is relayed no task frame, since only an edge listener serves the
+    socket and an edge listener runs no task relay; each reopen of the socket still begins a new
+    epoch, whose first answer `answered` reports as such.
 time: 2026-11-30T19:11:41.000000000Z
 custom:
     Issue: pr6554

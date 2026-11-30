@@ -1,7 +1,7 @@
 kind: Added
 body: |-
     The listener relays each Legion claim's task value from the Legion daemons' task bucket,
-    `legion_tasks`, to the session that holds the claim's role, on that session's delivery subject.
+    `legion_tasks`, to the session that holds the claim's role, on that session's relay subject.
     It only reads the bucket and never creates it, and a bucket that does not exist yet, or a grant
     that lacks its reads, stops no other route. It reads the bucket whole again a minute after each
     whole read, so the record of a delete marker a daemon purged leaves the listener's memory then.

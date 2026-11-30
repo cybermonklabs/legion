@@ -7,7 +7,7 @@ import (
 )
 
 // The names are written out literally rather than built from one another, so a change to any of
-// them, which every program sharing the bucket and every plugin reading the relay frame must take
+// them, which every program sharing the bucket and every plugin reading the task frame must take
 // at once, fails here until reviewed.
 func TestTheNamesAreTheOnesEveryProgramSpells(t *testing.T) {
 	for got, want := range map[string]string{

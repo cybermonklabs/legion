@@ -1703,9 +1703,10 @@ func (m *sessionRelays) passTooLarge(run *relayRun, msg bus.SessionMessage, stre
 // inbox (publishTaskFrame). The task relay asks nothing of the session, and a client that knows
 // task frames answers none; one that does not refuses a frame without the session relay's headers
 // by answering it done (packages/envoy-client's consumer delivery). That answer reaches onReply,
-// which acts on a token only when a session frame awaits it, and no session frame's token holds a
-// dot (publishFrame's are base 36, which has none), so the answer finds no frame and is ignored: it
-// acks no message of the session's consumer.
+// which cuts the subject after the reply prefix at its first dot, and so reads session "task" and
+// token "frame". It acts on a token only when a session frame awaits it, and no session frame's
+// token is "frame" (publishFrame's are 26 base32 characters from crypto/rand.Text), so the answer
+// finds no frame and is ignored: it acks no message of the session's consumer.
 const taskFrameReplyToken = "task.frame"
 
 // publishTaskFrame publishes a frame of the task relay (taskRelay.publish), header and data as

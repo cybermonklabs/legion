@@ -115,11 +115,11 @@ listener's relay of its durable consumer (the "Session consumers" item of "Runti
 `packages/envoy/docs/architecture.md`). A
 host makes one per session, subscribes its `subject` (`notifications.envoy.deliver.<session id>`)
 before it registers, passes `registration()` as the registration's `delivery` field, and gives the
-registration's answer and the topics it carried to `answered`, which returns `consumer`, the one
-mode there is, and
-records the stored topics the listener relays (`relays`, `relaying`). It hands `receive` each relay message. The delivery decodes the frame's
-`Envoy-*` headers (`decodeRelayFrame`), answers `received` on the frame's reply subject before any
-host work, and hands the host the frames one at a time in stream order
+registration's answer to `answered`, which says whether that answer is the first of the current
+epoch. It hands `receive` each relay message. A message carrying the `Envoy-Task-Claim` header
+goes to the host's `onTaskValue` at once, unanswered, and moves no resume point. The delivery
+decodes the frame's `Envoy-*` headers (`decodeRelayFrame`), answers `received` on the frame's
+reply subject before any host work, and hands the host the frames one at a time in stream order
 (`ConsumerDeliveryHost.deliver`): the next waits until `deliver` returns or the host calls
 `release`, `done` or `nak`. The host calls `done` once it wrote the frame, or skipped or refused
 it, and `nak` when the session cannot take it; `progress` goes out every 20 s until then. A frame
@@ -423,12 +423,11 @@ host's, shared with its registrations, so only a registration the listener accep
 one follows every open. A repeated
 failure is logged once until its words change. Each reopen takes every live subscription again and
 reports `reconnect`, so the host registers a new epoch and the listener redelivers what it never
-acknowledged. A claim's task value rides the same relay subject as a task frame (`TaskHeader`,
-`@legion/envoy-client/relay-frame`), which `receive` hands the host's `onTaskValue` over the
-socket as over NATS, and the first answer of each new epoch (`answered`) tells the host to read
-that value again, since a task frame relayed while the socket was closed is lost. `follow()` opens
-the socket again for the session the name reads now, which a host runs when it moves to another
-session.
+acknowledged. A session on the socket is relayed no task frame (`TaskHeader`,
+`@legion/envoy-client/relay-frame`): only an edge listener serves the socket, and an edge listener
+runs no task relay. Each reopen still begins a new epoch, and `answered` reports the first answer
+of each. `follow()` opens the socket again for the session the name reads now, which a host runs
+when it moves to another session.
 
 ## HTTP transport
 

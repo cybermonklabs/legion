@@ -6,11 +6,11 @@
 // names too, so the bucket, its keys and the relay's headers are spelled in one place.
 //
 // The bucket is the delivered copy of the daemon's record of each claim's current task, not a
-// second record: the daemon's store stays the truth, the daemon is the bucket's one writer, and it
-// writes a key again from its record whenever the two differ. One bucket serves every project. A
-// key is a claim's token (`legion-<project>-<issue>-<n>-<role>`), so a daemon tells its own
-// project's keys by their prefix (OwnedBy). A value is the number of the claim's current task
-// (Value): a worker reads the number from its value, then asks its daemon for the task's text.
+// second record: the daemon's store stays the truth, and the daemon's grant (natsgrant.Daemon) is
+// the only one that may write the bucket. One bucket serves every project. A key is a claim's
+// token (`legion-<project>-<issue>-<n>-<role>`), so a daemon tells its own project's keys by their
+// prefix (OwnedBy). A value is the number of the claim's current task (Value): a worker reads the
+// number from its value, then asks its daemon for the task's text.
 //
 // A revision of the bucket restarts from 1 when the bucket is created again, so a revision is
 // read with the bucket's epoch, the creation time of its stream (Epoch).
@@ -33,7 +33,7 @@ const Bucket = "legion_tasks"
 // Stream is the JetStream stream behind Bucket, as NATS names a bucket's stream.
 const Stream = "KV_" + Bucket
 
-// The headers of a relay frame, the core message the listener publishes on a session's relay
+// The headers of a task frame, the core message the listener publishes on a session's relay
 // subject for each put and delete of the key of the claim whose role that session holds. The
 // frame's data is the value's bytes as the bucket holds them, empty for a delete.
 const (

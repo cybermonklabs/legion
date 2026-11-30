@@ -183,21 +183,22 @@ import type {
  * naming another session (a `task` subagent's, or a session switched away from) changes nothing,
  * and nor does a mark whose start was sent `STARTUP_TURN_CAP_MS` ago or more.
  *
- * The task turn. A Legion worker's task is a value it takes from the daemon once its host is idle,
- * and the turn the take's text starts must come before any card's, the lane the listener kept for
- * the role and handed over at the role's claim included. The Legion entry's take of that value
- * (dispatch://INFRA-2811) names the session in the plugin interface's task-turn mark
- * (`EnvoyPluginInterface.taskTurnPending`) while the task's turn is pending, and clears it once
- * that turn starts or with no turn, when the take is refused or dropped. While the mark names this
- * session, whatever the startup phase and `ctx.mode`, a card that finds the host idle goes as the
- * startup phase's cards go, a follow-up with no `triggerTurn`, and is owed its wake as a startup
- * card seen while the start-turn mark holds is: a check that finds the host idle sends no wake and
- * reads the mark again every `TASK_TURN_POLL_MS`, since no event tells this module that the mark
- * was cleared with no turn. The task's turn's `agent_end` checks again, which wakes for every held
- * card the task's turn did not read; after a mark cleared with no turn, the next poll wakes for
- * them. The mark has no cap: a take sent again while the daemon is unreachable holds the cards
- * back for as long as it is, since a card's turn started meanwhile would be the turn the task's
- * take, once answered, is refused for.
+ * The task turn. A Legion worker's task is a value it is to take from the daemon once its host is
+ * idle, and the turn the take's text starts must come before any card's, the lane the listener
+ * kept for the role and handed over at the role's claim included. The plugin interface's
+ * task-turn mark (`EnvoyPluginInterface.taskTurnPending`) names the session while the task's turn
+ * is pending. No plugin of this release sets it: the Legion entry's take of that value
+ * (dispatch://INFRA-2811) is to set it, and to clear it once that turn starts or with no turn,
+ * when the take is refused or dropped. While the mark names this session, whatever the startup
+ * phase and `ctx.mode`, a card that finds the host idle goes as the startup phase's cards go, a
+ * follow-up with no `triggerTurn`, and is owed its wake as a startup card seen while the
+ * start-turn mark holds is: a check that finds the host idle sends no wake and reads the mark
+ * again every `TASK_TURN_POLL_MS`, since no event tells this module that the mark was cleared
+ * with no turn. The task's turn's `agent_end` checks again, which wakes for every held card the
+ * task's turn did not read; after a mark cleared with no turn, the next poll wakes for them. The
+ * mark has no cap: a take sent again while the daemon is unreachable would hold the cards back for
+ * as long as it is, since a card's turn started meanwhile would be the turn the task's take, once
+ * answered, is refused for.
  */
 
 /** How long a card sent in the startup phase may go without its `message_end` before the wake's
@@ -230,8 +231,8 @@ export const STARTUP_TURN_CAP_MS = 30_000;
 export const STARTUP_TURN_POLL_MS = 1_000;
 
 /** How often a check reads the task-turn mark again while it holds: no event tells this module
- *  that a take was refused or dropped, or that the read after `claims/ready` answered with no task
- *  owed, each of which clears the mark with no turn. */
+ *  that the mark was cleared with no turn, as the take is to clear it when it is refused or
+ *  dropped, or when the read after `claims/ready` answers with no task owed. */
 export const TASK_TURN_POLL_MS = 1_000;
 
 /** The `errorMessage` of the assistant message an interrupt ends a run with: the host's

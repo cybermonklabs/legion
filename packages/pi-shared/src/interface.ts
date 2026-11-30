@@ -34,23 +34,24 @@ export const LEGACY_LEGION_LOADED_KEY = Symbol.for("legion.pi-envoy.legion-loade
 export { LOCAL_ENVOY_NOTICE } from "./envoy-notice";
 
 /**
- * What the Envoy entry hands the Legion entry of a claim's task value (`taskValues`), for the
- * session `session`, the one whose relay it came on: `value`, a task value a task frame relayed
- * (`@legion/envoy-client/consumer-delivery`), or `epoch`, that session's relay beginning a new
- * epoch, after which a frame relayed while it was not subscribed is lost, so the taker reads its
- * claim's value from the daemon again.
+ * What the Envoy entry hands the Legion entry's taker of a claim's task value (`taskValues`), for
+ * the session `session`, the one whose relay it came on: `value`, a task value a task frame
+ * relayed (`@legion/envoy-client/relay-frame`), or `epoch`, that session's relay beginning a new
+ * epoch, after which a frame relayed while it was not subscribed is lost, so the taker is to read
+ * its claim's value from the daemon again.
  */
 export type EnvoyTaskSignal =
   | { readonly kind: "value"; readonly session: string; readonly value: RelayTaskValue }
   | { readonly kind: "epoch"; readonly session: string };
 
-/** The claims' task values the Envoy entry publishes and the Legion entry takes. */
+/** The claims' task values the Envoy entry publishes, for the Legion entry to take. */
 export interface EnvoyTaskValues {
   /**
-   * The Legion entry's taker of each signal (`src/task-values.ts`). One slot, as
-   * `roleClaim.regained` is: only the claim boot that establishes this process's Legion identity
-   * writes it, never an extension factory, so a `task` subagent's re-bound instance cannot
-   * replace the pane's taker. Undefined until a claim boot sets it; a signal then reaches nobody.
+   * The Legion entry's taker of each signal (`src/task-values.ts`), which no plugin of this
+   * release sets: the take is dispatch://INFRA-2811's. One slot, as `roleClaim.regained` is: only
+   * the claim boot that establishes this process's Legion identity is to write it, never an
+   * extension factory, so a `task` subagent's re-bound instance cannot replace the pane's taker.
+   * Undefined until a claim boot sets it; a signal then reaches nobody.
    */
   taker: ((signal: EnvoyTaskSignal) => void) | undefined;
 }
@@ -86,15 +87,16 @@ export interface EnvoyPluginInterface {
    */
   startupTurn: { readonly session: string; readonly sentAt: number | undefined } | undefined;
   /** The claims' task values: the Envoy entry publishes each one its relay hands over, and each
-   * new epoch of that relay; the Legion entry's claim takes them (`src/task-values.ts`). */
+   * new epoch of that relay, to the Legion entry's taker, if one is set (`src/task-values.ts`). */
   readonly taskValues: EnvoyTaskValues;
   /**
-   * The session whose task's turn is pending, undefined while none is. The Legion entry's take of
-   * a claim's task value (dispatch://INFRA-2811) sets it while it holds a value it will ask the
-   * daemon to take, until the task's turn starts or the take is refused or dropped. The Envoy
-   * entry reads it (`packages/pi-envoy/src/card-wake.ts`): while it names the Envoy entry's own
-   * live session, a card that finds the session idle starts no turn, and the wake for it waits, so
-   * neither a card nor the lane kept for the role is the turn the task's take goes into.
+   * The session whose task's turn is pending, undefined while none is. No plugin of this release
+   * sets it: the Legion entry's take of a claim's task value (dispatch://INFRA-2811) is to set it
+   * while it holds a value it will ask the daemon to take, until the task's turn starts or the take
+   * is refused or dropped. The Envoy entry reads it (`packages/pi-envoy/src/card-wake.ts`): while
+   * it names the Envoy entry's own live session, a card that finds the session idle starts no
+   * turn, and the wake for it waits, so neither a card nor the lane kept for the role is the turn
+   * the task's take goes into.
    */
   taskTurnPending: { readonly session: string } | undefined;
 }

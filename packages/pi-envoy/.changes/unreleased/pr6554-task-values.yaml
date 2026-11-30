@@ -5,9 +5,10 @@ body: |-
     holds an idle card without a turn while the interface's task-turn mark names the session, a
     mark no plugin of this release sets. The plugin interface between the two is version 8: install
     both plugins from the same release. A session on the listener's relay socket
-    (`ENVOY_INBOUND=listener`) gets its task values on the socket as one on NATS does, and each
-    reopen of the socket begins a new epoch. A message Oh My Pi drops before its turn begins is
-    logged as a warning.
+    (`ENVOY_INBOUND=listener`) is relayed no task value, since only an edge listener serves the
+    socket and an edge listener runs no task relay; each reopen of the socket begins a new epoch,
+    which the client's `answered` reports and the plugin passes on. A message Oh My Pi drops before
+    its turn begins is logged as a warning.
 time: 2026-11-30T19:11:41.000000000Z
 custom:
     Issue: pr6554

@@ -2,6 +2,8 @@ package core_test
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,9 +20,8 @@ import (
 // taskKey is one claim's key in the task bucket.
 const taskKey = "legion-example-infra-1-implementer"
 
-// taskBucketConfig is the bucket as the daemon creates it
-// (packages/daemon/internal/daemon/taskbucket.go): one revision of each key, kept on file, with no
-// TTL, on one copy, this server's replica count.
+// taskBucketConfig is the task bucket: one revision of each key, kept on file, with no TTL, on one
+// copy, this server's replica count.
 var taskBucketConfig = jetstream.KeyValueConfig{
 	Bucket: legiontasks.Bucket, History: 1, Storage: jetstream.FileStorage, Replicas: 1,
 }
@@ -253,4 +254,30 @@ func requireTaskUpdatesCaughtUp(t *testing.T, watcher jetstream.KeyWatcher) {
 func requireSubscribeRefused(t *testing.T, errs <-chan error, subject string) {
 	t.Helper()
 	requireRefused(t, errs, "Subscription", subject)
+}
+
+// requirePublishRefused waits up to 10 s for the server's permissions violation of a publish to
+// subject among errs.
+func requirePublishRefused(t *testing.T, errs <-chan error, subject string) {
+	t.Helper()
+	requireRefused(t, errs, "Publish", subject)
+}
+
+// requireRefused waits up to 10 s for the server's permissions violation of call to subject among
+// errs, call as the violation names it: `Publish` or `Subscription`.
+func requireRefused(t *testing.T, errs <-chan error, call, subject string) {
+	t.Helper()
+	want := call + ` to "` + subject + `"`
+	timeout := time.After(10 * time.Second)
+	for {
+		select {
+		case err := <-errs:
+			if errors.Is(err, natsgo.ErrPermissionViolation) && strings.Contains(err.Error(), want) {
+				return
+			}
+			t.Logf("another asynchronous error: %v", err)
+		case <-timeout:
+			t.Fatalf("the server reported no permissions violation naming %s", want)
+		}
+	}
 }

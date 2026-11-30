@@ -91,16 +91,15 @@ func newTaskRigAs(t *testing.T, url, machineID string, readInterval time.Duratio
 	})
 	return &taskRig{
 		relayRig: &relayRig{sessionConsumerRig: consumers, relays: relays, url: url},
-		tasks:    startTestTaskRelay(t, consumers, relays, taskTestInterval, readInterval, taskTestOpenWait),
+		tasks:    startTestTaskRelay(t, relays, taskTestInterval, readInterval, taskTestOpenWait),
 	}
 }
 
-// startTestTaskRelay starts the task relay of rig's listener beside relays, as main starts it,
-// with the interval, the scheduled read's interval and the lookup wait given, and stops it when
-// the test ends.
-func startTestTaskRelay(t *testing.T, rig *sessionConsumerRig, relays *sessionRelays, interval, readInterval, openWait time.Duration) *taskRelay {
+// startTestTaskRelay starts the task relay beside relays, as main starts it, with the interval,
+// the scheduled read's interval and the lookup wait given, and stops it when the test ends.
+func startTestTaskRelay(t *testing.T, relays *sessionRelays, interval, readInterval, openWait time.Duration) *taskRelay {
 	t.Helper()
-	tasks := startTaskRelay(rig.harness.client, relays, rig.harness.registry, rig.harness.config.logger, interval, readInterval, openWait)
+	tasks := startTaskRelay(relays, interval, readInterval, openWait)
 	t.Cleanup(tasks.stop)
 	return tasks
 }
@@ -112,9 +111,9 @@ func claimTaskRole(t *testing.T, rig *sessionConsumerRig, sessionID, role string
 	rig.post(t, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, sessionID, role))
 }
 
-// createTaskBucket creates the task bucket on the server url names as a Legion daemon creates it
-// (packages/daemon/internal/daemon/taskbucket.go: one revision a key, on file, no TTL), through a
-// connection of its own, and returns the JetStream context it was created through and its handle.
+// createTaskBucket creates the task bucket on the server url names, with one revision a key, on
+// file and with no TTL, through a connection of its own, and returns the JetStream context it was
+// created through and its handle.
 func createTaskBucket(t *testing.T, url string) (jetstream.JetStream, jetstream.KeyValue) {
 	t.Helper()
 	conn := testnats.Connect(t, url)
@@ -648,14 +647,15 @@ func relayedRecord(rig *taskRig, key string) (op string, held, relayed bool) {
 }
 
 // A finished claim's value is deleted, and the delete is relayed to the session holding the
-// claim's role. A Legion daemon then purges the delete marker once it is old enough
-// (packages/daemon's taskBucket.purgeMarkers), and a purge sends the watch nothing, so the relay
-// still holds the delete's record and what it relayed of it. Its watcher's scheduled whole read of
-// the bucket (taskRelayReadInterval, here a fifth of a second) finds no record of the key, and
-// both leave the relay's memory, while the record of a key the bucket still holds stays.
+// claim's role. The bucket keeps one revision a key, on file, with no TTL, so the delete marker
+// stays until the bucket's writer purges it once it is old, with the purge natsgrant.Daemon
+// grants, and a purge sends the watch nothing, so the relay still holds the delete's record and
+// what it relayed of it. Its watcher's scheduled whole read of the bucket (taskRelayReadInterval,
+// here a fifth of a second) finds no record of the key, and both leave the relay's memory, while
+// the record of a key the bucket still holds stays.
 //
-// The negative control is the watcher with no scheduled read (open without
-// kvwatch.WithScheduledRead): the delete's record then stays until a rewatch.
+// Without the scheduled read (kvwatch.WithScheduledRead), the delete's record would stay until a
+// rewatch, and the test would fail.
 func TestTaskRelayForgetsAPurgedDeleteAtItsScheduledRead(t *testing.T) {
 	t.Parallel()
 	rig := newTaskRigReading(t, 200*time.Millisecond)
@@ -677,7 +677,7 @@ func TestTaskRelayForgetsAPurgedDeleteAtItsScheduledRead(t *testing.T) {
 		return holds && relayed && op == legiontasks.OpDelete
 	})
 
-	// The daemon's purge of the marker: its key's subject, as purgeMarkers names it.
+	// The writer's purge of the marker, by its key's subject.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	stream, err := js.Stream(ctx, legiontasks.Stream)
@@ -747,10 +747,12 @@ func TestTaskRelayOnlyTheOwningListenerPublishes(t *testing.T) {
 	session.none(t, time.Second)
 }
 
-// listenerGrantWithoutTaskBucket is the publish grant a listener of machine machineID holds
-// (natsgrant.Listener) less the task bucket's reads (natsgrant.KVRead of legiontasks.Bucket): the
-// listener grant and the session consumers' calls, spelled here from the names that grant is built
-// from, as listenerGrantBeforeSessionConsumers spells the one before session consumers.
+// listenerGrantWithoutTaskBucket is a publish grant of a listener of machine machineID that gives
+// consumer delivery and holds none of the task bucket's reads: natsgrant.Listener less those reads
+// (natsgrant.KVRead of legiontasks.Bucket), less the listener state and last-seen buckets' calls
+// (natsgrant.ListenerState, natsgrant.LastSeen) and less the known-session bucket's purge. It is
+// spelled here from the names that grant is built from, as listenerGrantBeforeSessionConsumers
+// spells the one before session consumers.
 func listenerGrantWithoutTaskBucket(machineID string) []string {
 	durable := bus.ListenerDurable(machineID)
 	allow := []string{
@@ -815,7 +817,6 @@ func TestTaskRelayWithoutTheGrantKeepsServingAndLogsTheGrant(t *testing.T) {
 		})
 		listener.waitHealthy(t)
 		refusals := func() int { return countRecords(listener, taskRelayRefusedLine, refusedRecord) }
-		// The lookup waits out its JetStream wait, ten seconds, before it reads the refusal.
 		waitFor(t, "the task relay's ERROR naming "+refused, func() bool { return refusals() > 0 })
 
 		conn, err := testnats.ConnectSeed(t, grant.URL, seed)
@@ -866,7 +867,7 @@ func TestTaskRelayWithoutTheGrantKeepsServingAndLogsTheGrant(t *testing.T) {
 			defer cancel()
 			relays.stop(ctx)
 		})
-		startTestTaskRelay(t, rig, relays, interval, taskRelayReadInterval, 200*time.Millisecond)
+		startTestTaskRelay(t, relays, interval, taskRelayReadInterval, 200*time.Millisecond)
 		relays.setOwned(true)
 		refusals := func() int { return logRecords(rig.harness.logs.String(), taskRelayRefusedLine, refusedRecord) }
 		waitFor(t, "the task relay's first ERROR naming "+refused, func() bool { return refusals() > 0 })

@@ -30,11 +30,11 @@ const taskRelayInterval = 30 * time.Second
 // task relay's watcher reads the bucket whole again (kvwatch.WithScheduledRead): a minute, the
 // interval the role claim watcher reads its own bucket again at (internal/store's
 // roleClaimRepairInterval). The scheduled read is what takes a finished claim's record out of the
-// relay: a Legion daemon purges each delete marker of its claims once it is old enough
-// (packages/daemon's taskBucket.purgeMarkers), and a purge sends a watch nothing, so only a whole
-// read that no longer finds the key drops its record and what was relayed of it
-// (taskCache.CompleteRead). Without it the relay would hold one record for each claim that ever
-// had a task until a rewatch.
+// relay: the bucket keeps one revision of each key, on file, with no TTL, so a delete marker stays
+// until the bucket's writer purges it once it is old, with the purge natsgrant.Daemon grants, and a
+// purge sends a watch nothing, so only a whole read that no longer finds the key drops its record
+// and what was relayed of it (taskCache.CompleteRead). Without it the relay would hold one record
+// for each claim that ever had a task until a rewatch.
 const taskRelayReadInterval = time.Minute
 
 // taskRelayName labels the task relay's KV watcher and its lines (kvwatch.New).
@@ -176,25 +176,27 @@ type taskRelay struct {
 	refusalLogged bool
 }
 
-// startTaskRelay starts the task relay of the listener whose main bus connection is client, beside
-// relays, the relays of its session consumers, reading each role's holder from registry. It opens
-// nothing until the listener gives consumer delivery (sessionDelivery.consumerGrantHeld), and then
-// reads the bucket again every interval while it has no watch of it, each lookup waiting openWait;
-// once the watch is up, its watcher reads the bucket whole again readInterval after each whole
-// read that completed. It ties itself to client: a disconnect stops its copy following the bucket,
-// a reconnect watches the bucket again on the new connection in the background, and the
-// connection's drain ends its watcher (end). An edge listener (relays' edge grant set) gets nil, a
-// relay that does not run, whose stop does nothing: its grant holds none of the bucket's reads
-// (natsgrant.Edge), so it asks the server for none of them.
-func startTaskRelay(client *bus.Client, relays *sessionRelays, registry *store.Registry, logger *logging.Logger, interval, readInterval, openWait time.Duration) *taskRelay {
+// startTaskRelay starts the task relay of the listener beside relays, the relays of its session
+// consumers, on the main bus connection of their configuration (relays.cfg.client), reading each
+// role's holder from its registry. It opens nothing until the listener gives consumer delivery
+// (sessionDelivery.consumerGrantHeld), and then reads the bucket again every interval while it has
+// no watch of it, each lookup waiting openWait; once the watch is up, its watcher reads the bucket
+// whole again readInterval after each whole read that completed. It ties itself to that
+// connection: a disconnect stops its copy following the bucket, a reconnect watches the bucket
+// again on the new connection in the background, and the connection's drain ends its watcher
+// (end). An edge listener (relays' edge grant set) gets nil, a relay that does not run, whose stop
+// does nothing: its grant holds none of the bucket's reads (natsgrant.Edge), so it asks the server
+// for none of them.
+func startTaskRelay(relays *sessionRelays, interval, readInterval, openWait time.Duration) *taskRelay {
 	if relays.cfg.edge != nil {
 		return nil
 	}
+	client := relays.cfg.client
 	r := &taskRelay{
 		client:       client,
 		relays:       relays,
-		registry:     registry,
-		logger:       logger,
+		registry:     relays.cfg.registry,
+		logger:       relays.cfg.logger,
 		interval:     interval,
 		readInterval: readInterval,
 		openWait:     openWait,

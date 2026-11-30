@@ -165,12 +165,13 @@ func sessionConsumerCalls() []string {
 
 // Listener is the grant envoy-listener needs as machine machineID: the listener grant
 // (listenerGrant), then the session consumers' calls (sessionConsumerCalls) and the reads of the
-// Legion daemons' task bucket (KVRead of legiontasks.Bucket), which only this set and ListenerHost
-// hold. A hub that renders this set for its own listener gives that listener consumer delivery and
-// the task relay; a listener connecting as a host or Dispatch user has neither, and has no session
-// of its own registered at all: every registration it cannot give a consumer is refused by name
-// and writes nothing. It keeps the listener grant's deny of Dispatch's lane and GitHub's lane: the
-// listener that receives GitHub's webhook takes WebhookListener instead.
+// Legion daemons' task bucket (KVRead of legiontasks.Bucket), which only this set and the sets
+// built on it hold: ListenerHost, WebhookListener and WebhookListenerHost hold both, and Edge the
+// calls alone. A hub that renders this set for its own listener gives that listener consumer
+// delivery and the task relay; a listener connecting as a host or Dispatch user has neither, and
+// has no session of its own registered at all: every registration it cannot give a consumer is
+// refused by name and writes nothing. It keeps the listener grant's deny of Dispatch's lane and
+// GitHub's lane: the listener that receives GitHub's webhook takes WebhookListener instead.
 //
 // The task relay (cmd/listener's taskRelay) opens and watches the task bucket but never creates or
 // writes it: the reads are the bucket's stream info (the open, and the epoch it reads, the stream's
@@ -793,8 +794,11 @@ func ServiceMachineID(id string) bool {
 // grant reaches every project's keys and its stream's whole purge: a daemon writes, deletes and
 // purges only its own project's keys (legiontasks.OwnedBy).
 func Daemon() Permissions {
+	tasks := KVWrite(legiontasks.Bucket)
+	keys := slices.Index(tasks, kvSubjects+legiontasks.Bucket+".>")
+	tasks = slices.Insert(tasks, keys+1, jsAPI+"STREAM.PURGE."+legiontasks.Stream)
 	return Permissions{
-		Publish: []string{
+		Publish: append([]string{
 			jsAPI + "STREAM.INFO." + bus.Stream,
 			jsAPI + "STREAM.MSG.GET." + bus.Stream,
 			jsAPI + "CONSUMER.INFO." + bus.Stream + ".>",
@@ -802,17 +806,7 @@ func Daemon() Permissions {
 			jsAPI + "CONSUMER.MSG.NEXT." + bus.Stream + ".>",
 			jsAck + bus.Stream + ".>",
 			jsAPI + "INFO",
-			jsAPI + "STREAM.INFO." + legiontasks.Stream,
-			jsAPI + "STREAM.CREATE." + legiontasks.Stream,
-			jsAPI + "STREAM.UPDATE." + legiontasks.Stream,
-			jsAPI + "DIRECT.GET." + legiontasks.Stream + ".>",
-			jsAPI + "STREAM.MSG.GET." + legiontasks.Stream,
-			kvSubjects + legiontasks.Bucket + ".>",
-			jsAPI + "STREAM.PURGE." + legiontasks.Stream,
-			jsAPI + "CONSUMER.CREATE." + legiontasks.Stream + ".>",
-			jsAPI + "CONSUMER.DELETE." + legiontasks.Stream + ".>",
-			jsFlow + legiontasks.Stream + ".>",
-		},
+		}, tasks...),
 		Subscribe: []string{
 			bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">",
 			inboxes,

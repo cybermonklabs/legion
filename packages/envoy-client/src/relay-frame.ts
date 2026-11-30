@@ -68,9 +68,11 @@ export type RelayTaskValue =
 
 type DecodedTaskFrame = { readonly value: RelayTaskValue } | { readonly error: string };
 
-// A put's data, exactly as the daemon writes it (`legiontasks.Value.Encode`) and its decode reads
-// it: one object holding the one member `task`, a positive integer with no sign, fraction or
-// exponent, and JSON's insignificant whitespace around each token.
+// A put's data as the daemon writes it (`legiontasks.Value.Encode`), with JSON's insignificant
+// whitespace around each token: one object holding the one member `task`, a positive integer with
+// no sign, fraction or exponent. It is narrower than `legiontasks.Decode` on two points: the member
+// name must be written `"task"`, with no escape, and the number must be a safe integer
+// (`positiveInteger`), where `Decode` takes any uint64.
 const TASK_VALUE =
   /^[ \t\r\n]*\{[ \t\r\n]*"task"[ \t\r\n]*:[ \t\r\n]*([1-9][0-9]*)[ \t\r\n]*\}[ \t\r\n]*$/;
 

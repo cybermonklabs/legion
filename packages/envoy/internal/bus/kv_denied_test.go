@@ -335,9 +335,9 @@ func TestAStreamEnsureTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 // An open of an existing bucket (OpenKeyValue, a rebuild's and the listener's task relay's) whose
 // lookup the server refuses under the connection's grant ends with that refusal, naming the
 // subject refused, as a start's lookup does (TestADeniedBucketLookupIsNotSentAgain): the server
-// answers the refused STREAM.INFO with nothing, so before the open read the connection's record
-// it ended in a bare "nats: timeout", and the task relay could not say which subject the
-// listener's grant is missing.
+// answers the refused STREAM.INFO with nothing, and the open reads the refusal from the
+// connection's record. The test pins that an open names the refused subject, which the task relay
+// logs as the subject the listener's grant is missing.
 func TestADeniedBucketOpenNamesTheRefusedSubject(t *testing.T) {
 	const bucket = "envoy_denied_open"
 	seed, public := testnats.User(t)

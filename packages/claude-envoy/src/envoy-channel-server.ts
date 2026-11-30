@@ -478,19 +478,19 @@ export interface ChannelSessionOptions {
    */
   readonly pluginName: string
   /**
-   * Where the claim's task values go (`ChannelTaskValues`): a Legion pane's claim, which hands
-   * them to the bridge. A session that serves no Legion claim leaves it out, and a task frame
-   * reaching it is dropped.
+   * Where the claim's task values go (`ChannelTaskValues`). No caller of this release sets it:
+   * the Legion pane's claim that takes them is dispatch://INFRA-2811's. Left out, a task frame
+   * reaching the session is dropped.
    */
   readonly taskValues?: ChannelTaskValues
 }
 
 /**
- * What the session's relay tells a Legion pane's claim of its task value (dispatch://INFRA-2811):
- * each value a task frame relays (`relayed`, the relay's `onTaskValue`), and the relay beginning a
- * new epoch (`epoch`, the first registration answer of each), after which a frame the listener
- * relayed while the session was not subscribed is lost, so the claim reads its value from the
- * daemon instead.
+ * What the session's relay tells the taker of a claim's task value, if one is set
+ * (dispatch://INFRA-2811): each value a task frame relays (`relayed`, the relay's `onTaskValue`),
+ * and the relay beginning a new epoch (`epoch`, the first registration answer of each), after
+ * which a frame the listener relayed while the session was not subscribed is lost, so the taker is
+ * to read its claim's value again.
  */
 export interface ChannelTaskValues {
   readonly relayed: (value: RelayTaskValue) => void
@@ -1244,8 +1244,9 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           )
         },
         // A claim's task value, which the listener relays to the session holding the claim's
-        // role: a Legion pane's claim hands it to the bridge. A relay this session has closed, or
-        // one draining in while the session shuts down, hands over nothing.
+        // role: handed to the session's task values, if any were given (`taskValues`). A relay
+        // this session has closed, or one draining in while the session shuts down, hands over
+        // nothing.
         onTaskValue: (value) => {
           if (shuttingDown || relay !== owner) return
           options.taskValues?.relayed(value)
@@ -1404,8 +1405,8 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    *
    * The first answer of each epoch of the relay (its first subscription, a NATS reconnect) tells
    * the session's task values that the relay began again: a task frame the listener relayed while
-   * the session was not subscribed is lost, so a Legion pane's claim reads its value from the
-   * daemon. It goes once the listener has answered, which is when it relays to this session's
+   * the session was not subscribed is lost, so their taker, if one is set, is to read its claim's
+   * value again. It goes once the listener has answered, which is when it relays to this session's
    * subject again.
    */
   const takeDeliveryAnswer = (sessionID: string, asked: Relay, result: SubscribeResult): void => {

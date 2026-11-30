@@ -1818,7 +1818,7 @@ func runListener(credentialWait time.Duration) {
 	// relays the session's consumer. It opens the bucket only once this listener gives consumer
 	// delivery, and nothing it meets ends the start or reaches the self-health monitor (taskRelay).
 	// An edge listener, whose grant holds none of the bucket's reads, runs none (tasks nil).
-	tasks := startTaskRelay(client, relays, registry, logger, taskRelayInterval, taskRelayReadInterval, bus.RequestTimeout)
+	tasks := startTaskRelay(relays, taskRelayInterval, taskRelayReadInterval, bus.RequestTimeout)
 	// The parts a shutdown ends, gathered once: every end of a start that serves /v1 passes them
 	// to shutdownListener.
 	parts := listenerParts{

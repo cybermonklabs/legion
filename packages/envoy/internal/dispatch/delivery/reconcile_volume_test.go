@@ -386,8 +386,7 @@ func searchNode(number int, merged string) map[string]any {
 // by a race between its read and write loops: the read's own error directly under the client's
 // *url.Error, or that error wrapped first as "readLoopPeekFailLocked: %w". *url.Error's own
 // Timeout asks only the error it directly wraps, so a rule that stops at the *url.Error misses
-// the second shape, and the page is then not asked again. A probe of 400 timed-out reads through
-// the Legion Claude Code bridge's client met the second shape 1 to 2 times.
+// the second shape, and the page is then not asked again.
 func TestAGitHubPageReadThatTimedOutIsAskedAgainInEitherShape(t *testing.T) {
 	read := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ETIMEDOUT)}
 	for _, tc := range []struct {
