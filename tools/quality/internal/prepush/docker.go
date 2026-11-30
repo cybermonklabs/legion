@@ -48,12 +48,9 @@ func DockerMain(args []string, stdout, stderr io.Writer) int {
 	ctx := context.Background()
 	refuse := func(err error) int {
 		fmt.Fprintln(stderr, "quality docker:", err)
-		if path := os.Getenv(run.IncompleteFile); path != "" {
-			if f, ferr := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o644); ferr == nil {
-				fmt.Fprintf(f, "docker %s: %v\n", strings.Join(args, " "), err)
-				f.Close()
-			}
-		}
+		why := fmt.Sprintf("docker %s: %v", strings.Join(args, " "), err)
+		appendLine(os.Getenv(run.IncompleteFile), why)
+		appendLine(os.Getenv(run.RunIncompleteFile), os.Getenv("GITHUB_JOB")+"\t"+why)
 		return 125
 	}
 	cache := fetch.Cache{Dir: os.Getenv("QUALITY_PREPUSH_TOOL_CACHE")}
@@ -162,7 +159,11 @@ func planDockerRun(ctx context.Context, args []string, resolve imageResolver, pi
 				return p, err
 			}
 			parts := strings.Split(v, ":")
-			if len(parts) < 2 || len(parts) > 3 || !filepath.IsAbs(parts[0]) || !filepath.IsAbs(parts[1]) {
+			if len(parts) == 3 {
+				// ro, or another option: a bind this command cannot make as Docker does.
+				return p, fmt.Errorf("docker run -v %s holds the option %s, which this command does not apply", v, parts[2])
+			}
+			if len(parts) != 2 || !filepath.IsAbs(parts[0]) || !filepath.IsAbs(parts[1]) {
 				return p, fmt.Errorf("docker run -v %s binds no absolute host path to an absolute container path", v)
 			}
 			mounts = append(mounts, mount{src: filepath.Clean(parts[0]), dst: filepath.Clean(parts[1])})
@@ -183,7 +184,6 @@ func planDockerRun(ctx context.Context, args []string, resolve imageResolver, pi
 					m.src = val
 				case "dst", "destination", "target":
 					m.dst = val
-				case "readonly", "ro":
 				default:
 					return p, fmt.Errorf("docker run --mount %s holds %s, which this command does not read", v, k)
 				}

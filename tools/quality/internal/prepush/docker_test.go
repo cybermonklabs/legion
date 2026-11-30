@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/tools/quality/internal/fetch"
 	"github.com/sjawhar/legion/tools/quality/internal/proc"
+	"github.com/sjawhar/legion/tools/quality/internal/run"
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
 
@@ -97,6 +98,10 @@ func TestNoDockerDaemonRequired(t *testing.T) {
 		{"run", "--rm", "ghcr.io/x/y@sha256:" + strings.Repeat("0", 64)},
 		{"run", "--privileged", actionlintImage},
 		{"run", "-v", "relative:/repo", actionlintImage},
+		// A read-only bind, which the shim cannot make read-only.
+		{"run", "-v", ws + ":/repo:ro", actionlintImage},
+		{"run", "--mount", "type=bind,src=" + ws + ",dst=/repo,readonly", actionlintImage},
+		{"run", "--mount", "type=bind,src=" + ws + ",dst=/repo,ro", actionlintImage},
 	} {
 		if _, err := planDockerRun(context.Background(), bad, fakeImage(rootfs), pinned, env); err == nil {
 			t.Errorf("docker %v is accepted", bad)
@@ -215,6 +220,25 @@ func TestGlibcLoaderReadsTheImagesLibraries(t *testing.T) {
 	for _, want := range []string{"--inhibit-cache", filepath.Join(rootfs, "lib/x86_64-linux-gnu"), filepath.Join(rootfs, "usr/lib/x86_64-linux-gnu")} {
 		if !strings.Contains(argv, want) {
 			t.Errorf("the loader's arguments %q hold no %q", argv, want)
+		}
+	}
+}
+
+// A refusal of the shim is written to the run's file too, under the step's job: work a harness
+// runs in the background is joined by the harness's completion, which reads no file of the step
+// that ran it, so only the run's file makes that work incomplete rather than failed.
+func TestDockerRefusalReachesTheRunsFile(t *testing.T) {
+	dir := t.TempDir()
+	step, runFile := filepath.Join(dir, "step"), filepath.Join(dir, "run")
+	cmd := exec.Command(os.Args[0], "pull", actionlintImage)
+	cmd.Env = append(os.Environ(), "QUALITY_DOCKER_SHIM=1", run.IncompleteFile+"="+step, run.RunIncompleteFile+"="+runFile, "GITHUB_JOB=lint")
+	if err := cmd.Run(); err == nil {
+		t.Fatal("docker pull is accepted")
+	}
+	for path, prefix := range map[string]string{step: "docker pull", runFile: "lint\t"} {
+		raw, err := os.ReadFile(path)
+		if err != nil || !strings.HasPrefix(string(raw), prefix) {
+			t.Errorf("%s holds %q, %v; want a line that starts %q", path, raw, err, prefix)
 		}
 	}
 }
