@@ -604,30 +604,18 @@ quint_row() {
 YAML
 }
 
-# quint_pins <root> <row> ...: prints the named row versions in argument order.
-quint_pins() {
-  python3 -B -c '
-import runpy
-import sys
-
-versions = runpy.run_path(sys.argv[1])["ROW_VERSIONS"]
-print(*(versions[name] for name in sys.argv[2:]))
-' "$1/$model_tools/quint_bundles.py" "${@:2}"
-}
-
-# quint_fixture <name> [Quint version]: a tree with the five rows for quint_bundles.py's ROW_VERSIONS.
+# quint_fixture <name> [arm64 Quint version] [evaluator version] [Apalache pin] [base Quint version].
 quint_fixture() {
-  local root versions quint quint_aarch64 evaluator evaluator_aarch64 apalache
+  local root
   root=$(fixture "$1")
-  mkdir -p "$root/$model_tools"
-  ln -s "$script_dir/../../$model_tools/quint_bundles.py" "$root/$model_tools/quint_bundles.py"
-  versions=$(quint_pins "$root" quint quint-aarch64 quint-evaluator quint-evaluator-aarch64 apalache)
-  read -r quint quint_aarch64 evaluator evaluator_aarch64 apalache <<<"$versions"
-  quint_row "$root" quint "${2:-$quint}" "$TOOL"
-  quint_row "$root" quint-aarch64 "${2:-$quint_aarch64}" "$MISE"
-  quint_row "$root" quint-evaluator "$evaluator" "$JJ"
-  quint_row "$root" quint-evaluator-aarch64 "$evaluator_aarch64" "$BUN"
-  quint_row "$root" apalache "$apalache" "$SOLO"
+  ln -s "$script_dir/ci-tools.sh" "$root/.github/scripts/ci-tools.sh"
+  quint_row "$root" quint "${5-0.35.0}" "$TOOL"
+  printf '    pairing_read_from: 0.35.0\n    evaluator_version: 0.8.0\n    apalache_version: %s\n' "${4-0.62.4}" >> "$root/.github/ci-tools.yaml"
+  quint_row "$root" quint-aarch64 "${2:-0.35.0}" "$MISE"
+  printf '    pairing_read_from: 0.35.0\n    evaluator_version: 0.8.0\n    apalache_version: 0.62.4\n' >> "$root/.github/ci-tools.yaml"
+  quint_row "$root" quint-evaluator "${3:-0.8.0}" "$JJ"
+  quint_row "$root" quint-evaluator-aarch64 0.8.0 "$BUN"
+  quint_row "$root" apalache 0.62.4 "$SOLO"
   printf '%s\n' "$root"
 }
 
@@ -637,12 +625,41 @@ run_gate "$root"
 check "passes with the matching Quint bundle" "$(is "$status" 0)"
 
 echo "case: rule 2 — the Quint version disagrees with the release pairing"
+root=$(quint_fixture pin-quint-alone 999.0.0 0.8.0 0.62.4 999.0.0)
+run_gate "$root"
+check "refuses the Quint version change with both architectures at the same release" "$(is "$status" 1)"
+check "names the Quint row and the pairing field" \
+  "$(contains "$out" "the quint row's version is '999\\.0\\.0', but its pairing_read_from pins 0\\.35\\.0")"
+
+echo "case: rule 2 — a newline in the base Quint version"
+root=$(quint_fixture pin-quint-newline 0.35.0 0.8.0 0.62.4 '"0.35.0\n0.36.0"')
+run_gate "$root"
+check "refuses the malformed Quint version" "$(is "$status" 1)"
+check "prints the release version diagnostic" \
+  "$(contains "$out" "the quint row's version must be a release version")"
+check "reports the gate's refusal instead of a traceback" \
+  "$(contains "$out" '^::error::[0-9][0-9]* problem(s) between \.github/ci-tools\.yaml and the tools CI installs$')"
+
+echo "case: rule 2 — the Quint arm64 version disagrees with the base row"
 root=$(quint_fixture pin-quint-version 999.0.0)
 run_gate "$root"
 check "refuses the Quint version change" "$(is "$status" 1)"
-quint_expected=$(quint_pins "$root" quint)
-check "names the quint row and the pairing file" \
-  "$(grep -Fq -- "the quint row's version is '999.0.0', but $model_tools/quint_bundles.py pins $quint_expected" <<<"$out" && echo true || echo false)"
+check "names the mismatched Quint versions" \
+  "$(grep -Fq -- "the quint-aarch64 row's version is '999.0.0', but the quint row pins 0.35.0" <<<"$out" && echo true || echo false)"
+
+echo "case: rule 2 — the evaluator version disagrees with Quint's release pairing"
+root=$(quint_fixture pin-evaluator-version 0.35.0 999.0.0)
+run_gate "$root"
+check "refuses the evaluator version change" "$(is "$status" 1)"
+check "names the evaluator row and pin field" \
+  "$(grep -Fq -- "the quint-evaluator row's version is '999.0.0', but the quint row's evaluator_version pins 0.8.0" <<<"$out" && echo true || echo false)"
+
+echo "case: rule 2 — a Quint row lacks a pairing field"
+root=$(quint_fixture pin-apalache-missing 0.35.0 0.8.0 '""')
+run_gate "$root"
+check "refuses the empty pin" "$(is "$status" 1)"
+check "names the Apalache pin field" \
+  "$(contains "$out" "the quint row's apalache_version must be a release version")"
 
 # installer_fixture <name> <uname -s result>: a minimal tree that must never try to fetch.
 installer_fixture() {

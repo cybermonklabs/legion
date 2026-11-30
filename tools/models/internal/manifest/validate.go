@@ -1,0 +1,666 @@
+package manifest
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+const ident = `[A-Za-z_][A-Za-z0-9_]*`
+
+var (
+	modelIDPattern = fullMatch(`[a-z][a-z0-9]*(-[a-z0-9]+)*`)
+	seedPattern    = fullMatch(`[0-9]+|0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+`)
+	identPattern   = fullMatch(ident)
+	integerPattern = fullMatch(`[1-9][0-9]*`)
+	ownerPattern   = fullMatch(`[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*`)
+	binaryPattern  = fullMatch(`[A-Za-z0-9_-][A-Za-z0-9_.-]*`)
+	fuzzPattern    = fullMatch(`Fuzz` + ident + `|Fuzz`)
+	tagPattern     = fullMatch(`[A-Za-z0-9_.]+`)
+	theoremPattern = fullMatch(ident + `(?:\.` + ident + `)*`)
+)
+
+var theorem = regexp.MustCompile(`(?m)^\s*(?:private\s+)?theorem\s+([^\s\[({:]+)`)
+var quintComments = regexp.MustCompile(`//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"`)
+var quintTokens = regexp.MustCompile(ident + `(?:::` + ident + `)*|[{}]`)
+
+type validator struct {
+	prefix, root, git string
+	record            func(string)
+}
+
+func (v validator) error(field, reason string) *Error {
+	if field != "" {
+		field += ": "
+	} else if prefix, ok := strings.CutSuffix(v.prefix, "."); ok {
+		return &Error{prefix + ": " + reason}
+	}
+	return &Error{v.prefix + field + reason}
+}
+
+func (v validator) fields(value any, field, required, optional string) (object, error) {
+	o, ok := value.(object)
+	if !ok {
+		return o, v.error(field, "expected an object")
+	}
+	if field != "" {
+		field += "."
+	}
+	for _, key := range strings.Fields(required) {
+		if !o.has(key) {
+			return o, v.error(field+key, "required")
+		}
+	}
+	allowed := strings.Fields(required + " " + optional)
+	for _, key := range o.keys {
+		if !slices.Contains(allowed, key) {
+			return o, v.error(field+key, "unknown field")
+		}
+	}
+	return o, nil
+}
+
+func (v validator) array(o object, key, field string) ([]any, error) {
+	a, ok := o.get(key).([]any)
+	if !ok {
+		return nil, v.error(field, "expected an array")
+	}
+	return a, nil
+}
+
+func (v validator) optionalArray(o object, key, field string) ([]any, error) {
+	if !o.has(key) {
+		return nil, nil
+	}
+	return v.array(o, key, field)
+}
+
+func (v validator) unique(value any, seen set, field string, namePattern pattern) error {
+	if !nonempty(value) {
+		return v.error(field, "expected a non-empty string")
+	}
+	if namePattern.regexp != nil && !namePattern.matches(value) {
+		return v.error(field, "expected "+namePattern.raw)
+	}
+	s := value.(string)
+	if seen[s] {
+		return v.error(field, "duplicate name")
+	}
+	seen[s] = true
+	return nil
+}
+
+func nonempty(value any) bool {
+	s, ok := value.(string)
+	return ok && strings.TrimSpace(s) != "" && !strings.ContainsAny(s, "\x00\r\n")
+}
+
+func positive(value any) bool {
+	n, ok := value.(json.Number)
+	return ok && integerPattern.matches(string(n))
+}
+
+func relative(value any) bool {
+	s, ok := value.(string)
+	return ok && s != "" && !filepath.IsAbs(s) && !strings.ContainsAny(s, "\x00\n\r") && !slices.Contains(strings.Split(s, "/"), "..")
+}
+
+// resolve follows symlinks even when their target or a suffix does not yet exist.
+func resolve(path string, links int) (string, error) {
+	if links > 255 {
+		return "", fmt.Errorf("too many symlinks resolving %s", path)
+	}
+	parent := filepath.Dir(path)
+	if parent == path {
+		return path, nil
+	}
+	base, err := resolve(parent, links)
+	if err != nil {
+		return "", err
+	}
+	path = filepath.Join(base, filepath.Base(path))
+	target, err := os.Readlink(path)
+	if err != nil {
+		return path, nil
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(base, target)
+	}
+	return resolve(target, links+1)
+}
+
+func (v validator) recordPath(full string) {
+	if v.record != nil {
+		if rel, err := filepath.Rel(v.root, full); err == nil {
+			v.record(rel)
+		}
+	}
+}
+
+func (v validator) path(value any, field, parent, kind string) (string, error) {
+	if !relative(value) {
+		return "", v.error(field, "expected a relative path without ..")
+	}
+	if parent == "" {
+		parent = v.root
+	}
+	name := value.(string)
+	full := filepath.Join(parent, name)
+	v.recordPath(full)
+	resolved, err := resolve(full, 0)
+	if err != nil {
+		return "", v.error(field, err.Error())
+	}
+	if !within(parent, resolved) {
+		return "", v.error(field, "path leaves its directory")
+	}
+	if !fileKind(full, kind) {
+		return "", v.error(field, kind+" does not exist: "+name)
+	}
+	return resolved, nil
+}
+
+func within(parent, path string) bool {
+	rel, err := filepath.Rel(parent, path)
+	return err == nil && filepath.IsLocal(rel)
+}
+
+func readSource(path string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if utf8.Valid(data) {
+		return data, nil
+	}
+	for i := 0; i < len(data); {
+		r, n := utf8.DecodeRune(data[i:])
+		if r == utf8.RuneError && n == 1 {
+			return nil, utf8Error(data[i:], i)
+		}
+		i += n
+	}
+	return data, nil
+}
+
+// utf8Error reports the undecodable span the same way as Python's UTF-8 decoder.
+func utf8Error(data []byte, start int) error {
+	first := data[0]
+	if first < 0xc2 || first > 0xf4 {
+		return fmt.Errorf("'utf-8' codec can't decode byte 0x%02x in position %d: invalid start byte", first, start)
+	}
+	size := 2
+	switch {
+	case first >= 0xf0:
+		size = 4
+	case first >= 0xe0:
+		size = 3
+	}
+	n, reason := 1, "unexpected end of data"
+	for n < len(data) && n < size {
+		next := data[n]
+		if next < 0x80 || next > 0xbf || n == 1 && (first == 0xe0 && next < 0xa0 ||
+			first == 0xed && next >= 0xa0 || first == 0xf0 && next < 0x90 || first == 0xf4 && next >= 0x90) {
+			reason = "invalid continuation byte"
+			break
+		}
+		n++
+	}
+	if n == 1 {
+		return fmt.Errorf("'utf-8' codec can't decode byte 0x%02x in position %d: %s", first, start, reason)
+	}
+	return fmt.Errorf("'utf-8' codec can't decode bytes in position %d-%d: %s", start, start+n-1, reason)
+}
+
+func product(path string) string {
+	parts := strings.Split(path, "/")
+	if len(parts) >= 2 && parts[0] == "packages" {
+		return parts[1]
+	}
+	return ""
+}
+
+func quintEntry(config, bounds object) (main, module any) {
+	main, module = config.get("main"), config.get("module")
+	if bounds.has("main") {
+		main = bounds.get("main")
+	}
+	if bounds.has("module") {
+		module = bounds.get("module")
+	}
+	return main, module
+}
+
+func (v validator) quintMain(config, bounds object, field, dir string) (map[string]string, error) {
+	main, module := quintEntry(config, bounds)
+	path, err := v.path(main, field+".main", dir, "file")
+	if err != nil {
+		return nil, err
+	}
+	if !identPattern.matches(module) {
+		return nil, v.error(field+".module", "expected a Quint module name")
+	}
+	source, err := readSource(path)
+	if err != nil {
+		return nil, v.error(field+".main", err.Error())
+	}
+	// This is an offline declaration read, not a substitute for Quint's parser or typechecker.
+	tokens := quintTokens.FindAllString(quintComments.ReplaceAllString(string(source), " "), -1)
+	scope := 0
+	var defs map[string]string
+	for i, token := range tokens {
+		switch {
+		case scope == 0 && token == "module" && i+2 < len(tokens) && tokens[i+1] == module && tokens[i+2] == "{":
+			defs = make(map[string]string)
+		case token == "{":
+			scope++
+		case token == "}":
+			scope--
+			if defs != nil && scope == 0 {
+				return defs, nil
+			}
+		case defs != nil && scope == 1 && i+1 < len(tokens):
+			switch token {
+			case "val", "def", "invariant", "observation", "temporal":
+				if name := tokens[i+1]; name != "{" && name != "}" {
+					defs[name] = token
+				}
+			}
+		}
+	}
+	if defs == nil {
+		return nil, v.error(field+".module", fmt.Sprintf("%s is not declared in %s", module, filepath.Base(main.(string))))
+	}
+	return defs, nil
+}
+
+func (v validator) model(ctx context.Context, m object) error {
+	if _, err := v.fields(m, "", "id kind protocol owner dir code properties faults depths inputs", "quint lean go_tests"); err != nil {
+		return err
+	}
+	if !nonempty(m.get("protocol")) {
+		return v.error("protocol", "expected a non-empty string")
+	}
+	if !ownerPattern.matches(m.get("owner")) {
+		return v.error("owner", "expected a Dispatch issue key")
+	}
+	kind := m.text("kind")
+	other := "quint"
+	switch kind {
+	case "quint":
+		other = "lean"
+	case "lean":
+	default:
+		return v.error("kind", "expected quint or lean")
+	}
+	if m.has(other) {
+		return v.error(other, "not a field of a "+kind+" model")
+	}
+	dir, err := v.path(m.get("dir"), "dir", "", "directory")
+	if err != nil {
+		return err
+	}
+	readme := filepath.Join(dir, "README.md")
+	v.recordPath(readme)
+	if info, err := os.Lstat(readme); err != nil || !info.Mode().IsRegular() {
+		return v.error("dir", "the model directory holds no regular README.md")
+	}
+	if err := v.code(m, dir); err != nil {
+		return err
+	}
+	config, defs, err := v.config(m, kind, dir)
+	if err != nil {
+		return err
+	}
+	goNames, fuzz, err := v.goTests(m, kind)
+	if err != nil {
+		return err
+	}
+	props, temporal, err := v.properties(m, kind, defs, goNames)
+	if err != nil {
+		return err
+	}
+	faults, exhaustiveFaults, err := v.faults(ctx, m, props)
+	if err != nil {
+		return err
+	}
+	facts := modelFacts{dir: dir, kind: kind, config: config, fuzz: fuzz, props: props, temporal: temporal, faults: faults, exhaustiveFaults: exhaustiveFaults}
+	if err := v.depths(m.get("depths"), facts); err != nil {
+		return err
+	}
+	if err := v.inputs(m, kind); err != nil {
+		return err
+	}
+	return v.budget(m.obj("depths").obj("deep"), facts)
+}
+
+func (v validator) code(m object, dir string) error {
+	location, _ := filepath.Rel(v.root, dir)
+	owner := product(location)
+	products := make(set)
+	paths, err := v.array(m, "code", "code")
+	if err != nil {
+		return err
+	}
+	for i, path := range paths {
+		field := fmt.Sprintf("code[%d]", i)
+		resolved, err := v.path(path, field, "", "path")
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(v.root, resolved)
+		p := product(rel)
+		if owner != "" && owner != p {
+			return v.error(field, "code must be under packages/"+owner+"/")
+		}
+		if p != "" {
+			products[p] = true
+		}
+	}
+	if len(products) > 1 && location != "tests/models/"+m.text("id") {
+		return v.error("dir", "cross-product models must be under tests/models/"+m.text("id"))
+	}
+	return nil
+}
+
+func (v validator) config(m object, kind, dir string) (object, map[string]string, error) {
+	if kind == "quint" {
+		c, err := v.fields(m.get(kind), kind, "main module tests", "")
+		if err != nil {
+			return c, nil, err
+		}
+		defs, err := v.quintMain(c, object{}, kind, dir)
+		if err != nil {
+			return c, nil, err
+		}
+		tests, err := v.array(c, "tests", "quint.tests")
+		if err != nil {
+			return c, nil, err
+		}
+		for i, path := range tests {
+			if _, err := v.path(path, fmt.Sprintf("quint.tests[%d]", i), dir, "file"); err != nil {
+				return c, nil, err
+			}
+		}
+		return c, defs, nil
+	}
+	c, err := v.fields(m.get(kind), kind, "exe proofs axioms_script exe_env", "")
+	if err != nil {
+		return c, nil, err
+	}
+	if !binaryPattern.matches(c.get("exe")) {
+		return c, nil, v.error("lean.exe", "expected a binary name")
+	}
+	proofs, err := v.path(c.get("proofs"), "lean.proofs", dir, "file")
+	if err != nil {
+		return c, nil, err
+	}
+	source, err := readSource(proofs)
+	if err != nil {
+		return c, nil, v.error("lean.proofs", err.Error())
+	}
+	defs := make(map[string]string)
+	for _, match := range theorem.FindAllSubmatch(source, -1) {
+		defs[string(match[1])] = "theorem"
+	}
+	if _, err := v.path(c.get("axioms_script"), "lean.axioms_script", "", "file"); err != nil {
+		return c, nil, err
+	}
+	if !identPattern.matches(c.get("exe_env")) {
+		return c, nil, v.error("lean.exe_env", "expected an environment variable name")
+	}
+	return c, defs, nil
+}
+
+func (v validator) goTests(m object, kind string) (set, int, error) {
+	names := make(set)
+	fuzz := 0
+	tests, err := v.optionalArray(m, "go_tests", "go_tests")
+	if err != nil {
+		return nil, 0, err
+	}
+	for i, item := range tests {
+		field := fmt.Sprintf("go_tests[%d]", i)
+		test, err := v.fields(item, field, "name module package run", "fuzz tags")
+		if err != nil {
+			return nil, 0, err
+		}
+		if err := v.unique(test.get("name"), names, field+".name", pattern{}); err != nil {
+			return nil, 0, err
+		}
+		module, err := v.path(test.get("module"), field+".module", "", "directory")
+		if err != nil {
+			return nil, 0, err
+		}
+		modFile := filepath.Join(module, "go.mod")
+		v.recordPath(modFile)
+		if !fileKind(modFile, "file") {
+			return nil, 0, v.error(field+".module", "directory has no go.mod")
+		}
+		if _, err := v.path(test.get("package"), field+".package", module, "directory"); err != nil {
+			return nil, 0, err
+		}
+		if strings.HasPrefix(test.text("package"), "-") {
+			return nil, 0, v.error(field+".package", "expected a Go package path")
+		}
+		if !nonempty(test.get("run")) {
+			return nil, 0, v.error(field+".run", "expected a non-empty string")
+		}
+		if test.has("fuzz") {
+			if kind != "lean" {
+				return nil, 0, v.error(field+".fuzz", "only Lean models can fuzz Go tests")
+			}
+			if !fuzzPattern.matches(test.get("fuzz")) {
+				return nil, 0, v.error(field+".fuzz", "expected a Go fuzz target name")
+			}
+			fuzz++
+		}
+		tags, err := v.optionalArray(test, "tags", field+".tags")
+		if err != nil {
+			return nil, 0, err
+		}
+		for j, tag := range tags {
+			if !tagPattern.matches(tag) {
+				return nil, 0, v.error(fmt.Sprintf("%s.tags[%d]", field, j), "expected a Go build tag")
+			}
+		}
+	}
+	return names, fuzz, nil
+}
+
+type property struct {
+	name, kind       string
+	temporal, goTest bool
+}
+type fault struct{ violates string }
+
+func (v validator) properties(m object, kind string, defs map[string]string, goNames set) ([]property, []string, error) {
+	items, err := v.array(m, "properties", "properties")
+	if err != nil {
+		return nil, nil, err
+	}
+	names, used := make(set), make(set)
+	var props []property
+	var temporal []string
+	for i, item := range items {
+		field := fmt.Sprintf("properties[%d]", i)
+		p, err := v.fields(item, field, "name kind", "go_test theorem temporal")
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := v.unique(p.get("name"), names, field+".name", identPattern); err != nil {
+			return nil, nil, err
+		}
+		prop := property{name: p.text("name"), kind: p.text("kind"), goTest: p.has("go_test")}
+		if !slices.Contains([]string{"hold", "violate", "witness"}, prop.kind) {
+			return nil, nil, v.error(field+".kind", "expected hold, violate or witness")
+		}
+		switch {
+		case prop.goTest:
+			if prop.kind != "hold" {
+				return nil, nil, v.error(field+".go_test", "only hold properties can name a Go test")
+			}
+			if !goNames[p.text("go_test")] {
+				return nil, nil, v.error(field+".go_test", "must name one of this model’s go_tests")
+			}
+			used[p.text("go_test")] = true
+			if p.has("theorem") {
+				return nil, nil, v.error(field+".theorem", "a Go property does not name a theorem")
+			}
+		case kind == "lean":
+			parts := strings.Split(p.text("theorem"), ".")
+			if !theoremPattern.matches(p.get("theorem")) || defs[parts[len(parts)-1]] == "" {
+				return nil, nil, v.error(field+".theorem", "must name a theorem of lean.proofs")
+			}
+			if prop.kind != "hold" {
+				return nil, nil, v.error(field+".kind", "a Lean theorem must be a hold property")
+			}
+		default:
+			if p.has("theorem") {
+				return nil, nil, v.error(field+".theorem", "a Quint property does not name a theorem")
+			}
+			if defs[prop.name] == "" {
+				return nil, nil, v.error(field+".name", "no such definition in the main module")
+			}
+		}
+		if p.has("temporal") {
+			var ok bool
+			prop.temporal, ok = p.get("temporal").(bool)
+			if !ok || kind != "quint" || prop.goTest {
+				return nil, nil, v.error(field+".temporal", "expected a boolean on a Quint property")
+			}
+			if prop.temporal && prop.kind == "witness" {
+				return nil, nil, v.error(field+".temporal", "a witness must be a state observation")
+			}
+		}
+		if kind == "quint" && !prop.goTest {
+			declared := defs[prop.name] == "temporal"
+			if declared && !prop.temporal {
+				return nil, nil, v.error(field+".temporal", "must be true for a temporal declaration")
+			}
+			if !declared && prop.temporal {
+				return nil, nil, v.error(field+".temporal", "must not be true for a non-temporal declaration")
+			}
+			if declared {
+				temporal = append(temporal, field+".temporal")
+			}
+		}
+		props = append(props, prop)
+	}
+	if len(props) == 0 {
+		return nil, nil, v.error("properties", "at least one property is required")
+	}
+	if len(used) != len(goNames) {
+		return nil, nil, v.error("go_tests", "each Go test must be named by a property")
+	}
+	return props, temporal, nil
+}
+
+func (v validator) faults(ctx context.Context, m object, props []property) ([]fault, []string, error) {
+	items, err := v.array(m, "faults", "faults")
+	if err != nil {
+		return nil, nil, err
+	}
+	eligible, names := make(set), make(set)
+	for _, p := range props {
+		if p.kind != "violate" {
+			eligible[p.name] = true
+		}
+	}
+	tlcOnly := tlcOnlyFaultTargets(props)
+	var fields []string
+	var faults []fault
+	for i, item := range items {
+		field := fmt.Sprintf("faults[%d]", i)
+		f, err := v.fields(item, field, "name patch violates", "")
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := v.unique(f.get("name"), names, field+".name", pattern{}); err != nil {
+			return nil, nil, err
+		}
+		name := f.text("violates")
+		if !eligible[name] {
+			return nil, nil, v.error(field+".violates", "must name a hold or witness property of this model")
+		}
+		if tlcOnly[name] {
+			fields = append(fields, field+".violates")
+		}
+		path, err := v.path(f.get("patch"), field+".patch", "", "file")
+		if err != nil {
+			return nil, nil, err
+		}
+		targets, err := patchPaths(path)
+		if err != nil {
+			return nil, nil, v.error(field+".patch", err.Error())
+		}
+		if v.record != nil {
+			for target := range targets {
+				v.record(filepath.Clean(target))
+			}
+		}
+		if err := v.checkPatch(ctx, path); err != nil {
+			return nil, nil, v.error(field+".patch", err.Error())
+		}
+		faults = append(faults, fault{name})
+	}
+	return faults, fields, nil
+}
+
+func (v validator) checkPatch(ctx context.Context, path string) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, v.git, "apply", "--check", "-p1", path)
+	cmd.Dir = v.root
+	cmd.WaitDelay = time.Second
+	_, err := cmd.Output()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return fmt.Errorf("patch does not apply: %s", oneLine(string(exit.Stderr)))
+	}
+	return err
+}
+
+func (v validator) inputs(m object, kind string) error {
+	inputs, err := v.array(m, "inputs", "inputs")
+	if err != nil {
+		return err
+	}
+	for i, item := range inputs {
+		field := fmt.Sprintf("inputs[%d]", i)
+		in, err := v.fields(item, field, "path depth use", "")
+		if err != nil {
+			return err
+		}
+		mode := "path"
+		switch in.text("use") {
+		case "quint-test":
+			if kind != "quint" {
+				return v.error(field+".use", "quint-test needs a Quint model")
+			}
+			mode = "file"
+		case "go-test-data":
+		default:
+			return v.error(field+".use", "expected quint-test or go-test-data")
+		}
+		if _, err := v.path(in.get("path"), field+".path", "", mode); err != nil {
+			return err
+		}
+		if !slices.Contains([]string{"ci", "deep"}, in.text("depth")) {
+			return v.error(field+".depth", "expected ci or deep")
+		}
+	}
+	return nil
+}

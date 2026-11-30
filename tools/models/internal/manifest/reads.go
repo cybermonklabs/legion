@@ -1,0 +1,254 @@
+package manifest
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"path/filepath"
+	"slices"
+	"strings"
+	"unicode"
+)
+
+// patchPaths maps the paths in a -p1 unified diff to whether the patch creates them.
+func patchPaths(path string) (map[string]bool, error) {
+	data, err := readSource(path)
+	if err != nil {
+		return nil, err
+	}
+	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
+	paths := make(map[string]bool)
+	for i := 0; i+2 < len(lines); i++ {
+		old, new := lines[i], lines[i+1]
+		if !strings.HasPrefix(old, "--- ") || !strings.HasPrefix(new, "+++ ") || !strings.HasPrefix(lines[i+2], "@@ ") {
+			continue
+		}
+		old, _, _ = strings.Cut(old[4:], "\t")
+		new, _, _ = strings.Cut(new[4:], "\t")
+		for j, name := range []string{old, new} {
+			if name == "/dev/null" {
+				continue
+			}
+			trimmed, ok := strings.CutPrefix(name, []string{"a/", "b/"}[j])
+			if !ok || !relative(trimmed) {
+				return nil, errors.New("diff paths must use a/<path> and b/<path>")
+			}
+			paths[trimmed] = paths[trimmed] || old == "/dev/null"
+		}
+	}
+	if len(paths) == 0 {
+		return nil, errors.New("expected a unified diff with a/<path> and b/<path> headers")
+	}
+	return paths, nil
+}
+
+type readPath struct{ path, role string }
+type validationRead struct{ glob, model, role string }
+
+const goModuleDirectory = "Go module directory"
+
+func nearestExistingParent(root, path string) string {
+	for parent := filepath.Dir(path); ; parent = filepath.Dir(parent) {
+		if parent == "." || fileKind(filepath.Join(root, parent), "directory") {
+			return parent
+		}
+	}
+}
+
+func faultPatchPaths(model object) ([]readPath, error) {
+	var paths []readPath
+	faults, ok := model.get("faults").([]any)
+	if !ok {
+		return nil, errors.New("expected an array of faults")
+	}
+	for _, item := range faults {
+		f, ok := item.(object)
+		if !ok || !relative(f.get("patch")) {
+			return nil, errors.New("expected a fault with a relative patch path")
+		}
+		paths = append(paths, readPath{filepath.Clean(f.text("patch")), "fault patch"})
+	}
+	return paths, nil
+}
+
+func validationPaths(m object, root string) ([]readPath, error) {
+	var paths []readPath
+	add := func(value any, role string) error {
+		if !relative(value) {
+			return fmt.Errorf("bad %s", role)
+		}
+		paths = append(paths, readPath{filepath.Clean(value.(string)), role})
+		return nil
+	}
+	if err := add(m.get("dir"), "model directory"); err != nil {
+		return nil, err
+	}
+	code, ok := m.get("code").([]any)
+	if !ok {
+		return nil, errors.New("expected an array of code paths")
+	}
+	for _, p := range code {
+		if err := add(p, "modelled code path"); err != nil {
+			return nil, err
+		}
+	}
+	patches, err := faultPatchPaths(m)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range patches {
+		paths = append(paths, p)
+		full := filepath.Join(root, p.path)
+		if !fileKind(full, "file") {
+			continue
+		}
+		resolved, err := filepath.EvalSymlinks(full)
+		if err != nil || !within(root, resolved) {
+			return nil, errors.New("fault patch leaves the repository")
+		}
+		targets, err := patchPaths(full)
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range slices.Sorted(maps.Keys(targets)) {
+			path := filepath.Clean(name)
+			if targets[name] && !fileKind(filepath.Join(root, path), "path") {
+				path = nearestExistingParent(root, path)
+			}
+			paths = append(paths, readPath{path, "fault patch target"})
+		}
+	}
+	inputs, ok := m.get("inputs").([]any)
+	if !ok {
+		return nil, errors.New("expected an array of inputs")
+	}
+	for _, item := range inputs {
+		in, ok := item.(object)
+		if !ok {
+			return nil, errors.New("expected an input object")
+		}
+		if err := add(in.get("path"), "input path"); err != nil {
+			return nil, err
+		}
+	}
+	if !m.has("kind") {
+		return nil, errors.New("missing model kind")
+	}
+	if m.text("kind") == "lean" {
+		c := m.obj("lean")
+		if !relative(c.get("proofs")) {
+			return nil, errors.New("bad Lean proofs file")
+		}
+		paths = append(paths, readPath{filepath.Join(m.text("dir"), c.text("proofs")), "Lean proofs file"})
+		if err := add(c.get("axioms_script"), "Lean axioms script path"); err != nil {
+			return nil, err
+		}
+	}
+	tests, err := (validator{}).optionalArray(m, "go_tests", "go_tests")
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range tests {
+		test, ok := item.(object)
+		if !ok || !relative(test.get("module")) || !relative(test.get("package")) {
+			return nil, errors.New("bad Go test path")
+		}
+		module := filepath.Clean(test.text("module"))
+		paths = append(paths, readPath{module, goModuleDirectory},
+			readPath{filepath.Join(module, "go.mod"), "Go module file"},
+			readPath{filepath.Join(module, test.text("package")), "Go package directory"})
+	}
+	return paths, nil
+}
+
+// A path's first unspellable component and everything below it are covered by
+// a directory glob for the nearest existing directory above that component.
+func globSpelling(root, path string) string {
+	for i, r := range path {
+		if unicode.IsLetter(r) || unicode.IsNumber(r) || strings.ContainsRune("_./ -", r) {
+			continue
+		}
+		return filepath.Join(nearestExistingParent(root, path[:i]), "**")
+	}
+	return path
+}
+
+// manifestReads reads just enough of the manifest to derive paths, without validation or output.
+func manifestReads(root string) ([]validationRead, error) {
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, err
+	}
+	m, err := read(root)
+	if err != nil {
+		return nil, err
+	}
+	var found []validationRead
+	for i, item := range m.models {
+		model, ok := item.(object)
+		v := modelValidator(i, model)
+		if !ok {
+			return nil, v.error("model", "expected an object")
+		}
+		id, ok := model.get("id").(string)
+		if !ok {
+			return nil, v.error("id", "expected a model id")
+		}
+		paths, err := validationPaths(model, root)
+		if err != nil {
+			return nil, v.error("", err.Error())
+		}
+		for _, p := range paths {
+			// The module's existence is checked, but only go.mod and the
+			// named package inside it are inputs to validation.
+			if p.role == goModuleDirectory {
+				continue
+			}
+			path := p.path
+			full := filepath.Join(root, path)
+			switch {
+			case fileKind(full, "file"):
+			case !fileKind(full, "path"):
+				path = filepath.Join(nearestExistingParent(root, path), "**")
+			case fileKind(full, "directory"):
+				path = filepath.Join(path, "**")
+			default:
+				continue
+			}
+			spelling := strings.TrimSuffix(path, "/**")
+			if safe := globSpelling(root, spelling); safe != spelling {
+				path = safe
+			}
+			found = append(found, validationRead{path, id, p.role})
+		}
+	}
+	return found, nil
+}
+
+// DerivedReads returns the sorted, deduplicated glob file consumed by the text-checks gate.
+func DerivedReads(root string) (string, error) {
+	entries, err := manifestReads(root)
+	if err != nil {
+		return "", err
+	}
+	globs := make(set, len(entries)+len(rootMarkers))
+	for _, path := range rootMarkers {
+		globs[path] = true
+	}
+	for _, entry := range entries {
+		globs[entry.glob] = true
+	}
+	if globs["**"] {
+		return "**\n", nil
+	}
+	delete(globs, "tests/models/**")
+	for glob := range globs {
+		for dir := filepath.Dir(glob); dir != "."; dir = filepath.Dir(dir) {
+			if dir == "tests/models" || globs[filepath.Join(dir, "**")] && glob != filepath.Join(dir, "**") {
+				delete(globs, glob)
+				break
+			}
+		}
+	}
+	return strings.Join(slices.Sorted(maps.Keys(globs)), "\n") + "\n", nil
+}
