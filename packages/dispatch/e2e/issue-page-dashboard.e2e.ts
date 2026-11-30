@@ -93,10 +93,7 @@ import {
   countOf,
   drawEveryItem,
   drawnItems,
-  expectIssueReadsOnce,
   expectLinkedSteps,
-  expectNoHandoffList,
-  expectPhaseLinks,
   itemOf,
   itemsOf,
   LINKED_STEPS,
@@ -109,11 +106,11 @@ import {
   phaseLink,
   ROLE_WORDS,
   roundsTrack,
-  STEP_ROWS,
   shellPollsOf,
   shellRoutesOf,
   TILES,
   testIdOf,
+  trackBeforePress,
   waitingOf,
 } from "./dashboard-support";
 import {
@@ -348,9 +345,7 @@ test("Dashboard is the first tab and each of its numbers is the seed's", async (
     ).toEqual({ beside: true, drawn: [true, true], sameLine: true });
 
     // The track marks Planning, and the counted steps carry the seed's rounds.
-    const track = issuePage(page).getByRole("region", { exact: true, name: "Phase" });
-    await expect(track, "Dashboard draws no phase track").toBeVisible();
-    await expect(track.getByRole("listitem")).toHaveText(STEP_ROWS);
+    const track = await roundsTrack(issuePage(page));
     await expect(track.locator('[aria-current="step"]')).toHaveText(/^Planning\b/);
     await expect(track.getByRole("button")).toHaveCount(0);
 
@@ -1206,18 +1201,16 @@ test("pressing a counted phase opens its newest handoff in Details @phone", asyn
     const reads = watchApiRequests(page);
     await gotoIssue(page, presetPath(key, "dashboard"));
     const view = issuePage(page).locator("[data-dashboard]");
-    const track = await roundsTrack(view);
-    await expectLoadSettled(reads);
-    expectIssueReadsOnce(reads, key);
-    await expectNoHandoffList(view, track, key, rounds);
-    await expectPhaseLinks(track, key, rounds);
+    const track = await trackBeforePress(view, reads, key, rounds);
 
     const implementing = newestOf(rounds, "Implementing");
     await phaseLink(track, "Implementing").click();
     await expect(
       page,
       `pressing Implementing ${at} did not open its newest handoff's address`
-    ).toHaveURL(new RegExp(`${literal(`/issues/${key}/handoffs/${implementing}`)}$`));
+    ).toHaveURL(
+      new RegExp(`${literal(buildIssuePath({ handoffId: implementing, key, kind: "handoff" }))}$`)
+    );
     await expectHandoffLanded(
       page,
       `handoff:${implementing}`,
@@ -1251,16 +1244,13 @@ test("with the setting off, a press from ?issue_page=new keeps the new page", as
     const reads = watchApiRequests(page);
     await gotoIssue(page, `${presetPath(key, "dashboard")}?issue_page=new`);
     const view = issuePage(page).locator("[data-dashboard]");
-    const track = await roundsTrack(view);
-    await expectLoadSettled(reads);
-    expectIssueReadsOnce(reads, key);
-    await expectNoHandoffList(view, track, key, rounds);
-    await expectPhaseLinks(track, key, rounds, "?issue_page=new");
+    const track = await trackBeforePress(view, reads, key, rounds, "?issue_page=new");
 
     const implementing = newestOf(rounds, "Implementing");
+    const address = buildIssuePath({ handoffId: implementing, key, kind: "handoff" });
     await phaseLink(track, "Implementing").click();
     await expect(page, "the press from ?issue_page=new does not keep ?issue_page=new").toHaveURL(
-      new RegExp(`${literal(`/issues/${key}/handoffs/${implementing}?issue_page=new`)}$`)
+      new RegExp(`${literal(`${address}?issue_page=new`)}$`)
     );
     await expectHandoffLanded(
       page,

@@ -54,6 +54,7 @@ import {
   checkStanding,
   namedCommit,
 } from "../web/src/features/issue-page/statement-rules";
+import { buildIssuePath } from "../web/src/features/refs/routes";
 import {
   getArtifact,
   getAsk,
@@ -87,11 +88,9 @@ import {
   countOf,
   drawEveryItem,
   drawnItems,
-  expectIssueReadsOnce,
-  expectNoHandoffList,
-  expectPhaseLinks,
   itemOf,
   itemsOf,
+  LINKED_STEPS,
   literal,
   mainOfThisRun,
   namedByR8,
@@ -100,13 +99,14 @@ import {
   olderOf,
   phaseLink,
   ROLE_WORDS,
-  roundsTrack,
   STEP_ROWS,
   STEPS,
+  type Step,
   shellPollsOf,
   shellRoutesOf,
   TILES,
   testIdOf,
+  trackBeforePress,
   waitingOf,
 } from "./dashboard-support";
 import { focusThePage } from "./issue-page-g";
@@ -225,10 +225,7 @@ function phaseState(phase: LegionStateSeed["phase"], configured = true): LegionS
 /** The track's region, failing the row where Dashboard draws none, where its steps are not the
  *  eight, where it holds a button, or where its links are other than the steps `links` names, in
  *  the track's order, each read by its text. */
-async function trackOf(
-  panel: Locator,
-  links: readonly (typeof STEPS)[number][] = []
-): Promise<Locator> {
+async function trackOf(panel: Locator, links: readonly Step[] = []): Promise<Locator> {
   const track = panel.getByRole("region", { exact: true, name: "Phase" });
   await expect(track, "Dashboard draws no phase track").toBeVisible();
   await expect(track.getByRole("listitem")).toHaveText(
@@ -246,7 +243,7 @@ async function trackOf(
  *  words (none where null). */
 async function expectPhase(
   track: Locator,
-  marked: (typeof STEPS)[number] | null,
+  marked: Step | null,
   words: (typeof PHASE_LINES)[number] | null
 ): Promise<void> {
   const current = track.locator('[aria-current="step"]');
@@ -266,11 +263,7 @@ test.describe("the phase track reads each phase the issue's Legion state gives",
   test("the phase track reads planning", async ({ page }) => {
     const key = await seedPhaseIssue(phaseState("planning"));
     await writeRounds(key);
-    const track = await trackOf(await openDashboard(page, key), [
-      "Planning",
-      "Implementing",
-      "Testing",
-    ]);
+    const track = await trackOf(await openDashboard(page, key), LINKED_STEPS);
     await expectPhase(track, "Planning", null);
     // Each step that takes a handoff carries the seed's rounds of it; a step with none, and the
     // four steps that take no handoff, carry no count.
@@ -381,16 +374,12 @@ test("pressing a counted phase opens its newest handoff in Conversation", async 
   const rounds = await writeRounds(key);
   const reads = watchApiRequests(page);
   const panel = await openDashboard(page, key);
-  const track = await roundsTrack(panel);
-  await expectLoadSettled(reads);
-  expectIssueReadsOnce(reads, key);
-  await expectNoHandoffList(panel, track, key, rounds);
-  await expectPhaseLinks(track, key, rounds);
+  const track = await trackBeforePress(panel, reads, key, rounds);
 
   const implementing = newestOf(rounds, "Implementing");
   await phaseLink(track, "Implementing").click();
   await expect(page, "pressing Implementing did not open its newest handoff's address").toHaveURL(
-    new RegExp(`/issues/${key}/handoffs/${implementing}$`)
+    new RegExp(`${literal(buildIssuePath({ handoffId: implementing, key, kind: "handoff" }))}$`)
   );
   await expectCardOpened(
     page,
@@ -411,7 +400,7 @@ test("pressing a counted phase opens its newest handoff in Conversation", async 
   const planning = newestOf(rounds, "Planning");
   await phaseLink(track, "Planning").click();
   await expect(page, "pressing Planning did not open its newest handoff's address").toHaveURL(
-    new RegExp(`/issues/${key}/handoffs/${planning}$`)
+    new RegExp(`${literal(buildIssuePath({ handoffId: planning, key, kind: "handoff" }))}$`)
   );
   await expectCardOpened(page, planning, olderOf(rounds, "Planning"), "pressing Planning");
 });

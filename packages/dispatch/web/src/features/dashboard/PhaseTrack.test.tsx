@@ -8,6 +8,7 @@ import * as theme from "../../theme/classes";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, PHASE_WORDS } from "../issue-page/page-words";
+import { offPageColours, splitToken, tokens } from "../issue-page/shared-controls-fixture";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { buildIssuePath } from "../refs/routes";
 import handoffsBody from "./fixtures/handoffs.json";
@@ -222,52 +223,27 @@ test("P2: a linked step keeps its marks, reads its word and count as its name, a
   }
 });
 
-/** Every class token of the class strings `theme/classes.ts` exports. */
-const PALETTE_TOKENS: ReadonlySet<string> = new Set(
-  Object.values(theme).flatMap((value) =>
-    typeof value === "string" ? value.split(/\s+/).filter((token) => token !== "") : []
-  )
-);
-
-/** The utilities of the three colour prefixes that set no colour: a size or alignment of text,
- *  and a border's width or side. */
-const NO_COLOUR =
-  /^(?:text-(?:xs|sm|base|lg|\d*xl|left|center|right|justify|start|end)|border-(?:[xytrblse](?:-\d+)?|\d+))$/;
-
-/** Whether a class token sets a colour: a `text-`, `border-` or `bg-` utility, under any variant
- *  (`hover:`, `dark:`), that names no size, width or side. */
-function setsColour(token: string): boolean {
-  const utility = token.slice(token.lastIndexOf(":") + 1);
-  return /^(?:text|border|bg)-/.test(utility) && !NO_COLOUR.test(utility);
-}
-
 /** Whether a class token sets a minimum size, under any variant. */
 function setsFloor(token: string): boolean {
-  const utility = token.slice(token.lastIndexOf(":") + 1);
-  return /^(?:min-[hw]-|(?:h|size)-11$)/.test(utility);
+  return /^(?:min-[hw]-|(?:h|size)-11$)/.test(splitToken(token).utility);
 }
 
 test("P3: every colour of a link is a composite of the palette, and no class or style sets a floor", () => {
-  expect(PALETTE_TOKENS.has(theme.pageRowHoverBg)).toBe(true);
   const view = drawTrack(PLANNING, HANDOFFS);
   try {
     const links = within(phaseRegion()).getAllByRole("link");
     expect(links).toHaveLength(4);
     for (const link of links) {
-      const name = link.textContent;
-      const tokens = [link, ...link.querySelectorAll("*")].flatMap((element) => [
-        ...element.classList,
-      ]);
-      const colours = tokens.filter(setsColour);
+      const name = link.textContent ?? "";
       // The hover's fill is read with the colours at rest.
-      expect({ hover: colours.includes(theme.pageRowHoverBg), name }).toEqual({
-        hover: true,
-        name,
-      });
       expect({
+        hover: tokens(theme.pageRowHoverBg).every((token) => link.classList.contains(token)),
         name,
-        outside: colours.filter((token) => !PALETTE_TOKENS.has(token)),
-      }).toEqual({ name, outside: [] });
+      }).toEqual({ hover: true, name });
+      const read = offPageColours(name, [link, ...link.querySelectorAll("*")]);
+      expect({ name, offenders: read.offenders }).toEqual({ name, offenders: [] });
+      // A walk that found no colour would pass with nothing read.
+      expect({ name, readsColour: read.colours > 0 }).toEqual({ name, readsColour: true });
       const item = link.closest("li");
       expect({
         floors: [...link.classList, ...(item?.classList ?? [])].filter(setsFloor),

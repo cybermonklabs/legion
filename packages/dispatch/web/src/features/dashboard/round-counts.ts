@@ -29,6 +29,13 @@ const ROUND_PHASES: Readonly<Record<CountedStep, string>> = {
   testing: "test",
 };
 
+/** A handoff as the counts read it: its phase, its version and `created_at`, which pick the
+ *  newest of its phase, and its id. */
+export type RoundHandoff = Pick<HandoffSummary, "created_at" | "id" | "phase" | "version">;
+
+/** The rounds of one counted step: their number, and the id of the newest. */
+export type StepRounds = { count: number; latestId: string };
+
 /** Whether `handoff` is newer than `than`, a handoff of its phase: it is when its version is
  *  higher. Of two with one version, which the server's unique `(issue_key, phase, version)` never
  *  writes, the later `created_at` is the newer. */
@@ -44,9 +51,9 @@ function isNewer(
  *  whatever the order of the list. A counted step with no handoff has no entry, so the track
  *  draws no count for it. */
 export function roundCounts(
-  handoffs: readonly Pick<HandoffSummary, "created_at" | "id" | "phase" | "version">[] | undefined
-): Readonly<Partial<Record<CountedStep, { count: number; latestId: string }>>> {
-  const counts: Partial<Record<CountedStep, { count: number; latestId: string }>> = {};
+  handoffs: readonly RoundHandoff[] | undefined
+): Readonly<Partial<Record<CountedStep, StepRounds>>> {
+  const counts: Partial<Record<CountedStep, StepRounds>> = {};
   for (const step of COUNTED_STEPS) {
     const rounds = (handoffs ?? []).filter(({ phase }) => phase === ROUND_PHASES[step]);
     if (rounds.length === 0) continue;

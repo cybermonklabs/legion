@@ -4,6 +4,7 @@
  *  reads R8 names for its first load, told apart from the shell's own, and what the rows that
  *  press the phase track read before the press. */
 
+import { buildIssuePath } from "../web/src/features/refs/routes";
 import {
   type DashboardSeed,
   type HandoffPhase,
@@ -15,7 +16,7 @@ import {
   type WaitingItem,
 } from "./dashboard-seed";
 import { expect, type Locator, test } from "./test";
-import type { ApiRequest, ApiRequests } from "./traffic";
+import { type ApiRequest, type ApiRequests, expectLoadSettled } from "./traffic";
 
 /** The eight steps of the track, in order (R3). */
 export const STEPS = [
@@ -29,7 +30,7 @@ export const STEPS = [
   "Merging",
 ] as const;
 
-type Step = (typeof STEPS)[number];
+export type Step = (typeof STEPS)[number];
 
 /** The phase whose handoffs each counted step counts (R3). */
 const STEP_PHASES: Readonly<Partial<Record<Step, HandoffPhase>>> = {
@@ -210,8 +211,9 @@ export function phaseLink(track: Locator, step: Step): Locator {
   return track.getByRole("link", { name: new RegExp(`^${step}\\b`) });
 }
 
-/** The phase track's region inside `view`, Dashboard's own view, once it draws the eight steps
- *  with the seed's rounds (`STEP_ROWS`), failing the row where Dashboard draws no track. */
+/** The phase track's region inside `view`, Dashboard's own view or the page that holds it, once
+ *  it draws the eight steps with the seed's rounds (`STEP_ROWS`), failing the row where Dashboard
+ *  draws no track. */
 export async function roundsTrack(view: Locator): Promise<Locator> {
   const track = view.getByRole("region", { exact: true, name: "Phase" });
   await expect(track, "Dashboard draws no phase track").toBeVisible();
@@ -242,7 +244,7 @@ export function olderOf(rounds: RoundIds, step: Step): readonly string[] {
  *  issue `key` - `/api/v1/issues/<key>` and every address under it - exactly once, counted by
  *  method and by path with its query, and unless the read of the issue's handoffs is among them.
  *  It counts HTTP requests alone: a frame of the live socket is no request. */
-export function expectIssueReadsOnce(reads: ApiRequests, key: string): void {
+function expectIssueReadsOnce(reads: ApiRequests, key: string): void {
   const issue = `/api/v1/issues/${key}`;
   const sent = new Map<string, number>();
   for (const read of reads.requests) {
@@ -262,13 +264,15 @@ export function expectIssueReadsOnce(reads: ApiRequests, key: string): void {
  *  (`roundSummary`), each of its links to a handoff's address is a link of the track, and its
  *  HTML, read with the `href` of each of the track's links left out, names no handoff but the
  *  newest of each phase. The track's addresses are `expectPhaseLinks`' to read. */
-export async function expectNoHandoffList(
+async function expectNoHandoffList(
   view: Locator,
   track: Locator,
   key: string,
   rounds: RoundIds
 ): Promise<void> {
-  for (const phase of Object.keys(rounds) as HandoffPhase[]) {
+  for (const phase of (Object.keys(rounds) as HandoffPhase[]).filter(
+    (phase) => rounds[phase].length > 0
+  )) {
     await expect(view, `Dashboard draws the summary of a ${phase} handoff`).not.toContainText(
       roundSummary(key, phase)
     );
@@ -290,9 +294,7 @@ export async function expectNoHandoffList(
   }, region);
   expect(read.outside, "Dashboard links a handoff outside the phase track").toEqual([]);
   expect(
-    Object.values(rounds)
-      .flatMap((ids) => ids.slice(0, -1))
-      .filter((id) => read.html.includes(id)),
+    STEPS.flatMap((step) => olderOf(rounds, step)).filter((id) => read.html.includes(id)),
     "Dashboard names a handoff older than its phase's newest"
   ).toEqual([]);
 }
@@ -314,7 +316,7 @@ export async function expectLinkedSteps(track: Locator): Promise<void> {
  * (`expectLinkedSteps`), then each link's address, Implementing's first: its phase has the most
  * rounds of the three, so a link to any of its handoffs but the newest fails there.
  */
-export async function expectPhaseLinks(
+async function expectPhaseLinks(
   track: Locator,
   key: string,
   rounds: RoundIds,
@@ -328,7 +330,10 @@ export async function expectPhaseLinks(
     await expect(
       phaseLink(track, step),
       `${step}'s link is not the address of its newest handoff`
-    ).toHaveAttribute("href", `/issues/${key}/handoffs/${newestOf(rounds, step)}${search}`);
+    ).toHaveAttribute(
+      "href",
+      `${buildIssuePath({ handoffId: newestOf(rounds, step), key, kind: "handoff" })}${search}`
+    );
   }
   for (const step of STEPS.filter((one) => !LINKED_STEPS.includes(one))) {
     const item = track.getByRole("listitem").filter({ hasText: new RegExp(`^${step}\\b`) });
@@ -340,4 +345,25 @@ export async function expectPhaseLinks(
     track.getByRole("link"),
     "the phase track holds a link beside Planning's, Implementing's and Testing's"
   ).toHaveCount(LINKED_STEPS.length);
+}
+
+/** The phase track of `view`, Dashboard's own view, once a row that presses it has read what it
+ *  reads before the press, in this order: the track drawn with the seed's rounds
+ *  (`roundsTrack`), the load settled (`expectLoadSettled`), each read of issue `key` sent once
+ *  (`expectIssueReadsOnce`), the handoffs of `rounds` shown only as the track's counts and links
+ *  (`expectNoHandoffList`), and each link the address of its phase's newest handoff with `search`
+ *  after it (`expectPhaseLinks`). */
+export async function trackBeforePress(
+  view: Locator,
+  reads: ApiRequests,
+  key: string,
+  rounds: RoundIds,
+  search = ""
+): Promise<Locator> {
+  const track = await roundsTrack(view);
+  await expectLoadSettled(reads);
+  expectIssueReadsOnce(reads, key);
+  await expectNoHandoffList(view, track, key, rounds);
+  await expectPhaseLinks(track, key, rounds, search);
+  return track;
 }

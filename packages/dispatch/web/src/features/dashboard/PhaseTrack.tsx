@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import type { HandoffSummary, LegionIssueResponse } from "../../api/types";
+import type { LegionIssueResponse } from "../../api/types";
 import {
   pageHairBorder,
   pageInkBorder,
@@ -15,7 +15,7 @@ import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, PHASE_WORDS } from "../issue-page/page-words";
 import { buildIssuePath } from "../refs/routes";
 import { phaseTrack, TRACK_STEPS, type TrackStep } from "./phase-track";
-import { roundCounts } from "./round-counts";
+import { type RoundHandoff, roundCounts, type StepRounds } from "./round-counts";
 
 /** A step's pill: its shape, and its palette, the ink where the state marks it. A step that is a
  *  link wears it on the link and every other step on its `<li>`, so the two draw one pill. */
@@ -39,14 +39,13 @@ export function PhaseTrack({
   issueKey,
   legion,
 }: {
-  handoffs: readonly Pick<HandoffSummary, "created_at" | "id" | "phase" | "version">[] | undefined;
+  handoffs: readonly RoundHandoff[] | undefined;
   issueKey: string;
   legion: LegionIssueResponse | undefined;
 }): ReactNode {
   const track = phaseTrack(legion);
   if (track === undefined) return null;
-  const rounds: Readonly<Partial<Record<TrackStep, { count: number; latestId: string }>>> =
-    roundCounts(handoffs);
+  const rounds: Readonly<Partial<Record<TrackStep, StepRounds>>> = roundCounts(handoffs);
   return (
     <section aria-label={DASHBOARD_WORDS.parts.phase} className="space-y-2">
       <h2
