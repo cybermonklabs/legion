@@ -346,8 +346,7 @@ func requireAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T, clientURL, url 
 // (bus.ErrPublishDenied), and a report that waited for any of them instead would never return and
 // the shared wait fails it.
 func TestAWakeReportTheGrantRefusesIsGivenUpAtOnce(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv in
-	// deniedGrantClientWith).
+	t.Parallel()
 	client := deniedGrantClientWith(t, []bus.ConnectOption{bus.WithPublishAcknowledgementClock(unmovedClock())}, bus.LegionWakeTopic)
 	logs := &lockedBuffer{}
 	lifetime, stopListener := context.WithCancel(context.Background())

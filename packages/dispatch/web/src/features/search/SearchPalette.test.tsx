@@ -18,13 +18,13 @@ import type { Window as HappyDOMWindow } from "happy-dom";
 import { type ReactNode, useState } from "react";
 import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
+import { appQueryClient } from "../../__tests__/app-query-client";
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
-import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import type { IssueReferenceSummary, Project, SearchResponse, SearchResult } from "../../api/types";
 import { CONTROL } from "../../components/control-names";
@@ -1535,23 +1535,6 @@ test("shows a retryable failure when the search request fails", async () => {
     view.queryClient.clear();
   }
 });
-
-/** A `QueryClient` built as the app's is (`main.tsx`): a failed read is asked again twice unless
- *  `isRetryableQueryError` exempts it, each time after `queryRetryDelay`'s wait, and a read is
- *  stale 30 s after it answered and fetched again on the tab's focus once stale. The rows below
- *  count what the bar sends under it. */
-function appQueryClient(): QueryClient {
-  return new DispatchQueryClient({
-    defaultOptions: {
-      queries: {
-        refetchOnWindowFocus: true,
-        retry: queryRetry,
-        retryDelay: queryRetryDelay,
-        staleTime: 30_000,
-      },
-    },
-  });
-}
 
 /** The bar's two searches of one query, each answered by a script of its own, and how many
  *  requests each has sent: `words` answers the keystroke's search, which asks for the keyword leg

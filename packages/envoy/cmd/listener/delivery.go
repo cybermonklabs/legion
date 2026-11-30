@@ -117,6 +117,17 @@ type listenerDeliveryHandlerConfig struct {
 	// roleKeptUndecodable counts the kept copies a walk ended because no read can decode them
 	// (envoy_role_kept_undecodable_total, judgeKeptRoleCopy).
 	roleKeptUndecodable *metrics.Counter
+	// roleKeptSweepWalked counts the kept copies the kept-role sweep's walks read
+	// (envoy_role_kept_sweep_walked_total, walkKeptCopies), one stream read each: every copy from
+	// where the sweep's last completed pass left off to the stream's end, so a reading that climbs
+	// by many each pass says that pass walked far behind the stream's end.
+	roleKeptSweepWalked *metrics.Counter
+	// roleKeptSweepHoldAge is the age, in seconds, of the kept copy the sweep's next walk starts at
+	// because a lane the sweep cannot say is finished holds it there
+	// (envoy_role_kept_sweep_hold_age_seconds, keptRoleSweep.advance), 0 when no copy holds the walk;
+	// a pass sets it once it has completed. A copy waiting inside its hour holds it for up to that
+	// hour and one interval, so a reading past two hours is a lane no handover ends.
+	roleKeptSweepHoldAge *metrics.Gauge
 	// takeoverFaults holds the takeover copy's test seams (takeoverFaultSet), shared by every copy
 	// of this configuration - its routes, relays and sweep - and nil in main.go, which forces no
 	// fault.
@@ -194,16 +205,38 @@ type listenerDeliveryHandlerConfig struct {
 	// must cross a copy's hour moves this clock rather than waiting the hour out, since the store
 	// time is the stream's own and no caller chooses it.
 	now func() time.Time
-	// clock is what the agent delivery's and the sweep's own bounds are measured on: the agent
-	// delivery's read of a session's record (deliverySessionReadTimeout, agentSubjectDelivery),
-	// and the one attempt (wakeReportAttemptBound) of the agent delivery's wake report
-	// (storeAgentWake, reportNoRecordWake) and of the sweep's repeated role wake report
-	// (publishSweptRoleWake, raiseKeptRoleWake). It is nil in main.go and in every test that does
-	// not drive those, and clk reads it as clock.Real then. A test that asserts one of those bounds
-	// sets a clocktest.Fake here, waits for the deadline armed on it (clocktest.Fake.AwaitArmedAt)
-	// and moves the fake past it rather than waiting it out on the machine's clock, or leaves the
-	// fake unmoved so the bound never ends. A copy's age is measured on now, not on this clock.
+	// clock is what the delivery paths' own bounds and pauses are measured on: the role
+	// holder's read bound (roleHolderReadTimeout) of each claim and session read the role lane,
+	// the kept lane and the takeover passes make, the agent delivery's session read
+	// (deliverySessionReadTimeout), the one attempt (wakeReportAttemptBound) of the agent
+	// delivery's wake report (storeAgentWake, reportNoRecordWake) and of the sweep's repeated role
+	// wake report (publishSweptRoleWake, raiseKeptRoleWake), the pauses a kept-lane handover waits
+	// between its walks
+	// (roleKeepDrainBackoff, bus.KeptRoleClaimWindow), the pause before a publish is made again
+	// under a message id the stream refused as still in process (inProcessPause,
+	// publishPastInProcess) for the keep's publish (storeKeptRoleCopy), a handover's copy to the
+	// successor (handOverDirectFrame) and a takeover's copy and withdrawal mark
+	// (keepTakenRoleFrame, withdrawLateForward), and the kept-role sweep's loop, which reads the
+	// time and waits for each pass on it (startKeptRoleSweep, startSweep). It is nil in main.go
+	// and in every test that does not drive time, and clk reads it as clock.Real then. A test
+	// that asserts one of those bounds or pauses sets a clocktest.Fake here before it wires the
+	// role forwarder (wireRoleForwarder copies the configuration), waits for the deadline armed
+	// on it (clocktest.Fake.AwaitArmedAt) and moves the fake past it, rather than waiting it out
+	// on the machine's clock. Every other bound, pause and loop on this list then waits on that
+	// fake too, and ends only where the test moves it. A copy's age is measured on now, not on
+	// this clock.
 	clock clock.Clock
+	// keptScanMax is how many copies one walk of a role's kept lane reads (walkKeptRole), one
+	// takeover pass reads from the previous holder's agent subject (runTakeoverPass), and the
+	// sweep's read for a copy that wakes a role reads (raiseKeptRoleWake). At or below zero it
+	// is roleKeepScanMax (keptScanBound), which main.go and every configuration that does not
+	// set it hold. A test that must walk past the bound sets a few here rather than storing
+	// hundreds of copies.
+	keptScanMax int
+	// keptDrainMax is how many kept copies one walk forwards (walkKeptRole). At or below zero it
+	// is roleKeepDrainMax (keptDrainBound). A test that must hand over a lane longer than one
+	// walk sets a few here.
+	keptDrainMax int
 }
 
 // clk is the clock cfg's own bounds and pauses are measured on: the one a test set, and
@@ -214,6 +247,24 @@ func (cfg listenerDeliveryHandlerConfig) clk() clock.Clock {
 		return clock.Real()
 	}
 	return cfg.clock
+}
+
+// keptScanBound is how many copies one read of a kept lane or a takeover pass reads under cfg:
+// keptScanMax where a test set one, and roleKeepScanMax otherwise.
+func (cfg listenerDeliveryHandlerConfig) keptScanBound() int {
+	if cfg.keptScanMax > 0 {
+		return cfg.keptScanMax
+	}
+	return roleKeepScanMax
+}
+
+// keptDrainBound is how many kept copies one walk forwards under cfg: keptDrainMax where a test
+// set one, and roleKeepDrainMax otherwise.
+func (cfg listenerDeliveryHandlerConfig) keptDrainBound() int {
+	if cfg.keptDrainMax > 0 {
+		return cfg.keptDrainMax
+	}
+	return roleKeepDrainMax
 }
 
 // wireRoleForwarder builds the role forwarder every delivery path hands its forwards to and
@@ -588,17 +639,20 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 }
 
 // roleLaneClaims is the claim side of the role lane's resolution (roles.ClaimStore): the claim
-// reads of claims, each bounded by roleHolderReadTimeout on its own. The lane resolves under no
-// deadline of its own (resolveCoreRoleHolder), so a bound on the claim read alone leaves the
-// holder's session read the whole of its own bound (roleHolderSessions.Holder), where one bound
-// around the resolution would leave the session read only what the claim read had not spent: a
-// claim read answering late would fail a session read that would have answered in time, which
-// the lane reports delivery_failed with the message neither forwarded nor kept.
-type roleLaneClaims struct{ claims roles.ClaimStore }
+// reads of claims, each bounded by roleHolderReadTimeout on its own, timed on clock. The lane
+// resolves under no deadline of its own (resolveCoreRoleHolder), so a bound on the claim read
+// alone leaves the holder's session read the whole of its own bound (roleHolderSessions.Holder),
+// where one bound around the resolution would leave the session read only what the claim read had
+// not spent: a claim read answering late would fail a session read that would have answered in
+// time, which the lane reports delivery_failed with the message neither forwarded nor kept.
+type roleLaneClaims struct {
+	claims roles.ClaimStore
+	clock  clock.Timeouts
+}
 
 // RoleClaim reads role's claim within ctx and roleHolderReadTimeout, whichever ends first.
 func (c roleLaneClaims) RoleClaim(ctx context.Context, role string) (store.RoleClaim, error) {
-	readCtx, cancel := context.WithTimeout(ctx, roleHolderReadTimeout)
+	readCtx, cancel := withRoleHolderReadBound(ctx, c.clock)
 	defer cancel()
 	return c.claims.RoleClaim(readCtx, role)
 }
@@ -637,7 +691,7 @@ func (c roleLaneClaims) RoleClaim(ctx context.Context, role string) (store.RoleC
 // context.Background(), and each of its two reads is bounded on its own by roleHolderReadTimeout:
 // the claim read by roleLaneClaims and the holder's session read by roleHolderSessions.Holder.
 func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, role string) (string, session.SessionEntry, bool) {
-	resolved, err := roles.ResolveHolder(context.Background(), roleLaneClaims{cfg.registry}, roleHolderSessions{cfg.sessions}, role)
+	resolved, err := roles.ResolveHolder(context.Background(), roleLaneClaims{cfg.registry, cfg.clk()}, roleHolderSessions{cfg.sessions, cfg.clk()}, role)
 	sessionID := resolved.Holder
 	// Every error the resolution returns is a *roles.ReadError naming the read that failed.
 	// One that is not would still be a read that failed, so it is logged as the claim read with

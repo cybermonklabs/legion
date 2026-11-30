@@ -558,7 +558,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		priorityClassWait = []pulumi.ResourceOption{pulumi.DependsOn([]pulumi.Resource{class})}
 	}
 
-	// deployment registers one of the component's three workloads, and its PodDisruptionBudget
+	// deployment registers a workload and its PodDisruptionBudget
 	// when pdbMinAvailable is set. A pod wears app=<its own name> alone, which its Deployment's
 	// selector, its spreading (dispatchSpread) and its budget match, so Service <hostname>, which
 	// selects app=<hostname>, sends user traffic to the app's pods and to no other workload's.
@@ -641,6 +641,23 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	policy := func(name string, ingress networkingv1.NetworkPolicyIngressRuleArray) error {
 		_, err := networkPolicy(ctx, name, s.namespace, map[string]string{"app": name}, ingress, child...)
 		return err
+	}
+
+	// The merge window's conflict worker, only with mergeWindowImage: one pod of its own
+	// (dispatchMergeWindowPod), its Service, and a policy that admits the app's pods alone, since
+	// the worker's API has no authentication of its own. It holds no Dispatch secret: each request
+	// carries the fetch token it needs.
+	if args.MergeWindowImage != "" {
+		mergeWindowName := dispatchMergeWindowName(s)
+		if _, err := deployment(mergeWindowName, 1, 0, nil, dispatchMergeWindowPod(args.MergeWindowImage), false); err != nil {
+			return dispatchAccountUIDs{}, err
+		}
+		if _, err := service(mergeWindowName, dispatchMergeWindowPort); err != nil {
+			return dispatchAccountUIDs{}, err
+		}
+		if err := policy(mergeWindowName, networkingv1.NetworkPolicyIngressRuleArray{ingressFrom(dispatchMergeWindowPort, networkingv1.NetworkPolicyPeerArray{podPeer(s.hostname)})}); err != nil {
+			return dispatchAccountUIDs{}, err
+		}
 	}
 
 	// The front door, one thing and registered as one: the Tailscale Service svc:<hostname> itself
@@ -788,6 +805,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// front door take neither.
 	appEnv := corev1.EnvVarArray{
 		valueEnv("HOME", "/home/envoy"), secretEnv("DATABASE_URL", dispatchSecretName, "DATABASE_URL"), secretEnv("DISPATCH_AGENT_TOKEN", dispatchSecretName, "DISPATCH_AGENT_TOKEN"), secretEnv("DISPATCH_SIGNING_KEY", dispatchSecretName, "DISPATCH_SIGNING_KEY"),
+	}
+	if args.MergeWindowImage != "" {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_WORKER_URL", dispatchMergeWindowURL(s)))
 	}
 	// The four sign-in variables render together or not at all, in the place they always held, so
 	// a deployment with sign-in on renders what it always rendered (gcp/testdata/dispatch-pod.golden)

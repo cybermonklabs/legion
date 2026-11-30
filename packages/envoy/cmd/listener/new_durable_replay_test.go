@@ -1,8 +1,8 @@
 package main
 
-// Check l24 of dispatch://INFRA-3589: a listener whose durable is created new does not replay the
-// stream. It reports no wake and forwards no role message for a message stored before it started,
-// and a listener whose durable exists resumes from that durable's cursor.
+// A listener whose durable is created new does not replay the stream. It reports no wake and
+// forwards no role message for a message stored before it started, and a listener whose durable
+// exists resumes from that durable's cursor.
 //
 // The rows name each log line by its text, and no row reads a clock. The listener takes the agent
 // wait of check l1's listener processes (aloneProcessWindow): a row reads the wait from the delay
