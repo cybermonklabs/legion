@@ -26,8 +26,8 @@ type output struct {
 // end ends every process the command started.
 //
 // The child's PWD names dir, as exec gives a child that inherits this process's environment:
-// RunCommand passes the environment it is given as it is. A program that is not on PATH is exec's
-// own lookup error, exec.ErrNotFound, where RunCommand's Incomplete names it only as text.
+// RunCommand passes the environment it is given as it is. A program that cannot start is its
+// start error, which errors.Is reads exec.ErrNotFound in for a program on no directory of PATH.
 func command(ctx context.Context, dir string, env []string, name string, args ...string) (output, error) {
 	environ := os.Environ()
 	if dir != "" {
@@ -45,12 +45,10 @@ func command(ctx context.Context, dir string, env []string, name string, args ..
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return output{}, ctxErr
 	}
+	if r.StartErr != nil {
+		return output{}, fmt.Errorf("%s: %w", name, r.StartErr)
+	}
 	if r.Incomplete != "" {
-		if filepath.Base(name) == name {
-			if _, lookErr := exec.LookPath(name); lookErr != nil {
-				return output{}, lookErr
-			}
-		}
 		return output{}, fmt.Errorf("%s: %s", name, r.Incomplete)
 	}
 	return output{Stdout: []byte(r.Stdout), Stderr: []byte(r.Stderr), Exit: r.ExitCode}, nil

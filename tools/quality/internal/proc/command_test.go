@@ -2,7 +2,9 @@ package proc
 
 import (
 	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -229,5 +231,45 @@ func TestRunCommandHasASessionOfItsOwn(t *testing.T) {
 	r := runOK(t, Command{ID: "session", Shell: "bash", Body: `set -- $(sed 's/.*) //' /proc/$$/stat); test "$4" = "$$"`})
 	if r.ExitCode != 0 {
 		t.Fatalf("the command's session is not its own: exit %d %s", r.ExitCode, r.Stderr)
+	}
+}
+
+// A command reads Stdin as its standard input.
+func TestRunCommandReadsItsStdin(t *testing.T) {
+	r := runOK(t, Command{ID: "stdin", Args: []string{"cat"}, Stdin: strings.NewReader("from the caller\n")})
+	if r.Stdout != "from the caller\n" {
+		t.Fatalf("stdout %q", r.Stdout)
+	}
+}
+
+// A program that cannot start is told by its typed error, not by the words of Incomplete.
+func TestAStartFailureIsTyped(t *testing.T) {
+	r, err := RunCommand(context.Background(), Command{ID: "absent", Args: []string{"no-such-program-anywhere"}, Env: []string{"PATH=" + t.TempDir()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(r.StartErr, exec.ErrNotFound) {
+		t.Fatalf("the start error is %v, want exec.ErrNotFound", r.StartErr)
+	}
+}
+
+// Output is a command's standard output, or one error for any command that did not run to exit
+// 0: it could not start (errors.Is finds why), it was ended, or it exited non-zero.
+func TestOutputIsStdoutOrOneError(t *testing.T) {
+	out, err := Output(context.Background(), Command{ID: "ok", Shell: "bash", Body: "echo out"})
+	if err != nil || out != "out\n" {
+		t.Fatalf("Output = %q, %v", out, err)
+	}
+	_, err = Output(context.Background(), Command{ID: "exit3", Shell: "bash", Body: "echo why >&2; exit 3"})
+	if err == nil || !strings.Contains(err.Error(), "exit3") || !strings.Contains(err.Error(), "exit status 3") || !strings.Contains(err.Error(), "why") {
+		t.Fatalf("a non-zero exit gives %v", err)
+	}
+	_, err = Output(context.Background(), Command{ID: "absent", Args: []string{"no-such-program-anywhere"}, Env: []string{"PATH=" + t.TempDir()}})
+	if !errors.Is(err, exec.ErrNotFound) {
+		t.Fatalf("a program that cannot start gives %v, want exec.ErrNotFound", err)
+	}
+	_, err = Output(context.Background(), Command{ID: "slow", Shell: "bash", Body: "sleep 5", Timeout: 100 * time.Millisecond})
+	if err == nil || !strings.Contains(err.Error(), "did not end") {
+		t.Fatalf("a timed-out command gives %v", err)
 	}
 }

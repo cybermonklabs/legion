@@ -240,16 +240,6 @@ func sha256Of(data []byte) string {
 // toolVersion runs args, a tool's version command, with env as its whole environment (nil is
 // this process's), and returns its standard output trimmed.
 func toolVersion(ctx context.Context, env []string, args ...string) (string, error) {
-	r, err := proc.RunCommand(ctx, proc.Command{ID: "fetch-version", Args: args, Env: env, Timeout: time.Minute})
-	if err != nil {
-		return "", err
-	}
-	command := strings.Join(args, " ")
-	if r.Incomplete != "" {
-		return "", fmt.Errorf("%s: %s", command, r.Incomplete)
-	}
-	if r.ExitCode != 0 {
-		return "", fmt.Errorf("%s exited %d: %s", command, r.ExitCode, strings.TrimSpace(r.Stderr))
-	}
-	return strings.TrimSpace(r.Stdout), nil
+	out, err := proc.Output(ctx, proc.Command{ID: strings.Join(args, " "), Args: args, Env: env, Timeout: time.Minute})
+	return strings.TrimSpace(out), err
 }

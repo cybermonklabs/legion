@@ -377,17 +377,11 @@ func ReadVariables(ctx context.Context, gh, repo string) (map[string]string, err
 
 // ghJSON runs `gh api path` and decodes its standard output into v.
 func ghJSON(ctx context.Context, gh, path string, v any) error {
-	res, err := proc.RunCommand(ctx, proc.Command{ID: "gh api " + path, Args: []string{gh, "api", path}, Timeout: time.Minute})
+	out, err := proc.Output(ctx, proc.Command{ID: "gh api " + path, Args: []string{gh, "api", path}, Timeout: time.Minute})
 	if err != nil {
 		return err
 	}
-	if res.Incomplete != "" {
-		return fmt.Errorf("gh api %s: %s", path, res.Incomplete)
-	}
-	if res.ExitCode != 0 {
-		return fmt.Errorf("gh api %s exited %d: %s", path, res.ExitCode, lastLines(res.Stderr, 3))
-	}
-	if err := json.Unmarshal([]byte(res.Stdout), v); err != nil {
+	if err := json.Unmarshal([]byte(out), v); err != nil {
 		return fmt.Errorf("gh api %s printed no JSON of the expected shape: %w", path, err)
 	}
 	return nil

@@ -233,14 +233,11 @@ func ReadMergeTarget(ctx context.Context, gh, repo string, jobs []CIJob, job str
 	if !ok {
 		return "", "", fmt.Errorf("the run holds no job %s", job)
 	}
-	res, err := proc.RunCommand(ctx, proc.Command{ID: "gh job log", Args: append([]string{gh, "api", fmt.Sprintf("repos/%s/actions/jobs/%d/logs", repo, j.ID)}, ghArgs...), Timeout: 2 * time.Minute})
+	log, err := proc.Output(ctx, proc.Command{ID: "the log of job " + job, Args: append([]string{gh, "api", fmt.Sprintf("repos/%s/actions/jobs/%d/logs", repo, j.ID)}, ghArgs...), Timeout: 2 * time.Minute})
 	if err != nil {
 		return "", "", err
 	}
-	if res.ExitCode != 0 || res.Incomplete != "" {
-		return "", "", fmt.Errorf("the log of job %s could not be read: %s%s", job, res.Incomplete, lastLines(res.Stderr, 3))
-	}
-	m := mergeLine.FindStringSubmatch(res.Stdout)
+	m := mergeLine.FindStringSubmatch(log)
 	if m == nil {
 		return "", "", fmt.Errorf("UNKNOWN: the log of job %s names no merge actions/checkout made", job)
 	}

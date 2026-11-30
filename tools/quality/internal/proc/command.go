@@ -31,6 +31,8 @@ type Command struct {
 	// Started, when set, is called with the command's process group as it starts, so a caller
 	// can record a group that outlives this process.
 	Started func(pgid int)
+	// Stdin is the command's standard input; nil is none.
+	Stdin io.Reader
 }
 
 // CommandResult is what a Command did. Incomplete names why it has no verdict of its own: it
@@ -44,6 +46,27 @@ type CommandResult struct {
 	// PID is the command's process id, which is also its process group's, or 0 when it did not
 	// start.
 	PID int
+	// StartErr is why the command could not start (errors.Is finds exec.ErrNotFound for a
+	// program on no directory of its PATH), or nil.
+	StartErr error
+}
+
+// Output runs command and returns its standard output, or one error, naming the command, for a
+// command that did not run to exit 0: it could not start (the error wraps StartErr), its timeout
+// or its context ended it, or it exited non-zero (with its standard error).
+func Output(ctx context.Context, command Command) (string, error) {
+	r, err := RunCommand(ctx, command)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("%s: %w", command.ID, err)
+	case r.StartErr != nil:
+		return "", fmt.Errorf("%s: could not start: %w", command.ID, r.StartErr)
+	case r.Incomplete != "":
+		return "", fmt.Errorf("%s: %s: %s", command.ID, r.Incomplete, strings.TrimSpace(r.Stderr))
+	case r.ExitCode != 0:
+		return "", fmt.Errorf("%s: exit status %d: %s", command.ID, r.ExitCode, strings.TrimSpace(r.Stderr))
+	}
+	return r.Stdout, nil
 }
 
 // GroupAlive reports whether any process of the process group pgid still runs: a background
@@ -107,6 +130,7 @@ func RunCommand(ctx context.Context, command Command) (CommandResult, error) {
 		// exec.Command looked argv[0] up on this process's PATH; the command runs with its own.
 		cmd.Path, cmd.Err = lookPathIn(argv[0], path)
 	}
+	cmd.Stdin = command.Stdin
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	// A session of its own, as on a runner: a new process group, and no controlling terminal, so a
@@ -121,7 +145,7 @@ func RunCommand(ctx context.Context, command Command) (CommandResult, error) {
 	}
 	if err := cmd.Start(); err != nil {
 		r.Finished = time.Now()
-		r.Incomplete = "could not start: " + err.Error()
+		r.Incomplete, r.StartErr = "could not start: "+err.Error(), err
 		return r, nil
 	}
 	r.PID = cmd.Process.Pid
@@ -288,7 +312,7 @@ func lookPathIn(name, path string) (string, error) {
 			return p, nil
 		}
 	}
-	return "", fmt.Errorf("%s is on no directory of the command's PATH %s", name, path)
+	return "", fmt.Errorf("%s is on no directory of the command's PATH %s: %w", name, path, exec.ErrNotFound)
 }
 
 // GroupHoldsEnv reports whether a process of the process group pgid holds kv (NAME=value) in its

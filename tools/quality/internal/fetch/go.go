@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -61,22 +62,17 @@ func (c Cache) Go(ctx context.Context, version string) (Tool, error) {
 	if err := os.MkdirAll(c.Dir, 0o755); err != nil {
 		return Tool{}, fmt.Errorf("make the tool cache at %s: %w", c.Dir, err)
 	}
-	r, err := proc.RunCommand(ctx, proc.Command{
-		ID: "fetch-go", Dir: c.Dir, Args: []string{"go", "env", "GOROOT"},
+	out, err := proc.Output(ctx, proc.Command{
+		ID: "GOTOOLCHAIN=" + want + " go env GOROOT", Dir: c.Dir, Args: []string{"go", "env", "GOROOT"},
 		Env: goEnv("GOTOOLCHAIN=" + want), Timeout: 15 * time.Minute,
 	})
+	if errors.Is(err, exec.ErrNotFound) {
+		return Tool{}, fmt.Errorf("no go on PATH to fetch %s with: %w", want, err)
+	}
 	if err != nil {
 		return Tool{}, err
 	}
-	switch {
-	case strings.HasPrefix(r.Incomplete, "could not start"):
-		return Tool{}, fmt.Errorf("no go on PATH to fetch %s with: %s", want, r.Incomplete)
-	case r.Incomplete != "":
-		return Tool{}, fmt.Errorf("GOTOOLCHAIN=%s go env GOROOT: %s", want, r.Incomplete)
-	case r.ExitCode != 0:
-		return Tool{}, fmt.Errorf("GOTOOLCHAIN=%s go env GOROOT exited %d: %s", want, r.ExitCode, strings.TrimSpace(r.Stderr))
-	}
-	goroot := strings.TrimSpace(r.Stdout)
+	goroot := strings.TrimSpace(out)
 	if !filepath.IsAbs(goroot) {
 		return Tool{}, fmt.Errorf("GOTOOLCHAIN=%s go env GOROOT printed %q, not a directory", want, goroot)
 	}

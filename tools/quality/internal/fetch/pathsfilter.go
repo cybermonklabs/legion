@@ -127,18 +127,7 @@ func git(ctx context.Context, gitDir string, args ...string) (string, error) {
 		argv = append(argv, "--git-dir="+gitDir)
 	}
 	argv = append(argv, args...)
-	command := strings.Join(argv, " ")
-	r, err := proc.RunCommand(ctx, proc.Command{ID: "fetch-git", Args: argv, Env: gitEnv(), Timeout: 10 * time.Minute})
-	if err != nil {
-		return "", err
-	}
-	if r.Incomplete != "" {
-		return "", fmt.Errorf("%s: %s", command, r.Incomplete)
-	}
-	if r.ExitCode != 0 {
-		return "", fmt.Errorf("%s exited %d: %s", command, r.ExitCode, strings.TrimSpace(r.Stderr))
-	}
-	return r.Stdout, nil
+	return proc.Output(ctx, proc.Command{ID: strings.Join(argv, " "), Args: argv, Env: gitEnv(), Timeout: 10 * time.Minute})
 }
 
 // gitEnv is the whole environment git runs with: no system or global configuration, no prompt,

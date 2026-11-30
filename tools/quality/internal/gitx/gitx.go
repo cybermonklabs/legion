@@ -8,8 +8,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"log"
-	"os"
 	"strconv"
 	"strings"
 
@@ -37,37 +35,13 @@ func output(ctx context.Context, repo string, env []string, stdin io.Reader, arg
 	return []byte(r.Stdout), nil
 }
 
-// run runs git with args in repo through proc.RunCommand, the quality command's one process
-// runner, and returns what it did. An error is for a git that did not run to its end (it could
-// not start, ctx ended it, or its output could not be read), naming the command and the reason;
-// any exit status of a git that ran is the result's.
-//
-// proc.Command has no standard input, so stdin goes to a file of its own, and sh runs git with
-// its input read from that file: `sh -c <script> <file> git -C <repo> <args>...` hands the file
-// to the script as $0 and git's argv as "$@", so no argument is ever quoted into a script.
+// run runs git with args in repo, stdin as its standard input, through proc.RunCommand, the
+// quality command's one process runner, and returns what it did. An error is for a git that did
+// not run to its end (it could not start, ctx ended it, or its output could not be read), naming
+// the command and the reason; any exit status of a git that ran is the result's.
 func run(ctx context.Context, repo string, env []string, stdin io.Reader, args ...string) (proc.CommandResult, error) {
 	name := "git " + strings.Join(args, " ")
-	argv := append([]string{"git", "-C", repo}, args...)
-	if stdin != nil {
-		file, err := os.CreateTemp("", "quality-git-stdin-*")
-		if err != nil {
-			return proc.CommandResult{}, fmt.Errorf("%s: write its standard input: %w", name, err)
-		}
-		defer func() {
-			if err := os.Remove(file.Name()); err != nil {
-				log.Printf("quality: remove %s: %v", file.Name(), err)
-			}
-		}()
-		_, err = io.Copy(file, stdin)
-		if closeErr := file.Close(); err == nil {
-			err = closeErr
-		}
-		if err != nil {
-			return proc.CommandResult{}, fmt.Errorf("%s: write its standard input to %s: %w", name, file.Name(), err)
-		}
-		argv = append([]string{"sh", "-c", `exec "$@" <"$0"`, file.Name()}, argv...)
-	}
-	r, err := proc.RunCommand(ctx, proc.Command{ID: name, Args: argv, Env: env})
+	r, err := proc.RunCommand(ctx, proc.Command{ID: name, Args: append([]string{"git", "-C", repo}, args...), Env: env, Stdin: stdin})
 	if err != nil {
 		return r, fmt.Errorf("%s: %w", name, err)
 	}
