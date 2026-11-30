@@ -12,6 +12,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { dispatchOrigins } from "../../api/origins";
 import type { DisplayTree } from "../../api/types";
 import { useAgentText } from "../refs/AgentName";
+import { registerCopiedReferences } from "../refs/copy-references";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { TextAskCard } from "../refs/markdown-cards";
 import { useLoadedEngine } from "../refs/parsed-references";
@@ -26,6 +27,7 @@ import { documentWord } from "./node-row-chip";
 import { authorText } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import {
+  drawnRowReferences,
   knownIssueKeys,
   linkRowReferences,
   rowReferenceNames,
@@ -75,6 +77,11 @@ import { titleReading } from "./statement-rules";
  * page names an author, as the row's own deleted line names it (`node-line.tsx`'s
  * `DeletedLine`), by issue page decision 342, and not as the published name holds it
  * (`KnownReferences.deleted`).
+ *
+ * A copy of a selection that holds a reference the row's pass drew writes the reference's
+ * address in place of the name it is drawn as, as a copy of a bare reference in a body does, and
+ * keeps its link in the rich text (R3 of dispatch://INFRA-6289): the text hands what its pass
+ * drew to the page's one copy handler (`copy-references.ts`), which reads it at the copy.
  *
  * The words are a reading of the text: an `ask` block in a document is a node of the tree of its
  * own, where a reader answers it, so the text draws its question and options rather than a
@@ -572,6 +579,13 @@ function DrawnText({
     }
   }, [ambiguous, deleted, edited, issue, issues, names, tabStops]);
   useLayoutEffect(link, [link]);
+  // The references the row's pass drew go to the page's one copy handler, read from the words at
+  // the copy (`drawnRowReferences`), so a copy writes each one's address in place of its name.
+  useLayoutEffect(() => {
+    const element = box.current;
+    if (element === null) return;
+    return registerCopiedReferences(element, () => drawnRowReferences(element));
+  }, []);
   useRedrawn(drawn, onRedrawn);
   useOutOfTabOrder(box, !tabStops, { keepScrollers: focused });
   const follow = useFollowInPlace();

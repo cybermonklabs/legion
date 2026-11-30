@@ -1,50 +1,80 @@
+import type { ReferenceReading } from "@legion/contracts";
+
 import { markdownClassName } from "./markdown-engine";
 import type { ReferenceAnchor } from "./RefLink";
 import { buildDispatchReference } from "./routes";
 
-/**
- * The references of each painted body on the page that drew one, by the body's root element:
- * what the renderer drew in it (`useRenderedMarkdown`'s `referenceAnchors`), which the page's one
- * copy handler reads (`copyReferences`).
- */
-const paintedBodies = new Map<HTMLElement, readonly ReferenceAnchor[]>();
+/** One reference a copy writes the address of (`copyReferences`). */
+export interface CopiedReference {
+  /** The `dispatch://` address it names. */
+  readonly address: string;
+  /** The element drawn for it, whose words a selection holds. */
+  readonly element: Element;
+  /** What its words read as (`ReferenceAnchor.reads`): its target's name, which the address
+   *  takes the place of, or words of their own, which the address follows. */
+  readonly reads: ReferenceReading;
+}
 
 /**
- * Hands the page's copy handler the references a painted body drew, under the body's `root`, and
- * answers the call that takes them off again. The handler is on the document while at least one
- * body is registered: the first body's registration adds it, and the last body's removal takes it
- * off.
+ * Each element on the page that draws a reference a copy writes the address of, with the read of
+ * those references (`copyReferences`): every element the renderer drew, a body's and a preview's
+ * alike (`useRenderedMarkdown`), and a row's words, whose own pass draws references the renderer
+ * did not (`RowText`). The read is made at the copy, so a reference a later pass drew, named or
+ * put back as its words since is read as it stands then.
  */
-export function registerBodyReferences(
+const registered = new Map<HTMLElement, () => readonly CopiedReference[]>();
+
+/**
+ * Hands the page's copy handler the references `read` answers, under `root`, and answers the call
+ * that takes them off again. The handler is on the document while at least one element is
+ * registered: the first registration adds it, and the last removal takes it off.
+ */
+export function registerCopiedReferences(
   root: HTMLElement,
-  references: readonly ReferenceAnchor[]
+  read: () => readonly CopiedReference[]
 ): () => void {
-  if (paintedBodies.size === 0) {
+  if (registered.size === 0) {
     document.addEventListener("copy", copyReferences);
   }
-  paintedBodies.set(root, references);
+  registered.set(root, read);
   return () => {
-    paintedBodies.delete(root);
-    if (paintedBodies.size === 0) {
+    registered.delete(root);
+    if (registered.size === 0) {
       document.removeEventListener("copy", copyReferences);
     }
   };
 }
 
+/** `registerCopiedReferences` for an element the renderer drew under `root`: each reference it
+ *  drew (`useRenderedMarkdown`'s `referenceAnchors`), by the address of the route it names. */
+export function registerBodyReferences(
+  root: HTMLElement,
+  references: readonly ReferenceAnchor[]
+): () => void {
+  return registerCopiedReferences(root, () =>
+    references.map(({ anchor, reads, route }) => ({
+      address: buildDispatchReference(route),
+      element: anchor,
+      reads,
+    }))
+  );
+}
+
 /**
- * The copy of a selection that holds a reference a painted body drew (R3 of
+ * The copy of a selection that holds a reference the renderer or a row's own pass drew (R3 of
  * dispatch://INFRA-6289): the plain text it writes holds each reference's address, so a person
  * who pastes it into Dispatch gets a reference that opens, and its rich text keeps each link.
  *
- * It is one handler on the document for every body the renderer painted
- * (`registerBodyReferences`), and it reads the whole selection, not one body: a selection that
- * starts outside every body, in a turn's head, or that runs from one body into the next, keeps the
- * address of each reference in each body it crosses. A body's references are a link carrying its
- * `dispatch://` address, and a person's `<span>`, which carries nothing that says it is a
- * reference and is told by its place in the body's list alone. One whose words hold at least one
- * character of the selection is in it, whole: a selection that starts or ends inside its words
- * takes all of them. Where none is, the handler leaves the event alone, so the browser's own copy
- * stands; so it does for a copy another handler already wrote and for one out of a text field.
+ * It is one handler on the document for every element registered (`registerCopiedReferences`),
+ * and it reads the whole selection, not one body: a selection that starts outside every body, in
+ * a turn's head, or that runs from one body into the next, keeps the address of each reference in
+ * each body it crosses. A body's references are a link carrying its `dispatch://` address, and a
+ * person's `<span>`, which carries nothing that says it is a reference and is told by its place
+ * in the body's list alone; a row's are the elements its pass marks with the address
+ * (`drawnRowReferences`). One whose words hold at least one character of the selection is in it,
+ * whole: a selection that starts or ends inside its words takes all of them. Where none is, the
+ * handler leaves the event alone, so the browser's own copy stands; so it does for a copy another
+ * handler already wrote and for one out of a text field.
  *
  * Otherwise it writes both formats itself, for the whole selection. In `text/plain` a reference
  * that reads as its target's name - an address standing on its own, or a link whose words are its
@@ -69,28 +99,28 @@ function copyReferences(event: ClipboardEvent): void {
     return;
   }
   const range = selection.getRangeAt(0);
-  const copied = new Map<Element, ReferenceAnchor>();
+  const copied = new Map<Element, CopiedReference>();
   const whole = range.cloneRange();
-  for (const [root, references] of paintedBodies) {
+  for (const [root, read] of registered) {
     if (!range.intersectsNode(root)) {
       continue;
     }
-    for (const reference of references) {
-      const { anchor } = reference;
-      if (!anchor.isConnected || anchor.hasAttribute("data-dispatch-missing")) {
+    for (const reference of read()) {
+      const { element } = reference;
+      if (!element.isConnected || element.hasAttribute("data-dispatch-missing")) {
         // A target that does not exist is its words, with no link (`RefLink`): its address opens
         // nothing, so it is copied as the words it is drawn as.
         continue;
       }
-      if (!holdsSelectedWords(range, anchor)) {
+      if (!holdsSelectedWords(range, element)) {
         continue;
       }
-      copied.set(anchor, reference);
-      if (anchor.contains(range.startContainer)) {
-        whole.setStartBefore(anchor);
+      copied.set(element, reference);
+      if (element.contains(range.startContainer)) {
+        whole.setStartBefore(element);
       }
-      if (anchor.contains(range.endContainer)) {
-        whole.setEndAfter(anchor);
+      if (element.contains(range.endContainer)) {
+        whole.setEndAfter(element);
       }
     }
   }
@@ -123,19 +153,16 @@ function holdsSelectedWords(range: Range, element: Element): boolean {
 
 /** What `reference` is in the plain text, or undefined where the element is no reference copied:
  *  its address in place of a name drawn over its words, else the words drawn and its address. */
-function plainReference(reference: ReferenceAnchor | undefined): Node | undefined {
+function plainReference(reference: CopiedReference | undefined): Node | undefined {
   if (reference === undefined) {
     return undefined;
   }
-  const address = buildDispatchReference(reference.route);
-  if (reference.reads === "name") {
+  const { address, element, reads } = reference;
+  if (reads === "name") {
     return document.createTextNode(address);
   }
   const words = document.createElement("span");
-  words.append(
-    ...Array.from(reference.anchor.childNodes, (node) => node.cloneNode(true)),
-    ` (${address})`
-  );
+  words.append(...Array.from(element.childNodes, (node) => node.cloneNode(true)), ` (${address})`);
   return words;
 }
 

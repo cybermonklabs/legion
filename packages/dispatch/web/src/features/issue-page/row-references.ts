@@ -1,5 +1,6 @@
 import { dispatchOrigins } from "../../api/origins";
 import type { AgentText } from "../refs/AgentName";
+import type { CopiedReference } from "../refs/copy-references";
 import { isPartyRoute } from "../refs/party-references";
 import { citedPostName, citesPost } from "../refs/post-citation";
 import { editedName } from "../refs/post-marks";
@@ -431,4 +432,22 @@ export function linkRowReferences(
     pieces.push(value.slice(at));
     text.replaceWith(...pieces);
   }
+}
+
+/**
+ * Each reference the row's pass drew under `root` (`linkRowReferences`), as the page's one copy
+ * handler writes it (`copy-references.ts`, R3 of dispatch://INFRA-6289): its address, the
+ * reference it names, in place of the name it is drawn as, as a bare reference of a body is
+ * copied. Read at the copy, so a reference named, made or put back as its words since the last
+ * paint is read as it stands.
+ */
+export function drawnRowReferences(root: HTMLElement): CopiedReference[] {
+  return Array.from(
+    root.querySelectorAll(`[${ROW_REFERENCE}]`),
+    (element): CopiedReference => ({
+      address: element.getAttribute(ROW_REFERENCE) ?? "",
+      element,
+      reads: "name",
+    })
+  );
 }

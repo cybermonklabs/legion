@@ -8,16 +8,24 @@ import { displayTree } from "../../__tests__/display-trees";
 import { TEST_ORIGIN } from "../../__tests__/register-dom";
 import { ApiError, api } from "../../api/client";
 import type { CommentRead, IssueReferenceSummary } from "../../api/types";
+import { NoTooltips } from "../issue-page/NoTooltips";
+import { Publisher, publishedNames } from "../issue-page/projection-fixture";
+import { RowText } from "../issue-page/RowText";
 import { MarkdownBody } from "./MarkdownBody";
+import { MarkdownPreview } from "./MarkdownPreview";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import type { CitedPost } from "./post-citation";
+import { ReferenceNamesProvider } from "./reference-names";
 
 /**
  * R3 of dispatch://INFRA-6289: a copy of a selection that holds a reference the body renderer drew
  * writes the reference's address into the plain text, so a person who pastes it into Dispatch
  * gets a reference that opens, and keeps the reference's link in the rich text. The copy reads
  * the whole selection, so one that starts outside every body, or runs from one body into the
- * next, keeps the address of each reference it holds. The rows copy out of the shared body
- * renderer, as a reader's copy does, and read what the copy event was given.
+ * next, keeps the address of each reference it holds. It does so on every surface of the
+ * renderer, a preview's line as well as a body, and for the references a row's own pass draws
+ * (`RowText`). The rows copy out of what the page draws, as a reader's copy does, and read what
+ * the copy event was given.
  *
  * Everything here is made up: this repository is public, so nothing names a real person or
  * project.
@@ -319,6 +327,69 @@ test("a selection that runs from one body into the next copies each body's refer
     expect(links).toHaveLength(1);
     expect(links[0]?.getAttribute("href")).toBe(COMMENT_PAGE);
     expect(markup(copied.html).textContent).toContain("Ask dana@example.test about the mirror.");
+  } finally {
+    view.unmount();
+  }
+});
+
+// The issue page's Conversation draws a comment as its collapsed card, whose words are a preview
+// of the comment's body (`MarkdownPreview`, `ThreadCard`'s `CollapsedRootPreview`) inside the
+// button that opens its thread: a copy of it keeps each reference's address as a body's does.
+test("a reference a preview drew, as the Conversation's collapsed card draws a comment, is copied as its address", async () => {
+  const view = page(
+    <button type="button">
+      <MarkdownPreview lines={2} markdown={`See ${COMMENT} first.`} />
+    </button>
+  );
+  try {
+    const preview = view.container.querySelector("[data-markdown-preview]");
+    if (preview === null) {
+      throw new Error("The card drew no preview.");
+    }
+    await waitFor(() => expect(preview.textContent).toBe(`See ${CITATION} first.`));
+    const copied = copy(whole(preview));
+    expect(copied.prevented).toBe(true);
+    expect(copied.text).toBe(`See ${COMMENT} first.`);
+    const links = markup(copied.html).querySelectorAll("a");
+    expect(links).toHaveLength(1);
+    expect(links[0]?.getAttribute("href")).toBe(COMMENT_PAGE);
+    expect(links[0]?.textContent).toBe(CITATION);
+  } finally {
+    view.unmount();
+  }
+});
+
+// A row of the issue page, and a thread or a waiting item of Dashboard, draws its text's
+// references with a pass of the row's own (`RowText`'s `linkRowReferences`), which the renderer
+// is given nothing of: a copy of one keeps its address all the same, in place of its citation.
+test("a reference a row's own pass drew is copied as its address in the text, and as a link to its page in the rich text", async () => {
+  const text = `See ${COMMENT} first.`;
+  // The page's batched read named the comment and its author, as it names every post it cites.
+  const published = publishedNames(new Map([[COMMENT, COMMENT_BODY]]), {
+    cited: new Map<string, CitedPost>([[COMMENT, { author: { id: "alice", kind: "user" } }]]),
+  });
+  const view = page(
+    <NoTooltips>
+      <ReferenceNamesProvider>
+        <Publisher published={published} />
+        <RowText markdown={text} tabStops tree={displayTree(text)} />
+      </ReferenceNamesProvider>
+    </NoTooltips>
+  );
+  try {
+    await waitFor(() =>
+      expect(view.container.querySelector(`a[data-row-reference="${COMMENT}"]`)?.textContent).toBe(
+        CITATION
+      )
+    );
+    expect(view.container.querySelector("[data-dispatch-ref]")).toBeNull();
+    const copied = copy(whole(paragraph(view.container)));
+    expect(copied.prevented).toBe(true);
+    expect(copied.text).toBe(`See ${COMMENT} first.`);
+    const links = markup(copied.html).querySelectorAll("a");
+    expect(links).toHaveLength(1);
+    expect(links[0]?.getAttribute("href")).toBe(COMMENT_PAGE);
+    expect(links[0]?.textContent).toBe(CITATION);
   } finally {
     view.unmount();
   }

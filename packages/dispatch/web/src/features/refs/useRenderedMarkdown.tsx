@@ -11,6 +11,7 @@ import { createPortal } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
 import { type AskBlockHost, applyAskBlockShell, askShellSlots } from "../doc/typed-block-drawing";
+import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
 import { TextAskCard } from "./markdown-cards";
 import { type MarkdownEngine, renderWithEngine, type SoftBreaks } from "./markdown-engine";
@@ -96,11 +97,6 @@ export interface RenderedMarkdown {
    *  into every Dispatch picture's placeholder, and the provided decision card (`TextAskCard`)
    *  for every `ask` shell, which portals into the shell's slots itself; rendered inside it. */
   portals: ReactNode;
-  /** Every reference the element draws, each with the element that is it (`ReferenceAnchor`),
-   *  in the order the element holds them: what the page's one copy handler reads this
-   *  element's references from, with those of every other body a selection crosses
-   *  (`copy-references.ts`). */
-  referenceAnchors: readonly ReferenceAnchor[];
 }
 
 /** A surface's last pass over its rendered element, after the link pass has found each
@@ -767,6 +763,19 @@ export function useRenderedMarkdown(
     return cancelRender;
   }, [Card, decorate, host, markdown, paint, paintInSlices, references, root, softBreaks, tree]);
 
+  // Every reference the element draws, each with the element that is it, goes to the page's one
+  // copy handler while the element is on the page, which reads them with those of every other
+  // element a selection crosses (`copy-references.ts`): so a copy keeps each reference's address
+  // on every surface of the renderer, a body and a preview alike (R3 of dispatch://INFRA-6289).
+  // An element that drew none has nothing for a copy to write.
+  useLayoutEffect(() => {
+    const element = root.current;
+    if (element === null || referenceAnchors.length === 0) {
+      return;
+    }
+    return registerBodyReferences(element, referenceAnchors);
+  }, [referenceAnchors, root]);
+
   return {
     isFallback,
     isPending,
@@ -796,6 +805,5 @@ export function useRenderedMarkdown(
         ? []
         : askHosts.map((host) => <Card host={host} key={`ask-${host.key}`} />)),
     ],
-    referenceAnchors,
   };
 }

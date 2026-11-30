@@ -2,7 +2,8 @@
  *  named by the live session list, and the pasted reply is a write the server stores and the
  *  thread then reads back and draws: a read of the row's own write. */
 import { setLiveSessions } from "./agents";
-import { createComment, createIssue, createProject } from "./api";
+import { createComment, createIssue, createProject, listMyReplies } from "./api";
+import { literal, waitingOf } from "./dashboard-support";
 import {
   asSession,
   OTHER_SESSION,
@@ -248,6 +249,61 @@ test("a copy of a comment on the issue page's Conversation holds the address of 
   await expect(body).toHaveCount(1);
 
   const copied = await copyBetween(page, body, body);
+  expect(copied.own).toContain(`Read ${citation} before you ship.`);
+  expect(copied.text).toContain(`Read ${address} before you ship.`);
+  expect(copied.text).not.toContain(citation);
+  expect(copied.links).toContain(
+    new URL(`/issues/${issue.key}/comments/${cited.id}`, page.url()).href
+  );
+});
+
+// SLOW(>=2s): an issue, a cited comment, a live session list and a comment thread seeded, one
+// cold load of the issue's Dashboard, and one copy through the system clipboard.
+test("a copy of a thread's words on the issue's Dashboard holds the address of each reference in it", async ({
+  context,
+  page,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Replay the mirror" });
+  await setLiveSessions([THREAD_SESSION]);
+  // The reader's own comment, so its citation names a person: Dashboard's first load reads no
+  // agent's name (R8 of dispatch://INFRA-5702), so a session's comment cites an agent unnamed.
+  const cited = await createComment(issue.key, { body: "Hold the deploy." });
+  const address = `dispatch://${issue.key}/comment/${cited.id}`;
+  // The reader's thread, whose reply they have not read: Dashboard lists it as what waits on them
+  // and draws each of its writes through the row's own pass (`ThreadItem`'s `RowText`).
+  const root = await seedCommentThread(
+    issue.key,
+    "Is the mirror ready?",
+    `Read ${address} before you ship.`
+  );
+  await expect
+    .poll(
+      async () =>
+        ((await listMyReplies({ issue: issue.key, state: "unread" })).rows ?? []).map(
+          (row) => row.thread_id
+        ),
+      { message: "the reader's thread is not unread" }
+    )
+    .toContain(root);
+
+  await page.goto(`/issues/${issue.key}/dashboard`);
+  const item = waitingOf(page.locator("#issue-dashboard-panel")).getByTestId(
+    `dashboard-item-thread-${root}`
+  );
+  // The comment reads as its citation (R2), drawn by the row's own pass, which alone marks the
+  // link it draws with the reference it names.
+  const link = item.locator(`a[data-row-reference="${address}"]`);
+  await expect(link).toHaveText(new RegExp(`^${literal(issue.key)} · comment by \\S`));
+  const citation = (await link.textContent()) ?? "";
+  // The inner locator is queried inside each body, so it names the link alone.
+  const words = item
+    .locator(".dispatch-markdown")
+    .filter({ has: page.locator(`a[data-row-reference="${address}"]`) });
+  await expect(words).toHaveCount(1);
+
+  const copied = await copyBetween(page, words, words);
   expect(copied.own).toContain(`Read ${citation} before you ship.`);
   expect(copied.text).toContain(`Read ${address} before you ship.`);
   expect(copied.text).not.toContain(citation);

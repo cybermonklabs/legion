@@ -1,9 +1,8 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
-import { type ReactNode, useLayoutEffect, useRef } from "react";
+import { type ReactNode, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
-import { registerBodyReferences } from "./copy-references";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
 import { RecordIssue } from "./role-holders";
@@ -342,10 +341,10 @@ interface MarkdownBodyProps {
  *
  * A copy of a selection that holds a reference the body drew puts each reference's address in the
  * plain text it writes, so a pasted copy still holds a reference that opens, and keeps each link
- * in its rich text (`copy-references.ts`). Each body hands its references to one copy handler on
- * the document, which reads the whole selection, not one body: a selection that starts outside
- * every body, in a turn's head, or that runs from one body into the next, keeps the address of
- * each reference in each body it crosses.
+ * in its rich text (`copy-references.ts`). The renderer hands what each element drew to one copy
+ * handler on the document (`useRenderedMarkdown`), which reads the whole selection, not one body:
+ * a selection that starts outside every body, in a turn's head, or that runs from one body into
+ * the next, keeps the address of each reference in each body it crosses.
  */
 export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
   const host = useReferenceHost();
@@ -369,7 +368,7 @@ function PaintedBody({
   const inlineRoot = useRef<HTMLSpanElement>(null);
   const inline = variant === "inline";
   const references = useTextReferences(referenceText, source);
-  const { isFallback, isPending, portals, referenceAnchors } = useRenderedMarkdown(
+  const { isFallback, isPending, portals } = useRenderedMarkdown(
     inline ? inlineRoot : blockRoot,
     markdown,
     tree,
@@ -385,15 +384,6 @@ function PaintedBody({
   // Each reference drawn in the body reads its role by the issue the record is on, and by no
   // issue for a text that is no record's (`RecordIssue`).
   const links = <RecordIssue.Provider value={source?.issue}>{portals}</RecordIssue.Provider>;
-  // A body that drew a reference hands its references to the page's one copy handler while it
-  // is on the page; a body that drew none has nothing for a copy to write.
-  useLayoutEffect(() => {
-    const root = inline ? inlineRoot.current : blockRoot.current;
-    if (root === null || referenceAnchors.length === 0) {
-      return;
-    }
-    return registerBodyReferences(root, referenceAnchors);
-  }, [inline, referenceAnchors]);
 
   if (inline) {
     return (
