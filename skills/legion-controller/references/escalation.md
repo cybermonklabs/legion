@@ -23,7 +23,7 @@ Read `reason` before acting.
 If a pause-held pod was kept after the launcher found work or could not read its disk, the notice names the waiting launches.
 The daemon did not replace the pod, even if its drift breaks the pod.
 If the read found work, ask what to do with that work only if the answer needs a person.
-If the launcher still cannot read the disk, follow [Carrying unpushed work out of an issue's pod](../../../docs/kubernetes.md#carrying-unpushed-work-out-of-an-issues-pod).
+If the launcher still cannot read the disk, follow “Carrying unpushed work out of an issue's pod” in `docs/kubernetes.md`.
 Do not use `replace_pod` to retry an unchanged permanent read failure.
 
 If the round is still open, act on each hold that `reason` names:

@@ -287,10 +287,8 @@ func TestARoundOpensOverAHeldPodThatOnlyItsOwnWaitingLaunchKeeps(t *testing.T) {
 // fails again, and tells again where it now finds work. Sweeps that find nothing new tell nothing.
 func TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheControllerIsTold(t *testing.T) {
 	t.Parallel()
-	const (
-		work   = "The read found work that no branch or tag on origin holds."
-		unread = "The read could not be made."
-	)
+	work := roundUnpushed.Commits[0]
+	unread := errRoundRead.Error()
 	findsWork := func(rig *podUpdateRig) { rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed) }
 	fails := func(rig *podUpdateRig) { rig.rt.FailWorkspaceWork(podUpdateIssue, errRoundRead) }
 	nowFindsWork := func(rig *podUpdateRig) { rig.rt.FailWorkspaceWork(podUpdateIssue, nil); findsWork(rig) }
@@ -348,7 +346,7 @@ func TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheControllerIsTold(t *testin
 				for i, notice := range notices {
 					if notice.Kind != record.UpdateStalledNotice || notice.Update == nil || notice.Update.Pod != podUpdatePod ||
 						notice.Update.Round != podUpdateRound || len(notice.Update.Waiting) != 1 ||
-						!strings.Contains(notice.Reason, "the launch of implementer waits for the pod's update round") ||
+						notice.Update.Waiting[0].Role != claim.RoleImplementer ||
 						!strings.Contains(notice.Reason, found[i]) {
 						t.Fatalf("%s: the controller's notice %d = %+v, want an update-stalled notice of pod %s naming the waiting implementer and %q",
 							when, i, notice, podUpdatePod, found[i])
