@@ -96,11 +96,11 @@ type goingToolRoute struct {
 // goingToolRoutes is the rows of the server's table each dispatch tool writes, by the tool's own
 // name, and so the tools the catalogue holds. A tool this map does not name is not in the
 // catalogue: the read tools; `dispatch_related`, whose POST row writes nothing (it runs the
-// related-item check and records none of it); and `dispatch_review` and
-// `dispatch_project_update`, which write and are left out on purpose. A review records an
-// approval or a changes request in a person's name, and dispatch_project_update turns a check of
-// a project on or off; the loop that proposes operations on Dispatch's graph must never propose
-// either, so neither gets a row here.
+// related-item check and records none of it); and the writing tools the file header names as left
+// out on purpose: `dispatch_review`, `dispatch_project_update`, `dispatch_artifact_rename`,
+// `dispatch_accept_suggestion`, `dispatch_reject_suggestion` and `dispatch_reopen_comment`. The
+// loop that proposes operations on Dispatch's graph must never propose any of them, so none gets a
+// row here.
 //
 // The rows of one tool are tried in order, so the row a call performs is the first whose guard
 // it satisfies and whose placeholders it fills: a document write names its issue, else its

@@ -286,13 +286,22 @@ func TestUnderACredentialThatProvesNoSessionOnlyTheIssuesDaemonNamesTheRoleHolde
 	}
 
 	publishRoleHolders(t, handler, issue, holders)
-	requireStoredRoleHolders(t, readStoredRoleHolders(t, database, issue), holders)
+	stored := readStoredRoleHolders(t, database, issue)
+	requireStoredRoleHolders(t, stored, holders)
+	if len(stored) == 0 {
+		t.Fatalf("the daemon's publication of %v stored no pair", holders)
+	}
 	requireNoRoleHolderMark(t, database, "ACME")
+	// A pair written again would take its transaction's time, so wait until the database's clock
+	// has passed the first publication's: a kept pair then shows by its unchanged time.
+	awaitDatabaseClockPast(t, database, stored[0].RecordedAt)
 	unchanged := bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-set", map[string]any{
 		"holders": holders, "actor": daemonSessionOf("ACME"),
 	})
 	requireTaken(t, "the daemon's /api/v2 publication of the stored set", unchanged, http.StatusOK)
-	requireStoredRoleHolders(t, readStoredRoleHolders(t, database, issue), holders)
+	if after := readStoredRoleHolders(t, database, issue); !sameStoredRoleHolders(after, stored) {
+		t.Errorf("the daemon's /api/v2 publication of the stored set left %+v, want every pair and its time kept: %+v", after, stored)
+	}
 	requireNoRoleHolderMark(t, database, "ACME")
 }
 
@@ -300,12 +309,7 @@ func TestUnderACredentialThatProvesNoSessionOnlyTheIssuesDaemonNamesTheRoleHolde
 // publication marks its project.
 func requireNoRoleHolderMark(t *testing.T, database *store.Store, project string) {
 	t.Helper()
-	var marks int
-	if err := database.Pool.QueryRow(context.Background(),
-		`select count(*) from project_role_holder_marks where project_key = $1`, project).Scan(&marks); err != nil {
-		t.Fatalf("count the role-holder marks of %s: %v", project, err)
-	}
-	if marks != 0 {
+	if marks := countRows(t, database, `select count(*) from project_role_holder_marks where project_key = $1`, project); marks != 0 {
 		t.Errorf("project_role_holder_marks holds %d rows of %s, want none: no publication marks its project", marks, project)
 	}
 }

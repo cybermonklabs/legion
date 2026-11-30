@@ -3629,9 +3629,9 @@ A new table: the foreign key holds `issues` in `SHARE ROW EXCLUSIVE` for the mig
 
 Migration `20261125002856_issue_role_holders_daemon_proven` adds `issue_role_holders.daemon_proven`, `boolean not null default false`: whether the credential that wrote a pair held `legion-status` and proved a daemon's session, which only a daemon's own broker token does.
 That session is `legion-daemon:<project>` of the issue's project, or `legion-daemon:<P>` of another project's daemon whose token names `P`.
-`PUT /api/v1/issues/{key}/role-holders` writes it on each pair that a publication stores, a pair that it keeps unchanged included, with `DISPATCH_LEGION_STATUS_SCOPE` on or off (Routes below).
-A row stored before the migration reads unmarked (`false`), and the next publication of its issue from the daemon's own token marks it.
-With `DISPATCH_LEGION_STATUS_SCOPE` on, R26 lets the write of a Legion issue's status by the architect that owns the issue through only where a marked pair names that architect.
+Before the release that stopped judging a Legion issue's writer by its role and its scope, `PUT /api/v1/issues/{key}/role-holders` wrote it on each pair that a publication stored, a pair that it kept unchanged included, with `DISPATCH_LEGION_STATUS_SCOPE` on or off.
+In those releases a row stored before the migration read unmarked (`false`), and the next publication of its issue from the daemon's own token marked it.
+With `DISPATCH_LEGION_STATUS_SCOPE` on, R26 let the write of a Legion issue's status by the architect that owned the issue through only where a marked pair named that architect.
 The constant default rewrites no row, so the ALTER holds `issue_role_holders` `ACCESS EXCLUSIVE` for the catalog write alone.
 The previous release neither reads nor writes the column: a pair that its publication inserts takes the default, unmarked.
 From the release that stopped judging a Legion issue's writer by its role and its scope, the role-holder route neither writes nor reads the column, so a pair it inserts takes the default, and a later release drops it.
@@ -3646,8 +3646,8 @@ A boot that finds the row runs no fix, also after the setting was off for a time
 A new table: nothing existing is read, locked or rewritten, the previous release neither reads nor writes it, and its census answers `0`.
 
 Migration `20261120204136_spec_writer_guard` adds `projects.proven_sessions`, `boolean not null default false`, the project's proven-sessions setting (`/api/v1/projects/{key}/proven-sessions`, Routes below), and creates `project_role_holder_marks`, one row for each project whose role holders Dispatch has taken a publication of (`PUT /api/v1/issues/{key}/role-holders`).
-The check of who writes the spec and the Verification document of an issue that Legion runs reads both (`403 DOCUMENT_WRITER_NOT_ARCHITECT`): it holds only the issues of a marked project, and the setting decides whether an architect's session must be proven.
-The role-holder route writes the project's row of `project_role_holder_marks` in the publication's transaction, and nothing deletes it; the migration marks each project that already has a row in `issue_role_holders`, as its next publication would.
+Before the release that stopped judging a Legion issue's writer by its role and its scope, the check of who writes the spec and the Verification document of an issue that Legion runs read both (`403 DOCUMENT_WRITER_NOT_ARCHITECT`): it held only the issues of a marked project, and the setting decided whether an architect's session had to be proven.
+In those releases the role-holder route wrote the project's row of `project_role_holder_marks` in the publication's transaction, and nothing deleted it; the migration marks each project that already has a row in `issue_role_holders`, as its next publication in those releases would.
 The mark is a table of its own and not a column of `projects`: a write of a `projects` row from the role-holder route would take that row's lock under the issue's owner lock, while an issue create takes the project's owner lock and then waits for that row to number the issue, the order that deadlocked (`internal/dispatch/api/project_gated_steps.go`).
 The setting is off by default, so every project keeps the behaviour it has until a `PUT` turns it on, and a project the previous release inserts, naming its own columns alone, reads as off.
 A column with a constant default writes the catalog alone and rewrites no row; the `ALTER` holds `projects` `ACCESS EXCLUSIVE`, and the foreign key its `SHARE ROW EXCLUSIVE`, until the migration commits, the fill included.
@@ -6368,7 +6368,7 @@ Each item below names a path with its method and identity, then its purpose.
   A person at a browser is answered `["person", "approve", "p0"]`, a personal token the set its row names, a broker-issued token acting for its person `["person"]`, a Dispatch sign-in's token the scopes its person approved, sorted (`["p0", "person"]`, `["person"]`, `["p0"]` or `[]`), and the shared token, a service-account token and every other broker-issued token `[]`.
   A read-only token that carries a cut is answered here.
   A route that answers `as_of` answers such a token as of its cut, and every other read refuses it `403 AS_OF_TOKEN_NOT_SERVED` (Reads at a past time, above).
-  A Legion daemon's own broker token answers `["legion-status"]`, the scope that proves it for its step records and its role-holder publications (`/api/v1/issues/{key}/role-holders`, below).
+  A Legion daemon's own broker token answers `["legion-status"]`, the scope that proves it for its step records, its plans and its role-holder publications (`/api/v1/issues/{key}/role-holders`, below).
   Either shape carries `origins` too, the list `GET /auth/whoami` names (`hostOrigins`), absent where the server has neither list.
   The `dispatch` command reads it: a link at any of those addresses is the reference its path names, whatever address the command is configured with.
   A failed call, or an answer with no `origins`, leaves the command reading its own configured address alone.

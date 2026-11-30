@@ -327,13 +327,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 
 		// Each correction's artifact.renamed records the writer it was made as, oldest first.
 		want := []string{"session/" + session, "session/" + session, "user/alice", "user/bob"}
-		var writers []string
-		for _, event := range carryEvents(t, handler, issue.Key) {
-			if event.Type == "artifact.renamed" {
-				writers = append(writers, event.Actor.Kind+"/"+event.Actor.ID)
-			}
-		}
-		if !slices.Equal(writers, want) {
+		if writers := eventWriters(t, handler, issue.Key, "artifact.renamed"); !slices.Equal(writers, want) {
 			t.Fatalf("the artifact.renamed events record the writers %v, want %v", writers, want)
 		}
 	})

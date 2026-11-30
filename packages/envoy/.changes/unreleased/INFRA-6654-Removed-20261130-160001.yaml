@@ -1,6 +1,6 @@
 kind: Removed
 body: |-
-  `DISPATCH_LEGION_STATUS_SCOPE` is removed: Dispatch no longer refuses a Legion issue's status write, the removal of its `legion` label or its move out from under every labelled issue for the scope of the writer's credential, and a boot that sets the variable, to `on` or to `off`, refuses to start naming it. The scope `legion-status` still proves a Legion daemon's own token for its step records and its role-holder publications. The `gcp:Dispatch` input `legionStatusScope`, which rendered the variable, is gone: remove it from the stack's program with the update that moves `envoyImage` to this release. Dispatch no longer answers `403 DOCUMENT_WRITER_NOT_ARCHITECT` or `403 LEGION_STATUS_SCOPE_REQUIRED`.
+  `DISPATCH_LEGION_STATUS_SCOPE` is removed: Dispatch no longer refuses a Legion issue's status write, the removal of its `legion` label or its move out from under every labelled issue for the scope of the writer's credential, and a boot that sets the variable, to `on` or to `off`, refuses to start naming it. The scope `legion-status` still proves a Legion daemon's own token for its step records, its plans and its role-holder publications. The `gcp:Dispatch` input `legionStatusScope`, which rendered the variable, is gone: remove it from the stack's program with the update that moves `envoyImage` to this release. Dispatch no longer answers `403 DOCUMENT_WRITER_NOT_ARCHITECT` or `403 LEGION_STATUS_SCOPE_REQUIRED`.
 time: 2026-11-30T16:00:01Z
 custom:
     Issue: INFRA-6654

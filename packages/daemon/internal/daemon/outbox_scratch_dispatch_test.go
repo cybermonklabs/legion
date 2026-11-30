@@ -828,7 +828,7 @@ func (d *scratchDispatch) stop() {
 
 // createScratchDispatchIssue creates the project LEGION on the scratch Dispatch at baseURL and one
 // root issue of it carrying labels, as the person, and answers its key: an issue labelled legion
-// is one Legion runs, whose spec Dispatch lets only a person or an architect it names write.
+// is one Legion runs, whose status Dispatch hands to the Legion daemon.
 func createScratchDispatchIssue(t *testing.T, baseURL string, labels ...string) string {
 	t.Helper()
 	client := &http.Client{Timeout: 10 * time.Second}

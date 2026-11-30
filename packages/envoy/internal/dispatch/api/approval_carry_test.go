@@ -385,6 +385,19 @@ func carryEvents(t *testing.T, handler http.Handler, issueKey string) []carryEve
 	return decodeBody[[]carryEvent](t, listed)
 }
 
+// eventWriters is the writer of each of the issue's events of eventType, oldest first, each as
+// its actor's kind and id joined by a slash.
+func eventWriters(t *testing.T, handler http.Handler, issueKey, eventType string) []string {
+	t.Helper()
+	var writers []string
+	for _, event := range carryEvents(t, handler, issueKey) {
+		if event.Type == eventType {
+			writers = append(writers, event.Actor.Kind+"/"+event.Actor.ID)
+		}
+	}
+	return writers
+}
+
 // decodePayload decodes event's payload into T.
 func decodePayload[T any](t *testing.T, event carryEvent) T {
 	t.Helper()

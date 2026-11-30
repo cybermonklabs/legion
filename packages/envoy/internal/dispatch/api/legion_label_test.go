@@ -35,7 +35,7 @@ func TestLegionAndALookAlikeLabelAreTwoLabels(t *testing.T) {
 			t.Fatalf("add legion to %s with the daemon's broker token: status=%d body=%s, want 200",
 				issue, added.Code, added.Body.String())
 		}
-		labels := readLegionIssue(t, rig.database, issue).labels
+		labels := issueLabels(t, rig.database, issue)
 		if want := []string{"LEG\u0130ON", "legion"}; !slices.Equal(labels, want) {
 			t.Fatalf("%s after legion was added: labels %q, want %q", issue, labels, want)
 		}
@@ -50,7 +50,7 @@ func TestLegionAndALookAlikeLabelAreTwoLabels(t *testing.T) {
 	})
 	t.Run("\u00c4 and \u00e4 are one label", func(t *testing.T) {
 		issue := rig.issue(t, []string{"\u00c4", "\u00e4"}, "", "")
-		if got, want := readLegionIssue(t, rig.database, issue).labels, []string{"\u00c4"}; !slices.Equal(got, want) {
+		if got, want := issueLabels(t, rig.database, issue), []string{"\u00c4"}; !slices.Equal(got, want) {
 			t.Errorf("%s made with the labels \u00c4 and \u00e4: labels %q, want %q", issue, got, want)
 		}
 	})
@@ -63,7 +63,7 @@ func TestLegionAndALookAlikeLabelAreTwoLabels(t *testing.T) {
 			t.Fatalf("write the labels legion and LEG\u0130ON on %s as a person: status=%d body=%s, want 200",
 				issue, written.Code, written.Body.String())
 		}
-		if got, want := readLegionIssue(t, rig.database, issue).labels, []string{"legion", "LEG\u0130ON"}; !slices.Equal(got, want) {
+		if got, want := issueLabels(t, rig.database, issue), []string{"legion", "LEG\u0130ON"}; !slices.Equal(got, want) {
 			t.Errorf("%s after the person's write: labels %q, want %q", issue, got, want)
 		}
 	})

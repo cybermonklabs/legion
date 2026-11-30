@@ -867,8 +867,8 @@ they succeed.
 An entry whose fixed session is `legion-daemon:<its own project>` is a Legion daemon's own, for
 example `system:serviceaccount:example-ns:example-daemon=EXAMPLE=ada@example.com=legion-daemon:EXAMPLE`.
 The token of such an entry holds the OAuth scope `legion-status` alone, which Dispatch reads as
-the proof of the daemon's own token for its step records and its role-holder publications. The
-broker reads the session the entry fixes, letter case
+the proof of the daemon's own token for its step records, its plans and its role-holder
+publications. The broker reads the session the entry fixes, letter case
 included, and never a session a request names. No other token the exchange mints holds
 `legion-status`, whatever session it carries, and a request that names that scope is refused
 `invalid_scope` under every entry.

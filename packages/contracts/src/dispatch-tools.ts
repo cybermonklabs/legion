@@ -971,6 +971,15 @@ const COMMENT_ARGUMENT =
   "dispatch://PROJECT/artifact/<slug>/comment/<id> reference; a reference accepts an " +
   "8+ character id prefix that is unique on its owner.";
 
+/** Who may decide a suggestion and what refuses the decision, which dispatch_accept_suggestion
+ *  and dispatch_reject_suggestion each say, written once so the two say it the same way. */
+const SUGGESTION_DECISION_RULE =
+  "Any session or human may decide any suggestion on an open issue or project document, once: " +
+  "a suggestion already accepted or rejected is refused 409 ALREADY_ACTIONED, a comment that is " +
+  "no suggestion 400 INVALID_SUGGESTION, a deleted suggestion 409 POST_DELETED, one whose quoted " +
+  "text the document no longer holds 409 ANCHOR_ORPHANED (close its thread with dispatch " +
+  "resolve-comment), and one on a closed issue 409 ISSUE_CLOSED.";
+
 const FOLLOW_TARGET_RULE =
   "Name exactly one of ask and comment: ask for an ask, comment for a comment thread.";
 
@@ -2166,13 +2175,9 @@ export const dispatchToolSpecs = [
     description:
       "Accept a suggestion made with dispatch suggest: Dispatch writes its replacement in place " +
       "of the quoted text, as a new version of the document named after the suggestion, and " +
-      "resolves its thread, as this session's write. Any session or human may decide any " +
-      "suggestion on an open issue or project document, once: a suggestion already accepted or " +
-      "rejected is refused 409 ALREADY_ACTIONED, a comment that is no suggestion 400 " +
-      "INVALID_SUGGESTION, a deleted suggestion 409 POST_DELETED, one whose quoted text the " +
-      "document no longer holds 409 ANCHOR_ORPHANED (close its thread with dispatch " +
-      "resolve-comment), and one on a closed issue 409 ISSUE_CLOSED. The result says so when a " +
-      "change made at the same time has already taken the accepted text out of the live document.",
+      `resolves its thread, as this session's write. ${SUGGESTION_DECISION_RULE} The result ` +
+      "says so when a change made at the same time has already taken the accepted text out of " +
+      "the live document.",
     arguments: (z) => ({
       comment: z.string().describe(COMMENT_ARGUMENT),
     }),
@@ -2184,12 +2189,7 @@ export const dispatchToolSpecs = [
     description:
       "Reject a suggestion made with dispatch suggest: Dispatch takes it out of the document, " +
       "which keeps the text the suggestion would have replaced, and resolves its thread, as this " +
-      "session's write. Any session or human may decide any suggestion on an open issue or " +
-      "project document, once: a suggestion already accepted or rejected is refused 409 " +
-      "ALREADY_ACTIONED, a comment that is no suggestion 400 INVALID_SUGGESTION, a deleted " +
-      "suggestion 409 POST_DELETED, one whose quoted text the document no longer holds 409 " +
-      "ANCHOR_ORPHANED (close its thread with dispatch resolve-comment), and one on a closed " +
-      "issue 409 ISSUE_CLOSED.",
+      `session's write. ${SUGGESTION_DECISION_RULE}`,
     arguments: (z) => ({
       comment: z.string().describe(COMMENT_ARGUMENT),
     }),

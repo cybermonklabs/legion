@@ -84,8 +84,8 @@ export const BROKER_REQUEST_REASON_MAX = 400;
  *  `DISPATCH_SCOPES` and `ActorActSchema` keep `person`, `approve` and `p0` alone.
  *  `GET /api/v1/whoami` also names `legion-status` for a Legion daemon's own
  *  broker token, which holds it alone (`WhoamiResponse`): it proves that token for the daemon's
- *  step records and its role-holder publications, so no act records it either, and no personal
- *  token can hold it. */
+ *  step records, its plans and its role-holder publications, so no act records it either, and
+ *  no personal token can hold it. */
 export const DISPATCH_TOKEN_SCOPES = ["person", "approve", "p0", "read"] as const;
 export type DispatchTokenScope = (typeof DISPATCH_TOKEN_SCOPES)[number];
 

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -317,17 +318,7 @@ func TestListIssueSubscribersAnswersACredentialThatSeesTheProject(t *testing.T) 
 	key := createTestIssue(t, bootstrap, "TEST", "Issue")
 	hiddenKey := createTestIssue(t, bootstrap, "HIDE", "Hidden issue")
 	hiddenDocument := createProjectDocument(t, bootstrap, "HIDE", "Hidden notes", "# Hidden notes\n")
-	uploaded := dispatchRequest(t, bootstrap, http.MethodPost, "/api/v1/issues/"+hiddenKey+"/artifacts", map[string]string{
-		"name": "notes.md", "content": "# Notes\n",
-	}, "alice")
-	if uploaded.Code != http.StatusCreated {
-		t.Fatalf("upload a document to %s: status=%d body=%s", hiddenKey, uploaded.Code, uploaded.Body.String())
-	}
-	hiddenIssueDocument := decodeBody[struct {
-		Artifact struct {
-			ID string `json:"id"`
-		} `json:"artifact"`
-	}](t, uploaded).Artifact.ID
+	hiddenIssueDocument := uploadDocument(t, bootstrap, "/api/v1/issues/"+hiddenKey, "notes.md", "# Notes\n").Artifact.ID
 	seedExec(t, database, "the second project made private", `
 		update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'
 	`)
@@ -771,20 +762,20 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 	}
 	removedBy := func(t *testing.T, session string) model.Actor {
 		t.Helper()
-		log := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/events", nil, "alice")
-		events := decodeBody[[]struct {
-			Type    string `json:"type"`
-			Payload struct {
+		events := carryEvents(t, handler, key)
+		for index := len(events) - 1; index >= 0; index-- {
+			if events[index].Type != "subscription.removed" {
+				continue
+			}
+			removal := decodePayload[struct {
 				SessionID string      `json:"session_id"`
 				By        model.Actor `json:"by"`
-			} `json:"payload"`
-		}](t, log)
-		for index := len(events) - 1; index >= 0; index-- {
-			if events[index].Type == "subscription.removed" && events[index].Payload.SessionID == session {
-				return events[index].Payload.By
+			}](t, events[index])
+			if removal.SessionID == session {
+				return removal.By
 			}
 		}
-		t.Fatalf("no subscription.removed of %s among the issue's events: %s", session, log.Body.String())
+		t.Fatalf("no subscription.removed of %s among the issue's events: %+v", session, events)
 		return model.Actor{}
 	}
 
@@ -851,6 +842,51 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 	}
 	if by := removedBy(t, "reviewer"); by.Kind != "user" || by.ID != "alice" {
 		t.Fatalf("the person's removal of reviewer's subscription is recorded as %#v, want alice", by)
+	}
+}
+
+// A /api/v2 subscriber DELETE reads its optional body once, in the /api/v2 decoder: a session's own
+// broker token removing that session's subscription with an empty JSON body of no stated length,
+// as a client that streams its body sends it (chunked), is answered 204, on an issue and on a
+// project document, and each removal reaches the listener. A handler that read the body a second
+// time found it drained and answered 400.
+func TestUnsubscribeOnV2ReadsAnEmptyChunkedBodyOnce(t *testing.T) {
+	t.Parallel()
+	envoyURL, listener := newFakeListener(t, nil, nil)
+	rig := newBrokerTokenRigOn(t, testServerOptions{envoyURL: envoyURL})
+	fixture := seedProject(t, rig, brokerTestProject, "Chunked removals")
+	read := rig.asPerson(t, http.MethodGet, "/api/v1/artifacts/"+fixture.document, nil)
+	if read.Code != http.StatusOK {
+		t.Fatalf("read the project document %s: status=%d body=%s", fixture.document, read.Code, read.Body.String())
+	}
+	document := decodeBody[model.Artifact](t, read)
+	issueTopic := issueSubscriberBase(fixture.issue) + ".>"
+	documentTopic := documentSubscriberBase(document.Project, document.Slug) + ".>"
+	listener.mu.Lock()
+	listener.interests[brokerTestSession] = []string{issueTopic, documentTopic}
+	listener.mu.Unlock()
+	caller := newBrokerCaller(t)
+	const token = "a-session-token"
+	rig.broker.Says(token, liveNamedToken(caller.jkt))
+
+	for _, removal := range []struct{ path, topic string }{
+		{"/api/v2/issues/" + fixture.issue + "/subscribers/" + brokerTestSession, issueTopic},
+		{"/api/v2/artifacts/" + fixture.document + "/subscribers/" + brokerTestSession, documentTopic},
+	} {
+		request := caller.presenting(t, http.MethodDelete, removal.path, token, nil)
+		request.Body = io.NopCloser(strings.NewReader(""))
+		request.ContentLength = -1
+		request.TransferEncoding = []string{"chunked"}
+		request.Header.Set("Content-Type", "application/json")
+		if removed := rig.serve(request); removed.Code != http.StatusNoContent {
+			t.Fatalf("DELETE %s by its session with an empty chunked body: status=%d body=%s, want 204",
+				removal.path, removed.Code, removed.Body.String())
+		}
+		if !slices.ContainsFunc(listener.unsubscribeCalls(), func(call unsubscribeCall) bool {
+			return call.sessionID == brokerTestSession && slices.Equal(call.topics, []string{removal.topic})
+		}) {
+			t.Fatalf("DELETE %s reached no listener unsubscribe of %s: %#v", removal.path, removal.topic, listener.unsubscribeCalls())
+		}
 	}
 }
 

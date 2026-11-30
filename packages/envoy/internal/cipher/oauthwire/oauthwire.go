@@ -75,8 +75,8 @@ const (
 	// ScopeLegionStatus is the OAuth scope the exchange grants a Legion daemon's own token: the
 	// token of an account entry that names a project and fixes the session legion-daemon:<that
 	// project>, for a trade that does not ask for ScopeRead. Dispatch reads it as the proof of the
-	// daemon's own token for its step records and its role-holder publications. The entry decides
-	// it, never the request: the
+	// daemon's own token for its step records, its plans and its role-holder publications. The
+	// entry decides it, never the request: the
 	// exchange client is not registered for it, so the library refuses a request that names it
 	// invalid_scope. A resource server that does not read the word accepts the token and ignores it.
 	ScopeLegionStatus = "legion-status"

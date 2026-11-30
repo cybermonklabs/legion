@@ -124,9 +124,8 @@ func (s *server) requireSeenIssue(w http.ResponseWriter, r *http.Request, key st
 		s.writeAuthenticationError(w, r, err)
 		return false
 	}
-	var project string
-	err = s.deps.Store.Pool.QueryRow(r.Context(), `select project_key from issues where key = $1`, key).Scan(&project)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	project, _, err := issueProject(r.Context(), s.deps.Store.Pool, key)
+	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the issue's project: %w", err))
 		return false
 	}
@@ -263,29 +262,31 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, base stri
 
 // unsubscribeIssueSession answers DELETE /api/v1/issues/{key}/subscribers/{session_id}: the issue
 // held to the projects its caller may read first (requireSeenIssue), then the writer the removal
-// takes (subscriptionRemover).
+// takes (subscriptionRemoverV1). The caller is resolved once, for both.
 func (s *server) unsubscribeIssueSession(w http.ResponseWriter, r *http.Request) {
+	r = s.withResolvedCaller(r)
 	key := r.PathValue("key")
 	if !s.requireSeenIssue(w, r, key) {
 		return
 	}
-	actor, ok := s.subscriptionRemover(w, r)
+	actor, ok := s.subscriptionRemoverV1(w, r)
 	if !ok {
 		return
 	}
 	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBase(key))
 }
 
-// unsubscribeArtifactSession answers DELETE /api/v1/artifacts/{id}/subscribers/{session_id} and
-// DELETE /api/v2/artifacts/{id}/subscribers/{session_id} alike: the artifact held to the projects
-// its caller may read first (seenDocument), then the writer the removal takes
-// (subscriptionRemover), then the refusal of an artifact that is no project document.
+// unsubscribeArtifactSession answers DELETE /api/v1/artifacts/{id}/subscribers/{session_id}: the
+// artifact held to the projects its caller may read first (seenDocument), then the writer the
+// removal takes (subscriptionRemoverV1), then the refusal of an artifact that is no project
+// document. The caller is resolved once, for all three.
 func (s *server) unsubscribeArtifactSession(w http.ResponseWriter, r *http.Request) {
+	r = s.withResolvedCaller(r)
 	artifact, ok := s.seenDocument(w, r)
 	if !ok {
 		return
 	}
-	actor, ok := s.subscriptionRemover(w, r)
+	actor, ok := s.subscriptionRemoverV1(w, r)
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}
@@ -301,18 +302,19 @@ var unsubscribeOfAnotherSessionRefusal = apicode.Refusal{
 
 // subscriptionRemover is whom the removal of the subscription of the session the path names is
 // recorded as, for the subscriber DELETEs of an issue and of a project document on both versions,
-// and ok is false once it has written the refusal. It is the writer askFollowerActor resolves for
-// an ask's follower, with another refusal. A person at a browser removes any session's
-// subscription, recorded as themselves (actingPerson). Every other credential may send the
-// optional body actorInput. The session it acts as - the one a broker-issued token proved, else
-// the one the body names (bearerSessionActor) - removes its own subscription, recorded as that
+// and ok is false once it has written the refusal. named is the actor of the request's optional
+// body actorInput, which each version reads its own way (subscriptionRemoverV1, v2Body). It is the
+// writer askFollowerActor resolves for an ask's follower, with another refusal. A person at a
+// browser removes any session's subscription, recorded as themselves (actingPerson), whatever
+// named says. The session every other credential acts as - the one a broker-issued token proved,
+// else the one named names (bearerSessionActor) - removes its own subscription, recorded as that
 // session, with no scope: the act is its own and no person's. Removing another session's is the
 // person's act: a credential holding the person scope makes it as its person (actingPerson), the
-// agent beside them the one the body names (actSessionFromBody), and every other credential is
+// agent beside them the one named names (actSessionFromBody), and every other credential is
 // refused 403 OAUTH_SCOPE_REQUIRED naming the person scope. A credential that holds no person
 // scope and names no session, or names one other than the session it proved, is told that first,
 // as bearerSessionActor answers it (400 ACTOR_KIND, 403 ACTOR_SESSION_MISMATCH).
-func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
+func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, named *model.Actor) (model.Actor, bool) {
 	caller, human, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
@@ -321,12 +323,8 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request) (mo
 	if human {
 		return s.actingPerson(w, r)
 	}
-	var input actorInput
-	if !s.decodeOptionalJSON(w, r, &input) {
-		return model.Actor{}, false
-	}
 	sessionID := r.PathValue("session_id")
-	asTheSession, sessionErr := bearerSessionActor(r, caller, input.Actor)
+	asTheSession, sessionErr := bearerSessionActor(r, caller, named)
 	switch {
 	case sessionErr == nil && asTheSession.ID == sessionID:
 		return asTheSession, true
@@ -338,7 +336,7 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request) (mo
 		if !ok {
 			return model.Actor{}, false
 		}
-		return actSessionFromBody(w, r, acting, input.Actor)
+		return actSessionFromBody(w, r, acting, named)
 	case sessionErr != nil:
 		s.writeHandlerError(w, r, sessionErr)
 		return model.Actor{}, false
@@ -348,6 +346,18 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request) (mo
 			sessionID, model.ScopePerson))
 		return model.Actor{}, false
 	}
+}
+
+// subscriptionRemoverV1 is subscriptionRemover for the /api/v1 subscriber DELETEs, which read
+// their optional body actorInput here (decodeOptionalJSON) after the caller's resolution and the
+// seen check. A person at a browser's body is not read: subscriptionRemover records them as
+// themselves whatever it names.
+func (s *server) subscriptionRemoverV1(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
+	var input actorInput
+	if _, human, err := s.optionalActor(r); err == nil && !human && !s.decodeOptionalJSON(w, r, &input) {
+		return model.Actor{}, false
+	}
+	return s.subscriptionRemover(w, r, input.Actor)
 }
 
 // subscriptionRemovedPayload is the durable unsubscribe command. Pending is true

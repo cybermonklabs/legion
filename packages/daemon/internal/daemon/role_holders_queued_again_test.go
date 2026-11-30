@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -102,12 +101,13 @@ func (d *heldRoleHoldersPublish) drain(t *testing.T, r *roleHoldersRig, issue st
 
 // An architect whose claim readies while its issue's role-holder publication is inside its PUT,
 // carrying the set read before that ready, is named on Dispatch as soon as that PUT ends: the
-// board lane runs the publication again at once, with the set the ready made. So the architect's
-// create of a child under the issue, which Dispatch takes only from an architect it names on the
-// issue or above it (403 DOCUMENT_WRITER_NOT_ARCHITECT), is taken. The worker is held inside its
-// PUT (heldRoleHoldersPublish) rather than raced for, and the lane's clock is held (microClock),
-// so the lease the worker took never lapses inside the test however slow the machine is: the test
-// fails on every run of the code it guards against.
+// board lane runs the publication again at once, with the set the ready made. So once the lane
+// drains, the role holders Dispatch stores for the issue are the architect alone; a lane that
+// drops the publication queued while the first was in flight leaves Dispatch holding the empty
+// set that first PUT carried. The worker is held inside its PUT (heldRoleHoldersPublish) rather
+// than raced for, and the lane's clock is held (microClock), so the lease the worker took never
+// lapses inside the test however slow the machine is: the test fails on every run of the code it
+// guards against.
 func TestAnArchitectThatReadiesDuringItsIssuesPublicationIsNamedWhenThatPublicationEnds(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -135,15 +135,10 @@ func TestAnArchitectThatReadiesDuringItsIssuesPublicationIsNamedWhenThatPublicat
 	}
 	end()
 
-	status, body := dispatchAnswerWith(t, baseURL, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": gatePublishProject, "title": "Bolts tighten after the ready", "parent": issue,
-		"actor": map[string]string{"kind": "session", "id": session},
-	}, bearing(token))
-	if status != http.StatusCreated {
-		// The refusal is reported before the reads that say why, so a read that fails cannot hide it.
-		t.Errorf("the architect's child of %s = %d %s once the publication in flight at its ready ended, want 201", issue, status, body)
-		t.Fatalf("Dispatch names %+v on %s, and the outbox holds %s",
-			scratchRoleHolders(t, baseURL, token, issue), issue, roleHoldersRowsOf(t, r.pool, issue, clock.Now()))
+	want := []dispatch.RoleHolder{{Role: "architect", Session: session}}
+	if named := scratchRoleHolders(t, baseURL, token, issue); !reflect.DeepEqual(named, want) {
+		t.Fatalf("Dispatch names %+v on %s once the publication in flight at its ready ended, want %+v: the outbox holds %s",
+			named, issue, want, roleHoldersRowsOf(t, r.pool, issue, clock.Now()))
 	}
 }
 

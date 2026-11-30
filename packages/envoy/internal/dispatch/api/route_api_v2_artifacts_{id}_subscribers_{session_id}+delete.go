@@ -15,7 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"404 SUBSCRIBER_NOT_FOUND for a session that is not subscribed, 502 ENVOY_UNSUBSCRIBE_FAILED, 503 " +
 			"ENVOY_UNAVAILABLE, 400 ARTIFACT_LINKED or ARTIFACT_AGENT_OWNED, 404 ARTIFACT_NOT_FOUND for a document that " +
 			"does not exist or is of a project the caller does not see, before any other refusal.",
-		Handler:  s.unsubscribeArtifactSession,
+		Handler:  s.unsubscribeArtifactSessionV2,
 		Resource: "subscribers", Kind: kindItem, Key: "{session_id}",
 		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
 		Shape: routeShape{Status: http.StatusNoContent},

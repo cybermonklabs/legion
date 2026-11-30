@@ -63,8 +63,8 @@ service, and Dispatch records its writes under that account. An entry of that se
 project names its person. An entry of that setting whose fixed session is
 `legion-daemon:<its own project>` is a Legion daemon's own, and its token holds the OAuth scope
 `legion-status` too. Dispatch reads that scope as the proof of the daemon's own token for its step
-records and its role-holder publications. No other token the exchange mints holds `legion-status`,
-whatever session it carries. A job entry, of
+records, its plans and its role-holder publications. No other token the exchange mints holds
+`legion-status`, whatever session it carries. A job entry, of
 `BROKER_EXCHANGE_JOB_ACCOUNTS`, gives the pod's token its projects and no person: the token names
 the account as its service and holds no OAuth scope, so a route that needs one refuses it before
 Dispatch's project check runs. For an entry that names one project, that check judges the token as

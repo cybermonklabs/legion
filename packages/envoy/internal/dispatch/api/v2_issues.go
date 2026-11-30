@@ -1134,6 +1134,24 @@ func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 	WriteJSON(w, http.StatusOK, pageOf(subscribers, v2Query[issueSubscribersV2Query](r).pageQuery))
 }
 
+// unsubscribeIssueSessionV2 answers DELETE /api/v2/issues/{key}/subscribers/{session_id}: the
+// removal DELETE /api/v1/issues/{key}/subscribers/{session_id} makes (unsubscribeSession), the
+// issue held first to exist and to be of a project the caller sees (requireSeenIssue), by the
+// writer subscriptionRemover resolves from the body the decoder read, a body the request may leave
+// out. The caller is resolved once, for both.
+func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Request) {
+	r = s.withResolvedCaller(r)
+	key := r.PathValue("key")
+	if !s.requireSeenIssue(w, r, key) {
+		return
+	}
+	actor, ok := s.subscriptionRemover(w, r, v2Body[actorInput](r).Actor)
+	if !ok {
+		return
+	}
+	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBase(key))
+}
+
 // requireResultV2 answers whether the check result id names exists, and where it does not writes
 // 404 RESULT_NOT_FOUND (requireHeldV2).
 func (s *server) requireResultV2(w http.ResponseWriter, r *http.Request, id string) bool {

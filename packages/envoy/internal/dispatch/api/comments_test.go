@@ -222,12 +222,7 @@ func TestReopenCommentClearsResolutionAndReprojects(t *testing.T) {
 		if projection := loadMarkProjection(t, database, issue.PrimaryArtifactID, root.ID); projection["resolved"] != false {
 			t.Fatalf("reopened mark projection = %#v, want unresolved", projection)
 		}
-		var reopened []string
-		for _, event := range carryEvents(t, handler, issue.Key) {
-			if event.Type == "comment.reopened" {
-				reopened = append(reopened, event.Actor.Kind+"/"+event.Actor.ID)
-			}
-		}
+		reopened := eventWriters(t, handler, issue.Key, "comment.reopened")
 		if len(reopened) == 0 || reopened[len(reopened)-1] != writer {
 			t.Fatalf("the comment.reopened events record %v, want the newest by %s", reopened, writer)
 		}

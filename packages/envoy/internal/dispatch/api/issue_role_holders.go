@@ -320,13 +320,12 @@ func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	key := r.PathValue("key")
-	daemon := legionDaemonSessionOf(key)
 	// Whether the actor is a daemon that writes the issue's records: the issue's project's daemon,
 	// or another project's daemon whose broker token proves its session and names its project.
 	if !s.isIssueDaemon(r, writer.actor, key) {
 		writeError(w, r, apicode.RoleHolderForbidden, fmt.Sprintf(
 			"only a Legion daemon names the sessions that hold the roles of %s: the daemon of project %s, as session %s on a credential that acts for no person or on its own broker token, which holds %s and proves that session, or another project's daemon, as session legion-daemon:<P> with a broker token that holds %s, names P and proves that session.",
-			key, legionProjectOf(key), daemon, model.ScopeLegionStatus, model.ScopeLegionStatus))
+			key, legionProjectOf(key), legionDaemonSessionOf(key), model.ScopeLegionStatus, model.ScopeLegionStatus))
 		return
 	}
 	if input.Holders == nil {
@@ -375,18 +374,22 @@ func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		if found && unchanged(stored) {
-			var project string
-			var provenSessions bool
-			if err := s.deps.Store.Pool.QueryRow(r.Context(), `
-				select i.project_key, p.proven_sessions
-				from issues i join projects p on p.key = i.project_key where i.key = $1
-			`, key).Scan(&project, &provenSessions); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			if provenSessions && !writer.actor.Proven {
-				writeRoleHoldersNotProven(w, r, project, key)
-				return
+			// Only a credential that does not prove its actor's session can meet the proven-sessions
+			// refusal, so only its no-op reads the project's setting.
+			if !writer.actor.Proven {
+				var project string
+				var provenSessions bool
+				if err := s.deps.Store.Pool.QueryRow(r.Context(), `
+					select i.project_key, p.proven_sessions
+					from issues i join projects p on p.key = i.project_key where i.key = $1
+				`, key).Scan(&project, &provenSessions); err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+				if provenSessions {
+					writeRoleHoldersNotProven(w, r, project, key)
+					return
+				}
 			}
 			WriteJSON(w, http.StatusOK, stored)
 			return

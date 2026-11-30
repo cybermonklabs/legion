@@ -288,6 +288,9 @@ repo_root="$(cd -- "$script_dir/../../../.." && pwd)"
 readonly repo_root
 readonly cli_entry="$script_dir/../../../envoy-client/bin/dispatch.ts"
 readonly head_tree="${WRITER_REFUSALS_HEAD_TREE:-$repo_root}"
+# The commit this change starts from: the base whose files the spec-inventory, kept and text
+# sections read with git show in $head_tree.
+readonly base_commit=51af16d8
 
 work_dir
 cli_env
@@ -298,13 +301,19 @@ printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 child_db=""
 child_db_maint_url=""
 child_db_url=""
+# The PID of the server boot_setting started while it runs, which the EXIT trap stops by that PID
+# when boot_setting has not.
+setting_pid=""
 
 cleanup() {
+  if [[ -n "$setting_pid" ]]; then
+    stop_setting_server "$setting_pid"
+  fi
   if [[ -n "$child_db" && -n "$child_db_maint_url" ]]; then
     env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE \
-      dropdb --if-exists --maintenance-db="$child_db_maint_url" "${child_db}_broker" >/dev/null 2>&1 || true
+      dropdb --if-exists --force --maintenance-db="$child_db_maint_url" "${child_db}_broker" >/dev/null 2>&1 || true
     env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE \
-      dropdb --if-exists --maintenance-db="$child_db_maint_url" "$child_db" >/dev/null 2>&1 || true
+      dropdb --if-exists --force --maintenance-db="$child_db_maint_url" "$child_db" >/dev/null 2>&1 || true
   fi
   rm -rf -- "$work"
 }
@@ -348,8 +357,11 @@ row_total=0
 row_failed=0
 declare -A row_status=()
 
+# sanitize_line: its input as one line: each carriage return, line feed and tab a space, each run
+# of spaces one, trimmed, then cut to its first 260 bytes. sed reads its whole input and makes the
+# cut itself, so nothing in the pipe ends early.
 sanitize_line() {
-  tr '\r\n\t' '   ' | sed 's/  */ /g; s/^ //; s/ $//' | head -c 260
+  tr '\r\n\t' '   ' | LC_ALL=C sed 's/  */ /g; s/^ //; s/ $//; s/^\(.\{260\}\).*/\1/'
 }
 
 row_pass() {
@@ -666,6 +678,14 @@ make_project() {
   fixture_want_status 201 "create project ${side_project}"
 }
 
+# make_private KEY: makes the project KEY private, alice's own. No route makes a project private
+# (projects.visibility has no API writer), so the driver writes it in the stack's database, as the
+# api package's tests do.
+make_private() {
+  psql_fixture "make project ${1} private" \
+    "update projects set owner = '${dev_login}', visibility = 'private' where key = '${1}'"
+}
+
 # --- read-back assertion helpers -----------------------------------------------------------------
 
 # check_event_actor ROW ISSUE TYPE SUBJECT WANT_ACTOR: the newest TYPE event of ISSUE about SUBJECT
@@ -701,6 +721,24 @@ status_event() {
   fi
 }
 
+# check_latest_event_actor ROW ISSUE EVENT_TYPE WANT_ACTOR: the latest EVENT_TYPE event among the
+# newest 20 of ISSUE records session WANT_ACTOR.
+# Returns 0 on match, 1 after recording row_fail on mismatch.
+check_latest_event_actor() {
+  local row="$1" issue="$2" event_type="$3" want_actor="$4" got_actor
+  get "/api/v1/issues/${issue}/events?order=desc&limit=20"
+  if [[ "$status" != "200" ]]; then
+    row_fail_http "$row"
+    return 1
+  fi
+  got_actor="$(jq -r --arg t "$event_type" '[.[] | select(.type == $t)][0] | "\(.actor.kind // "")/\(.actor.id // "")"' "$work/body")"
+  if [[ "$got_actor" != "session/${want_actor}" ]]; then
+    row_fail "$row" "$status" "ASSERT_ACTOR" "${issue} latest ${event_type} actor=${got_actor}, want session/${want_actor}"
+    return 1
+  fi
+  return 0
+}
+
 # check_issue_status_and_actor ROW ISSUE WANT_STATUS [WANT_ACTOR]: verifies GET /api/v1/issues/ISSUE
 # shows WANT_STATUS and the latest event the write recorded (status_event WANT_STATUS) records
 # WANT_ACTOR (default $session).
@@ -718,20 +756,7 @@ check_issue_status_and_actor() {
     row_fail "$row" "$status" "ASSERT_STATUS" "${issue} status=${got_status}, want ${want_status}"
     return 1
   fi
-
-  get "/api/v1/issues/${issue}/events?order=desc&limit=20"
-  if [[ "$status" != "200" ]]; then
-    row_fail_http "$row"
-    return 1
-  fi
-  local event_type got_actor
-  event_type="$(status_event "$want_status")"
-  got_actor="$(jq -r --arg t "$event_type" '[.[] | select(.type == $t)][0] | "\(.actor.kind // "")/\(.actor.id // "")"' "$work/body")"
-  if [[ "$got_actor" != "session/${want_actor}" ]]; then
-    row_fail "$row" "$status" "ASSERT_ACTOR" "${issue} latest ${event_type} actor=${got_actor}, want session/${want_actor}"
-    return 1
-  fi
-  return 0
+  check_latest_event_actor "$row" "$issue" "$(status_event "$want_status")" "$want_actor"
 }
 
 # check_issue_fields ROW ISSUE WANT_PARENT WANT_LABELS_JSON WANT_STATUS [EVENT_TYPE]: verifies
@@ -761,19 +786,7 @@ check_issue_fields() {
     row_fail "$row" "$status" "ASSERT_STATUS" "${issue} status=${got_status}, want ${want_status}"
     return 1
   fi
-
-  get "/api/v1/issues/${issue}/events?order=desc&limit=20"
-  if [[ "$status" != "200" ]]; then
-    row_fail_http "$row"
-    return 1
-  fi
-  local got_actor
-  got_actor="$(jq -r --arg t "$event_type" '[.[] | select(.type == $t)][0] | "\(.actor.kind // "")/\(.actor.id // "")"' "$work/body")"
-  if [[ "$got_actor" != "session/${session}" ]]; then
-    row_fail "$row" "$status" "ASSERT_ACTOR" "${issue} latest ${event_type} actor=${got_actor}, want session/${session}"
-    return 1
-  fi
-  return 0
+  check_latest_event_actor "$row" "$issue" "$event_type" "$session"
 }
 
 # --- section: close-rule -------------------------------------------------------------------------
@@ -1042,8 +1055,11 @@ make_spec_fixture() {
     spec_comment_id="$(jq -er '.id' "$work/body")" || fixture_fail "read suggestion comment id" "$(body)"
   fi
 
-  get "/api/v1/artifacts/${spec_doc_id}"
-  fixture_want_status 200 "read version count before mark for ${spec_doc_id}"
+  # With nothing written since, the spec's read above is still the document as it stands.
+  if [[ "$doc_key" == "verification" ]] || ((with_ask == 1 || with_suggestion == 1)); then
+    get "/api/v1/artifacts/${spec_doc_id}"
+    fixture_want_status 200 "read version count before mark for ${spec_doc_id}"
+  fi
   spec_version_before="$(jq -er '(.versions // []) | (if length == 0 then 0 else .[-1].number end)' "$work/body")" ||
     fixture_fail "read version_before" "$(body)"
 
@@ -1487,7 +1503,7 @@ run_spec_inventory() {
   )
 
   local -a found_lines=()
-  git -C "$head_tree" grep -l -E 'DOCUMENT_WRITER_NOT_ARCHITECT|specWriterNotArchitectRefusal' 51af16d8 \
+  git -C "$head_tree" grep -l -E 'DOCUMENT_WRITER_NOT_ARCHITECT|specWriterNotArchitectRefusal' "$base_commit" \
     -- 'packages/envoy/internal/dispatch/api/route_*.go' >"$work/spec-routes.txt" 2>"$work/spec-routes.err" ||
     fixture_fail "git grep base spec-writer routes in ${head_tree}" "$(<"$work/spec-routes.err")"
   mapfile -t found_lines <"$work/spec-routes.txt"
@@ -2176,19 +2192,16 @@ unsubscribe_other() {
   fi
 }
 
-# reads_private_project: a second project of alice's, made private, whose issue and project document
-# ses-watcher follows. alice's cookie reads each subscriber list on both versions with 200, ses-watcher
-# listed; the shared bearer, which lists no project, reads each as 404 ISSUE_NOT_FOUND or
-# ARTIFACT_NOT_FOUND. No route makes a project private (projects.visibility has no API writer), so
-# the driver writes it in the stack's database, as the api package's tests do.
+# reads_private_project: a second project of alice's (make_project P), made private (make_private),
+# whose issue and project document ses-watcher follows. alice's cookie reads each subscriber list on
+# both versions with 200, ses-watcher listed; the shared bearer, which lists no project, reads each
+# as 404 ISSUE_NOT_FOUND or ARTIFACT_NOT_FOUND.
 reads_private_project() {
-  local row="private-project" hidden="WP${project#WR}" path issue_base issue_path doc_base doc_path
+  local row="private-project" hidden path issue_base issue_path doc_base doc_path
   local -a paths
   local -A not_found
-  [[ "$hidden" =~ ^[A-Z][A-Z0-9]{1,9}$ ]] || fixture_fail "name a second project" "${hidden} is no project key"
-  person_send POST "/api/v1/projects" "$(jq -cn --arg k "$hidden" --arg n "Writer refusals private $hidden" \
-    --arg d "$dev_login" '{key: $k, name: $n, default_assignee: $d}')"
-  fixture_want_status 201 "create project ${hidden}"
+  make_project P
+  hidden="$side_project"
   reads_owner issue "$hidden"
   issue_base="$reads_base"
   issue_path="$reads_path"
@@ -2196,8 +2209,7 @@ reads_private_project() {
   doc_base="$reads_base"
   doc_path="$reads_path"
   seed_interests "$(interests_of "$issue_base" "$doc_base")"
-  psql_fixture "make project ${hidden} private" \
-    "update projects set owner = '${dev_login}', visibility = 'private' where key = '${hidden}'"
+  make_private "$hidden"
   paths=("/api/v1${issue_path}/subscribers" "/api/v2${issue_path}/subscribers"
     "/api/v1${doc_path}/subscribers" "/api/v2${doc_path}/subscribers")
   not_found=(["/api/v1${issue_path}/subscribers"]=ISSUE_NOT_FOUND ["/api/v2${issue_path}/subscribers"]=ISSUE_NOT_FOUND
@@ -2251,12 +2263,11 @@ run_reads() {
 
 # --- section: kept -------------------------------------------------------------------------------
 
-# The two OpenAPI documents, as paths in a tree, and the commit the base's are read at.
+# The two OpenAPI documents, as paths in a tree.
 readonly -a openapi_documents=(
   packages/contracts/schemas/dispatch-openapi.json
   packages/contracts/schemas/dispatch-openapi-v2.json
 )
-readonly openapi_base_commit="51af16d8"
 
 # The scope units R4 and R13 free (plan.md, "The four kinds of requirement", R12's row): each must
 # lose its scopes at the head, and no other unit may lose one.
@@ -2378,8 +2389,8 @@ kept_openapi() {
   local document verdict text
   local -a base_documents=() head_documents=()
   for document in "${openapi_documents[@]}"; do
-    git -C "$head_tree" show "${openapi_base_commit}:${document}" >"$work/base-${document##*/}" 2>"$work/git" ||
-      fixture_fail "read ${document} at ${openapi_base_commit} in ${head_tree}" "$(<"$work/git")"
+    git -C "$head_tree" show "${base_commit}:${document}" >"$work/base-${document##*/}" 2>"$work/git" ||
+      fixture_fail "read ${document} at ${base_commit} in ${head_tree}" "$(<"$work/git")"
     base_documents+=("$work/base-${document##*/}")
     [[ -s "$head_tree/$document" ]] || fixture_fail "read ${document} in ${head_tree}" "no such file"
     head_documents+=("$head_tree/$document")
@@ -2722,8 +2733,7 @@ kept_project_scope() {
   make_project C
   make_issue "$side_project"
   hidden="$plain_issue"
-  psql_fixture "make project ${side_project} private" \
-    "update projects set owner = '${dev_login}', visibility = 'private' where key = '${side_project}'"
+  make_private "$side_project"
   make_issue
   mint_daemon_token "$project"
   request broker:daemon POST "/api/v1/issues/${hidden}/messages" "$post"
@@ -2782,7 +2792,7 @@ setting_counts=""
 # (processes.ErrKeySetMismatch, internal/dispatch/processes), and exit 1 after about 20 s, and a
 # second run there would wait the same for the first.
 boot_setting() {
-  local row="$1" value="$2" log="$work/boot-$2.log" pid rc=0 started listening setting
+  local row="$1" value="$2" log="$work/boot-$2.log" rc=0 started listening setting
   local -a settings=(
     "DISPATCH_LEGION_STATUS_SCOPE=${value}"
     "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=${dispatch_dir}/e2e/fake-broker-account-token"
@@ -2828,17 +2838,18 @@ boot_setting() {
     export DATABASE_URL="$child_db_url" DISPATCH_APP_PEM_B64="$setting_app_pem"
     exec python3 "$repo_root/scripts/e2e/lib/held-port.py" exec "${held[@]}" -- "$setting_bin"
   ) >"$log" 2>&1 &
-  pid=$!
+  setting_pid=$!
   started="${EPOCHREALTIME/[.,]/}"
-  while kill -0 "$pid" 2>/dev/null && ((${EPOCHREALTIME/[.,]/} - started < setting_bound_s * 1000000)); do
+  while kill -0 "$setting_pid" 2>/dev/null && ((${EPOCHREALTIME/[.,]/} - started < setting_bound_s * 1000000)); do
     sleep 0.2
   done
-  if kill -0 "$pid" 2>/dev/null; then
-    stop_setting_server "$pid"
+  if kill -0 "$setting_pid" 2>/dev/null; then
+    stop_setting_server "$setting_pid"
     rc="alive"
   else
-    wait "$pid" || rc=$?
+    wait "$setting_pid" || rc=$?
   fi
+  setting_pid=""
   drop_child_db
   if [[ "$rc" == "alive" ]]; then
     listening="$(grep -m 1 -o 'msg="dispatch: listening" addr=[^ ]*' "$log" || true)"
@@ -2924,6 +2935,23 @@ run_setting() {
 
 # --- section: text -------------------------------------------------------------------------------
 
+# The files the text section reads at $base_commit, by path, each read once (base_file).
+declare -A base_files=()
+base_file_path=""
+
+# base_file PATH: sets base_file_path to a file under $work/base-files holding PATH as it stands at
+# $base_commit in $head_tree, read with git show the first time PATH is asked for.
+base_file() {
+  if [[ -z "${base_files[$1]:-}" ]]; then
+    mkdir -p "$work/base-files"
+    base_file_path="$work/base-files/$((${#base_files[@]} + 1)).txt"
+    git -C "$head_tree" show "${base_commit}:${1}" >"$base_file_path" 2>"$work/git" ||
+      fixture_fail "read ${1} at ${base_commit} in ${head_tree}" "$(<"$work/git")"
+    base_files["$1"]="$base_file_path"
+  fi
+  base_file_path="${base_files[$1]}"
+}
+
 run_text() {
   require_commands gh awk grep
 
@@ -2941,7 +2969,8 @@ run_text() {
   local src_dir="$work/text-sources"
   mkdir -p "$src_dir"
 
-  # 1. help: `dispatch --help` and `<cmd> --help` for every command it lists.
+  # 1. help: `dispatch --help` and `<cmd> --help` for every command it lists, each command's output
+  # kept in $work/help for the new commands' rows below.
   cli --help >"$work/help-root.txt" 2>&1 ||
     fixture_fail "dispatch --help" "$(<"$work/help-root.txt")"
   awk -v p="dispatch --help" '{ gsub(/\t/, " "); printf "%s:%d\t%s\n", p, NR, $0 }' \
@@ -2949,12 +2978,14 @@ run_text() {
   local -a help_cmds=()
   mapfile -t help_cmds < <(sed -n 's/^  \([a-z][a-z0-9-]*\)  .*/\1/p' "$work/help-root.txt")
   ((${#help_cmds[@]} > 0)) || fixture_fail "list dispatch commands" "dispatch --help listed 0 commands"
-  local help_cmd
+  mkdir -p "$work/help"
+  local help_cmd help_out
   for help_cmd in "${help_cmds[@]}"; do
-    cli "$help_cmd" --help >"$work/help-cmd.txt" 2>&1 ||
-      fixture_fail "dispatch ${help_cmd} --help" "$(<"$work/help-cmd.txt")"
+    help_out="$work/help/${help_cmd}.txt"
+    cli "$help_cmd" --help >"$help_out" 2>&1 ||
+      fixture_fail "dispatch ${help_cmd} --help" "$(<"$help_out")"
     awk -v p="dispatch ${help_cmd} --help" '{ gsub(/\t/, " "); printf "%s:%d\t%s\n", p, NR, $0 }' \
-      "$work/help-cmd.txt" >>"$src_dir/help.tsv"
+      "$help_out" >>"$src_dir/help.tsv"
   done
 
   # 2. claim: `dispatch claim` (and release) on a Legion-labelled issue of this run's project.
@@ -3111,12 +3142,6 @@ run_text() {
     done <"$work/skipped-${doc_src}.txt"
   done
 
-  # Cache `git show 51af16d8:<path>` reads under $work/base-files for base-existence assertions.
-  local base_cache="$work/base-files"
-  mkdir -p "$base_cache"
-  local -A base_file_map=()
-  local base_seq=0
-
   local -a non_doc_sources=(help claim api-v1 api-v2 openapi-v1 openapi-v2)
   local -a all_sources=(help claim api-v1 api-v2 openapi-v1 openapi-v2 dispatch-readme infra-readme broker-concepts)
 
@@ -3130,34 +3155,26 @@ run_text() {
     $'r26\tE\t(^|[^[:alnum:]_])R26([^[:alnum:]_]|$)\t\\bR26\\b\tpackages/contracts/schemas/dispatch-openapi.json\tcode'
     $'lets-through\tF\tlets through\tlets through\tpackages/contracts/schemas/dispatch-openapi.json\tcode'
   )
-  local tok_spec tok_slug tok_mode tok_pat tok_label tok_base_path tok_scope cached_base
+  local tok_spec tok_slug tok_mode tok_pat tok_label tok_base_path tok_scope
   local search_src hit_loc hit_text hits first_hit clean_hit
   local -a target_sources=()
   for tok_spec in "${bare_tokens[@]}"; do
     IFS=$'\t' read -r tok_slug tok_mode tok_pat tok_label tok_base_path tok_scope <<<"$tok_spec"
-    if [[ -z "${base_file_map[$tok_base_path]:-}" ]]; then
-      base_seq=$((base_seq + 1))
-      cached_base="$base_cache/${base_seq}.txt"
-      git -C "$head_tree" show "${openapi_base_commit}:${tok_base_path}" >"$cached_base" 2>"$work/git" ||
-        fixture_fail "read ${tok_base_path} at ${openapi_base_commit} in ${head_tree}" "$(<"$work/git")"
-      base_file_map["$tok_base_path"]="$cached_base"
-    else
-      cached_base="${base_file_map[$tok_base_path]}"
-    fi
+    base_file "$tok_base_path"
 
     if [[ "$tok_mode" == "E" ]]; then
-      if grep -qE -- "$tok_pat" "$cached_base"; then
+      if grep -qE -- "$tok_pat" "$base_file_path"; then
         row_pass "base-token-${tok_slug}"
       else
         row_fail "base-token-${tok_slug}" "base" "BASE_MISS" \
-          "${tok_label} did not match ${openapi_base_commit}:${tok_base_path}"
+          "${tok_label} did not match ${base_commit}:${tok_base_path}"
       fi
     else
-      if grep -qF -- "$tok_pat" "$cached_base"; then
+      if grep -qF -- "$tok_pat" "$base_file_path"; then
         row_pass "base-token-${tok_slug}"
       else
         row_fail "base-token-${tok_slug}" "base" "BASE_MISS" \
-          "${tok_label} did not match ${openapi_base_commit}:${tok_base_path}"
+          "${tok_label} did not match ${base_commit}:${tok_base_path}"
       fi
     fi
 
@@ -3212,27 +3229,18 @@ run_text() {
     printf -v s_num '%02d' "$s_idx"
     s_path="${s_loc%:*}"
     s_line="${s_loc##*:}"
-    if [[ -z "${base_file_map[$s_path]:-}" ]]; then
-      base_seq=$((base_seq + 1))
-      cached_base="$base_cache/${base_seq}.txt"
-      git -C "$head_tree" show "${openapi_base_commit}:${s_path}" >"$cached_base" 2>"$work/git" ||
-        fixture_fail "read ${s_path} at ${openapi_base_commit} in ${head_tree}" "$(<"$work/git")"
-      base_file_map["$s_path"]="$cached_base"
-    else
-      cached_base="${base_file_map[$s_path]}"
-    fi
+    base_file "$s_path"
 
-    base_line_text="$(sed -n "${s_line}p" "$cached_base")"
+    base_line_text="$(sed -n "${s_line}{p;q;}" "$base_file_path")"
     if [[ "$base_line_text" == *"$s_text"* ]]; then
       row_pass "base-sentence-${s_num}"
     else
       row_fail "base-sentence-${s_num}" "base" "BASE_MISS" \
-        "${s_loc} at ${openapi_base_commit} did not match: ${s_text}"
+        "${s_loc} at ${base_commit} did not match: ${s_text}"
     fi
 
     hits=0
     first_hit=""
-    clean_entry="$(printf '%s' "$s_text" | sanitize_line)"
     for search_src in "${all_sources[@]}"; do
       while IFS=$'\t' read -r hit_loc hit_text; do
         [[ "$hit_text" == *"$s_text"* ]] || continue
@@ -3240,6 +3248,7 @@ run_text() {
         clean_hit="$(printf '%s' "$hit_text" | sanitize_line)"
         if [[ -z "$first_hit" ]]; then
           first_hit="${search_src} (${hit_loc})"
+          clean_entry="$(printf '%s' "$s_text" | sanitize_line)"
         fi
         printf 'HIT: text/sentence-%s: source=%s entry=%s (%s) line=%s: %s\n' \
           "$s_num" "$search_src" "$s_loc" "$clean_entry" "$hit_loc" "$clean_hit"
@@ -3254,7 +3263,8 @@ run_text() {
   done <"$sentence_file"
   ((s_idx > 0)) || fixture_fail "read ${sentence_file}" "0 entries loaded"
 
-  # Command rows: the four new commands' --help exit 0 and name their flags.
+  # Command rows: the four new commands' --help exit 0 and name their flags. The help of a command
+  # `dispatch --help` lists is the one read above; a command it does not list is asked here.
   local -a new_help_specs=(
     "artifact-rename|--issue --project --artifact --name"
     "accept-suggestion|--comment"
@@ -3267,7 +3277,11 @@ run_text() {
     IFS='|' read -r new_cmd want_flags_str <<<"$help_spec"
     row="help-${new_cmd}"
     rc=0
-    cli "$new_cmd" --help >"$work/out" 2>&1 || rc=$?
+    help_out="$work/help/${new_cmd}.txt"
+    if [[ ! -f "$help_out" ]]; then
+      help_out="$work/out"
+      cli "$new_cmd" --help >"$help_out" 2>&1 || rc=$?
+    fi
     if ((rc != 0)); then
       row_fail_cli "$row" "$rc"
       continue
@@ -3275,7 +3289,7 @@ run_text() {
     missing_flags=""
     read -ra want_flags <<<"$want_flags_str"
     for flag in "${want_flags[@]}"; do
-      if ! grep -qE -- "(^|[[:space:]])${flag}([[:space:]]|\$)" "$work/out"; then
+      if ! grep -qE -- "(^|[[:space:]])${flag}([[:space:]]|\$)" "$help_out"; then
         missing_flags="${missing_flags:+${missing_flags}, }${flag}"
       fi
     done

@@ -121,10 +121,6 @@ type statusChangeOptions struct {
 // a PATCH that writes the title or the labels alone).
 type issueWritePlan struct {
 	steps []issueWriteStep
-	// unjudged is that the caller refuses no conflict with R24, so refuseIssueWritePlan reads
-	// none: the PATCH's plan with the rule off. The route and the fix never set it, since a dry
-	// run answers the conflict whatever the setting and the fix writes with the rule on.
-	unjudged bool
 }
 
 // issueWriteStep is the write of one issue in a plan: the issue as the plan read it under its
@@ -275,14 +271,10 @@ func (call *issueWriteCall) unlinkFrom(parent string) {
 // refuseIssueWritePlan is the one check of a plan, which its caller runs before the plan's first
 // write, with the owner lock of each step's issue held, and for a step that writes a status or a
 // parent, the locks of its current and new parent too. It answers the conflict with R24
-// (parentStatusConflictOf), or nil when the plan keeps the rule. An unjudged plan answers nil and
-// reads nothing, since its caller refuses no conflict. Every other caller refuses the conflict
-// only while the rule is on, but for a dry run of the route. So the rule alone judges a close with
-// include_children, whoever writes it.
+// (parentStatusConflictOf), or nil when the plan keeps the rule. Every caller refuses the
+// conflict only while the rule is on, but for a dry run of the route, and the PATCH asks it only
+// then. So the rule alone judges a close with include_children, whoever writes it.
 func (s *server) refuseIssueWritePlan(ctx context.Context, q pgx.Tx, writer issueWriter, plan issueWritePlan) (*parentStatusConflict, error) {
-	if plan.unjudged {
-		return nil, nil
-	}
 	return parentStatusConflictOf(ctx, q, plan, writer.callerProject)
 }
 

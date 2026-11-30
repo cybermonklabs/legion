@@ -397,6 +397,8 @@ func TestListIssuesSummariesCarryAssignee(t *testing.T) {
 func TestListUsersAnswersEveryCredential(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
+	unscoped := personalTokenHolding(t, database)
+	personScoped := personalTokenHolding(t, database, model.ScopePerson)
 	readers := []struct {
 		name string
 		read func(target string) *httptest.ResponseRecorder
@@ -408,10 +410,10 @@ func TestListUsersAnswersEveryCredential(t *testing.T) {
 			return agentRequest(t, handler, http.MethodGet, target, nil, "agent-token")
 		}},
 		{"a personal token holding no scope", func(target string) *httptest.ResponseRecorder {
-			return agentRequest(t, handler, http.MethodGet, target, nil, personalTokenHolding(t, database))
+			return agentRequest(t, handler, http.MethodGet, target, nil, unscoped)
 		}},
 		{"a personal token holding the person scope", func(target string) *httptest.ResponseRecorder {
-			return agentRequest(t, handler, http.MethodGet, target, nil, personalTokenHolding(t, database, model.ScopePerson))
+			return agentRequest(t, handler, http.MethodGet, target, nil, personScoped)
 		}},
 	}
 	for _, reader := range readers {

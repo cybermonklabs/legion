@@ -6,7 +6,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -17,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The names of the four credentials of the inventory that a test selects by name.
@@ -179,26 +177,6 @@ func (rig *legionStatusRig) issue(t *testing.T, labels []string, parent, status 
 		}
 	}
 	return key
-}
-
-// guardedIssueState is an issue's status, labels and parent, and the sequence that every write of
-// the issue moves.
-type guardedIssueState struct {
-	status  string
-	labels  []string
-	parent  *string
-	lastSeq int
-}
-
-func readLegionIssue(t *testing.T, database *store.Store, key string) guardedIssueState {
-	t.Helper()
-	var state guardedIssueState
-	if err := database.Pool.QueryRow(context.Background(),
-		`select status, labels, parent_key, last_seq from issues where key = $1`, key,
-	).Scan(&state.status, &state.labels, &state.parent, &state.lastSeq); err != nil {
-		t.Fatalf("read issue %s: %v", key, err)
-	}
-	return state
 }
 
 // requireRefused fails unless response is a refusal with status and code.

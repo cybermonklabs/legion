@@ -931,6 +931,25 @@ func (s *server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Reques
 	WriteJSON(w, http.StatusOK, pageOf(subscribers, v2Query[artifactSubscribersV2Query](r).pageQuery))
 }
 
+// unsubscribeArtifactSessionV2 answers DELETE /api/v2/artifacts/{id}/subscribers/{session_id}: the
+// removal DELETE /api/v1/artifacts/{id}/subscribers/{session_id} makes (unsubscribeSession), the
+// document held first to be of a project the caller sees (seenDocument), then the writer
+// subscriptionRemover resolves from the body the decoder read, a body the request may leave out,
+// then the refusal of an artifact that is no project document. The caller is resolved once, for
+// all three.
+func (s *server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Request) {
+	r = s.withResolvedCaller(r)
+	artifact, ok := s.seenDocument(w, r)
+	if !ok {
+		return
+	}
+	actor, ok := s.subscriptionRemover(w, r, v2Body[actorInput](r).Actor)
+	if !ok || !s.requireProjectDocument(w, r, artifact) {
+		return
+	}
+	s.unsubscribeSession(w, r, actor, documentOwner(artifact.ID), documentSubscriberBase(artifact.Project, artifact.Slug))
+}
+
 // artifactVersionsV2Query is GET /api/v2/artifacts/{id}/versions's query.
 type artifactVersionsV2Query struct {
 	pageQuery

@@ -569,9 +569,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return issueWriteResult{}, errorf(apicode.IssueClosed, "issue is closed")
 		}
 	}
-	// labels_add merges into the labels the issue holds under its owner lock. The merge is made
-	// here, so the rule's plan below holds the labels the write leaves, and a merge past the cap
-	// is refused where the row's columns are set, below, so the refusals keep their order.
+	// labels_add merges into the labels the issue holds under its owner lock. The labels the write
+	// leaves feed the row's update and the advice read below; a merge past the cap is refused where
+	// the row's columns are set, below, so the refusals keep their order.
 	var labelsMerged error
 	if input.LabelsAdd != nil {
 		labels, labelsMerged = mergeIssueLabels(before.Labels, labelsAdd, ownRepoLabel(before.Labels, before.ExternalLinks))
@@ -596,16 +596,16 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if input.Status != nil {
 		statusAfter = &status
 	}
-	// The parent-status rule judges the plan of every write of the status or the parent
-	// (refuseIssueWritePlan). With the rule off the plan is unjudged, and the check reads nothing.
-	plan := issueWritePlanOfPatch(before, statusAfter, parentProvided, parent)
-	plan.unjudged = !s.deps.ParentStatusRule.On()
-	conflict, err := s.refuseIssueWritePlan(ctx, tx, call.writer, plan)
-	if err != nil {
-		return issueWriteResult{}, err
-	}
-	if conflict != nil {
-		return issueWriteResult{}, conflict
+	// The parent-status rule, while it is on, judges the plan of every write of the status or the
+	// parent (refuseIssueWritePlan); with it off, the PATCH judges no plan.
+	if s.deps.ParentStatusRule.On() {
+		conflict, err := s.refuseIssueWritePlan(ctx, tx, call.writer, issueWritePlanOfPatch(before, statusAfter, parentProvided, parent))
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if conflict != nil {
+			return issueWriteResult{}, conflict
+		}
 	}
 	if input.RefuseOpenForeignChildren {
 		// An open child of another project refuses the acceptance with 409 FOREIGN_CHILD_OPEN,
