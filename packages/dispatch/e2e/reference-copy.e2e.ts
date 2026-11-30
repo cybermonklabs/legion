@@ -10,7 +10,7 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
-import { expect, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 
 /**
  * Check c-r3 of dispatch://INFRA-6289 (R3): a reader who copies a sentence citing a comment gets
@@ -109,4 +109,102 @@ test("a copied sentence citing a comment holds the comment's address, and pasted
   const link = pasted.locator(`a[data-dispatch-ref="${address}"]`);
   await expect(link).toHaveText(citation);
   await expect(link).toHaveAttribute("href", commentPage);
+});
+
+/** Selects everything from the start of `from` to the end of `to`, as a drag from one to the
+ *  other does, and copies it with the platform's shortcut: the browser's own text of the
+ *  selection, and the clipboard's text/plain and the address of each link of its text/html. */
+async function copyBetween(page: Page, from: Locator, to: Locator) {
+  const own = await page.evaluate(
+    ([start, end]) => {
+      const selection = document.getSelection();
+      if (start === null || end === null || selection === null) {
+        throw new Error("Nothing to select.");
+      }
+      const range = document.createRange();
+      range.setStart(start, 0);
+      range.setEnd(end, end.childNodes.length);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return selection.toString();
+    },
+    [await from.elementHandle(), await to.elementHandle()] as const
+  );
+  await page.keyboard.press("ControlOrMeta+C");
+  const copied = await page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    if (item === undefined) {
+      throw new Error("The clipboard holds nothing.");
+    }
+    const html = item.types.includes("text/html")
+      ? await (await item.getType("text/html")).text()
+      : "";
+    const links = Array.from(
+      new DOMParser().parseFromString(html, "text/html").links,
+      (link) => link.getAttribute("href") ?? ""
+    );
+    return { links, text: await (await item.getType("text/plain")).text() };
+  });
+  return { ...copied, own };
+}
+
+// SLOW(>=2s): an issue, two cited comments, a live session list and a thread seeded, one cold
+// load of the Inbox and its reading pane, and two copies through the system clipboard.
+test("a copy that runs past one body, from a reply's head into its body or from one message into the next, holds the address of each reference in it", async ({
+  context,
+  page,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Replay the mirror" });
+  await setLiveSessions([THREAD_SESSION, OTHER_SESSION]);
+  const first = await createComment(
+    issue.key,
+    { body: "Hold the deploy." },
+    asSession(OTHER_SESSION)
+  );
+  const second = await createComment(
+    issue.key,
+    { body: "The ledger replays in an hour." },
+    asSession(OTHER_SESSION)
+  );
+  const firstAddress = `dispatch://${issue.key}/comment/${first.id}`;
+  const secondAddress = `dispatch://${issue.key}/comment/${second.id}`;
+  const citation = `${issue.key} · comment by ${OTHER_SESSION.title}`;
+  const root = await seedCommentThread(
+    issue.key,
+    `Is ${firstAddress} still true?`,
+    `Read ${secondAddress} before you ship.`
+  );
+
+  const turns = (await openThread(page, root)).locator("[data-inbox-thread-turn]");
+  await expect(turns).toHaveCount(2);
+  const asked = turns.filter({ hasText: "still true?" });
+  const reply = turns.filter({ hasText: "before you ship." });
+  await expect(asked.locator(`a[data-dispatch-ref="${firstAddress}"]`)).toHaveText(citation);
+  await expect(reply.locator(`a[data-dispatch-ref="${secondAddress}"]`)).toHaveText(citation);
+  const commentPage = (id: string) =>
+    new URL(`/issues/${issue.key}/comments/${id}`, page.url()).href;
+
+  // From the reply's head - its author, what it is on and its time - to the end of its body.
+  const fromHead = await copyBetween(page, reply, reply.locator(".dispatch-markdown"));
+  expect(fromHead.own).toContain(`Read ${citation} before you ship.`);
+  expect(fromHead.text).toContain(`Read ${secondAddress} before you ship.`);
+  expect(fromHead.text).not.toContain(citation);
+  expect(fromHead.links).toContain(commentPage(second.id));
+
+  // From the start of the first message's body to the end of the reply's.
+  const acrossTwo = await copyBetween(
+    page,
+    asked.locator(".dispatch-markdown"),
+    reply.locator(".dispatch-markdown")
+  );
+  expect(acrossTwo.own).toContain(`Is ${citation} still true?`);
+  expect(acrossTwo.own).toContain(`Read ${citation} before you ship.`);
+  expect(acrossTwo.text).toContain(`Is ${firstAddress} still true?`);
+  expect(acrossTwo.text).toContain(`Read ${secondAddress} before you ship.`);
+  expect(acrossTwo.text).not.toContain(citation);
+  expect(acrossTwo.links).toEqual(
+    expect.arrayContaining([commentPage(first.id), commentPage(second.id)])
+  );
 });
