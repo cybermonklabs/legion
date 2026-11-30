@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -390,12 +390,13 @@ func TestAnIssueReadAtACutResolvesNoDefaultWithTheMappingTableDropped(t *testing
 		t.Fatalf("create RESY-1: status=%d body=%s", created.Code, created.Body.String())
 	}
 
-	// Move the migration after the issue's events so the earlier cut can still see the issue.
+	// Let the issue create's writes finish before reading the newest event's time.
 	time.Sleep(10 * time.Millisecond)
 	var lastEvent time.Time
 	if err := database.Pool.QueryRow(ctx, `select max(created_at) from events`).Scan(&lastEvent); err != nil {
 		t.Fatalf("read the newest event's time: %v", err)
 	}
+	// Move the migration after the issue's events so the earlier cut can still see the issue.
 	tag, err := database.Pool.Exec(ctx, `
 		update schema_migrations set applied_at = $1 where version = 20261119000230
 	`, lastEvent.Add(2*time.Millisecond))
@@ -405,6 +406,8 @@ func TestAnIssueReadAtACutResolvesNoDefaultWithTheMappingTableDropped(t *testing
 	if tag.RowsAffected() != 1 {
 		t.Fatalf("moving the migration's applied_at updated %d rows, want 1", tag.RowsAffected())
 	}
+	// Wait until lastEvent+1ms and lastEvent+2ms are past on the database's clock: Dispatch refuses
+	// a cut after its now(), and the present cut must fall at or after the moved applied_at.
 	time.Sleep(10 * time.Millisecond)
 	if _, err := database.Pool.Exec(ctx, `drop table repo_projects`); err != nil {
 		t.Fatalf("drop repo_projects: %v", err)
@@ -412,21 +415,16 @@ func TestAnIssueReadAtACutResolvesNoDefaultWithTheMappingTableDropped(t *testing
 
 	for _, row := range []struct {
 		name string
-		cut  time.Time
+		cut  asof.Cut
 		want *string
 	}{
-		{"before the migration", lastEvent.Add(time.Millisecond), nil},
-		{"at the present time", time.Now(), new("acme/widgets")},
+		{"before the migration", asof.CutAt(lastEvent.Add(time.Millisecond)), nil},
+		{"at the present time", databaseCut(t, database), new("acme/widgets")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			query := url.Values{"as_of": {row.cut.UTC().Format(time.RFC3339Nano)}}.Encode()
-			response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/RESY-1?"+query, nil, "alice")
-			if response.Code != http.StatusOK {
-				t.Fatalf("read RESY-1 at the cut: status=%d body=%s, want 200", response.Code, response.Body.String())
-			}
-			got := decodeBody[model.Issue](t, response).ResolvedRepo
-			if (got == nil) != (row.want == nil) || (got != nil && *got != *row.want) {
-				t.Errorf("RESY-1 resolved_repo = %s, want %s", repoName(got), repoName(row.want))
+			issue, _ := readAsAlice[model.Issue](t, handler, withAsOf(t, "/api/v1/issues/RESY-1", row.cut))
+			if !stringPointersEqual(issue.ResolvedRepo, row.want) {
+				t.Errorf("RESY-1 resolved_repo = %s, want %s", repoName(issue.ResolvedRepo), repoName(row.want))
 			}
 		})
 	}

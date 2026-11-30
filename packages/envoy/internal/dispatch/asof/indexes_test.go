@@ -39,8 +39,8 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 		name, statement string
 		arguments       []any
 		index           string
-		// whole is a read that may read all of its index: an index partial on the one type the
-		// read names, of a few dozen events, which the read reads whole beside its keyed reads.
+		// whole allows a read to scan its index without an index condition. The project settings
+		// index holds only three event types, none among the seeded events.
 		whole bool
 	}{
 		{

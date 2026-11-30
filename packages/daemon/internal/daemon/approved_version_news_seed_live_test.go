@@ -454,7 +454,10 @@ func (r *versionNewsLive) dispatchAgent(method, path string, body any, want int,
 // dispatchCall is one request to Dispatch: want 0 takes any 2xx answer (dispatchRefused).
 func (r *versionNewsLive) dispatchCall(method, path string, body any, want int, into any, identify func(*http.Request)) {
 	r.t.Helper()
-	status, answer := r.dispatchSend(method, path, body, identify)
+	status, answer, err := dispatchExchange(r.client, r.dispatch.base, method, path, body, identify)
+	if err != nil {
+		r.fail("%s", err)
+	}
 	if refused := dispatchRefused(method, path, want, status, answer); refused != "" {
 		r.fail("%s", refused)
 	}
@@ -465,22 +468,11 @@ func (r *versionNewsLive) dispatchCall(method, path string, body any, want int, 
 	}
 }
 
-// dispatchSend sends one request to Dispatch, identified by identify, and answers its status and
-// its body, whatever the status (dispatchExchange). A failure before the answer fails the run.
-func (r *versionNewsLive) dispatchSend(method, path string, body any, identify func(*http.Request)) (int, []byte) {
-	r.t.Helper()
-	status, answer, err := dispatchExchange(r.client, r.dispatch.base, method, path, body, identify)
-	if err != nil {
-		r.fail("%s", err)
-	}
-	return status, answer
-}
-
 // dispatchExchange sends one request to Dispatch at base through client, identified by identify,
 // and answers its status and its body, whatever the status. Its error is a failure before the
 // answer, in the words each caller's failure line prints: the encoding of body, the request's
 // own, the send ("Dispatch <method> <path>: …") or the read of the answer ("read Dispatch's
-// answer to <method> <path>: …"). Part one's runs (dispatchSend) and part two's
+// answer to <method> <path>: …"). Part one's runs (dispatchCall) and part two's
 // (sessionsRun.dispatchCall) each fail their own way on it; it lives here, beside part one's
 // requests, since part one's control builds this file into its base commit.
 func dispatchExchange(client *http.Client, base, method, path string, body any, identify func(*http.Request)) (int, []byte, error) {

@@ -362,8 +362,6 @@ func TestEveryV1RowNamesItsV2Route(t *testing.T) {
 		t.Logf("routes /api/v1 serves: %d; routes /api/v2 serves: %d", len(servedAt(apiV1, routes)), len(servedAt(apiV2, routes)))
 		t.Logf("distinct /api/v2 routes the %d rows of c8a44f97 name: %d (R2's bound: %d); the routes every v1 row that names one names: %d",
 			ofC8a44f97, len(successorsOfC8a44f97(rows, frozen)), v2RouteBound, len(every))
-		// The frozen-list check rejects a row restored on only one side. If both the route file
-		// and its frozen-list entry return, the count of c8a44f97 rows exceeds the expected total.
 		removed := 0
 		for _, count := range v1RowsMainRemoved {
 			removed += count

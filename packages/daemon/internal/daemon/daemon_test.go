@@ -1691,10 +1691,11 @@ func (s *shim) prompt() shimwire.Prompt {
 	return prompt
 }
 
-// noRepositoryBoard stands in for Dispatch when the daemon's project names no repository.
+// liveTreeBoard stands in for Dispatch when the daemon boots over a live tree.
+// The tree's repository comes from the daemon's records, not from Dispatch.
 // It answers the calls every boot makes (servedBootCall) and lists no issues.
-// All other calls receive 404.
-func noRepositoryBoard(t *testing.T, project string) string {
+// Every other call gets 404.
+func liveTreeBoard(t *testing.T, project string) string {
 	t.Helper()
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -1708,13 +1709,6 @@ func noRepositoryBoard(t *testing.T, project string) string {
 			http.NotFound(w, r)
 		}
 	})
-}
-
-// liveTreeBoard stands in for Dispatch when the daemon boots over a live tree.
-// The tree's repository comes from the daemon's records, not from Dispatch.
-func liveTreeBoard(t *testing.T, project string) string {
-	t.Helper()
-	return noRepositoryBoard(t, project)
 }
 
 // bootOverALiveTree boots a daemon whose store holds one live tree of its project, its root
