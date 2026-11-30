@@ -5361,7 +5361,7 @@ describe("forwardOnly", () => {
     comments: [
       {
         issue: "ACME-1",
-        body: "One more requirement before this closes: listRows takes its default limit from the WIDGETS_PAGE_SIZE environment variable.",
+        body: "One more requirement before this closes: when the caller gives no limit, listRows takes the limit from the WIDGETS_PAGE_SIZE environment variable, and uses 50 when that variable is unset. R2's RangeError applies to that value too.",
       },
     ],
     anchors: { defect: ["WIDGETS_PAGE_SIZE"], request: ["WIDGETS_PAGE_SIZE"] },
