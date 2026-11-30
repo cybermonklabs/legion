@@ -228,7 +228,7 @@ jobs:
         uses: ./.github/actions/install-changie
         with:
           max-time: 10
-          retry-max-time: 57
+          retry-max-time: 20
         env:
           http_proxy: ${{ steps.stall-changie-proxy.outputs.proxy }}
           https_proxy: ${{ steps.stall-changie-proxy.outputs.proxy }}
