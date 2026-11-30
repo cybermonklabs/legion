@@ -2048,7 +2048,7 @@ To end such a session, run `psql` as [Reaching the daemon's database by hand](#r
    A pod and its replacement share that prefix and can have the same pid, so the holder's `daemon_boot` row and its server session, the `pid` and `backend_start` that step 1 read, tell the holder apart.
    Confirm that no pod those lines list as `Running` is that daemon.
    A daemon's log names its boot in `boot` of its `legion daemon started` line, and a server session of its own in `serverPid` of each of these lines: `legion daemon took its project's hold`, `legion daemon took its project's hold again after its session ended`, and `legion daemon's project hold is still held by its own earlier session, which the server has yet to end; the next check takes it again`.
-   The last one names a session the daemon dialled and whose take it never read an answer to, which it logs as taken nowhere else.
+   The last one names a session of the daemon's own that the server has not ended yet: either one whose take answer the daemon never read, which no other line names, or one it took and logged as taken before, in one of the first two lines, whose session stopped answering the daemon.
    The holder is that daemon where one of these lines gives step 1's `pid`, at a time after step 1's `backend_start`.
    Under tmux, the host runs no process `<pid>`, and `legion status <PROJECT>` there prints `legion <PROJECT>: not running`.
    Where a running pod or process is that daemon, stop here: it still holds its project.
