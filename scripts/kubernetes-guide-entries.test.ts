@@ -191,6 +191,53 @@ test("a list entry written into a split guide, after the pointer to the files, m
   expect(layout.guide).toBe(split);
 });
 
+// A line of either form anywhere else in the section, which the split would otherwise leave in the
+// guide unseen or move with the prose after it, is refused, naming it, and nothing of the guide
+// moves: the ledger runs from "The test runs no way back but the two blocks." to the end of its
+// paragraph, and the list from its pointer to "The `20261111225552` is the identifier of".
+const OTHER_FORM =
+  "On a store that #9999's release migrated, run the way back in the header of `20990101000009_ninth.up.sql` first.";
+for (const [place, from, to, line] of [
+  [
+    "after the list's identifier line, amid the prose of its paragraph",
+    "The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`.",
+    "The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`.\n" +
+      `${LATE_LINE}\nThe SQL was run on a scratch database.`,
+    LATE_LINE,
+  ],
+  [
+    "before the list's pointer, amid the prose of its paragraph",
+    "To roll a release at contract 94 back to contract 87, stop the daemon.",
+    "To roll a release at contract 94 back to contract 87, stop the daemon.\n" +
+      "20990101000009_ninth adds an index and touches none of the six.",
+    "20990101000009_ninth adds an index and touches none of the six.",
+  ],
+  [
+    "before the ledger's sentence, in its paragraph",
+    "The test runs no way back but the two blocks.",
+    `${LATE_LINE}\nThe test runs no way back but the two blocks.`,
+    LATE_LINE,
+  ],
+  [
+    "as a paragraph of its own after the ledger's pointer",
+    LEDGER_POINTER,
+    `${LEDGER_POINTER}\n\n${LATE_LINE}`,
+    LATE_LINE,
+  ],
+  [
+    "in the other form, after the ledger's pointer",
+    LEDGER_POINTER,
+    `${LEDGER_POINTER}\n${OTHER_FORM}`,
+    OTHER_FORM,
+  ],
+] as const) {
+  test(`a line of the ledger's or the list's form written ${place} is refused, naming it`, () => {
+    const split = splitGuide(OLD, STUBS).guide;
+    expect(split).toContain(from);
+    expect(() => splitGuide(split.replace(from, to), STUBS)).toThrow(line);
+  });
+}
+
 // A ways-back line that opens on a release, not on a migration, joins the file its table names.
 test("a ways-back line the table names goes to the table's migration", () => {
   const line =
@@ -530,6 +577,91 @@ test(
     const carry = repo.carry();
     expect(carry.exitCode).toBe(1);
     expect(carry.stderr).toContain("no merge is open and HEAD is no merge commit");
+  },
+  GIT_DEADLINE
+);
+
+test(
+  "the carry refuses an octopus merge commit",
+  async () => {
+    const repo = await scratchRepo("octopus");
+    for (const [branch, from, to] of [
+      ["o1", "is released.", "is released, on o1."],
+      ["o2", "Re-pin the earlier image", "Re-pin, on o2, the earlier image"],
+    ] as const) {
+      git(repo.directory, "checkout", "-q", "-b", branch, "before");
+      await repo.commit(OLD.replace(from, to), branch);
+    }
+    git(repo.directory, "checkout", "-q", "before");
+    // --no-ff, since the merge would otherwise fast-forward to o1 first and make two parents.
+    expect(git(repo.directory, "merge", "-q", "--no-ff", "--no-edit", "o1", "o2").exitCode).toBe(0);
+    expect(git(repo.directory, "rev-parse", "-q", "--verify", "HEAD^3").exitCode).toBe(0);
+    const carry = repo.carry();
+    expect(carry.exitCode).toBe(1);
+    expect(carry.stderr).toContain("no merge commit of two parents");
+  },
+  GIT_DEADLINE
+);
+
+// A merge commit that holds edits of its own, an amended edit or conflicts resolved by hand, differs
+// from git's own merge of its two parents; the carry merges those parents again, so it would drop
+// those edits, and it refuses instead, naming each file and writing nothing.
+test(
+  "the carry refuses a merge commit that holds edits of its own, naming the file",
+  async () => {
+    const repo = await scratchRepo("own-edits");
+    git(repo.directory, "checkout", "-q", "-b", "split");
+    repo.split("split");
+    git(repo.directory, "checkout", "-q", "-b", "pr", "before");
+    await repo.commit(
+      OLD.replace(
+        "\n#### Rolling back the release that records each step",
+        "\nA paragraph the branch adds.\n\n#### Rolling back the release that records each step"
+      ),
+      "pr"
+    );
+    expect(git(repo.directory, "merge", "-q", "--no-edit", "split").exitCode).toBe(0);
+    const amended = (await repo.read(GUIDE)).replace("is released.", "is released, as amended.");
+    await Bun.write(join(repo.directory, GUIDE), amended);
+    git(repo.directory, "commit", "-q", "--amend", "--no-edit", "-a");
+    const carry = repo.carry();
+    expect(carry.exitCode).toBe(1);
+    expect(carry.stderr).toContain("edits of its own");
+    expect(carry.stderr).toContain(GUIDE);
+    expect(await repo.read(GUIDE)).toBe(amended);
+  },
+  GIT_DEADLINE
+);
+
+// At a merge commit the side whose guide and file disagree is committed, so the carry would refuse
+// again: its advice is to move the text in the working tree and commit.
+test(
+  "the carry's refusal of a clash at a merge commit says to move the text by hand and commit",
+  async () => {
+    const repo = await scratchRepo("clash-commit");
+    repo.split("split");
+    git(repo.directory, "checkout", "-q", "-b", "other");
+    await repo.commit(
+      (await repo.read(GUIDE)).replace("is released.", "is released, on other."),
+      "other"
+    );
+    git(repo.directory, "checkout", "-q", "-b", "pr", "before");
+    const split = await repo.read(GUIDE);
+    const stub = split.slice(split.indexOf("#### Rolling back idle release"));
+    await repo.commit(
+      split.replace(
+        stub.slice(0, stub.indexOf("\n\n#### ")),
+        "#### Rolling back idle release\n\nOther text of the section."
+      ),
+      "pr"
+    );
+    expect(git(repo.directory, "merge", "-q", "--no-edit", "other").exitCode).toBe(0);
+    const carry = repo.carry();
+    expect(carry.exitCode).toBe(1);
+    expect(carry.stderr).toContain(
+      "HEAD^1's docs/kubernetes.md holds the text of docs/kubernetes/rollback/rolling-back-idle-release.md"
+    );
+    expect(carry.stderr).toContain("in the working tree and commit, without running --carry again");
   },
   GIT_DEADLINE
 );

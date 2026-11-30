@@ -5,11 +5,17 @@
 //   "Rolling out and rolling back ") becomes docs/kubernetes/rollback/<its anchor>.md, whose `#`
 //   heading is the section's;
 // - each entry of the list of the store migrations recorded above the phase entry (the lines after
-//   "The migrations recorded above this one are these.") becomes docs/kubernetes/migrations/<the
+//   "The migrations recorded above this one are these.", or after the pointer that replaced it, up
+//   to "The `20261111225552` is the identifier of …") becomes docs/kubernetes/migrations/<the
 //   migration it opens on>.md;
 // - each line of the later releases' ways back that run before the contract 146 block and the phase
-//   entry's (the lines after "The test runs no way back but the two blocks.") joins the file of the
-//   migration it is about, after that migration's entry.
+//   entry's (the lines of its paragraph after "The test runs no way back but the two blocks.")
+//   joins the file of the migration it is about, after that migration's entry.
+//
+// A line of either form anywhere else from that paragraph to the end of its section, or a line of
+// the other ways-back form ("On a store that #N's release migrated, …") that follows no ways-back
+// line, is refused, naming it: it would stay in the guide unseen, or take the prose after it into a
+// file.
 //
 // A section in STUBBED, the sections the split of 2026-11-30 moved, keeps its heading in the guide
 // over one line that names its file, so every link and every citation that names the guide and
@@ -33,7 +39,10 @@
 // merge base, so the branch's edits land in the files the split moved them to beside every edit of
 // main's, before the split or after it. It writes each file, names each one a conflict is left in and
 // then exits 1, and otherwise exits 0; then `git add docs/kubernetes.md docs/kubernetes` and commit:
-// the merge, or a commit after the merge commit. It refuses a merge with more than one merge base.
+// the merge, or a commit after the merge commit. It refuses a merge with more than one merge base,
+// and a merge commit that holds edits of its own in the guide or its files, where it differs from
+// git's own merge of its two parents (an edit amended into it, or a conflict resolved by hand),
+// since merging the parents again would drop them.
 //
 // Neither mode writes over a file that holds other text than the split gives it: the plain mode
 // refuses, naming each such file, before it writes anything, and so does --carry where one side's
@@ -72,6 +81,9 @@ const LEDGER_POINTER =
   "A later release whose rollback runs a way back before the two blocks says so in its migration's file in [`docs/kubernetes/migrations/`](kubernetes/migrations/).";
 const LEDGER_ENTRY =
   /^(A rollback of a store that |`\d{14}_[A-Za-z0-9_]+\.up\.sql`, of |#\d+'s release still adds )/;
+/** The other way a ways-back line has been written, which the ledger moves as a line after another
+ * and refuses on its own. */
+const OTHER_WAYS_BACK = /^On a store that #\d+'s release( or a later one)? migrated/;
 
 /** The ledger lines that name no migration first, or name another first, and the migration each
  * is about. Every other line is about the first migration it names. */
@@ -294,90 +306,85 @@ export function splitGuide(guide: string, stubbed: ReadonlySet<string> = STUBBED
     while (shifted.length > 0 && shifted[0].trim() === "") shifted.shift();
     files.set(path, `${relinked([`# ${heading}`, "", ...shifted].join("\n"), path, moved)}\n`);
   }
-  // Pass 2: the migration list and the ledger of later ways back. After "The test runs no way back
-  // but the two blocks." or the list's opening, up to the end of their section (the next heading of
-  // level 3 or above), each line of the paragraph of that sentence, of a pointer or of the list that
-  // opens on a migration's name or reads as a ways-back line moves to its migration's file, with the
-  // lines after it up to the next such line, a blank line, a pointer or the line that ends the list:
-  // so a line written into the split guide the old way moves, on either side of the pointer. A line
-  // of another paragraph stays: the section's other paragraphs have opened lines on a migration's
-  // name as prose of their own, and those are not the list's. Each pointer stays in the guide, once:
-  // the ledger's right after that sentence, where a ways-back line or the pointer itself was met.
-  const isMarker = (line: string) =>
-    line === LEDGER_AFTER ||
-    line === LEDGER_POINTER ||
-    line === LIST_OPENING ||
-    line === LIST_POINTER;
-  // Whether each line stands in a paragraph (a run of lines with no blank one and no fence) that
-  // holds the ledger's sentence, a pointer or the list's opening.
-  const listy = kept.map(() => false);
-  for (let i = 0; i < kept.length; ) {
-    let j = i;
-    while (j < kept.length && kept[j].trim() !== "" && !keptFence[j]) j++;
-    if (kept.slice(i, j).some(isMarker)) listy.fill(true, i, j);
-    i = Math.max(j, i + 1);
+  // Pass 2: the migration list and the ledger of later ways back. Lines move from two spans: the
+  // ledger, the lines of its paragraph after "The test runs no way back but the two blocks.", and
+  // the list, the lines after its opening or its pointer up to the line "The `20261111225552` is the
+  // identifier of …". In either span a line that opens on a migration's name, or in the ledger one
+  // that reads as a ways-back line, moves to its migration's file with the lines after it up to the
+  // next such line, a pointer or the span's end; so a line written into the split guide the old way
+  // moves, on either side of the pointer. A line of either form, or the other ways-back form ("On a
+  // store that #N's release migrated, …") standing on its own, anywhere else from the ledger's
+  // paragraph to the end of its section (the next heading of level 3 or above) is refused, naming
+  // it: it would stay in the guide unseen, or take the prose after it into a file. Each pointer
+  // stays in the guide, once: the ledger's right after that sentence, where a ways-back line or the
+  // pointer itself was met.
+  const ledgerAt = kept.findIndex((line, i) => !keptFence[i] && line === LEDGER_AFTER);
+  const listAt = kept.findIndex(
+    (line, i) => !keptFence[i] && (line === LIST_OPENING || line === LIST_POINTER)
+  );
+  const blank = (i: number) => kept[i].trim() === "" || keptFence[i];
+  let ledgerEnd = ledgerAt;
+  if (ledgerAt >= 0) while (ledgerEnd + 1 < kept.length && !blank(ledgerEnd + 1)) ledgerEnd++;
+  const listEnd =
+    listAt < 0
+      ? -1
+      : kept.findIndex((line, i) => i > listAt && !keptFence[i] && line.startsWith(LIST_END));
+  if (listAt >= 0 && listEnd < 0) {
+    throw new Error(`${GUIDE}: the list after "${LIST_OPENING}" has no line opening "${LIST_END}"`);
+  }
+  // The region the refusal reads: from the start of the paragraph of the ledger's sentence, or of
+  // the list's opening where that comes first, to the end of their section.
+  const anchors = [ledgerAt, listAt].filter((at) => at >= 0);
+  const anchorAt = anchors.length > 0 ? Math.min(...anchors) : -1;
+  let regionStart = anchorAt < 0 ? kept.length : anchorAt;
+  while (regionStart > 0 && regionStart < kept.length && !blank(regionStart - 1)) regionStart--;
+  let regionEnd = kept.length;
+  for (let i = anchorAt + 1; anchorAt >= 0 && i < kept.length; i++) {
+    const level = keptFence[i] ? undefined : HEADING.exec(kept[i])?.[1].length;
+    if (level !== undefined && level <= 3) {
+      regionEnd = i;
+      break;
+    }
   }
   const out: string[] = [];
   const entries = new Map<string, string[]>();
   const ledger: Array<[string, string[]]> = [];
-  let armed = false;
-  let listOpen = false;
   let item: string[] | null = null;
   let pointerAt = -1;
   let ledgerSeen = false;
   for (let i = 0; i < kept.length; i++) {
     const line = kept[i];
-    const level = keptFence[i] ? undefined : HEADING.exec(line)?.[1].length;
-    if (keptFence[i] || (level !== undefined && level <= 3)) {
-      if (listOpen) {
-        throw new Error(
-          `${GUIDE}: the list after "${LIST_OPENING}" has no line opening "${LIST_END}"`
-        );
-      }
-      if (level !== undefined) armed = false;
-      item = null;
+    const inLedger = ledgerAt >= 0 && i > ledgerAt && i <= ledgerEnd;
+    const inList = listAt >= 0 && i > listAt && i < listEnd;
+    if (keptFence[i] || !(inLedger || inList)) item = null;
+    if (keptFence[i]) {
       out.push(line);
       continue;
     }
-    if (line === LEDGER_AFTER) {
-      armed = true;
-      item = null;
+    if (i === ledgerAt) {
       out.push(line);
       pointerAt = out.length;
       continue;
     }
-    if (line === LEDGER_POINTER && pointerAt >= 0) {
+    if (i === listAt) {
+      out.push(LIST_POINTER);
+      continue;
+    }
+    if (inLedger && line === LEDGER_POINTER) {
       ledgerSeen = true;
       item = null;
       continue;
     }
-    if (line === LIST_OPENING || line === LIST_POINTER) {
-      armed = true;
-      listOpen = true;
-      item = null;
-      out.push(LIST_POINTER);
-      continue;
-    }
-    if (listOpen && line.startsWith(LIST_END)) {
-      listOpen = false;
-      item = null;
-      out.push(line);
-      continue;
-    }
-    if (!armed || !(listOpen || listy[i])) {
-      item = null;
-      out.push(line);
-      continue;
-    }
     const name = MIGRATION_ENTRY.exec(line)?.[0];
-    if (name) {
+    const waysBack = LEDGER_ENTRY.test(line);
+    if ((inLedger || inList) && name) {
       const target = entries.get(name) ?? [];
       entries.set(name, target);
       target.push(line);
       item = target;
       continue;
     }
-    if (!listOpen && LEDGER_ENTRY.test(line)) {
+    if (inLedger && waysBack) {
       const named =
         LEDGER_MIGRATION.find(([opening]) => line.startsWith(opening))?.[1] ??
         MIGRATION_NAME.exec(line)?.[0];
@@ -389,24 +396,24 @@ export function splitGuide(guide: string, stubbed: ReadonlySet<string> = STUBBED
       item = text;
       continue;
     }
-    if (listOpen) {
-      if (!item) {
-        throw new Error(
-          `${GUIDE}: the list of the migrations above the phase entry opens on a line naming no migration: ${line}`
-        );
-      }
-      item.push(line);
-      continue;
-    }
-    if (line.trim() === "" || isMarker(line)) item = null;
     if (item) {
       item.push(line);
       continue;
     }
+    if (inList) {
+      throw new Error(
+        `${GUIDE}: the list of the migrations above the phase entry opens on a line naming no migration: ${line}`
+      );
+    }
+    if (i >= regionStart && i < regionEnd && (name || waysBack || OTHER_WAYS_BACK.test(line))) {
+      throw new Error(
+        `${GUIDE}: this line reads as a ways-back line or an entry of the list of migrations, and stands ` +
+          `outside the ledger (the lines after "${LEDGER_AFTER}" in its paragraph) and the list (the ` +
+          `lines between its pointer and "${LIST_END}…"): ${line}\nWrite it in its migration's file in ` +
+          `${MIGRATIONS_DIR}/, or in the ledger or the list, which this command moves into that file`
+      );
+    }
     out.push(line);
-  }
-  if (listOpen) {
-    throw new Error(`${GUIDE}: the list after "${LIST_OPENING}" has no line opening "${LIST_END}"`);
   }
   if (ledgerSeen) out.splice(pointerAt, 0, LEDGER_POINTER);
   const ledgerOf = new Map<string, string[]>();
@@ -462,12 +469,18 @@ function merged(
  * The layout at `rev` in the repository at `root`: the files of docs/kubernetes/ that `rev` holds,
  * with the guide at `rev` split over them, so a commit before the split and one after it read
  * alike. A file the split gives that `rev` already holds with other text is refused, naming it,
- * since either text would be lost.
+ * since either text would be lost; `atCommit` says the carry runs at a merge commit, whose sides are
+ * committed, which the refusal's advice follows.
  */
-function layoutAt(root: string, rev: string): Layout {
+function layoutAt(root: string, rev: string, atCommit: boolean): Layout {
   const guide = shown(root, rev, GUIDE);
   if (guide === undefined) throw new Error(`${rev} holds no ${GUIDE}`);
-  const layout = splitGuide(guide);
+  let layout: Layout;
+  try {
+    layout = splitGuide(guide);
+  } catch (error) {
+    throw new Error(`${rev}: ${error instanceof Error ? error.message : error}`);
+  }
   const listed = spawnSync(
     "git",
     ["-C", root, "ls-tree", "-r", "--name-only", rev, "--", "docs/kubernetes/"],
@@ -483,9 +496,15 @@ function layoutAt(root: string, rev: string): Layout {
     .filter(([path, text]) => files.has(path) && files.get(path) !== text)
     .map(([path]) => path);
   if (clashes.length > 0) {
+    const advice = atCommit
+      ? "move the guide's text into each file by hand in the working tree and commit, without " +
+        "running --carry again: at this merge commit it refuses the same way"
+      : "move the guide's text into each file by hand: where that side is this branch, abort the " +
+        "merge (git merge --abort), move the text and commit, then merge again and run --carry; " +
+        "else move it by hand in the working tree and commit the merge";
     throw new Error(
       `${rev}'s ${GUIDE} holds the text of ${clashes.join(", ")}, which ${rev} also holds with other ` +
-        "text: move the guide's text into each file by hand on that side, then run --carry again"
+        `text: ${advice}`
     );
   }
   for (const [path, text] of layout.files) files.set(path, text);
@@ -503,7 +522,8 @@ function exists(root: string, rev: string): boolean {
  * merge that is open, or else over the merge commit at HEAD. */
 async function carry(root: string): Promise<boolean> {
   let sides: readonly [string, string] = ["HEAD", "MERGE_HEAD"];
-  if (!exists(root, "MERGE_HEAD")) {
+  const atCommit = !exists(root, "MERGE_HEAD");
+  if (atCommit) {
     if (!exists(root, "HEAD^2") || exists(root, "HEAD^3")) {
       throw new Error(
         "no merge is open and HEAD is no merge commit of two parents: --carry runs while a merge " +
@@ -522,7 +542,37 @@ async function carry(root: string): Promise<boolean> {
         "and the carry merges over one: carry the guide by hand"
     );
   }
-  const [base, ours, theirs] = [bases[0], ...sides].map((rev) => layoutAt(root, rev));
+  if (atCommit) {
+    // The carry merges the two parents again, so a merge commit's own edits, an edit amended into it
+    // or a conflict resolved by hand, would be lost: where HEAD differs from git's own merge of its
+    // parents in the guide or its files, it refuses, naming each file.
+    const remerged = spawnSync(
+      "git",
+      ["-C", root, "merge-tree", "--write-tree", "--no-messages", ...sides],
+      { encoding: "utf8" }
+    );
+    const tree = remerged.stdout.split("\n")[0]?.trim() ?? "";
+    if (!/^[0-9a-f]{40,64}$/.test(tree)) {
+      throw new Error(`git merge-tree --write-tree ${sides.join(" ")}: ${remerged.stderr.trim()}`);
+    }
+    const differ = spawnSync(
+      "git",
+      ["-C", root, "diff", "--name-only", tree, "HEAD", "--", GUIDE, "docs/kubernetes/"],
+      { encoding: "utf8" }
+    );
+    if (differ.status !== 0) throw new Error(`git diff ${tree} HEAD: ${differ.stderr.trim()}`);
+    const own = differ.stdout.split("\n").filter(Boolean);
+    if (own.length > 0) {
+      throw new Error(
+        `the merge commit HEAD holds edits of its own in ${own.join(", ")}: there it differs from ` +
+          "git's own merge of its parents (git merge-tree --write-tree HEAD^1 HEAD^2), as an edit " +
+          "amended into it or a conflict resolved by hand does, and the carry, which merges the two " +
+          "parents again, would drop them. Nothing was written: move the guide's text into its files " +
+          "by hand in the working tree and commit"
+      );
+    }
+  }
+  const [base, ours, theirs] = [bases[0], ...sides].map((rev) => layoutAt(root, rev, atCommit));
   const paths = new Set([
     GUIDE,
     ...base.files.keys(),
