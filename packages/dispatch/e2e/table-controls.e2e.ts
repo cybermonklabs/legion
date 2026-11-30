@@ -5599,10 +5599,11 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
     const at = `${size.width}x${size.height}`;
 
     // The Inbox's Mark all read, an item of the bar's More, goes once nothing is left unread. In
-    // the wide bar More held it alone and goes with it, handing the focus back to the bar; on a
-    // phone it stands in the panel Inbox options opens, which stays, and the focus goes to the
-    // next control in its place there, View. A thread of its own at each width, since the press
-    // at the first marks the first one read.
+    // the wide bar More held it alone and goes with it, handing the focus to the next control in
+    // its place, the bar's main action New message (R6); on a phone it stands in the panel Inbox
+    // options opens, which stays, and the focus goes to the next control in its place there,
+    // View. A thread of its own at each width, since the press at the first marks the first one
+    // read.
     let where = `Inbox at ${at}`;
     const thread = await createIssue({ project: "CORE", title: `Nightly mirror at ${at}` });
     await seedCommentThread(thread.key, "Is the nightly job still at 02:00?", "It moved to 03:00.");
@@ -5640,8 +5641,8 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
       await focusOn(
         where,
         "Enter on Mark all read",
-        row.getByRole("button", { name: "View" }),
-        "View"
+        row.getByRole("button", { exact: true, name: "New message" }),
+        "New message"
       );
     }
 
