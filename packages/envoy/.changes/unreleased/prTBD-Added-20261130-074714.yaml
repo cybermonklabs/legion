@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Dispatch can read the approved spec of a repository from its graph: one `spec_node` per
+  statement, check, component and interface (migration `20261130064833_graph_supertags_spec_node`),
+  each approved text one appended version with its provenance, and each removal one appended fact.
+  The reader prints each version's YAML document as The Spec's files print it now. Nothing writes
+  the approved spec yet.
+time: 2026-11-30T07:47:14Z
+custom:
+    Issue: prTBD
