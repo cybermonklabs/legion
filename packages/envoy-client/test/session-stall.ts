@@ -66,7 +66,6 @@ import {
   useEnvoyStackDirectory,
 } from "./envoy-stack";
 
-// Destructured: claude-envoy's typecheck, which compiles this directory, forbids `process.env.X`.
 // LEGION_TEST_OMP and LEGION_TEST_CLAUDE name the pinned Oh My Pi and Claude Code the third rig
 // runs (install-omp and install-claude-code set them in the envoy-session-stall-hosts job).
 const {
