@@ -126,6 +126,21 @@ describe("readInboundCard", () => {
     });
   });
 
+  // A sender that gave no summary reads back as the word the card writes for it, `unknown`, so a
+  // host that keys on the summary meets that word, not an empty field.
+  test("reads the summary of a structured message whose sender gave none as unknown", () => {
+    const read = readInboundCard(
+      card({
+        source_session: sender,
+        payload: JSON.stringify({ step: 3 }),
+        payload_summary: undefined,
+      })
+    );
+
+    expect(read?.structured).toEqual({ step: 3 });
+    expect(read?.summary).toBe("unknown");
+  });
+
   // An empty `message` is no words: a host that drew it would draw a message with nothing in it.
   test("reads no words from an empty message", () => {
     const text = card({ source_session: sender, payload: "", payload_summary: "Nothing here." });
