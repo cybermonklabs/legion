@@ -2577,6 +2577,92 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 	}
 }
 
+// dispatchHasAVertexClient names whether this build of Dispatch has a Vertex AI embedder client,
+// embed/vertex.go for a publisher model or embed/vertex_endpoint.go for a Model Garden endpoint.
+// The spec's table of settings (dispatch://INFRA-5538, spec v31, Design, "The settings") has its
+// Vertex AI rows only where this issue adds such a client, and the chosen model decides whether it
+// does: the plan's task 7 adds the client only when the harness comparison chooses a model on
+// Vertex AI, and sets this true in that change. Until then it is false, and the Vertex AI rows
+// must not be settings: a row that no client reads would configure nothing.
+const dispatchHasAVertexClient = false
+
+// specEmbedderSettings are the rows of the spec's table of settings that are always there (RC5):
+// the current embedder's, then the next embedder's. The Azure sign-in of the next embedder is the
+// current embedder's rows, so it has none of its own; and the vertex and vertex-endpoint values of
+// the two kind rows are values, which the embedder's own tests read, not rows.
+var specEmbedderSettings = []string{
+	// The current embedder.
+	"DISPATCH_EMBEDDER",
+	"DISPATCH_AZURE_EMBED_ENDPOINT",
+	"DISPATCH_AZURE_EMBED_DEPLOYMENT",
+	"DISPATCH_AZURE_EMBED_QUERY_DEPLOYMENT",
+	"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE",
+	"DISPATCH_AZURE_EMBED_KEY",
+	"DISPATCH_AZURE_TENANT_ID",
+	"DISPATCH_AZURE_CLIENT_ID",
+	"DISPATCH_AZURE_FEDERATED_TOKEN_FILE",
+	"DISPATCH_EMBED_SIZE",
+	"DISPATCH_EMBED_TEXT_VERSION",
+	"DISPATCH_EMBED_FLOOR",
+	// The next embedder.
+	"DISPATCH_NEXT_EMBEDDER",
+	"DISPATCH_NEXT_AZURE_EMBED_ENDPOINT",
+	"DISPATCH_NEXT_AZURE_EMBED_DEPLOYMENT",
+	"DISPATCH_NEXT_AZURE_EMBED_QUERY_DEPLOYMENT",
+	"DISPATCH_NEXT_EMBED_TOKENS_PER_MINUTE",
+	"DISPATCH_NEXT_EMBED_SIZE",
+	"DISPATCH_NEXT_EMBED_TEXT_VERSION",
+	"DISPATCH_NEXT_EMBED_FLOOR",
+}
+
+// specVertexEmbedderSettings are the Vertex AI rows of the spec's table of settings, which exist
+// only where a Vertex AI client is added (dispatchHasAVertexClient): the current embedder's, then
+// the next embedder's, whose tokens a minute is DISPATCH_NEXT_EMBED_TOKENS_PER_MINUTE, a row that
+// is always there.
+var specVertexEmbedderSettings = []string{
+	// The current embedder.
+	"DISPATCH_VERTEX_LOCATION",
+	"DISPATCH_VERTEX_MODEL",
+	"DISPATCH_VERTEX_ENDPOINT_ID",
+	"DISPATCH_VERTEX_ENDPOINT_HOST",
+	"DISPATCH_VERTEX_ENDPOINT_CALLS",
+	"DISPATCH_VERTEX_EMBED_TOKENS_PER_MINUTE",
+	// The next embedder.
+	"DISPATCH_NEXT_VERTEX_LOCATION",
+	"DISPATCH_NEXT_VERTEX_MODEL",
+	"DISPATCH_NEXT_VERTEX_ENDPOINT_ID",
+	"DISPATCH_NEXT_VERTEX_ENDPOINT_HOST",
+	"DISPATCH_NEXT_VERTEX_ENDPOINT_CALLS",
+}
+
+// TestEveryEmbedderRowOfTheSpecTableIsASetting holds the settings table to the spec's table of
+// settings (dispatch://INFRA-5538, spec v31, Design, "The settings"; RC5), row by row: each row
+// that is always there (specEmbedderSettings), and each Vertex AI row where this build has a
+// Vertex AI client (specVertexEmbedderSettings, dispatchHasAVertexClient), is a row of the
+// settings table; where this build has no Vertex AI client, no Vertex AI row is. It reads names
+// alone: TestEverySettingReachesItsReader fails for a row of the table with no case that hands it
+// to its reader, and what the next embedder's rows configure is embedder_test.go's.
+func TestEveryEmbedderRowOfTheSpecTableIsASetting(t *testing.T) {
+	t.Parallel()
+	rows := map[string]bool{}
+	for _, row := range settings {
+		rows[row.Name] = true
+	}
+	for _, name := range specEmbedderSettings {
+		if !rows[name] {
+			t.Errorf("%s, a row of the spec's table of settings, has no row of the settings table (settings.go)", name)
+		}
+	}
+	for _, name := range specVertexEmbedderSettings {
+		switch {
+		case dispatchHasAVertexClient && !rows[name]:
+			t.Errorf("%s, a Vertex AI row of the spec's table of settings, has no row of the settings table (settings.go)", name)
+		case !dispatchHasAVertexClient && rows[name]:
+			t.Errorf("%s is a row of the settings table, and this build has no Vertex AI client (dispatchHasAVertexClient) to read it: a Vertex AI row exists only where that client does", name)
+		}
+	}
+}
+
 // ENVOY_NATS_SOCKS5_PROXY reaches the bus's dial through the settings read alone: the connect dials
 // the proxy and hands it the NATS server's address. This proxy refuses every request (connection
 // refused), so the connect makes the bus's ten attempts a second apart, about ten seconds, and

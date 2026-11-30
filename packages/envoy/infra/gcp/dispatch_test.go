@@ -3,6 +3,7 @@ package gcp_test
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -3027,6 +3028,206 @@ func TestDispatchPodWithAzureFederationMatchesGolden(t *testing.T) {
 	m, err := runDispatch(t, args, true)
 	require.NoError(t, err)
 	requirePodGolden(t, m, "example-dispatch", "dispatch-pod-with-azure-federation.golden")
+}
+
+// dispatchHasAVertexClient is cmd/dispatch's constant of the same name (settings_test.go): whether
+// this build of Dispatch has a Vertex AI embedder client, which the chosen model decides (the plan
+// of dispatch://INFRA-5538, task 7). The component has the Vertex AI inputs only where Dispatch has
+// that client, since a setting no client reads configures nothing, so the two constants change
+// together, in the change that adds the client.
+const dispatchHasAVertexClient = false
+
+// dispatchEmbedderInput is one row of the spec's table of settings (dispatch://INFRA-5538, spec
+// v31, Design, "The settings"; RC5) as an input of gcp:Dispatch: the setting, the input that
+// renders it, and the value this test gives the input. env is the variable the app's container
+// must then hold, the setting itself unless the component renders the setting's _FILE form, and
+// want the value it must hold, the input's own unless the setting holds what the input implies:
+// the kind of embedder the input turns on, or the path of the file the component mounts.
+type dispatchEmbedderInput struct {
+	setting, input, value, env, want string
+}
+
+// rendered is the variable the row's setting is rendered as, and the value it must hold.
+func (row dispatchEmbedderInput) rendered() (string, string) {
+	env, want := row.env, row.want
+	if env == "" {
+		env = row.setting
+	}
+	if want == "" {
+		want = row.value
+	}
+	return env, want
+}
+
+// vertex reports whether the row's input is a Vertex AI input, which the component has only where
+// dispatchHasAVertexClient.
+func (row dispatchEmbedderInput) vertex() bool {
+	return strings.HasPrefix(row.input, "vertex") || strings.HasPrefix(row.input, "nextVertex")
+}
+
+const (
+	nextAzureEmbedEndpoint = "https://example-next-resource.services.ai.azure.com/models"
+	azureFederatedToken    = "/var/run/secrets/azure-federation/token"
+	vertexEndpointHost     = "1234567890123456789.us-west1-123456789012.prediction.vertexai.goog"
+)
+
+// dispatchEmbedderRenders are the inputs of every row of the spec's table of settings, as sets
+// the component takes together, each rendered once: the current Azure embedder with the keyless
+// sign-in beside a next Azure embedder, the current Azure embedder with its key, and, where
+// dispatchHasAVertexClient, a Vertex AI publisher model and a Model Garden endpoint, each as the
+// current embedder beside the other as the next. The current embedder's inputs that exist on main
+// keep their names; each other input is named as the component names one for its setting
+// (azureEmbedEndpoint for DISPATCH_AZURE_EMBED_ENDPOINT).
+var dispatchEmbedderRenders = []struct {
+	name string
+	rows []dispatchEmbedderInput
+}{
+	{name: "the current Azure embedder with the keyless sign-in, and a next Azure embedder", rows: []dispatchEmbedderInput{
+		{setting: "DISPATCH_EMBEDDER", input: "azureEmbedEndpoint", value: azureEmbedEndpoint, want: "azure"},
+		{setting: "DISPATCH_AZURE_EMBED_ENDPOINT", input: "azureEmbedEndpoint", value: azureEmbedEndpoint},
+		{setting: "DISPATCH_AZURE_EMBED_DEPLOYMENT", input: "azureEmbedDeployment", value: "example-embed-deployment"},
+		{setting: "DISPATCH_AZURE_EMBED_QUERY_DEPLOYMENT", input: "azureEmbedQueryDeployment", value: "example-embed-query-deployment"},
+		{setting: "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE", input: "azureEmbedTokensPerMinute", value: "300000"},
+		{setting: "DISPATCH_AZURE_TENANT_ID", input: "azureTenantId", value: azureTenantID},
+		{setting: "DISPATCH_AZURE_CLIENT_ID", input: "azureClientId", value: azureClientID},
+		{setting: "DISPATCH_AZURE_FEDERATED_TOKEN_FILE", input: "azureFederationAudience", value: "api://example-azure-federation-audience", want: azureFederatedToken},
+		{setting: "DISPATCH_EMBED_SIZE", input: "embedSize", value: "1536"},
+		{setting: "DISPATCH_EMBED_TEXT_VERSION", input: "embedTextVersion", value: "1"},
+		{setting: "DISPATCH_EMBED_FLOOR", input: "embedFloor", value: "0.27"},
+		{setting: "DISPATCH_NEXT_EMBEDDER", input: "nextAzureEmbedEndpoint", value: nextAzureEmbedEndpoint, want: "azure"},
+		{setting: "DISPATCH_NEXT_AZURE_EMBED_ENDPOINT", input: "nextAzureEmbedEndpoint", value: nextAzureEmbedEndpoint},
+		{setting: "DISPATCH_NEXT_AZURE_EMBED_DEPLOYMENT", input: "nextAzureEmbedDeployment", value: "example-next-embed-deployment"},
+		{setting: "DISPATCH_NEXT_AZURE_EMBED_QUERY_DEPLOYMENT", input: "nextAzureEmbedQueryDeployment", value: "example-next-embed-query-deployment"},
+		{setting: "DISPATCH_NEXT_EMBED_TOKENS_PER_MINUTE", input: "nextEmbedTokensPerMinute", value: "200000"},
+		{setting: "DISPATCH_NEXT_EMBED_SIZE", input: "nextEmbedSize", value: "1024"},
+		{setting: "DISPATCH_NEXT_EMBED_TEXT_VERSION", input: "nextEmbedTextVersion", value: "2"},
+		{setting: "DISPATCH_NEXT_EMBED_FLOOR", input: "nextEmbedFloor", value: "0.31"},
+	}},
+	{name: "the current Azure embedder with its key", rows: []dispatchEmbedderInput{
+		{setting: "DISPATCH_EMBEDDER", input: "azureEmbedEndpoint", value: azureEmbedEndpoint, want: "azure"},
+		{setting: "DISPATCH_AZURE_EMBED_ENDPOINT", input: "azureEmbedEndpoint", value: azureEmbedEndpoint},
+		{setting: "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE", input: "azureEmbedTokensPerMinute", value: "300000"},
+		{setting: "DISPATCH_AZURE_EMBED_KEY", input: "azureEmbedKeySecret", value: azureEmbedKeySecret,
+			env: "DISPATCH_AZURE_EMBED_KEY_FILE", want: "/var/run/secrets/azure-embed/key"},
+	}},
+	{name: "a current Vertex AI publisher model, and a next Model Garden endpoint", rows: []dispatchEmbedderInput{
+		{setting: "DISPATCH_EMBEDDER", input: "vertexModel", value: "example-vertex-model", want: "vertex"},
+		{setting: "DISPATCH_VERTEX_LOCATION", input: "vertexLocation", value: "us-west1"},
+		{setting: "DISPATCH_VERTEX_MODEL", input: "vertexModel", value: "example-vertex-model"},
+		{setting: "DISPATCH_VERTEX_EMBED_TOKENS_PER_MINUTE", input: "vertexEmbedTokensPerMinute", value: "5000000"},
+		{setting: "DISPATCH_NEXT_EMBEDDER", input: "nextVertexEndpointId", value: "1234567890123456789", want: "vertex-endpoint"},
+		{setting: "DISPATCH_NEXT_VERTEX_LOCATION", input: "nextVertexLocation", value: "us-west1"},
+		{setting: "DISPATCH_NEXT_VERTEX_ENDPOINT_ID", input: "nextVertexEndpointId", value: "1234567890123456789"},
+		{setting: "DISPATCH_NEXT_VERTEX_ENDPOINT_HOST", input: "nextVertexEndpointHost", value: vertexEndpointHost},
+		{setting: "DISPATCH_NEXT_VERTEX_ENDPOINT_CALLS", input: "nextVertexEndpointCalls", value: "4"},
+		{setting: "DISPATCH_NEXT_EMBED_TOKENS_PER_MINUTE", input: "nextEmbedTokensPerMinute", value: "200000"},
+	}},
+	{name: "a current Model Garden endpoint, and a next Vertex AI publisher model", rows: []dispatchEmbedderInput{
+		{setting: "DISPATCH_EMBEDDER", input: "vertexEndpointId", value: "1234567890123456789", want: "vertex-endpoint"},
+		{setting: "DISPATCH_VERTEX_LOCATION", input: "vertexLocation", value: "us-west1"},
+		{setting: "DISPATCH_VERTEX_ENDPOINT_ID", input: "vertexEndpointId", value: "1234567890123456789"},
+		{setting: "DISPATCH_VERTEX_ENDPOINT_HOST", input: "vertexEndpointHost", value: vertexEndpointHost},
+		{setting: "DISPATCH_VERTEX_ENDPOINT_CALLS", input: "vertexEndpointCalls", value: "4"},
+		{setting: "DISPATCH_VERTEX_EMBED_TOKENS_PER_MINUTE", input: "vertexEmbedTokensPerMinute", value: "5000000"},
+		{setting: "DISPATCH_NEXT_EMBEDDER", input: "nextVertexModel", value: "example-next-vertex-model", want: "vertex"},
+		{setting: "DISPATCH_NEXT_VERTEX_LOCATION", input: "nextVertexLocation", value: "global"},
+		{setting: "DISPATCH_NEXT_VERTEX_MODEL", input: "nextVertexModel", value: "example-next-vertex-model"},
+		{setting: "DISPATCH_NEXT_EMBED_TOKENS_PER_MINUTE", input: "nextEmbedTokensPerMinute", value: "200000"},
+	}},
+}
+
+// dispatchArgsField is the field of gcp.DispatchArgs whose pulumi tag names input.
+func dispatchArgsField(input string) (reflect.StructField, bool) {
+	args := reflect.TypeFor[gcp.DispatchArgs]()
+	for i := range args.NumField() {
+		field := args.Field(i)
+		if name, _, _ := strings.Cut(field.Tag.Get("pulumi"), ","); name == input {
+			return field, true
+		}
+	}
+	return reflect.StructField{}, false
+}
+
+// setDispatchInput sets the input of args named input, found by its pulumi tag, to value in the
+// input's own type: a string, an integer or a number, as a pointer or as a Pulumi input, the
+// shapes the component's optional inputs take. An input gcp.DispatchArgs does not have is an
+// error, and so is one of a type this test does not set, so a row the component cannot take fails
+// rather than passing unset.
+func setDispatchInput(args *gcp.DispatchArgs, input, value string) error {
+	field, ok := dispatchArgsField(input)
+	if !ok {
+		return fmt.Errorf("gcp.DispatchArgs has no input %s", input)
+	}
+	var set any
+	switch field.Type {
+	case reflect.TypeFor[pulumi.StringInput]():
+		set = pulumi.String(value)
+	case reflect.TypeFor[*string]():
+		set = &value
+	case reflect.TypeFor[pulumi.IntInput](), reflect.TypeFor[*int]():
+		parsed, err := strconv.Atoi(value)
+		if err != nil {
+			return fmt.Errorf("input %s is an integer, and this row's value %q is not one: %w", input, value, err)
+		}
+		set = &parsed
+		if field.Type == reflect.TypeFor[pulumi.IntInput]() {
+			set = pulumi.Int(parsed)
+		}
+	case reflect.TypeFor[pulumi.Float64Input](), reflect.TypeFor[*float64]():
+		parsed, err := strconv.ParseFloat(value, 64)
+		if err != nil {
+			return fmt.Errorf("input %s is a number, and this row's value %q is not one: %w", input, value, err)
+		}
+		set = &parsed
+		if field.Type == reflect.TypeFor[pulumi.Float64Input]() {
+			set = pulumi.Float64(parsed)
+		}
+	default:
+		return fmt.Errorf("input %s is a %s, which this test does not set", input, field.Type)
+	}
+	reflect.ValueOf(args).Elem().FieldByIndex(field.Index).Set(reflect.ValueOf(set))
+	return nil
+}
+
+// Every row of the spec's table of settings is an input of the component, rendered as its setting
+// in the app's container with the input's value (dispatchEmbedderRenders): each input is set by
+// the name of its pulumi tag, so an input the component does not have yet is one failing row,
+// named by its setting, and the rows the component has are still rendered and read. Where this
+// build of Dispatch has no Vertex AI client (dispatchHasAVertexClient), the component has no
+// Vertex AI input either, and the two Vertex AI renders are not run.
+func TestDispatchRendersEveryEmbedderInput(t *testing.T) {
+	for _, render := range dispatchEmbedderRenders {
+		vertex := slices.ContainsFunc(render.rows, dispatchEmbedderInput.vertex)
+		if vertex && !dispatchHasAVertexClient {
+			for _, row := range render.rows {
+				if _, ok := dispatchArgsField(row.input); ok && row.vertex() {
+					t.Errorf("%s: gcp.DispatchArgs has the input %s, and Dispatch has no Vertex AI client to read the setting it renders (dispatchHasAVertexClient)",
+						row.setting, row.input)
+				}
+			}
+			continue
+		}
+		t.Run(render.name, func(t *testing.T) {
+			args := dispatchArgs()
+			var set []dispatchEmbedderInput
+			for _, row := range render.rows {
+				if err := setDispatchInput(args, row.input, row.value); err != nil {
+					t.Errorf("%s: %v, which renders it", row.setting, err)
+					continue
+				}
+				set = append(set, row)
+			}
+			m, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+			env := appEnv(t, m)
+			for _, row := range set {
+				name, want := row.rendered()
+				if got, ok := env[name]; !ok || got != want {
+					t.Errorf("%s: input %s = %q renders %s = %v (rendered: %t), want %q", row.setting, row.input, row.value, name, got, ok, want)
+				}
+			}
+		})
+	}
 }
 
 // The mixed deployment this group exists for: meaning search stays on Bedrock, so the pod carries
