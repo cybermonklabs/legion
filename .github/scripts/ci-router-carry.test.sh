@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tests that two pull requests that each add a job to the CI router edit no line in common, and
-# for .github/scripts/ci-router-carry, which carries a branch made before into that layout.
+# Tests that two pull requests that each add a job to the CI router beside a different job edit no
+# line in common, and .github/scripts/ci-router-carry, which carries a branch made before into that
+# layout.
 #
 # Each case builds a git repository from this tree's tracked files (the whole tree, or .github
 # alone where the case reads nothing else) and commits it as main, then branches off it:
@@ -13,11 +14,20 @@
 #   - a branch made over the old layout, which adds a job to the env lists, a TAG_RUNS entry and a
 #     SHARED_FILE entry to ci_job_reads.py, edits one TAG_RUNS entry and removes another, merges
 #     main and stops in conflict in both files; ci-router-carry resolves both, writes the added
-#     entry into its gate file, takes main's copy of the edited and the removed entry out of theirs
-#     and writes the edited one back as the branch wrote it, drops the rest, stages every file and
-#     leaves nothing unmerged, and a second run from below the root finds nothing to carry;
-#   - a branch that edits a TAG_RUNS entry main changed too: the carry cannot find main's copy as
-#     the merge base wrote it, says so, names the gate file, and exits 1.
+#     entry into its gate file, writes the edited one into its gate file as the branch wrote it and
+#     takes main's copy of it out under main's comment, takes the removed one out with the list it
+#     leaves empty and the comment above that, drops the rest, stages every file and leaves nothing
+#     unmerged, and a second run from below the root finds nothing to carry;
+#   - a branch that rewords the comment above an old env list: the carry takes the comment out with
+#     the list, and the merge is clean;
+#   - a branch that edits a TAG_RUNS entry main changed too, and one that removes an entry main
+#     wrote beside other code: the carry finds no copy of main's to take out on lines of its own,
+#     says so, names the gate file, and exits 1;
+#   - a conflict the carry leaves: it names the command that stages the file once it is resolved,
+#     and that command runs from below the root;
+#   - a rebase onto main: the carry refuses it, says to merge main instead, and writes nothing.
+# Each edit a case makes to this tree's text asserts that the text it edits is there, so a
+# rewording of that text fails the case by name.
 #
 # It needs git, yq, jq, a python3 with PyYAML, and go for the check's case.
 #
@@ -119,7 +129,8 @@ merged() {
 }
 
 # old_env <root>: the three env lists the router carried before ci-ok read the classes off the
-# jobs, written as they were, from the classes of the tree's own ci.yaml.
+# jobs, written as they were, with the `# why:` lines main's last copy kept above two of them, from
+# the classes of the tree's own ci.yaml.
 old_env() {
   local root=$1 classes
   classes=$("$root/.github/scripts/ci-ok-classes.sh" "$root/.github/workflows/ci.yaml")
@@ -127,13 +138,15 @@ old_env() {
 import json, sys
 from pathlib import Path
 path, classes = Path(sys.argv[1]), json.loads(sys.argv[2])
-def block(name, value):
+notes = ".github/ci-notes/ci.md"
+def block(name, value, why):
     body = json.dumps(value, indent=2).splitlines()
-    return f"  {name}: |\n" + "".join(f"    {line}\n" for line in body)
+    return f"  # why: {notes}#{why}\n  {name}: |\n" + "".join(f"    {line}\n" for line in body)
 text = path.read_text()
-old = (block("CI_OK_SELECTED_BY", classes["selected_by"])
+old = (block("CI_OK_SELECTED_BY", classes["selected_by"], "what-ci_ok_selected_by-holds-and-which-programs-read-it")
        + f"  CI_OK_PULL_REQUEST_ONLY: '{json.dumps(classes['pull_request_only'])}'\n"
-       + block("CI_OK_ALWAYS_RUN", classes["always_run"]))
+       + block("CI_OK_ALWAYS_RUN", classes["always_run"], "the-jobs-that-run-on-every-change"))
+assert "\nenv:\n" in text, "ci.yaml has no env: to write the old lists into"
 path.write_text(text.replace("\nenv:\n", "\nenv:\n" + old, 1))
 PY
 }
@@ -213,8 +226,10 @@ text = reads.read_text()
 old = ('# Each job whose steps are in another job\'s called file.\nSHARED_FILE = {\n    "tooling-checks": "test",\n}\n\n\n'
        '# One entry per tag step that passes -run.\nTAG_RUNS = [\n' + "".join(elements) + ']\n\n\n')
 marker = "# ---------------------------------------------------------------- the gates and the rules\n"
-text = text.replace(marker, old + marker, 1)
-text = text.replace("GATES, EXCLUDED, TAG_RUNS = load_gate_files(globals())", "GATES, EXCLUDED = load_gate_files(globals())")
+loaded = "GATES, EXCLUDED, TAG_RUNS = load_gate_files(globals())"
+assert marker in text, "ci_job_reads.py has no section marker to write the old tables above"
+assert loaded in text, "ci_job_reads.py takes no TAG_RUNS from the gate files"
+text = text.replace(marker, old + marker, 1).replace(loaded, "GATES, EXCLUDED = load_gate_files(globals())", 1)
 reads.write_text(text)
 PY
   git -C "$root" add -A
@@ -261,6 +276,29 @@ print(sum(len(n.value.elts) for n in tree.body if isinstance(n, ast.Assign) and 
 PY
 }
 
+# comment_above <gate file>: the comment lines directly above the file's TAG_RUNS.
+comment_above() {
+  python3 - "$1" <<'PY'
+import ast, sys
+from pathlib import Path
+text = Path(sys.argv[1]).read_text()
+lines = text.splitlines()
+node = next(n for n in ast.parse(text).body if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "TAG_RUNS")
+first = node.lineno - 1
+while first > 0 and lines[first - 1].startswith("#"):
+    first -= 1
+print("\n".join(lines[first:node.lineno - 1]))
+PY
+}
+
+# carry <dir>: ci-router-carry run from <dir>; sets carried (what it printed) and carry_status.
+carry() {
+  set +e
+  carried=$(cd "$1" && "$script_dir/ci-router-carry" 2>&1)
+  carry_status=$?
+  set -e
+}
+
 echo "case: ci-router-carry carries a branch made over the old layout"
 root=$(tree carry .github)
 old_layout "$root"
@@ -273,13 +311,16 @@ import sys
 from pathlib import Path
 path = Path(sys.argv[1])
 text = path.read_text()
-text = text.replace('    "tooling-checks": "test",\n', '    "tooling-checks": "test",\n    "carry-one": "conflicts-script",\n', 1)
-added = ('    # The branch\'s own pairing, which the carry moves into the gate file of its job.\n'
+shared = '    "tooling-checks": "test",\n'
+assert shared in text, "the old module's SHARED_FILE has no tooling-checks entry to add beside"
+text = text.replace(shared, shared + '    "carry-one": "conflicts-script",\n', 1)
+added = ('    # The branch\'s own pairing, which the carry moves into the gate file of its filter.\n'
          '    TagRun("dispatch_multiprocess", "dispatch-multiprocess", DISPATCH_MP_STEP, "envoy_go", "envoy-go",\n'
          '           "the branch\'s note: envoy-go runs ./cmd/dispatch untagged",\n'
          '           job_file("dispatch-multiprocess")),\n')
-text = text.replace("the branch's edit\",\n           job_file(\"broker-multiprocess\")),\n",
-                    "the branch's edit\",\n           job_file(\"broker-multiprocess\")),\n" + added, 1)
+edited = "the branch's edit\",\n           job_file(\"broker-multiprocess\")),\n"
+assert edited in text, "the old module has no edited broker-multiprocess entry to add the pairing after"
+text = text.replace(edited, edited + added, 1)
 path.write_text(text)
 PY
 git -C "$root" add -A
@@ -288,10 +329,7 @@ merge_landed "$root"
 check "the merge of main stops (control)" "$(is "$stopped" 1)"
 check "  in both files" "$(is "$(git -C "$root" diff --name-only --diff-filter=U | tr '\n' ' ')" \
   '.github/scripts/ci_job_reads.py .github/workflows/ci.yaml ')"
-set +e
-carried=$(cd "$root" && "$script_dir/ci-router-carry" 2>&1)
-carry_status=$?
-set -e
+carry "$root"
 check "ci-router-carry exits 0" "$(is "$carry_status" 0)"
 check "  and leaves no path unmerged" "$(is "$(git -C "$root" diff --name-only --diff-filter=U)" "")"
 check "  and no conflict marker in either file" \
@@ -301,13 +339,18 @@ check "  ci.yaml's env binds none of the old lists" \
 check "  and keeps the branch's job" "$(is "$(yq -r '.jobs["carry-one"].needs' "$root/.github/workflows/ci.yaml")" changes)"
 check "  ci_job_reads.py binds neither table" \
   "$(is "$(grep -c '^SHARED_FILE = \|^TAG_RUNS = ' "$root/.github/scripts/ci_job_reads.py" || true)" 0)"
-check "  the branch's TAG_RUNS entry is in its job's gate file" \
+check "  the branch's TAG_RUNS entry is in its filter's gate file" \
   "$(is "$(grep -c "the branch's note" "$root/.github/ci-gates/dispatch-multiprocess.py")" 1)"
 check "  and staged" "$(is "$(git -C "$root" diff --name-only -- .github/ci-gates/dispatch-multiprocess.py)" "")"
 check "  the entry the branch edited is in its gate file once, as the branch wrote it" \
   "$(is "$(tag_runs_of "$root/.github/ci-gates/broker-multiprocess.py") $(grep -c "the branch's edit" "$root/.github/ci-gates/broker-multiprocess.py")" "1 1")"
+git -C "$root" show landed:.github/ci-gates/broker-multiprocess.py > "$work/landed-broker-multiprocess.py"
+check "  under main's comment above that list" \
+  "$(is "$(comment_above "$root/.github/ci-gates/broker-multiprocess.py")" "$(comment_above "$work/landed-broker-multiprocess.py")")"
 check "  the entry the branch removed is gone from its gate file" \
   "$(is "$(tag_runs_of "$root/.github/ci-gates/envoy-infra-go.py")" 0)"
+check "  and the list it left empty is gone with its assignment and the comment above it" \
+  "$(is "$(git -C "$root" diff old -- .github/ci-gates/envoy-infra-go.py)" "")"
 check "  both gate files staged" \
   "$(is "$(git -C "$root" diff --name-only -- .github/ci-gates/broker-multiprocess.py .github/ci-gates/envoy-infra-go.py)" "")"
 check "  it names the entry it took out" \
@@ -337,14 +380,125 @@ edit_entries "$root"
 commit "$root" "the branch edits the entry" -a
 merge_landed "$root"
 check "the merge of main stops (control)" "$(is "$stopped" 1)"
-set +e
-carried=$(cd "$root" && "$script_dir/ci-router-carry" 2>&1)
-carry_status=$?
-set -e
+carry "$root"
 check "ci-router-carry exits 1" "$(is "$carry_status" 1)"
 check "  naming the entry no gate file holds as the merge base wrote it" \
   "$(contains "$carried" "^LEFT: the branch changed or removed a TAG_RUNS entry that no gate file holds as the merge base wrote it")"
 check "  and the gate file to edit by hand" "$(contains "$carried" "\.github/ci-gates/broker-multiprocess\.py")"
+
+echo "case: an entry main wrote beside other code is left for a hand"
+# Main's copy of an entry goes out by its own lines alone: one that shares a line with other code,
+# here the list's opening, cannot, and the carry says so rather than cut that code out with it.
+root=$(tree carry-alone .github)
+old_layout "$root"
+git -C "$root" checkout -q landed
+python3 - "$root/.github/ci-gates/envoy-infra-go.py" <<'PY'
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+text = path.read_text()
+opening = "TAG_RUNS = [\n    TagRun("
+assert opening in text, "envoy-infra-go.py's TAG_RUNS does not open on a line of its own"
+path.write_text(text.replace(opening, "TAG_RUNS = [TagRun(", 1))
+PY
+commit "$root" "main writes the entry on the list's first line" -a
+git -C "$root" checkout -q -b mine old
+edit_entries "$root"
+commit "$root" "the branch removes the entry" -a
+merge_landed "$root"
+check "the merge of main stops (control)" "$(is "$stopped" 1)"
+carry "$root"
+check "ci-router-carry exits 1" "$(is "$carry_status" 1)"
+check "  naming the entry no gate file holds on lines of its own" \
+  "$(contains "$carried" "^LEFT: the branch changed or removed a TAG_RUNS entry that no gate file holds as the merge base wrote it, on lines of its own")"
+check "  and leaves that gate file as main wrote it" \
+  "$(is "$(git -C "$root" diff landed -- .github/ci-gates/envoy-infra-go.py)" "")"
+
+echo "case: a branch that reworded an old list's comment is carried clean"
+# The comment lines above an old env list go with the list, out of the merge base and the branch
+# alike: kept, the branch's rewording of one would conflict with main, which deleted it.
+root=$(tree carry-comment .github)
+old_layout "$root"
+git -C "$root" checkout -q -b mine old
+old_entry "$root" carry-one carry_one
+python3 - "$root/.github/workflows/ci.yaml" <<'PY'
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+lines = path.read_text().splitlines(keepends=True)
+at = next(i for i, line in enumerate(lines) if line.startswith("  CI_OK_SELECTED_BY:"))
+assert lines[at - 1].startswith("  # why: "), "the old env has no comment above CI_OK_SELECTED_BY to reword"
+lines[at - 1] = "  # why: the branch's own words for what CI_OK_SELECTED_BY holds\n"
+path.write_text("".join(lines))
+PY
+commit "$root" "the branch rewords the list's comment" -a
+merge_landed "$root"
+check "the merge of main stops (control)" "$(is "$stopped" 1)"
+carry "$root"
+check "ci-router-carry exits 0" "$(is "$carry_status" 0)"
+check "  and leaves ci.yaml merged" "$(is "$(git -C "$root" diff --name-only --diff-filter=U)" "")"
+check "  without the branch's comment" \
+  "$(is "$(grep -c "the branch's own words" "$root/.github/workflows/ci.yaml" || true)" 0)"
+
+# rename_workflow <root> <words>: the router's name line, `name: CI`, becomes `name: CI (<words>)`.
+rename_workflow() {
+  python3 - "$1/.github/workflows/ci.yaml" "$2" <<'PY'
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+text = path.read_text()
+assert text.startswith("name: CI\n"), "the router's workflow does not open with its name line"
+path.write_text(f"name: CI ({sys.argv[2]})\n" + text.removeprefix("name: CI\n"))
+PY
+}
+
+echo "case: a conflict the carry leaves names the command that stages the file, which runs from below the root"
+root=$(tree carry-conflict .github)
+old_layout "$root"
+git -C "$root" checkout -q landed
+rename_workflow "$root" "main's name"
+commit "$root" "main renames the workflow" -a
+git -C "$root" checkout -q -b mine old
+old_entry "$root" carry-one carry_one
+rename_workflow "$root" "the branch's name"
+commit "$root" "the branch renames it too" -a
+merge_landed "$root"
+check "the merge of main stops (control)" "$(is "$stopped" 1)"
+carry "$root/.github"
+check "ci-router-carry exits 1" "$(is "$carry_status" 1)"
+check "  and leaves ci.yaml unmerged" "$(is "$(git -C "$root" diff --name-only --diff-filter=U)" .github/workflows/ci.yaml)"
+# shellcheck disable=SC2016 # the backticks are the message's own quotes, matched literally
+stage=$(grep -o 'git -C [^`]* add [^`]*' <<<"$carried" || true)
+check "  naming the command that stages it, with the root's path" \
+  "$(is "$stage" "git -C $(git -C "$root" rev-parse --show-toplevel) add .github/workflows/ci.yaml")"
+git -C "$root" show landed:.github/workflows/ci.yaml > "$root/.github/workflows/ci.yaml"
+set +e
+(cd "$root/.github" && eval "$stage")
+set -e
+check "  which, run from below the root once the file is resolved, stages it" \
+  "$(is "$(git -C "$root" diff --name-only --diff-filter=U)" "")"
+
+echo "case: ci-router-carry refuses a rebase in progress"
+# A rebase's index stages hold the two sides the other way round from a merge's: stage 2 is main,
+# where the branch's commits are replayed, and stage 3 the branch's commit. Carried as a merge, the
+# old lists would come back as the branch's.
+root=$(tree carry-rebase .github)
+old_layout "$root"
+git -C "$root" checkout -q -b mine old
+old_entry "$root" carry-one carry_one
+commit "$root" "the old recipe's entry" -a
+set +e
+git -C "$root" -c user.name=harness -c user.email=harness@example.invalid rebase -q landed >/dev/null 2>&1
+rebase_status=$?
+set -e
+check "the rebase onto main stops (control)" "$(is "$rebase_status" 1)"
+carry "$root"
+check "ci-router-carry exits 1" "$(is "$carry_status" 1)"
+# shellcheck disable=SC2016 # the backticks are the message's own quotes, matched literally
+check "  and says to merge main instead" "$(contains "$carried" 'merge main instead: `git merge origin/main`')"
+check "  and leaves ci.yaml as the rebase left it, unmerged" \
+  "$(is "$(git -C "$root" diff --name-only --diff-filter=U)" .github/workflows/ci.yaml)"
+check "  and still marked" "$(is "$(grep -q '^<<<<<<<' "$root/.github/workflows/ci.yaml" && echo marked)" marked)"
 
 echo "case: check-ci-filters.sh passes on the tree two added jobs merged into"
 root=$(tree check)

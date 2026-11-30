@@ -105,13 +105,11 @@
 #   6. a go command that fails or a first-party package go list cannot load, since its closure
 #      is then unknown, and a `!` pattern of a computed filter under `some`, or a brace in a
 #      pattern written by hand,
-#   7. ci-ok-classes.jq reading a job of ci.yaml into another class than its if: says (selected
-#      by the one output of changes it tests for 'true', on a pull request only when it holds
-#      github.event_name == 'pull_request', or run on every change when it tests none), a job
-#      whose if: tests two outputs, or an env that still binds CI_OK_SELECTED_BY,
-#      CI_OK_PULL_REQUEST_ONLY or CI_OK_ALWAYS_RUN: ci-ok.sh fails a job its classes say changes
-#      selected unless it succeeded, so a wrong reading fails a job that was rightly skipped or
-#      passes one a failed-only re-run left skipped; a job but
+#   7. a job of ci.yaml that ci-ok-classes.jq leaves in none of ci-ok's classes (its header says
+#      how it reads each job's if:): one whose if: tests two outputs of changes, or tests one for
+#      not 'true', since ci-ok.sh judges a job by the one output that selects it and fails a job in
+#      no class on every run; or an env that still binds CI_OK_SELECTED_BY,
+#      CI_OK_PULL_REQUEST_ONLY or CI_OK_ALWAYS_RUN, the lists the classes replaced; a job but
 #      changes and those CI_OK_EXEMPT names whose last step is not the ci-ok-report step, or that
 #      calls a workflow with no such step reporting for it, since a merge-group run that job's
 #      own result decides then gets no failing ci-ok until the ci-ok job has waited for every
@@ -261,7 +259,9 @@
 #      "ci-ok" is expected` while a green ci-ok sat in PR Title's suite. Work that must run on a
 #      merge group belongs in ci.yaml.
 #  15. a tag step of ci.yaml, or of a workflow ci.yaml calls, that passes `-run` and whose
-#      pairing in ci_job_reads.py's TAG_RUNS is missing or no longer holds. A step that runs a
+#      pairing, a TagRun in the TAG_RUNS of the gate file of its filter, is missing or no longer
+#      holds: a stale entry is refused on the gate file that binds it, and a step no entry names
+#      on the gate file to bind one in. A step that runs a
 #      package under a build tag and passes `-run` runs only the tests the tag adds, so the
 #      package's untagged tests must run elsewhere in every run that step runs. The job that runs
 #      them is declared, and the generation puts into its filter every file the tag step reads:

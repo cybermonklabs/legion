@@ -19,9 +19,9 @@
 # the jobs read and the read of the queue branch's tip (one tip, or a sequence of them, one per
 # read), records each check run posted, and logs every call it gets, so a case can count the
 # GitHub calls a run makes. A stand-in `git` answers the hold's ref reads the same way. The jobs
-# are ci-ok.test.sh's four and the always-run ones ci.yaml's own two, in a ci.yaml of the case's
-# own (CI_OK_WORKFLOW), whose `if:`s ci-ok-classes.sh reads each job's class off; one case reads
-# the real ci.yaml, and one reads the hold step out of it.
+# are ci-ok.test.sh's four and two of ci.yaml's always-run ones, changes and lint, in a ci.yaml of
+# the case's own (CI_OK_WORKFLOW), whose `if:`s ci-ok-classes.sh reads each job's class off; one
+# case reads the real ci.yaml, and one reads the hold step out of it.
 #
 # Run from anywhere: .github/scripts/ci-ok-report.test.sh
 # CI runs it in ci.yaml's test job.
@@ -521,23 +521,27 @@ check "and names no job it cannot class" "$(is "$(jq -c .unclassified <<<"$class
 
 echo "case: a test that an output is not 'true' counts, and the list of matched filters selects no job"
 # dispatch-references' shape: its own output selects it, and the browser suite's output, tested for
-# not 'true', skips it on a run that selects both, where ci-ok would fail that skip; so the job is
-# in no class, as it is in CI_OK_EXEMPT in ci.yaml. The list gates steps, and no job is selected
-# by it.
+# not 'true', skips it on a run that selects that output, where ci-ok would fail that skip; so the
+# job is in no class, as it is in CI_OK_EXEMPT in ci.yaml. A job whose if: tests one output for not
+# 'true' alone is skipped on exactly the runs that output selects, so it is in no class either. The
+# list gates steps, and no job is selected by it.
 cat > "$work/classes.yaml" <<'YAML'
 jobs:
   beside:
     if: needs.changes.outputs.preview == 'true' && needs.changes.outputs.full != 'TRUE'
+  alone:
+    if: needs.changes.outputs.preview != 'true'
   steps-only:
     if: contains(needs.changes.outputs.matched_filters, 'x')
   two:
     if: needs.changes.outputs.a == 'true' || needs.changes.outputs.b == 'true'
 YAML
 classes=$("$script_dir/ci-ok-classes.sh" "$work/classes.yaml")
-check "no output selects a job whose if: tests a second one" "$(is "$(jq -c .selected_by <<<"$classes")" '{}')"
+check "no output selects a job whose if: tests a second one, or tests its one for not 'true'" \
+  "$(is "$(jq -c .selected_by <<<"$classes")" '{}')"
 check "the list selects nothing, so the job runs on every change" "$(is "$(jq -c .always_run <<<"$classes")" '["steps-only"]')"
-check "a job two outputs gate is in no class, its outputs named, a test for not 'true' among them" \
-  "$(is "$(jq -c .unclassified <<<"$classes")" '{"beside":["full","preview"],"two":["a","b"]}')"
+check "a job two outputs gate, or one tested for not 'true', is in no class, its outputs named" \
+  "$(is "$(jq -c .unclassified <<<"$classes")" '{"beside":["full","preview"],"alone":["preview"],"two":["a","b"]}')"
 
 echo "case: the real ci.yaml's jobs, each in exactly one class"
 real_workflow="$script_dir/../workflows/ci.yaml"

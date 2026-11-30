@@ -39,7 +39,8 @@ addition to the list edits.
             which must equal the filter: the filter decides the pull request's and merge group's
             run, the paths main's.
   TAG_RUNS  one entry per step that runs a package under a build tag and passes -run, bound in the
-            gate file of that step's job (`TAG_RUNS = [TagRun(...)]` beside its GATE): the job
+            gate file of that step's filter (`TAG_RUNS = [TagRun(...)]` beside its GATE, the entry
+            naming that filter first; the loader refuses an entry of another filter): the job
             whose untagged run of that package that -run leans on, which check-ci-filters.sh holds
             to running in every run the tag step runs (check_tag_runs), and whose filter must
             therefore cover every file the tag step reads (the read set of the gate on its filter,
@@ -83,7 +84,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from ci_filter_coverage import CACHE_WORKFLOW, TEST_SUFFIX, Read, TagRun, exact, gotestsum_prefix, repo_files, run
-from ci_filter_coverage import at as at_in, gate as gate_in
+from ci_filter_coverage import at as at_in, gate as gate_in, load_repository_yaml, workflow_callers, REPO
 # Rule 10 of check-workflow-files.sh requires this wrapper for each bun test step of ci.yaml's
 # run and this upload action for each such job. bun_test_record.py defines both paths.
 from bun_test_record import UPLOAD_ACTION, UPLOAD_ACTION_DIR, WRAPPER as BUN_TEST_WRAPPER
@@ -114,18 +115,16 @@ BUILD_TAGS = ".github/scripts/go_build_tags.py"
 # (.github/ci-notes/ci.md#two-jobs-that-call-one-file), and each job of the file runs under its
 # own caller alone (ci_filter_coverage.check_called_jobs). A job added beside them writes its file
 # in its own `uses:` and nowhere else, so two pull requests that add one each edit no line here.
-CALLED_JOB_FILE = re.compile(r"\./(\.github/workflows/ci-job-[A-Za-z0-9_-]+\.yaml)")
+CALLED_JOB_FILE = re.compile(r"\.github/workflows/ci-job-[A-Za-z0-9_-]+\.yaml")
 
 
 @functools.cache
 def called_job_files() -> dict:
     """Each job of ci.yaml that calls a .github/workflows/ci-job-*.yaml file, mapped to that file,
-    read once from the ci.yaml of the tree the check runs in."""
-    import yaml
-
-    jobs = (yaml.safe_load(Path(CI).read_text()) or {}).get("jobs") or {}
-    return {job: match.group(1) for job, body in jobs.items()
-            if (match := CALLED_JOB_FILE.fullmatch(str((body or {}).get("uses", ""))))}
+    read once from the ci.yaml of the tree the check runs in, through the check's own reader of a
+    job's `uses:` (workflow_callers)."""
+    callers = workflow_callers(load_repository_yaml(REPO / CI) or {})
+    return {job: path for path, jobs in callers.items() if CALLED_JOB_FILE.fullmatch(path) for job in jobs}
 
 
 def job_file(job: str) -> str:

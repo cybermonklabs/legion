@@ -5,8 +5,9 @@
 GATE = harness("ci_router_carry_test", "Test that two jobs added to the router merge cleanly, and the carry",
                f"{SCRIPTS}/ci-router-carry.test.sh", [
     (f"{SCRIPTS}/ci-router-carry", "the script under test"),
+    (f"{SCRIPTS}/ci_table_merge.py", "the carry strips the old tables and merges each file through it"),
     (f"{SCRIPTS}/ci-ok-classes.sh", "the harness reads each merged job's class through it"),
-    (f"{SCRIPTS}/ci-ok-classes.jq", "ci-ok-classes.sh runs it, and check-ci-filters.sh holds it to the if:s"),
+    (f"{SCRIPTS}/ci-ok-classes.jq", "ci-ok-classes.sh runs it, and check-ci-filters.sh refuses what it leaves unclassified"),
     (f"{SCRIPTS}/ci_ok_classes.py", "check-ci-filters.sh's rule 7 reads the classes through it"),
     (CI, "the harness adds two jobs to a copy of it and merges them"),
     (f"{SCRIPTS}/ci_job_reads.py", "the harness carries a copy of it from the old layout, and the check loads it"),

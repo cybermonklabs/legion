@@ -2593,18 +2593,19 @@ check "fails" "$(is "$status" 1)"
 check "names the job and both outputs" \
   "$(contains "$out" "job app's if: tests 2 outputs of changes (app, image), so ci-ok cannot say which one selects it and ci-ok.sh fails its result; gate it on one")"
 
-echo "case: ci-ok-classes.jq reads a job otherwise than its if: says"
-# The control that the cross-check can fail: a program that also reads every job one output
-# selects as running on every change, so ci-ok would hold app to success on a run that rightly
-# skipped it.
-root=$(fixture ci-ok-program-wrong)
-rm "$root/.github/scripts/ci-ok-classes.jq"
-sed 's/select(.outputs | length == 0)/select(.outputs | length <= 1)/' "$script_dir/ci-ok-classes.jq" \
-  > "$root/.github/scripts/ci-ok-classes.jq"
+echo "case: a job whose if: tests one output for not 'true' and none for 'true'"
+# The term skips the job on exactly the runs that output selects, so ci-ok, reading the job as
+# selected by it or as running on every change, fails that skip: the job is in no class.
+root=$(fixture ci-ok-not-true-alone)
+replace "$root/.github/workflows/ci.yaml" "  lint:
+    needs: changes
+    if: (github.event_name" "  lint:
+    needs: changes
+    if: needs.changes.outputs.image != 'true' && (github.event_name"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the job, the program's reading and the if:'s" \
-  "$(contains "$out" "ci-ok-classes.jq reads job app as selected by app, always run, where its if: reads as selected by app, so ci-ok would judge the job by the wrong class; fix the program")"
+check "names the job, the output and the way out" \
+  "$(contains "$out" "job lint's if: tests output image of changes for not 'true', which skips the job on a run that output selects, so ci-ok cannot judge it by a class and ci-ok.sh fails its result; gate it on an output tested for 'true', or name it in CI_OK_EXEMPT")"
 
 echo "case: ci-ok-classes.jq that cannot run"
 root=$(fixture ci-ok-program-broken)
@@ -2954,7 +2955,7 @@ check "names it" "$(contains "$out" 'PUSH_WORKFLOWS names .github/workflows/site
 # app job for the one that runs the untagged tests.
 
 # tag_run <root> <entry>: TAG_RUNS holds one entry, <entry> being its TagRun arguments, bound in the
-# gate file of the tag step's job (image's), as a TAG_RUNS entry of this repository is.
+# gate file of the tag step's filter (image.py), as a TAG_RUNS entry of this repository is.
 tag_run() {
   printf 'TAG_RUNS = [TagRun(%s)]\n' "$2" >> "$1/.github/ci-gates/image.py"
 }
@@ -3064,8 +3065,8 @@ tagged_step "$root"
 tag_run "$root" '"image", "image", "Build", "gone", "app", "the app job runs the package untagged"'
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the filter and the step" \
-  "$(contains "$out" 'TAG_RUNS names filter gone for image step "Build", which the changes job does not have')"
+check "names the filter and the step, on the gate file that binds the entry" \
+  "$(contains "$out" '::error file=.github/ci-gates/image.py::TAG_RUNS names filter gone for image step "Build", which the changes job does not have')"
 
 echo "case: a TAG_RUNS entry naming a job ci.yaml does not have"
 root=$(fixture tag-run-no-job)
@@ -3073,7 +3074,8 @@ tagged_step "$root"
 tag_run "$root" '"image", "image", "Build", "app", "gone", "the gone job runs the package untagged"'
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the job" "$(contains "$out" 'TAG_RUNS names job gone, which .github/workflows/ci.yaml does not have')"
+check "names the job, on the gate file that binds the entry" \
+  "$(contains "$out" '::error file=.github/ci-gates/image.py::TAG_RUNS names job gone, which .github/workflows/ci.yaml does not have')"
 
 echo "case: a TAG_RUNS entry naming a step its job does not have"
 root=$(fixture tag-run-no-step)
@@ -3081,18 +3083,18 @@ tagged_step "$root"
 tag_run "$root" '"image", "image", "Gone", "app", "app", "the app job runs the package untagged"'
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the step and the job" \
-  "$(contains "$out" 'TAG_RUNS names step "Gone" of job image, which is not one run: step of it')"
+check "names the step and the job, on the gate file that binds the entry" \
+  "$(contains "$out" '::error file=.github/ci-gates/image.py::TAG_RUNS names step "Gone" of job image, which is not one run: step of it')"
 
 echo "case: a TAG_RUNS entry whose step passes no -run"
 root=$(fixture tag-run-no-run-flag)
 tag_run "$root" "$entry"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the step" \
-  "$(contains "$out" 'TAG_RUNS names image step "Build", which passes no -run, so it runs the package.s untagged tests itself')"
+check "names the step, on the gate file that binds the entry" \
+  "$(contains "$out" '::error file=.github/ci-gates/image.py::TAG_RUNS names image step "Build", which passes no -run, so it runs the package.s untagged tests itself')"
 
-# A TAG_RUNS entry is its tag step's job's own, in that job's gate file: a list of them in the
+# A TAG_RUNS entry is its tag step's filter's own, in that filter's gate file: a list of them in the
 # module is the line two branches that each add a tag step both edit. A branch made before keeps
 # its list when it merges main, and the loader's list would replace it, dropping its entries.
 for stale in "TAG_RUNS = [TagRun($entry)]" "SHARED_FILE = {\"image\": \"app\"}"; do
@@ -3114,6 +3116,18 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the file" "$(contains "$out" 'image.py.*binds TAG_RUNS, which must be a list of TagRun')"
 
+# The gate file an entry is bound in is the one rule 15's refusals name, and the one the carry
+# writes the entry into: the file of the entry's own filter. An entry bound beside another filter
+# is refused, so no refusal of it names a file that does not declare its tag step's filter.
+echo "case: a TAG_RUNS entry bound in the gate file of another filter"
+root=$(fixture tag-run-other-file)
+tagged_step "$root"
+printf 'TAG_RUNS = [TagRun(%s)]\n' "$entry" >> "$root/.github/ci-gates/app.py"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the file, its filter and the entry's" \
+  "$(contains "$out" "::error file=.github/ci-gates/app.py::cannot read repository input: binds a TAG_RUNS entry of filter image, and this file declares filter app: bind the entry in the gate file of its tag step's filter")"
+
 # A tag step that passes -run and that no TAG_RUNS entry names is the hole rule 15 exists to
 # close, read from the other side: the four staleness refusals above all start from an entry, so
 # a step added without one, or an entry deleted while its step stays, is held by nothing. Which
@@ -3124,7 +3138,8 @@ root=$(fixture tag-run-undeclared)
 tagged_step "$root"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the step" "$(contains "$out" 'image step "Build"')"
+check "names the step, and the gate file of its filter to bind the entry in, on that file" \
+  "$(contains "$out" '::error file=.github/ci-gates/image.py::image step "Build" of .github/workflows/ci.yaml runs only what its tag adds (-run), but no TAG_RUNS entry names it: bind a TagRun for it in the TAG_RUNS of .github/ci-gates/image.py, the gate file of the step.s filter')"
 
 # The other side of that walk: a `go test` passing -tags and no -run runs the package's untagged
 # tests itself, there being no selection to lean on another job for, so no entry is wanted and
@@ -3162,8 +3177,8 @@ root=$(fixture tag-run-audited-undeclared)
 audited_step "$root" 'scripts/natslive.sh ./core ./seed ./gcp' packages/envoy/infra
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the step and the table it must be declared in" \
-  "$(contains "$out" 'image step "Build" runs only what its tag adds (-run), but no TAG_RUNS entry of .github/scripts/ci_job_reads.py names it')"
+check "names the step and the gate file it must be declared in" \
+  "$(contains "$out" 'image step "Build" of .github/workflows/ci.yaml runs only what its tag adds (-run), but no TAG_RUNS entry names it: bind a TagRun for it in the TAG_RUNS of .github/ci-gates/image.py')"
 # The script moves into its module itself, so a step may run it from the repository root, by its
 # path from there. The expansion tool reads that step; so must this rule, or a tag step run that way
 # would pass with no entry, and one with an entry would be told to drop it.
@@ -3172,8 +3187,8 @@ root=$(fixture tag-run-audited-from-root)
 audited_step "$root" 'packages/envoy/infra/scripts/natslive.sh ./core ./seed ./gcp'
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the step and the table it must be declared in" \
-  "$(contains "$out" 'image step "Build" runs only what its tag adds (-run), but no TAG_RUNS entry of .github/scripts/ci_job_reads.py names it')"
+check "names the step and the gate file it must be declared in" \
+  "$(contains "$out" 'image step "Build" of .github/workflows/ci.yaml runs only what its tag adds (-run), but no TAG_RUNS entry names it: bind a TagRun for it in the TAG_RUNS of .github/ci-gates/image.py')"
 echo "case: a step that runs an audited script from the repository root, named by an entry"
 root=$(fixture tag-run-audited-from-root-declared)
 audited_step "$root" 'packages/envoy/infra/scripts/natslive.sh ./core ./seed ./gcp'
@@ -3190,8 +3205,8 @@ audited_step "$root" 'scripts/natslive.sh ./core' packages/envoy/infra
 tag_run "$root" "$entry"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the entry's step and why the rule cannot read it" \
-  "$(contains "$out" 'TAG_RUNS names image step "Build", whose run: names packages/envoy/infra/scripts/natslive.sh in a form no AUDITED_SCRIPTS entry reads')"
+check "names the entry's step and why the rule cannot read it, on the gate file that binds the entry" \
+  "$(contains "$out" '::error file=.github/ci-gates/image.py::TAG_RUNS names image step "Build", whose run: names packages/envoy/infra/scripts/natslive.sh in a form no AUDITED_SCRIPTS entry reads')"
 check "and does not call the entry stale" \
   "$(is "$(grep -c 'drop the entry' <<<"$out" || true)" 0)"
 echo "case: the same step, which TAG_RUNS does not name"

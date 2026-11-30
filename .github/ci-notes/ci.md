@@ -1281,7 +1281,7 @@ rule 19 of `check-ci-filters.sh` holds `<name>` to a filter a file of `.github/c
 A new job joins the router in these places: a gate in `.github/ci-gates/<job id>.py` that names
 the go commands the job runs and every other file it reads, from which its filter is computed,
 with every name only that gate uses (a step's name, a script, a list of tests, a `TAG_RUNS` entry
-for a step of the job that runs a tag with -run) written in that file rather than in
+for a step its filter gates that runs a tag with -run) written in that file rather than in
 .github/scripts/ci_job_reads.py, which keeps what two or more gates share; an output of
 `changes` for that filter; the job's `needs: changes` and an `if:` on that
 output carrying the term that skips it on a re-run attempt of a merge-group run
@@ -1298,16 +1298,18 @@ ci-ok job's `needs:`, without which the verdict is reached before that job ends 
 nothing about it; and `//ci:` lines at the top of each test file the job compiles that reads a
 file outside its package. Its `if:` is also what puts it in ci-ok's classes: no list beside the
 jobs names it (.github/ci-notes/ci.md#ci-oks-classes-are-read-off-each-jobs-if). Each of those
-lines of this file is the job's own, so two pull requests that each add a job edit no line in
-common; each puts its output, its block and its `needs:` line beside the job it belongs with.
+lines of this file but one is the job's own: the ci-ok job's `needs:` lists every job. Each pull
+request puts its output, its block and its `needs:` line beside the job it belongs with, so two
+that each add a job beside a different one edit no line in common, and two that add one beside
+the same job still conflict there.
 An output an event must force is written in `changes`' outputs
 rather than left to its filter, as every output's every-job case is
 (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job),
 and so is one an event must hold back, as a slow suite's pull-request case is
 (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
-The ci-filters job's .github/scripts/check-ci-filters.sh holds the filter to that gate,
-ci-ok's reading of each job's class to the `if:`s, the report step to every job, the ci-ok job's
-`needs:` to every job of the file but the exempt ones, and the re-run term to every job but
+The ci-filters job's .github/scripts/check-ci-filters.sh holds the filter to that gate, refuses a
+job whose `if:` leaves it in none of ci-ok's classes, and holds the report step to every job, the
+ci-ok job's `needs:` to every job of the file but the exempt ones, and the re-run term to every job but
 `ci-ok` and `pr-title`: each of those two is named for a check main's ruleset requires, where a
 skip is a passing required check, so each refuses such an attempt in a step of its own instead.
 A job split off another keeps its steps in that job's file instead: its caller passes
@@ -1681,8 +1683,9 @@ job's own `if:` says which (.github/scripts/ci-ok-classes.jq). A job CI_OK_EXEMP
 name is selected by the one output of `changes` its `if:` tests for 'true', on a pull request
 only when its `if:` also holds `github.event_name == 'pull_request'`; a job whose `if:` tests no
 output runs on every change. A test that an output is not 'true' counts as a test of that output:
-it skips the job on a run that selects both, where ci-ok would fail the skip, so a job carrying one
-is in no class and belongs in CI_OK_EXEMPT, as dispatch-references does. The list of matched
+it skips the job on a run that selects that output, where ci-ok, judging the job by one output,
+would fail the skip, so a job carrying one is in no class and belongs in CI_OK_EXEMPT, as
+dispatch-references does. The list of matched
 filters gates steps, never a job. ci-ok.sh and
 ci-ok.jq say how a class decides a job's verdict.
 The ci-ok job's "Read ci-ok's classes off each job's condition" step reads them out of this file
@@ -1692,14 +1695,15 @@ this file at the commit the run checked out. `.github/scripts/ci_router_outputs.
 reads them through the same program (.github/scripts/ci_ok_classes.py): a job ci-ok reads as pull
 request only holds nothing back, though its output may read the labels, so the outputs of those
 jobs are left out of the slow suites it lists. lane-verdicts.py, which prints a line for each of
-those suites, reads the map to name each one's job
+those suites, reads the classes through it too, to name each one's job
 (.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite).
-check-ci-filters.sh holds the program's reading to its own reading of every `if:` and refuses a
-job whose `if:` tests two outputs, so a defect of either fails the ci-filters job.
-Until 2026-11-30 this file's env carried the three as lists, CI_OK_SELECTED_BY,
-CI_OK_PULL_REQUEST_ONLY and CI_OK_ALWAYS_RUN, which every pull request that added a job edited
-beside every other one; check-ci-filters.sh refuses an env that still binds
-one, and .github/scripts/ci-router-carry takes them out of a branch made before.
+No reader works a job's class out a second way: check-ci-filters.sh refuses each job the program
+leaves in no class, one whose `if:` tests two outputs or one for not 'true', and
+ci-ok-report.test.sh holds the program to each shape of `if:`. This file's env carries no list of
+the classes: check-ci-filters.sh refuses an env that still binds CI_OK_SELECTED_BY,
+CI_OK_PULL_REQUEST_ONLY or CI_OK_ALWAYS_RUN, the lists every pull request that added a job once
+edited beside every other one, and .github/scripts/ci-router-carry takes them out of a branch
+made before.
 
 ## The jobs that run on every change
 
@@ -1742,7 +1746,7 @@ list of ci-ok's this file keeps: a job outside the accounting is a decision, whi
 ## Why changes, pr-title, cancel-started and ci-ok run on arm64
 
 changes, pr-title, cancel-started and ci-ok run on arm64: each runs JavaScript actions and
-shell scripts over the image's own gh, jq, git and coreutils, and builds or fetches no binary,
+shell scripts over the image's own gh, jq, yq, git and coreutils, and builds or fetches no binary,
 so the architecture reaches nothing they compute; at busy hours the x64 pool queues a job for
 about 15 minutes where the arm64 pool starts one in seconds (INFRA-4222). priority-conflicts
 runs there for the same reason: git, jq and gh are all it runs.
@@ -1869,8 +1873,9 @@ Its step joins `-tags e2e` with `-run`, so it runs those two tests and none of i
 untagged tests. Its untagged companion is `daemon-go-race`. The one run of the package untagged
 is the step "Test the concurrent packages under the race detector" of `daemon-go-race-legs`, the
 matrix that job passes only when every leg passed.
-`.github/scripts/ci_job_reads.py#TAG_RUNS` holds `daemon_go_tests` to every file this job's step
-reads. That entry selects no job: ci.yaml's own label terms turn each output on. So a pull
+The `TAG_RUNS` entry of `.github/ci-gates/step-models-chain.py` holds `daemon_go_tests` to every
+file this job's step reads. That entry selects no job: ci.yaml's own label terms turn each
+output on. So a pull
 request that needs this job's result at its head carries `lane:step_models_chain` and
 `lane:daemon_go_tests` together, or `full-ci`. `lane:step_models_chain` alone runs the tagged
 job while its companion stays off. Such a run is not the paired result
@@ -3335,8 +3340,9 @@ percentile as the one job it was), held back behind its `envoy_infra_go` output
 the tests the tag adds, one call per package: envoy-infra-build's "Unit test envoy-infra" step
 runs every untagged test of core, seed and gcp, so each call takes its -run from
 .github/scripts/go-tagged-tests.sh, which reads the names off the source at run time, and
-ci_job_reads.py's TAG_RUNS holds envoy-infra-build's filter to every file the natslive step
-reads, so a change that starts the tagged run starts the untagged one with it. The step runs
+the TAG_RUNS entry of .github/ci-gates/envoy-infra-go.py holds envoy-infra-build's filter to every
+file the natslive step reads, so a change that starts the tagged run starts the untagged one with
+it. The step runs
 packages/envoy/infra/scripts/natslive.sh with those three packages as its arguments, and it runs
 them at once: each waits on real servers rather than computing (core 0.44 of one core, gcp 0.66
 of one, of the runner's four), so in series they took 239, 1 and 400 seconds with three cores

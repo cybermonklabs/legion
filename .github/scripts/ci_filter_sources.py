@@ -9,10 +9,10 @@ Two kinds of fact are written by hand, each beside its owner rather than in one 
                           set for is a file of its own too: `EXCLUDED = excluded(name, why,
                           patterns)`, its patterns kept by hand (worker_image, browser_image, whose
                           coverage .github/scripts/check-image-trigger-paths.sh proves). Beside
-                          either, a file may bind `TAG_RUNS = [TagRun(...)]`, the entries for its
-                          own job's steps that run a tag with -run, and every name only its gate
-                          uses (a step's name, a script): ci_job_reads.py keeps what two or more
-                          gates share.
+                          either, a file may bind `TAG_RUNS = [TagRun(...)]`, the entries of the
+                          tag steps its filter gates that run a tag with -run, each naming that
+                          filter first, and every name only its gate uses (a step's name, a
+                          script): ci_job_reads.py keeps what two or more gates share.
 
   //ci: lines in Go files   what a test does outside its package when a run compiles it, in one
                           block at the top of the test file, right after its package clause, each
@@ -85,8 +85,8 @@ def gate_files(root: Path = REPO) -> list:
 
 # The names ci_job_reads.py held as one table each before each entry moved beside its owner, and the
 # script that moves what a branch made before added to one: GATES, RULES and EXCLUDED went to the
-# gate files and the //ci: lines (ci-reads-convert), TAG_RUNS to the gate file of each entry's job
-# and SHARED_FILE to each job's own `.github/workflows/ci.yaml#uses:` (ci-router-carry).
+# gate files and the //ci: lines (ci-reads-convert), TAG_RUNS to the gate file of each entry's
+# filter and SHARED_FILE to each job's own `.github/workflows/ci.yaml#uses:` (ci-router-carry).
 OLD_TABLES = {
     "GATES": "ci-reads-convert", "RULES": "ci-reads-convert", "EXCLUDED": "ci-reads-convert",
     "SCRIPT_TEST_GATES": "ci-reads-convert", "SCRIPT_TEST_READS": "ci-reads-convert",
@@ -94,8 +94,8 @@ OLD_TABLES = {
 }
 OLD_TABLE_HOMES = {
     "ci-reads-convert": f"each gate is a file of {GATES_DIR} and each RULES row the //ci: lines of its test file",
-    "ci-router-carry": (f"each TAG_RUNS entry is bound in the file of {GATES_DIR} of its tag step's job, and the file "
-                        f"that holds a job's steps is the one the job's `uses:` names in the router's workflow"),
+    "ci-router-carry": (f"each TAG_RUNS entry is bound in the file of {GATES_DIR} of its tag step's filter, and the "
+                        f"file that holds a job's steps is the one the job's `uses:` names in the router's workflow"),
 }
 
 
@@ -103,9 +103,12 @@ def load_gate_files(namespace: dict) -> tuple:
     """(the gates, {filter: Excluded}, the TagRuns) of .github/ci-gates, each file run in a copy of
     `namespace` (ci_job_reads.py's globals), so a file names a helper or a constant the way a GATES
     entry did. A file must bind exactly one of GATE and EXCLUDED, and may bind TAG_RUNS, a list of
-    TagRun; a file that cannot be read, run or binds neither is a RepositoryInputError naming it,
-    since the filter it declares is then unknown. Each gate reads its own file, as a job read the
-    filters file that held its filter: a change to what a job is declared to read selects that job."""
+    TagRun whose filter is the file's own: an entry is bound in the gate file of its tag step's
+    filter, which is the file rule 15's refusals of it name (TagRun.source, filled in here) and the
+    one ci-router-carry writes it into. A file that cannot be read, run or binds neither, or binds
+    an entry of another filter, is a RepositoryInputError naming it, since what it declares is then
+    unknown. Each gate reads its own file, as a job read the filters file that held its filter: a
+    change to what a job is declared to read selects that job."""
     from ci_filter_coverage import TagRun
 
     # A branch made before a table moved out of ci_job_reads.py keeps its copy when it merges main,
@@ -131,8 +134,15 @@ def load_gate_files(namespace: dict) -> tuple:
         own_runs = scope.get("TAG_RUNS", [])
         if not (isinstance(own_runs, list) and all(isinstance(entry, TagRun) for entry in own_runs)):
             raise RepositoryInputError(path, RuntimeError("binds TAG_RUNS, which must be a list of TagRun, the "
-                                                          "entries of this job's steps that run a tag with -run"))
-        tag_runs.extend(own_runs)
+                                                          "entries of the tag steps this file's filter gates that "
+                                                          "run a tag with -run"))
+        own_filter = (gate if gate is not None else kept).filter
+        for entry in own_runs:
+            if entry.filter != own_filter:
+                raise RepositoryInputError(path, RuntimeError(
+                    f"binds a TAG_RUNS entry of filter {entry.filter}, and this file declares filter {own_filter}: "
+                    f"bind the entry in the gate file of its tag step's filter"))
+        tag_runs.extend(replace(entry, source=path) for entry in own_runs)
         if gate is not None:
             gates.append(replace(gate, reads=tuple(gate.reads) + (
                 Read(path, "the file that declares what the job reads, which its filter is computed from"),)))

@@ -278,7 +278,10 @@ class TagRun:
     `job` and `step` are the tag step's gate, job and step name, `workflow` the file that holds
     that job and that step, `untagged_filter` and
     `untagged_job` the other job's filter and name, and `why` names the step that runs the
-    untagged tests - the judgement check_tag_runs cannot derive and this table records."""
+    untagged tests - the judgement check_tag_runs cannot derive and this table records. `source`
+    is the file of .github/ci-gates that binds the entry, which is the gate file of `filter`: the
+    loader fills it in, refusing an entry of any other filter (ci_filter_sources.load_gate_files),
+    and rule 15 annotates it."""
 
     filter: str
     job: str
@@ -287,6 +290,7 @@ class TagRun:
     untagged_job: str
     why: str
     workflow: str = WORKFLOW
+    source: str = ""
 
 
 # Every workflow step a why cites through at(), checked to exist so a renamed step fails here.
@@ -1401,11 +1405,10 @@ def gated_filters(condition: str) -> list:
     reads out of LIST_OUTPUT. LIST_OUTPUT itself is no filter, and is not one of them, nor is an
     output the condition tests only for not being 'true' (NOT_TRUE_REF). Rules 2 and 3 and the
     gate checks of check_table read a step's or a job's gate through this, so the two shapes a gate
-    takes are read the same there. check_ci_ok does not: it reads GATE_REF on its own, so a job
-    whose if: also tests a second output for not being 'true' counts two outputs there and is
-    refused, since ci-ok-classes.jq counts that output too, leaving the job in none of ci-ok's
-    classes, and ci-ok.sh fails its result. A job CI_OK_EXEMPT names, as dispatch-references is,
-    is outside that reading."""
+    takes are read the same there. ci-ok's classes are not read through this: ci-ok-classes.jq
+    counts an output tested for not being 'true' too, so a job whose if: carries such a test is in
+    none of ci-ok's classes, ci-ok.sh fails its result, and check_ci_ok refuses it. A job
+    CI_OK_EXEMPT names, as dispatch-references is, is outside that reading."""
     tested = NOT_TRUE_REF.sub("", condition)
     return [name for name in GATE_REF.findall(tested) if name != LIST_OUTPUT] + LIST_GATE.findall(condition)
 
@@ -2567,12 +2570,9 @@ def check_table(documents: dict, data, files: set, problems: list[Annotation]) -
 # each add a job both edit. A branch made before keeps its copy when it
 # merges main, and a list nothing reads would stand beside the jobs unremarked.
 OLD_CLASS_LISTS = ("CI_OK_SELECTED_BY", "CI_OK_PULL_REQUEST_ONLY", "CI_OK_ALWAYS_RUN")
-# The program every reader of ci-ok's classes runs (ci_ok_classes.py), held here to this check's
-# own reading of each if:. Read from the tree checked, as every other input of the check is.
+# The program every reader of ci-ok's classes runs (ci_ok_classes.py), whose unclassified jobs this
+# check refuses. Read from the tree checked, as every other input of the check is.
 CLASSES_PROGRAM = ".github/scripts/ci-ok-classes.jq"
-# The if: term that admits only a pull_request run: a job one output selects and whose if: holds
-# it is selected on a pull request only.
-PULL_REQUEST_TERM = re.compile(r"github\.event_name\s*==\s*'pull_request'")
 # The step every job but `changes` and the exempt ones ends with (.github/actions/ci-ok-report):
 # it posts the failing ci-ok of a merge-group run its own job's result decides, so its inputs are
 # fixed.
@@ -2665,27 +2665,14 @@ EXEMPT_LIST = "CI_OK_EXEMPT"
 # ENV_ALLOWED above reads the same key.
 
 
-def class_text(job_id: str, selected_by: dict, pull_request_only: list, always_run: list) -> str:
-    """A job's classes as one reading names them: `selected by <output>`, `pull request only`,
-    `always run`, joined, or `no class`."""
-    parts = []
-    if job_id in selected_by:
-        parts.append(f"selected by {selected_by[job_id]}")
-    if job_id in pull_request_only:
-        parts.append("pull request only")
-    if job_id in always_run:
-        parts.append("always run")
-    return ", ".join(parts) or "no class"
-
-
 def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
     """ci-ok.sh fails a job its classes say `changes` selected unless the job succeeded, and
     ci-ok-report.sh reads every selected job's result for the verdict it posts. Both take the
-    classes from ci-ok-classes.jq, which reads each job's class off its own if:, so its reading
-    must be this check's: a job CI_OK_EXEMPT does not name is selected by the one output of changes
-    its if: tests for 'true' (on a pull request only when its if: holds PULL_REQUEST_TERM), or
-    runs on every change when its if: tests none, and an if: that tests two is refused, since
-    ci-ok.sh judges a job by one output. The env binds no list of those classes (OLD_CLASS_LISTS).
+    classes from ci-ok-classes.jq, which reads each job's class off its own if: and leaves
+    unclassified a job CI_OK_EXEMPT does not name whose if: tests two outputs of changes, or one
+    for not 'true', since ci-ok.sh judges a job by one output and fails a job in no class; this
+    check refuses each such job, and works no class out again. The env binds no list of those
+    classes (OLD_CLASS_LISTS).
     Every job but `changes` must end
     with the report step, or a merge-group run that job's failure decides posts no ci-ok until
     the verdict job has waited for every other job, and a job that calls
@@ -2733,39 +2720,16 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
         problems.append(error(CLASSES_PROGRAM, f"ci-ok-classes.jq cannot read ci.yaml's jobs, so no reader of ci-ok's "
                                                f"classes can: {one_line(str(refusal))}"))
         return
-    selected_by, pull_request_only = read.get("selected_by") or {}, read.get("pull_request_only") or []
-    always_run = read.get("always_run") or []
-    # This check's own reading of each if:, which the program's must equal.
-    expected_selected, expected_pull_request, expected_always = {}, [], []
-    for job_id, job in jobs.items():
-        if job_id in exempt:
-            continue
-        condition = str((job or {}).get("if", ""))
-        # LIST_OUTPUT selects no job, and rule 23 refuses a job-level read of it by name. A test for
-        # not 'true' counts: it skips the job on a run that selects both outputs, where ci-ok, which
-        # reads the job as selected by the other, would fail the skip.
-        outputs = sorted(set(GATE_REF.findall(condition)) - {LIST_OUTPUT})
+    for job_id, outputs in sorted((read.get("unclassified") or {}).items()):
         if len(outputs) > 1:
             problems.append(error(WORKFLOW, f"job {job_id}'s if: tests {len(outputs)} outputs of changes "
                                             f"({', '.join(outputs)}), so ci-ok cannot say which one selects it and ci-ok.sh "
                                             f"fails its result; gate it on one"))
-        elif outputs:
-            expected_selected[job_id] = outputs[0]
-            if PULL_REQUEST_TERM.search(condition):
-                expected_pull_request.append(job_id)
         else:
-            expected_always.append(job_id)
-    for job_id in sorted(set(jobs) | set(selected_by) | set(always_run) | set(pull_request_only)):
-        have = class_text(job_id, selected_by, pull_request_only, always_run)
-        want = class_text(job_id, expected_selected, expected_pull_request, expected_always)
-        if have != want and want != "no class":
-            problems.append(error(CLASSES_PROGRAM, f"ci-ok-classes.jq reads job {job_id} as {have}, where its if: reads "
-                                                   f"as {want}, so ci-ok would judge the job by the wrong class; fix the "
-                                                   f"program"))
-        elif have != want:
-            problems.append(error(CLASSES_PROGRAM, f"ci-ok-classes.jq reads job {job_id} as {have}, where "
-                                                   f"{'it is in ' + EXEMPT_LIST if job_id in exempt else 'its if: puts it in no class'}"
-                                                   f", so ci-ok would judge the job by the wrong class; fix the program"))
+            problems.append(error(WORKFLOW, f"job {job_id}'s if: tests output {', '.join(outputs)} of changes for not "
+                                            f"'true', which skips the job on a run that output selects, so ci-ok cannot "
+                                            f"judge it by a class and ci-ok.sh fails its result; gate it on an output "
+                                            f"tested for 'true', or name it in {EXEMPT_LIST}"))
     for job_id, job in jobs.items():
         named = str((job or {}).get("name", job_id))
         if job_id in REQUIRED_CHECKS:
@@ -3051,8 +3015,8 @@ def check_tag_runs(documents: dict, data, filters: dict, quantifiers: dict, gate
         where = f'{entry.job} step "{entry.step}"'
         gone_filters = [name for name in (entry.filter, entry.untagged_filter) if name not in filters]
         for name in gone_filters:
-            problems.append(error(".github/scripts/ci_job_reads.py", f"TAG_RUNS names filter {name} for {where}, "
-                                                                      f"which the changes job does not have"))
+            problems.append(error(entry.source, f"TAG_RUNS names filter {name} for {where}, "
+                                                f"which the changes job does not have"))
         tagged_jobs = (documents.get(entry.workflow) or {}).get("jobs") or {}
         # The entry's own job is held to the file the entry names, which is where its step is;
         # the untagged job only has to be a job of the set, since a job that gave its steps to a
@@ -3062,29 +3026,29 @@ def check_tag_runs(documents: dict, data, filters: dict, quantifiers: dict, gate
         if entry.untagged_job not in every_job:
             gone_jobs.append((entry.untagged_job, WORKFLOW))
         for name, found_in in gone_jobs:
-            problems.append(error(".github/scripts/ci_job_reads.py", f"TAG_RUNS names job {name}, which "
-                                                                      f"{found_in} does not have"))
+            problems.append(error(entry.source, f"TAG_RUNS names job {name}, which "
+                                                f"{found_in} does not have"))
         if gone_filters or gone_jobs:
             continue
         job = tagged_jobs[entry.job] or {}
         steps = [s for s in job.get("steps") or [] if "run" in s and step_matches(s, entry.step)]
         if len(steps) != 1:
-            problems.append(error(".github/scripts/ci_job_reads.py", f"TAG_RUNS names step \"{entry.step}\" of "
-                                                                      f"job {entry.job}, which is not one run: step of it; update or remove the entry"))
+            problems.append(error(entry.source, f"TAG_RUNS names step \"{entry.step}\" of "
+                                                f"job {entry.job}, which is not one run: step of it; update or remove the entry"))
             continue
         # The go test lines the step runs, read as tag_run_steps reads them: the -run must be on a
         # go test line, so a --dry-run in a script's own echo, or a -run in its header, is none.
         try:
             ran = step_go_lines(documents.get(entry.workflow) or {}, job, steps[0])
         except Unreadable as why:
-            problems.append(error(".github/scripts/ci_job_reads.py", f"TAG_RUNS names {where}, whose run: {why}; this rule "
-                                                                      f"reads what a step runs only in those forms, so it cannot tell "
-                                                                      f"whether that step passes -run: run the script as its entry reads "
-                                                                      f"it, or read the new form into .github/scripts/audited_scripts.py"))
+            problems.append(error(entry.source, f"TAG_RUNS names {where}, whose run: {why}; this rule "
+                                                f"reads what a step runs only in those forms, so it cannot tell "
+                                                f"whether that step passes -run: run the script as its entry reads "
+                                                f"it, or read the new form into .github/scripts/audited_scripts.py"))
             continue
         if not any(TAG_RUN_FLAGS[1].search(line) for line in ran):
-            problems.append(error(".github/scripts/ci_job_reads.py", f"TAG_RUNS names {where}, which passes no "
-                                                                      f"-run, so it runs the package's untagged tests itself; drop the entry"))
+            problems.append(error(entry.source, f"TAG_RUNS names {where}, which passes no "
+                                                f"-run, so it runs the package's untagged tests itself; drop the entry"))
             continue
         untagged = PathsFilter(filters[entry.untagged_filter], quantifiers[entry.untagged_filter])
         held, counted, named = tag_step_files(entry, gate_files, selection)
@@ -3113,24 +3077,51 @@ def check_tag_runs(documents: dict, data, filters: dict, quantifiers: dict, gate
     # than drawing a second, confusing one; so does a step the rule cannot read.
     found, unreadable = tag_run_steps(documents)
 
-    def declared(path: str, name: str, step: dict) -> bool:
+    def named_by_entry(path: str, name: str, step: dict) -> bool:
         """Whether a TAG_RUNS entry names this step: by its file, its job and the step itself, as
         an entry is matched above; the one test both loops below make."""
         return any((entry.workflow, entry.job) == (path, name) and step_matches(step, entry.step) for entry in data.TAG_RUNS)
 
+    # Where the entry of a step no entry names is to be bound: the gate file of the step's filter,
+    # the one its own if: gates on, else the one the if: of its ci.yaml job does, each read as
+    # check_table reads it. Of two gate files of one filter, the first by name, as ci-router-carry
+    # writes an entry into.
+    ci_jobs = documents[WORKFLOW].get("jobs") or {}
+    inputs_of = input_expressions(documents, [])
+    files_of: dict = {}
+    for g in sorted(data.GATES, key=declared):
+        files_of.setdefault(g.filter, declared(g))
+    for name, kept in data.EXCLUDED.items():
+        files_of.setdefault(name, kept.source)
+    units = step_holders(documents)
+
+    def gate_files_of(path: str, name: str, step: dict) -> list:
+        found_files = set()
+        for owner, unit_path, unit_name, _, _ in units:
+            if (unit_path, unit_name) != (path, name):
+                continue
+            gated = (gated_filters(resolve_condition(str(step.get("if", "")), inputs_of.get((path, owner), {})))
+                     or gated_filters(str((ci_jobs.get(owner) or {}).get("if", ""))))
+            found_files.update(files_of[f] for f in gated if f in files_of)
+        return sorted(found_files)
+
     for path, name, step, why in unreadable:
-        if declared(path, name, step):
+        if named_by_entry(path, name, step):
             continue
         problems.append(error(path, f"{name} step \"{step_label(step)}\" {why}; TAG_RUNS reads what a step runs only in "
                                     f"those forms, so it cannot tell whether this step runs only what its tag adds: run the "
                                     f"script as its entry reads it, or read the new form into .github/scripts/audited_scripts.py"))
     for path, name, step in found:
-        if declared(path, name, step):
+        if named_by_entry(path, name, step):
             continue
-        problems.append(error(path, f"{name} step \"{step_label(step)}\" runs only what its tag adds "
-                                    f"(-run), but no TAG_RUNS entry of .github/scripts/ci_job_reads.py names it: the job that "
-                                    f"runs that package's untagged tests must be declared there, so the check holds it to "
-                                    f"running in every run this step runs"))
+        files = gate_files_of(path, name, step)
+        where = (f"{' or '.join(files)}, the gate file of the step's filter" if files
+                 else f"the gate file of the step's filter (a file of {GATES_DIR})")
+        problems.append(error(files[0] if len(files) == 1 else path,
+                              f"{name} step \"{step_label(step)}\" of {path} runs only what its tag adds (-run), but "
+                              f"no TAG_RUNS entry names it: bind a TagRun for it in the TAG_RUNS of {where}, so that "
+                              f"the check holds the job that runs that package's untagged tests to running in every "
+                              f"run this step runs"))
     return report
 
 
