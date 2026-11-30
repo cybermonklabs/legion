@@ -12,11 +12,12 @@ import (
 
 // TestNoRestrictedDevboxTokenListsAPrivateProject: a restricted member's machine login is a
 // developer box's machine login too (dispatch://INFRA-6182/spec#b-r1, "a machine login's trade
-// naming it" in check c-t5-devbox-refusal), though its token is of the project scope named
-// (exchange.Set.Machine). While PRIV is public, its trade naming PRIV is answered and the
-// broker's count of PRIV's live developer-box tokens counts that token, so a switch to private
-// waits for it. While Dispatch answers PRIV closed to developer boxes, in its closing state and
-// while private, the same trade is refused invalid_target naming PRIV and stores nothing.
+// naming it" in check c-t5-devbox-refusal), and its token is of the project scope person, with
+// exchange.RestrictedLifetime (exchange.Set.Machine). While PRIV is public, its trade naming PRIV
+// is answered and the broker's count of PRIV's live developer-box tokens counts that token, so a
+// switch to private waits for it. While Dispatch answers PRIV closed to developer boxes, in its
+// closing state and while private, the same trade is refused invalid_target naming PRIV and stores
+// nothing.
 func TestNoRestrictedDevboxTokenListsAPrivateProject(t *testing.T) {
 	const closedRefusal = "The token names the project PRIV, which is private or turning private, and a developer box gets no token of such a project: work on it in a session of the project's own namespace."
 	access := newFakeAccess()
@@ -27,7 +28,7 @@ func TestNoRestrictedDevboxTokenListsAPrivateProject(t *testing.T) {
 
 	t.Run("public", func(t *testing.T) {
 		status, body := f.machineTrade(t, machine, "PRIV", key)
-		f.introspectsProjects(t, accessTokenOf(t, status, body), oauthwire.ProjectScopeNamed, []string{"PRIV"})
+		f.introspectsProjects(t, accessTokenOf(t, status, body), oauthwire.ProjectScopePerson, []string{"PRIV"})
 		live, err := (&store.Store{Pool: f.pool}).LiveDeveloperBoxTokens(t.Context(), "PRIV")
 		if err != nil {
 			t.Fatalf("count PRIV's live developer-box tokens: %v", err)

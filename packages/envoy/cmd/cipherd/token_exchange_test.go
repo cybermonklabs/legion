@@ -1541,12 +1541,10 @@ func projectsOf(t *testing.T, answer map[string]any) []string {
 
 // TestATradeNamesOnlyProjectsItsPersonSees is c-token-projects against the real broker binary and
 // a Dispatch stand-in answering both project-access routes: a trade naming a project its person
-// may see is answered a token whose introspection lists exactly that project; a trade naming one
-// its person may not see is refused; a restricted member's trade naming none is refused; a full
-// member's trade naming none is answered with no project, as today; and the same trade while
-// Dispatch cannot be reached is refused temporarily_unavailable, for the client to trade again,
-// since the broker cannot tell a restricted member's machine from anyone else's without Dispatch's
-// answer (approverUnreachable).
+// may see yields a token listing that project, and a trade naming one its person cannot see is
+// refused. Both restricted and full members can trade without listing a project. If Dispatch
+// cannot be reached, the trade fails with temporarily_unavailable instead of guessing whether
+// the shorter lifetime applies (approverUnreachable).
 func TestATradeNamesOnlyProjectsItsPersonSees(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -1593,11 +1591,10 @@ func TestATradeNamesOnlyProjectsItsPersonSees(t *testing.T) {
 			t.Fatalf("%s's trade naming %s = %d %v %q, want 400 invalid_request naming %s", listedNowhere, privateProject, status, body["error"], description, privateProject)
 		}
 	})
-	t.Run("a restricted member's trade naming none is refused", func(t *testing.T) {
-		_, status, body := trade(t, restricted, "example-host-bob-1", "bob-box-1", "")
-		description, _ := body["error_description"].(string)
-		if status != http.StatusBadRequest || body["error"] != "invalid_request" || body["access_token"] != nil || !strings.Contains(description, restricted+" is a restricted member") {
-			t.Fatalf("%s's trade naming no project = %d %v %q, want 400 invalid_request saying %s is a restricted member", restricted, status, body["error"], description, restricted)
+	t.Run("a restricted member's trade naming none is answered with no project", func(t *testing.T) {
+		live, _, body := trade(t, restricted, "example-host-bob-1", "bob-box-1", "")
+		if got := projectsOf(t, introspected(t, live, body, restricted)); got != nil {
+			t.Fatalf("%s's token naming no project names %v, want none", restricted, got)
 		}
 	})
 	t.Run("a full member's trade naming none is answered with no project, as today", func(t *testing.T) {

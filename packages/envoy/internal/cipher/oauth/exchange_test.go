@@ -1765,17 +1765,15 @@ func TestAPersonTradeNamesOnlyProjectsItsPersonSees(t *testing.T) {
 	}
 }
 
-// TestARestrictedMembersEmptyListIsRefused: a restricted member sees only the projects that name
-// them, so their machine's trade names the one it works on; one naming none is refused, saying
-// how to name it (exchange.ErrRestrictedOneProject).
-func TestARestrictedMembersEmptyListIsRefused(t *testing.T) {
+// TestARestrictedMembersEmptyListIsTaken checks that a restricted member's machine trade can
+// mint a person token without any projects.
+func TestARestrictedMembersEmptyListIsTaken(t *testing.T) {
 	access := newFakeAccess()
 	access.kinds[person] = projectaccess.MemberRestricted
 	f := newExchangeFixture(t, func(c *oauth.Config) { c.Exchange.Projects = access })
 	key := newKey(t)
-	status, body := f.exchange(t, exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), key)
-	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request",
-		person+" is a restricted member, who sees only the projects that name them, and the trade asked for 0; set AGENT_SECRETS_PROJECTS to the one project this session works on.")
+	token := f.exchanged(t, exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), key)
+	f.introspectsProjects(t, token, oauthwire.ProjectScopePerson, nil)
 }
 
 // TestAFullMembersEmptyListIsTaken: a full member's trade that names no project is answered as it
@@ -1805,10 +1803,9 @@ func TestAPersonWithNoDispatchRowIsTaken(t *testing.T) {
 
 // TestAK3OutageRefusesAMachineTradeWhoeverApprovedIt: while Dispatch cannot be reached, a machine
 // login's trade is refused, with a status a client asks again on, whatever it names: the broker
-// asks Dispatch what kind of member the login's approver is before it decides the token's scope,
-// and cannot tell a restricted member's machine from anyone else's without the answer, so it mints
-// no token acting as its person on a guess. The person here is one Dispatch holds no row for,
-// whose trade mints once Dispatch answers again.
+// asks Dispatch what kind of member the login's approver is before deciding the token's lifetime.
+// It does not guess whether the shorter lifetime applies. The person here is one Dispatch holds
+// no row for, whose trade mints once Dispatch answers again.
 func TestAK3OutageRefusesAMachineTradeWhoeverApprovedIt(t *testing.T) {
 	access := newFakeAccess()
 	access.down = true

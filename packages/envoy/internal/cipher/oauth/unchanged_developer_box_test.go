@@ -59,7 +59,7 @@ func testEarlierDispatchTrades(t *testing.T) {
 		key := newKey(t)
 		login := f.devBoxToken(t, key, otherPerson)
 		form := withProjects(exchangeForm(login, oauthwire.SubjectTokenTypeAccessToken, "limited-box"), project)
-		f.introspectsProjects(t, f.exchanged(t, form, key), oauthwire.ProjectScopeNamed, projects)
+		f.introspectsProjects(t, f.exchanged(t, form, key), oauthwire.ProjectScopePerson, projects)
 	})
 	t.Run("sign-in on a machine", func(t *testing.T) {
 		form := withProjects(f.personTrade(t, "ada-machine-signin"), project)

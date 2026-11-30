@@ -196,7 +196,8 @@ type Caller struct {
 	// promises is that one of the two is set.
 	Service string
 	// Projects is the token's list of projects, the caller's own copy: a ProjectScopeNamed
-	// token's one project (an operator's entry's, or a restricted member's machine login's), or
+	// token's one project (from an operator's entry or a machine login traded on an older
+	// broker before restricted members used the person scope), or
 	// none for an account entry naming none (the shared public-session account's, and an account
 	// entry naming no person), and exactly one for a job's token; the projects a
 	// ProjectScopePerson token's trade asked for, each one its person could see then, nil for
@@ -573,9 +574,9 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 	// read-only token passes only a verifier whose service serves one, a results token only a
 	// verifier whose service serves results tokens, an approve-only token only a verifier whose
 	// service serves approve-only tokens, and a public token only beside a service and no person
-	// (shapeOf). A named token is held to one project, an operator's entry's or a restricted
-	// member's machine login's, or names none for an account entry that names none: such an entry
-	// names a person, or names no person and acts as its account, which is the token's service and
+	// (shapeOf). A named token carries the operator entry's project, or the one project a
+	// restricted member requested on an older broker. An account entry can name no project.
+	// Such a token names a person or acts as its account, which is the token's service and
 	// is always a whole Kubernetes account subject
 	// (oauthwire.AccountSubject), so a named answer naming no person, no project and any other
 	// service, a fleet's name or a string that only opens like an account among them, is no token

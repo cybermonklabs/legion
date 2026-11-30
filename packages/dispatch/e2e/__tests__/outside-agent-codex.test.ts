@@ -119,9 +119,7 @@ interface CodexScenario {
   /** The installed plugin has no dist/dispatch.js, or its whoami answers otherwise (C7). */
   readonly noEntry?: boolean;
   readonly terminal?: "config" | "other";
-  /** The entry's whoami names the project as a release since a token naming a project writes
-   *  other projects says it, "Its token names project <P>.", not as a release before it, "It may
-   *  write project <P> and no other." (C7). */
+  /** The terminal's whoami reports a named token instead of the expected person token (C7). */
   readonly tokenNames?: boolean;
   /** The stand-in model answers /_ready with another word than the leg's nonce, as another run's
    *  stand-in on the port would. */
@@ -181,7 +179,7 @@ if (scenario.terminal === "config") {
   process.exit(2);
 }
 const owner = scenario.terminal === "other" ? "someone@example.com" : ${JSON.stringify(person)};
-const named = scenario.tokenNames ? " Its token names project EXAMPLE." : " It may write project EXAMPLE and no other.";
+const named = scenario.tokenNames ? " Its token names project EXAMPLE." : "";
 console.log("Session " + process.env.CODEX_THREAD_ID + " acts for " + owner + ": issues you create without an assignee are assigned to " + owner + "." + named);
 `;
 }
@@ -344,7 +342,7 @@ log({
   exit: wanted.exit,
   session: wanted.session ?? session,
   owner: wanted.exit === 0 ? (wanted.owner ?? ${JSON.stringify(person)}) : "",
-  project: wanted.exit === 0 ? (wanted.project ?? "EXAMPLE") : "",
+  project: wanted.exit === 0 ? (wanted.project ?? "") : "",
   elsewhere: "",
   ...(wanted.exit === 0 ? {} : { detail: wanted.detail ?? "dispatch: Dispatch did not answer [exit " + wanted.exit + "]" }),
 });
@@ -439,9 +437,8 @@ esac
 
 /** The stand-in probe: answers each command the Codex leg runs, from the state directory. Its
  *  `comment-find` serves the issue's comments as Dispatch answers them, the author as Dispatch
- *  records a write made with a broker-issued token named with one project (kind `session`, the
- *  session as id, proven, owner and project, no act: api/broker_token.go), and reads them with the
- *  real probe's own reader. */
+ *  records a person-scoped broker token's write: session kind and id, proof and owner, with no
+ *  author project. It reads the comments with the real probe's reader. */
 function standInProbe(state: string): string {
   return `import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -487,7 +484,7 @@ switch (command) {
   case "comment-find": {
     const comments = [{ id: "5d0c7a1e-0000-4000-8000-000000000001", body: "an earlier comment", author: { kind: "person", id: ${JSON.stringify(person)}, proven: true } }];
     if (existsSync(join(state, "comment"))) {
-      const author = { kind: "session", id: "codex-thread-main", owner: ${JSON.stringify(person)}, project: "EXAMPLE", proven: true, ...(scenario.commentAuthor ?? {}) };
+      const author = { kind: "session", id: "codex-thread-main", owner: ${JSON.stringify(person)}, proven: true, ...(scenario.commentAuthor ?? {}) };
       for (const [name, value] of Object.entries(author)) if (value === null) delete author[name];
       comments.push({ id: "3f1c2a9e-8b7d-4c11-9e2a-5d6f7a8b9c0d", body: readFileSync(join(state, "comment"), "utf8"), author });
     }
@@ -785,14 +782,12 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
       );
       // C3 read the comment's author as Dispatch records the Codex session's write.
       expect(rows.get("C3")?.got).toContain(
-        `by session codex-thread-main, proven, owner ${person}, project EXAMPLE`
+        `by session codex-thread-main, proven, owner ${person}, no author project`
       );
       expect(rows.get("C4")?.got).toContain("example-peer-foreign answered 404");
       expect(rows.get("C5")?.got).toContain("read it from codex-thread-main");
       expect(rows.get("C6")?.got).toContain("ENVOY_URL at http://127.0.0.1:1, which refused");
-      // C7 read "It may write project EXAMPLE and no other.", as a release before a token naming a
-      // project wrote other projects says it.
-      expect(rows.get("C7")?.got).toContain(`acts for ${person}, its token names project EXAMPLE`);
+      expect(rows.get("C7")?.got).toContain(`acts for ${person}, no caller project`);
       // C7 ran the installed copy's entry as a terminal would: the host codex, a session of its
       // own, P2's HOME and the device login.
       const terminal = JSON.parse(readFileSync(join(run.state, "terminal.json"), "utf8"));
@@ -850,13 +845,11 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
   });
 
   test(
-    "C7 passes where the installed entry's whoami says its token names the project, as a release since a token naming a project writes other projects says it",
+    "C7 fails if the installed entry's whoami names a project",
     async () => {
       const run = await codexStandInRun({ tokenNames: true });
-      expect(rowOf(run, "C7")).toMatchObject({ row: { verdict: "PASS" } });
-      expect(rowOf(run, "C7").row?.got).toContain(
-        `acts for ${person}, its token names project EXAMPLE`
-      );
+      expect(rowOf(run, "C7")).toMatchObject({ row: { verdict: "FAIL" } });
+      expect(rowOf(run, "C7").row?.got).toContain("unexpectedly named a project");
     },
     // The run, a bounded child under the Codex run's bound.
     rowLimit("codexRun")
@@ -955,15 +948,15 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
   );
 
   test(
-    "C3 fails where the comment's author is of another kind, another session, not proven, another person, or names no project (a broker that does not name a restricted member's trade)",
+    "C3 fails when the comment has the wrong kind, session or owner, lacks proof, or has an author project",
     async () => {
-      const [asUser, asAgent, otherSession, unproven, otherOwner, noProject] = await Promise.all([
+      const [asUser, asAgent, otherSession, unproven, otherOwner, namedProject] = await Promise.all([
         codexStandInRun({ commentAuthor: { kind: "user" } }),
         codexStandInRun({ commentAuthor: { kind: "agent" } }),
         codexStandInRun({ commentAuthor: { id: "codex-thread-other" } }),
         codexStandInRun({ commentAuthor: { proven: null } }),
         codexStandInRun({ commentAuthor: { owner: "someone@example.com" } }),
-        codexStandInRun({ commentAuthor: { project: null } }),
+        codexStandInRun({ commentAuthor: { project: "EXAMPLE" } }),
       ]);
       const failed = (run: CodexRun, words: string) => {
         expect(rowOf(run, "C3")).toMatchObject({ row: { verdict: "FAIL" } });
@@ -977,7 +970,7 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
       failed(otherSession, "session codex-thread-other, not codex-thread-main");
       failed(unproven, "not proven by its credential");
       failed(otherOwner, "owner someone@example.com");
-      failed(noProject, "project null (a token naming no project");
+      failed(namedProject, "author project EXAMPLE, want null");
     },
     // The six runs at once, each a bounded child under the Codex run's bound.
     rowLimit({ atOnce: ["codexRun", "codexRun", "codexRun", "codexRun", "codexRun", "codexRun"] })

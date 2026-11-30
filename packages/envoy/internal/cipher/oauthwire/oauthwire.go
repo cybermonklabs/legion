@@ -265,19 +265,13 @@ type AirlockName struct {
 // They are short and fixed so a reader of either reads one word rather than the prose
 // exchange.ProjectScope.String prints for an operator.
 const (
-	// ProjectScopeNamed is a token held to one project, or to none. An operator's entry maps most
-	// of them. An entry that names a person mints a token that acts for that person, and its
-	// Projects holds the entry's one project, or none for an account entry naming none (the shared
-	// public-session account's). An account entry naming no person mints a token that acts as the
-	// account itself, its service, and its Projects holds none. A job entry mints a token that
-	// names the entry's identity as its service and no person, and its Projects holds the entry's
-	// one project, never none. Neither token that names no person holds an OAuth scope. A
-	// restricted member's machine login is the one person's credential that makes one
-	// (exchange.Set.Machine): it acts for that member, and its Projects holds the one project its
-	// trade asked for. It never holds two projects. An entry's token records no Google account and
-	// no creation time, since the operator's configuration, not an account, names its person; a
-	// restricted member's records the account and the creation its trade recorded, as a person
-	// token's does.
+	// ProjectScopeNamed is a token whose project comes from an operator's entry. An entry that
+	// names a person mints a token acting for that person. Projects holds its project, or none
+	// for an account entry naming none. An account entry naming no person mints a token acting
+	// as the account, with no project. A named job token carries the job's service, no person,
+	// and the entry's one project. Neither token that names no person holds an OAuth scope.
+	// A broker from before restricted-member trades used ProjectScopePerson can also report
+	// a restricted member's machine token as named.
 	ProjectScopeNamed = "named"
 	// ProjectScopePerson is a token that acts as its person: its Projects holds the 0 to
 	// MaxProjects projects the trade asked for, each one its person could see at the trade. A
@@ -786,9 +780,9 @@ type Introspection struct {
 	// Projects is the token's list of projects: for a ProjectScopeNamed token, the entry's one
 	// project, or none for an account entry that names a person and no project or for one that
 	// names neither a person nor a project (<account>== of BROKER_EXCHANGE_ACCOUNTS), whose token
-	// acts as the account, always one for a job's token, and the one project a restricted
-	// member's machine login asked for; for a ProjectScopePerson token, the 0 to MaxProjects
-	// projects its trade asked for, each one its person could see then, and none for a token that
+	// acts as the account, and always one for a job's token; for a ProjectScopePerson token,
+	// including a restricted member's machine login, the 0 to MaxProjects projects its trade
+	// asked for, each one its person could see then, and none for a token that
 	// names a service; for a ProjectScopePublic token, the 0 to MaxProjects private projects its
 	// job entry lists, the whole list whatever the trade named; for a ProjectScopeResults token,
 	// the one project whose results it may write; for a ProjectScopeNone token, none. Sorted,
