@@ -34,6 +34,7 @@
 #          build group too, and GitHub keeps one pending run per group, cancelling it when a
 #          third arrives, which would fail a ci-ok with nothing failed. A refused read runs the
 #          suites, with a warning that says what a second run then does (the third case below).
+#          If the run list cannot be sorted, `lead` fails without writing a decision.
 #
 #   hold   large-pr-lanes.yaml's job named ci-ok. It has no needs, so GitHub creates its check run,
 #          queued, the moment it creates the run, and that pending ci-ok holds the pull request out
@@ -164,18 +165,22 @@ label() {
 # earlier_runs: one line `<run id> <status> <conclusion>` for each run of large-pr-lanes.yaml at
 # HEAD_SHA older than this one, oldest first, read off its job named ci-ok (a review that ran no
 # ci-ok, its job skipped under another name, has neither field). Returns 1 when GitHub refused a
-# read at every attempt.
+# read at every attempt and 2 when the run IDs could not be sorted.
 earlier_runs() {
-  local runs id state
+  local runs ordered id state
   runs=$(gh_read gh api --paginate \
     "repos/$GITHUB_REPOSITORY/actions/runs?event=pull_request_review&head_sha=$HEAD_SHA&per_page=100" \
     --jq ".workflow_runs[] | select(.path == \"$WORKFLOW_PATH\" and .id < $GITHUB_RUN_ID) | .id") || return 1
+  ordered=$(sort -n <<<"$runs") || {
+    echo "::error::large-pr-lanes.sh: could not sort the approval-time runs at $HEAD_SHA" >&2
+    return 2
+  }
   while read -r id; do
     [ -n "$id" ] || continue
     state=$(gh_read gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=30" \
       --jq '.jobs[] | select(.name == "ci-ok") | "\(.status) \(.conclusion // "-")"') || return 1
     echo "$id $state"
-  done < <(sort -n <<<"$runs")
+  done <<<"$ordered"
 }
 
 # to_follow <rows of earlier_runs>: the run an approval follows, or nothing: the earliest whose
@@ -194,7 +199,7 @@ rerun_lines() {
   awk '$2 == "completed" && $3 != "success" { printf "gh run rerun %s --failed; ", $1 }' <<<"$1"
 }
 
-# remedy [<rows of earlier_runs>, or `-` when GitHub refused them]: what to re-run, and in what
+# remedy [<rows of earlier_runs>, or `-` when the list is unavailable]: what to re-run, and in what
 # order, once this run's ci-ok has failed or may: every approval-time run at this head whose ci-ok
 # failed, oldest first, this one among them, then each later one. Without rows it reads them again,
 # since by the time a run fails the runs before it may have failed too (a follower of a follower).
@@ -207,7 +212,7 @@ remedy() {
     rows=-
   fi
   if [ "$rows" = - ]; then
-    earlier="first each earlier one whose ci-ok failed (GitHub refused the runs at this head, so they are not named here), then "
+    earlier="first each earlier one whose ci-ok failed (the runs at this head could not be read or sorted, so they are not named here), then "
   else
     earlier=$(rerun_lines "$rows")
   fi
@@ -216,8 +221,13 @@ remedy() {
 
 lead() {
   need GH_TOKEN GITHUB_REPOSITORY GITHUB_RUN_ID HEAD_SHA GITHUB_OUTPUT
-  local rows follow
-  if ! rows=$(earlier_runs); then
+  local rows follow status=0
+  rows=$(earlier_runs) || status=$?
+  if [ "$status" -ne 0 ]; then
+    if [ "$status" -ne 1 ]; then
+      printf '%s\n' "$(remedy -)" >&2
+      return "$status"
+    fi
     echo "::warning::GitHub refused the approval-time runs at $HEAD_SHA at every attempt gh-read.sh made, so this approval runs the suites itself. If another approval-time run is testing this head, this run's call of ci.yaml waits behind it in ci.yaml's concurrency group (ci-<merge commit>), which keeps it waiting rather than cancelling it (cancel-in-progress is false), lists no job meanwhile, and runs every suite once that run ends; this run's ci-ok then fails $HOLD_START_LIMIT s after this job ends. $(remedy -)"
     echo "run=true" >>"$GITHUB_OUTPUT"
     return 0
@@ -308,8 +318,13 @@ hold_caller() {
 # hold_follow: `lead` chose to follow the approval-time run already at this head, so this job
 # concludes as that run's ci-ok does. The run is chosen once, by to_follow, and kept.
 hold_follow() {
-  local followed rows jobs status conclusion url
+  local followed rows jobs status conclusion url read_status
   until rows=$(earlier_runs); do
+    read_status=$?
+    if [ "$read_status" -ne 1 ]; then
+      printf '%s\n' "$(remedy -)" >&2
+      return "$read_status"
+    fi
     echo "::warning::GitHub refused the approval-time runs at $HEAD_SHA at every attempt gh-read.sh made; reading again in $HOLD_POLL s"
     sleep "$HOLD_POLL"
   done

@@ -13,8 +13,8 @@ sign-in. Its source is `packages/envoy/cmd/dispatch`, and the web app it serves 
 Pin the image by digest. Each `ghcr.io/cybermonklabs/legion/envoy:<commit>` image that
 `.github/workflows/release-envoy-listener.yaml` publishes carries a GitHub artifact attestation
 from that workflow (images published before attestation began carry none), and a tag does not say
-which run pushed it (a run dispatched by hand from any branch pushes one too), so accept a digest
-only when a run on `main` built it:
+which run pushed it (a branch's run gets one too, pushed by `.github/workflows/image-candidate.yaml`
+with no attestation), so accept a digest only when a run on `main` built it:
 
 ```bash
 gh attestation verify oci://ghcr.io/cybermonklabs/legion/envoy@sha256:… --repo cybermonklabs/legion \
@@ -46,7 +46,7 @@ docker buildx imagetools inspect ghcr.io/cybermonklabs/legion/envoy:<that commit
 | An Envoy listener | `ENVOY_URL` | Where the Agents page finds live agent sessions. Defaults to `http://127.0.0.1:9020`. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone, as for each model endpoint, `DISPATCH_AGENT_SECRETS_URL` and `DISPATCH_GITHUB_API_BASE`. |
 | NATS | `NATS_URLS`, `NATS_NKEY_SEED_FILE` | Where Dispatch publishes its events for agents. The Agents page's live view also needs it. Dispatch refuses a NATS server on another machine unless `ENVOY_ALLOW_REMOTE_NATS=1`. A NATS that is down, or refuses Dispatch's credential, when Dispatch starts does not stop it: Dispatch serves, connects once NATS answers, and publishes what was written meanwhile. Set `DISPATCH_NATS_DISABLED=1` to run without it. |
 | An address to listen on | `DISPATCH_LISTEN_HOST`, `DISPATCH_PORT` | Port `8766` by default. |
-| Meaning search | `DISPATCH_EMBEDDER`, and for Azure the `DISPATCH_AZURE_*` settings | Search by meaning embeds text with Cohere Embed v4 on AWS Bedrock (the default, with the AWS SDK's region and credentials) or on Azure AI Foundry (`DISPATCH_EMBEDDER=azure`: the endpoint, the deployment's tokens-per-minute quota, and either the deployment's key or a keyless sign-in through a federated token). Without it, search answers by words alone and says so. The server embeds everything it already holds by itself, at start and every ten minutes; `GET /api/v1/search/coverage` shows how far it has got. |
+| Meaning search | `DISPATCH_EMBEDDER`, and for Azure the `DISPATCH_AZURE_*` settings | Search by meaning embeds text with Cohere Embed v4 on AWS Bedrock (the default, with the AWS SDK's region and credentials) or on Azure AI Foundry (`DISPATCH_EMBEDDER=azure`: the endpoint, the deployment's tokens-per-minute quota, and either the deployment's key or a keyless sign-in through a federated token). Without it, search answers by words alone and says so. The server embeds everything it already holds by itself, at start and every ten minutes; `GET /api/v2/search-coverage` shows how far it has got. |
 
 These are the settings most deployments need, not all of them. The full list, generated from the
 server, is in [Configuration](/legion/dispatch/reference/configuration/).
@@ -729,7 +729,7 @@ one. Three things have to be true first; Dispatch checks the first for you.
   database while it lasts.
 
 A second server also costs connections, and Postgres counts them per server. Each server opens up
-to 64 connections for requests, up to 29 for the work it runs once across the servers, the
+to 64 connections for requests, up to 30 for the work it runs once across the servers, the
 intakes' holds and the keyword fill's hold, up to 8 for saving what people type in documents,
 up to 4 for loading
 documents, up to 2 for compacting documents, up to 2 for the background fill of documents'
@@ -743,7 +743,7 @@ background work when the rows that work reads change included. The other servers
 database find each server by the name of that shared connection. The fifth sends the cursors of
 the server's document sessions and its questions and answers to the other servers about a
 document. It opens the first time the server has one to send. A document edit's own notification
-goes out in the transaction that writes the edit, and needs no connection of its own. That is 120
+goes out in the transaction that writes the edit, and needs no connection of its own. That is 121
 connections for one server at its ceiling, and twice that for two, past a default Postgres's
 limit of 100. Check the database's connection limit before you start the second server: a limit
 sized for one server, with whatever else uses that database counted in, is the thing that runs
@@ -804,9 +804,12 @@ What a reader sees while two servers are serving:
   it indexes then, can keep a record that names no project: `envoy-dispatch census --store` then
   names it `unscoped`. Once every server runs this version, run
   `envoy-dispatch backfill-graph-store` again, which gives it its project.
-- The dashboard's **A new version is available** notice waits until every server runs one
-  version: while two versions are serving, nobody is told to reload. A page that fails to load one
-  of its files reloads itself, at most three times in five minutes.
+- The dashboard's build check offers **A new version is available** only once every server runs
+  one version, so while two versions are serving it tells nobody to reload. A page that receives
+  an event it cannot read offers the same notice at once, even during the rollout; a Reload then
+  can load the earlier version again, which offers it again at the next such event, and nothing
+  is lost. A page that fails to load one of its files reloads itself, at most three times in five
+  minutes.
 - Signing in works whichever server each step reaches, and a sign-in made on one server is good on
   the other.
 
@@ -928,7 +931,40 @@ delete from components c
 where not exists (select 1 from architecture_sources s where s.project_key = c.project_key);
 ```
 
+The first `legion-envoy` release that carries pull request #4274 serves `/api/v2` beside
+`/api/v1`, while the web app and the `dispatch` command stay on `/api/v1`. It needs no migration
+step of its own: the server serves both versions, so a page or a `dispatch` command of either
+release works against either while the release rolls.
+
 ## The HTTP API
 
-`GET /api/v1` lists every API route with its method, who may call it, and a description. The
-[HTTP API reference](/legion/dispatch/reference/api/) is the same list.
+Dispatch serves two versions of its API side by side. `/api/v2`, from the first `legion-envoy`
+release that carries pull request #4274, is the one to call: every list answers
+`{items, total, limit, offset}`, a query key a route does not
+declare is refused `400 QUERY_KEY_UNKNOWN`, and every write takes an `Idempotency-Key`.
+`GET /api/v2/delivery/measures`,
+`GET /api/v2/delivery/pipeline`, `GET /api/v2/delivery/timeline`, `GET` and
+`PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`, and `GET`, `PUT` and
+`DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the OpenAPI document
+lists no refusal codes for them, a query key they do not declare is not refused, and their `PUT`
+and `DELETE` take no `Idempotency-Key`. The test hooks under `/api/v2/_test/`, which a server
+serves only with `DISPATCH_TEST_HOOKS=1`, keep their `/api/v1` rules the same way.
+`GET /api/v2` lists every route with its method, who may call it, what it serves and a
+description, with no credential, and the [HTTP API reference](/legion/dispatch/reference/api/) is
+the same list.
+
+`/api/v1` is deprecated. `GET /api/v1` and the
+[HTTP API v1 reference](/legion/dispatch/reference/api-v1/) list its routes, which keep the
+answers they had but for a few fixes of this release (the `unsettled` member a document's text
+read adds among them), and from that release on an answer
+carries a `Deprecation` header and a `Link` header (`rel="successor-version"`)
+naming the `/api/v2` route that answers for it, or `GET /api/v2`. The web app sets no `User-Agent` of its own: its requests carry its
+browser's, so the access log does not name it.
+
+`/api/v1` ends at the instant `DISPATCH_API_V1_END` names, an RFC 3339 time with its offset, such
+as `2027-01-01T00:00:00Z`; `envoy-infra`'s `gcp:Dispatch` component sets it from its `apiV1End`
+input. While the instant is ahead, an `/api/v1` answer carries a `Sunset` header naming it.
+Once it has passed, a path under `/api/v1` answers `410 API_V1_ENDED`, pointing to
+`GET /api/v2`. Dispatch reads the clock on each request, so the end needs no restart, and it
+refuses to start on a value that is not an RFC 3339 time. Unset, `/api/v1` has no end: leave it so
+until no client you run still calls `/api/v1`, since such a client fails every call once it ends.

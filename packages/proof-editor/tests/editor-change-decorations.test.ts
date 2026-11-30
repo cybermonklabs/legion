@@ -8,7 +8,6 @@ const CHANGED = "dispatch-change-block";
 const REMOVED = "dispatch-change-removed";
 const REMOVED_WORDS = "dispatch-change-removed-words";
 
-/** The text of each element the editor draws with `className`, in document order. */
 function drawn(view: EditorView, className: string): string[] {
   return Array.from(
     view.dom.querySelectorAll(`.${className}`),
@@ -16,8 +15,6 @@ function drawn(view: EditorView, className: string): string[] {
   );
 }
 
-/** Every element the editor draws at the top of the document, as its tag and its text: a widget
- *  stands among the blocks, so this says where one was drawn. */
 function topOfDocument(view: EditorView): string[] {
   return Array.from(
     view.dom.children,
@@ -48,11 +45,9 @@ test("an inline decoration marks the characters its offsets name, and a block en
 
       expect(drawn(view, ADDED)).toEqual(["canary"]);
       expect(drawn(view, CHANGED)).toEqual(["The plan ships behind a canary today."]);
-      // The block entry is a node decoration: the class sits on the paragraph itself.
       expect(view.dom.querySelector(`p.${CHANGED}`)?.textContent).toBe(
         "The plan ships behind a canary today."
       );
-      // The second paragraph is unmarked.
       expect(view.dom.querySelectorAll(`.${ADDED}, .${CHANGED}`)).toHaveLength(2);
     },
     { access: "read" }
@@ -123,7 +118,6 @@ test("a widget is drawn before the block it names and at the end of the document
         "p:Second kept.",
         "div:The last block.",
       ]);
-      // The widget is drawn beside the document, never read back as part of it.
       for (const widget of view.dom.querySelectorAll(`.${REMOVED}`)) {
         expect(widget.getAttribute("contenteditable")).toBe("false");
       }
@@ -143,7 +137,6 @@ test("a widget with an offset is drawn at that point inside the block's text", a
         widgets: [{ blockIndex: 0, className: REMOVED_WORDS, offset: at, text: "behind a flag " }],
       });
 
-      // The widget stands where the words it holds were removed from, not before the block.
       expect(topOfDocument(view)).toEqual([
         "p:The plan ships behind a flag today.",
         "p:Second kept.",
@@ -190,7 +183,6 @@ test("a widget with an offset in a block with no text of its own is drawn at tha
       });
 
       expect(drawn(view, REMOVED_WORDS)).toEqual(["The plan ships today."]);
-      // The block holds no text to stand inside, so the words stand among the blocks, before it.
       expect(topOfDocument(view)).toEqual([
         "p:First kept.",
         "div:The plan ships today.",

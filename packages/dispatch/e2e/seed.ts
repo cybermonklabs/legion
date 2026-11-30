@@ -183,6 +183,17 @@ export async function clearIssueCreator(issueKey: string): Promise<void> {
 // one account of the abandoned reset; e2e/psql.ts, e2e/no-browser-rows.ts and the row that stands
 // one up, e2e/reset.e2e.ts, point here.
 //
+// The deletes check foreign keys one row at a time: each row the graph_nodes delete takes is
+// looked up in document_blocks, block_refs and comments, one query per row and key. A session
+// plans such a query and, from its sixth run, keeps one generic plan for it until something
+// invalidates that plan, such as an ANALYZE of the table the query reads. A worker's psql is one
+// session for the whole run, so the plan it keeps was made at an earlier reset, when those tables
+// held a few rows and a sequential scan was the cheaper plan. The reset after the largest copy
+// (e2e/issue-page-n-header.e2e.ts, 45,738 blocks) then reads all of document_blocks once for each
+// of the copy's nodes, unless autovacuum has analyzed the table since the copy was written. So the
+// block first discards the plans the session keeps (DISCARD PLANS), and each check is planned
+// again for the tables as the reset finds them.
+//
 // The block keeps a record of itself, which nothing but the shard record reads back
 // (.github/scripts/dispatch-browser-shard-record.sh). Each phase ends with a line of its own,
 // `reset: <phase> …`, with the phase's time, and the first names how many rows each table it
@@ -248,6 +259,9 @@ async function resetDatabaseOnce(): Promise<void> {
         END;
         -- No wait of this block has a bound of its own, whatever the session set.
         PERFORM set_config('lock_timeout', '0', true);
+        -- The foreign-key checks below are planned for the tables as they are now, not run on a
+        -- plan an earlier reset left in this session (the comment above this function).
+        EXECUTE 'DISCARD PLANS';
         BEGIN
           EXECUTE 'LOAD ''auto_explain''';
           PERFORM set_config('auto_explain.log_min_duration', '${slowStatementMs}', true);
