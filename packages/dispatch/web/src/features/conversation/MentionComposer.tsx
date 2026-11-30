@@ -36,6 +36,7 @@ import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
+import { useMountedRef } from "../../hooks/useMountedRef";
 import {
   borderDefault,
   borderStrong,
@@ -1126,13 +1127,7 @@ export function MentionComposer({
   /** Whether this composer is still on the page: a hold that answers once it has gone clears
    *  nothing and calls nothing, as a send that lands once its composer has gone does not
    *  (`useComposerSend`). */
-  const mounted = useRef(false);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
+  const mounted = useMountedRef();
   /** A send the server took, while this composer is mounted: the store has refreshed what it
    *  wrote. The draft is the composer's own, so it clears to what the channel it addresses now
    *  seeds. The issue page's line stays where it is, and its host moves the focus to what was

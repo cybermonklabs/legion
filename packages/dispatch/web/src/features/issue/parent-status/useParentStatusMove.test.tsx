@@ -7,13 +7,13 @@ import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
+import { expectKeptInPendingChanges, renderBesideShell } from "../../../__tests__/beside-shell";
 import { realClock, settle, tick } from "../../../__tests__/fake-clock";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { answerRequests } from "../../../__tests__/network";
 import { ApiError } from "../../../api/client";
 import type { IssueDetails, StatusChangeAnswer } from "../../../api/types";
 import { KeymapProvider } from "../../shell/KeymapProvider";
-import { PendingWritesIndicator } from "../../writes/PendingWritesIndicator";
 import { refusedNote } from "../../writes/useKeyedWrite";
 import { ParentStatusDialog } from "./ParentStatusDialog";
 import {
@@ -68,17 +68,10 @@ function renderSurface({ shell = false }: { readonly shell?: boolean } = {}) {
     );
   }
   // The dialog's Escape is a binding of the page's keymap, which `KeymapProvider` listens for.
-  const page = (drawn: boolean) => (
-    <MemoryRouter initialEntries={["/issues/ACME-4"]}>
-      <QueryClientProvider client={client}>
-        <KeymapProvider>
-          {drawn ? <Surface /> : null}
-          {shell ? <PendingWritesIndicator /> : null}
-        </KeymapProvider>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  const view = render(page(true));
+  const { leave, view } = renderBesideShell(<Surface />, client, {
+    initialEntries: ["/issues/ACME-4"],
+    shell,
+  });
   const hook = (): ParentStatusMove => {
     if (current === undefined) throw new Error("the surface has not rendered");
     return current;
@@ -98,7 +91,6 @@ function renderSurface({ shell = false }: { readonly shell?: boolean } = {}) {
       if (navigateTo === undefined) throw new Error("the surface has not rendered");
       void navigateTo(to);
     });
-  const leave = () => view.rerender(page(false));
   return { client, hook, leave, navigate, start, unmount: view.unmount };
 }
 
@@ -787,7 +779,7 @@ test("writing: a chosen write refused once the question closed and the surface h
     const { ended } = await surface.start(closeAcme4());
     await user.click(choice("Move them with it"));
     await user.keyboard("{Escape}");
-    expect(await ended).toEqual({ kind: "writing", landed: expect.any(Promise) });
+    expect(await ended).toEqual({ kind: "writing", landing: expect.any(Promise) });
     surface.leave();
     expect(screen.queryByRole("status", { name: "Pending status" })).toBeNull();
 
@@ -795,21 +787,16 @@ test("writing: a chosen write refused once the question closed and the surface h
       write.reject(refusal);
       await settle();
     });
-    const pending = await screen.findByRole("region", { name: "Pending changes" });
     await waitFor(() =>
-      expect(pending, "the refusal is shown nowhere").toHaveTextContent(
-        `Not saved: ACME-4 set to Done — ${refusal.message}`
-      )
+      expectKeptInPendingChanges(`Not saved: ACME-4 set to Done — ${refusal.message}`)
     );
-    expect(within(pending).getByRole("button", { name: "Retry" })).toBeEnabled();
-    expect(within(pending).getByRole("button", { name: "Discard" })).toBeEnabled();
   } finally {
     surface.unmount();
   }
 });
 
 // INFRA-5613 R1: the question closed while its chosen write was out, so the move ended as
-// `writing`, and the write goes on. The end hands on what that write comes to (`landed`), so the
+// `writing`, and the write goes on. The end hands on what that write comes to (`landing`), so the
 // surface can still do what the change was for once it lands, as a board places its card:
 // Dispatch's answer where it lands, nothing where it is refused, and never a rejection.
 const answerOfTheWrite = fixtureAnswer("changed");
@@ -822,7 +809,7 @@ const closedOnWrites: readonly (readonly [
   ["nothing once it is refused", refuse(fixtureRefusal("browser-only")), undefined],
 ];
 for (const [name, answer, expected] of closedOnWrites) {
-  test(`writing: a chosen write the question closed on settles the end's landed with ${name}`, async () => {
+  test(`writing: a chosen write the question closed on settles the end's landing with ${name}`, async () => {
     const held = Promise.withResolvers<void>();
     answerBy({
       "dry run of done with no option": refuse(fixtureRefusal("conflict")),
@@ -842,17 +829,17 @@ for (const [name, answer, expected] of closedOnWrites) {
       const end = await ended;
       if (end.kind !== "writing") throw new Error(`the move ended as ${end.kind}, not writing`);
       let settled = false;
-      const landed = end.landed.finally(() => {
+      const landing = end.landing.finally(() => {
         settled = true;
       });
       await act(() => settle());
-      expect(settled, "landed settled while the write was out").toBe(false);
+      expect(settled, "landing settled while the write was out").toBe(false);
 
       await act(async () => {
         held.resolve();
         await settle();
       });
-      expect(await landed).toEqual(expected);
+      expect(await landing).toEqual(expected);
     } finally {
       surface.unmount();
     }

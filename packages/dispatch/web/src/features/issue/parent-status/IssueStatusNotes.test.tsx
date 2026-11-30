@@ -99,7 +99,7 @@ for (const [name, close] of closeWays) {
       await user.click(choice("Move them with it"));
       await waitFor(() => expect(choice("Saving…")).toBeDisabled());
       await close(user);
-      expect(await ended).toEqual({ kind: "writing", landed: expect.any(Promise) });
+      expect(await ended).toEqual({ kind: "writing", landing: expect.any(Promise) });
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     } finally {
       surface.unmount();
@@ -123,7 +123,7 @@ test("writing: a chosen write stopped after the question closed shows the stoppe
     const { ended } = await surface.start(closeAcme4());
     await user.click(choice("Move them with it"));
     await user.keyboard("{Escape}");
-    expect(await ended).toEqual({ kind: "writing", landed: expect.any(Promise) });
+    expect(await ended).toEqual({ kind: "writing", landing: expect.any(Promise) });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
     await act(async () => {
@@ -164,7 +164,7 @@ test("writing: a PARENT_STATUS_CONFLICT of a later step after the question close
     const { ended } = await surface.start(closeAcme4());
     await user.click(choice("Move them with it"));
     await user.click(choice("Keep as it is"));
-    expect(await ended).toEqual({ kind: "writing", landed: expect.any(Promise) });
+    expect(await ended).toEqual({ kind: "writing", landing: expect.any(Promise) });
 
     await act(async () => {
       write.reject(conflict);
@@ -204,7 +204,7 @@ test("writing: a landing after the question closed still lands without disturbin
     const { ended } = await surface.start(closeAcme4());
     await user.click(choice("Move them with it"));
     await user.keyboard("{Escape}");
-    expect(await ended).toEqual({ kind: "writing", landed: expect.any(Promise) });
+    expect(await ended).toEqual({ kind: "writing", landing: expect.any(Promise) });
 
     // A second question opens while the first chosen write is still out.
     await surface.start({ key: "ACME-4", patch: mock(() => {}), related: true, status: "backlog" });
@@ -244,7 +244,7 @@ test("writing: unmounting while a chosen write is out ends the move as writing a
     const { ended } = await surface.start(closeAcme4());
     await user.click(choice("Move them with it"));
     surface.unmount();
-    expect(await ended).toEqual({ kind: "writing", landed: expect.any(Promise) });
+    expect(await ended).toEqual({ kind: "writing", landing: expect.any(Promise) });
 
     await act(async () => {
       write.resolve(answer);

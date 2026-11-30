@@ -1,9 +1,10 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type QueryClient, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useState } from "react";
 
 import { ApiError, issuePatchRequest } from "../../api/client";
-import { boardMoveMutationKey } from "../../api/queries";
+import { boardMoveMutationKey, projectIssuesQuery } from "../../api/queries";
 import type { Issue, IssueSummary, StatusChangeAnswer, UpdateIssueInput } from "../../api/types";
+import { useMountedRef } from "../../hooks/useMountedRef";
 import {
   cardHasParentOrOpenChild,
   isParentStatusConflict,
@@ -35,6 +36,21 @@ type MovePlan = (
 
 /** One PATCH of a move, made by a keyed write of the board's. */
 type MoveWrite = (variables: BoardMoveVariables) => Promise<Issue | null>;
+
+const newestPlans = new WeakMap<QueryClient, Map<string, MovePlan>>();
+
+/** The plan of each card's newest move, by its issue key, that lives with `client`: one record
+ *  per app, as there is one client, so a board left and opened again reads the moves the board
+ *  before it made (`placeOnceChanged`). Each call of `moveCard` and `moveCardToLane` makes a plan
+ *  of its own, and `commit` records it. */
+function newestPlansOf(client: QueryClient): Map<string, MovePlan> {
+  let plans = newestPlans.get(client);
+  if (plans === undefined) {
+    plans = new Map();
+    newestPlans.set(client, plans);
+  }
+  return plans;
+}
 
 /** Told each time a move places its card: in the call itself, before its PATCH goes out, for a
  *  card the board knows no parent or open child of (`cardHasParentOrOpenChild`), and at once for
@@ -105,11 +121,12 @@ function withStatusChange(
  * (`writing`) before the card is placed, so later drops and list reads do not wait on it. The
  * write goes on: once it lands, the card is placed as a choice that lands with the question open
  * places it, from the list as it reads then and in turn with the board's other moves, but with
- * its caller not told (`placeOnceChanged`); a refusal or stop is shown in `error` until the next
- * move, or by the shell's Pending changes once the board has gone. A move of a card the board
- * knew no parent or open child of that Dispatch refuses under the rule asks the same question, at
- * once: the read of the list its refusal starts goes on beside it (`commit`). A move tells its
- * caller each time it places the card (`OnPlaced`).
+ * its caller not told and `error` left as the board's other moves left it, and only where no
+ * later move of that card was made (`placeOnceChanged`); a refusal or stop is shown in `error`
+ * until the next move, or by the shell's Pending changes once the board has gone. A move of a
+ * card the board knew no parent or open child of that Dispatch refuses under the rule asks the
+ * same question, at once: the read of the list its refusal starts goes on beside it (`commit`). A
+ * move tells its caller each time it places the card (`OnPlaced`).
  *
  * With filters active, `labels` names the query the board actually renders (the same key the
  * List shares), so the optimistic write, rollback and refetch hit the list on screen; a
@@ -149,13 +166,7 @@ export function useBoardMoves(
   const { ask, move } = parentStatus;
   /** Whether the board is still drawn, as a move's refusal reads it: the reader may leave the
    *  board while a move is out, and the move goes on past that. */
-  const mounted = useRef(false);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
+  const mounted = useMountedRef();
   // While the board is drawn it says why a move was refused, over the card it rolled back, so its
   // writes are inline then: the shell's indicator carries one only while it is out. One refused
   // once the board has gone - a move still out as the reader left, or the place of a chosen change
@@ -200,13 +211,16 @@ export function useBoardMoves(
   );
   /** Places the move `plan` makes of the list as it reads now, tells `onPlaced`, and sends its
    *  change through `send`; on a refusal puts the list back and says why - but for the rule's
-   *  refusal, which the question that follows says. Answers whether it landed, and the refusal. */
+   *  refusal, which the question that follows says. Its landing clears `error`, but for a `late`
+   *  place (`placeOnceChanged`), which is no move of the reader's: that leaves what `error` says
+   *  of another move. Answers whether it landed, and the refusal. */
   const place = useCallback(
     async (
       key: string,
       plan: MovePlan,
       send: MoveWrite,
-      onPlaced?: OnPlaced
+      onPlaced?: OnPlaced,
+      late = false
     ): Promise<{ landed: boolean; refusal?: unknown }> => {
       const previous = queryClient.getQueryData<IssueSummary[]>(queryKey);
       const moved = previous === undefined ? undefined : plan(previous);
@@ -220,7 +234,7 @@ export function useBoardMoves(
       onPlaced?.();
       try {
         await send({ input: moved.input, key });
-        setError(undefined);
+        if (!late) setError(undefined);
         return { landed: true };
       } catch (cause) {
         queryClient.setQueryData(queryKey, previous);
@@ -237,14 +251,15 @@ export function useBoardMoves(
    *  where it is drawn, and `onPlaced` reads the cell with every issue the change moved. Waiting
    *  for that read instead would leave those issues in their old cells until it lands, and place
    *  the card among neighbours that lack them. Its refusal leaves the status as Dispatch changed
-   *  it. The PATCH goes through `send` (`placeOnceChanged` says which). No read here is awaited:
-   *  inside the check the list waits for the check, and outside it nothing waits for this. */
+   *  it. A `late` place (`placeOnceChanged`) goes through the board's scope (`patchMove`), and
+   *  one inside the check through `placedMove`. No read here is awaited: inside the check the list
+   *  waits for the check, and outside it nothing waits for this. */
   const placeAfterChange = useCallback(
     async (
       key: string,
       plan: MovePlan,
       answer: StatusChangeAnswer | null,
-      send: MoveWrite,
+      late: boolean,
       onPlaced?: OnPlaced
     ) => {
       const { landed } = await place(
@@ -255,12 +270,13 @@ export function useBoardMoves(
           const { status: _status, ...input } = moved.input;
           return { ...moved, input };
         },
-        send,
-        onPlaced
+        late ? patchMove : placedMove,
+        onPlaced,
+        late
       );
       void refetch(landed);
     },
-    [place, refetch]
+    [patchMove, place, placedMove, refetch]
   );
   /** The card's place once the question of its move ended with the chosen status change landed.
    *  Where it landed with the question open (`changed`), the place goes inside the check, which
@@ -269,20 +285,35 @@ export function useBoardMoves(
    *  write the reader left: the place goes once the change lands, and none where it was refused
    *  or stopped (`error` says why, or Pending changes once the board has gone). Made outside the
    *  check, that place goes through the board's scope (`patchMove`), in turn with the board's
-   *  other moves, from the list as it reads at the landing, so a drop made meanwhile is kept. It
-   *  tells no `onPlaced`: the move's press ended as its question closed, and a press that has
-   *  ended moves no focus (`focus-place.ts`). */
+   *  other moves, from the list as it reads at the landing, so a drop made meanwhile is kept. A
+   *  later move of the same card waits on the issue's line behind the change and goes before this
+   *  place, which would overwrite it, so where the card has been moved since - on this board, or
+   *  on one opened after the reader left it (`newestPlansOf`) - nothing is placed. A list that has
+   *  left the cache - no board has drawn it for TanStack's `gcTime`, as once the reader has left
+   *  the board - is read first; a read that fails places nothing, and the card keeps the place the
+   *  change gave it.
+   *  The late place is no move of the reader's: it tells no `onPlaced`, since the move's press
+   *  ended as its question closed and a press that has ended moves no focus (`focus-place.ts`),
+   *  and its landing leaves `error` as it stands (`place`). */
   const placeOnceChanged = useCallback(
     async (end: StatusMoveEnd, key: string, plan: MovePlan, onPlaced?: OnPlaced) => {
       if (end.kind === "changed") {
-        await placeAfterChange(key, plan, end.answer, placedMove, onPlaced);
+        await placeAfterChange(key, plan, end.answer, false, onPlaced);
       } else if (end.kind === "writing") {
-        void end.landed.then(async (answer) => {
-          if (answer !== undefined) await placeAfterChange(key, plan, answer, patchMove);
+        void end.landing.then(async (answer) => {
+          if (answer === undefined || newestPlansOf(queryClient).get(key) !== plan) return;
+          if (queryClient.getQueryData(queryKey) === undefined) {
+            try {
+              await queryClient.ensureQueryData(projectIssuesQuery(project, labels));
+            } catch {
+              return;
+            }
+          }
+          await placeAfterChange(key, plan, answer, true);
         });
       }
     },
-    [patchMove, placeAfterChange, placedMove]
+    [labels, placeAfterChange, project, queryClient, queryKey]
   );
   /** The question for a move Dispatch refused under the rule, and the card's place once a
    *  choice landed. */
@@ -321,9 +352,11 @@ export function useBoardMoves(
    *  it, else optimistic write, PATCH, rollback-and-refetch on failure, refetch on success - the
    *  one tail `moveCard` and `moveCardToLane` share - and the question at once where the rule
    *  refused the PATCH all the same. Each path tells `onPlaced` once the card is placed, but for a
-   *  card placed after its question closed (`placeOnceChanged`). */
+   *  card placed after its question closed (`placeOnceChanged`). `plan` is the card's newest move
+   *  from the call on (`newestPlansOf`). */
   const commit = useCallback(
     async (key: string, plan: MovePlan, onPlaced?: OnPlaced) => {
+      newestPlansOf(queryClient).set(key, plan);
       const previous = queryClient.getQueryData<IssueSummary[]>(queryKey);
       const moved = previous === undefined ? undefined : plan(previous);
       if (moved === undefined) {

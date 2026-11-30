@@ -1,6 +1,6 @@
 import { dispatchWritingBox, ISSUE_TITLE_MAX } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { ApiError, api, type WriteBounds } from "../../api/client";
@@ -8,6 +8,7 @@ import { projectsQuery } from "../../api/queries";
 import type { CreateIssueInput, Issue } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import { useMountedRef } from "../../hooks/useMountedRef";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   backdrop50,
@@ -95,13 +96,7 @@ export function CreateIssueDialog({
   const submitGuard = useSubmitGuard();
   /** Whether the dialog is still drawn, as a create's settling reads it: the host unmounts it on
    *  close, and a create that is out goes on past that. */
-  const shown = useRef(false);
-  useEffect(() => {
-    shown.current = true;
-    return () => {
-      shown.current = false;
-    };
-  }, []);
+  const shown = useMountedRef();
   // The dialog shows a refusal itself, beside the draft it was refused over, while it is drawn;
   // one that comes once it has gone is the shell's Pending changes' (the dialog's doc says why).
   const mutation = useKeyedWrite({

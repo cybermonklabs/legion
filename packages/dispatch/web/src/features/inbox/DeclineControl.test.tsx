@@ -1,12 +1,12 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { QueryClient, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: one row needs a write that passes maxLength.
-import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
 
+import { expectKeptInPendingChanges, renderBesideShell } from "../../__tests__/beside-shell";
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -16,9 +16,7 @@ import { inboxQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { Ask, AskRead, DispatchEvent, InboxRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { AskCard } from "./AskCard";
 import { issueAsk } from "./inbox-fixture";
 
@@ -156,7 +154,7 @@ function thread(ask: Ask): AskRead {
 /** The card under the application's key registry, since Escape reaches an open dialog through
  *  it (`KeymapProvider`, `useDialog`) and nothing else. With `shell`, the shell's Pending changes
  *  is drawn beside it, and `leave` takes the card away, as leaving its page does, with the shell
- *  still drawn. */
+ *  still drawn (`renderBesideShell`). */
 function renderCard(
   node: ReactNode,
   queryClient: QueryClient = new QueryClient({
@@ -164,19 +162,7 @@ function renderCard(
   }),
   { shell = false }: { readonly shell?: boolean } = {}
 ) {
-  const page = (drawn: boolean) => (
-    <MemoryRouter>
-      <QueryClientProvider client={queryClient}>
-        <KeymapProvider>
-          {drawn ? node : null}
-          {shell ? <PendingWritesIndicator /> : null}
-        </KeymapProvider>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  const view = render(page(true));
-  const leave = () => view.rerender(page(false));
-  return { leave, queryClient, view };
+  return { ...renderBesideShell(node, queryClient, { shell }), queryClient };
 }
 
 /** The sheet under the dialog, which a click anywhere on closes it. It is the dialog's own, not
@@ -526,14 +512,11 @@ test("a decline refused once its dialog closed and its card has gone stays in th
       );
       await settle();
     });
-    const pending = await page.findByRole("region", { name: "Pending changes" });
     await waitFor(() =>
-      expect(pending, "the refusal is shown nowhere").toHaveTextContent(
+      expectKeptInPendingChanges(
         "Not saved: Decline of “Which release path?” — This question is already closed."
       )
     );
-    expect(within(pending).getByRole("button", { name: "Retry" })).toBeEnabled();
-    expect(within(pending).getByRole("button", { name: "Discard" })).toBeEnabled();
   } finally {
     view.unmount();
   }

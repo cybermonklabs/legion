@@ -1,12 +1,13 @@
 import { DISPATCH_EVENT_BODY_MAX, dispatchWritingBox } from "@legion/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useId, useRef, useState } from "react";
 
 import { apiErrorMessage, type DeclineAskInput, type WriteBounds } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import type { Ask, AskRead } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import { useMountedRef } from "../../hooks/useMountedRef";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   backdrop40,
@@ -282,13 +283,7 @@ export function DeclineControl({
   const question = useQuestionLabel(ask);
   /** Whether the card is still drawn, as a decline's refusal reads it: the reader may leave the
    *  page while the decline is out, and the decline goes on past that. */
-  const mounted = useRef(false);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
+  const mounted = useMountedRef();
   // While the card is drawn it shows a refused decline itself - the dialog over the note it
   // keeps, or the card beside Decline to answer once the dialog is closed - so the write is
   // inline then: the shell's indicator carries it only while it is out. One refused once the card

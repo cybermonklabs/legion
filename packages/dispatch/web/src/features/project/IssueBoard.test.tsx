@@ -15,6 +15,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { expectKeptInPendingChanges, renderBesideShell } from "../../__tests__/beside-shell";
 import { installCountingStorage } from "../../__tests__/counting-storage";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -45,7 +46,6 @@ import { appKeymap } from "../shell/keymap";
 import { useDialog } from "../shell/useDialog";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { issueStatuses } from "./board-model";
 import { staleBoardMessage, useBoardMoves } from "./board-moves";
 import { IssueBoard } from "./IssueBoard";
@@ -412,17 +412,7 @@ test("board: a move refused while the board is drawn is said on the board alone,
   }
   // The board beside the shell's Pending changes, as the page draws them; without the board, the
   // shell is still drawn, as it is once the reader has left the board's page.
-  const page = (drawn: boolean) => (
-    <MemoryRouter>
-      <QueryClientProvider client={queryClient}>
-        <KeymapProvider>
-          {drawn ? <Board /> : null}
-          <PendingWritesIndicator />
-        </KeymapProvider>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  const view = render(page(true));
+  const { leave, view } = renderBesideShell(<Board />, queryClient, { shell: true });
   try {
     await act(() => moveToTodo());
     expect(screen.getByRole("alert")).toHaveTextContent("not your project");
@@ -437,19 +427,14 @@ test("board: a move refused while the board is drawn is said on the board alone,
       await settle();
     });
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(2));
-    view.rerender(page(false));
+    leave();
     await act(async () => {
       held.reject(new ApiError(403, { code: "FORBIDDEN", error: "not your project" }));
       await moved;
     });
-    // The store holds the refusal before the move's write answers it.
-    expect(
-      screen.queryByRole("region", { name: "Pending changes" })?.textContent ?? "",
-      "the refusal is shown nowhere"
-    ).toContain("Not saved: CORE-1 moved on the board — not your project");
-    const pending = screen.getByRole("region", { name: "Pending changes" });
-    expect(within(pending).getByRole("button", { name: "Retry" })).toBeEnabled();
-    expect(within(pending).getByRole("button", { name: "Discard" })).toBeEnabled();
+    // The write store keeps the refused row before the PATCH rejects, so Pending changes already
+    // shows it once `moved` has settled.
+    expectKeptInPendingChanges("Not saved: CORE-1 moved on the board — not your project");
   } finally {
     view.unmount();
     patchIssue.mockRestore();
@@ -3009,6 +2994,229 @@ test("board: writing - a lane drop whose chosen write lands after the question c
     expect(hook.result.current.error).toBeUndefined();
   } finally {
     hook.unmount();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
+
+// INFRA-5613 R1: the reader moves a card again after its question closed with the chosen change
+// out. That second move's PATCH waits on the issue's line behind the change, so a place of the
+// first drop made once the change lands would go after it and overwrite it: Dispatch would hold
+// the first drop's rank under the change's status. At 853ee01d the late place of the first drop
+// goes all the same, after the second move's.
+test("board: writing - a card moved again after its question closed with the change out takes no place of the first drop once that change lands", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryKey = ["issues", "project", "CORE"] as const;
+  queryClient.setQueryData(queryKey, parentIssues);
+  const write = Promise.withResolvers<StatusChangeAnswer>();
+  const statusChanges = answerTheQuestion(() => write.promise);
+  const second = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches()
+    .mockImplementationOnce(() => second.promise)
+    .mockResolvedValue(patched);
+  const hook = renderMoves(queryClient);
+  try {
+    let moved: Promise<void> = Promise.resolve();
+    await act(async () => {
+      moved = hook.result.current.moveCard("CORE-1", "in_progress", 1);
+      await settle();
+    });
+    await act(async () => {
+      hook.result.current.question?.choose("include_children");
+      await settle();
+    });
+    await act(async () => {
+      hook.result.current.question?.close();
+      await moved;
+    });
+    // The reader moves CORE-1 again, below Bravo in Todo.
+    let again: Promise<void> = Promise.resolve();
+    await act(async () => {
+      again = hook.result.current.moveCard("CORE-1", "todo", 1);
+      await settle();
+    });
+
+    await act(async () => {
+      write.resolve(fixtureAnswer("changed"));
+      await settle();
+    });
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      second.resolve(patched);
+      await again;
+    });
+    await waitFor(() => expect(boardMovesPending(queryClient)).toBe(0));
+    expect(patchIssue.mock.calls, "a place of the first drop went after the second move's").toEqual(
+      [["CORE-1", { rank: { after: "CORE-2" } }, keyedAttempt]]
+    );
+  } finally {
+    hook.unmount();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
+
+// INFRA-5613 R1: the same, across two boards. The reader closes the question with the change out,
+// leaves the board, opens it again and moves the card there before the change lands. The second
+// board's move goes first, so a place of the first drop from the board the reader left would
+// overwrite it. With each board's own record of its newest moves, the board left behind never sees
+// the newer move and sends that place all the same.
+test("board: writing - a card moved again on a board opened after the reader left the first takes no place of the first drop once that change lands", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryKey = ["issues", "project", "CORE"] as const;
+  queryClient.setQueryData(queryKey, parentIssues);
+  const write = Promise.withResolvers<StatusChangeAnswer>();
+  const statusChanges = answerTheQuestion(() => write.promise);
+  const second = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches()
+    .mockImplementationOnce(() => second.promise)
+    .mockResolvedValue(patched);
+  const first = renderMoves(queryClient);
+  let leaveReopened = () => {};
+  try {
+    let moved: Promise<void> = Promise.resolve();
+    await act(async () => {
+      moved = first.result.current.moveCard("CORE-1", "in_progress", 1);
+      await settle();
+    });
+    await act(async () => {
+      first.result.current.question?.choose("include_children");
+      await settle();
+    });
+    await act(async () => {
+      first.result.current.question?.close();
+      await moved;
+    });
+    // The reader leaves the board, opens it again, and moves CORE-1 below Bravo in Todo there.
+    first.unmount();
+    const reopened = renderMoves(queryClient);
+    leaveReopened = reopened.unmount;
+    let movedAgain: Promise<void> = Promise.resolve();
+    await act(async () => {
+      movedAgain = reopened.result.current.moveCard("CORE-1", "todo", 1);
+      await settle();
+    });
+
+    await act(async () => {
+      write.resolve(fixtureAnswer("changed"));
+      await settle();
+    });
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      second.resolve(patched);
+      await movedAgain;
+    });
+    await waitFor(() => expect(boardMovesPending(queryClient)).toBe(0));
+    expect(
+      patchIssue.mock.calls,
+      "the board left behind placed the first drop over the newer move"
+    ).toEqual([["CORE-1", { rank: { after: "CORE-2" } }, keyedAttempt]]);
+  } finally {
+    first.unmount();
+    leaveReopened();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
+
+// INFRA-5613 R1: the board says why a move was refused until the reader's next move. A card's place
+// sent once its chosen change lands after its question closed is no move of the reader's, so its
+// landing leaves the refusal of another card's move on the board's line. At 853ee01d that landing
+// clears the line.
+test("board: writing - a place that lands once its question closed leaves the refusal of another card's move on the board's line", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryKey = ["issues", "project", "CORE"] as const;
+  queryClient.setQueryData(queryKey, parentIssues);
+  const write = Promise.withResolvers<StatusChangeAnswer>();
+  const statusChanges = answerTheQuestion(() => write.promise);
+  const patchIssue = answerIssuePatches()
+    .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "not your project" }))
+    .mockResolvedValue(patched);
+  const hook = renderMoves(queryClient);
+  try {
+    let moved: Promise<void> = Promise.resolve();
+    await act(async () => {
+      moved = hook.result.current.moveCard("CORE-1", "in_progress", 1);
+      await settle();
+    });
+    await act(async () => {
+      hook.result.current.question?.choose("include_children");
+      await settle();
+    });
+    await act(async () => {
+      hook.result.current.question?.close();
+      await moved;
+    });
+    // The reader moves Bravo, and Dispatch refuses it.
+    await act(() => hook.result.current.moveCard("CORE-2", "todo", 0));
+    expect(hook.result.current.error).toBe("not your project");
+
+    await act(async () => {
+      write.resolve(fixtureAnswer("changed"));
+      await settle();
+    });
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(boardMovesPending(queryClient)).toBe(0));
+    await act(() => settle());
+    expect(patchIssue.mock.calls[1]).toEqual([
+      "CORE-1",
+      { rank: { after: "CORE-3" } },
+      keyedAttempt,
+    ]);
+    expect(hook.result.current.error, "the late place cleared Bravo's refusal").toBe(
+      "not your project"
+    );
+  } finally {
+    hook.unmount();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
+
+// INFRA-5613 R1: once the reader has left the board, nothing draws its list, and TanStack drops it
+// from the cache after its `gcTime`. A chosen change that lands after that still places the card,
+// from a read of the list. At 853ee01d the place finds no list and sends nothing.
+test("board: writing - a chosen write that lands once the board has gone and its list has left the cache reads the list, then sends the card's place PATCH", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryKey = ["issues", "project", "CORE"] as const;
+  queryClient.setQueryData(queryKey, parentIssues);
+  const write = Promise.withResolvers<StatusChangeAnswer>();
+  const statusChanges = answerTheQuestion(() => write.promise);
+  const patchIssue = answerIssuePatches().mockResolvedValue(patched);
+  const listIssues = spyOn(api, "listIssues").mockResolvedValue(parentIssues);
+  const hook = renderMoves(queryClient);
+  try {
+    let moved: Promise<void> = Promise.resolve();
+    await act(async () => {
+      moved = hook.result.current.moveCard("CORE-1", "in_progress", 1);
+      await settle();
+    });
+    await act(async () => {
+      hook.result.current.question?.choose("include_children");
+      await settle();
+    });
+    await act(async () => {
+      hook.result.current.question?.close();
+      await moved;
+    });
+    hook.unmount();
+    queryClient.removeQueries({ queryKey, exact: true });
+
+    await act(async () => {
+      write.resolve(fixtureAnswer("changed"));
+      await settle();
+    });
+    await waitFor(() =>
+      expect(patchIssue, "no place went for the list that had left the cache").toHaveBeenCalledWith(
+        "CORE-1",
+        { rank: { after: "CORE-3" } },
+        keyedAttempt
+      )
+    );
+    expect(listIssues).toHaveBeenCalledWith({ project: "CORE" });
+  } finally {
+    hook.unmount();
+    listIssues.mockRestore();
     patchIssue.mockRestore();
     statusChanges.mockRestore();
   }

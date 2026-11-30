@@ -3,6 +3,7 @@ import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { useNavigationType } from "react-router-dom";
 
 import { whoAmIQuery } from "../../api/queries";
+import { useMountedRef } from "../../hooks/useMountedRef";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -312,13 +313,7 @@ export function useHistoryLanding({
   // (`history-entries.tsx`). React runs a mount's effects a second time under StrictMode, their
   // cleanups between, within the same task, so whether the history went is read a microtask on
   // (`onPage`).
-  const onPage = useRef(false);
-  useEffect(() => {
-    onPage.current = true;
-    return () => {
-      onPage.current = false;
-    };
-  }, []);
+  const onPage = useMountedRef();
   useEffect(() => {
     if (landing === undefined || endsAtMount || endLanding === undefined) return;
     const late = window.setTimeout(endLanding, LANDING_WAIT_MS);
@@ -328,5 +323,5 @@ export function useHistoryLanding({
         if (!onPage.current) endLanding();
       });
     };
-  }, [endLanding, endsAtMount, landing]);
+  }, [endLanding, endsAtMount, landing, onPage]);
 }

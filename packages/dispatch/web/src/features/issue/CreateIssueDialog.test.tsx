@@ -1,12 +1,13 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the dialog form's own submit, which user-event has no form for
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { expectKeptInPendingChanges } from "../../__tests__/beside-shell";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -354,13 +355,10 @@ test("a create stopped after its dialog closed stays in the shell's pending writ
     expect(screen.queryByRole("dialog")).toBeNull();
 
     await stopTheLateWrite(view.queryClient);
-    const pending = screen.getByRole("region", { name: "Pending changes" });
-    expect(pending).toHaveTextContent(
+    const pending = expectKeptInPendingChanges(
       "Not saved: New issue “Closed over” — Dispatch has not confirmed it."
     );
     expect(pending).toHaveTextContent(SAME_KEY_RETRY_WORDS.before);
-    expect(within(pending).getByRole("button", { name: "Retry" })).toBeEnabled();
-    expect(within(pending).getByRole("button", { name: "Discard" })).toBeEnabled();
     expect(screen.queryByRole("dialog")).toBeNull();
   } finally {
     realClock();
@@ -387,14 +385,9 @@ test("a create refused after its dialog closed stays in the shell's pending writ
         new ApiError(409, { code: "PROJECT_LOCKED", error: "the project is being moved" })
       );
     });
-    const pending = await screen.findByRole("region", { name: "Pending changes" });
     await waitFor(() =>
-      expect(pending).toHaveTextContent(
-        "Not saved: New issue “Closed over” — the project is being moved"
-      )
+      expectKeptInPendingChanges("Not saved: New issue “Closed over” — the project is being moved")
     );
-    expect(within(pending).getByRole("button", { name: "Retry" })).toBeEnabled();
-    expect(within(pending).getByRole("button", { name: "Discard" })).toBeEnabled();
     expect(screen.getByTestId("current-route").textContent).toBe("/");
     expect(attempts).toBe(1);
   } finally {
