@@ -638,7 +638,7 @@ function headingAtPlace(
   // The line at the place, then each line before it, nearest first. One read of each box's style
   // for them all (`inSightNow`).
   const clips = new Map<Element, boolean>();
-  for (const line of [...lines.slice(at, at + 1), ...lines.slice(0, at).reverse()]) {
+  for (const line of lines.slice(0, at + 1).reverse()) {
     const controls = focusableIn(line);
     for (let spot = Math.min(index, controls.length - 1); spot >= 0; spot -= 1) {
       const control = controls[spot];

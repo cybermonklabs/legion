@@ -834,7 +834,8 @@ test("a page's own control the reader scrolled out of sight goes with a live upd
   try {
     const mark = screen.getByRole("button", { name: "Mark all read" });
     act(() => mark.focus());
-    // The page scrolled the row 2,000 px above the window's top edge.
+    // The page scrolled 2,000 px down, which left the row that far above the window's top edge.
+    window.scrollTo(0, 2_000);
     mark.getBoundingClientRect = () => new DOMRect(0, -2_000, 120, 44);
     act(() => {
       document.dispatchEvent(new Event("scroll"));
@@ -845,6 +846,7 @@ test("a page's own control the reader scrolled out of sight goes with a live upd
     expect(screen.getByRole("button", { name: "Blocked on you" })).not.toHaveFocus();
     expect(document.activeElement).toBe(document.body);
   } finally {
+    window.scrollTo(0, 0);
     view.unmount();
   }
 });

@@ -49,7 +49,9 @@ import { ROW_SELECTOR } from "./row-marker";
  * nearest edge and one wholly in sight not at all, as it lands and again once the commit it
  * landed in is done. A region's own stop takes the focus with no scroll (`focusOwnStop`). A loss
  * of a control the reader had scrolled out of their sight, read against what the reader could see
- * while the press was armed, scrolls nothing and focuses no control (`outOfSight`).
+ * while the press was armed - a scroll of the window or of a box around it took it out of sight
+ * after a read had found it in sight, where a move of the page's own draw with no scroll is none -
+ * scrolls nothing and focuses no control (`outOfSight`).
  */
 
 /** The form controls: the focus reaches one only while it is not `disabled` (`FOCUSABLE`), and a
@@ -294,11 +296,14 @@ function walkBackInRegion(element: Element, around: RegionPlace): void {
  * reader had scrolled out of their sight (`outOfSight`), read from the armed press's record: a
  * live update taking a control out of a row drawn beyond the view, or Mark all read going while
  * the reader is scrolled away, pulls neither a list nor the page back to the control at its
- * place. Nor does a going the reader did not cause (`causedByReader`): a loss is the reader's
- * only while a press that armed the hand-off is live (`armHandOff`), which is why the component
- * puts `armOnPress` on the same root as this handler, and any other loss leaves the focus on the
- * body with no scroll. Nor does a loss under a press on a row's mark while the selection bar's
- * own landing is owed (`yieldMarkPressTo`): that landing puts the mark at the place in the focus.
+ * place. An element the page's own draw moved out of sight with no scroll of the window or of a
+ * box around it is not one the reader scrolled away (`readSight`), so its going is handed on to a
+ * control in sight, else to the own stop. Nor does a going the reader did not cause
+ * (`causedByReader`): a loss is the reader's only while a press that armed the hand-off is live
+ * (`armHandOff`), which is why the component puts `armOnPress` on the same root as this handler,
+ * and any other loss leaves the focus on the body with no scroll. Nor does a loss under a press on
+ * a row's mark while the selection bar's own landing is owed (`yieldMarkPressTo`): that landing
+ * puts the mark at the place in the focus.
  * Such a loss is held back, not dropped: each later commit of the component reads it again while
  * the press that armed it is live (`causedByReader`), so where the bar owes nothing by then and
  * the focus is still on the body, the hand-off answers it as it answers any loss. The press's end
@@ -888,51 +893,79 @@ function clippingBoxes(element: Element, clips?: Map<Element, boolean>): Element
   return boxes;
 }
 
-/** The element the focus was last noted on while a press is armed, and whether the reader can
- *  still see it: read at every animation frame while the press is armed (`armPress`), against
- *  every box around it that clips it, which `boxes` keeps, while it is in the page and drawn. A
- *  hand-off reads it when it answers a loss of that element, which may have gone by then, so it
- *  holds what the last read before that saw (`outOfSight`). */
+/** The element the focus was last noted on while a press is armed, and whether the reader has
+ *  scrolled it out of their sight: read at every animation frame while the press is armed
+ *  (`armPress`), against every box around it that clips it, which `boxes` keeps, while it is in
+ *  the page and drawn. A hand-off reads it when it answers a loss of that element, which may have
+ *  gone by then, so it holds what the last read before that saw (`outOfSight`). */
 interface Sight {
   readonly boxes: readonly Element[];
   readonly element: HTMLElement;
+  /** The scroll positions of the window and of each box in `boxes` (`scrollPositions`) at the
+   *  last read that found the element in sight, else at the focus (`readSight`). */
+  scrolls: readonly number[];
+  /** Whether the last read found the element not scrolled out of the reader's sight. */
   seen: boolean;
   /** Whether a read since the element took the focus has found it in sight: the read at the
    *  focus itself, or one at a frame after it (`readSight`). */
   shown: boolean;
 }
 
-/** Reads again whether the reader can see `watched`'s element, against the boxes it keeps. One
- *  out of sight now is out of the reader's sight only once a read since it took the focus has
- *  found it in sight: until then no scroll took it from them. A control focused below the fold
- *  is one the engine is still to scroll into view - WebKit does so a frame after the focus - and
- *  a scroll the page makes first can leave it there. Measured in WebKit at 390x664: the Inbox's
- *  list keeping its rows in place (`ViewportAnchor`) scrolled the page 203 px before the engine's
- *  own scroll, which had not come by the Enter on the thread's Dismiss just focused, and that
- *  press's loss was read as one the reader had scrolled out of sight, and left on the body. */
+/** The scroll positions of the window and of each of `boxes` now, each as left then top: what a
+ *  scroll moves and the page's own draw of its content does not. */
+function scrollPositions(boxes: readonly Element[]): number[] {
+  const positions = [window.scrollX, window.scrollY];
+  for (const box of boxes) positions.push(box.scrollLeft, box.scrollTop);
+  return positions;
+}
+
+/** Reads again whether the reader has scrolled `watched`'s element out of their sight, against
+ *  the boxes it keeps. One out of sight now is scrolled out of the reader's sight only where a
+ *  scroll took it out: a read since it took the focus has found it in sight, and the window's
+ *  scroll position, or that of a box in `boxes`, differs from what it was at the last read that
+ *  found it in sight (`scrolls`). Until a read has found it in sight no scroll took it from
+ *  them. A control focused below the fold is one the engine is still to scroll into view -
+ *  WebKit does so a frame after the focus - and a scroll the page makes first can leave it there.
+ *  Measured in WebKit at 390x664: the Inbox's list keeping its rows in place (`ViewportAnchor`)
+ *  scrolled the page 203 px before the engine's own scroll, which had not come by the Enter on
+ *  the thread's Dismiss just focused, and that press's loss was read as one the reader had
+ *  scrolled out of sight, and left on the body. Nor does a move of the page's own draw, with no
+ *  scroll, take it from them. At 390x664 the project List's Merge of an epic group drawn last
+ *  left the focus on the body in Chromium and WebKit: its draw moved the source's two issues under
+ *  the target's heading line and drew the source epic's own row under the source's line, which
+ *  took the source's focused Epic actions 153 px down, from 347..391 px to 500..544 px, below the
+ *  list's box, with the page's `scrollY` still 513 and the box's `scrollTop` still 20, and the
+ *  loss of those actions was read as one the reader had scrolled out of sight. */
 function readSight(watched: Sight): void {
-  const now = inSight(watched.element, watched.boxes);
-  watched.shown ||= now;
-  watched.seen = now || !watched.shown;
+  const scrolls = scrollPositions(watched.boxes);
+  if (inSight(watched.element, watched.boxes)) {
+    watched.scrolls = scrolls;
+    watched.shown = true;
+    watched.seen = true;
+    return;
+  }
+  watched.seen = !watched.shown || scrolls.every((at, index) => at === watched.scrolls[index]);
 }
 
 /** Whether the reader had scrolled `element` out of their sight, as the armed press last read it
- *  (`ArmedPress`'s `sight`): false for an element it has not noted, and with nothing armed. The
- *  two component hand-offs (`useFocusPlace`, `SelectionBar`) ask it before they move the focus,
- *  so neither pulls a list or the page back to a place the reader scrolled away from. A read at
- *  the loss would be wrong, since an element that has left the page has the viewport's top-left
- *  corner for its box, which counts as in sight. */
+ *  (`ArmedPress`'s `sight`): a scroll of the window or of a box that clips it took it out of
+ *  sight after a read had found it in sight (`readSight`), and an element the page's own draw
+ *  moved out of sight with no scroll is not one. False for an element it has not noted, and with
+ *  nothing armed. The two component hand-offs (`useFocusPlace`, `SelectionBar`) ask it before
+ *  they move the focus, so neither pulls a list or the page back to a place the reader scrolled
+ *  away from. A read at the loss would be wrong, since an element that has left the page has the
+ *  viewport's top-left corner for its box, which counts as in sight. */
 export function outOfSight(element: Element): boolean {
   const watched = armed?.sight ?? null;
   return watched?.element === element && !watched.seen;
 }
 
 /** Whether the reader had scrolled the element the armed press last noted the focus on out of
- *  their sight, as the press last read it (`ArmedPress`'s `sight`), whatever element that is:
- *  false with nothing armed or nothing noted. The selection bar asks it as it goes after a press
- *  on a control outside it that its press holds took the focus from it (`repeatTookFocusFrom`):
- *  the element that press focused can have left the page, and the focus with it, before the bar
- *  can read its own going (`SelectionBar`). */
+ *  their sight, by the same rule as `outOfSight`, as the press last read it (`ArmedPress`'s
+ *  `sight`), whatever element that is: false with nothing armed or nothing noted. The selection
+ *  bar asks it as it goes after a press on a control outside it that its press holds took the
+ *  focus from it (`repeatTookFocusFrom`): the element that press focused can have left the page,
+ *  and the focus with it, before the bar can read its own going (`SelectionBar`). */
 export function focusedOutOfSight(): boolean {
   const watched = armed?.sight ?? null;
   return watched !== null && !watched.seen;
@@ -1169,10 +1202,12 @@ let armed: ArmedPress | null = null;
  * on it (`SelectionBar`), whose hand-off counts Escape from a control inside it as the reader's.
  *
  * While armed, the press reads at every animation frame what the reader can see of the focused
- * element (`readSight`): an element never yet in sight is not counted as scrolled away, since
- * WebKit scrolls a focused control into view a frame after the focus. The read stops while that
- * element is not in the page and drawn, so what the last read before it went saw stands, and the
- * loop stops with the press.
+ * element (`readSight`): one out of sight counts as scrolled away only once a read has found it in
+ * sight and the window's scroll position, or that of a box that clips it, has moved since the last
+ * read that did. An element never yet in sight is not counted as scrolled away, since WebKit
+ * scrolls a focused control into view a frame after the focus, and neither is one the page's own
+ * draw moved out of sight with no scroll. The read stops while that element is not in the page
+ * and drawn, so what the last read before it went saw stands, and the loop stops with the press.
  */
 export function armHandOff(
   pressed: Element,
@@ -1308,10 +1343,17 @@ export function actionWriteBegins(press: WritePress): void {
 }
 
 /** A new record of what the reader can see of `element` (`Sight`), read now against every box
- *  around it that clips it (`clippingBoxes`): seen, and shown where any of it is in sight now. */
+ *  around it that clips it (`clippingBoxes`): seen, shown where any of it is in sight now, and
+ *  with the scroll positions of the window and of those boxes now (`scrollPositions`). */
 function sightOfFocused(element: HTMLElement): Sight {
   const boxes = clippingBoxes(element);
-  return { boxes, element, seen: true, shown: inSight(element, boxes) };
+  return {
+    boxes,
+    element,
+    scrolls: scrollPositions(boxes),
+    seen: true,
+    shown: inSight(element, boxes),
+  };
 }
 
 /** Arms a press on `control`, armed at `root` where a component's root armed it, with the `rows`

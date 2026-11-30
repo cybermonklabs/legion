@@ -8049,6 +8049,18 @@ test("a bulk action that takes the marked rows out of the project List's view ha
 // source's, to the column head, the nearest controls before the place. The source drawn last, with
 // the target's line before it: no line stands at the place, and at 75c2e232 the walk back reached
 // the controls of the last issue moved under the target first, the nearest before the place.
+// At 95febf16 the source drawn last failed at 390 alone, 3 of 3, the same in Chromium and WebKit:
+// the focus ended on the page's body. Builds Jobs infra-3135-m33-p09c-l66gj and
+// infra-3135-m33-p09d-wqwm8 logged why. Playwright's click scrolled the source's Epic actions into
+// view, the page's `scrollY` at 513 and the table's box's `scrollTop` at 20, and the press noted
+// them in sight at 347..391 px. The List's draw of the moves - the source's two issues under the
+// target's heading line, above the source's line, and the source epic's own row under the
+// source's line - then took them 153 px down, to 500..544 px, below the bottom of the table's box
+// (-8..392 px), with `scrollY` still 513 and `scrollTop` still 20; the press read that move as the
+// reader's scroll out of their sight, and the hand-off moved nothing. The rule: an element the
+// press watches counts as scrolled out of the reader's sight only where the window's scroll
+// position, or that of a box that clips it, differs from what it was at the last read that found
+// it in sight (`focus-place.ts`'s `readSight`), so a move of the page's own draw is handed on.
 // Its engines: a focused control taken away with a parent, for which WebKit fires no `focusout`:
 // the clause of the `webkit` project that names the page-own focus row (e2e/playwright.config.ts).
 test("an epic group's Merge hands the focus from its Epic actions to the Epic actions of the heading line now at their place once its line goes, or of the line before it where the group was drawn last, never the column head or the body, at 1440 and 390 @webkit", async ({
@@ -8125,14 +8137,17 @@ test("an epic group's Merge hands the focus from its Epic actions to the Epic ac
       for (const title of merge.drawn === "first"
         ? ["Table epic", "Other epic"]
         : ["Other epic", "Table epic"]) {
-        const epic = await createIssue({ project: key, title });
-        await patchIssue(epic.key, { labels: ["epic"] });
+        const epic = await createIssue({ labels: ["epic"], project: key, title });
         keys[title] = epic.key;
       }
       const source = keys["Table epic"] ?? "";
       const target = keys["Other epic"] ?? "";
-      for (let index = 0; index < merge.issues; index++) {
-        await createIssue({ parent: source, project: key, title: `Merged row ${index}` });
+      for (let batch = 0; batch < merge.issues; batch += 10) {
+        await Promise.all(
+          Array.from({ length: Math.min(10, merge.issues - batch) }, (_, offset) =>
+            createIssue({ parent: source, project: key, title: `Merged row ${batch + offset}` })
+          )
+        );
       }
       const sourceName = `${source} · Table epic`;
       const targetName = `${target} · Other epic`;

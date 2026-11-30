@@ -1804,8 +1804,9 @@ test("the armed press says whether a press on a control its write holds took the
       clickPress(startNext());
       read["a second press, which focused the held Start next"] = repeatTookFocusFrom(barLine);
       read["out of sight, the focused Start next in sight"] = focusedOutOfSight();
-      // The page scrolled past the row: its Start next stands above the window's top edge, which
-      // the press reads at its next frame.
+      // The page scrolled past the row: the window scrolled 400 px down, and its Start next stands
+      // above the window's top edge, which the press reads at its next frame.
+      window.scrollTo(0, 400);
       placeAt(startNext(), -400);
       await frameAndTasks();
       read["out of sight, the focused Start next scrolled above the window"] = focusedOutOfSight();
@@ -1827,6 +1828,7 @@ test("the armed press says whether a press on a control its write holds took the
       read["once the press has ended"] = repeatTookFocusFrom(barLine);
       read["out of sight, once the press has ended"] = focusedOutOfSight();
     } finally {
+      window.scrollTo(0, 0);
       view.unmount();
       host.remove();
     }
@@ -1846,6 +1848,55 @@ test("the armed press says whether a press on a control its write holds took the
     "once the press has ended": false,
     "out of sight, once the press has ended": false,
   });
+});
+
+/** Where the focus lands when the press's commit takes away a line's Two, which the press noted in
+ *  sight 100 px down the window, after the window had stood scrolled 900 px down and Two had then
+ *  gone 900 px down, below the window's bottom edge: moved there by the page's own draw, with the
+ *  window still at 900 px, or by the reader's scroll of the window back to its top. The press's
+ *  write is held through it, so the press reads what the reader can see of Two at each frame
+ *  (`readSight`). Three, the control drawn at Two's place once Two goes, stands in sight. */
+function takenAwayAfterMove(
+  move: "the page's own draw" | "a scroll of the window"
+): Promise<string | null> {
+  return inMain([], async (main) => {
+    const line = armedLineIn(main, { labels: LINE });
+    window.scrollTo(0, 900);
+    try {
+      placeAt(line.button("Two"), 100);
+      placeAt(line.button("Three"), 140);
+      clickPress(line.button("Two"));
+      const answered = holdHandOff();
+      await frameAndTasks();
+      if (move === "a scroll of the window") window.scrollTo(0, 0);
+      placeAt(line.button("Two"), 1_000);
+      // The press reads Two out of sight at its next frame.
+      await frameAndTasks();
+      line.redraw({ labels: ["One", "Three"] });
+      answered();
+      return landing();
+    } finally {
+      window.scrollTo(0, 0);
+      line.remove();
+    }
+  });
+}
+
+// A control the press noted in sight that the page's own draw then moves out of sight, with no
+// scroll of the window or of a box around it, is not one the reader scrolled away: the project
+// List's Merge of an epic group drawn last draws the merge's moves above the source's Epic actions,
+// which go 153 px down, below the list's box, with the page's `scrollY` and the box's `scrollTop`
+// unchanged. The commit that then takes the control away hands the focus on, to the control now
+// at its place, which is in sight, and not to the page's body.
+test("a control the page's own draw moved out of sight with no scroll is handed on to the control in sight at its place as its press's commit takes it away", async () => {
+  expect(await takenAwayAfterMove("the page's own draw")).toBe("Three");
+});
+
+// The same move made by the reader's scroll of the window is theirs: the control is one they
+// scrolled out of their sight (`outOfSight`), so its going moves nothing, and the focus stays on
+// the page, as it always did.
+test("a control a scroll of the window moved out of sight hands the focus to nothing as its press's commit takes it away", async () => {
+  expect(await takenAwayAfterMove("a scroll of the window")).toBe("the page");
 });
 
 // (du) Armed, and the press's commit takes away the line with its control - its container gone,

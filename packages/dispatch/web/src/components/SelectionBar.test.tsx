@@ -690,12 +690,17 @@ test("the bar going with a control the reader scrolled out of sight hands the fo
   const view = render(<MarkedList count={2} returnFocus={returnFocus} />);
   let answered: () => void = () => undefined;
   try {
+    // The bar's line of actions scrolls sideways (`overflow-x: auto`, `BAR_LINE`), which happy-dom,
+    // reading no style sheet, computes from the line's own style alone.
+    const line = screen.getByRole("button", { name: "Clear selection" })
+      .parentElement as HTMLElement;
+    line.style.overflowX = "auto";
     const clear = pressInBar("Clear selection");
     // The host holds the press through its write, as the Inbox and the List hold theirs.
     answered = holdHandOff();
-    // The line 300 px wide at the foot of the window, scrolled until Clear selection is 400 px
-    // past its left edge.
-    const line = clear.parentElement as HTMLElement;
+    // The line 300 px wide at the foot of the window, scrolled 400 px, until Clear selection is
+    // 400 px past its left edge.
+    line.scrollLeft = 400;
     line.getBoundingClientRect = () => new DOMRect(0, 700, 300, 44);
     clear.getBoundingClientRect = () => new DOMRect(-400, 704, 120, 36);
     act(() => {
@@ -1002,6 +1007,8 @@ async function takeOutOfEpic(
   } finally {
     view.unmount();
     disarm();
+    // A case may scroll the window: the next starts at its top.
+    window.scrollTo(0, 0);
   }
 }
 
@@ -1137,7 +1144,9 @@ test("a marked row's held Start next the reader clicked and then scrolled out of
       whileHeld: async (user, redraw) => {
         const start = startNextOf("CORE-2");
         await user.click(start);
-        // The page scrolled down past the row: its Start next stands above the window's top edge.
+        // The page scrolled down past the row: the window scrolled 400 px down, and the row's
+        // Start next stands above the window's top edge.
+        window.scrollTo(0, 400);
         start.getBoundingClientRect = () => new DOMRect(0, -400, 120, 32);
         // The armed press reads what the reader can see of the focused control at each frame.
         await act(nextFrame);
