@@ -15,8 +15,9 @@ import (
 
 // NotificationStreamMaxAge is how long the notification stream (bus.Stream) keeps a message: the
 // window internal/bus compiles into the stream as its MaxAge, contracts.DeliveryDuplicateWindow.
-// The Legion daemon gives up a failing message before the stream deletes it by this age, since the
-// held grant (WithinProjects) holds no call that reads the stream's configuration.
+// The Legion daemon gives up a failing message before the stream deletes it by this age, since
+// neither daemon grant (WithinProjects, DaemonOfProject) holds a call that reads the stream's
+// configuration.
 const NotificationStreamMaxAge = contracts.DeliveryDuplicateWindow
 
 // daemonConsumerPrefix begins the name of every consumer a Legion daemon opens on the notification
@@ -57,9 +58,10 @@ func (c DaemonConsumer) ProbeCreateSubject() string {
 }
 
 // DaemonConsumers is the one table of the durable consumers a Legion daemon opens on the
-// notification stream for project, in the order it opens them. The held grant (WithinProjects)
-// and the daemon's intake both read it, so the grant holds exactly the consumers the daemon opens.
-// Each has one filter, so a grant names it with its filter in the subject of its create:
+// notification stream for project, in the order it opens them. The daemon's grants
+// (WithinProjects, DaemonOfProject) and its intake read it, so each grant holds exactly the
+// consumers the daemon opens. Each has one filter, so a grant names it with its filter in the
+// subject of its create:
 //   - legion-go-<P>-dispatch: every issue's events (notifications.dispatch.issue.>), a Dispatch
 //     consumer;
 //   - legion-go-<P>-github: every repository's GitHub events (notifications.github.>), whose
@@ -88,16 +90,17 @@ func DaemonConsumers(project string) ([]DaemonConsumer, error) {
 
 // DaemonEarlierConsumers lists the project's retired durable consumers of the notification
 // stream by name. The daemon deletes each at every start (intake's deletePreviousConsumers)
-// and deletes no other consumer, and WithinProjects grants each delete by name, so a daemon held to
-// its projects deletes its own projects' and no other's. legion-go-<project>-dispatch-server is the
-// durable that earlier releases opened on Dispatch's server.started announcement. It is not in
-// DaemonConsumers' table.
+// and deletes no other consumer, and the daemon's grants (DaemonOfProject, WithinProjects) grant
+// each delete by name, so a daemon under either deletes its own projects' and no other's.
+// legion-go-<project>-dispatch-server is the durable that earlier releases opened on Dispatch's
+// server.started announcement. It is not in DaemonConsumers' table.
 //
 // A release that renames one of the table's consumers adds the old name here. The delete of each
 // name here, $JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.<name>, must be in the grant of the
 // daemon's NATS user before a release that lists the name reaches the daemon: otherwise NATS refuses
-// the delete at every start, and the consumer stays on the stream. No grant but the held one holds
-// it: the daemon/-/* answer and the sets a hub renders name no project, and the one entry that
+// the delete at every start, and the consumer stays on the stream. The hub's grant
+// (DaemonOfProject) and the held answer (WithinProjects) both grant it, each built from this list.
+// Daemon, the set an older hub renders, grants none: it names no project, and the one entry that
 // would cover every project's name would delete every consumer of the stream.
 func DaemonEarlierConsumers(project string) []string {
 	return []string{daemonConsumerPrefix + project + "-dispatch-server"}
@@ -105,14 +108,14 @@ func DaemonEarlierConsumers(project string) []string {
 
 // InboxPrefix is the reply prefix of the client whose credential names account: nats.go's own
 // prefix, "_INBOX.", then the account as one subject token (token). The Legion daemon sets it with
-// nats.CustomInboxPrefix when it connects with its service token, and the auth service's answers
-// for a daemon (WithinProjects, DaemonAnswer) subscribe InboxPrefix(account)+".>" in place of
-// _INBOX.>, so the daemon is delivered no other client's replies; both ends call this function
-// with the account the credential names. The _INBOX.> that the seed's static user and an earlier
-// auth service's answer subscribe still covers it. Distinct accounts give distinct prefixes. A
-// Kubernetes service account holds ':' and a Google address '@', so the token of each holds '_',
-// which no token of nats.go's own inboxes (a nuid of [0-9A-Za-z]) holds: no other client's
-// _INBOX.<nuid>.… is under a daemon's prefix.
+// nats.CustomInboxPrefix when it connects with its service token, and the auth service's answer
+// for a daemon (WithinProjects) subscribes InboxPrefix(account)+".>" in place of _INBOX.>, so the
+// daemon is delivered no other client's replies; both ends call this function with the account the
+// credential names. The _INBOX.> that a hub's static user for the daemon (DaemonOfProject, Daemon)
+// and an earlier auth service's answer subscribe still covers it. Distinct accounts give distinct
+// prefixes. A Kubernetes service account holds ':' and a Google address '@', so the token of each
+// holds '_', which no token of nats.go's own inboxes (a nuid of [0-9A-Za-z]) holds: no other
+// client's _INBOX.<nuid>.… is under a daemon's prefix.
 func InboxPrefix(account string) string {
 	return nats.InboxPrefix + token(account)
 }
@@ -176,7 +179,9 @@ const (
 //     consumers' infos and its probes' answers instead.
 //
 // The returned publish list also allows deletion of each project's obsolete durables
-// (DaemonEarlierConsumers), by name. It grants no other delete.
+// (DaemonEarlierConsumers), by name. It grants no other delete. One function builds it
+// (heldScope.publish), and DaemonOfProject calls it too, so the hub's grant for a project publishes
+// exactly what this answer for that project publishes.
 //
 // So every entry that can reach a subject in the private form, and every filter a create names
 // there, begins private.<P>. of one of projects. Refused, naming the entry: a KV bucket's call; a
@@ -186,22 +191,23 @@ const (
 // entry, since the held grant holds none and reaches only what its allow entries name, so no
 // private project is reached through a wider entry a deny narrows; and every entry not named
 // above, since an entry this function does not know is one it cannot vouch for. An empty account,
-// which names no reply prefix, is refused, and so is a project that is no project key
-// (DaemonConsumers). projects are read as a set: their order and a repeat change nothing.
+// which names no reply prefix, is refused before anything else, and so is a project that is no
+// project key (DaemonConsumers). projects are read as a set: their order and a repeat change
+// nothing.
 //
 // A grant that comes out with no publish or no subscribe entry is refused too, naming the
 // direction (OpenDirection): nats-server holds a user to nothing in a direction whose allow list
 // is empty. The daemon's grant held to no project keeps no publish entry, so it is refused rather
 // than answered as a grant that may publish to every subject.
 func WithinProjects(grant Permissions, projects []string, account string) (Permissions, error) {
+	if account == "" {
+		return Permissions{}, errors.New("natsgrant: the held grant's account is empty, and the account names its reply prefix (InboxPrefix)")
+	}
 	held, err := newHeldScope(projects, account)
 	if err != nil {
 		return Permissions{}, err
 	}
-	if deny := slices.Concat(grant.PublishDeny, grant.SubscribeDeny); len(deny) > 0 {
-		return Permissions{}, fmt.Errorf("natsgrant: grant deny entry %q cannot be held to projects: a held grant holds no deny entry", deny[0])
-	}
-	publish, err := held.entries(grant.Publish)
+	publish, err := held.publish(grant)
 	if err != nil {
 		return Permissions{}, err
 	}
@@ -211,28 +217,60 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 	}
 	narrowed := Permissions{Publish: publish, Subscribe: subscribe}
 	if direction, open := OpenDirection(narrowed); open {
-		return Permissions{}, fmt.Errorf("natsgrant: grant held to projects keeps no %s entry, and a NATS user with no %s allow list may %s to every subject", direction, direction, direction)
-	}
-	for _, project := range held.projects {
-		for _, name := range DaemonEarlierConsumers(project) {
-			narrowed.Publish = append(narrowed.Publish, consumerDelete+name)
-		}
+		return Permissions{}, heldToNothing(direction)
 	}
 	return narrowed, nil
 }
 
-// heldScope is what WithinProjects holds a grant to: the account that names the reply prefix, the
-// projects sorted with repeats taken out, and every consumer of their tables, project by project.
+// DaemonOfProject is the grant a hub renders for the static user of project's Legion daemon, which
+// connects with its seed: the publish list WithinProjects gives for project, built by the same
+// function (heldScope.publish) from Daemon's, and Daemon's subscriptions. It allows the info, the
+// create with the consumer's filter in its subject, the pull (CONSUMER.MSG.NEXT) and the
+// acknowledgements of each consumer of project's table (DaemonConsumers), the create of each of
+// that table's probes on its consumer's filter, and the delete of each of project's earlier names
+// (DaemonEarlierConsumers). It holds no stream info, no stored-message get and no consumer call
+// that reaches every consumer of the stream. It subscribes the role lanes' delivery exceptions in
+// the public form and _INBOX.>, which a daemon that connects with its seed subscribes
+// (natsauth.SubscribeRoleExceptions), since a hub of static users carries no private project;
+// _INBOX.> still receives every reply any client gets. It denies nothing.
+//
+// nats-server refuses a create whose body names a filter other than the one in its subject
+// (jsConsumerCreateRequest, server/jetstream_api.go), so the grant holds each consumer to its
+// filter or to a narrower filter under it. nats-server does not compare the body's delivery mode,
+// so a holder can create one of its own consumers as a push consumer while the stream does not
+// hold it.
+//
+// It serves a daemon of a release that carries cybermonklabs/legion#6234, whose intake reads
+// DaemonConsumers' table, and no earlier one: an earlier release creates consumers on a subject
+// that names no filter and reads the stream's info and stored messages, and this grant allows none
+// of those. A project that is no project key is refused before any subject is built, as
+// DaemonConsumers refuses it.
+func DaemonOfProject(project string) (Permissions, error) {
+	held, err := newHeldScope([]string{project}, "")
+	if err != nil {
+		return Permissions{}, err
+	}
+	grant := Daemon()
+	publish, err := held.publish(grant)
+	if err != nil {
+		return Permissions{}, err
+	}
+	return Permissions{Publish: publish, Subscribe: grant.Subscribe}, nil
+}
+
+// heldScope is what a daemon's grant is held to (WithinProjects, DaemonOfProject): the account
+// that names the reply prefix, empty for DaemonOfProject, whose grant keeps nats.go's _INBOX.>; the
+// projects sorted with repeats taken out; and every consumer of their tables, project by project.
 type heldScope struct {
 	account   string
 	projects  []string
 	consumers []DaemonConsumer
 }
 
+// newHeldScope is the scope of projects for account, which may be empty: a scope with no account
+// refuses an _INBOX.> entry (subjects). A project that is no project key is refused
+// (DaemonConsumers).
 func newHeldScope(projects []string, account string) (heldScope, error) {
-	if account == "" {
-		return heldScope{}, errors.New("natsgrant: the held grant's account is empty, and the account names its reply prefix (InboxPrefix)")
-	}
 	held := heldScope{account: account, projects: slices.Compact(slices.Sorted(slices.Values(projects)))}
 	for _, project := range held.projects {
 		consumers, err := DaemonConsumers(project)
@@ -244,7 +282,39 @@ func newHeldScope(projects []string, account string) (heldScope, error) {
 	return held, nil
 }
 
-// entries is each of entries held to the scope (WithinProjects), in order, with no entry twice.
+// publish is grant's publish list held to the scope: the one function that builds the publish list
+// of both daemon grants (WithinProjects, DaemonOfProject), so the two cannot differ. In this order,
+// it refuses a deny entry of grant, since a held grant holds none and reaches only what its allow
+// entries name; holds each publish entry to the scope (entries); refuses a list that comes out
+// empty (OpenDirection), since nats-server would hold its holder to nothing in that direction; and
+// adds the delete of each project's earlier names (DaemonEarlierConsumers) after it.
+func (h heldScope) publish(grant Permissions) ([]string, error) {
+	if deny := slices.Concat(grant.PublishDeny, grant.SubscribeDeny); len(deny) > 0 {
+		return nil, fmt.Errorf("natsgrant: grant deny entry %q cannot be held to projects: a held grant holds no deny entry", deny[0])
+	}
+	publish, err := h.entries(grant.Publish)
+	if err != nil {
+		return nil, err
+	}
+	if len(publish) == 0 {
+		return nil, heldToNothing("publish")
+	}
+	for _, project := range h.projects {
+		for _, name := range DaemonEarlierConsumers(project) {
+			publish = append(publish, consumerDelete+name)
+		}
+	}
+	return publish, nil
+}
+
+// heldToNothing is the refusal of a grant held to projects that keeps no entry in direction: a NATS
+// user with no allow list in a direction may use every subject in it (OpenDirection).
+func heldToNothing(direction string) error {
+	return fmt.Errorf("natsgrant: grant held to projects keeps no %s entry, and a NATS user with no %s allow list may %s to every subject", direction, direction, direction)
+}
+
+// entries is each of entries held to the scope (WithinProjects, DaemonOfProject), in order, with no
+// entry twice.
 func (h heldScope) entries(entries []string) ([]string, error) {
 	var out []string
 	seen := make(map[string]struct{})
@@ -277,6 +347,9 @@ func (h heldScope) subjects(entry, subject string) ([]string, error) {
 	case isKVCall(subject):
 		return refuse("is a KV bucket's call, which no held grant holds")
 	case subject == inboxes:
+		if h.account == "" {
+			return refuse("takes its account's reply prefix (InboxPrefix), and a grant held with no account has none")
+		}
 		return []string{InboxPrefix(h.account) + ".>"}, nil
 	case subject == streamInfo, subject == streamMsgGet:
 		return nil, nil
@@ -367,27 +440,4 @@ func isKVCall(subject string) bool {
 	// so a call with any token naming a KV stream is a call on a bucket. No entry WithinProjects
 	// holds has one.
 	return slices.ContainsFunc(strings.Split(api, "."), func(token string) bool { return strings.HasPrefix(token, kvStream) })
-}
-
-// DaemonAnswer is the auth service's answer to a daemon entry written with "*", whose credential
-// names account: the daemon's grant (Daemon), held to no project, with _INBOX.> replaced by
-// InboxPrefix(account)+".>", so the daemon is delivered no other client's replies (the listener's
-// watch of bus.PrivateProjectsBucket among them), and with every project's private form of the
-// role lanes' delivery exceptions added after the public form. account is the entry's own, which
-// is never empty. Daemon itself stays the set a hub renders for the daemon's static user.
-func DaemonAnswer(account string) Permissions {
-	grant := Daemon()
-	subscribe := make([]string, 0, len(grant.Subscribe)+1)
-	for _, entry := range grant.Subscribe {
-		switch entry {
-		case inboxes:
-			subscribe = append(subscribe, InboxPrefix(account)+".>")
-		case roleExceptions:
-			subscribe = append(subscribe, bus.InEitherForm(entry)...)
-		default:
-			subscribe = append(subscribe, entry)
-		}
-	}
-	grant.Subscribe = subscribe
-	return grant
 }

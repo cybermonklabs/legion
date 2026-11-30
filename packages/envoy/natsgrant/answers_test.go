@@ -18,7 +18,7 @@ import (
 const heldAccount = "system:serviceaccount:legion-priv:legion-daemon"
 
 // heldInbox is heldAccount's reply prefix (natsgrant.InboxPrefix) and every reply under it, which
-// the held grant and the * daemon's answer subscribe in place of _INBOX.>.
+// the held grant subscribes in place of _INBOX.>.
 const heldInbox = "_INBOX.system_3aserviceaccount_3alegion-priv_3alegion-daemon.>"
 
 // heldGrant is natsgrant.Daemon() held to projects for heldAccount, which WithinProjects must take.
@@ -155,8 +155,10 @@ func answerOfTheAuthService(call string) bool {
 	return strings.HasSuffix(name, "Answer") || name == "WithinProjects" || name == "Session" || name == "HoldProbe"
 }
 
-// renderedSet reports whether call, a key of grantTable, is a set that stays as on main: every row
-// but the answers this change adds (each *Answer builder and WithinProjects).
+// renderedSet reports whether call, a key of grantTable, is a set a hub renders, which names no
+// private subject: every row but the answers that add the private forms (each *Answer builder and
+// WithinProjects). The daemon has two: DaemonOfProject, which a hub of this release renders, and
+// Daemon(), which an older hub renders and INFRA's clustered hub's hand-written user copies.
 func renderedSet(call string) bool {
 	name, _, _ := strings.Cut(call, "(")
 	return !strings.HasSuffix(name, "Answer") && name != "WithinProjects"
@@ -199,14 +201,15 @@ var (
 // private.PRIV. alone; two projects' held grant names each one's and no other; a held grant holds
 // no deny entry, no stream call on the notification stream and no _INBOX.>, and subscribes its
 // account's inbox prefix. It grants only the delete of legion-go-<P>-dispatch-server for each of its
-// projects. The * daemon's answer is Daemon() with its account's prefix in place of _INBOX.> and
-// every project's private exception lane. The answers for the listener, the webhook
-// listener and Dispatch hold every project's private notifications and private role lanes, and the
-// bucket envoy_private_projects, which Dispatch writes and the listeners only read; the answers
-// for the measure job, the JetStream reader and the operator in each phase deny every JetStream
-// API call on that bucket's stream. Every answer of the auth service that denies the public form
-// of Dispatch's lane or GitHub's lane denies its private form too, and every set a hub renders
-// names no private subject.
+// projects, and so does the hub's grant for ACME's daemon (DaemonOfProject) for ACME, which names,
+// in each entry that can reach a private subject, private.ACME. alone, and subscribes Daemon()'s
+// public exception lane and _INBOX.>. The answers for the listener, the webhook listener and
+// Dispatch hold every project's private notifications and private role lanes, and the bucket
+// envoy_private_projects, which Dispatch writes and the listeners only read; the answers for the
+// measure job, the JetStream reader and the operator in each phase deny every JetStream API call on
+// that bucket's stream. Every answer of the auth service that denies the public form of Dispatch's
+// lane or GitHub's lane denies its private form too, and every set a hub renders names no private
+// subject.
 // The control rows check that a grant with a fault gets the expected diagnosis.
 func TestTheGrantsReachAPrivateProjectOnlyByAnEntryThatNamesIt(t *testing.T) {
 	const priv = "PRIV"
@@ -275,27 +278,24 @@ func TestTheGrantsReachAPrivateProjectOnlyByAnEntryThatNamesIt(t *testing.T) {
 		require.NotEmpty(t, heldFaults(t, heldGrant(t, priv), "OTHER"), "the held grant for PRIV names PRIV's subjects, not OTHER's")
 	})
 
-	t.Run("the held grant deletes only the earlier durable of each allowed project", func(t *testing.T) {
+	t.Run("each daemon grant deletes only the earlier durable of each of its projects", func(t *testing.T) {
 		for _, row := range []struct {
-			projects []string
-			want     []string
+			name  string
+			grant natsgrant.Permissions
+			want  []string
 		}{
-			{[]string{priv}, []string{privDelete}},
-			{[]string{priv, "OTHER"}, []string{heldDelete + "legion-go-OTHER-dispatch-server", privDelete}},
-			{nil, nil},
+			{"held to PRIV", heldGrant(t, priv), []string{privDelete}},
+			{"held to PRIV and OTHER", heldGrant(t, priv, "OTHER"), []string{heldDelete + "legion-go-OTHER-dispatch-server", privDelete}},
+			{"the hub's for ACME", daemonOfProject(t, "ACME"), []string{heldDelete + "legion-go-ACME-dispatch-server"}},
 		} {
-			grant := natsgrant.DaemonAnswer(heldAccount)
-			if len(row.projects) > 0 {
-				grant = heldGrant(t, row.projects...)
-			}
 			var deletes []string
-			for _, entry := range grant.Publish {
+			for _, entry := range row.grant.Publish {
 				subject, _, _ := strings.Cut(entry, " ")
 				if natsserver.SubjectsCollide(subject, "$JS.API.CONSUMER.DELETE.>") {
 					deletes = append(deletes, entry)
 				}
 			}
-			require.Equal(t, row.want, deletes, "daemon grant for %v", row.projects)
+			require.Equal(t, row.want, deletes, "the daemon grant %s", row.name)
 		}
 	})
 
@@ -314,16 +314,13 @@ func TestTheGrantsReachAPrivateProjectOnlyByAnEntryThatNamesIt(t *testing.T) {
 		require.Empty(t, slices.Concat(held.PublishDeny, held.SubscribeDeny), "the held grant holds a deny entry")
 	})
 
-	t.Run("the * daemon's answer is Daemon() with its account's prefix and every private exception lane", func(t *testing.T) {
+	t.Run("the hub's grant for ACME names private.ACME. alone and subscribes Daemon()'s lane and _INBOX.>", func(t *testing.T) {
+		hub := daemonOfProject(t, "ACME")
 		require.Equal(t, []string{"notifications.envoy.exceptions.notifications.role.>", "_INBOX.>"}, natsgrant.Daemon().Subscribe)
-		require.Equal(t, natsgrant.Permissions{
-			Publish: natsgrant.Daemon().Publish,
-			Subscribe: []string{
-				"notifications.envoy.exceptions.notifications.role.>",
-				"private.*.notifications.envoy.exceptions.notifications.role.>",
-				heldInbox,
-			},
-		}, natsgrant.DaemonAnswer(heldAccount))
+		require.Equal(t, natsgrant.Daemon().Subscribe, hub.Subscribe)
+		require.Equal(t, []string{`"_INBOX.>" admits another client's replies`}, heldFaults(t, hub, "ACME"),
+			"the hub's grant differs from a held grant in its _INBOX.> alone")
+		require.NotEmpty(t, heldFaults(t, hub, "OTHER"), "the hub's grant for ACME names ACME's subjects, not OTHER's")
 	})
 
 	t.Run("the listeners and Dispatch hold the private forms and the private projects bucket", func(t *testing.T) {
@@ -410,7 +407,7 @@ func TestTheGrantsReachAPrivateProjectOnlyByAnEntryThatNamesIt(t *testing.T) {
 			builders[name] = true
 			require.Empty(t, laneFaults(grant), call)
 		}
-		for _, name := range []string{"ListenerAnswer", "WebhookListenerAnswer", "DispatchAnswer", "DaemonAnswer", "WithinProjects", "MeasureAnswer", "JSReadAnswer", "OperatorAnswer", "Session", "HoldProbe"} {
+		for _, name := range []string{"ListenerAnswer", "WebhookListenerAnswer", "DispatchAnswer", "WithinProjects", "MeasureAnswer", "JSReadAnswer", "OperatorAnswer", "Session", "HoldProbe"} {
 			require.True(t, builders[name], "the answers read from grantTable hold no %s", name)
 		}
 	})
@@ -418,6 +415,7 @@ func TestTheGrantsReachAPrivateProjectOnlyByAnEntryThatNamesIt(t *testing.T) {
 	t.Run("each set a hub renders names no private subject", func(t *testing.T) {
 		require.Contains(t, rendered, "Listener(example-host-a)")
 		require.Contains(t, rendered, "Daemon()")
+		require.Contains(t, rendered, "DaemonOfProject(ACME)")
 		for call, grant := range rendered {
 			require.Empty(t, privateEntries(grant), "%s, a set a hub renders, names a private subject", call)
 		}

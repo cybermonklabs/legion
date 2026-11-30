@@ -743,12 +743,14 @@ func ServiceMachineID(id string) bool {
 	return MachineIDToken(id) && !strings.ContainsAny(id, "/=") && id != "-"
 }
 
-// Daemon is the rendered grant of a Legion daemon's seed. It allows consumer info, creates,
-// pulls and acknowledgements for every consumer of Envoy's notification stream. It still grants
-// STREAM.INFO and STREAM.MSG.GET for earlier releases. The current daemon uses the consumers in
-// DaemonConsumers and does not call the stream API. The seed subscribes to public role-lane
-// exceptions and _INBOX.>, which can receive other clients' replies. The auth service uses
-// DaemonAnswer or WithinProjects instead.
+// Daemon is the grant of a Legion daemon's seed as an older hub renders it for the daemon's static
+// user, and as INFRA's clustered hub's hand-written user copies it; no hub of this release renders
+// it. It allows consumer info, creates, pulls and acknowledgements for every consumer of Envoy's
+// notification stream. It still grants STREAM.INFO and STREAM.MSG.GET for earlier releases. The
+// current daemon uses the consumers in DaemonConsumers and does not call the stream API. The seed
+// subscribes to public role-lane exceptions and _INBOX.>, which can receive other clients'
+// replies. It is the input of both held grants, each of which holds it to its projects' tables:
+// the hub's grant for one project (DaemonOfProject) and the auth service's answer (WithinProjects).
 func Daemon() Permissions {
 	return Permissions{
 		Publish: []string{

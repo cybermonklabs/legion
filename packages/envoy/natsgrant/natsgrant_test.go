@@ -318,7 +318,8 @@ func TestJSReadPublishesOnlyJetStreamReads(t *testing.T) {
 // begins _INBOX, as nats.go's and nats.js's default prefix and every prefix this package names do
 // (outsideTheRoot). Each row is one kind's grant, its inbox prefix under the root once its client
 // moved, and the inboxes it still subscribes outside the root while its client moves
-// (transitional), each named: nats.go's _INBOX.> for the listener's kinds, Dispatch and the daemon,
+// (transitional), each named: nats.go's _INBOX.> for the listener's kinds, Dispatch and the
+// daemon's two sets (Daemon, an older hub's, and DaemonOfProject, the one a hub renders now),
 // the edge listener's own machine's prefix (#4807), the measurement job's prefix before its move,
 // and the JetStream reader's prefix (JSReadInbox). For each row, every reply inbox of the grant is
 // under the root or one the row names; each one the row names is one the grant subscribes and one
@@ -344,6 +345,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"dispatch", natsgrant.Dispatch("m"), "", []string{"_INBOX.>"}},
 		{"host", natsgrant.Host("m"), "", []string{"_INBOX.>"}},
 		{"daemon", natsgrant.Daemon(), "", []string{"_INBOX.>"}},
+		{"daemon of one project", daemonOfProject(t, "ACME"), "", []string{"_INBOX.>"}},
 		{"session pattern", natsgrant.SessionPattern(), "", nil},
 		{"session", session, "", nil},
 		// The measurement job's prefix before its move shares the root's characters but not its
@@ -763,7 +765,7 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		"Operator(prepare)":  natsgrant.Operator(natsgrant.OperatorPhasePrepare),
 		"Operator(held)":     natsgrant.Operator(natsgrant.OperatorPhaseHeld),
 	}
-	grants["DaemonAnswer("+heldAccount+")"] = natsgrant.DaemonAnswer(heldAccount)
+	grants["DaemonOfProject(ACME)"] = daemonOfProject(t, "ACME")
 	grants["WithinProjects(Daemon(), PRIV)"] = heldGrant(t, "PRIV")
 	grants["WithinProjects(Daemon(), OTHER, PRIV)"] = heldGrant(t, "PRIV", "OTHER")
 	grants["MeasureAnswer()"] = natsgrant.MeasureAnswer()

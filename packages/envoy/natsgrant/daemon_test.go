@@ -1,6 +1,7 @@
 package natsgrant_test
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -166,10 +167,9 @@ func TestEachPublicDaemonConsumerHasItsPrivateTwin(t *testing.T) {
 // [A-Za-z0-9-] written '_' and two lower-case hex digits, '_' itself included: a Kubernetes
 // service account, a Google address, an underscore, a dot, a space and a non-ASCII byte. Each
 // prefix is one nats.go takes (nats.CustomInboxPrefix), its token after "_INBOX." is one subject
-// token holding '_', nats.go's own inbox is not under it, and the held grant and the * daemon's
-// answer subscribe it. Two accounts never give one prefix: no two rows do, and nor do the pairs the
-// rule before the escape (each byte outside [A-Za-z0-9_-] written '_') merged, which the control
-// shows it merged.
+// token holding '_', nats.go's own inbox is not under it, and the held grant subscribes it. Two
+// accounts never give one prefix: no two rows do, and nor do the pairs the rule before the escape
+// (each byte outside [A-Za-z0-9_-] written '_') merged, which the control shows it merged.
 func TestInboxPrefixIsOneTokenOfTheAccount(t *testing.T) {
 	prefixes := map[string]string{}
 	for account, want := range map[string]string{
@@ -192,7 +192,6 @@ func TestInboxPrefixIsOneTokenOfTheAccount(t *testing.T) {
 		held, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PRIV"}, account)
 		require.NoError(t, err, account)
 		require.Contains(t, held.Subscribe, want+".>", "the held grant subscribes the prefix the daemon uses")
-		require.Contains(t, natsgrant.DaemonAnswer(account).Subscribe, want+".>", "the * daemon's answer subscribes the prefix the daemon uses")
 		other, twice := prefixes[got]
 		require.False(t, twice, "%q and %q give one prefix %q", other, account, got)
 		prefixes[got] = account
@@ -339,10 +338,16 @@ func TestWithinProjectsRefusesWhatItCannotHold(t *testing.T) {
 
 // The held grant needs the account that names its reply prefix, and names project keys only:
 // an empty account, or a project that is no key, would widen a subject the grant names, so each is
-// refused, naming the value.
+// refused, naming the value. The empty account is refused first, before a project that is no key,
+// a deny entry and an _INBOX.> the grant holds: a held grant builds nothing without it.
 func TestWithinProjectsRefusesAScopeItCannotName(t *testing.T) {
 	got, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"PRIV"}, "")
 	require.ErrorContains(t, err, "account")
+	require.Equal(t, natsgrant.Permissions{}, got)
+
+	faulty := natsgrant.Permissions{Publish: []string{"_INBOX.>"}, Subscribe: []string{"_INBOX.>"}, PublishDeny: []string{"notifications.>"}}
+	got, err = natsgrant.WithinProjects(faulty, []string{"priv"}, "")
+	require.EqualError(t, err, "natsgrant: the held grant's account is empty, and the account names its reply prefix (InboxPrefix)")
 	require.Equal(t, natsgrant.Permissions{}, got)
 
 	for _, project := range notProjectKeys {
@@ -420,4 +425,150 @@ func TestWithinProjectsLeavesTheGrantItNarrows(t *testing.T) {
 	var base mergeBase
 	readJSON(t, "testdata/merge-base-grants.json", &base)
 	requireSet(t, base.Daemon, natsgrant.Daemon(), "Daemon() after WithinProjects")
+}
+
+// daemonOfProject is natsgrant.DaemonOfProject(project), which must take the key.
+func daemonOfProject(t *testing.T, project string) natsgrant.Permissions {
+	t.Helper()
+	grant, err := natsgrant.DaemonOfProject(project)
+	require.NoError(t, err, "DaemonOfProject(%q)", project)
+	return grant
+}
+
+// consumerReachFaults is each entry of grant, in either direction, that can reach every consumer
+// of a stream or reads a stream: a $JS.API.CONSUMER. or $JS.ACK. subject with a wildcard in the
+// consumer's place or before it, and a STREAM.INFO or STREAM.MSG.GET.
+func consumerReachFaults(grant natsgrant.Permissions) []string {
+	wildcard := func(token string) bool { return token == "*" || token == ">" }
+	var faults []string
+	for _, entry := range slices.Concat(grant.Publish, grant.Subscribe) {
+		subject, _, _ := strings.Cut(entry, " ")
+		tokens := strings.Split(subject, ".")
+		// place is the index of the token that names the consumer: $JS.ACK.<stream>.<consumer>.…,
+		// $JS.API.CONSUMER.<verb>.<stream>.<consumer>…, and one token later after a verb of two
+		// tokens (MSG.NEXT, DURABLE.CREATE).
+		place := -1
+		switch {
+		case strings.HasPrefix(subject, "$JS.ACK."):
+			place = 3
+		case strings.HasPrefix(subject, "$JS.API.CONSUMER."):
+			place = 5
+			if len(tokens) > 3 && (tokens[3] == "MSG" || tokens[3] == "DURABLE") {
+				place = 6
+			}
+		}
+		if place >= 0 && slices.ContainsFunc(tokens[:min(place+1, len(tokens))], wildcard) {
+			faults = append(faults, fmt.Sprintf("%q holds a wildcard in a consumer's place", entry))
+		}
+		if strings.Contains(subject, "STREAM.INFO") || strings.Contains(subject, "STREAM.MSG.GET") {
+			faults = append(faults, fmt.Sprintf("%q reads a stream", entry))
+		}
+	}
+	return faults
+}
+
+// Check of R1 for the grant a hub renders for ACME's daemon, DaemonOfProject("ACME"):
+//
+//   - (a) its publish list is, in this order, the info of each consumer of ACME's table, the create
+//     of each on its one filter and then of each probe on its consumer's filter, the pull of each,
+//     the acknowledgements of each, and the delete of ACME's earlier name; it subscribes the public
+//     exception lane and _INBOX.>, and denies nothing;
+//   - (b) that publish list is the held grant's for ACME (WithinProjects of Daemon()), whatever the
+//     account;
+//   - (b2) it holds no create whose subject names no filter, the legacy create that takes the
+//     consumer's name from the body (nats-server 2.15.1 jetstream_api.go:5106-5109), and no
+//     CONSUMER.DURABLE.CREATE;
+//   - (c) no entry of either direction has a wildcard in a consumer's place of a $JS.API.CONSUMER.
+//     or $JS.ACK. subject, and none is a STREAM.INFO or STREAM.MSG.GET;
+//   - (d) a value that is no project key is refused, with no grant.
+//
+// The control of (c) is Daemon(), every publish entry of which (c) names.
+func TestTheDaemonGrantNamesItsProjectsConsumersAlone(t *testing.T) {
+	grant, err := natsgrant.DaemonOfProject("ACME")
+	require.NoError(t, err)
+
+	t.Run("(a) it names ACME's table, its probes and its earlier name, the public exception lane and _INBOX.>", func(t *testing.T) {
+		require.Equal(t, natsgrant.Permissions{
+			Publish: []string{
+				"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-dispatch",
+				"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-github",
+				"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-wake",
+				"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-private-dispatch",
+				"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-private-wake",
+				"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-dispatch.notifications.dispatch.issue.>",
+				"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-github.notifications.github.>",
+				"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-wake.notifications.legion.wake",
+				"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-private-dispatch.private.ACME.notifications.dispatch.issue.>",
+				"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-private-wake.private.ACME.notifications.legion.wake",
+				"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-dispatch-probe.notifications.dispatch.issue.>",
+				"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-private-dispatch-probe.private.ACME.notifications.dispatch.issue.>",
+				"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-ACME-dispatch",
+				"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-ACME-github",
+				"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-ACME-wake",
+				"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-ACME-private-dispatch",
+				"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-ACME-private-wake",
+				"$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-ACME-dispatch.>",
+				"$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-ACME-github.>",
+				"$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-ACME-wake.>",
+				"$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-ACME-private-dispatch.>",
+				"$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-ACME-private-wake.>",
+				"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-ACME-dispatch-server",
+			},
+			Subscribe: []string{
+				"notifications.envoy.exceptions.notifications.role.>",
+				"_INBOX.>",
+			},
+		}, grant)
+		require.Empty(t, grant.PublishDeny)
+		require.Empty(t, grant.SubscribeDeny)
+	})
+
+	t.Run("(b) its publish list is the held grant's for ACME, whatever the account", func(t *testing.T) {
+		for _, account := range []string{heldAccount, "daemon@example.iam.gserviceaccount.com"} {
+			held, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"ACME"}, account)
+			require.NoError(t, err, account)
+			require.Equal(t, held.Publish, grant.Publish, "the held grant's publish list for %s", account)
+		}
+	})
+
+	t.Run("(b2) it holds no create whose subject names no filter", func(t *testing.T) {
+		for _, entry := range slices.Concat(grant.Publish, grant.Subscribe) {
+			rest, create := strings.CutPrefix(entry, heldCreate)
+			require.False(t, create && !strings.Contains(rest, "."), "%q is the create that takes the consumer's name from the body", entry)
+			require.NotContains(t, entry, "CONSUMER.DURABLE.CREATE")
+		}
+		for _, consumer := range daemonTable(t, "ACME") {
+			for _, name := range []string{consumer.Name, consumer.Probe} {
+				if name == "" {
+					continue
+				}
+				for _, subject := range []string{heldCreate + name, "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS." + name} {
+					require.False(t, publishes(grant, subject), "the grant publishes %s", subject)
+				}
+			}
+		}
+	})
+
+	t.Run("(c) no entry reaches every consumer or reads a stream", func(t *testing.T) {
+		require.Empty(t, consumerReachFaults(grant))
+	})
+
+	t.Run("control: Daemon()'s every publish entry reaches every consumer or reads the stream", func(t *testing.T) {
+		require.Equal(t, []string{
+			`"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS" reads a stream`,
+			`"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS" reads a stream`,
+			`"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>" holds a wildcard in a consumer's place`,
+			`"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>" holds a wildcard in a consumer's place`,
+			`"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>" holds a wildcard in a consumer's place`,
+			`"$JS.ACK.ENVOY_NOTIFICATIONS.>" holds a wildcard in a consumer's place`,
+		}, consumerReachFaults(natsgrant.Daemon()))
+	})
+
+	t.Run("(d) a value that is no project key is refused", func(t *testing.T) {
+		for _, project := range []string{"", "acme", "A", "ACME.X", "AC*", ">", "ABCDEFGHIJK", "ACME "} {
+			got, err := natsgrant.DaemonOfProject(project)
+			require.ErrorContains(t, err, "project "+strconv.Quote(project), "project %q", project)
+			require.Equal(t, natsgrant.Permissions{}, got, "project %q", project)
+		}
+	})
 }
