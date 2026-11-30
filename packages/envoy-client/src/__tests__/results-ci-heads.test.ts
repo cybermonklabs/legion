@@ -189,9 +189,9 @@ test("a pass and a fail at one head make one reason, named by that reason", () =
 });
 
 // A read at a named commit (`?at=`) reads the check's run at that one commit, in the issue's
-// repository, and `ci` is that read. Its headline is the result that read names, or that read's
-// detail where it names none, never `results[0]`, the newest derived result of any head, which a
-// later fail at another head can be.
+// repository, and `ci` is that read. Its headline is the result that read names, or where it names
+// none the result `pass_stands` names, and that read's detail where neither names one, never
+// `results[0]`, the newest derived result of any head, which a later fail at another head can be.
 const failAtNewer: CheckResult = {
   ...derivedPass,
   id: "ci-run:12",
