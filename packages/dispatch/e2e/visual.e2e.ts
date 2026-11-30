@@ -73,7 +73,7 @@
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { type Browser, expect, test } from "@playwright/test";
+import { type Browser, expect, type Page, test } from "@playwright/test";
 
 import { setLiveSessions } from "./agents";
 import { nextFrames, settledScrollTop } from "./frames";
@@ -165,6 +165,26 @@ function readVisualSeed(path: string): VisualSeed {
     );
   }
   return { ...seed, readMarks, seededAt };
+}
+
+/** Reads the page height after ten unchanged frames, or returns the last height at the bound.
+ *  Like `settledScrollTop`, it gives a delayed frame 100 ms and stops after 200 frames. */
+function settledPageHeight(page: Page): Promise<number> {
+  return page.evaluate(async () => {
+    const needed = 10;
+    const root = document.documentElement;
+    let last = root.scrollHeight;
+    for (let still = 0, frames = 0; still < needed && frames < needed * 20; frames++) {
+      const drawn = Promise.withResolvers<void>();
+      requestAnimationFrame(() => drawn.resolve());
+      setTimeout(drawn.resolve, 100);
+      await drawn.promise;
+      const height = root.scrollHeight;
+      still = height === last ? still + 1 : 0;
+      last = height;
+    }
+    return last;
+  });
 }
 
 /** One row's work, which the desktop and the phone rows share: the project they run in is the
@@ -374,7 +394,10 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
       // that `(hover: none)` shows, such as an Inbox thread row's Dismiss. Every phone row of CI
       // run 46419021218 lost the floor in light and dark, while the live page kept it. So a touch
       // row takes only shots that fit the viewport, which keep touch on, in one of two ways, and
-      // one measurement picks between them: the page's height, read after each resize.
+      // one measurement picks between them: after each resize, read the height once it has
+      // held for 10 frames. The issues table re-fits in a React render after the resize event.
+      // Two frames were too soon in CI run 46490090024: the light scheme read 2993, 4090,
+      // 4090 px and took one shot before the table grew again.
       //
       // - The page's height holds once the viewport takes it (read again after each resize, at
       //   most `TOUCH_HEIGHT_READS` times): one shot of the whole page at that height. Its cost is
@@ -391,14 +414,13 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
       const heights: number[] = [];
       let held = false;
       try {
-        // The route has settled, waited for above, so this height is the page's own.
-        let height = await page.evaluate(() => document.documentElement.scrollHeight);
+        // Wait for the phone layout to settle before sizing the first grown viewport.
+        let height = await settledPageHeight(page);
         heights.push(height);
         for (let read = 1; read <= TOUCH_HEIGHT_READS; read++) {
           await page.setViewportSize({ width: touchViewport.width, height });
-          await nextFrames(page);
-          // Two frames after the resize, so the layout it caused is the one read here.
-          const grown = await page.evaluate(() => document.documentElement.scrollHeight);
+          // Let the table re-fit before deciding whether the page height held.
+          const grown = await settledPageHeight(page);
           heights.push(grown);
           if (grown === height) {
             held = true;
@@ -417,9 +439,8 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
         });
         continue;
       }
-      await nextFrames(page);
-      // Two frames after the viewport is the phone's again, so this is the page's height there.
-      const pageHeight = await page.evaluate(() => document.documentElement.scrollHeight);
+      // Wait for the restored phone layout before counting and positioning the screens.
+      const pageHeight = await settledPageHeight(page);
       const screens = Math.ceil(pageHeight / touchViewport.height);
       test.info().annotations.push({
         description: `${name}: heights ${heights.join(", ")} px did not hold; ${screens} screens of a ${pageHeight} px page`,
