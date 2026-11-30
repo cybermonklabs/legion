@@ -737,25 +737,27 @@ test("Enter on a row of the Conversation outline opened at a block's address kee
   });
 });
 
-/** The statement a press near its document's end is made on: the one statement of a spec that
- *  holds nothing else but its summary, and the last statement of a longer spec. */
+/** The block a press near its document's end is made on: the one statement of a spec that holds
+ *  nothing else but its summary, the last statement of a longer spec, and the one task of a plan,
+ *  which the Plan view's steps draw. */
 const NEAR_END = {
   last: { at: 2, block: "r-last", word: "longer", words: "The last statement of the longer spec." },
   only: { at: 3, block: "r-only", word: "statement", words: "One statement of the issue." },
+  task: { at: 2, block: "t-only", word: "task", words: "One task of the plan." },
 } as const satisfies Record<string, PressedWords>;
 
 interface NearEndSeed {
   /** The keys of the three issues: by the statement of `NEAR_END` each holds, and the one whose
-   *  decisions document opens with `DECISION`. */
+   *  decisions document opens with `DECISION` and whose plan holds the task `NEAR_END.task`. */
   readonly keys: { readonly last: string; readonly only: string; readonly start: string };
-  /** The node ids of the two statements. */
-  readonly pressed: { readonly last: string; readonly only: string };
+  /** The node ids of the two statements and of the task. */
+  readonly pressed: { readonly last: string; readonly only: string; readonly task: string };
 }
 
 /** Three issues: two with a spec that opens with its summary, one whose spec holds only the
  *  statement `NEAR_END.only` after it and one whose spec holds eight statements more before the
  *  statement `NEAR_END.last`, and one whose decisions document holds the one decision
- *  `DECISION`, its first block. */
+ *  `DECISION`, its first block, and whose plan holds the one task `NEAR_END.task`. */
 async function seedNearEnd(): Promise<NearEndSeed> {
   await createProject({ key: PROJECT, name: "Acme" });
   const summary = ":::callout{#memo}\nA press near a spec's end keeps the caret's line.\n:::\n\n";
@@ -786,6 +788,10 @@ async function seedNearEnd(): Promise<NearEndSeed> {
     content: `## ${DECISION.heading}\n\n${DECISION.pressed.words}\n`,
     name: "decisions.md",
   });
+  const plan = await createIssueArtifact(start.key, {
+    content: `How the press is built.\n\n:::plan_task{#${NEAR_END.task.block}}\n${NEAR_END.task.words}\n:::\n`,
+    name: "plan.md",
+  });
   return {
     keys: { last: last.key, only: only.key, start: start.key },
     pressed: {
@@ -797,6 +803,7 @@ async function seedNearEnd(): Promise<NearEndSeed> {
         (await getArtifact(only.primary_artifact_id ?? "")).slug,
         NEAR_END.only.block
       ),
+      task: blockNodeId(plan.artifact.slug, NEAR_END.task.block),
     },
   };
 }
@@ -837,24 +844,25 @@ function settledCaretLine(page: Page): Promise<{
 
 // R10: a press puts the caret's line at the height of the press, within 1 px, also on a block
 // near its document's end or its start, where the editor's box cannot scroll the block that far:
-// the box gives the room the scroll needs, and the page does not move. Read in the Spec view on
-// the one statement of a spec that holds nothing else but its summary and on the last statement
-// of a longer spec, where the box holds too little below the block, and in the Conversation
-// outline on a decision that opens its decisions document, pressed on the paragraph under its
-// heading: the caret goes to the end of the heading, which the editor draws above the press with
-// nothing above it to scroll. At 1440 px with the mouse and at 390 px with a finger, each pressed
+// the box gives the room the scroll needs, and the page does not move. Read in each view of R1
+// and R8: in the Spec view on the one statement of a spec that holds nothing else but its
+// summary and on the last statement of a longer spec, where the box holds too little below the
+// block; in the Conversation outline on a decision that opens its decisions document, pressed on
+// the paragraph under its heading, where the caret goes to the end of the heading, which the
+// editor draws above the press with nothing above it to scroll; and in the Plan view's steps on
+// the one task of a plan. At 1440 px with the mouse and at 390 px with a finger, each pressed
 // once the page has stopped moving.
-// SLOW(>=2s): three issues seeded with a spec each, three loads of the page read once each has
-// gone quiet, and three presses, each read once the page has stopped moving.
+// SLOW(>=2s): three issues seeded with a spec each, four loads of the page read once each has
+// gone quiet, and four presses, each read once the page has stopped moving.
 test("a press near its document's start or end keeps the caret's line at the press @phone", async ({
   browser,
 }, testInfo) => {
-  test.setTimeout(150_000);
+  test.setTimeout(180_000);
   const phone = testInfo.project.name === "iphone";
   await phase(browser, seedNearEnd, async (page, seeded) => {
     await page.setViewportSize(phone ? PHONE : DESKTOP);
     const heading = DECISION.heading.slice(DECISION.heading.lastIndexOf(" ") + 1);
-    for (const { caret, path, pressed, row, what } of [
+    for (const { caret, path, pressed, row, steps = false, what } of [
       {
         caret: { offset: NEAR_END.only.at, word: NEAR_END.only.word },
         path: presetPath(seeded.keys.only, "spec"),
@@ -879,12 +887,27 @@ test("a press near its document's start or end keeps the caret's line at the pre
           .first(),
         what: "decision",
       },
+      {
+        caret: { offset: NEAR_END.task.at, word: NEAR_END.task.word },
+        path: presetPath(seeded.keys.start, "plan"),
+        pressed: NEAR_END.task,
+        row: planBody(page).locator(`[data-node-row][data-node-id="${seeded.pressed.task}"]`),
+        steps: true,
+        what: "task",
+      },
     ]) {
       const load = watchApiRequests(page);
       await gotoIssue(page, path);
       await expectIssuePageDrawn(page);
       await expectOpeningLanded(page);
       await expectLoadSettled(load);
+      if (steps) {
+        await planView(page, "steps").click();
+        await expect(
+          planView(page, "steps"),
+          "the Plan view does not draw its steps"
+        ).toHaveAttribute("aria-pressed", "true");
+      }
       await focusThePage(page);
       const at = await wordPoint(page, row, pressed, what);
       const before = await settledScrollTop(page);
