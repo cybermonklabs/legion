@@ -3,7 +3,8 @@ import { render } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { plannerAgentRow } from "../threads/replies-fixture";
-import { AskOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
+import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
+import { issueAsk } from "./inbox-fixture";
 
 const LONG_TITLE =
   "The sandbox tree checkpoint fences and the node release that follows them on the cluster";
@@ -67,6 +68,52 @@ test("an Agent row's owner opens no hover card and carries its whole session nam
     const owner = view.getByText(sessionName);
     expect(owner.getAttribute("title")).toBe(sessionName);
     expect(owner.closest("[data-dispatch-ref]")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+// The Inbox row's issue is one unit: its status as one compact icon before the key, no word
+// beside it (dispatch://INFRA-6758 R2). The status is optional on the row, so a row from a server
+// that does not write the field draws the key and the title alone rather than an empty box.
+
+test("an Inbox row whose issue carries a status draws that status's icon before the key", () => {
+  const view = render(
+    <MemoryRouter>
+      <InboxOwnerLink
+        ask={issueAsk({
+          issue: {
+            assignee: "alice",
+            key: "CORE-12",
+            status: "in_progress",
+            title: "Fix the thing",
+          },
+        })}
+        rowOwner
+      />
+    </MemoryRouter>
+  );
+  try {
+    const icon = view.container.querySelector("[data-status-icon]");
+    expect(icon?.getAttribute("data-status-icon")).toBe("in_progress");
+    expect(view.getByRole("link").textContent).toContain("CORE-12");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an Inbox row read from a server that writes no status draws no status icon", () => {
+  const view = render(
+    <MemoryRouter>
+      <InboxOwnerLink
+        ask={issueAsk({ issue: { assignee: "alice", key: "CORE-12", title: "Fix the thing" } })}
+        rowOwner
+      />
+    </MemoryRouter>
+  );
+  try {
+    expect(view.container.querySelector("[data-status-icon]")).toBeNull();
+    expect(view.getByRole("link").textContent).toContain("CORE-12");
   } finally {
     view.unmount();
   }

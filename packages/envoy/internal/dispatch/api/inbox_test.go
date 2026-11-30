@@ -186,6 +186,65 @@ func TestInboxCarriesAnchorDocumentForIssueAsk(t *testing.T) {
 	}
 }
 
+// The Inbox row carries its issue's lifecycle status, which the row and its ask card draw as one
+// icon beside the key (INFRA-6758 R2). The status is read with the row, so a change to it moves
+// the field: the row the page reads next says where the work stands now.
+func TestInboxCarriesTheIssueStatus(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "TEST", "A status on its Inbox row", "A spec.")
+	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		"question": "Which approach?", "actor": sessionActor(),
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create issue ask: status=%d body=%s", created.Code, created.Body.String())
+	}
+	ask := decodeBody[model.Ask](t, created)
+
+	// A new issue stands in triage, and its row says so.
+	if status := inboxRowIssueStatus(t, handler, ask.ID); status != model.IssueStatusTriage {
+		t.Fatalf("issue status on the row = %q, want %q", status, model.IssueStatusTriage)
+	}
+
+	// Moved to another open status, which keeps the ask open, the row carries the new one.
+	if moved := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{
+		"status": "in_progress",
+	}, "alice"); moved.Code != http.StatusOK {
+		t.Fatalf("move the issue to in_progress: status=%d body=%s", moved.Code, moved.Body.String())
+	}
+	if status := inboxRowIssueStatus(t, handler, ask.ID); status != "in_progress" {
+		t.Fatalf("issue status after the move = %q, want in_progress", status)
+	}
+}
+
+// inboxRowIssueStatus is the status the issue of alice's Inbox row for askID carries.
+func inboxRowIssueStatus(t *testing.T, handler http.Handler, askID string) string {
+	t.Helper()
+	inbox := dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
+	if inbox.Code != http.StatusOK {
+		t.Fatalf("read inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
+	}
+	type inboxStatusAsk struct {
+		ID    string `json:"id"`
+		Issue *struct {
+			Key    string `json:"key"`
+			Status string `json:"status,omitempty"`
+		} `json:"issue,omitempty"`
+	}
+	rows := decodeBody[[]inboxStatusAsk](t, inbox)
+	for _, row := range rows {
+		if row.ID != askID {
+			continue
+		}
+		if row.Issue == nil {
+			t.Fatalf("inbox row for ask %s carries no issue: %#v", askID, row)
+		}
+		return row.Issue.Status
+	}
+	t.Fatalf("no inbox row for ask %s: %#v", askID, rows)
+	return ""
+}
+
 // The inbox partitions by the person each question reaches, three steps resolved as the
 // question is read (askedOfPersonExpression): the person it was handed to, its issue's
 // assignee, then its project's default assignee. ?assignee=me is every question that reaches
