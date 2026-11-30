@@ -2593,9 +2593,9 @@ export class DispatchClient {
   /**
    * Records the review of the person the credential names on one version of a document:
    * `approved`, or `changes_requested` with its `reason`. It sends
-   * `POST /api/v1/artifacts/{id}/versions/{number}/reviews` with `{state, reason?}` and nothing
-   * else (`createArtifactVersionReview` in packages/envoy/internal/dispatch/api/reviews.go); the
-   * body names no actor, since the route records the person the credential names. `version` is
+   * `POST /api/v1/artifacts/{id}/versions/{number}/reviews` with `{state, reason?, actor?}`
+   * (`createArtifactVersionReview` in packages/envoy/internal/dispatch/api/reviews.go). The optional
+   * actor names the caller's session; the credential still decides the person. `version` is
    * the version the caller read, sent as the path's `{number}` rather than as a member of the
    * body: a Dispatch route ignores a member it does not declare (`decodeJSON`;
    * packages/envoy/cmd/dispatch/README.md, "Two builds at once"), so a build without this route

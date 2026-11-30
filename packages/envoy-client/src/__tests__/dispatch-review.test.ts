@@ -140,7 +140,10 @@ beforeEach(() => {
   resetAdviceMemory();
 });
 
-async function run(argv: readonly string[]): Promise<{
+async function run(
+  argv: readonly string[],
+  sessionId = "ses-1"
+): Promise<{
   code: number;
   stdout: string;
   stderr: string;
@@ -155,7 +158,7 @@ async function run(argv: readonly string[]): Promise<{
       DISPATCH_TOKEN: TOKEN,
       DISPATCH_STATE_DIR: stateDir,
       DISPATCH_HOST: "omp",
-      DISPATCH_SESSION_ID: "ses-1",
+      DISPATCH_SESSION_ID: sessionId,
     },
     {
       stdout: (text) => {
@@ -200,7 +203,10 @@ describe("dispatch review", () => {
     expect(posted()).toEqual([
       {
         path: "/api/v1/artifacts/artifact-spec/versions/3/reviews",
-        body: { state: "approved", actor: expect.objectContaining({ kind: "session", id: "ses-1" }) },
+        body: {
+          state: "approved",
+          actor: expect.objectContaining({ kind: "session", id: "ses-1" }),
+        },
       },
     ]);
     expect(stdout).toBe(
@@ -208,17 +214,11 @@ describe("dispatch review", () => {
     );
   });
 
-  test("--session-id supplies the existing session rather than the environment's default", async () => {
-    const result = await run([
-      "review",
-      "DSP-1",
-      "--version",
-      "3",
-      "--verdict",
-      "approved",
-      "--session-id",
-      "ses-explicit",
-    ]);
+  test("the calling environment supplies its existing session actor", async () => {
+    const result = await run(
+      ["review", "DSP-1", "--version", "3", "--verdict", "approved"],
+      "ses-explicit"
+    );
     expect(result.code).toBe(0);
     expect(result.stderr).toBe("");
     expect(posted()).toEqual([
@@ -318,7 +318,10 @@ describe("dispatch review", () => {
       expect(posted()).toEqual([
         {
           path: "/api/v1/artifacts/artifact-spec/versions/3/reviews",
-          body: { state: "approved", actor: expect.objectContaining({ kind: "session", id: "ses-1" }) },
+          body: {
+            state: "approved",
+            actor: expect.objectContaining({ kind: "session", id: "ses-1" }),
+          },
         },
       ]);
     }
