@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 
 import { ApiError, api } from "../../api/client";
 import type { Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
+import { approvalPillClassName } from "../../components/Pill";
 import {
   dangerText,
   primaryButtonBg,
@@ -22,6 +23,10 @@ export const APPROVAL_REQUEST_WORDS = Object.freeze({
   approved: "Approved",
   approving: "Approving…",
   awaiting: "Awaiting approval",
+  /** After one document's name and version on a phone's reading strip: "Verification v2 awaits you". */
+  awaits_you: "awaits you",
+  /** After a count on a phone's reading strip: "2 documents await you". */
+  documents_await_you: "documents await you",
   documents: "Documents of this request",
   /** Dispatch's `ASK_EDITED`: a document of the request has a version the reader was not shown. */
   edited:
@@ -87,6 +92,36 @@ export function useRequestDocuments(
 /** Whether any document of the request waits on the reader's review. */
 export function awaitsReview(documents: readonly RequestDocument[]): boolean {
   return documents.some(({ approved }) => approved === false);
+}
+
+/** A document's name as a phone's strip says it: without its extension, its first letter
+ *  capital, so "verification.md" reads "Verification". */
+function stripName(name: string): string {
+  const bare = name.replace(/\.[a-z0-9]+$/i, "");
+  return `${bare.charAt(0).toUpperCase()}${bare.slice(1)}`;
+}
+
+/**
+ * The request's state on a phone's reading strip (`PaneHead`'s `mark`) while a document of it
+ * waits on the reader: which one, at the version the request names, or how many. The strip drew
+ * the request's first document's chip alone, so a request whose spec stays approved while its
+ * Verification document waits read "Approved v1" there, the fault this column fixes
+ * (dispatch://INFRA-6757/spec#b-r-approve). One line: the strip holds one, and its title gives
+ * up the width.
+ */
+export function RequestAwaits({ documents }: { documents: readonly RequestDocument[] }): ReactNode {
+  const waiting = documents.filter(({ approved }) => approved === false);
+  const only = waiting.length === 1 ? waiting[0] : undefined;
+  return (
+    <span
+      className={`${approvalPillClassName("awaiting", "compact")} whitespace-nowrap`}
+      data-request-awaits=""
+    >
+      {only === undefined
+        ? `${waiting.length} ${APPROVAL_REQUEST_WORDS.documents_await_you}`
+        : `${stripName(only.document.name)} v${only.document.version} ${APPROVAL_REQUEST_WORDS.awaits_you}`}
+    </span>
+  );
 }
 
 /** The press of Approve: the request it answers, at the revision the column drew, and its

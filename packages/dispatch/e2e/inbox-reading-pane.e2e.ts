@@ -21,6 +21,7 @@ import {
   headControls,
   inboxList,
   inboxPane,
+  readingView,
   selectedRow,
   selectRow,
 } from "./inbox-pane";
@@ -819,6 +820,38 @@ test("an approval whose Verification changed since its request is approved from 
       "spec.md v1 · Approved",
       "verification.md v2 · Awaiting approval",
     ]);
+    if (isPhone(page)) {
+      // A phone's strip says what awaits the reader, on one line beside its controls, and not
+      // the spec's chip alone, which read "Approved v1" for this request.
+      const strip = readingView(page).locator("[data-inbox-reading-bar]");
+      await expect(
+        strip.locator("[data-request-awaits]"),
+        "the strip does not say what awaits the reader"
+      ).toHaveText("Verification v2 awaits you");
+      await expect(strip, "the strip reads the request as approved").not.toContainText("Approved");
+      const fit = await strip.evaluate((bar) => {
+        const mark = bar.querySelector("[data-request-awaits]");
+        const previous = bar.querySelector("[data-inbox-previous]");
+        const more = bar.querySelector("[data-inbox-more]");
+        if (mark === null || previous === null || more === null) {
+          throw new Error("the strip lost its mark or one of its controls");
+        }
+        const words = document.createRange();
+        words.selectNodeContents(mark);
+        return {
+          lines: new Set([...words.getClientRects()].map((rect) => Math.round(rect.top))).size,
+          markRight: mark.getBoundingClientRect().right,
+          moreRight: more.getBoundingClientRect().right,
+          previousLeft: previous.getBoundingClientRect().left,
+          width: window.innerWidth,
+        };
+      });
+      expect(fit.lines, "the strip's mark wraps").toBe(1);
+      expect(fit.markRight, "the strip's mark runs under its controls").toBeLessThanOrEqual(
+        fit.previousLeft + 0.5
+      );
+      expect(fit.moreRight, "the strip runs past the screen").toBeLessThanOrEqual(fit.width + 0.5);
+    }
     await approve.click();
     await expect
       .poll(async () => (await getAsk(seed.askId, { login: "alice" })).ask.state)

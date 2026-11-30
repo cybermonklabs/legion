@@ -16,7 +16,12 @@ import { PriorityControl } from "../issue/PriorityControl";
 import { blockFragment } from "../refs/block-reference";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath, buildReferencePath, documentRoute, itemRoute } from "../refs/routes";
-import { ApprovalRequestReview, awaitsReview, useRequestDocuments } from "./ApprovalRequestReview";
+import {
+  ApprovalRequestReview,
+  awaitsReview,
+  RequestAwaits,
+  useRequestDocuments,
+} from "./ApprovalRequestReview";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { AssignToMe } from "./AssignToMe";
 import { askIssueKey } from "./ask-name";
@@ -188,8 +193,13 @@ export function ReadingPaneHead({
 
   return (
     <PaneHead
+      // A phone's strip: while a document of the request waits on the reader, which one
+      // (`RequestAwaits`), never the first document's chip alone, which read "Approved v1" for a
+      // request whose Verification document waits.
       mark={
-        artifact === undefined || approval === undefined ? undefined : (
+        artifact === undefined || approval === undefined ? undefined : approveDrawn ? (
+          <RequestAwaits documents={requestDocuments} />
+        ) : (
           <ApprovalChip artifact={artifact} size="compact" />
         )
       }
