@@ -101,9 +101,15 @@ function ShellDialog({
 function renderDialog(
   user: UserEvent,
   create: (input: CreateIssueInput) => Promise<Issue>,
-  path = "/",
-  onClose = () => {},
-  onMadeUnanswered?: (press: CreateIssueInput) => void
+  {
+    path = "/",
+    onClose = () => {},
+    onMadeUnanswered,
+  }: {
+    readonly path?: string;
+    readonly onClose?: () => void;
+    readonly onMadeUnanswered?: (press: CreateIssueInput) => void;
+  } = {}
 ) {
   const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
   // Every row types a title, so the dialog's related-item check is answered here instead of
@@ -155,8 +161,7 @@ test("preselects the route's project, submits title and spec, and opens the crea
       calls.push(input);
       return issue(input, "OPS-7");
     },
-    "/projects/OPS",
-    () => (closed += 1)
+    { onClose: () => (closed += 1), path: "/projects/OPS" }
   );
   try {
     const select = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Project" });
@@ -230,9 +235,10 @@ test("a create answered KEY_COMMITTED drops the draft, says the issue was made, 
       attempts += 1;
       throw new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });
     },
-    "/",
-    () => {
-      closed += 1;
+    {
+      onClose: () => {
+        closed += 1;
+      },
     }
   );
   try {
@@ -409,9 +415,7 @@ test("a create that lands with no answer after its dialog closed tells the host 
       attempts += 1;
       return out.promise;
     },
-    "/",
-    () => {},
-    (press) => made.push(press)
+    { onMadeUnanswered: (press) => made.push(press) }
   );
   try {
     await createOut(view.user, "Closed over", () => attempts);
@@ -443,9 +447,10 @@ test("a create that lands after its dialog closed opens its issue and leaves a d
       sent.push(input);
       return out.promise;
     },
-    "/",
-    () => {
-      closed += 1;
+    {
+      onClose: () => {
+        closed += 1;
+      },
     }
   );
   try {

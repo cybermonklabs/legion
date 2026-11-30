@@ -289,9 +289,8 @@ export function useBoardMoves(
         return;
       }
       const { landed, refusal } = await place(key, () => moved, patchMove, onPlaced);
-      const read = refetch(landed);
       if (status === undefined || !isParentStatusConflict(refusal)) {
-        await read;
+        await refetch(landed);
         return;
       }
       // The rule refused the PATCH: the question opens at once, while the read of the list goes
@@ -303,7 +302,7 @@ export function useBoardMoves(
       // send waits for the network, and then for that turn where it has not ended
       // (`boardMovesSettled`), so waiting for it here would keep the question shut for as long as
       // the browser is offline.
-      void read;
+      void refetch(landed);
       await inScope(() => asked(key, status, plan, refusal, onPlaced));
     },
     [asked, checked, inScope, patchMove, place, queryClient, queryKey, refetch]

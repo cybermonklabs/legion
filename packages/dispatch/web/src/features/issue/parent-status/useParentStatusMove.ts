@@ -111,7 +111,8 @@ export type StatusMoveEnd =
   /** The question closed while a chosen write was still out: Keep as it is, Cancel, Escape, the
    *  backdrop, a navigation, or the surface going away. The write goes on; its landing still
    *  reads the issues again (`landStatusChange`), and a later refusal is shown by the surface
-   *  outside any dialog until the next move. */
+   *  outside any dialog until the next move, or by the shell's Pending changes once the surface
+   *  has gone. */
   | { readonly kind: "writing" }
   /** The dry run was refused for another reason than the rule, so nothing was written. */
   | { readonly kind: "refused"; readonly refusal: unknown }
@@ -260,8 +261,10 @@ function writeRefusal(client: QueryClient, error: unknown): string {
  * ends as `writing` and the write goes on untouched so the reader can reach Stop trying in
  * Pending changes. Once that write settles after the question closed, a landing still reads the
  * issues again (`landStatusChange`) without ending anything twice, and a refusal (Dispatch's, a
- * `PARENT_STATUS_CONFLICT` of a later step, or the stopped note after Stop trying) is kept in
- * `refusal` (and handed to `onClosedWriteRefusal` in `writeRefusal`'s words) until the next move.
+ * `PARENT_STATUS_CONFLICT` of a later step, or the stop (`SendStoppedError`) after Stop trying) is
+ * kept in `refusal` (and handed to `onClosedWriteRefusal` in `writeRefusal`'s words) until the
+ * next move, while the surface is drawn; once it has gone, the shell's Pending changes shows it,
+ * with Retry and Discard.
  * A move that needs no answer still makes its write once the surface has gone: its dry run runs,
  * and where the rule asks nothing the surface's `PATCH` goes. A `PATCH` the surface made for an
  * issue it knew no parent or open child of, refused by the rule all the same, opens the same
@@ -286,23 +289,24 @@ export function useParentStatusMove(options?: {
   /** The dry run of the move that is checking, which settles once that move has made its write
    *  or opened the question: a move made meanwhile waits for it. */
   const checking = useRef<Promise<void> | undefined>(undefined);
-  /** Ends the move the question is open for. */
+  /** Ends the move the question is open for, or undefined while none is open. Each question
+   *  has its own, so a chosen write whose question has already closed sees another and does not
+   *  end or update a later question. */
   const settle = useRef<((end: StatusMoveEnd) => void) | undefined>(undefined);
   /** Which round of the choices' dry runs is the question's now: an answer of an earlier round,
    *  or one that comes once the question has closed, is not read. */
   const round = useRef(0);
-  /** Token of the question currently open, or undefined while none is open: a chosen write whose
-   *  question has already closed sees a different token and does not end or update a later
-   *  question. */
-  const active = useRef<object | undefined>(undefined);
   /** Whether the currently open question has a chosen write in flight: decides whether closing
    *  or unmounting ends the move as `writing` or `kept`. */
   const writing = useRef(false);
   /** Whether the surface is still drawn: once it has gone, no question opens, since nobody is
-   *  left to answer it. */
+   *  left to answer it, and a chosen write's refusal is the shell's to show. */
   const live = useRef(true);
   const change = useKeyedWrite({
-    inline: true,
+    // While the surface is drawn it shows a chosen write's refusal itself: the question while it
+    // is open, else the surface outside any dialog. Once the surface has gone nobody is left to
+    // show it, so the write store keeps it in the shell's Pending changes, with Retry and Discard.
+    inline: () => live.current,
     label: ({ input, key }: StatusChangePress) => `${key} set to ${statusText(input.status)}`,
     target: ({ key }) => `issue:${key}`,
     request: ({ input, key }) => statusChangeRequest(key, input),
@@ -348,8 +352,6 @@ export function useParentStatusMove(options?: {
         return Promise.resolve({ kind: "kept" });
       }
       busy.current = true;
-      active.current = {};
-      writing.current = false;
       const issues = conflict.issues ?? [];
       setPending(pick);
       setAsking({
@@ -369,7 +371,6 @@ export function useParentStatusMove(options?: {
 
   const end = useCallback((result: StatusMoveEnd) => {
     round.current += 1;
-    active.current = undefined;
     writing.current = false;
     busy.current = false;
     setPending(undefined);
@@ -468,18 +469,18 @@ export function useParentStatusMove(options?: {
       return;
     if (asking.checks[option]?.state !== "ready") return;
     const { pick } = asking;
-    const token = active.current;
+    const asked = settle.current;
     writing.current = true;
     setAsking({ ...asking, writing: option });
     writeChange({ input: optionInput(pick.status, option), key: pick.key }).then(
       (answer) => {
         landStatusChange(client, answer);
-        if (active.current === token) end({ answer, kind: "changed" });
+        if (settle.current === asked) end({ answer, kind: "changed" });
       },
       (error: unknown) => {
         const changed = error instanceof ApiError ? (error.changed ?? []) : [];
         readChangedAgain(client, changed);
-        if (active.current === token) {
+        if (settle.current === asked) {
           writing.current = false;
           if (isParentStatusConflict(error)) {
             // A step of the call was refused after the steps before it committed: the question
@@ -513,8 +514,9 @@ export function useParentStatusMove(options?: {
           return;
         }
         // The question closed while this chosen write was out: `writeRefusal` reads the issues
-        // again where the reader stopped it, and the surface shows the refusal outside any dialog
-        // until the next move.
+        // again where the reader stopped it, and the surface, while it is drawn, shows the refusal
+        // outside any dialog until the next move. Once it has gone, the shell's Pending changes
+        // shows it (`inline`).
         const reason = writeRefusal(client, error);
         if (live.current) {
           setRefusal(error);
@@ -525,7 +527,7 @@ export function useParentStatusMove(options?: {
   };
 
   const close = () => {
-    if (active.current === undefined) return;
+    if (settle.current === undefined) return;
     end({ kind: writing.current ? "writing" : "kept" });
   };
 

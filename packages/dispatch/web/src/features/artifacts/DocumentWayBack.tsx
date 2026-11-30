@@ -267,7 +267,7 @@ export function RemoveDocument({
     },
   });
   // A removal the reader stopped may have been made, and Remove is its Retry (`onPress`).
-  const refused = remove.isError
+  const problem = remove.isError
     ? endedStopped(remove)
       ? stoppedWriteNote(`the removal of “${(remove.variables ?? artifact).name}”`, "made", {
           again: "Remove",
@@ -292,9 +292,9 @@ export function RemoveDocument({
       >
         Remove
       </RefusableButton>
-      {refused !== undefined ? (
+      {problem !== undefined ? (
         <p className={`text-sm ${dangerText}`} role="alert">
-          {refused}
+          {problem}
         </p>
       ) : unsettled === undefined ? null : (
         // A list read that has not settled is said in the words the Artifacts tab says for one

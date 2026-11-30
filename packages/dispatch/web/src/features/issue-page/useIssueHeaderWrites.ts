@@ -120,7 +120,8 @@ export interface IssueHeaderWrites {
   readonly requestStatus: (next: string) => void;
   /** The rule's question every status write of the header (`pickStatus`, `requestStatus`) goes
    *  through: the question while Dispatch's rule would refuse a write, and why the dry run of the
-   *  newest one was refused, which the header draws as `IssueStatusNotes`. */
+   *  newest status write was refused, or why a chosen write was refused or stopped after the
+   *  question closed, which the header draws as `IssueStatusNotes`. */
   readonly statusMove: Pick<IssueStatusMove, "question" | "refusal">;
   /** A parent Dispatch refused, with the reason it gave, or one the reader stopped, which may have
    *  been saved, drawn where the parent is edited. */

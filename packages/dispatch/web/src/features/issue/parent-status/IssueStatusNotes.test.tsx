@@ -6,11 +6,18 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { settle } from "../../../__tests__/fake-clock";
-import type { StatusChangeAnswer, StatusChangeInput } from "../../../api/types";
+import type { StatusChangeAnswer } from "../../../api/types";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { SendStoppedError } from "../../writes/keyed-write";
 import { IssueStatusNotes } from "./IssueStatusNotes";
-import { answerStatusChanges, fixtureAnswer, fixtureRefusal } from "./status-change-fixtures";
+import {
+  answerBy,
+  closeAcme4,
+  fixtureAnswer,
+  fixtureRefusal,
+  never,
+  refuse,
+} from "./status-change-fixtures";
 import {
   type ParentStatusMove,
   type StatusMove,
@@ -18,30 +25,6 @@ import {
   stoppedStatusChangeNote,
   useParentStatusMove,
 } from "./useParentStatusMove";
-
-function requestOf(input: StatusChangeInput): string {
-  const option = input.include_children
-    ? "include_children"
-    : input.unlink_children
-      ? "unlink_children"
-      : input.include_parent
-        ? "include_parent"
-        : "no option";
-  return `${input.dry_run === true ? "dry run" : "write"} of ${input.status} with ${option}`;
-}
-
-function answerBy(table: Readonly<Record<string, () => Promise<StatusChangeAnswer>>>) {
-  const statusChanges = answerStatusChanges();
-  statusChanges.mockImplementation(async (_key, input) => {
-    const answer = table[requestOf(input)];
-    if (answer === undefined) throw new Error(`no answer for the ${requestOf(input)}`);
-    return answer();
-  });
-  return statusChanges;
-}
-
-const never = () => new Promise<StatusChangeAnswer>(() => {});
-const refuse = (refusal: Error) => () => Promise.reject(refusal);
 
 function renderHeaderNotes() {
   const client = new QueryClient({
@@ -82,10 +65,6 @@ function renderHeaderNotes() {
     return { ended };
   };
   return { client, hook, start, unmount: view.unmount };
-}
-
-function closeAcme4(patch = mock(() => {})): StatusMove & { patch: typeof patch } {
-  return { key: "ACME-4", patch, related: true, status: "done" };
 }
 
 const question = () => screen.getByRole("dialog", { name: "Move ACME-4 to Done?" });

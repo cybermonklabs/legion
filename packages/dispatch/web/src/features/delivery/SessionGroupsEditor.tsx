@@ -186,10 +186,13 @@ function GroupCard({
     setLanded((before) => (before === undefined ? renamed : laterGroup(before, renamed)));
     setRename((now) => (now.sent?.press === press ? NO_RENAME : now));
   };
-  const [drawing, holdUntilDrawn, undrawn, readGroupsAgain, readingGroups] = useHoldUntilDrawn(
-    group.updated_at,
-    GROUP_READS.queryKey
-  );
+  const {
+    held: drawing,
+    hold: holdUntilDrawn,
+    undrawn,
+    readAgain: readGroupsAgain,
+    retrying: readingGroups,
+  } = useHoldUntilDrawn(group.updated_at, GROUP_READS.queryKey);
   const held = pending || drawing;
   // The press's render hands its own `holdUntilDrawn`, so the hold is on the version pressed on,
   // and on the press the write began under (`pressOfWrite`), read here at that press. The hold is

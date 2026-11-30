@@ -2,7 +2,7 @@ import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import { ASK_DECLINE_WORDS } from "../web/src/features/ask-body/ask-body-words";
-import { SEND_DEADLINE_MS, stoppedWriteNote } from "../web/src/features/writes/keyed-write";
+import { stoppedWriteNote } from "../web/src/features/writes/keyed-write";
 
 import {
   answerAsk,
@@ -19,7 +19,7 @@ import { paragraphsOf } from "./bodies";
 import { documentEditor, indexedBlockAsk } from "./editor";
 import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { pendingWrites } from "./keyed-writes";
-import { runPast } from "./page-clock";
+import { stopOfflineWrite } from "./offline-writes";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { resetDatabase } from "./seed";
 import { signIn } from "./users";
@@ -422,7 +422,6 @@ test("the decline dialog counts what is left of the note's bound and takes a not
 // the dialog's words, that the stopped decline may have been made. On main the Escape assertion
 // fails: the dialog stays open while the decline is out, over the Stop trying it hides.
 test("a decline that keeps trying offline ends its hold within the bound, then Escape closes the dialog, and the refused decline is still shown", async ({
-  context,
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -450,38 +449,25 @@ test("a decline that keeps trying offline ends its hold within the bound, then E
     .getByRole("button", { exact: true, name: "Stop trying" });
   // Once the dialog has closed, the card's own control is the one button of either name in it.
   const declining = card.getByRole("button", { exact: true, name: "Declining…" });
-  try {
-    // Offline before the press, so every try of the decline fails on the way out and the write
-    // keeps trying.
-    await context.setOffline(true);
-    await page.waitForFunction(() => !navigator.onLine);
-    await dialog.getByRole("button", { exact: true, name: "Decline to answer" }).click();
-    await expect(dialog.getByRole("button", { exact: true, name: "Declining…" })).toBeVisible();
-
-    // Past the send deadline on the page's own clock the decline is late, and the shell offers
-    // Stop trying for it, behind the dialog.
-    await runPast(page, SEND_DEADLINE_MS + 1);
-    await expect(stop).toBeVisible();
-    await expect(dialog).toBeVisible();
-
-    // Escape closes the dialog while the decline is out, and the decline goes on.
-    await page.keyboard.press("Escape");
-    await expect(dialog, "the dialog stays open while the decline is out").toHaveCount(0);
-    await expect(declining).toHaveAttribute("aria-disabled", "true");
-    await expect(declining).toBeFocused();
-    await expect(stop).toBeVisible();
-
-    // The reader stops the decline at the shell: Decline to answer is let go, and the card says
+  await stopOfflineWrite(page, {
+    busy: "Declining…",
+    closes: "the dialog stays open while the decline is out",
+    dialog,
+    press: "Decline to answer",
+    stop,
+    // Escape closed the dialog while the decline is out, and the decline goes on.
+    whileOut: async () => {
+      await expect(declining).toHaveAttribute("aria-disabled", "true");
+      await expect(declining).toBeFocused();
+    },
+    // The reader stopped the decline at the shell: Decline to answer is let go, and the card says
     // beside it, outside any dialog, that the stopped decline may have been made.
-    await stop.click();
-    await expect(stop).toHaveCount(0);
-    await expect(declining).toHaveCount(0);
-    await expect(declineControl(card)).not.toHaveAttribute("aria-disabled");
-    await expect(declineDialog(page)).toHaveCount(0);
-    await expect(card.getByRole("alert")).toHaveText(stoppedNote);
-  } finally {
-    await context.setOffline(false);
-  }
+    stopped: async () => {
+      await expect(declining).toHaveCount(0);
+      await expect(declineControl(card)).not.toHaveAttribute("aria-disabled");
+      await expect(card.getByRole("alert")).toHaveText(stoppedNote);
+    },
+  });
 
   // Dispatch never had the decline: the question is still open, and still the reader's.
   expect((await getAsk(ask.id)).ask.state).toBe("open");

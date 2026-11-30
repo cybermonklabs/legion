@@ -3,8 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
-import { SAME_KEY_RETRY_WORDS, STOP_TRYING_LABEL } from "../web/src/features/writes/write-words";
+import { SAME_KEY_RETRY_WORDS } from "../web/src/features/writes/write-words";
 import {
   createComment,
   createIssue,
@@ -31,8 +30,10 @@ import {
   typeAtEnd,
 } from "./editor";
 import { pendingWrites } from "./keyed-writes";
-import { runPast } from "./page-clock";
+import { stopOfflineWrite } from "./offline-writes";
+import { stopTrying } from "./pick-writes";
 import { engineParagraphs } from "./read-back";
+import { answeredPost, holdPosts } from "./sends";
 import { type BrowserContext, expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -360,43 +361,24 @@ test("a version named offline lets its dialog close, and the stopped save is sti
     await page.getByRole("button", { name: "Name version" }).click();
     const nameDialog = page.getByRole("dialog", { name: "Name this version" });
     await nameDialog.getByLabel("What changed?").fill("Named offline");
-    const line = pendingWrites(page)
-      .getByRole("listitem")
-      .filter({ hasText: `New version of ${name}` });
-    const stop = line.getByRole("button", { exact: true, name: STOP_TRYING_LABEL });
-    try {
-      // Offline before the press, so every try of the save fails on the way out and the save
-      // keeps trying.
-      await alice.setOffline(true);
-      await page.waitForFunction(() => !navigator.onLine);
-      await nameDialog.getByRole("button", { exact: true, name: "Save" }).click();
-      await expect(nameDialog.getByRole("button", { exact: true, name: "Saving…" })).toBeVisible();
-
-      // Past the send deadline on the page's own clock the save is late, and the shell offers
-      // Stop trying for it, behind the dialog.
-      await runPast(page, SEND_DEADLINE_MS + 1);
-      await expect(stop).toBeVisible();
-      await expect(nameDialog).toBeVisible();
-
-      // Escape closes the dialog while the save is out.
-      await page.keyboard.press("Escape");
-      await expect(nameDialog).toHaveCount(0);
-      await expect(stop).toBeVisible();
-
-      // The reader stops the save at the shell, and the shell's line says, outside any dialog,
+    const label = `New version of ${name}`;
+    const line = pendingWrites(page).getByRole("listitem").filter({ hasText: label });
+    await stopOfflineWrite(page, {
+      busy: "Saving…",
+      dialog: nameDialog,
+      press: "Save",
+      stop: stopTrying(page, label),
+      // The reader stopped the save at the shell, and the shell's line says, outside any dialog,
       // that Dispatch has not confirmed the version, with a Retry under its key and Discard.
-      await stop.click();
-      await expect(stop).toHaveCount(0);
-      await expect(page.getByRole("dialog")).toHaveCount(0);
-      await expect(line, "the stopped save is shown nowhere").toContainText(
-        `Not saved: New version of ${name}`
-      );
-      await expect(line).toContainText(SAME_KEY_RETRY_WORDS.before);
-      await expect(line.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
-      await expect(line.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
-    } finally {
-      await alice.setOffline(false);
-    }
+      stopped: async () => {
+        await expect(line, "the stopped save is shown nowhere").toContainText(
+          `Not saved: New version of ${name}`
+        );
+        await expect(line).toContainText(SAME_KEY_RETRY_WORDS.before);
+        await expect(line.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+        await expect(line.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
+      },
+    });
     // Dispatch never had the save.
     expect(
       ((await getArtifact(artifactId)).versions ?? []).map(({ summary }) => summary)
@@ -425,14 +407,7 @@ test("a version save the name dialog closed over leaves the focus on Name, which
   try {
     const page = await alice.newPage();
     // The save waits at the route until the row lets it through.
-    const held = Promise.withResolvers<void>();
-    let saves = 0;
-    await page.route(`**/api/v1/artifacts/${artifactId}/versions`, async (route) => {
-      if (route.request().method() !== "POST") return route.fallback();
-      saves += 1;
-      await held.promise;
-      await route.continue();
-    });
+    const saves = await holdPosts(page, `**/api/v1/artifacts/${artifactId}/versions`);
     await page.goto(`/issues/${issue.key}/spec`);
     await expect(documentEditor(page)).toContainText("Use SQLite");
     const nameVersion = page.getByRole("button", { exact: true, name: "Name version" });
@@ -441,7 +416,7 @@ test("a version save the name dialog closed over leaves the focus on Name, which
     await nameDialog.getByLabel("What changed?").fill("Named while held");
     await nameDialog.getByRole("button", { exact: true, name: "Save" }).click();
     await expect(nameDialog.getByRole("button", { exact: true, name: "Saving…" })).toBeVisible();
-    await expect.poll(() => saves).toBe(1);
+    await expect.poll(() => saves.posts()).toBe(1);
 
     // Escape closes the dialog while the save is out, and the focus goes back to Name, held.
     await page.keyboard.press("Escape");
@@ -450,17 +425,13 @@ test("a version save the name dialog closed over leaves the focus on Name, which
     await expect(nameVersion).toHaveAttribute("aria-disabled", "true");
 
     // The save lands, and Name names again.
-    const saved = page.waitForResponse(
-      (response) =>
-        response.request().method() === "POST" &&
-        new URL(response.url()).pathname === `/api/v1/artifacts/${artifactId}/versions`
-    );
-    held.resolve();
+    const saved = answeredPost(page, `/api/v1/artifacts/${artifactId}/versions`, 201);
+    saves.release();
     expect((await saved).ok()).toBe(true);
     await expect(nameVersion).not.toHaveAttribute("aria-disabled");
     await nameVersion.click();
     await expect(nameDialog).toBeVisible();
-    expect(saves).toBe(1);
+    expect(saves.posts()).toBe(1);
   } finally {
     await alice.close();
   }

@@ -1,7 +1,6 @@
 import type { StatusChangeEntry, StatusChangeInput } from "../web/src/api/types";
 import type { ParentStatusOption } from "../web/src/features/issue/parent-status/useParentStatusMove";
 import { statusText } from "../web/src/features/project/board-model";
-import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { STOPPED_WRITE_WORDS } from "../web/src/features/writes/write-words";
 import {
   changeIssueStatus,
@@ -13,8 +12,9 @@ import {
 } from "./api";
 import { mouseDrag } from "./board-drag";
 import { listTrigger, pickFromList } from "./filters";
-import { type KeyedWrite, pendingWrites, watchWrites } from "./keyed-writes";
-import { runPast } from "./page-clock";
+import { type KeyedWrite, watchWrites } from "./keyed-writes";
+import { stopOfflineWrite } from "./offline-writes";
+import { stopTrying } from "./pick-writes";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -465,44 +465,21 @@ test("parent-status-choice: a choice that keeps trying offline lets the question
     await expect(
       closing.getByRole("button", { name: choiceLabel.include_children, exact: true })
     ).toBeEnabled();
-    const stop = pendingWrites(page)
-      .getByRole("listitem")
-      .filter({ hasText: `${parent} set to ${statusText("done")}` })
-      .getByRole("button", { exact: true, name: "Stop trying" });
-    try {
-      // Offline before the press, so every try of the change fails on the way out and the write
-      // keeps trying.
-      await context.setOffline(true);
-      await page.waitForFunction(() => !navigator.onLine);
-      await closing
-        .getByRole("button", { name: choiceLabel.include_children, exact: true })
-        .click();
-      await expect(closing.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
-
-      // Past the send deadline on the page's own clock the change is late, and the shell offers
-      // Stop trying for it, behind the question.
-      await runPast(page, SEND_DEADLINE_MS + 1);
-      await expect(stop).toBeVisible();
-      await expect(closing).toBeVisible();
-
-      // Escape closes the question while the change is out.
-      await page.keyboard.press("Escape");
-      await expect(closing, "the question stays open while the change is out").toHaveCount(0);
-      await expect(stop).toBeVisible();
-
-      // The reader stops the change at the shell, and the page says, outside any dialog, that the
-      // stopped change may have been made.
-      await stop.click();
-      await expect(stop).toHaveCount(0);
-      await expect(page.getByRole("dialog")).toHaveCount(0);
-      await expect(
-        page.getByRole("alert").filter({
-          hasText: `${STOPPED_WRITE_WORDS.before}this status change${STOPPED_WRITE_WORDS.between}`,
-        })
-      ).toBeVisible();
-    } finally {
-      await context.setOffline(false);
-    }
+    await stopOfflineWrite(page, {
+      busy: "Saving…",
+      closes: "the question stays open while the change is out",
+      dialog: closing,
+      press: choiceLabel.include_children,
+      stop: stopTrying(page, `${parent} set to ${statusText("done")}`),
+      // The reader stopped the change at the shell, and the page says, outside any dialog, that
+      // the stopped change may have been made.
+      stopped: () =>
+        expect(
+          page.getByRole("alert").filter({
+            hasText: `${STOPPED_WRITE_WORDS.before}this status change${STOPPED_WRITE_WORDS.between}`,
+          })
+        ).toBeVisible(),
+    });
     // Dispatch never had the change.
     expect(await standing(Object.keys(tree.seeded))).toEqual(tree.seeded);
   } finally {

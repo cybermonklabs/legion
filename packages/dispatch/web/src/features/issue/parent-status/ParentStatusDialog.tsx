@@ -174,9 +174,6 @@ export function ParentStatusDialog({ question }: { question: ParentStatusQuestio
               {question.refusal}
             </p>
           )}
-          {/* Keep as it is and Cancel stay enabled while a choice is writing, as Escape and the
-              backdrop do: closing lets the chosen write go on so the reader can reach Stop trying
-              in Pending changes behind the dialog. */}
           <div className="flex items-center justify-end gap-2">
             <button className={buttonClasses} onClick={question.close} ref={keepRef} type="button">
               Keep as it is

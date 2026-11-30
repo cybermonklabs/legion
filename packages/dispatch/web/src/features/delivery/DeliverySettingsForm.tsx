@@ -308,10 +308,13 @@ function DeliverySettingsFields({
   // `undrawn` is why the timeline a save brings is not drawn once the hold for it ran out, which
   // only a caller that holds the record puts on, and `readTimelineAgain` its Retry, which reads
   // the caller's timeline again (`TIMELINE_READS`), held while `readingTimeline`.
-  const [drawing, holdUntilDrawn, undrawn, readTimelineAgain, readingTimeline] = useHoldUntilDrawn(
-    version,
-    TIMELINE_READS
-  );
+  const {
+    held: drawing,
+    hold: holdUntilDrawn,
+    undrawn,
+    readAgain: readTimelineAgain,
+    retrying: readingTimeline,
+  } = useHoldUntilDrawn(version, TIMELINE_READS);
   // The form shows its own refusal, under the fields it was refused over.
   const save = useKeyedWrite({
     method: "PUT",

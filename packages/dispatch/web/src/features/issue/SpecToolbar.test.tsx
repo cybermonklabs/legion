@@ -14,8 +14,12 @@ beforeAll(async () => {
 
 function renderToolbar(
   copied: boolean,
-  naming: Partial<Pick<DocumentToolbar, "isNamingVersion" | "requestNamedVersion">> = {},
-  isClosed = false
+  {
+    isClosed = false,
+    ...naming
+  }: Partial<Pick<DocumentToolbar, "isNamingVersion" | "requestNamedVersion">> & {
+    readonly isClosed?: boolean;
+  } = {}
 ) {
   const toolbar: DocumentToolbar = {
     connection: "connected",
@@ -85,7 +89,7 @@ test("SpecToolbar holds Name while its version saves, and disables it on a close
   } finally {
     idle.unmount();
   }
-  const closed = renderToolbar(false, { requestNamedVersion }, true);
+  const closed = renderToolbar(false, { isClosed: true, requestNamedVersion });
   try {
     expect(screen.getByRole("button", { name: "Name version" })).toBeDisabled();
   } finally {

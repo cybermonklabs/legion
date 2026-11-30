@@ -1,4 +1,4 @@
-import { expect, jest, type Mock, mock, spyOn, test } from "bun:test";
+import { expect, jest, mock, spyOn, test } from "bun:test";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
 import { QueryClient, QueryClientProvider, skipToken, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
@@ -11,15 +11,20 @@ import { realClock, settle, tick } from "../../../__tests__/fake-clock";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { answerRequests } from "../../../__tests__/network";
 import { ApiError } from "../../../api/client";
-import type { IssueDetails, StatusChangeAnswer, StatusChangeInput } from "../../../api/types";
+import type { IssueDetails, StatusChangeAnswer } from "../../../api/types";
 import { KeymapProvider } from "../../shell/KeymapProvider";
+import { PendingWritesIndicator } from "../../writes/PendingWritesIndicator";
 import { refusedNote } from "../../writes/useKeyedWrite";
 import { ParentStatusDialog } from "./ParentStatusDialog";
 import {
+  answerBy,
   answerStatusChanges,
+  closeAcme4,
   fixtureAnswer,
   fixtureRefusal,
-  type StatusChangeAnswerer,
+  never,
+  refuse,
+  requests,
 } from "./status-change-fixtures";
 import {
   issueHasParentOrOpenChild,
@@ -34,43 +39,12 @@ import {
 // wrote (`status-change-fixtures.ts`): ACME-4 closed with a child in work (`conflict`), its
 // `include_children` dry run (`dry-run`), and so on.
 
-/** Which request of the route `input` is: the dry run of the move itself, the dry run of one
- *  option, or a write with one option. */
-function requestOf(input: StatusChangeInput): string {
-  const option = input.include_children
-    ? "include_children"
-    : input.unlink_children
-      ? "unlink_children"
-      : input.include_parent
-        ? "include_parent"
-        : "no option";
-  return `${input.dry_run === true ? "dry run" : "write"} of ${input.status} with ${option}`;
-}
-
-/** Answers each request of the route by `requestOf`; a request the table names no answer for
- *  fails the test. */
-function answerBy(table: Readonly<Record<string, () => Promise<StatusChangeAnswer>>>) {
-  const statusChanges = answerStatusChanges();
-  statusChanges.mockImplementation(async (_key, input) => {
-    const answer = table[requestOf(input)];
-    if (answer === undefined) throw new Error(`no answer for the ${requestOf(input)}`);
-    return answer();
-  });
-  return statusChanges;
-}
-
-/** Each request the route was sent, as `requestOf` names it, in order. */
-function requests(statusChanges: Mock<StatusChangeAnswerer>): string[] {
-  return statusChanges.mock.calls.map(([, input]) => requestOf(input));
-}
-
-const never = () => new Promise<StatusChangeAnswer>(() => {});
-const refuse = (refusal: ApiError) => () => Promise.reject(refusal);
-
 /** A surface that makes its status moves through the hook, as the issue header does, with the
  *  pending status, the refusal and the question drawn as the header draws them. It is drawn under
- *  a router, as every page is: `navigate` moves the page under it, as a link would. */
-function renderSurface() {
+ *  a router, as every page is: `navigate` moves the page under it, as a link would. With `shell`,
+ *  the shell's Pending changes is drawn beside it, and `leave` takes the surface away, as leaving
+ *  its page does, with the shell still drawn. */
+function renderSurface({ shell = false }: { readonly shell?: boolean } = {}) {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -94,15 +68,17 @@ function renderSurface() {
     );
   }
   // The dialog's Escape is a binding of the page's keymap, which `KeymapProvider` listens for.
-  const view = render(
+  const page = (drawn: boolean) => (
     <MemoryRouter initialEntries={["/issues/ACME-4"]}>
       <QueryClientProvider client={client}>
         <KeymapProvider>
-          <Surface />
+          {drawn ? <Surface /> : null}
+          {shell ? <PendingWritesIndicator /> : null}
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
+  const view = render(page(true));
   const hook = (): ParentStatusMove => {
     if (current === undefined) throw new Error("the surface has not rendered");
     return current;
@@ -122,12 +98,8 @@ function renderSurface() {
       if (navigateTo === undefined) throw new Error("the surface has not rendered");
       void navigateTo(to);
     });
-  return { client, hook, navigate, start, unmount: view.unmount };
-}
-
-/** ACME-4, which has a child in work, picked for `done`. */
-function closeAcme4(patch = mock(() => {})): StatusMove & { patch: typeof patch } {
-  return { key: "ACME-4", patch, related: true, status: "done" };
+  const leave = () => view.rerender(page(false));
+  return { client, hook, leave, navigate, start, unmount: view.unmount };
 }
 
 const pendingStatus = () => screen.getByRole("status", { name: "Pending status" });
@@ -752,7 +724,7 @@ test("writing: answered another refusal, the question shows it, writes nothing m
 
 // INFRA-5613 R1: a chosen write the browser cannot send keeps trying under its key, and the shell's
 // Pending changes offers Stop trying for it, behind this question. The question must not keep the
-// reader from it, as this pull request's Decline dialog no longer does: Escape, Keep as it is and
+// reader from it, as the Decline dialog does not (`DeclineControl.tsx`): Escape, Keep as it is and
 // Cancel close the question while the write is out, the write goes on, and a refusal it gets once
 // the question has closed is still shown, outside any dialog. At 36ff372f each of them does
 // nothing while the write is out, so the question stays over the Stop trying it hides.
@@ -774,13 +746,11 @@ test("writing: while the chosen write is out, Escape closes the question, the wr
       expect(requests(statusChanges)).toContain("write of done with include_children")
     );
     await user.keyboard("{Escape}");
-    await waitFor(
-      () =>
-        expect(
-          screen.queryByRole("dialog"),
-          "the question stays open while the write is out"
-        ).not.toBeInTheDocument(),
-      { timeout: 2000 }
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog"),
+        "the question stays open while the write is out"
+      ).not.toBeInTheDocument()
     );
     await act(async () => {
       write.reject(refusal);
@@ -792,6 +762,47 @@ test("writing: while the chosen write is out, Escape closes the question, the wr
     expect(requests(statusChanges).filter((request) => request.startsWith("write"))).toEqual([
       "write of done with include_children",
     ]);
+  } finally {
+    surface.unmount();
+  }
+});
+
+// INFRA-5613 R1: the reader closed the question while a chosen write was out and then left the
+// page, so no surface is left to show the write's refusal: the shell's Pending changes shows it,
+// in Dispatch's words, with Retry and Discard. While the write was inline whether or not the
+// surface was drawn (`inline: true`), the store let go of that refusal, and nothing said what
+// became of the write.
+test("writing: a chosen write refused once the question closed and the surface has gone stays in the shell's Pending changes", async () => {
+  const refusal = fixtureRefusal("browser-only");
+  const write = Promise.withResolvers<StatusChangeAnswer>();
+  answerBy({
+    "dry run of done with no option": refuse(fixtureRefusal("conflict")),
+    "dry run of done with include_children": async () => fixtureAnswer("dry-run"),
+    "dry run of done with unlink_children": never,
+    "write of done with include_children": () => write.promise,
+  });
+  const user = userEvent.setup();
+  const surface = renderSurface({ shell: true });
+  try {
+    const { ended } = await surface.start(closeAcme4());
+    await user.click(choice("Move them with it"));
+    await user.keyboard("{Escape}");
+    expect(await ended).toEqual({ kind: "writing" });
+    surface.leave();
+    expect(screen.queryByRole("status", { name: "Pending status" })).toBeNull();
+
+    await act(async () => {
+      write.reject(refusal);
+      await settle();
+    });
+    const pending = await screen.findByRole("region", { name: "Pending changes" });
+    await waitFor(() =>
+      expect(pending, "the refusal is shown nowhere").toHaveTextContent(
+        `Not saved: ACME-4 set to Done — ${refusal.message}`
+      )
+    );
+    expect(within(pending).getByRole("button", { name: "Retry" })).toBeEnabled();
+    expect(within(pending).getByRole("button", { name: "Discard" })).toBeEnabled();
   } finally {
     surface.unmount();
   }

@@ -1,11 +1,12 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { RELATED_DEBOUNCE_MS } from "../web/src/features/issue/related-timing";
-import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
-import { SAME_KEY_RETRY_WORDS, STOP_TRYING_LABEL } from "../web/src/features/writes/write-words";
+import { SAME_KEY_RETRY_WORDS } from "../web/src/features/writes/write-words";
 import { createIssue, createProject, listIssues } from "./api";
 import { pendingWrites } from "./keyed-writes";
-import { runPast } from "./page-clock";
+import { stopOfflineWrite } from "./offline-writes";
+import { stopTrying } from "./pick-writes";
+import { answeredPost, holdPosts } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -188,43 +189,24 @@ test("a create pressed offline lets its dialog close, and the stopped create is 
     const { dialog, title } = await openCreateDialog(page);
     await expect(dialog.getByRole("combobox", { name: "Project" })).toHaveValue("CORE");
     await title.fill(draft);
-    const line = pendingWrites(page)
-      .getByRole("listitem")
-      .filter({ hasText: `New issue “${draft}”` });
-    const stop = line.getByRole("button", { exact: true, name: STOP_TRYING_LABEL });
-    try {
-      // Offline before the press, so every try of the create fails on the way out and the create
-      // keeps trying.
-      await context.setOffline(true);
-      await page.waitForFunction(() => !navigator.onLine);
-      await dialog.getByRole("button", { exact: true, name: "Create" }).click();
-      await expect(dialog.getByRole("button", { exact: true, name: "Creating…" })).toBeVisible();
-
-      // Past the send deadline on the page's own clock the create is late, and the shell offers
-      // Stop trying for it, behind the dialog.
-      await runPast(page, SEND_DEADLINE_MS + 1);
-      await expect(stop).toBeVisible();
-      await expect(dialog).toBeVisible();
-
-      // Escape closes the dialog while the create is out.
-      await page.keyboard.press("Escape");
-      await expect(dialog).toHaveCount(0);
-      await expect(stop).toBeVisible();
-
-      // The reader stops the create at the shell, and the shell's line says, outside any dialog,
-      // that Dispatch has not confirmed the issue, with a Retry under its key and Discard.
-      await stop.click();
-      await expect(stop).toHaveCount(0);
-      await expect(page.getByRole("dialog")).toHaveCount(0);
-      await expect(line, "the stopped create is shown nowhere").toContainText(
-        `Not saved: New issue “${draft}”`
-      );
-      await expect(line).toContainText(SAME_KEY_RETRY_WORDS.before);
-      await expect(line.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
-      await expect(line.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
-    } finally {
-      await context.setOffline(false);
-    }
+    const label = `New issue “${draft}”`;
+    const line = pendingWrites(page).getByRole("listitem").filter({ hasText: label });
+    await stopOfflineWrite(page, {
+      busy: "Creating…",
+      dialog,
+      press: "Create",
+      stop: stopTrying(page, label),
+      // The reader stopped the create at the shell, and the shell's line says, outside any
+      // dialog, that Dispatch has not confirmed the issue, with a Retry under its key and Discard.
+      stopped: async () => {
+        await expect(line, "the stopped create is shown nowhere").toContainText(
+          `Not saved: New issue “${draft}”`
+        );
+        await expect(line).toContainText(SAME_KEY_RETRY_WORDS.before);
+        await expect(line.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+        await expect(line.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
+      },
+    });
     // Dispatch never had the create.
     expect((await listIssues("CORE")).map((issue) => issue.title)).not.toContain(draft);
   } finally {
@@ -247,14 +229,7 @@ test("a create that lands after its dialog closed opens its issue and leaves the
   try {
     const page = await context.newPage();
     // The create waits at the route until the row lets it through.
-    const held = Promise.withResolvers<void>();
-    let creates = 0;
-    await page.route("**/api/v1/issues", async (route) => {
-      if (route.request().method() !== "POST") return route.fallback();
-      creates += 1;
-      await held.promise;
-      await route.continue();
-    });
+    const creates = await holdPosts(page, "**/api/v1/issues");
     await page.goto("/");
     await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
     const first = await openCreateDialog(page);
@@ -264,19 +239,15 @@ test("a create that lands after its dialog closed opens its issue and leaves the
     await expect(
       first.dialog.getByRole("button", { exact: true, name: "Creating…" })
     ).toBeVisible();
-    await expect.poll(() => creates).toBe(1);
+    await expect.poll(() => creates.posts()).toBe(1);
     await page.keyboard.press("Escape");
     await expect(first.dialog).toHaveCount(0);
 
     // Opened again, with a draft of its own, while the first create is still out.
     const second = await openCreateDialog(page);
     await second.title.fill("Second draft");
-    const created = page.waitForResponse(
-      (response) =>
-        response.request().method() === "POST" &&
-        new URL(response.url()).pathname === "/api/v1/issues"
-    );
-    held.resolve();
+    const created = answeredPost(page, "/api/v1/issues", 201);
+    creates.release();
     const answer = await created;
     expect(answer.ok()).toBe(true);
     const filed = (await answer.json()) as { key: string };
@@ -286,7 +257,7 @@ test("a create that lands after its dialog closed opens its issue and leaves the
       "the first create's landing closed the dialog opened again since"
     ).toBeVisible();
     await expect(second.title).toHaveValue("Second draft");
-    expect(creates).toBe(1);
+    expect(creates.posts()).toBe(1);
   } finally {
     await context.close();
   }

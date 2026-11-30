@@ -14,6 +14,20 @@ interface Undrawn {
   readonly version: string | null;
 }
 
+/** What `useHoldUntilDrawn` answers its component. */
+interface HoldUntilDrawn {
+  /** Whether the hold is on. */
+  readonly held: boolean;
+  /** Puts the hold on, as the write lands, for the press the write began under. */
+  readonly hold: (press: WritePress) => void;
+  /** Why the update the latest hold waits for is not drawn, once a bound ended the wait for it. */
+  readonly undrawn: string | undefined;
+  /** The Retry of the line that says `undrawn`. */
+  readonly readAgain: () => void;
+  /** Whether that Retry is held, while the read it made is out. */
+  readonly retrying: boolean;
+}
+
 /**
  * A hold on the controls of a component whose write has landed while the update that carries
  * the write is still to be drawn. `version` is the write time of the record the component draws.
@@ -48,16 +62,7 @@ interface Undrawn {
  * the version unchanged leaves the line as it was, its Retry pressable. The next `hold` forgets
  * the line and the Retry's read with it.
  */
-export function useHoldUntilDrawn(
-  version: string | null,
-  readKey: QueryKey
-): readonly [
-  held: boolean,
-  hold: (press: WritePress) => void,
-  undrawn: string | undefined,
-  readAgain: () => void,
-  retrying: boolean,
-] {
+export function useHoldUntilDrawn(version: string | null, readKey: QueryKey): HoldUntilDrawn {
   const client = useQueryClient();
   // The version the hold is on, a new object at every `hold`, so the deadline counts from the
   // latest one.
@@ -108,22 +113,22 @@ export function useHoldUntilDrawn(
     open.current = null;
     begun.answered();
   }, [heldOn, version]);
-  return [
-    heldOn !== null && heldOn.version === version,
+  return {
+    held: heldOn !== null && heldOn.version === version,
     // Begun at the call, as the write lands, on the press the write began under, rather than in
     // the commit that puts the hold on, which comes a task or more later, by when that press could
     // have ended.
-    (press) => {
+    hold: (press) => {
       if (drawn.current !== version) return;
       open.current?.answered();
       open.current = { answered: holdHandOff(press), version };
       setLate(undefined);
       setHeldOn({ version });
     },
-    late?.version === version ? late.reason : undefined,
+    undrawn: late?.version === version ? late.reason : undefined,
     // The Retry of the line this render says: its read's end lets the Retry go, and where the
     // bound ended it, says why in that line's place, unless a later hold or Retry took it.
-    () => {
+    readAgain: () => {
       const over = late;
       if (over === undefined || over.version !== version) return;
       setReading(over);
@@ -137,6 +142,6 @@ export function useHoldUntilDrawn(
         );
       });
     },
-    reading !== undefined && reading === late,
-  ];
+    retrying: reading !== undefined && reading === late,
+  };
 }
