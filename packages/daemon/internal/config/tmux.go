@@ -38,8 +38,9 @@ type Tmux struct {
 	// PiConfigFiles is `runtime.tmux.pi_config_files`: Oh My Pi settings overlays every pane names
 	// in PI_CONFIG_FILES, in file order and before the pane's own role overlays
 	// (`role_config_files`), so the later of them outranks the earlier; Legion names no overlay of
-	// its own, so these and the role's own are the whole of the list. A relative path is resolved
-	// against the file's directory.
+	// its own, so these and the role's own are the whole of the list. Each is kept as an absolute
+	// path: an absolute one as written, a relative one resolved against the file's directory, and
+	// against the working directory too where the file was named by a relative path (resolveTmux).
 	PiConfigFiles []string
 	// TakeOver is `runtime.tmux.take_over`: the runtime whose claims this daemon takes over from
 	// the project's store, "" for none, and TakeOverKubernetes the one value accepted. With it, a
@@ -220,11 +221,11 @@ func readPaneEnv(value *yaml.Node, key string) (map[string]string, error) {
 	return env, nil
 }
 
-// resolveTmux settles the file's `runtime.tmux` block: each overlay path resolved against the
-// file's directory, in file order, each once, and the sessions database's DSN file kept as an
-// absolute path (absoluteUnderConfig), an absolute one as written and a relative one resolved
-// against the file's directory, and against the working directory too where the file was named by
-// a relative path (a refusal naming the key where the working directory cannot be read).
+// resolveTmux settles the file's `runtime.tmux` block: each overlay path, in file order and each
+// once, and the sessions database's DSN file kept as absolute paths (absoluteUnderConfig), an
+// absolute one as written and a relative one resolved against the file's directory, and against
+// the working directory too where the file was named by a relative path (a refusal naming the key
+// where the working directory cannot be read).
 func resolveTmux(block *Tmux, configDir string) (*Tmux, error) {
 	if block == nil {
 		return nil, nil
@@ -238,7 +239,11 @@ func resolveTmux(block *Tmux, configDir string) (*Tmux, error) {
 		settled.SessionDSNFile = dsnFile
 	}
 	for _, path := range block.PiConfigFiles {
-		if resolved := underConfig(path, configDir); !slices.Contains(settled.PiConfigFiles, resolved) {
+		resolved, err := absoluteUnderConfig(path, configDir, tmuxKey+".pi_config_files")
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(settled.PiConfigFiles, resolved) {
 			settled.PiConfigFiles = append(settled.PiConfigFiles, resolved)
 		}
 	}
