@@ -19,7 +19,7 @@ import (
 var shadowedTables = []string{
 	"events", "issues", "asks", "comments", "messages", "artifacts", "artifact_versions",
 	"artifact_reviews", "check_results", "check_result_retractions", "issue_links",
-	"issue_external_links", "issue_components", "priority_tuples", "projects", "repo_projects",
+	"issue_external_links", "issue_components", "priority_tuples", "projects",
 	"ask_followers", "comment_deliveries", "message_deliveries",
 }
 
@@ -196,12 +196,6 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	ctx := context.Background()
 	made := when(t, "2026-11-10T08:00:00Z")
 	w.project("ASOF", "carol", made.Add(-time.Hour))
-	w.exec(`insert into repo_projects (repo, project, created_by, is_default, created_at) values ('acme/asof', 'ASOF', $1, true, $2)`,
-		w.encode(alice), made)
-	w.event(projectOwned("ASOF"), "settings.repo_project.updated", alice, map[string]any{
-		"deleted": false,
-		"mapping": model.RepoProject{Repo: "acme/asof", Project: "ASOF", Default: true, CreatedBy: alice, CreatedAt: made},
-	}, made)
 
 	blocker := newIssue("ASOF-2", "ASOF", 2, "The blocker", made)
 	w.insertIssue(blocker)
