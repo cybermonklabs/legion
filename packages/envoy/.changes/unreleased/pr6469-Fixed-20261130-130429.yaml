@@ -8,4 +8,4 @@ body: |-
   every run. No assertion changes.
 time: 2026-11-30T13:04:29Z
 custom:
-    Issue: INFRA-6827
+    Issue: pr6469
