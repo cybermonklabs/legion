@@ -357,6 +357,44 @@ test("below 1280 px a dismiss refused from the reading view's head is said where
   expect(screen.getByTestId("inbox-reading-view")).toBeTruthy();
 });
 
+// R2 of the spec: once Dismiss takes its thread off the page, the focus goes to the control now
+// at that thread's place, and only where none stands there to the Inbox's fallback. Below 1280 px
+// the reading view's own Dismiss leaves the view open on the next thread, with that thread's
+// Dismiss where the pressed one stood, but the focus goes to the Inbox section, the fallback:
+// measured in Chromium at 1024 px against the real server (activeElement SECTION "Inbox", the
+// view showing the other thread with its Dismiss).
+test("below 1280 px a keyboard Dismiss in the reading view gives the focus to the Dismiss of the thread the view moves to", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<{ dismissed: number }>();
+  const dismissed = answerInboxDismisses().mockReturnValue(answer.promise);
+  const client = seeded([replyRow("c1"), replyRow("c9")]);
+  renderInbox(client);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
+    await user.click(document.querySelector('[data-inbox-row="reply:c1"] time') as HTMLElement);
+    const view = await screen.findByTestId("inbox-reading-view");
+    const control = view.querySelector<HTMLElement>('[data-inbox-dismiss="reply:c1"]');
+    if (control === null) throw new Error("no Dismiss for reply:c1 in the reading view");
+    act(() => control.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
+    const next = await waitFor(() => {
+      const found = screen
+        .getByTestId("inbox-reading-view")
+        .querySelector<HTMLElement>('[data-inbox-dismiss="reply:c9"]');
+      if (found === null) throw new Error("the reading view does not show reply:c9");
+      return found;
+    });
+    expect(next).toHaveFocus();
+  } finally {
+    stopFocusFixup();
+    await act(async () => answer.resolve({ dismissed: 1 }));
+    cleanup();
+    client.clear();
+  }
+});
+
 test("below 1280 px a plain click on a thread row's title opens the row in place; a modified click follows the link", async () => {
   const user = userEvent.setup();
   renderInbox(seeded([replyRow("c1"), replyRow("c9")]));
@@ -648,6 +686,48 @@ test("`e` dismisses the thread row in hand and does nothing on an ask", async ()
   await act(async () => {
     settle.resolve({ dismissed: 1 });
   });
+});
+
+// R2 of the spec: "A press or a key that takes its own control off the page gives the focus to a
+// control that stays, never to the page body." `e` on a focused thread row takes that row off
+// the page and moves the selection on, but the focus falls to the body: measured in Chromium
+// against the real server, with another thread left and with the list emptied.
+test.each([
+  {
+    hasNext: true,
+    title: "`e` on a focused thread row gives the focus to the thread now at its place",
+  },
+  {
+    hasNext: false,
+    title: "`e` on the last focused thread row gives the focus to the Inbox's fallback",
+  },
+])("$title", async ({ hasNext }) => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<{ dismissed: number }>();
+  const dismissed = answerInboxDismisses().mockReturnValue(answer.promise);
+  const client = seeded([replyRow("c1"), ...(hasNext ? [replyRow("c9")] : [])]);
+  renderInbox(client);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    await waitFor(() =>
+      expect(rowIds()).toEqual(hasNext ? ["reply:c1", "reply:c9"] : ["reply:c1"])
+    );
+    const row = document.querySelector<HTMLElement>('[data-inbox-row="reply:c1"]');
+    if (row === null) throw new Error("no row reply:c1");
+    act(() => row.focus());
+    await user.keyboard("e");
+    await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(rowIds()).toEqual(hasNext ? ["reply:c9"] : []));
+    const landing = hasNext
+      ? document.querySelector('[data-inbox-row="reply:c9"]')
+      : screen.getByTestId("inbox-list");
+    expect(landing).toHaveFocus();
+  } finally {
+    stopFocusFixup();
+    await act(async () => answer.resolve({ dismissed: 1 }));
+    cleanup();
+    client.clear();
+  }
 });
 
 test("the bulk bar offers Snooze for the asks among the selection and Dismiss for the threads", async () => {
