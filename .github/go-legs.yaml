@@ -287,6 +287,7 @@ packages/envoy:
       - internal/dispatch/access                # 9 s
       - internal/dispatch/pmdoc/schemanodes     # 8 s
       - internal/dispatch/deliveryaudit         # 6 s
+      - internal/dispatch/cmd/seed-issue-shape  # 6 s (run 46413618134)
       - internal/dispatch/dashboard             # 5 s
       - internal/dispatch/legion/metrics        # 5 s
       - internal/dispatch/startup               # 5 s
@@ -296,7 +297,6 @@ packages/envoy:
       - internal/dispatch/asks                  # 5 s
       - internal/dispatch/texttrees             # 5 s
       - internal/dispatch/sessionanswers        # 4 s
-      - internal/dispatch/cmd/seed-issue-shape  # new, not yet timed: one test on a database of its own
       - internal/dispatch/outbox/copyrule       # 2 s
       - internal/dispatch/itemblocks
       - internal/dispatch/auth
