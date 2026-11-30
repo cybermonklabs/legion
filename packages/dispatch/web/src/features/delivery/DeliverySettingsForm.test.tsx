@@ -1,6 +1,6 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { type HeldNotifications, holdNotifications, recordCommits } from "../../__tests__/commits";
@@ -952,8 +952,10 @@ test("Save stays held, with the focus, after its save is answered and before its
 // The Delivery page holds no record for the form to read again: it draws the timeline in the
 // form's place once the snapshot a save brings comes (`useHoldUntilDrawn`). Where that snapshot
 // does not come, Save is let go at the hold's deadline, and the form says why the timeline is not
-// drawn, in the words the page says for a timeline read that failed.
-test("on the Delivery page, Save let go at its hold's deadline with no timeline drawn says why", async () => {
+// drawn, in the words the page says for a timeline read that failed, beside a Retry that reads
+// the timeline again and never saves again (INFRA-5613 R1). With no timeline read on the page,
+// the Retry's read answers at once and changes nothing, so the line stays.
+test("on the Delivery page, Save let go at its hold's deadline with no timeline drawn says why, with a Retry that saves nothing", async () => {
   const user = userEvent.setup();
   // The save's answer, held until the row gives it, so what it sets off runs in `act`.
   const saved = Promise.withResolvers<DeliverySettings>();
@@ -988,10 +990,21 @@ test("on the Delivery page, Save let go at its hold's deadline with no timeline 
 
     await tick(1_000);
     expect(save).not.toHaveAttribute("aria-disabled");
+    const line = screen.queryByRole("alert");
     expect(
-      screen.queryByRole("alert")?.textContent,
+      line?.querySelector("p")?.textContent,
       "Save let go at its deadline and said nothing of the timeline it waited for"
     ).toBe("Couldn't load the delivery timeline. Dispatch did not answer within 30 seconds.");
+    const retry = within(line as HTMLElement).getByRole("button", { name: "Retry" });
+    expect(retry).not.toHaveAttribute("aria-disabled");
+
+    await userOnFakeClock().click(retry);
+    await tick(0);
+    expect(putDeliverySettings).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveAttribute("aria-disabled");
+    expect(screen.queryByRole("alert")?.querySelector("p")?.textContent).toBe(
+      "Couldn't load the delivery timeline. Dispatch did not answer within 30 seconds."
+    );
   } finally {
     cleanup();
     queryClient.clear();

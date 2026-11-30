@@ -12,6 +12,7 @@ import { waitingForPausedReads } from "../../api/query-client";
 import { useListReadBound } from "../../api/read-bound";
 import type { Artifact } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { dangerText } from "../../theme/classes";
@@ -208,10 +209,10 @@ export function correctionIsOffered(artifact: Artifact): boolean {
  * is shown here, where the person pressed.
  *
  * It holds the removal it made - `Removing…`, a refusal and its Retry, and why the list read after
- * it has not settled - so it is drawn for one document alone, and each host keys it by the
- * document: the issue's document list keys the row it sits in (`ArtifactRow`), and the page's
- * header, which the issue's page draws for one document after another, keys the control itself
- * (`ArtifactHeader`).
+ * it has not settled, with the Retry of that read - so it is drawn for one document alone, and
+ * each host keys it by the document: the issue's document list keys the row it sits in
+ * (`ArtifactRow`), and the page's header, which the issue's page draws for one document after
+ * another, keys the control itself (`ArtifactHeader`).
  *
  * Every removal of an issue's document reads that issue's one document list again, so every
  * Remove of the issue takes that list's one hold (`useListReadBound`), whichever host draws it: a
@@ -234,7 +235,7 @@ export function RemoveDocument({
 }): ReactNode {
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
-  const { unsettled, holdThrough } = useListReadBound(
+  const { unsettled, holdThrough, readAgain, retrying } = useListReadBound(
     ["artifacts", artifact.issue_key],
     artifact.id
   );
@@ -254,9 +255,9 @@ export function RemoveDocument({
     // away, so the button keeps the reader's focus until the row goes. That read settles either
     // way, and a failed one lets the button go. A read that has not settled by the request
     // deadline (`REQUEST_DEADLINE_MS`) - one paused while the browser is offline - lets it go
-    // then, and the control says why the list is not read yet (`useListReadBound`) until it
-    // settles or another removal makes the next one. The hold is the press's the removal began
-    // under (`pressOfWrite`).
+    // then, and the control says why the list is not read yet, with a Retry that reads it again
+    // and never removes again (`useListReadBound`), until it settles or another removal makes the
+    // next one. The hold is the press's the removal began under (`pressOfWrite`).
     onMutate: pressOfWrite,
     onSuccess: (_result, removed, press: WritePress) => {
       // The read waits on a fetch the network had already paused, which that deadline ends too.
@@ -265,9 +266,8 @@ export function RemoveDocument({
       return holdThrough(removed.id, list, press);
     },
   });
-  // A removal the reader stopped may have been made, and Remove is its Retry (`onPress`). A list
-  // read that has not settled is said in the words the Artifacts tab says for one that failed.
-  const problem = remove.isError
+  // A removal the reader stopped may have been made, and Remove is its Retry (`onPress`).
+  const refused = remove.isError
     ? endedStopped(remove)
       ? stoppedWriteNote(`the removal of “${(remove.variables ?? artifact).name}”`, "made", {
           again: "Remove",
@@ -275,9 +275,7 @@ export function RemoveDocument({
           stopped: remove.error,
         })
       : apiErrorMessage(remove.error, "Could not remove the document.")
-    : unsettled === undefined
-      ? undefined
-      : `${ARTIFACTS_NOT_LOADED} ${unsettled}.`;
+    : undefined;
 
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -294,10 +292,19 @@ export function RemoveDocument({
       >
         Remove
       </RefusableButton>
-      {problem === undefined ? null : (
+      {refused !== undefined ? (
         <p className={`text-sm ${dangerText}`} role="alert">
-          {problem}
+          {refused}
         </p>
+      ) : unsettled === undefined ? null : (
+        // A list read that has not settled is said in the words the Artifacts tab says for one
+        // that failed: Retry reads the list again (`readAgain`), held while that read is out, and
+        // never removes again.
+        <QueryError
+          message={`${ARTIFACTS_NOT_LOADED} ${unsettled}.`}
+          onRetry={readAgain}
+          retrying={retrying}
+        />
       )}
     </div>
   );

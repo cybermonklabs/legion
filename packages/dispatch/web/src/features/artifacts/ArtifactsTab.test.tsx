@@ -1258,9 +1258,10 @@ test("a refused removal shows the server's sentence on the row", async () => {
 // the list's own fetch, which TanStack pauses while the browser is offline, and no request
 // deadline runs while a fetch is paused. So Remove's hold through that read has a timer of its
 // own, the request deadline (`REQUEST_DEADLINE_MS`): a row's Remove whose removal landed offline
-// is free again then, and the row says the list is not read yet and why. Once the network
-// returns, the list is read and the row goes.
-test("offline, a row's Remove whose removal landed is free again at the request deadline, and the row says why", async () => {
+// is free again then, and the row says the list is not read yet and why, beside a Retry that
+// reads the list again and never removes again (INFRA-5613 R1). Once the network returns, the
+// list is read and the row goes.
+test("offline, a row's Remove whose removal landed is free again at the request deadline, and the row says why with a Retry", async () => {
   const online = onlineManager.isOnline();
   const notes: Artifact = { ...madeDocument, versions: artifact.versions.slice(0, 1) };
   const queryClient = new DispatchQueryClient({
@@ -1305,8 +1306,12 @@ test("offline, a row's Remove whose removal landed is free again at the request 
     expect(remove.textContent).toBe("Remove");
     expect(remove).not.toHaveAttribute("aria-disabled");
     expect(listArtifacts.mock.calls.length).toBe(reads);
-    expect(within(row).getByRole("alert").textContent).toBe(
+    const line = within(row).getByRole("alert");
+    expect(line.querySelector("p")?.textContent).toBe(
       "Could not load artifacts. Dispatch could not be reached."
+    );
+    expect(within(line).getByRole("button", { name: "Retry" })).not.toHaveAttribute(
+      "aria-disabled"
     );
 
     act(() => onlineManager.setOnline(true));

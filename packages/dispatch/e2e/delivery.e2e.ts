@@ -1,3 +1,6 @@
+import { NETWORK_ERROR_MESSAGE } from "../web/src/api/client";
+import { DELIVERY_TIMELINE_NOT_LOADED } from "../web/src/features/delivery/delivery-words";
+import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { mintAgentToken } from "./api";
 import {
   FIXTURE_WINDOW as MEASURES_WINDOW,
@@ -7,6 +10,9 @@ import {
 } from "./delivery-seed";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { listTrigger, openFilterPanel, pickFromList } from "./filters";
+import { pendingWrites } from "./keyed-writes";
+import { landOffline, retryOffline } from "./offline-writes";
+import { runPast } from "./page-clock";
 import { sql } from "./psql";
 import { expect, type Page, test } from "./test";
 import { pressFinger } from "./touch";
@@ -597,6 +603,68 @@ test("an unconfigured Delivery page sets itself up from its form and then shows 
       path: testInfo.outputPath("delivery-settings.png"),
       fullPage: true,
     });
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a save the fake GitHub App's read proves, one page load, and the page's clock run
+// past the 30 s send deadline and the 30 s read bound.
+// INFRA-5613 R1: on an unconfigured Delivery page, a save of the setup form holds Save and the
+// fields until the page draws the timeline the save brings in the form's place
+// (`useHoldUntilDrawn`), which comes over the live socket. The browser goes offline as the save is
+// sent, Dispatch takes it, and the page has its answer offline with its socket gone, so the
+// timeline never comes (`landOffline`). The row proves R1 there: Save is let go at the send
+// deadline (`SEND_DEADLINE_MS`), and the form says why the timeline is not drawn, in the line
+// whose Retry reads the timeline again under the read bound and never saves again; back online,
+// the timeline replaces the form. On the merge base the line offers no Retry, so `retryOffline`
+// fails at its Retry.
+test("an unconfigured Delivery page's save whose timeline cannot come is released at the send deadline, and the form says why with a Retry that reads the timeline again", async ({
+  browser,
+}) => {
+  await seedFakeGithub({ "acme/widgets": { contents: "read", installation_id: 301 } });
+  const reason = `${DELIVERY_TIMELINE_NOT_LOADED} ${NETWORK_ERROR_MESSAGE}.`;
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const put = await landOffline(page, "**/api/v1/settings/delivery", "PUT");
+    await page.clock.install();
+    await page.goto(`/delivery?${TIMELINE_FIXTURE_QUERY}`);
+    const setup = page.getByRole("heading", { name: "Set up the delivery timeline" });
+    await expect(setup).toBeVisible();
+    await page.getByLabel("Deploy repository").fill("acme/widgets");
+    await page.getByLabel("Deploy workflow").fill(".github/workflows/deploy.yml");
+    await page.getByLabel("Production jobs").fill("widgets-release / widgets-release");
+    await page.getByLabel("PR checks workflow").fill(".github/workflows/pr-checks.yml");
+    await page.getByLabel("Population authors").fill("octocat");
+    const save = page.getByRole("button", { name: "Save delivery settings" });
+    const line = page.getByRole("alert").filter({ hasText: DELIVERY_TIMELINE_NOT_LOADED });
+    try {
+      await save.click();
+      // The save is out, Save held while it is.
+      await expect(pendingWrites(page)).toBeVisible();
+      await expect(save).toHaveAttribute("aria-disabled", "true");
+      put.land();
+      // The save landed: the shell's account of it goes as it lands, and the hold until the
+      // timeline is drawn (`onSuccess`) begins in that same task, so the deadline is running.
+      await expect(pendingWrites(page)).toHaveCount(0);
+      await expect(save).toHaveAttribute("aria-disabled", "true");
+
+      await runPast(page, SEND_DEADLINE_MS);
+      await expect(save, "Save is still held past the send deadline").not.toHaveAttribute(
+        "aria-disabled"
+      );
+      await expect(setup).toBeVisible();
+      await retryOffline(page, line, reason, "aria-disabled");
+    } finally {
+      await put.online();
+    }
+
+    // Back online, the timeline the save configured replaces the form, and the line with it.
+    // The line's Retry read the timeline again and saved nothing again.
+    await expect(setup).toHaveCount(0);
+    await expect(line).toHaveCount(0);
+    expect(put.sent()).toBe(1);
   } finally {
     await context.close();
   }

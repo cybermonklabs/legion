@@ -1,7 +1,18 @@
 import { expect, type Page, test } from "@playwright/test";
 
-import { createIssue, createProject, getArtifact, listIssueArtifacts } from "./api";
+import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../web/src/api/client";
+import { ARTIFACTS_NOT_LOADED } from "../web/src/features/artifacts/DocumentWayBack";
+import {
+  createIssue,
+  createIssueArtifact,
+  createProject,
+  getArtifact,
+  listIssueArtifacts,
+} from "./api";
 import { documentEditor } from "./editor";
+import { pendingWrites } from "./keyed-writes";
+import { landOffline, retryOffline } from "./offline-writes";
+import { runPast } from "./page-clock";
 import { resetDatabase } from "./seed";
 import { navigateInApp } from "./sends";
 import { signIn } from "./users";
@@ -116,4 +127,54 @@ test("a document's title is corrected and a document made by mistake is removed,
   await expect(lines.filter({ hasText: "renamed Lauch notes to Launch notes" })).toHaveCount(1);
   await expect(lines.filter({ hasText: "removed Draft notes" })).toHaveCount(1);
   await expect(lines.filter({ hasText: "removed Spare notes" })).toHaveCount(1);
+});
+
+// INFRA-5613 R1: a row's Remove on an issue's Documents tab is held, `Removing…`, through the read
+// of the issue's document list its removal starts. The browser goes offline as the removal is
+// sent, Dispatch takes it, and the page has its answer offline, so that read is one TanStack
+// pauses and never answers (`landOffline`). The row proves R1 there: Remove is let go at the read
+// bound (`REQUEST_DEADLINE_MS`), and the row says why the list is not read yet, in the line whose
+// Retry reads the list again under the same bound and never removes again; back online, the read
+// lands and the row goes. On the merge base the row says why in a bare alert with no Retry, so
+// `retryOffline`'s first assertion fails: the alert holds no line of its own.
+test("a document's Remove whose removal lands offline is released within the read bound, and its row says why with a Retry that reads the list again", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Removed while offline" });
+  const { artifact } = await createIssueArtifact(issue.key, { name: "Draft notes" });
+  const reason = `${ARTIFACTS_NOT_LOADED} ${NETWORK_ERROR_MESSAGE}.`;
+  const removal = await landOffline(page, `**/api/v1/artifacts/${artifact.id}`, "DELETE");
+  await page.clock.install();
+  await page.goto(`/issues/${issue.key}/artifacts`);
+  const row = page.getByTestId(`artifact-${artifact.slug}`);
+  // `Removing…` while the removal and its read are out (`RefusableButton`'s `busy`).
+  const remove = row.getByRole("button", { name: /^(Remove|Removing…)$/ });
+  const line = row.getByRole("alert").filter({ hasText: ARTIFACTS_NOT_LOADED });
+  await expect(remove).toHaveText("Remove");
+  try {
+    await remove.click();
+    // The removal is out, Remove held while it is.
+    await expect(pendingWrites(page)).toBeVisible();
+    await expect(remove).toHaveText("Removing…");
+    await expect(remove).toHaveAttribute("aria-disabled", "true");
+    removal.land();
+    // The removal landed: the shell's account of it goes as it lands, and the hold through the
+    // list's read (`onSuccess`) begins in that same task, so the bound is running.
+    await expect(pendingWrites(page)).toHaveCount(0);
+    await expect(remove).toHaveText("Removing…");
+
+    await runPast(page, REQUEST_DEADLINE_MS);
+    await expect(remove, "Remove is still held past the read bound").toHaveText("Remove");
+    await expect(remove).not.toHaveAttribute("aria-disabled");
+    await expect(row.getByText(reason, { exact: true })).toBeVisible();
+    await retryOffline(page, line, reason, "aria-disabled");
+  } finally {
+    await removal.online();
+  }
+
+  // Back online, the read lands and the row goes with the document. The line's Retry read the
+  // list again and removed nothing again.
+  await expect(row).toHaveCount(0);
+  expect(removal.sent()).toBe(1);
 });

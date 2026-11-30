@@ -1,5 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -11,7 +11,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { seedDeliveryReads } from "../../__tests__/live-socket-harness";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, api, NetworkError, REQUEST_DEADLINE_MS } from "../../api/client";
 import { deliveryTimelineQuery } from "../../api/queries";
 import type { Agent, DeliverySessionGroup, DeliveryTimelineWithMeasures } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -426,8 +426,9 @@ test("a group's buttons held for a live update that never comes are free again a
 
 // The hold that the write deadline ends says why on the group's card, as every hold through a
 // read does at its bound: the live update that would carry the write has not come, in the words
-// the card says for the groups that update would bring. The line goes once that update is drawn.
-test("a group's write whose live update never comes says why on its card at the write deadline, until the update is drawn", async () => {
+// the card says for the groups that update would bring, beside a Retry that reads the groups
+// again (INFRA-5613 R1). The line goes once that update is drawn.
+test("a group's write whose live update never comes says why on its card at the write deadline, with a Retry, until the update is drawn", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   // Held, and given inside `act` after the press, as docs/testing.md ("The act rule of a Dispatch
@@ -435,7 +436,6 @@ test("a group's write whose live update never comes says why on its card at the 
   const answer = Promise.withResolvers<DeliverySessionGroup>();
   const update = spyOn(api, "updateDeliverySessionGroup").mockReturnValue(answer.promise);
   const { draw } = renderEditor([crew]);
-  const why = "Couldn't load the session groups. Dispatch did not answer within 30 seconds.";
   try {
     const group = screen.getByRole("group", { name: "Release crew" });
     await user.click(within(group).getByRole("button", { name: "Remove Planner two" }));
@@ -446,15 +446,99 @@ test("a group's write whose live update never comes says why on its card at the 
     await jump(1_000);
     for (const button of groupButtons(group)) expect(button).not.toHaveAttribute("aria-disabled");
     expect(
-      within(group).queryByRole("alert")?.textContent,
+      undrawnLine(group),
       "the card let its buttons go at the deadline and said nothing of the update it waited for"
-    ).toBe(why);
+    ).toEqual({ retry: "free", why: NOT_ANSWERED });
 
     draw([{ ...crew, sessions: ["s9"], updated_at: "2026-10-11T00:01:00Z" }]);
     expect(within(group).queryByRole("alert")).toBeNull();
   } finally {
     realClock();
     cleanup();
+    update.mockRestore();
+  }
+});
+
+/** Why a group's card says the live update carrying its write is not drawn, once the write
+ *  deadline ended the wait for it while the browser is online. */
+const NOT_ANSWERED = "Couldn't load the session groups. Dispatch did not answer within 30 seconds.";
+
+/** The line on `group`'s card that says why an update is not drawn: its words, and whether its
+ *  Retry is held; `null` with no line. */
+function undrawnLine(group: HTMLElement): { retry: "free" | "held"; why: string } | null {
+  const line = within(group).queryByRole("alert");
+  if (line === null) return null;
+  const retry = within(line).getByRole("button", { name: "Retry" });
+  return {
+    retry: retry.getAttribute("aria-disabled") === "true" ? "held" : "free",
+    why: line.querySelector("p")?.textContent ?? "",
+  };
+}
+
+// The Retry of the line that says why reads the groups again - the Delivery page's timeline, the
+// read the update comes by - under the read bound, and never makes the write again: the line
+// stays while that read is out, its Retry held by `aria-disabled`, and the read bound ends the
+// wait for a read that never answers, the line saying why again with its Retry free. The line
+// goes once a version of the group other than the one it was said over is drawn (INFRA-5613 R1).
+test("a group card's Retry reads the groups again under the read bound, held while that read is out, and the line goes once the update is drawn", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const answer = Promise.withResolvers<DeliverySessionGroup>();
+  const update = spyOn(api, "updateDeliverySessionGroup").mockReturnValue(answer.promise);
+  const { draw, queryClient } = renderEditor([crew]);
+  // The page's timeline read, drawn by the page and holding the groups, whose next read never
+  // answers, so a read of it again is out until the read bound ends the wait. `asked` counts its
+  // reads.
+  let asked = 0;
+  const timelineKey = deliveryTimelineQuery({
+    kind: "timeline",
+    window: { preset: 28 },
+    query: "",
+  }).queryKey;
+  queryClient.setQueryData(timelineKey, {
+    session_groups: [crew],
+  } as unknown as DeliveryTimelineWithMeasures);
+  const timeline = new QueryObserver(queryClient, {
+    queryFn: () => {
+      asked += 1;
+      return new Promise<never>(() => {});
+    },
+    queryKey: timelineKey,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  const stopReading = timeline.subscribe(() => {});
+  try {
+    const group = screen.getByRole("group", { name: "Release crew" });
+    await user.click(within(group).getByRole("button", { name: "Remove Planner two" }));
+    await act(async () => answer.resolve(crew));
+    await jump(SEND_DEADLINE_MS);
+    expect(undrawnLine(group)).toEqual({ retry: "free", why: NOT_ANSWERED });
+    const before = asked;
+
+    await user.click(within(group).getByRole("button", { name: "Retry" }));
+    await jump(0);
+    expect(asked, "the Retry did not read the groups again").toBe(before + 1);
+    expect(undrawnLine(group), "the Retry is not held while its read is out").toEqual({
+      retry: "held",
+      why: NOT_ANSWERED,
+    });
+
+    await jump(REQUEST_DEADLINE_MS - 1_000);
+    expect(undrawnLine(group)).toEqual({ retry: "held", why: NOT_ANSWERED });
+    await jump(1_000);
+    expect(undrawnLine(group), "the Retry is still held past the read bound").toEqual({
+      retry: "free",
+      why: NOT_ANSWERED,
+    });
+    expect(update).toHaveBeenCalledTimes(1);
+
+    draw([{ ...crew, sessions: ["s9"], updated_at: "2026-10-11T00:01:00Z" }]);
+    expect(undrawnLine(group)).toBeNull();
+  } finally {
+    stopReading();
+    realClock();
+    cleanup();
+    queryClient.clear();
     update.mockRestore();
   }
 });

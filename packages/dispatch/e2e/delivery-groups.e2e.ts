@@ -1,5 +1,11 @@
+import { NETWORK_ERROR_MESSAGE } from "../web/src/api/client";
+import { SESSION_GROUPS_NOT_LOADED } from "../web/src/features/delivery/SessionGroupsEditor";
+import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { seedSessionGroupsFixture } from "./delivery-seed";
 import { listTrigger, openFilterPanel, pickFromList } from "./filters";
+import { pendingWrites } from "./keyed-writes";
+import { landOffline, retryOffline } from "./offline-writes";
+import { runPast } from "./page-clock";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -63,6 +69,73 @@ test("grouping two sessions makes them one Parent agent @pr", async ({ browser }
   for (const row of await rows.all()) await expect(row).toContainText("Release crew");
 
   await context.close();
+});
+
+// SLOW(>=2s): a group made online over the live socket, and the page's clock run past the 30 s
+// send deadline and the 30 s read bound.
+// INFRA-5613 R1: a write of a session group's card holds the card's buttons until the live update
+// carrying it draws the group again (`useHoldUntilDrawn`). The browser goes offline as a member's
+// removal is sent, Dispatch takes it, and the page has its answer offline with its socket gone,
+// so that update never comes (`landOffline`). The row proves R1 there: the card's buttons are let
+// go at the send deadline (`SEND_DEADLINE_MS`), and the card says why, in the line whose Retry
+// reads the groups again under the read bound and never makes the write again; back online, the
+// group is drawn without the member and the line goes. On the merge base the line offers no
+// Retry, so `retryOffline` fails at its Retry.
+test("a session group's write whose live update cannot come is released at the send deadline, and its card says why with a Retry that reads the groups again", async ({
+  browser,
+}) => {
+  await seedSessionGroupsFixture();
+  const reason = `${SESSION_GROUPS_NOT_LOADED} ${NETWORK_ERROR_MESSAGE}.`;
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const change = await landOffline(page, "**/api/v1/delivery/session-groups/*", "PATCH");
+    await page.clock.install();
+    await page.goto("/delivery?mode=list");
+    await expect(page.getByText("3 PRs in current filter/window")).toBeVisible();
+    await openFilterPanel(page);
+    await page.getByRole("button", { name: "Edit groups" }).click();
+    const editor = page.getByRole("dialog", { name: "Session groups" });
+    await editor.getByRole("checkbox", { name: "Planner, first run", exact: true }).check();
+    await editor.getByRole("checkbox", { name: "Planner, second run", exact: true }).check();
+    await editor.getByLabel("New group name").fill("Release crew");
+    await editor.getByRole("button", { name: "Create group" }).click();
+    const card = editor.getByRole("group", { name: "Release crew" });
+    const deleteGroup = card.getByRole("button", { name: "Delete group" });
+    const removeMember = card.getByRole("button", { name: "Remove Planner, second run" });
+    const line = card.getByRole("alert").filter({ hasText: SESSION_GROUPS_NOT_LOADED });
+    // The group the live update drew, its buttons free: the create is over.
+    await expect(removeMember).toBeVisible();
+    await expect(deleteGroup).not.toHaveAttribute("aria-disabled");
+    try {
+      await removeMember.click();
+      // The removal is out, the card's buttons held while it is.
+      await expect(pendingWrites(page)).toBeVisible();
+      await expect(deleteGroup).toHaveAttribute("aria-disabled", "true");
+      change.land();
+      // The removal landed: the shell's account of it goes as it lands, and the hold until the
+      // live update is drawn begins in that same task, so the deadline is running.
+      await expect(pendingWrites(page)).toHaveCount(0);
+      await expect(deleteGroup).toHaveAttribute("aria-disabled", "true");
+
+      await runPast(page, SEND_DEADLINE_MS);
+      await expect(
+        deleteGroup,
+        "the card's buttons are still held past the send deadline"
+      ).not.toHaveAttribute("aria-disabled");
+      await retryOffline(page, line, reason, "aria-disabled");
+    } finally {
+      await change.online();
+    }
+
+    // Back online, the group is drawn without the member and the line goes. The line's Retry
+    // read the groups again and removed nothing again.
+    await expect(removeMember).toHaveCount(0);
+    await expect(line).toHaveCount(0);
+    expect(change.sent()).toBe(1);
+  } finally {
+    await context.close();
+  }
 });
 
 test("the window control changes what the page counts", async ({ browser }) => {

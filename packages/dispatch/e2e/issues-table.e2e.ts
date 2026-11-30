@@ -1,4 +1,6 @@
+import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../web/src/api/client";
 import type { Issue } from "../web/src/api/types";
+import { ISSUES_NOT_LOADED } from "../web/src/features/project/issues-table-actions";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import {
   type FakeSession,
@@ -51,6 +53,8 @@ import { inboxPane, selectedRow } from "./inbox-pane";
 import { APPROVAL_FOOT, inboxAt, seedApprovalPlace } from "./inbox-pane-scroll";
 import { distinctKeys, dropFirstAnswer, pendingWrites, watchWrites } from "./keyed-writes";
 import { expectConversationInFront } from "./live-view-cost";
+import { landOffline, retryOffline } from "./offline-writes";
+import { runPast } from "./page-clock";
 import {
   expectReadWhileHeld,
   holdIssuePatches,
@@ -2044,6 +2048,74 @@ test("reload mid Start next finishes the recorded order without repeating its co
     expect(distinctKeys(completed)).toEqual([expect.any(String)]);
     await page.reload();
     await expect(interrupted).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+// INFRA-5613 R1: a row's Start next on the project List holds the List's actions through the
+// read of the issues its write starts. The browser goes offline as the write is sent, Dispatch
+// takes it, and the page has its answer offline, so that read is one TanStack pauses and never
+// answers (`landOffline`). The row proves R1 there: Start next is let go at the read bound
+// (`REQUEST_DEADLINE_MS`), and the List's notice says, after what the action did, why the list is
+// not read yet, with a Retry that reads the list again under the same bound and never moves the
+// issue again; back online, the read lands, the notice says what the action did alone, and the
+// issue, now at the head of the queue, offers no Start next. On the merge base the notice says
+// why in a plain line with no Retry, so `retryOffline`'s first assertion fails: the alert holds
+// no line of its own.
+test("a row's Start next whose write lands offline is released within the read bound, and the List's notice says why with a Retry that reads the list again", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const queue = [];
+  for (const title of ["Queue head", "Move this up"]) {
+    const issue = await createIssue({ project: "CORE", title });
+    await patchIssue(issue.key, { status: "todo", labels: ["legion"] });
+    queue.push(issue);
+  }
+  const moved = queue[1];
+  if (!moved) throw new Error("The queue seed did not create two issues");
+  const said = `${moved.key} “${moved.title}” now starts next.`;
+  const reason = `${said} ${ISSUES_NOT_LOADED} ${NETWORK_ERROR_MESSAGE}.`;
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const move = await landOffline(page, `**/api/v1/issues/${moved.key}`, "PATCH");
+    await page.clock.install();
+    await page.goto("/projects/CORE/issues");
+    const region = page.getByRole("region", { name: "Project issues", exact: true });
+    const row = page.getByRole("row", { name: `${moved.key} ${moved.title}`, exact: true });
+    const startNext = row.getByRole("button", { name: "Start next", exact: true });
+    const line = region.getByRole("alert").filter({ hasText: ISSUES_NOT_LOADED });
+    await row.hover();
+    try {
+      await startNext.click();
+      // The write is out, the List's actions held while it is.
+      await expect(pendingWrites(page)).toBeVisible();
+      await expect(startNext).toHaveAttribute("aria-disabled", "true");
+      move.land();
+      // The write landed: the shell's account of it goes as it lands, and the hold through the
+      // List's read begins as the action's writes are answered, so the bound is running.
+      await expect(pendingWrites(page)).toHaveCount(0);
+      await expect(startNext).toHaveAttribute("aria-disabled", "true");
+
+      await runPast(page, REQUEST_DEADLINE_MS);
+      await expect(startNext, "Start next is still held past the read bound").not.toHaveAttribute(
+        "aria-disabled"
+      );
+      await expect(region.getByText(reason, { exact: true })).toBeVisible();
+      await retryOffline(page, line, reason, "aria-disabled");
+    } finally {
+      await move.online();
+    }
+
+    // Back online, the read lands: the notice says what the action did alone, and the issue,
+    // now at the head of the queue, offers no Start next. The notice's Retry read the list again
+    // and moved nothing again.
+    await expect(line).toHaveCount(0);
+    await expect(region.getByRole("status")).toHaveText(said);
+    await expect(startNext).toHaveCount(0);
+    expect(move.sent()).toBe(1);
   } finally {
     await context.close();
   }

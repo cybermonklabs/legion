@@ -1,8 +1,18 @@
+import { type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { unsettledReason } from "../../api/read-bound";
+import { invalidateWaitingForPaused } from "../../api/query-client";
+import { readWithinBound, unsettledReason } from "../../api/read-bound";
 import { holdHandOff, type WritePress } from "../../components/focus-place";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
+
+/** Why the latest hold of `useHoldUntilDrawn` has not drawn its update, once a bound ended the
+ *  wait for it, with the version it was on: the line that says it holds while that version is
+ *  drawn. */
+interface Undrawn {
+  readonly reason: string;
+  readonly version: string | null;
+}
 
 /**
  * A hold on the controls of a component whose write has landed while the update that carries
@@ -21,21 +31,44 @@ import { SEND_DEADLINE_MS } from "../writes/keyed-write";
  * write deadline (`SEND_DEADLINE_MS`), counted from the latest `hold`, so no control is ever
  * locked, and the hold then says why that update is not drawn, in a read's words for a wait that
  * bound ended (`unsettledReason`), until the update comes, the component goes or the next `hold`
- * begins. Answers whether the hold is on, what puts it on, and that reason: `hold` is called as
- * the write lands, never on a refusal, whose control comes back with its error at once. A `hold`
- * of a render whose version a later commit has already replaced, or of a component no longer
- * mounted, puts on no hold: the update it would wait for is already drawn, or nothing is left to
- * hold.
+ * begins. Answers whether the hold is on, what puts it on, that reason, and that reason's Retry
+ * and whether it is held (below): `hold` is called as the write lands, never on a refusal, whose
+ * control comes back with its error at once. A `hold` of a render whose version a later commit
+ * has already replaced, or of a component no longer mounted, puts on no hold: the update it
+ * would wait for is already drawn, or nothing is left to hold.
+ *
+ * The line that says why offers a Retry (`readAgain`): it reads `readKey` again, the read the
+ * component's record comes by, waiting on a fetch the network has paused
+ * (`invalidateWaitingForPaused`), under the read bound (`readWithinBound`), and never makes the
+ * write again. While that read is out the line stays, its Retry held (`retrying`), with the
+ * hand-off of the Retry's own press kept live (`holdHandOff`), since the read begins at that
+ * press: a line the read takes away is still the press's doing. The line goes once a commit draws
+ * a new version, as it does for the update itself; where the bound ends the read first, the line
+ * says why that read has not settled, and its Retry is pressable again. A read that settles with
+ * the version unchanged leaves the line as it was, its Retry pressable. The next `hold` forgets
+ * the line and the Retry's read with it.
  */
 export function useHoldUntilDrawn(
-  version: string | null
-): readonly [held: boolean, hold: (press: WritePress) => void, undrawn: string | undefined] {
+  version: string | null,
+  readKey: QueryKey
+): readonly [
+  held: boolean,
+  hold: (press: WritePress) => void,
+  undrawn: string | undefined,
+  readAgain: () => void,
+  retrying: boolean,
+] {
+  const client = useQueryClient();
   // The version the hold is on, a new object at every `hold`, so the deadline counts from the
   // latest one.
   const [heldOn, setHeldOn] = useState<{ readonly version: string | null } | null>(null);
   // Why the latest hold ended at its deadline, with the version it was on: the reason holds while
-  // that version is drawn.
-  const [late, setLate] = useState<{ readonly reason: string; readonly version: string | null }>();
+  // that version is drawn. A Retry whose read the read bound ended puts its own reason in its
+  // place.
+  const [late, setLate] = useState<Undrawn>();
+  // The line the reader's Retry was pressed on, while the read it made is out (`readAgain`): the
+  // line's Retry is held while that line is the one said.
+  const [reading, setReading] = useState<Undrawn>();
   // The hold's part in the press's action, and the version it was begun on. It is kept apart
   // from `heldOn`, so it ends even where the state that put the hold on never commits: the
   // version changed in the same batch, or the component went.
@@ -88,5 +121,22 @@ export function useHoldUntilDrawn(
       setHeldOn({ version });
     },
     late?.version === version ? late.reason : undefined,
+    // The Retry of the line this render says: its read's end lets the Retry go, and where the
+    // bound ended it, says why in that line's place, unless a later hold or Retry took it.
+    () => {
+      const over = late;
+      if (over === undefined || over.version !== version) return;
+      setReading(over);
+      const answered = holdHandOff();
+      void readWithinBound(invalidateWaitingForPaused(client, readKey)).then((unsettled) => {
+        answered();
+        setReading((current) => (current === over ? undefined : current));
+        if (unsettled === undefined) return;
+        setLate((current) =>
+          current === over ? { reason: unsettled, version: over.version } : current
+        );
+      });
+    },
+    reading !== undefined && reading === late,
   ];
 }

@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../web/src/api/client";
 import type { CreateBroadcastInput, Message } from "../web/src/api/types";
 import {
   agentGroupToggle,
@@ -16,6 +17,7 @@ import {
   setLiveSessions,
   setSessionLive,
   setSessionRecord,
+  setSessionSendStatus,
   shownAgentRows,
   toggleAgentGroup,
 } from "./agents";
@@ -37,7 +39,9 @@ import { recordClipboard } from "./clipboard";
 import { holdFirstRequest } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { inboxList } from "./inbox-pane";
-import { distinctKeys, type KeyedWrite, keyedWrite } from "./keyed-writes";
+import { distinctKeys, type KeyedWrite, keyedWrite, pendingWrites } from "./keyed-writes";
+import { landOffline, retryOffline } from "./offline-writes";
+import { runPast } from "./page-clock";
 import { setCreatedAt } from "./seed";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
@@ -605,6 +609,88 @@ test("a reconnect picks up a Clear made from another device", async ({ browser }
     await disconnectLiveSockets();
     await expect(plannerCard.getByRole("button", { name: "Show anyway" })).toBeVisible();
     await expect(conversation).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+/** What an agent's conversation on the Agents page says when its read after a delivery's Retry
+ *  has not settled, before why (`CONVERSATION_NOT_LOADED`, web/src/features/agents/AgentsPage.tsx).
+ *  A copy, since that module cannot load in Node: it reaches `features/doc/schema.ts`, whose JSON
+ *  import carries no `type: "json"` attribute. */
+const CONVERSATION_NOT_LOADED = "Could not load this conversation.";
+
+// SLOW(>=2s): a send the fake listener refuses through Dispatch's take-over window, one page
+// load, and the page's clock run past the 30 s read bound twice.
+// INFRA-5613 R1: a delivery's Retry in an agent's conversation on the Agents page is held through
+// the read of the conversation its write starts. The listener refuses every send to the planner,
+// so the message's first delivery failed and offers Retry. The browser goes offline as the
+// Retry's write is sent, Dispatch takes it, and the page has its answer offline, so that read is
+// one TanStack pauses and never answers (`landOffline`). The row proves R1 there: Retry is let go
+// at the read bound (`REQUEST_DEADLINE_MS`), and the conversation says why in the line whose own
+// Retry reads the conversation again under the same bound and never delivers again; back online,
+// the read lands and the line goes. On the merge base the conversation says why in a plain line
+// with no Retry, so `retryOffline`'s first assertion fails: no alert holds the reason.
+test("a delivery's Retry on the Agents page is released within the read bound while the page is offline, and the conversation says why with a Retry that reads it again", async ({
+  browser,
+}) => {
+  await setLiveSessions([planner]);
+  await setSessionSendStatus(planner.session_id, 503);
+  const body = "Is the release branch cut?";
+  const message = await createAgentMessage(planner.session_id, { body, delivery: "btw" });
+  await expect
+    .poll(async () =>
+      (await listAgentMessages(planner.session_id)).flatMap((read) =>
+        read.message.id === message.id
+          ? (read.message.deliveries ?? []).map((delivery) => delivery.state)
+          : []
+      )
+    )
+    .toEqual(["failed"]);
+  const reason = `${CONVERSATION_NOT_LOADED} ${NETWORK_ERROR_MESSAGE}.`;
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const retryWrite = await landOffline(
+      page,
+      `**/api/v1/messages/${message.id}/deliveries`,
+      "POST"
+    );
+    await page.clock.install();
+    await page.goto("/agents");
+    const card = agentRow(page, planner.session_id);
+    await card.getByRole("button", { exact: true, name: "Planner" }).click();
+    const conversation = card.getByRole("list", { name: "Conversation with Planner" });
+    await expect(conversation).toContainText(body);
+    const retry = conversation.getByRole("button", { exact: true, name: "Retry" });
+    const line = card.getByRole("alert").filter({ hasText: CONVERSATION_NOT_LOADED });
+    try {
+      await retry.click();
+      // The Retry's write is out, its Retry held while it is.
+      await expect(pendingWrites(page)).toBeVisible();
+      await expect(retry).toHaveAttribute("aria-disabled", "true");
+      retryWrite.land();
+      // The write landed: the shell's account of it goes as it lands, and the hold through the
+      // conversation's read (`onSuccess`) begins in that same task, so the bound is running.
+      await expect(pendingWrites(page)).toHaveCount(0);
+      await expect(retry).toHaveAttribute("aria-disabled", "true");
+
+      await runPast(page, REQUEST_DEADLINE_MS);
+      await expect(
+        retry,
+        "the delivery's Retry is still held past the read bound"
+      ).not.toHaveAttribute("aria-disabled");
+      await expect(card.getByText(reason, { exact: true })).toBeVisible();
+      await retryOffline(page, line, reason, "aria-disabled");
+    } finally {
+      await retryWrite.online();
+    }
+
+    // Back online, the read lands and the line goes. The line's Retry read the conversation
+    // again and delivered nothing again.
+    await expect(line).toHaveCount(0);
+    expect(retryWrite.sent()).toBe(1);
   } finally {
     await alice.close();
   }
