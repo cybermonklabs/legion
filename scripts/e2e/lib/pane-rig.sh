@@ -384,6 +384,13 @@ pane_rig_daemon() {
   # in its own process, so the pane's process is the daemon itself; it is run inside the pane
   # because tmux hands a pane's command no descriptor of the client's. The daemon's TMUX_TMPDIR is
   # set there as well, so its private tmux server stands apart from the outer one.
+  #
+  # PGPASSWORD is a password of the run's own, which no pane may hold. The database connection
+  # reads it before any password file, so a caller whose server asks for the daemon's real
+  # password, kept in the daemon's ~/.pgpass as an operator keeps it, sets
+  # pane_rig_keep_pgpassword_out and the daemon is given none (pane-user-sudo.sh).
+  local pgpassword=(PGPASSWORD="$daemon_pgpassword")
+  if [ -n "${pane_rig_keep_pgpassword_out:-}" ]; then pgpassword=(); fi
   command="exec python3 $(printf '%q' "$root/scripts/e2e/lib/held-port.py") exec"
   command+=" --from $(printf '%q' "$work/daemon_keeper.sock") --fd-env LEGION_LISTEN_FD"
   command+=" --env TMUX_TMPDIR=$(printf '%q' "$tmux_tmpdir") --"
@@ -397,7 +404,7 @@ pane_rig_daemon() {
     XDG_CONFIG_HOME="$xdg_config_home" \
     ERRANDS_HOME="$errands_home" \
     ERRANDS_TOKEN="$errands_token" \
-    PGPASSWORD="$daemon_pgpassword" \
+    ${pgpassword[@]+"${pgpassword[@]}"} \
     LEGION_POSTGRES_DSN="$daemon_dsn" \
     LEGION_OMP_PATH="$stub" \
     LEGION_TMUX_PATH="$tmux_bin" \

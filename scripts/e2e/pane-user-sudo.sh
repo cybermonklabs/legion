@@ -393,6 +393,9 @@ the_run() {
   # The container this runs in keeps nothing once it ends, so a run that does not pass prints the
   # end of each of its logs (pane_rig_cleanup) where the container's own log keeps it.
   pane_rig_print_logs=1
+  # The daemon's database password stands in its ~/.pgpass, one of the keys the pane user must not
+  # read, and PGPASSWORD would outrank that file: the rig gives the daemon no PGPASSWORD here.
+  pane_rig_keep_pgpassword_out=1
   pane_rig_setup pane-user-sudo pane-user-sudo "${PANE_USER_SUDO_EVIDENCE_DIR:-}"
   # Go keeps its caches under this account's own home, so one build serves the whole run; the
   # daemon's HOME is this run's own, so the keys it reads under a home — ~/.pgpass and
