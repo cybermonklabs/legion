@@ -509,3 +509,83 @@ test("parent-status-choice: a choice that keeps trying offline lets the question
     await context.close();
   }
 });
+
+// INFRA-5613 R1: a card the board knows no parent or open child of moves with no dry run of the
+// rule's (`cardHasParentOrOpenChild`), and Dispatch's rule can refuse its PATCH all the same
+// (`409 PARENT_STATUS_CONFLICT`): here a child in work is linked under the card once the board has
+// read its list, with the live socket cut so the board does not learn of it. The e2e server keeps
+// the rule off, so the row answers the PATCH as the rule judges it: with Dispatch's own answer to
+// the dry run of that very move, which Dispatch answers as the rule is on whatever the setting,
+// and the browser goes offline before that answer reaches the page. The read of the board's list
+// the refusal starts is then one the browser cannot send, and the question opens all the same. At
+// b84891cf the question assertion fails: `commit` waits for that read before it asks
+// (`board-moves.ts`), and a read the browser starts offline does not answer while it is.
+test("parent-status-choice: a board card whose PATCH the rule refuses while the list read cannot be sent asks at once", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const lone = await createIssue({ project: "CORE", title: "Lone card" });
+  await patchIssue(lone.key, { status: "todo" });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    // Without its live updates the board does not learn of the child linked below.
+    await page.routeWebSocket(/\/ws\/live$/u, (route) =>
+      route.close({ code: 1011, reason: "test network drop" })
+    );
+    const checks = watchWrites(page, "POST", `/api/v1/issues/${lone.key}/status-change`);
+    await page.goto("/projects/CORE");
+    await page.getByRole("button", { name: "Board", exact: true }).click();
+    const card = page
+      .getByRole("region", { name: "Todo", exact: true })
+      .getByRole("article", { name: `${lone.key} ${lone.title}` });
+    await expect(card).toBeVisible();
+    const child = await createIssue({ parent: lone.key, project: "CORE", title: "Child in work" });
+    await patchIssue(child.key, { status: "in_progress" });
+
+    let patches = 0;
+    let checkedFirst = 0;
+    await page.route(`**/api/v1/issues/${lone.key}`, async (route) => {
+      const request = route.request();
+      if (request.method() !== "PATCH") return route.fallback();
+      patches += 1;
+      checkedFirst = checks.length;
+      const { status } = request.postDataJSON() as { status?: string };
+      const verdict = await route.fetch({
+        method: "POST",
+        postData: JSON.stringify({ dry_run: true, status }),
+        url: new URL(`/api/v1/issues/${lone.key}/status-change`, request.url()).toString(),
+      });
+      await context.setOffline(true);
+      await page.waitForFunction(() => !navigator.onLine);
+      await route.fulfill({ response: verdict });
+    });
+    const closing = question(page, lone.key, "done");
+    try {
+      await mouseDrag(page, card, page.getByRole("region", { name: "Done (collapsed)" }));
+      await expect(
+        closing,
+        "the question waits for a list read the browser cannot send"
+      ).toBeVisible();
+      expect(patches).toBe(1);
+      expect(checkedFirst, "the board knew of the child and checked first").toBe(0);
+      const named = await getIssue(child.key);
+      await expect(
+        closing.getByRole("list", { name: "Issues that stop this change" }).getByRole("listitem")
+      ).toHaveText([`${named.key} ${named.title} (child, ${statusText(named.status)})`]);
+
+      await closing.getByRole("button", { name: "Keep as it is", exact: true }).click();
+      await expect(closing).toHaveCount(0);
+    } finally {
+      await context.setOffline(false);
+    }
+    // Nothing was written: the card and its child stand as they were seeded.
+    expect(await standing([lone.key, child.key])).toEqual({
+      [lone.key]: { parent: null, status: "todo" },
+      [child.key]: { parent: lone.key, status: "in_progress" },
+    });
+  } finally {
+    await context.close();
+  }
+});

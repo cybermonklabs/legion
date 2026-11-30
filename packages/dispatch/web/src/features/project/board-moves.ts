@@ -100,8 +100,9 @@ function withStatusChange(
  * (`writing`) without placing the card, so later drops and list reads do not wait on it; the
  * write goes on, a later landing refreshes the board (`landStatusChange`), and a later refusal or
  * stop is shown in `error` until the next move. A move of a card the board knew no parent or open
- * child of that Dispatch refuses under the rule asks the same question. A move tells its caller
- * each time it places the card (`OnPlaced`).
+ * child of that Dispatch refuses under the rule asks the same question, at once: the read of the
+ * list its refusal starts goes on beside it (`commit`). A move tells its caller each time it
+ * places the card (`OnPlaced`).
  *
  * With filters active, `labels` names the query the board actually renders (the same key the
  * List shares), so the optimistic write, rollback and refetch hit the list on screen; a
@@ -269,8 +270,8 @@ export function useBoardMoves(
   );
   /** Commits a move `plan` makes of the list: through the question where the rule could refuse
    *  it, else optimistic write, PATCH, rollback-and-refetch on failure, refetch on success - the
-   *  one tail `moveCard` and `moveCardToLane` share. Each path tells `onPlaced` once the card is
-   *  placed. */
+   *  one tail `moveCard` and `moveCardToLane` share - and the question at once where the rule
+   *  refused the PATCH all the same. Each path tells `onPlaced` once the card is placed. */
   const commit = useCallback(
     async (key: string, plan: MovePlan, onPlaced?: OnPlaced) => {
       const previous = queryClient.getQueryData<IssueSummary[]>(queryKey);
@@ -288,10 +289,22 @@ export function useBoardMoves(
         return;
       }
       const { landed, refusal } = await place(key, () => moved, patchMove, onPlaced);
-      await refetch(landed);
-      if (status !== undefined && isParentStatusConflict(refusal)) {
-        await inScope(() => asked(key, status, plan, refusal, onPlaced));
+      const read = refetch(landed);
+      if (status === undefined || !isParentStatusConflict(refusal)) {
+        await read;
+        return;
       }
+      // The rule refused the PATCH: the question opens at once, while the read of the list goes
+      // on, as it does after the PATCH of a checked move (`checked`). Nothing the question does
+      // reads that list - it names the issues the refusal names, and each choice's dry run asks
+      // Dispatch - and a choice that lands places the card over the list as it reads then, giving
+      // up a read still out and reading again after (`place`, `placeAfterChange`). Started before
+      // the question's turn, the read answers while the question is open; one the browser cannot
+      // send waits for the network, and then for that turn where it has not ended
+      // (`boardMovesSettled`), so waiting for it here would keep the question shut for as long as
+      // the browser is offline.
+      void read;
+      await inScope(() => asked(key, status, plan, refusal, onPlaced));
     },
     [asked, checked, inScope, patchMove, place, queryClient, queryKey, refetch]
   );

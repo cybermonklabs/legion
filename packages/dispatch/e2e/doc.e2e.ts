@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
+import { SAME_KEY_RETRY_WORDS, STOP_TRYING_LABEL } from "../web/src/features/writes/write-words";
 import {
   createComment,
   createIssue,
@@ -28,6 +30,8 @@ import {
   selectEditorText,
   typeAtEnd,
 } from "./editor";
+import { pendingWrites } from "./keyed-writes";
+import { runPast } from "./page-clock";
 import { engineParagraphs } from "./read-back";
 import { type BrowserContext, expect, test } from "./test";
 import { asUser } from "./users";
@@ -323,6 +327,80 @@ test("named versions, the version picker, and the diff stay current across users
     await versionPicker.selectOption("");
     await expect(documentEditor(page)).toBeVisible();
     await expect.poll(sockets).toBe(1);
+  } finally {
+    await alice.close();
+  }
+});
+
+// INFRA-5613 R1, the same fault as the Decline dialog's: a version named while the browser cannot
+// send keeps trying under its key, and at the send deadline (`SEND_DEADLINE_MS`) the shell's
+// Pending changes offers Stop trying for it, behind the name dialog. Escape closes the dialog
+// while the save is out, and once the reader stops the save at the shell, Pending changes still
+// says, outside any dialog, that Dispatch has not confirmed the version, with Retry and Discard.
+// At b84891cf the `Not saved` assertion fails: the dialog's close let go of the save
+// (`nameVersion.reset()`, ProofDocument.tsx) and the store let go of the stopped save as one the
+// dialog shows itself (`inline: true`), so nothing says what became of it.
+test("a version named offline lets its dialog close, and the stopped save is still shown in the shell's pending writes", async ({
+  browser,
+}) => {
+  await createProject({ key: "VERS", name: "Versions" });
+  const issue = await createIssue({
+    project: "VERS",
+    spec: initialMarkdown,
+    title: "Naming offline",
+  });
+  const artifactId = issue.primary_artifact_id;
+  const { name } = await getArtifact(artifactId);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.clock.install();
+    await page.goto(`/issues/${issue.key}/spec`);
+    await expect(documentEditor(page)).toContainText("Use SQLite");
+    await page.getByRole("button", { name: "Name version" }).click();
+    const nameDialog = page.getByRole("dialog", { name: "Name this version" });
+    await nameDialog.getByLabel("What changed?").fill("Named offline");
+    const line = pendingWrites(page)
+      .getByRole("listitem")
+      .filter({ hasText: `New version of ${name}` });
+    const stop = line.getByRole("button", { exact: true, name: STOP_TRYING_LABEL });
+    try {
+      // Offline before the press, so every try of the save fails on the way out and the save
+      // keeps trying.
+      await alice.setOffline(true);
+      await page.waitForFunction(() => !navigator.onLine);
+      await nameDialog.getByRole("button", { exact: true, name: "Save" }).click();
+      await expect(nameDialog.getByRole("button", { exact: true, name: "Saving…" })).toBeVisible();
+
+      // Past the send deadline on the page's own clock the save is late, and the shell offers
+      // Stop trying for it, behind the dialog.
+      await runPast(page, SEND_DEADLINE_MS + 1);
+      await expect(stop).toBeVisible();
+      await expect(nameDialog).toBeVisible();
+
+      // Escape closes the dialog while the save is out.
+      await page.keyboard.press("Escape");
+      await expect(nameDialog).toHaveCount(0);
+      await expect(stop).toBeVisible();
+
+      // The reader stops the save at the shell, and the shell's line says, outside any dialog,
+      // that Dispatch has not confirmed the version, with a Retry under its key and Discard.
+      await stop.click();
+      await expect(stop).toHaveCount(0);
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expect(line, "the stopped save is shown nowhere").toContainText(
+        `Not saved: New version of ${name}`
+      );
+      await expect(line).toContainText(SAME_KEY_RETRY_WORDS.before);
+      await expect(line.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+      await expect(line.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
+    } finally {
+      await alice.setOffline(false);
+    }
+    // Dispatch never had the save.
+    expect(
+      ((await getArtifact(artifactId)).versions ?? []).map(({ summary }) => summary)
+    ).not.toContain("Named offline");
   } finally {
     await alice.close();
   }

@@ -429,18 +429,43 @@ export function ProofDocument({
   const blocksReadOnly = isClosed || schemaReadOnly;
   const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
   const [isNameDialogOpen, setIsNameDialogOpen] = useState(false);
-  // Naming a version is the name dialog's form, which shows a refusal itself; a rebuild shows
-  // its own beside its button.
+  /** Whether the name dialog is open, as the write store reads it at a refusal of the save
+   *  (`inline`): set with the dialog's state, so a refusal that comes in the same task as a close
+   *  reads the close, and closed once the document has gone, which takes the dialog with it. */
+  const nameDialogOpen = useRef(false);
+  const showNameDialog = useCallback((open: boolean) => {
+    nameDialogOpen.current = open;
+    setIsNameDialogOpen(open);
+  }, []);
+  useEffect(
+    () => () => {
+      nameDialogOpen.current = false;
+    },
+    []
+  );
+  // Naming a version is the name dialog's form, which shows a refusal itself while it is open; a
+  // rebuild shows its own beside its button. The dialog closes while the save is out too (Cancel,
+  // Escape, the backdrop): the save goes on without it, and one that keeps trying - offline, say -
+  // offers Stop trying past `SEND_DEADLINE_MS` in the shell's Pending changes, which the dialog's
+  // backdrop and focus trap keep out of reach while it stands. A refusal that comes once the dialog
+  // is closed - Dispatch's, or the stop - is the shell's to show, with Retry and Discard: the write
+  // is inline only while the dialog is open (`nameDialogOpen`). It is the shell's line rather than
+  // one beside Name version, which the page's toolbar draws (`DocumentToolbar`), for what its Retry
+  // does: it makes a stopped save again under its own key, so it names one version at most, where
+  // the dialog's words send the reader to Save, a press of its own under a new key. The dialog
+  // opened next shows that refusal too, as it shows any it was left with, until a Save or a close
+  // clears it. A landing with no answer is said on the document, outside the dialog, whether the
+  // dialog is open or not (`unanswered`).
   const nameVersion = useKeyedWrite({
     // `write` comes first: `onSuccess` reads its answer.
     write: (summary: string, bounds) => api.createArtifactVersion(artifact.id, { summary }, bounds),
     method: "POST",
-    inline: true,
+    inline: () => nameDialogOpen.current,
     label: () => `New version of ${artifact.name}`,
     onSuccess: (created) => {
       // Made either way, so the dialog closes and a second press names nothing twice; with no
       // answer to give, the store has read the document again.
-      setIsNameDialogOpen(false);
+      showNameDialog(false);
       if (created === null) return;
       // Over any read of the document still out: asked before the version was made, it would
       // take the version back off the list (`replaceQueryData`).
@@ -500,8 +525,8 @@ export function ProofDocument({
   userRef.current = user;
 
   const requestNamedVersion = useCallback(() => {
-    setIsNameDialogOpen(true);
-  }, []);
+    showNameDialog(true);
+  }, [showNameDialog]);
   // The answer itself goes through the shared ask card; the document's own reads (text, blocks,
   // versions) refresh once it lands, since the server writes the outcome into the block, and a
   // host that selected the question hears of its answer too.
@@ -1103,8 +1128,11 @@ export function ProofDocument({
       <NameVersionDialog
         error={nameVersion.error}
         onClose={() => {
-          nameVersion.reset();
-          setIsNameDialogOpen(false);
+          // A save that is out is not `reset`: that would let go of the press, and of a refusal
+          // still to come, which the shell's Pending changes then shows (`nameVersion`'s `inline`).
+          // With nothing out, closing clears the refusal the dialog showed.
+          if (!nameVersion.isPending) nameVersion.reset();
+          showNameDialog(false);
         }}
         onSave={(summary) => nameVersion.mutate(summary)}
         open={isNameDialogOpen}

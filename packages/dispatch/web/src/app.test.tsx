@@ -13,7 +13,7 @@ import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
-import type { AuthenticatedUser } from "./api/types";
+import type { AuthenticatedUser, Issue, Project } from "./api/types";
 import { AuthGate } from "./app";
 // The Answers, document and project pages are lazy routes of the app, and the margin a lazy part
 // of its shell (`MarginColumn.tsx`, which mounts it on every route). A page module's first
@@ -1002,9 +1002,12 @@ test("desktop shell persists collapsed sidebars and gives the main region the fu
   }
 });
 
-/** The shell at `/`, signed in as alice, its event feed subscribed on the page's live socket;
- *  returns the teardown. */
-async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>) {
+/** The shell at `/`, signed in as alice, its event feed subscribed on the page's live socket, with
+ *  `projects` as the project list; returns the teardown. */
+async function renderSignedIn(
+  whoAmI: () => Promise<AuthenticatedUser>,
+  projects: readonly Project[] = []
+) {
   const originalMatchMedia = window.matchMedia;
   window.matchMedia = (() =>
     ({
@@ -1020,7 +1023,7 @@ async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>) {
   const spies = [
     spyOn(api, "whoAmI").mockImplementation(whoAmI),
     spyOn(api, "listIssues").mockResolvedValue([]),
-    spyOn(api, "listProjects").mockResolvedValue([]),
+    spyOn(api, "listProjects").mockResolvedValue([...projects]),
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "getInbox").mockResolvedValue([]),
   ];
@@ -1114,5 +1117,64 @@ test("a live socket refused once the person is signed out takes the page to sign
   } finally {
     teardown();
     sockets.restore();
+  }
+});
+
+// INFRA-5613 R1: the shell unmounts the create dialog on close, and a create still out goes on.
+// Dispatch makes the issue and loses its answer (`409 KEY_COMMITTED`) once the dialog has gone: the
+// shell says what was made in its status corner, outside any dialog, until the dialog opens again.
+test("a create closed over that lands with no answer is said in the status corner until the dialog opens again", async () => {
+  const sockets = installFakeLiveSockets();
+  const out = Promise.withResolvers<Issue>();
+  const createIssue = spyOn(api, "createIssue").mockImplementation(() => out.promise);
+  // The dialog checks the title it is given for related items: answered here, with none.
+  const relatedItems = spyOn(api, "relatedItems").mockResolvedValue({
+    outcome: "none",
+    related: [],
+    search: "keywords_only",
+  });
+  const core: Project = {
+    created_at: "2026-09-10T00:00:00Z",
+    gated_steps: [],
+    key: "CORE",
+    name: "Core",
+    open_asks: 0,
+    proven_sessions: false,
+  };
+  const teardown = await renderSignedIn(
+    async () => ({ event_head: "0", kind: "user", login: "alice" }),
+    [core]
+  );
+  const user = userEvent.setup();
+  try {
+    await user.keyboard("c");
+    const dialog = await screen.findByRole("dialog", { name: "Create issue" });
+    const project = within(dialog).getByRole<HTMLSelectElement>("combobox", { name: "Project" });
+    await waitFor(() => expect(project.value).toBe("CORE"));
+    await user.click(within(dialog).getByRole("textbox", { name: "Title" }));
+    await user.paste("Closed over");
+    await user.click(within(dialog).getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(createIssue).toHaveBeenCalledTimes(1));
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog", { name: "Create issue" })).toBeNull();
+
+    await act(async () => {
+      out.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "already made" }));
+    });
+    const made = await screen.findByTestId("landed-without-answer");
+    expect(made.textContent).toBe(
+      "The issue “Closed over” was made, but Dispatch lost its answer, so it may take a moment to appear."
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    await user.keyboard("c");
+    await screen.findByRole("dialog", { name: "Create issue" });
+    expect(screen.queryByTestId("landed-without-answer")).toBeNull();
+    expect(createIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    teardown();
+    sockets.restore();
+    createIssue.mockRestore();
+    relatedItems.mockRestore();
   }
 });

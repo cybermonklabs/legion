@@ -1,7 +1,11 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { RELATED_DEBOUNCE_MS } from "../web/src/features/issue/related-timing";
-import { createIssue, createProject } from "./api";
+import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
+import { SAME_KEY_RETRY_WORDS, STOP_TRYING_LABEL } from "../web/src/features/writes/write-words";
+import { createIssue, createProject, listIssues } from "./api";
+import { pendingWrites } from "./keyed-writes";
+import { runPast } from "./page-clock";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -157,6 +161,72 @@ test("the dialog's own actions stay in the window once the section fills", async
     const anyway = dialog.getByRole("button", { name: "Create anyway" });
     await expect(anyway).toBeAttached();
     await expectReachable(anyway, page, "Create anyway");
+  } finally {
+    await context.close();
+  }
+});
+
+// INFRA-5613 R1, the same fault as the Decline dialog's: a create pressed while the browser cannot
+// send keeps trying under its key, and at the send deadline (`SEND_DEADLINE_MS`) the shell's
+// Pending changes offers Stop trying for it, behind the dialog. Escape closes the dialog while the
+// create is out, and once the reader stops the create at the shell, Pending changes still says,
+// outside any dialog, that Dispatch has not confirmed the issue, with Retry and Discard. At
+// b84891cf the `Not saved` assertion fails: the shell unmounts the dialog on close (`app.tsx`),
+// and the store let go of the stopped create as one the dialog shows itself (`inline: true`,
+// CreateIssueDialog.tsx), so nothing says what became of it.
+test("a create pressed offline lets its dialog close, and the stopped create is still shown in the shell's pending writes", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.clock.install();
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
+    const draft = "Filed while the network is down";
+    const { dialog, title } = await openCreateDialog(page);
+    await expect(dialog.getByRole("combobox", { name: "Project" })).toHaveValue("CORE");
+    await title.fill(draft);
+    const line = pendingWrites(page)
+      .getByRole("listitem")
+      .filter({ hasText: `New issue “${draft}”` });
+    const stop = line.getByRole("button", { exact: true, name: STOP_TRYING_LABEL });
+    try {
+      // Offline before the press, so every try of the create fails on the way out and the create
+      // keeps trying.
+      await context.setOffline(true);
+      await page.waitForFunction(() => !navigator.onLine);
+      await dialog.getByRole("button", { exact: true, name: "Create" }).click();
+      await expect(dialog.getByRole("button", { exact: true, name: "Creating…" })).toBeVisible();
+
+      // Past the send deadline on the page's own clock the create is late, and the shell offers
+      // Stop trying for it, behind the dialog.
+      await runPast(page, SEND_DEADLINE_MS + 1);
+      await expect(stop).toBeVisible();
+      await expect(dialog).toBeVisible();
+
+      // Escape closes the dialog while the create is out.
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(stop).toBeVisible();
+
+      // The reader stops the create at the shell, and the shell's line says, outside any dialog,
+      // that Dispatch has not confirmed the issue, with a Retry under its key and Discard.
+      await stop.click();
+      await expect(stop).toHaveCount(0);
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expect(line, "the stopped create is shown nowhere").toContainText(
+        `Not saved: New issue “${draft}”`
+      );
+      await expect(line).toContainText(SAME_KEY_RETRY_WORDS.before);
+      await expect(line.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+      await expect(line.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
+    } finally {
+      await context.setOffline(false);
+    }
+    // Dispatch never had the create.
+    expect((await listIssues("CORE")).map((issue) => issue.title)).not.toContain(draft);
   } finally {
     await context.close();
   }

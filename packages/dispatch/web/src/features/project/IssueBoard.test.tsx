@@ -2601,6 +2601,45 @@ test("board: asking - a list read that fails while the question is open leaves t
   }
 });
 
+// INFRA-5613 R1: a PATCH of a card the board knew no parent or open child of, refused by the rule,
+// is followed by a read of the list, and the question opens without waiting for it: here the read
+// never answers, as a read the browser cannot send does not while it is offline. The question's
+// answer ends the move, and the read still out does not hold it.
+test("board: a PATCH refused by the rule asks at once, whatever the list read that follows it does", async () => {
+  const user = userEvent.setup();
+  const statusChanges = answerTheQuestion(() => new Promise<StatusChangeAnswer>(() => {}));
+  const patchIssue = answerIssuePatches().mockRejectedValue(fixtureRefusal("conflict"));
+  const { cleanup, listIssues, queryClient } = renderBoard({}, undefined, parentIssues);
+  try {
+    const shown = await screen.findByRole("region", { name: "Project board" });
+    expect(listIssues).toHaveBeenCalledTimes(1);
+    listIssues.mockImplementation(() => new Promise<IssueSummary[]>(() => {}));
+    act(() => within(shown).getByRole("article", { name: "CORE-2 Bravo" }).focus());
+    await user.keyboard("{Shift>}L{/Shift}");
+    const question = await screen.findByRole("dialog", { name: "Move CORE-2 to In progress?" });
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+    // The read the refusal started is still out.
+    expect(listIssues).toHaveBeenCalledTimes(2);
+    expect(queryClient.getQueryState(["issues", "project", "CORE"])?.fetchStatus).toBe("fetching");
+    // No dry run of the move itself went first: the board took the card for one the rule could
+    // not refuse.
+    expect(statusChanges.mock.calls.map(([key, input]) => [key, statusChangeOf(input)])).toEqual([
+      ["CORE-2", "dry run with include_children"],
+      ["CORE-2", "dry run with another option"],
+    ]);
+
+    await user.click(within(question).getByRole("button", { name: "Keep as it is" }));
+    await waitFor(() => expect(boardMovesPending(queryClient)).toBe(0));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+    expect(statusChanges.mock.calls.filter(([, input]) => input.dry_run !== true)).toEqual([]);
+  } finally {
+    cleanup();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
+
 // The board goes while the move's dry run is out. Where the rule asks nothing, the drop needs no
 // answer of the person's, so its PATCH still goes, as a card with no parent is saved at once, and
 // the board's move settles once it lands.

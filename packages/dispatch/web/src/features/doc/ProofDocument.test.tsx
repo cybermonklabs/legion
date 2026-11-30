@@ -20,6 +20,7 @@ import { heldSends } from "../conversation/held-sends";
 import { marginComposeSendKey } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
+import { writesOf } from "../writes/write-store";
 import { colorForLogin } from "./connection";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -150,6 +151,78 @@ test("a version named with its answer lost closes the dialog and says it was mad
     expect(screen.queryByRole("dialog", { name: "Name this version" })).not.toBeInTheDocument();
     expect(screen.queryByText("Could not name this version. Try again.")).not.toBeInTheDocument();
     expect(createArtifactVersion).toHaveBeenCalledTimes(1);
+  } finally {
+    createArtifactVersion.mockRestore();
+    view.unmount();
+  }
+});
+
+// INFRA-5613 R1: a save that is out never holds the reader in the name dialog. Cancel closes it
+// while the save is out, and the save goes on, Name version held until it settles. Dispatch's
+// refusal of it once the dialog is closed stays in the shell's Pending changes, with Retry and
+// Discard, as the dialog is not there to show it; one that comes while the dialog is open is the
+// dialog's alone, and closing it with nothing out clears it.
+test("a version save the dialog closed over goes on, and its refusal after the close stays in the shell's pending writes", async () => {
+  const user = userEvent.setup();
+  const queryClient = createQueryClient();
+  const saves: ReturnType<typeof Promise.withResolvers<Version>>[] = [];
+  const createArtifactVersion = spyOn(api, "createArtifactVersion").mockImplementation(() => {
+    const save = Promise.withResolvers<Version>();
+    saves.push(save);
+    return save.promise;
+  });
+  const refusal = new ApiError(403, { code: "FORBIDDEN", error: "not yours to name" });
+  const writes = writesOf(queryClient);
+  const { toolbar, view } = renderProofDocument({ queryClient });
+  try {
+    // Refused while the dialog is open: the dialog says so, and the shell keeps nothing of it.
+    act(() => toolbar.current?.requestNamedVersion());
+    const dialog = await screen.findByRole("dialog", { name: "Name this version" });
+    await user.click(within(dialog).getByLabelText("What changed?"));
+    await user.paste("Settled the rollout");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(saves).toHaveLength(1));
+    await act(async () => {
+      saves[0]?.reject(refusal);
+      await settle();
+    });
+    expect(within(dialog).getByRole("alert").textContent).toBe(
+      "Could not name this version. Try again."
+    );
+    expect(writes.rows().filter((row) => row.status === "refused")).toEqual([]);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    act(() => toolbar.current?.requestNamedVersion());
+    const again = await screen.findByRole("dialog", { name: "Name this version" });
+    expect(within(again).queryByRole("alert")).toBeNull();
+
+    // Closed while the save is out: the save goes on, and Name version stays held.
+    const summary = within(again).getByLabelText("What changed?");
+    await user.clear(summary);
+    await user.paste("Named after the close");
+    await user.click(within(again).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(saves).toHaveLength(2));
+    await waitFor(() => expect(toolbar.current?.isNamingVersion).toBe(true));
+    await user.click(within(again).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog", { name: "Name this version" })).toBeNull();
+    await act(async () => {
+      await settle();
+    });
+    expect(toolbar.current?.isNamingVersion, "the close let go of the save").toBe(true);
+
+    await act(async () => {
+      saves[1]?.reject(refusal);
+      await settle();
+    });
+    expect(
+      writes
+        .rows()
+        .filter((row) => row.status === "refused")
+        .map((row) => row.label),
+      "a refusal after the close is shown nowhere"
+    ).toEqual([`New version of ${artifact.name}`]);
+    await waitFor(() => expect(toolbar.current?.isNamingVersion).toBe(false));
+    expect(screen.queryByRole("dialog", { name: "Name this version" })).toBeNull();
+    expect(createArtifactVersion).toHaveBeenCalledTimes(2);
   } finally {
     createArtifactVersion.mockRestore();
     view.unmount();

@@ -17,7 +17,7 @@ import { useEventFeed } from "./api/event-feed";
 import { useLiveSocketPill } from "./api/live-socket";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
-import type { AuthenticatedUser } from "./api/types";
+import type { AuthenticatedUser, CreateIssueInput } from "./api/types";
 import { useLiveViews } from "./features/agent-view/live-views";
 import { LiveViewRoute, MountedLiveViews } from "./features/agent-view/MountedLiveViews";
 import { legacyPinnedIds, useAgentPinWrite, usePinnedAgents } from "./features/agents/pins";
@@ -30,7 +30,7 @@ import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
 import { Inbox } from "./features/inbox/Inbox";
 import { InboxDrawer } from "./features/inbox/InboxDrawer";
 import { useInboxCount } from "./features/inbox/useInboxCount";
-import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
+import { CreateIssueDialog, IssueMadeWithoutAnswer } from "./features/issue/CreateIssueDialog";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
 import { useIssuePageChoice } from "./features/issue-page/choice";
 import { IconRail } from "./features/issue-page/IconRail";
@@ -777,6 +777,14 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // `?` does.
   const openHelp = useCallback(() => setHelpSnapshot(appKeymap.describe()), []);
   const [createOpen, setCreateOpen] = useState(false);
+  // The press of an issue Dispatch made with no answer to give once the reader had closed the
+  // create dialog over it (`CreateIssueDialog`'s `onMadeUnanswered`), which the status corner
+  // says until the dialog opens again.
+  const [madeUnanswered, setMadeUnanswered] = useState<CreateIssueInput | undefined>(undefined);
+  const openCreate = useCallback(() => {
+    setMadeUnanswered(undefined);
+    setCreateOpen(true);
+  }, []);
   // An address of the new issue page alone is none the shell knows where the reader draws
   // today's page, as on `main` (`unknownToShell`): it names no project and no issue here.
   const unknownRoute = unknownToShell(location.pathname, issuePageChoice === "outline");
@@ -808,7 +816,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       label: "Keyboard shortcuts",
       run: () => setHelpSnapshot(appKeymap.describe()),
     },
-    { id: "create", keys: "c", label: "Create issue", run: () => setCreateOpen(true) },
+    { id: "create", keys: "c", label: "Create issue", run: openCreate },
     { id: "go-inbox", keys: "g i", label: "Go to Inbox", run: () => navigate("/") },
     { id: "go-agents", keys: "g a", label: "Go to Agents", run: () => navigate("/agents") },
     { id: "go-settings", keys: "g s", label: "Go to Settings", run: () => navigate("/settings") },
@@ -940,7 +948,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       closeButtonRef={closeButtonRef}
       compact={isCompactViewport || issueFrame}
       onClose={() => setNavigationOpen(false)}
-      onCreateIssue={() => setCreateOpen(true)}
+      onCreateIssue={openCreate}
       onHideSidebar={() => setSidebarHidden(true)}
       onOpenInboxDrawer={() => setInboxDrawerOpen(true)}
       onSearch={() => setBarOpen(true)}
@@ -999,8 +1007,9 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         >
           Skip to content
         </a>
-        {/* The shell's status corner: the pending-writes indicator and the word on drafts the tab
-            cannot keep for a reload above the connection pill. It is a float of the foot's status
+        {/* The shell's status corner: the pending-writes indicator, the word on an issue made with
+            no answer once its create dialog was closed, and the word on drafts the tab cannot
+            keep for a reload above the connection pill. It is a float of the foot's status
             layer (`hooks/useFootInset.ts` lists the foot's layers and the elements in each): it
             stands 1rem above the banner layer's property, which the hook chooses so the corner
             lies over nothing else fixed or stuck at the foot of the screen, and never lower than
@@ -1013,6 +1022,13 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           ref={statusCornerRef}
         >
           <PendingWritesIndicator />
+          {madeUnanswered === undefined ? null : (
+            <div
+              className={`w-full max-w-md rounded-xl border px-3 py-2 shadow-lg ${card} ${borderDefault}`}
+            >
+              <IssueMadeWithoutAnswer press={madeUnanswered} />
+            </div>
+          )}
           <DraftsNotKept />
           {connection === "stuck" ? (
             <p
@@ -1216,10 +1232,13 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         <SearchPalette onClose={() => setBarOpen(false)} open={barOpen} />
         <InboxDrawer onClose={() => setInboxDrawerOpen(false)} open={inboxDrawerOpen} />
         <ShortcutHelp onClose={() => setHelpSnapshot(null)} snapshot={helpSnapshot} />
+        {/* Unmounted on close: a create still out goes on without it, and what becomes of it is
+            said outside it (`CreateIssueDialog`), a landing with no answer in the corner above. */}
         {createOpen ? (
           <CreateIssueDialog
             newPage={issuePageChoice === "outline"}
             onClose={() => setCreateOpen(false)}
+            onMadeUnanswered={setMadeUnanswered}
           />
         ) : null}
         <RefPreviewHost surface="reference-hover-card" />

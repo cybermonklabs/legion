@@ -1,10 +1,10 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the dialog form's own submit, which user-event has no form for
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -15,6 +15,8 @@ import type { CreateIssueInput, Issue } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { SAME_KEY_RETRY_WORDS } from "../writes/write-words";
 import { CreateIssueDialog } from "./CreateIssueDialog";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -65,12 +67,38 @@ function CurrentRoute(): ReactNode {
   return <output data-testid="current-route">{location.pathname}</output>;
 }
 
-/** The dialog, its project list and its related-item check answered here. */
+/** The dialog as the shell mounts it (`app.tsx`): drawn while open and unmounted once it closes,
+ *  which a create still out goes on past. */
+function ShellDialog({
+  create,
+  onClose,
+  onMadeUnanswered,
+}: {
+  readonly create: (input: CreateIssueInput) => Promise<Issue>;
+  readonly onClose: () => void;
+  readonly onMadeUnanswered: ((press: CreateIssueInput) => void) | undefined;
+}): ReactNode {
+  const [open, setOpen] = useState(true);
+  return open ? (
+    <CreateIssueDialog
+      createIssue={create}
+      onClose={() => {
+        setOpen(false);
+        onClose();
+      }}
+      onMadeUnanswered={onMadeUnanswered}
+    />
+  ) : null;
+}
+
+/** The dialog as the shell mounts it, beside the shell's pending writes, its project list and its
+ *  related-item check answered here. */
 function renderDialog(
   user: UserEvent,
   create: (input: CreateIssueInput) => Promise<Issue>,
   path = "/",
-  onClose = () => {}
+  onClose = () => {},
+  onMadeUnanswered?: (press: CreateIssueInput) => void
 ) {
   const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
   // Every row types a title, so the dialog's related-item check is answered here instead of
@@ -88,7 +116,8 @@ function renderDialog(
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
           <CurrentRoute />
-          <CreateIssueDialog createIssue={create} onClose={onClose} />
+          <ShellDialog create={create} onClose={onClose} onMadeUnanswered={onMadeUnanswered} />
+          <PendingWritesIndicator />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -283,6 +312,114 @@ test("a create the reader stopped says Retry asks again under its key, not that 
     );
   } finally {
     realClock();
+    view.unmount();
+  }
+});
+
+/** Types `title` and presses Create, then waits for the create's first attempt to go out. */
+async function createOut(user: UserEvent, title: string, attempts: () => number): Promise<void> {
+  await projectPicked();
+  await user.click(screen.getByRole("textbox", { name: "Title" }));
+  await user.paste(title);
+  await user.click(screen.getByRole("button", { name: "Create" }));
+  await waitFor(() => expect(attempts()).toBeGreaterThan(0));
+}
+
+// INFRA-5613 R1: a create that keeps trying never holds the reader in its dialog, and the shell's
+// Stop trying for it is in reach once they have closed it. The shell unmounts the dialog on close
+// (`app.tsx`), and the create goes on: stopped once the dialog has gone, it stays in the shell's
+// Pending changes, which says it may have been made, with Retry and Discard, since no dialog is
+// left to say so.
+test("a create stopped after its dialog closed stays in the shell's pending writes, saying it may have been made", async () => {
+  jest.useFakeTimers();
+  let attempts = 0;
+  const view = renderDialog(userOnFakeClock(), () => {
+    attempts += 1;
+    return Promise.reject(new NetworkError("/api/v1/issues", new TypeError("Failed to fetch")));
+  });
+  try {
+    await createOut(view.user, "Closed over", () => attempts);
+    await view.user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    await stopTheLateWrite(view.queryClient);
+    const pending = screen.getByRole("region", { name: "Pending changes" });
+    expect(pending).toHaveTextContent(
+      "Not saved: New issue “Closed over” — Dispatch has not confirmed it."
+    );
+    expect(pending).toHaveTextContent(SAME_KEY_RETRY_WORDS.before);
+    expect(within(pending).getByRole("button", { name: "Retry" })).toBeEnabled();
+    expect(within(pending).getByRole("button", { name: "Discard" })).toBeEnabled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  } finally {
+    realClock();
+    view.unmount();
+  }
+});
+
+// INFRA-5613 R1: Dispatch's refusal of a create whose dialog the reader closed while it was out
+// is the shell's to show, in its Pending changes with Retry and Discard, in Dispatch's words.
+test("a create refused after its dialog closed stays in the shell's pending writes, in Dispatch's words", async () => {
+  const out = Promise.withResolvers<Issue>();
+  let attempts = 0;
+  const view = renderDialog(userEvent.setup(), () => {
+    attempts += 1;
+    return out.promise;
+  });
+  try {
+    await createOut(view.user, "Closed over", () => attempts);
+    await view.user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    await act(async () => {
+      out.reject(
+        new ApiError(409, { code: "PROJECT_LOCKED", error: "the project is being moved" })
+      );
+    });
+    const pending = await screen.findByRole("region", { name: "Pending changes" });
+    await waitFor(() =>
+      expect(pending).toHaveTextContent(
+        "Not saved: New issue “Closed over” — the project is being moved"
+      )
+    );
+    expect(within(pending).getByRole("button", { name: "Retry" })).toBeEnabled();
+    expect(within(pending).getByRole("button", { name: "Discard" })).toBeEnabled();
+    expect(screen.getByTestId("current-route").textContent).toBe("/");
+    expect(attempts).toBe(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+// INFRA-5613 R1: Dispatch made the issue the reader closed the dialog over, and lost its answer
+// (`409 KEY_COMMITTED`). No dialog is left to say so, so the dialog tells its host what was made,
+// for the shell to say outside it (`app.tsx`'s status corner).
+test("a create that lands with no answer after its dialog closed tells the host its press", async () => {
+  const out = Promise.withResolvers<Issue>();
+  let attempts = 0;
+  const made: CreateIssueInput[] = [];
+  const view = renderDialog(
+    userEvent.setup(),
+    () => {
+      attempts += 1;
+      return out.promise;
+    },
+    "/",
+    () => {},
+    (press) => made.push(press)
+  );
+  try {
+    await createOut(view.user, "Closed over", () => attempts);
+    await view.user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    await act(async () => {
+      out.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "already made" }));
+    });
+    await waitFor(() => expect(made).toEqual([{ project: "CORE", title: "Closed over" }]));
+    expect(screen.queryByRole("region", { name: "Pending changes" })).toBeNull();
+    expect(screen.getByTestId("current-route").textContent).toBe("/");
+  } finally {
     view.unmount();
   }
 });
