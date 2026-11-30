@@ -538,9 +538,14 @@ type server struct {
 	// logged or written, so no setting names it and no deploy can pin it, and a reader of the log
 	// cannot rebuild the hash of a guessed query. A server register did not build has none and
 	// hashes under the empty key, which only a test's server does.
-	searchLogKey        []byte
-	meaningSearches     *semaphore.Weighted
-	meaningSearchesOnce sync.Once
+	searchLogKey []byte
+	// meaningSearches bounds the meaning searches this process runs at once, interactive and
+	// internal alike, at meaningSearchLimit; internalMeaningSearches holds the internal work's
+	// share of it one below that (waitInternalMeaningSlot). Both are made at first use
+	// (meaningSearchSlots).
+	meaningSearches         *semaphore.Weighted
+	internalMeaningSearches *semaphore.Weighted
+	meaningSearchesOnce     sync.Once
 	// specReads keeps the check runs, the spec files and the jobs of the workflow files the
 	// results route reads of GitHub for the life of the process (spec_results.go).
 	specReads specResultReads
@@ -993,8 +998,35 @@ func (b *backgroundWork) wait() {
 func (s *server) meaningSearchSlots() *semaphore.Weighted {
 	s.meaningSearchesOnce.Do(func() {
 		s.meaningSearches = semaphore.NewWeighted(meaningSearchLimit)
+		s.internalMeaningSearches = semaphore.NewWeighted(meaningSearchLimit - 1)
 	})
 	return s.meaningSearches
+}
+
+// waitInternalMeaningSlot takes a meaning slot for work no person waits on at the keyboard: a
+// related-item check's meaning stage, and its cross-project leg, each a slot of its own. It
+// takes one of the meaningSearchLimit-1 internal places first and then a slot, waiting for each
+// within ctx, since that work has a deadline of its own to wait within. So internal work never
+// holds the last slot: an interactive search, which is refused rather than kept waiting
+// (admitMeaningSearch), is refused only while other searches hold it. It answers ctx's error
+// when ctx ends first, holding nothing; otherwise the caller gives the slot back with
+// releaseInternalMeaningSlot.
+func (s *server) waitInternalMeaningSlot(ctx context.Context) error {
+	slots := s.meaningSearchSlots()
+	if err := s.internalMeaningSearches.Acquire(ctx, 1); err != nil {
+		return err
+	}
+	if err := slots.Acquire(ctx, 1); err != nil {
+		s.internalMeaningSearches.Release(1)
+		return err
+	}
+	return nil
+}
+
+// releaseInternalMeaningSlot gives back what waitInternalMeaningSlot took.
+func (s *server) releaseInternalMeaningSlot() {
+	s.meaningSearches.Release(1)
+	s.internalMeaningSearches.Release(1)
 }
 
 // register is Register, answering the server it mounted, whose delivery hub and event stream

@@ -254,13 +254,9 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"recency, then id. limit 1 to %d (default %d) and offset. "+
 	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+
 	"%d characters is 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
-	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. Each "+
-	"keyword and meaning statement of a search runs under a %s statement_timeout, the second search for the rarest "+
-	"words under its own; a statement that runs past it finds nothing and answers 503 SEARCH_TIMEOUT, with a message "+
-	"naming the bound, so a client tries again later or narrows the query rather than sending the same request "+
-	"again at once. A meaning search refused before it can take a slot answers 503 SEARCH_BUSY with Retry-After: 1.",
+	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. %s",
 	contracts.SearchKindDepth, searchBroadenWords, searchMaxLimit,
-	searchDefaultLimit, contracts.SearchQueryMax, searchStatementBound)
+	searchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription())
 
 // searchResultsV2Query is GET /api/v2/search-results's query.
 type searchResultsV2Query struct {

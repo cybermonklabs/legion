@@ -114,10 +114,12 @@ func (s *server) relatedOtherProjects(
 			return nil, err
 		}
 	}
-	if refusal := s.admitMeaningSearch(); refusal != nil {
-		return nil, refusal
+	// A slot of the leg's own, beside the one the stage's own meaning statement holds while the
+	// two run at once; it waits within ctx, which the check ends at its grace.
+	if err := s.waitInternalMeaningSlot(ctx); err != nil {
+		return nil, err
 	}
-	defer s.meaningSearchSlots().Release(1)
+	defer s.releaseInternalMeaningSlot()
 	tx, err := s.beginMeaningScan(ctx)
 	if err != nil {
 		return nil, err

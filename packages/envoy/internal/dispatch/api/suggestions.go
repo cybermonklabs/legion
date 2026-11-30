@@ -648,6 +648,17 @@ func (s *server) runRelatedCheck(
 // would reach the writer as "meaning search failed", which is what the check says when something
 // broke.
 //
+// The stage holds a meaning slot (waitInternalMeaningSlot) for its embedding and for its meaning
+// statement, the two calls the limit exists for, and none while it only waits: where stage 1 has
+// not picked the terms by the time the embedding answers, the stage gives its slot back for that
+// wait, which is keyword work, and takes one again only once there are terms to search. So a
+// check whose term pick is slow holds no slot a search could use. Each take waits within ctx, and
+// a stage whose meaning allowance ends first answers meaning_timeout, so the check searches by
+// keywords alone; no embedding call and no meaning statement runs without a slot. The internal
+// work of every check shares one slot less than there are, which keeps the last one for an
+// interactive search, so the five checks of one edit cannot take it. The cross-project leg waits
+// for a slot of its own (relatedOtherProjects), since its statement runs while this one does.
+//
 // trees says the check's caller asked for the display trees (relatedInput.trees). The leg makes
 // a reader of its own from it rather than registering with the caller's: it runs on a goroutine
 // the check may abandon at the grace, and a reader the caller resolves while an abandoned leg
@@ -666,12 +677,12 @@ func (s *server) relatedMeaningStage(
 		}
 		return relatedStage{reason: reason}
 	}
-	if refusal := s.admitMeaningSearch(); refusal != nil {
-		return failed(relatedReasonMeaningFailed, refusal)
+	if err := s.waitInternalMeaningSlot(ctx); err != nil {
+		return failed(relatedReasonMeaningTimeout, err)
 	}
-	defer s.meaningSearchSlots().Release(1)
 	vector, err := s.embedQuery(ctx, text)
 	if err != nil {
+		s.releaseInternalMeaningSlot()
 		return failed(relatedReasonEmbedFailed, err)
 	}
 	var cross chan []model.SearchResult
@@ -692,15 +703,31 @@ func (s *server) relatedMeaningStage(
 			cross <- results
 		})
 	}
+	held := true
 	select {
 	case <-pick.ready:
-	case <-ctx.Done():
-		return failed(relatedReasonMeaningTimeout, nil)
+	default:
+		s.releaseInternalMeaningSlot()
+		held = false
+		select {
+		case <-pick.ready:
+		case <-ctx.Done():
+			return failed(relatedReasonMeaningTimeout, nil)
+		}
 	}
 	if pick.err != nil || pick.terms.NoLexemes {
+		if held {
+			s.releaseInternalMeaningSlot()
+		}
 		// The check answers not made without reading this.
 		return failed(relatedReasonMeaningFailed, nil)
 	}
+	if !held {
+		if err := s.waitInternalMeaningSlot(ctx); err != nil {
+			return failed(relatedReasonMeaningTimeout, err)
+		}
+	}
+	defer s.releaseInternalMeaningSlot()
 	response, err := s.relatedMeaningSearch(ctx, project, pick.terms, vector, excluded)
 	if err != nil {
 		return failed(relatedReasonMeaningFailed, err)

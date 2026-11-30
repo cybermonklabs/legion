@@ -1710,11 +1710,9 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, response)
 }
 
-// searchTextProblem is the refusal of a search's q, already trimmed, that both versions of the
-// search route answer: a q of fewer than two characters, and one past the cap `dispatch search`
-// caps it at, counted after trimming so a query the command sends is never refused here. Nil for
-// a q they take. It rides in the URL, as the projects do; the URL budget in SEARCH_QUERY_MAX's doc
-// comment (packages/contracts/src/dispatch-tools.ts) says what keeps it short.
+// searchTextProblem validates trimmed q for both versions of search. A single ASCII digit
+// can be an issue number. Other queries need at least two characters. The maximum is counted
+// in UTF-16 units, as in the client.
 func searchTextProblem(searchText string) *apiError {
 	if utf8.RuneCountInString(searchText) < 2 && !searchIssueNumberPattern.MatchString(searchText) {
 		return errorf(apicode.InvalidQuery, "q must be at least 2 characters")
@@ -1890,14 +1888,15 @@ func (s *server) runSearch(ctx context.Context, parameters searchParameters) (mo
 }
 
 const meaningSearchLimit = 4
+const searchBusyRetryAfterSeconds = 1
 
 // admitMeaningSearch reserves a slot without making an interactive search wait.
 func (s *server) admitMeaningSearch() *apiError {
 	if s.meaningSearchSlots().TryAcquire(1) {
 		return nil
 	}
-	refusal := errorf(apicode.SearchBusy, "Search is busy. Try again in 1 second.")
-	refusal.retryAfter = 1
+	refusal := errorf(apicode.SearchBusy, "Search is busy. Try again in %d second.", searchBusyRetryAfterSeconds)
+	refusal.retryAfter = searchBusyRetryAfterSeconds
 	return refusal
 }
 
