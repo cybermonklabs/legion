@@ -179,12 +179,15 @@ type Case struct {
 const runTimeout = time.Minute
 
 // runClock is the clock each run's bound is armed on: the wall clock, which a test of this package
-// replaces with a clocktest.Fake that it moves to the bound of a run that hangs.
+// replaces with a clocktest.Fake that it moves to the bound of a run that hangs, or of a run whose
+// process group outlives its bound.
 var runClock clock.Timeouts = clock.Real()
 
-// groupWaitBegins, when set, runs just before the harness waits for a run's process group
-// (waitGroup), with that run's command: a test's mark of the moment from which the harness waits
-// for the processes the run left behind. Only a test of this package sets it.
+// groupWaitBegins, when set, runs just before run's wait for the binary's process group
+// (waitGroup), with that run's command, so that a test may act on the run there: one ends the
+// group through cmd.Cancel (releaseTheHeldOutput), one moves the clock the run's bound is armed on
+// (endTheHeldRunAtItsBound), and one marks the moment (holdTheLateRequest). readScript's wait for
+// a shell's process group calls no hook. Only a test of this package sets it.
 var groupWaitBegins func(cmd *exec.Cmd)
 
 const (

@@ -104,15 +104,16 @@ const (
 	// leftoverAsker is the process completionLeavesAnAsker leaves behind.
 	leftoverAsker = "leftover-asker"
 	// outputHeldPastExit: `-h` starts a process that holds the fake's standard output from the
-	// fake's exit until the harness has begun to wait for the run's process group, which ends it
-	// (releaseTheHeldOutput).
+	// fake's exit until the test's hook releaseTheHeldOutput ends it, which it does once the
+	// harness has begun to wait for the run's process group. The harness's own wait does not end
+	// it: waitGroup kills a group only at the run's bound.
 	outputHeldPastExit = "output-held-past-exit"
 	// outputHeldPastTheRun: `-h` starts a process that holds the fake's standard output for an
-	// hour, past the run's bound.
+	// hour, past the run's bound, where the harness kills the run's process group.
 	outputHeldPastTheRun = "output-held-past-the-run"
 	// outputHolder is the process outputHeldPastExit and outputHeldPastTheRun start. It reads its
 	// standard input, which the fake holds open, to its end, the fake's exit, and then keeps the
-	// fake's standard output for the time its argument names.
+	// fake's standard output for an hour.
 	outputHolder = "output-holder"
 )
 
@@ -844,19 +845,13 @@ func runFake(defect string, args []string) int {
 	case defect == hangingHelp && slices.Equal(args, []string{"help", "pass"}):
 		_ = fetch(hangingPath)
 		time.Sleep(time.Hour)
-	case defect == outputHolder && len(args) == 1:
-		hold, err := time.ParseDuration(args[0])
-		if err != nil {
-			panic(err)
-		}
+	case defect == outputHolder:
 		// Its standard input ends when the fake that started it exits.
 		_, _ = io.Copy(io.Discard, os.Stdin)
-		time.Sleep(hold)
+		time.Sleep(time.Hour)
 		return 0
-	case defect == outputHeldPastExit && slices.Equal(args, []string{"-h"}):
-		holdOutput("1h")
-	case defect == outputHeldPastTheRun && slices.Equal(args, []string{"-h"}):
-		holdOutput("1h")
+	case (defect == outputHeldPastExit || defect == outputHeldPastTheRun) && slices.Equal(args, []string{"-h"}):
+		holdOutput()
 	case defect == leftoverAsker:
 		// The read returns once the fake that left this process behind has exited: that fake
 		// holds the pipe's one write end (leaveAnAsker).
@@ -1092,14 +1087,15 @@ const askerPipe = 3
 // package variable, so the collector never closes it.
 var fakeExit *os.File
 
-// holdOutput starts this binary as outputHolder, holding this process's standard output for hold
-// once this process has exited, and does not wait for it. The holder joins this process's group.
-func holdOutput(hold string) {
+// holdOutput starts this binary as outputHolder, which keeps this process's standard output for an
+// hour once this process has exited, and does not wait for it. The holder joins this process's
+// group.
+func holdOutput() {
 	read, write, err := os.Pipe()
 	if err != nil {
 		panic(err)
 	}
-	holder := fakeCommand(outputHolder, hold)
+	holder := fakeCommand(outputHolder)
 	holder.Stdin, holder.Stdout = read, os.Stdout
 	if err := holder.Start(); err != nil {
 		panic(err)
