@@ -94,11 +94,13 @@ func (c Cache) Go(ctx context.Context, version string) (Tool, error) {
 
 // goEnv is this process's environment with set added, and with every variable that could move
 // which Go runs or let a toolchain skip the checksum database taken out or reset: GOROOT,
-// GOFLAGS, GOWORK, GOSUMDB and the patterns that exempt a module from it.
+// GOFLAGS, GOWORK, GOSUMDB and the patterns that exempt a module from it. GOENV=off keeps the go
+// command from reading its go env file, where `go env -w` may have written any of them, so an
+// empty value here means empty.
 func goEnv(set ...string) []string {
 	reset := map[string]string{
-		"GOFLAGS": "", "GOWORK": "off", "GOSUMDB": "sum.golang.org",
-		"GONOSUMDB": "", "GONOSUMCHECK": "", "GOPRIVATE": "", "GOINSECURE": "",
+		"GOENV": "off", "GOFLAGS": "", "GOWORK": "off", "GOSUMDB": "sum.golang.org",
+		"GONOSUMDB": "", "GOPRIVATE": "", "GONOPROXY": "", "GOINSECURE": "",
 	}
 	var env []string
 	for _, kv := range os.Environ() {
