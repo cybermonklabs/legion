@@ -16,7 +16,7 @@
       "text": [
         "dispatch answer was not called: 1 problem",
         "- ask must be a whole ask id (uuid) or a dispatch://.../ask/<uuid> reference that holds the whole id: an answer names the one ask it answers",
-        "- Allowed flags: --ask, --ask-file, --option, --clear-options, --text, --text-file, --help, --dry-run, --token-file",
+        "- Allowed flags: --ask, --ask-file, --option, --clear-options, --text, --text-file, --edited-at, --edited-at-file, --help, --dry-run, --token-file",
         "- Example: dispatch answer --ask 01234567-0000-4000-8000-000000000001 --option Ship"
       ]
     },
@@ -34,7 +34,7 @@
       "text": [
         "dispatch answer was not called: 1 problem",
         "- ask must be a bare ask id or a dispatch://.../ask/<id> reference",
-        "- Allowed flags: --ask, --ask-file, --option, --clear-options, --text, --text-file, --help, --dry-run, --token-file",
+        "- Allowed flags: --ask, --ask-file, --option, --clear-options, --text, --text-file, --edited-at, --edited-at-file, --help, --dry-run, --token-file",
         "- Example: dispatch answer --ask 01234567-0000-4000-8000-000000000001 --option Ship"
       ]
     },

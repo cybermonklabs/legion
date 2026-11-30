@@ -6327,7 +6327,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
     expect(gatedWrite("dispatch_answers", {}, work)).toBe(false);
   });
 
-  for (const changed of ["none", "answer", "token"] as const) {
+  for (const changed of ["none", "answer", "token", "revision"] as const) {
     test(`an owner-authenticated answer spends the real marker only with unchanged ${changed} input`, async () => {
       const owner = fixtureSecret("owner");
       const tokenFile = `owner-${changed}.token`;
@@ -6335,7 +6335,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       const text = "Ship the client, hold the daemon.\n";
       fs.writeFileSync(path.join(work, tokenFile), owner, { mode: 0o600 });
       fs.writeFileSync(path.join(work, textFile), text);
-      const command = `dispatch answer --ask 7430fab3-1c2d-4e5f-8a9b-0c1d2e3f4a5b --option Ship --option Hold --text-file ${textFile} --token-file ${tokenFile}`;
+      const command = `dispatch answer --ask 7430fab3-1c2d-4e5f-8a9b-0c1d2e3f4a5b --option Ship --option Hold --text-file ${textFile} --token-file ${tokenFile} --edited-at null`;
       const g = bind({ env: gateEnv, cwd: work });
       await g.bash("list", "dispatch answers");
       expect(await g.bash("answer", command)).toBeUndefined();
@@ -6343,11 +6343,17 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       const reviewed = g.calls[0]?.user ?? "";
       expect(reviewed).toContain('"options": [\n    "Ship",\n    "Hold"\n  ]');
       expect(reviewed).toContain(`"text": ${JSON.stringify(text)}`);
+      expect(reviewed).toContain('"edited_at": "null"');
       expect(reviewed).not.toContain(owner);
       expect(markersIn(g.store)).toHaveLength(1);
       if (changed === "answer") fs.writeFileSync(path.join(work, textFile), "Hold everything.\n");
       if (changed === "token") fs.writeFileSync(path.join(work, tokenFile), fixtureSecret("other"));
-      const posted = await post(command, g.store);
+      const posted = await post(
+        changed === "revision"
+          ? command.replace("--edited-at null", "--edited-at 2026-11-28T10:00:00Z")
+          : command,
+        g.store
+      );
       expect(posted.code, posted.stdout).toBe(changed === "none" ? 0 : 1);
       expect(posted.stdout).not.toContain(owner);
       if (changed === "none") {

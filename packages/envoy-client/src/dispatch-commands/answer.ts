@@ -65,10 +65,10 @@ function approvalRefusal(ask: AskWithTrees): string {
 
 /**
  * `dispatch answer`: answer an open ask in the name of the person the credential names, as that
- * person's answer on the ask's card in Dispatch does. It reads the ask first, and sends the
- * `edited_at` it read as `expected_edited_at`, which `answerAsk`
- * (packages/envoy/internal/dispatch/api/ask_transitions.go) requires: an ask reworded between the
- * read and the write is refused `409 ASK_EDITED`, and nothing is recorded. An approval request is
+ * person's answer on the ask's card in Dispatch does. It sends the caller's `edited_at`, or its
+ * own read when none was given, as `expected_edited_at`, which `answerAsk`
+ * (packages/envoy/internal/dispatch/api/ask_transitions.go) requires. A changed revision is
+ * refused `409 ASK_EDITED`, and nothing is recorded. An approval request is
  * refused before anything is written (`approvalRefusal`). The call sends `selected` and `text`
  * whole, an empty list and null for the one it does not give, and the session as `actor`, which
  * Dispatch records beside the person on a credential that proves no session of its own (a
@@ -87,7 +87,9 @@ export async function answerCommand(context: CommandContext): Promise<DispatchTo
   // Resolve display metadata before the write: a later failed read must not hide a kept answer.
   const ownerDetails = await askOwnerDetails(client, ask);
   const text = optionalString(args, "text");
-  const read = ask.edited_at ?? null;
+  const editedAt = optionalString(args, "edited_at");
+  const read =
+    editedAt === undefined ? (ask.edited_at ?? null) : editedAt === "null" ? null : editedAt;
   let answered: AskWithTrees;
   try {
     answered = await client.answerAsk(id, {
@@ -101,7 +103,7 @@ export async function answerCommand(context: CommandContext): Promise<DispatchTo
       const reference = askReference(ask, given);
       throw refusalWithCode(
         error,
-        `ask ${id} changed after this command read it at edited_at ${read ?? "null (never edited)"}, so nothing was recorded`,
+        `ask ${id} changed after ${editedAt === undefined ? "this command read it" : "you reviewed it"} at edited_at ${read ?? "null (never edited)"}, so nothing was recorded`,
         reference === undefined
           ? "read it again and answer what it asks now"
           : `read it again with dispatch read --ref ${reference} and answer what it asks now`

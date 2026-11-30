@@ -295,6 +295,73 @@ describe("dispatch answer", () => {
     expect(requests).toEqual([]);
   });
 
+  for (const reviewed of [EDITED_AT, "null"]) {
+    test(`--edited-at ${reviewed} refuses an edit before the command reads the ask, keeping it unanswered`, async () => {
+      stored = { ...question(), edited_at: "2026-11-29T06:59:00Z" };
+      const result = await run([
+        "answer",
+        "--ask",
+        ASK_ID,
+        "--option",
+        "Ship",
+        "--edited-at",
+        reviewed,
+      ]);
+
+      expect(result.code, result.stdout).toBe(1);
+      expect(result.stdout).toStartWith(`ASK_EDITED: ${ASK_EDITED_WORDS}`);
+      expect(result.stdout).toContain(`edited_at ${reviewed}`);
+      expect(result.stdout).toContain("nothing was recorded");
+      expect(result.stdout).toContain(`dispatch read --ref dispatch://DSP-1/ask/${ASK_ID}`);
+      expect(posted()[0]?.body).toMatchObject({
+        expected_edited_at: reviewed === "null" ? null : EDITED_AT,
+      });
+      expect(stored.state).toBe("open");
+      expect(stored.answer).toBeNull();
+    });
+  }
+
+  test("--edited-at still refuses an edit after the command reads the judged revision", async () => {
+    stored = { ...question(), edited_at: EDITED_AT };
+    editAfterRead = "2026-11-29T06:59:00Z";
+    const result = await run([
+      "answer",
+      "--ask",
+      ASK_ID,
+      "--option",
+      "Ship",
+      "--edited-at",
+      EDITED_AT,
+    ]);
+
+    expect(result.code, result.stdout).toBe(1);
+    expect(result.stdout).toStartWith(`ASK_EDITED: ${ASK_EDITED_WORDS}`);
+    expect(stored.state).toBe("open");
+    expect(stored.answer).toBeNull();
+    expect(posted()[0]?.body).toMatchObject({ expected_edited_at: EDITED_AT });
+  });
+
+  for (const reviewed of [EDITED_AT, "null"]) {
+    test(`--edited-at ${reviewed} answers an unchanged judged revision`, async () => {
+      stored = { ...question(), edited_at: reviewed === "null" ? null : reviewed };
+      const result = await run([
+        "answer",
+        "--ask",
+        ASK_ID,
+        "--option",
+        "Ship",
+        "--edited-at",
+        reviewed,
+      ]);
+
+      expect(result.code, result.stdout).toBe(0);
+      expect(stored.state).toBe("answered");
+      expect(posted()[0]?.body).toMatchObject({
+        expected_edited_at: reviewed === "null" ? null : EDITED_AT,
+      });
+    });
+  }
+
   test("an ask edited between the read and the write is refused ASK_EDITED, nothing is recorded, and the refusal says to read it again", async () => {
     stored = { ...question(), edited_at: EDITED_AT };
     editAfterRead = "2026-11-29T06:59:00Z";

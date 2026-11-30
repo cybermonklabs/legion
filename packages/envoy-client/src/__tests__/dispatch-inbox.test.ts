@@ -255,11 +255,13 @@ afterEach(() => {
   setSystemTime();
 });
 
-async function runInbox(): Promise<{ code: number; stdout: string; stderr: string }> {
+async function runInbox(
+  args: readonly string[] = []
+): Promise<{ code: number; stdout: string; stderr: string }> {
   let stdout = "";
   let stderr = "";
   const code = await runDispatchCli(
-    ["inbox"],
+    ["inbox", ...args],
     {
       HOME: stateDir,
       DISPATCH_URL: `http://127.0.0.1:${server.port}`,
@@ -320,6 +322,30 @@ describe("dispatch inbox", () => {
       "GET /api/v1/me/replies?kind=reply%2Cagent",
       "GET /api/v1/whoami",
     ]);
+  });
+
+  for (const kind of ["approval", "question"]) {
+    test(`--kind ${kind} prints only that kind from an inbox holding both kinds`, async () => {
+      const { code, stdout, stderr } = await runInbox(["--kind", kind]);
+
+      expect(code, stdout).toBe(0);
+      expect(stderr).toBe("");
+      const askLines = stdout.split("\n").filter((line) => line.includes("/ask/"));
+      expect(askLines).toHaveLength(kind === "approval" ? 1 : 4);
+      for (const line of askLines) expect(line).toContain(` · ${kind} · `);
+      expect(stdout).not.toContain(kind === "approval" ? "Which store" : "Approve spec.md");
+      // Both kinds really reached the command; this is not a server filter's empty fixture.
+      expect(requests).toContain("GET /api/v1/inbox?assignee=me");
+    });
+  }
+
+  test("--kind refuses an unknown kind with exit 2 naming approval and question before any read", async () => {
+    const { code, stdout } = await runInbox(["--kind", "deployment"]);
+
+    expect(code).toBe(2);
+    expect(stdout).toContain("approval");
+    expect(stdout).toContain("question");
+    expect(requests).toEqual([]);
   });
 
   test("a failed credential-request read warns on stderr, counts none and prints the rest", async () => {

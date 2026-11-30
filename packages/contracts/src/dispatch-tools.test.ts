@@ -785,10 +785,14 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ project: "CORE" }).success).toBe(false);
   });
 
-  test("dispatch_inbox accepts no arguments, names the Envoy tool it is not, and rejects any key", () => {
+  test("dispatch_inbox takes an optional ask kind, names the Envoy tool it is not, and rejects other keys", () => {
     const schema = schemaFor("dispatch_inbox");
 
     expect(schema.safeParse({}).success).toBe(true);
+    expect(schema.safeParse({ kind: "approval" }).success).toBe(true);
+    expect(schema.safeParse({ kind: "question" }).success).toBe(true);
+    expect(schema.safeParse({ kind: "deployment" }).success).toBe(false);
+    expect(schema.safeParse({ kind: ["approval", "question"] }).success).toBe(false);
     expect(schema.safeParse({ assignee: "me" }).success).toBe(false);
     // The two tools' names differ by one word, so the description says which Inbox this reads.
     expect(specFor("dispatch_inbox").description).toContain("envoy_inbox");
@@ -1927,6 +1931,14 @@ describe("dispatchToolSpecs", () => {
       { ask, options: ["Ship"], selected: ["Ship"] },
     ]) {
       expect(schema.safeParse(args).success, JSON.stringify(args)).toBe(false);
+    }
+  });
+
+  test("dispatch_answer preserves an explicitly judged edited_at, including never edited", () => {
+    const schema = schemaFor("dispatch_answer");
+    for (const edited_at of ["2026-11-28T10:00:00Z", "null"]) {
+      const answer = { ask: "7430fab3-1c2d-4e5f-8a9b-0c1d2e3f4a5b", options: ["Ship"], edited_at };
+      expect(schema.parse(answer)).toEqual(answer);
     }
   });
 
