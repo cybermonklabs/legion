@@ -9,7 +9,7 @@ tags:
   - SQL_ASCII
   - LEGION_TEST_PG_DSN
 date: 2026-10-13
-status: active
+status: superseded in part — a pod's own PostgreSQL 18 (legion-testpg) replaces the zonky 16 server; the rest stands
 module: packages/daemon
 related_issues:
   - "LEGION-164"
@@ -20,6 +20,12 @@ related_issues:
 
 Extends docs/solutions/testing/an-embedded-postgres-from-the-zonky-jar-runs-the-pods-postgres-lanes-and-the-nats-only-tests-are-skipped-by-name-LEGION-668.md.
 
+- A pod whose image carries `legion-testpg` has its own PostgreSQL 18 with pgvector, which
+  `LEGION_TEST_PG_DSN` names or `legion-testpg ensure` starts (`skill://legion-worker/references/tools.md`,
+  "The database your tests use"): use it. The `initdb` flags below are for a zonky server, which
+  is PostgreSQL 16, on which `internal/record`'s
+  `TestSessionOfTreeReadsTheClaimsAndTheirSessionsByTheirIndexes` fails (`docs/testing.md`, "The
+  server `LEGION_TEST_PG_DSN` names").
 - Run the recipe's `initdb` as `initdb -D <data> -U postgres --auth=trust -E UTF8` (the earlier
   LEGION-631 note has the flag; the LEGION-668 recipe dropped it). In the pod `initdb` picks locale
   `C` and so encoding `SQL_ASCII`, which stores any byte sequence; a test that asserts the

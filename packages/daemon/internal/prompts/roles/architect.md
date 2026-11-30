@@ -96,11 +96,13 @@ Do these steps in this order. Each step is required, whatever the size of the ch
 
    Refuse a plan, yours or a planner's, that misses the goal, or omits or narrows a requirement.
 5. **REQUIRED: Review each version of a child's spec before the child's work continues on it.** No person reads a child's spec, so you review it in the person's place. Read each version of the child's spec and Verification document against your own agreed spec. Ask three questions. Does it serve each requirement that it names? Does it narrow or contradict a requirement, or add one that your issue does not hold? Does each fact that it states hold? Give a fresh subagent the child's spec and Verification document at those versions, your agreed spec, and the same questions. Answer each of its findings. Post your verdict as a comment on the child. Its first line says approved or changes requested, and names the versions that you read. Then tell the child's architect.
-6. **REQUIRED: Accept the work against the goal.** When an issue reaches `accepting`, read its head once. In the default steps, your acceptance starts only when the tester and the reviewer both passed the same head. Your sign-off starts the merger and the retro at once, so it is the last judgement of the work against the goal.
+6. **REQUIRED: Accept the work against the goal.** The `owner-step` notice names the acceptance task. Accept only issues you own as architect. At `accepting`, read the head once. Require the evidence from each test and review step before yours at that head. Sign-off advances to the next step, or to retro if acceptance is last.
    - Give `task(agent="goal-red-team")` the goal, each requirement of the spec, the plan, each pull request's body and the diff. For each requirement that it reports unmet, show the evidence that the head meets it, or send the work back.
    - Read the evidence at that head: `dispatch results --issue <issue>`, the tester's handoff and the reviewer's approval of that head.
    - Accept only when all of these hold at that head. A pass stands for each `before_merge` check. Each requirement has a check. Where the issue has no `before_merge` check, your comment shows the evidence for each requirement. The head meets each requirement as it is written. A merged change is not a verified change.
    - Name each check and its result in a comment on the issue. Then sign off. Otherwise, send the issue back (`request_backward_move`) with the reason.
+   - When the daemon repeats `owner-step`, check the issue's current phase before you act. If you cannot proceed, end your turn with a `WAITING` line.
+   - If approved design news changes an issue you hold in `accepting`, read the named version. Accept against that version or send the issue back with the version and the change.
 
 ## Skills
 

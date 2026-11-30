@@ -162,20 +162,17 @@ gofmt -l packages/daemon packages/envoy
 bun run dispatch:local                                       # Dispatch, seeded and signed in
 ```
 
-In a Legion issue pod, the issue's roles share one memory limit, and a whole run can fill it for
-every role. `skills/legion-worker/references/tools.md` keeps in the pod the tests and files a role
-added or changed, run by name, such as
+In a Legion issue pod, the issue's roles share one memory limit.
+Run the tests and files you added or changed by name, such as
 `go -C packages/daemon test ./internal/api -run '^TestName$'`,
-`(cd packages/<package> && bun test <file> -t '<test name>')` and `bun test scripts/<file>`. It
-also lets a role compile what it touched there, as one package's `bun run typecheck` does, and
-run `go -C packages/daemon vet -tags e2e ./...`. It sends a whole module's test run, such as
+`(cd packages/<package> && bun test <file> -t '<test name>')` and `bun test scripts/<file>`.
+You can compile the packages you changed, for example with one package's `bun run typecheck`, and
+run `go -C packages/daemon vet -tags e2e ./...`. Run whole Go module suites, such as
 `go -C packages/daemon test ./...` and `go -C packages/envoy test ./...`, and a whole
 Postgres-backed package, such as `bun run test` in `packages/dispatch` with `LEGION_TEST_PG_DSN`
-set, to CI. It names no other whole-package
-`(cd packages/<package> && bun run typecheck && bun run test)`, whose test run is a whole-package
-suite, and no `.github/scripts/check-biome-tree.sh`, which checks the whole tree. It leaves the
-place of those heavy runs to the project's deployment instructions. These whole runs leave the
-pod, and CI runs each of them, on the pull request or, for a slow suite the pull request holds
+set, through CI. Use the deployment's heavy-work route for whole-package Bun test runs and
+whole-tree checks such as `.github/scripts/check-biome-tree.sh` when CI does not run them at your commit.
+CI runs whole suites on the pull request or, for a slow suite the pull request holds
 back, in the merge queue. CI's run of `packages/dispatch`'s `test` script, whose lanes run in two
 jobs, has no Postgres, so its cases that need `LEGION_TEST_PG_DSN` skip there. A role whose change
 touches what they cover runs them by name, as the comment above the step "Test dispatch harness"
@@ -206,8 +203,10 @@ duration changes by minutes, from CI's runner: `bun test --parallel=4 --timings=
 --update-timings` writes each file's duration into the copy.
 
 Envoy's Go tests start NATS in Docker, and the tests that need a Postgres read its address from the
-environment (`LEGION_TEST_PG_DSN` for the daemon's). On a host without Docker, the daemon's NATS
-tests use a running nats-server with JetStream instead when `LEGION_TEST_NATS_URL` (its client URL)
+environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the pgvector row of
+`.github/ci-images.yaml` (`pgvector-2358fcba`, PostgreSQL 18.6), started as [docs/testing.md](docs/testing.md#the-server-legion_test_pg_dsn-names)
+shows; a plan test can fail on another major. On a host without Docker, the daemon's NATS tests
+use a running nats-server with JetStream instead when `LEGION_TEST_NATS_URL` (its client URL)
 and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring endpoint) are both set, one package at a time
 (`go test -p 1`). That server's JetStream store must be on this host, writable by the user running
 the tests, and named by an absolute path (`nats-server -js -sd /abs/path`): one `testnats` row

@@ -26,6 +26,7 @@ Find why a check that the base requires has no run at the head. Start the run wh
 | --- | --- | --- |
 | `mergeStateStatus` reads `DIRTY` | GitHub starts no `pull_request` run on a head that conflicts with its base. | The merger merges the base forward (`skill://legion-merge-forward`). The reviewer merges nothing: the daemon has the implementer merge the base, and the reviewer reviews that merge in a later round. |
 | `mergeStateStatus` reads `UNKNOWN` | GitHub did not compute it yet, or the read failed. | Tell the architect what you read. Check again on a wake. Do not poll. |
+| On Legion, `dispatch-browser-pr / <job>` is absent and the run selects the full browser lane | The full lane runs the `@pr` cases under `dispatch-browser / <job>`. | If another check requires the full lane, have the architect use its check names for all browser checks. If `full-ci` alone selected it, keep the subset name for the next ordinary run. |
 | A head from a fork whose workflow runs stand `action_required` in the list of Actions runs, not the check runs | A maintainer must approve the runs. | Tell the architect. |
 | A check that only a commit status reports, or a workflow of another repository | Nothing in this repository starts it. | Tell the architect. |
 | A required workflow whose path filter, as the merge commit of the pull request holds it, skips each changed file | No push to this head starts it. | Tell the architect, with the filter. The head or the workflow must change. |
