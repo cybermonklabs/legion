@@ -33,7 +33,7 @@ It comes only with `reason: "escalated"`: check `phase: held` and `holdReason: e
 The root's architect ran out of launches or prompts.
 Look for the cause: `issues.<KEY>.architect.failure`, an open `capabilities` row naming its session, its last message on the root.
 
-- Where `reason` says it owns a step or retro only it is told (daemon restarts it now, or a start is queued): take nothing if `done` (its retro after close ends at its bound) or if no cause stays; where an open root fails at each start with a cause that stays, ask whether to park it (`skill://legion-controller/references/park-asks.md`).
+- Where `reason` says it owns a step or retro only it is told (daemon restarts it now, or a start is queued): take nothing if `done` (its retro after close ends at its bound) or if no cause stays; where an open root fails at each start with a cause that stays, ask whether to park it (`park-asks.md`, its owner key).
 - Otherwise: if `done`, take nothing; with no cause or one that is gone, restart the tree (`set_status` the root to `backlog`, then `todo`, in the same turn); when the cause stays, ask whether to park it (`park-asks.md`).
 
 ## `worker-stalled` (architect)
