@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
+import { ISSUE_KEY_PATTERN } from "../../packages/contracts/src/dispatch-block-ref";
 import { PROJECT_KEY_PATTERN } from "../../packages/contracts/src/dispatch-tools";
 import type { ActiveDispatchConfig } from "../../packages/envoy-client/src/dispatch-config";
 import { DispatchClient } from "../../packages/envoy-client/src/dispatch-http";
@@ -12,9 +13,6 @@ import { fetchIssueEvents, get, ISSUE_CONCURRENCY } from "./ask-census.ts";
 /** The first line of the message the daemon posts on a root whose design gate step an ancestor's
  * approval opened: `basisOpenedLine` in `packages/daemon/internal/workflow/gate_basis.go`. */
 export const OPENED_LINE = "Design gate opened on an ancestor's approval.";
-
-/** An issue key: a project key, a dash and the issue's number in that project. */
-const ISSUE_KEY = new RegExp(`^(${PROJECT_KEY_PATTERN.source.slice(1, -1)})-[1-9][0-9]*$`);
 
 /** The line of `basisOpenedMessage` that names the ancestor whose approval opened the step. Its
  * first spec reference is the root's own, so the ancestor is read from this line alone. */
@@ -198,17 +196,26 @@ class UnreadIssue extends Error {
   }
 }
 
-/** The project an issue key names. */
+/** The project an issue key names: the key up to its dash, since a project key holds none. */
 function projectOf(key: string): string {
-  const project = ISSUE_KEY.exec(key)?.[1];
-  if (project === undefined) throw new Error(`${key} is not an issue key`);
-  return project;
+  if (!ISSUE_KEY_PATTERN.test(key)) throw new Error(`${key} is not an issue key`);
+  return key.slice(0, key.indexOf("-"));
 }
 
 /** Whether the issue `key` is of another project than `project`: the census's one comparison of
  * projects, for an ask's chain and for an opening's ancestor alike. */
 function ofAnotherProject(key: string, project: string): boolean {
   return projectOf(key) !== project;
+}
+
+/** Whether `event` is on an issue of one of the projects the census names. */
+function onNamedProject(event: LogEvent, options: CensusOptions): boolean {
+  return event.issue_key !== null && options.projects.includes(projectOf(event.issue_key));
+}
+
+/** An actor as the daemon names a decision's author: `<kind>:<id>`, empty for none. */
+function actorName(actor: LogActor | undefined): string {
+  return actor === undefined ? "" : `${actor.kind}:${actor.id}`;
 }
 
 function date(value: string, name: string): number {
@@ -284,14 +291,13 @@ export function eventLookups(events: readonly LogEvent[]): CensusLookups {
       case "artifact.approved":
       case "artifact.changes_requested":
         if (payload.artifact_id !== undefined && typeof payload.version === "number") {
-          // As the daemon names a decision's author: `<kind>:<id>`.
           const reviewer = payload.actor ?? event.actor;
           pushTo(reviews, payload.artifact_id, {
             id: event.id,
             review: {
               state: event.type === "artifact.approved" ? "approved" : "changes_requested",
               version: payload.version,
-              by: reviewer === undefined ? "" : `${reviewer.kind}:${reviewer.id}`,
+              by: actorName(reviewer),
             },
           });
         }
@@ -303,7 +309,7 @@ export function eventLookups(events: readonly LogEvent[]): CensusLookups {
       case "ask.answered":
         if (payload.id !== undefined) {
           answers.set(payload.id, {
-            by: event.actor === undefined ? "" : `${event.actor.kind}:${event.actor.id}`,
+            by: actorName(event.actor),
             selected: payload.answer?.selected ?? [],
             at: event.created_at,
           });
@@ -461,7 +467,7 @@ function openingOf(event: LogEvent): GateOpening | undefined {
   if (lines[0] !== OPENED_LINE) return undefined;
   for (const line of lines) {
     const ancestor = ANCESTOR_LINE.exec(line)?.[1];
-    if (ancestor !== undefined && ISSUE_KEY.test(ancestor)) {
+    if (ancestor !== undefined && ISSUE_KEY_PATTERN.test(ancestor)) {
       return { issue: event.issue_key, message: id, createdAt: event.created_at, ancestor };
     }
   }
@@ -534,9 +540,7 @@ export function censusReport(
   lookups: CensusLookups = eventLookups(events)
 ): CensusReport {
   const window = windowOf(events, options);
-  const named = window.filter(
-    (event) => event.issue_key !== null && options.projects.includes(projectOf(event.issue_key))
-  );
+  const named = window.filter((event) => onNamedProject(event, options));
   return {
     asks: crossProjectAsks(named, lookups),
     openings: gateOpenings(named),
@@ -664,7 +668,7 @@ function unreadIssues(
     }
   };
   for (const event of firstOpenings(window, lookups)) {
-    if (event.issue_key !== null && options.projects.includes(projectOf(event.issue_key))) {
+    if (onNamedProject(event, options)) {
       step(() => askRow(event, lookups));
     }
     for (const pair of options.pairs) {
@@ -709,8 +713,8 @@ function parsePair(value: string): Pair {
     root === undefined ||
     ancestor === undefined ||
     extra !== undefined ||
-    !ISSUE_KEY.test(root) ||
-    !ISSUE_KEY.test(ancestor)
+    !ISSUE_KEY_PATTERN.test(root) ||
+    !ISSUE_KEY_PATTERN.test(ancestor)
   ) {
     throw new Error(`--pair takes ROOT=ANCESTOR, two issue keys: ${value}`);
   }
