@@ -517,6 +517,33 @@ describe("A3", () => {
     expect(result.code).toBe(0);
   });
 
+  // The answer a build with a next vector set gave once search moved to that set, kept in the api
+  // package's testdata by `DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
+  // bash scripts/e2e/dispatch-next-vector-set.sh --capture`, run from the root of the checkout.
+  // Its `next` and `last_move` are members of the report, never kinds, so the check reads the
+  // current set's identity, counts and kinds as it read them before a set had a next one.
+  test("the captured answer with a next set and a move is read by its current set", async () => {
+    const captured = await Bun.file(
+      new URL(
+        "../../../packages/envoy/internal/dispatch/api/testdata/search_coverage_with_next_set.json",
+        import.meta.url
+      )
+    ).json();
+    expect(captured.next).toBeObject();
+    expect(captured.last_move).toBeObject();
+    const result = await coverage([captured], ["--coverage", "--expect-model", captured.identity]);
+    const total = captured.total;
+    expect(result.out[1]).toBe(
+      `A3 identity=match place=azure items=${total.items} current=${total.current} lacking=0 oldest_lacking_s=none failed=0 reads=1 pass`
+    );
+    expect(result.out.filter((line) => line.startsWith("A3 kind="))).toHaveLength(
+      Object.keys(captured.kinds).length
+    );
+    expect(result.out.join("\n")).not.toContain(captured.identity);
+    expect(result.out.join("\n")).not.toContain(captured.next.identity);
+    expect(result.code).toBe(0);
+  });
+
   test("lacking on the first read and current on the second passes on two reads", async () => {
     const result = await coverage([report(counts(10, 9, 1, 0)), report(counts(10, 10, 0, 0))]);
     expect(result.out[1]).toEndWith("reads=2 pass");

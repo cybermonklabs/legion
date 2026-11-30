@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -43,14 +44,15 @@ func (s *syncBuffer) String() string {
 // startStubEmbed starts a stub on a loopback port and gives back what an operator has: the https
 // endpoint Dispatch would be pointed at, and a client that trusts the certificate the stub wrote
 // as PEM, which is what SSL_CERT_FILE gives Dispatch. Nothing here trusts the stub any other way:
-// the client's root pool holds the written file and nothing else.
-func startStubEmbed(t *testing.T, key string, throttleEvery int) (endpoint string, client *http.Client, logged *syncBuffer) {
+// the client's root pool holds the written file and nothing else. deployments are the ones the
+// stub serves, its default one when none is given.
+func startStubEmbed(t *testing.T, key string, throttleEvery int, deployments ...string) (endpoint string, client *http.Client, logged *syncBuffer) {
 	t.Helper()
 	certOut := filepath.Join(t.TempDir(), "stub-embed.pem")
 	logged = &syncBuffer{}
 	stub, err := newStubEmbed(stubEmbedOptions{
 		listen: "127.0.0.1:0", certOut: certOut, key: key, throttleEvery: throttleEvery,
-		lg: log.New(logged, "", 0),
+		deployments: deployments, lg: log.New(logged, "", 0),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -81,12 +83,15 @@ func startStubEmbed(t *testing.T, key string, throttleEvery int) (endpoint strin
 }
 
 // azureClientFor is Dispatch's own Azure client pointed at the stub, built as cmd/dispatch builds
-// it for the key form of credential (cmd/dispatch/embedder.go:newEmbedder).
-func azureClientFor(t *testing.T, endpoint, key string, client *http.Client) *embed.AzureClient {
+// it for the key form of credential (cmd/dispatch/embedder.go:newEmbedder), for deployment and
+// asking for vectors of size floats (0 asks for embed.DefaultDimension), as the client of a
+// vector set of that size does.
+func azureClientFor(t *testing.T, endpoint, key string, client *http.Client, deployment string, size int) *embed.AzureClient {
 	t.Helper()
 	azure, err := embed.NewAzure(embed.AzureConfig{
 		Endpoint:        endpoint,
-		Deployment:      "embed-v-4-0",
+		Deployment:      deployment,
+		Dimensions:      size,
 		TokensPerMinute: 1_000_000,
 		APIKey:          key,
 		HTTPClient:      client,
@@ -111,7 +116,7 @@ func norm(vector []float32) float64 {
 // and the same text embeds to the same vector in a later call.
 func TestStubEmbedAnswersDispatchsOwnAzureClient(t *testing.T) {
 	endpoint, client, logged := startStubEmbed(t, "stub-key", 0)
-	azure := azureClientFor(t, endpoint, "stub-key", client)
+	azure := azureClientFor(t, endpoint, "stub-key", client, stubEmbedDefaultDeployment, 0)
 	texts := []string{"the seeded spec loop", "a comment on a quote row", "the seeded spec loop, again"}
 	vectors, err := azure.Embed(context.Background(), texts, embed.InputDocument)
 	if err != nil {
@@ -153,7 +158,7 @@ func TestStubEmbedAnswersDispatchsOwnAzureClient(t *testing.T) {
 // a code and a status that is not 2xx, which Dispatch's client reports rather than decodes.
 func TestStubEmbedRefusesABatchPastAzuresByteLimit(t *testing.T) {
 	endpoint, client, _ := startStubEmbed(t, "stub-key", 0)
-	azure := azureClientFor(t, endpoint, "stub-key", client)
+	azure := azureClientFor(t, endpoint, "stub-key", client, stubEmbedDefaultDeployment, 0)
 	// 11 texts of 30,000 bytes: 330,000, past the limit and under the 96-text one. Each is also
 	// under the 32,000 runes the client truncates a text to, so the stub sees every byte.
 	texts := make([]string, 11)
@@ -174,7 +179,7 @@ func TestStubEmbedRefusesABatchPastAzuresByteLimit(t *testing.T) {
 // form of credential (internal/dispatch/embed/azure.go:211), and 401 says nothing about the text.
 func TestStubEmbedRefusesAWrongAPIKey(t *testing.T) {
 	endpoint, client, _ := startStubEmbed(t, "stub-key", 0)
-	azure := azureClientFor(t, endpoint, "another-key", client)
+	azure := azureClientFor(t, endpoint, "another-key", client, stubEmbedDefaultDeployment, 0)
 	_, err := azure.Embed(context.Background(), []string{"a text"}, embed.InputDocument)
 	if err == nil || !strings.Contains(err.Error(), "401") || !strings.Contains(err.Error(), "unauthorized") {
 		t.Fatalf("error %v, want a 401 naming unauthorized", err)
@@ -186,7 +191,7 @@ func TestStubEmbedRefusesAWrongAPIKey(t *testing.T) {
 // embed.IsThrottled reads as the throttle the queue backs off from and retries.
 func TestStubEmbedThrottlesEveryNthBatch(t *testing.T) {
 	endpoint, client, _ := startStubEmbed(t, "stub-key", 2)
-	azure := azureClientFor(t, endpoint, "stub-key", client)
+	azure := azureClientFor(t, endpoint, "stub-key", client, stubEmbedDefaultDeployment, 0)
 	if _, err := azure.Embed(context.Background(), []string{"the first batch"}, embed.InputDocument); err != nil {
 		t.Fatalf("the first batch was refused: %v", err)
 	}
@@ -200,11 +205,11 @@ func TestStubEmbedThrottlesEveryNthBatch(t *testing.T) {
 	t.Logf("every second batch: %v (a throttle: %t)", err, embed.IsThrottled(err))
 }
 
-// postStubEmbed sends one request the way Dispatch's client does and returns the status and the
-// error code the body names. It is how the refusals that client never reaches are exercised: it
-// refuses a batch past 96 texts itself (boundBatch), and a client built with no size always asks
-// for embed.DefaultDimension.
-func postStubEmbed(t *testing.T, client *http.Client, endpoint, key string, body stubEmbedRequest) (int, string) {
+// postStubEmbed sends one request the way Dispatch's client does and returns the status, the
+// error code the body names and the width of each vector it answers. It is how the refusals that
+// client never reaches are exercised: it refuses a batch past 96 texts itself (boundBatch), and
+// it asks for the one size it is built with.
+func postStubEmbed(t *testing.T, client *http.Client, endpoint, key string, body stubEmbedRequest) (int, string, []int) {
 	t.Helper()
 	payload, err := json.Marshal(body)
 	if err != nil {
@@ -222,16 +227,25 @@ func postStubEmbed(t *testing.T, client *http.Client, endpoint, key string, body
 		t.Fatal(err)
 	}
 	defer response.Body.Close()
-	var refusal stubEmbedRefusal
-	if err := json.NewDecoder(response.Body).Decode(&refusal); err != nil {
+	var answer struct {
+		stubEmbedRefusal
+		stubEmbedResponse
+	}
+	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
 		t.Fatalf("decode the answer: %v", err)
 	}
-	return response.StatusCode, refusal.Error.Code
+	var widths []int
+	for _, vector := range answer.Data {
+		widths = append(widths, len(vector.Embedding))
+	}
+	return response.StatusCode, answer.Error.Code, widths
 }
 
-// TestStubEmbedRefusesABatchAndAWidthAzureWouldRefuse: 97 texts and a width other than 1536, each
-// answered with a code and a status that is not 2xx.
-func TestStubEmbedRefusesABatchAndAWidthAzureWouldRefuse(t *testing.T) {
+// TestStubEmbedAnswersEachSizeItServesAndRefusesWhatAzureWould: a request for 1,024 floats, the
+// size of the next vector set scripts/e2e/dispatch-next-vector-set.sh configures, is answered at
+// that size, and 97 texts, a size the stub does not serve (768), no input and a deployment it does
+// not serve are each answered with a code and a status that is not 2xx.
+func TestStubEmbedAnswersEachSizeItServesAndRefusesWhatAzureWould(t *testing.T) {
 	endpoint, client, _ := startStubEmbed(t, "stub-key", 0)
 	tooMany := make([]string, stubEmbedMaxTexts+1)
 	for i := range tooMany {
@@ -242,42 +256,142 @@ func TestStubEmbedRefusesABatchAndAWidthAzureWouldRefuse(t *testing.T) {
 		request stubEmbedRequest
 		status  int
 		code    string
+		widths  []int
 	}{
-		{"97 texts", stubEmbedRequest{Model: "embed-v-4-0", Input: tooMany, InputType: "document", Dimensions: stubEmbedDimension, EncodingFormat: "float"}, http.StatusBadRequest, "too_many_inputs"},
-		{"1024 wide", stubEmbedRequest{Model: "embed-v-4-0", Input: []string{"a text"}, InputType: "document", Dimensions: 1024, EncodingFormat: "float"}, http.StatusBadRequest, "unsupported_dimensions"},
-		{"no input", stubEmbedRequest{Model: "embed-v-4-0", Input: nil, InputType: "document", Dimensions: stubEmbedDimension, EncodingFormat: "float"}, http.StatusBadRequest, "no_input"},
+		{"97 texts", stubEmbedRequest{Model: "embed-v-4-0", Input: tooMany, InputType: "document", Dimensions: 1536, EncodingFormat: "float"}, http.StatusBadRequest, "too_many_inputs", nil},
+		{"1024 wide", stubEmbedRequest{Model: "embed-v-4-0", Input: []string{"a text", "another text"}, InputType: "document", Dimensions: 1024, EncodingFormat: "float"}, http.StatusOK, "", []int{1024, 1024}},
+		{"768 wide", stubEmbedRequest{Model: "embed-v-4-0", Input: []string{"a text"}, InputType: "document", Dimensions: 768, EncodingFormat: "float"}, http.StatusBadRequest, "unsupported_dimensions", nil},
+		{"no input", stubEmbedRequest{Model: "embed-v-4-0", Input: nil, InputType: "document", Dimensions: 1536, EncodingFormat: "float"}, http.StatusBadRequest, "no_input", nil},
+		{"another deployment", stubEmbedRequest{Model: "embed-v-5-0", Input: []string{"a text"}, InputType: "document", Dimensions: 1536, EncodingFormat: "float"}, http.StatusNotFound, "deployment_not_found", nil},
 	} {
-		status, code := postStubEmbed(t, client, endpoint, "stub-key", c.request)
-		if status != c.status || code != c.code {
-			t.Errorf("%s: HTTP %d %q, want HTTP %d %q", c.name, status, code, c.status, c.code)
+		status, code, widths := postStubEmbed(t, client, endpoint, "stub-key", c.request)
+		if status != c.status || code != c.code || !slices.Equal(widths, c.widths) {
+			t.Errorf("%s: HTTP %d %q, vectors %v wide; want HTTP %d %q, vectors %v wide", c.name, status, code, widths, c.status, c.code, c.widths)
 		}
-		t.Logf("%s: HTTP %d %q", c.name, status, code)
+		t.Logf("%s: HTTP %d %q, vectors %v wide", c.name, status, code, widths)
+	}
+}
+
+// getStubCalls reads GET /calls with key as the api-key header, and returns its status and the
+// counts it answered.
+func getStubCalls(t *testing.T, client *http.Client, endpoint, key string) (int, stubEmbedCalls) {
+	t.Helper()
+	request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, endpoint+stubEmbedCallsRoute, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set(stubEmbedKeyHeader, key)
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var calls stubEmbedCalls
+	if err := json.NewDecoder(response.Body).Decode(&calls); err != nil {
+		t.Fatalf("decode the answer: %v", err)
+	}
+	return response.StatusCode, calls
+}
+
+// TestStubEmbedServesTwoDeploymentsAndCountsTheCallsOfEach: Dispatch's own client for each of two
+// deployments the stub serves, one asking for 1,536 floats and one for 1,024, as a current and a
+// next embedder do, gets vectors of its own size; a client of a deployment the stub does not serve
+// is refused 404; and GET /calls answers, behind the api-key, each deployment's answered batches
+// and their texts by input type, which counts neither the refusal nor the other deployment's
+// calls. -deployment names the deployments, and a stub given none serves Dispatch's default one.
+func TestStubEmbedServesTwoDeploymentsAndCountsTheCallsOfEach(t *testing.T) {
+	endpoint, client, logged := startStubEmbed(t, "stub-key", 0, "embed-v-4-0", "embed-next")
+	current := azureClientFor(t, endpoint, "stub-key", client, "embed-v-4-0", 0)
+	next := azureClientFor(t, endpoint, "stub-key", client, "embed-next", 1024)
+	ctx := context.Background()
+	for _, c := range []struct {
+		azure     *embed.AzureClient
+		texts     []string
+		inputType embed.InputType
+		width     int
+	}{
+		{current, []string{"a passage", "another passage", "a third passage"}, embed.InputDocument, 1536},
+		{next, []string{"a passage", "another passage"}, embed.InputDocument, 1024},
+		{next, []string{"a third passage", "a fourth passage"}, embed.InputDocument, 1024},
+		{next, []string{"a query"}, embed.InputQuery, 1024},
+	} {
+		vectors, err := c.azure.Embed(ctx, c.texts, c.inputType)
+		if err != nil {
+			t.Fatalf("%s: %v", c.azure.Identity(), err)
+		}
+		for i, vector := range vectors {
+			if len(vector) != c.width || math.Abs(norm(vector)-1) > 1e-6 {
+				t.Errorf("%s: vector %d is %d wide with length %v, want %d wide with length 1", c.azure.Identity(), i, len(vector), norm(vector), c.width)
+			}
+		}
+	}
+	other := azureClientFor(t, endpoint, "stub-key", client, "embed-v-5-0", 0)
+	if _, err := other.Embed(ctx, []string{"a passage"}, embed.InputDocument); err == nil ||
+		!strings.Contains(err.Error(), "404") || !strings.Contains(err.Error(), "deployment_not_found") {
+		t.Errorf("a deployment the stub does not serve: error %v, want a 404 naming deployment_not_found", err)
+	}
+
+	status, calls := getStubCalls(t, client, endpoint, "stub-key")
+	want := map[string]stubEmbedDeploymentCalls{
+		"embed-v-4-0": {Document: stubEmbedCount{Calls: 1, Texts: 3}},
+		"embed-next":  {Document: stubEmbedCount{Calls: 2, Texts: 4}, Query: stubEmbedCount{Calls: 1, Texts: 1}},
+	}
+	if status != http.StatusOK || !maps.Equal(calls.Deployments, want) {
+		t.Errorf("GET /calls: HTTP %d %+v, want HTTP 200 %+v", status, calls.Deployments, want)
+	}
+	if status, calls := getStubCalls(t, client, endpoint, "another-key"); status != http.StatusUnauthorized || calls.Deployments != nil {
+		t.Errorf("GET /calls with another key: HTTP %d %+v, want HTTP 401 and no counts", status, calls.Deployments)
+	}
+	if want := `deployment "embed-next", input type "query", 1 texts`; !strings.Contains(logged.String(), want) {
+		t.Errorf("the stub's log lacks %q:\n%s", want, logged.String())
+	}
+
+	keyFile := credentialFileAt(t, "embed-key", "k\n")
+	opts, err := stubEmbedArgs([]string{"-key-file", keyFile, "-deployment", "embed-v-4-0", "-deployment", " embed-next "})
+	if err != nil || !slices.Equal(opts.deployments, []string{"embed-v-4-0", "embed-next"}) {
+		t.Errorf("two -deployment flags: deployments %q, error %v; want embed-v-4-0 and embed-next", opts.deployments, err)
+	}
+	stub, err := newStubEmbed(stubEmbedOptions{listen: "127.0.0.1:0", key: "stub-key", lg: log.New(&syncBuffer{}, "", 0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stub.close()
+	if !slices.Equal(stub.deployments, []string{stubEmbedDefaultDeployment}) {
+		t.Errorf("a stub given no deployment serves %q, want %s alone", stub.deployments, stubEmbedDefaultDeployment)
 	}
 }
 
 // TestStubEmbedVectorOfIsDeterministicAndUnitLength: a text's vector is the same every time and
-// on every machine (nothing but the text goes into it), different texts differ, and every vector
-// is unit length, which is what cosine distance expects.
+// on every machine (nothing but the text and its size go into it), different texts differ, and
+// every vector of each size the stub serves is unit length, which is what cosine distance
+// expects.
 func TestStubEmbedVectorOfIsDeterministicAndUnitLength(t *testing.T) {
-	// The first components of "spec loop", fixed here so a change to the derivation is noticed:
-	// a vector that drifts would silently re-rank a seed embedded by an earlier build.
+	// The first components of "spec loop" at 1,536 floats, fixed here so a change to the
+	// derivation is noticed: a vector that drifts would silently re-rank a seed embedded by an
+	// earlier build.
 	want := []float32{0.023218982, -0.014978888, 0.024942707}
-	vector := stubEmbedVectorOf("spec loop")
-	if len(vector) != stubEmbedDimension {
-		t.Fatalf("a vector is %d wide, want %d", len(vector), stubEmbedDimension)
+	vector := stubEmbedVectorOf("spec loop", 1536)
+	if len(vector) != 1536 {
+		t.Fatalf("a vector is %d wide, want 1536", len(vector))
 	}
 	if !slices.Equal(vector[:len(want)], want) {
 		t.Errorf("the first components of \"spec loop\" are %v, want %v", vector[:len(want)], want)
 	}
-	if !slices.Equal(vector, stubEmbedVectorOf("spec loop")) {
-		t.Error("the same text gave two different vectors")
-	}
-	if slices.Equal(vector, stubEmbedVectorOf("spec loop ")) {
-		t.Error("two texts a space apart gave the same vector")
-	}
-	for _, text := range []string{"", "spec loop", strings.Repeat("x", 40_000)} {
-		if length := norm(stubEmbedVectorOf(text)); math.Abs(length-1) > 1e-6 {
-			t.Errorf("the vector of a %d-byte text has length %v, want 1", len(text), length)
+	for _, size := range stubEmbedSizes {
+		vector := stubEmbedVectorOf("spec loop", size)
+		if len(vector) != size {
+			t.Errorf("a vector asked at %d floats is %d wide", size, len(vector))
+		}
+		if !slices.Equal(vector, stubEmbedVectorOf("spec loop", size)) {
+			t.Errorf("at %d floats the same text gave two different vectors", size)
+		}
+		if slices.Equal(vector, stubEmbedVectorOf("spec loop ", size)) {
+			t.Errorf("at %d floats two texts a space apart gave the same vector", size)
+		}
+		for _, text := range []string{"", "spec loop", strings.Repeat("x", 40_000)} {
+			if length := norm(stubEmbedVectorOf(text, size)); math.Abs(length-1) > 1e-6 {
+				t.Errorf("the %d-float vector of a %d-byte text has length %v, want 1", size, len(text), length)
+			}
 		}
 	}
 }
@@ -331,6 +445,8 @@ func TestRunStubEmbedRefusesWhatItCannotServe(t *testing.T) {
 		{[]string{"-key-file", keyFile, "-listen", ""}, "-listen is required"},
 		{[]string{"-key-file", keyFile, "-throttle-every", "-1"}, "-throttle-every must be 0 or more"},
 		{[]string{"-key-file", keyFile, "extra"}, `unexpected argument "extra"`},
+		{[]string{"-key-file", keyFile, "-deployment", " "}, "-deployment takes the name of an Azure deployment, not an empty one"},
+		{[]string{"-key-file", keyFile, "-deployment", "embed-next", "-deployment", "embed-next"}, `-deployment "embed-next" is given twice`},
 	} {
 		err := runStubEmbed(c.args)
 		if err == nil || !strings.Contains(err.Error(), c.want) {

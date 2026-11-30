@@ -512,6 +512,91 @@ func TestDispatchCoverageReadsTheReportAndReportsWhatItCannotRead(t *testing.T) 
 	}
 }
 
+// The coverage answers scripts/e2e/dispatch-next-vector-set.sh read from real builds of Dispatch
+// with a next vector set, kept in the api package's testdata by that proof, run from the root of
+// the checkout as
+//
+//	DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+//	  bash scripts/e2e/dispatch-next-vector-set.sh --capture
+//
+// The first is the answer while the next set fills (next, no last_move), the second the answer
+// after search moved to it (next and last_move), and the third the 503 of a current set that is
+// not filled yet.
+const (
+	capturedCoverageFilling   = "../internal/dispatch/api/testdata/search_coverage_next_set_filling.json"
+	capturedCoverageMoved     = "../internal/dispatch/api/testdata/search_coverage_with_next_set.json"
+	capturedCoverageNotFilled = "../internal/dispatch/api/testdata/search_coverage_set_not_filled.json"
+)
+
+// TestDispatchCoverageReadsTheCurrentSetOfAnAnswerWithANextSet: the reader decodes the answers a
+// build with a next vector set gives, while that set fills and after the move, and the gate reads
+// the current set's counts alone in each: it covers the seed at once although the next set is not
+// filled yet, since the next set is the deployment's to fill and no seed waits on it. The 503 of
+// a current set not filled is an error naming its code, which the gate reads as "not yet" and
+// reads again, and the answer after it ends the wait.
+func TestDispatchCoverageReadsTheCurrentSetOfAnAnswerWithANextSet(t *testing.T) {
+	var status int
+	var body []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		_, _ = w.Write(body)
+	}))
+	defer server.Close()
+	reader := dispatchCoverage{a: newAPI(server.URL, "agent-token", 2)}
+	read := func(path string, code int) (model.SearchCoverage, error) {
+		t.Helper()
+		captured, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, body = code, captured
+		return reader.readCoverage(context.Background())
+	}
+
+	filling, err := read(capturedCoverageFilling, http.StatusOK)
+	if err != nil {
+		t.Fatalf("%s: %v", capturedCoverageFilling, err)
+	}
+	if filling.Next == nil || filling.Next.Filled || filling.LastMove != nil {
+		t.Fatalf("%s reads next %+v and last_move %+v, want a next set not filled and no move", capturedCoverageFilling, filling.Next, filling.LastMove)
+	}
+	moved, err := read(capturedCoverageMoved, http.StatusOK)
+	if err != nil {
+		t.Fatalf("%s: %v", capturedCoverageMoved, err)
+	}
+	if moved.Next == nil || !moved.Next.Filled || moved.LastMove == nil ||
+		moved.LastMove.From.TextVersion != 1 || moved.LastMove.To.TextVersion != 2 || moved.LastMove.ToLacking != 0 {
+		t.Fatalf("%s reads next %+v and last_move %+v, want a filled next set and the move from text version 1 to 2 with nothing lacking", capturedCoverageMoved, moved.Next, moved.LastMove)
+	}
+	for path, coverage := range map[string]model.SearchCoverage{capturedCoverageFilling: filling, capturedCoverageMoved: moved} {
+		if coverage.Identity == nil || !strings.HasSuffix(*coverage.Identity, "/embed-v-4-0") ||
+			!strings.HasSuffix(coverage.Next.Identity, "/embed-next") || coverage.Next.Size != 1024 || coverage.Next.TextVersion != 2 {
+			t.Errorf("%s reads the current set %v and the next set %+v, want embed-v-4-0's and embed-next's at 1,024 and text version 2", path, coverage.Identity, coverage.Next)
+		}
+		var logged bytes.Buffer
+		f, clock := fakeEmbedFinisher(time.Hour, &fakeCoverage{steps: []coverageStep{{body: coverage}}}, "", &logged)
+		start := *clock
+		if err := f.waitEmbedded(context.Background()); err != nil || !clock.Equal(start) {
+			t.Errorf("%s: the gate answered %v after %s, want the seed covered at its first read", path, err, clock.Sub(start))
+		}
+		if want := fmt.Sprintf("meaning search covers the seed: %d items current", coverage.Total.Current); !strings.Contains(logged.String(), want) {
+			t.Errorf("%s: the gate logged %q, want %q, the current set's count", path, logged.String(), want)
+		}
+	}
+
+	_, notFilled := read(capturedCoverageNotFilled, http.StatusServiceUnavailable)
+	if notFilled == nil || !strings.Contains(notFilled.Error(), "HTTP 503") || !strings.Contains(notFilled.Error(), "SEARCH_COVERAGE_NOT_FILLED") {
+		t.Fatalf("%s: error %v, want the 503 and its code named", capturedCoverageNotFilled, notFilled)
+	}
+	var logged bytes.Buffer
+	cov := &fakeCoverage{steps: []coverageStep{{err: notFilled}, {body: moved}}}
+	f, clock := fakeEmbedFinisher(time.Hour, cov, "", &logged)
+	start := *clock
+	if err := f.waitEmbedded(context.Background()); err != nil || cov.reads != 2 || clock.Sub(start) != seedEmbedPoll {
+		t.Errorf("the gate over the 503 and then the answer after the move: %v after %d reads and %s, want the seed covered at the second read, one poll later", err, cov.reads, clock.Sub(start))
+	}
+}
+
 // seedFinishResolve parses args as `loadgen seed-finish` parses them (parseArgs, which refuses a
 // secret on the command line) and resolves the flags, so a test reads what a command line
 // resolves to without a database to connect to.

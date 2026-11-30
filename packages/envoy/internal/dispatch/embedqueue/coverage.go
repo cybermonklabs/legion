@@ -626,11 +626,13 @@ func runIdentitySteps(ctx context.Context, deps Deps, identity string) (identity
 // issue at the set's text version (buildRows), and the coverage loop runs those steps again at
 // every recheck (recheckCoverage, coverSetRows), since the issue triggers reach the set only from
 // the moment its catalog row is visible: an issue written before that and committed after a run's
-// insert has no row until a later run adds it. The first run of the steps that changes no issue
-// row records that the set holds a row of every issue (vectorsets.RecordIssuesFilled), so the set's
-// own counts count every issue. It records no issue source, runs no identity step and reads no
-// report: the sources and the coverage counts are the embeddings store's, and the set fixes its
-// identity.
+// insert has no row until a later run adds it. A run of the steps that changes no issue row
+// records that the set holds a row of every issue (vectorsets.RecordIssuesFilled), so the set's
+// own counts count every issue; a pass whose first run changed an issue row runs the steps once
+// more at once (coverSetRows), so a new set's boot pass, which adds every issue's row, records it
+// when it ends rather than at the recheck identityRecheckInterval later. It records no issue
+// source, runs no identity step and reads no report: the sources and the coverage counts are the
+// embeddings store's, and the set fixes its identity.
 func Cover(ctx context.Context, deps Deps) error {
 	_, err := coverPass(ctx, deps)
 	return err
@@ -711,11 +713,25 @@ func buildRows(ctx context.Context, deps Deps, identity string) (added, repaired
 }
 
 // coverSetRows ends a run of buildRows over a set of the new store, the boot pass's (pass) or a
-// recheck's: a run that added and repaired no issue row records that the set holds a row of every
-// issue (vectorsets.RecordIssuesFilled), and the run is logged, a recheck's only when it changed
-// a row. The set fixes its identity, so the run is the active identity's.
+// recheck's, whose counts are added, repaired and settled. A run that added or repaired an issue
+// row is no evidence that the set holds a row of every issue, so the steps run once more at once,
+// and the counts logged are both runs'; the run that adds and repairs no issue row, the first or
+// that second one, records that the set holds a row of every issue
+// (vectorsets.RecordIssuesFilled). A new set's boot pass adds every issue's row, so without the
+// second run the set would be filled only at the recheck identityRecheckInterval after it. The
+// run is logged, a recheck's only when it changed a row. The set fixes its identity, so the run is
+// the active identity's.
 func coverSetRows(ctx context.Context, deps Deps, identity string, added, repaired, settled int64, pass bool) (identityRun, error) {
-	if added == 0 && repaired == 0 {
+	issuesChanged := added > 0 || repaired > 0
+	if issuesChanged {
+		addedAgain, repairedAgain, settledAgain, err := buildRows(ctx, deps, identity)
+		if err != nil {
+			return identityRun{}, err
+		}
+		issuesChanged = addedAgain > 0 || repairedAgain > 0
+		added, repaired, settled = added+addedAgain, repaired+repairedAgain, settled+settledAgain
+	}
+	if !issuesChanged {
 		if err := vectorsets.RecordIssuesFilled(ctx, deps.Store, deps.Set); err != nil {
 			return identityRun{}, fmt.Errorf("coverage pass: %w", err)
 		}

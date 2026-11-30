@@ -36,8 +36,9 @@ commands:
   seed-finish      after seed: wait for the outbox, the block-index backfill and, with -url, for
                    meaning search to embed the seed; vacuum, install the commit-time trigger
   stub-embed       serve Azure's embeddings route over https with a certificate it generates
-                   (-cert-out, for Dispatch's SSL_CERT_FILE): deterministic 1536-float vectors,
-                   so a deployment with no Azure still embeds what the seed writes
+                   (-cert-out, for Dispatch's SSL_CERT_FILE): deterministic vectors of the 1024 or
+                   1536 floats a request asks for, for each -deployment, and its counts of answered
+                   batches at GET /calls, so a deployment with no Azure still embeds what the seed writes
   oidc-mint        generate a P-256 key and one ES256 token of it per -sub, each written to its own
                    file, for a cluster copy's own token issuer (cluster.sh up); prints the key's
                    public half as JSON

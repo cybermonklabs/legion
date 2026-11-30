@@ -293,15 +293,41 @@ func issuesFilled(t *testing.T, database *store.Store, set vectorsets.Set) bool 
 	return filled
 }
 
+// A new set's boot pass adds the row of every issue its trigger did not send it - here one
+// written with the trigger off before the pass, as a restore writes one - so the first run of its
+// issue steps changes rows and is no evidence that the set holds a row of every issue. The pass
+// runs the steps once more at once, and that run, which adds and repairs nothing, records it
+// (issues_filled_at) when the pass ends, rather than the recheck identityRecheckInterval later
+// (coverSetRows).
+func TestABootPassThatAddsIssueRowsRecordsTheSetHoldsEveryIssueWhenItEnds(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	state := registerSets(t, database, setKey(configuredIdentity, itemblocks.TextOne, embed.DefaultDimension), setKey(nextIdentity, itemblocks.TextTwo, nextDimension))
+	next := *state.Next
+	seedIssue(t, database, "BOOT", "BOOT-1", "Sent by its trigger")
+	withTableTriggersOff(t, database, "issues", func(q querier) {
+		mustExec(t, q, `
+			insert into issues (key, project_key, number, title, created_by, rank)
+			values ('BOOT-2', 'BOOT', 2, 'Written with its trigger off before the boot', '{"kind":"user","id":"alice"}', 'A')`)
+	})
+	if _, ok := setRows(t, database, next)["issue/BOOT-2"]; ok || issuesFilled(t, database, next) {
+		t.Fatalf("before the boot pass the next set holds BOOT-2's row (%t) or records that it holds every issue (%t)", ok, issuesFilled(t, database, next))
+	}
+	cover(t, Deps{Store: database, Embedder: newSizedEmbedder(nextIdentity, nextDimension), Set: next})
+	if row, ok := setRows(t, database, next)["issue/BOOT-2"]; !ok || row.text != "BOOT-2: Written with its trigger off before the boot" {
+		t.Errorf("after the boot pass the next set's BOOT-2 is %+v (held %t), want its row at the set's text version", row, ok)
+	}
+	if !issuesFilled(t, database, next) {
+		t.Errorf("the boot pass, whose first run added BOOT-2's row and whose second added none, left %s without issues_filled_at", next)
+	}
+}
+
 // The issue triggers reach a set of the new store only from the moment its catalog row is visible
 // to them, so an issue written before that and committed after the boot pass's insert has no row
 // of the set until a later run of the coverage pass's steps adds it. Here such an issue is written
 // with the trigger off, as a restore writes one, after the boot pass of the next set's queue (Run)
 // has parked; the coverage loop's next recheck adds its row at the set's text version and the
-// queue embeds it at the set's size. The set records that it holds every issue (issues_filled_at)
-// only after a run that adds and repairs no row: neither the boot pass, which added an issue
-// written with the trigger off before it, nor the recheck that added the missed one, but the
-// recheck after that. Each recheck is reached as in
+// queue embeds it at the set's size. The recheck is reached as in
 // TestTheIdentityRecheckDropsAVectorCommittedAfterAPassThatFoundNone: the test reads its moment on
 // the queue's clock and moves the clock there.
 func TestARecheckAddsAnIssueTheTriggerDidNotSendToTheNextSet(t *testing.T) {
@@ -346,8 +372,8 @@ func TestARecheckAddsAnIssueTheTriggerDidNotSendToTheNextSet(t *testing.T) {
 		"issue/MISS-1": "MISS-1: Sent by its trigger",
 		"issue/MISS-2": "MISS-2: Written with its trigger off before the boot",
 	})
-	if issuesFilled(t, database, next) {
-		t.Errorf("the boot pass, which added MISS-2's row, recorded that %s holds every issue: only a run that adds and repairs no row may", next)
+	if !issuesFilled(t, database, next) {
+		t.Errorf("the boot pass, whose second run of the issue steps added no row, left %s without issues_filled_at", next)
 	}
 
 	writeUnseen(3, "Missed by its trigger after the boot pass")
@@ -363,14 +389,8 @@ func TestARecheckAddsAnIssueTheTriggerDidNotSendToTheNextSet(t *testing.T) {
 	}
 	loop.rest(t, "the scan loop to rest once the recheck's row is embedded")
 	requireHeld("after the first recheck", map[string]string{"issue/MISS-3": "MISS-3: Missed by its trigger after the boot pass"})
-	if issuesFilled(t, database, next) {
-		t.Errorf("the recheck that added MISS-3's row recorded that %s holds every issue: only a run that adds and repairs no row may", next)
-	}
-
-	fake.Set(armedRecheck(t, fake, first))
-	testwait.Receive(t, "the coverage loop to park after its second recheck", parks)
 	if !issuesFilled(t, database, next) {
-		t.Errorf("the recheck that added and repaired no row left %s without issues_filled_at", next)
+		t.Errorf("the recheck that added MISS-3's row took back that %s holds every issue: the first record stands", next)
 	}
 }
 

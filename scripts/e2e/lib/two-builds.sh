@@ -1,8 +1,9 @@
 # shellcheck shell=bash disable=SC2154 # the variables below are the caller's (see the header)
-# The harness the two live two-builds proofs share: scripts/e2e/dispatch-two-builds.sh and
-# scripts/e2e/dispatch-search-two-builds.sh, each of which runs the `envoy-dispatch` binary of an
-# older commit beside this checkout's against one PostgreSQL, the way a rolling release serves
-# both at once. Everything here belongs to both of them — the --base-commit argument, the sweep
+# The harness the live two-builds proofs share: scripts/e2e/dispatch-two-builds.sh,
+# scripts/e2e/dispatch-search-two-builds.sh and scripts/e2e/dispatch-next-vector-set.sh, each of
+# which runs the `envoy-dispatch` binary of an older commit beside this checkout's against one
+# PostgreSQL, the way a rolling release serves both at once. Everything here belongs to all of
+# them — the --base-commit argument, the sweep
 # of what a pane exports, the teardown, the HTTP call, the prerequisites, the build of both
 # binaries, the reset of the database's `public` schema, the fake Envoy and the start of a server
 # — so a fix to the loopback guard or to the reset lands in one place. Each proof keeps its own
@@ -20,11 +21,13 @@
 # anything here. The caller's last statement is run_end (lib/run-verdict.sh), after its last check:
 # cleanup prints PASS only for a run that reached it.
 #
-# What this sets for the caller: base_commit and database_url, work and the pids fake_envoy_pid,
-# base_pid and head_pid (two_builds_setup), base_sha (two_builds_prerequisites), and agent_token,
-# signin_key, base_url and head_url (two_builds_identity). call sends to target_url, which the
-# caller sets to the build it is talking to, and waits call_seconds for an answer, which the
-# caller may set; it is 20 here. sign_in and call_person do the same as a person.
+# What this sets for the caller: base_commit and database_url, work, the pids fake_envoy_pid,
+# base_pid and head_pid, and the empty list also_stop (two_builds_setup), base_sha
+# (two_builds_prerequisites), and agent_token, signin_key, base_url and head_url
+# (two_builds_identity). A proof that starts a process of its own beyond the three adds its pid to
+# also_stop, which cleanup stops after them. call sends to target_url, which the caller sets to
+# the build it is talking to, and waits call_seconds for an answer, which the caller may set; it is
+# 20 here. sign_in and call_person do the same as a person.
 #
 # A proof calls these in the order they stand in below: two_builds_setup once, then
 # two_builds_prerequisites, two_builds_build, two_builds_reset_database, two_builds_fake_envoy
@@ -42,8 +45,7 @@ call_seconds=20
 
 # two_builds_setup LABEL ARGUMENT... reads the run's arguments and its database URL, drops what no
 # process the run starts may inherit, and arms the teardown. LABEL is the run's name in cleanup's
-# last line ("dispatch two builds e2e"), which is the one thing the two proofs' teardown differs
-# in.
+# last line ("dispatch two builds e2e"), which is the one thing the proofs' teardown differs in.
 two_builds_setup() {
   run_label=$1
   shift
@@ -83,6 +85,7 @@ two_builds_setup() {
   fake_envoy_pid=''
   base_pid=''
   head_pid=''
+  also_stop=()
   target_url=''
   agent_token=''
 
@@ -96,12 +99,13 @@ two_builds_setup() {
 # TERM. PASS needs rc 0 and the caller's run_end, so a run that a HUP ended, whose EXIT trap reads
 # 0, reads FAIL as an interrupted run does. The work directory goes with a pass.
 cleanup() {
-  local rc=$1
+  local rc=$1 pid
   trap - EXIT INT TERM
   set +e
   stop_pid "$head_pid"
   stop_pid "$base_pid"
   stop_pid "$fake_envoy_pid"
+  for pid in "${also_stop[@]}"; do stop_pid "$pid"; done
   if [ -n "$work" ]; then
     if run_passed "$rc"; then
       rm -rf "$work"

@@ -334,6 +334,13 @@ Each item below names a script, then what it proves.
   this build answers that path narrowed, and answers `GET /api/v1/search` carrying the member the same way, so a page an earlier release served is still answered correctly.
   Deleting `GET /api/v1/search/results`'s route file (`route_api_v1_search_results+get.go`) leaves neither build serving the path, which is the negative control
 
+- [`dispatch-next-vector-set.sh`](#dispatch-next-vector-setsh)
+
+  a next vector set of another size and text version fills beside the current one while an older build of Dispatch still serves, search moves to it by itself once it is whole, and the old set is dropped only once the older build has left (RC4 of INFRA-5538), driven over HTTP through two real `envoy-dispatch` binaries against one loopback PostgreSQL the caller names — the build of main at the branch point and the build of this checkout — with `loadgen stub-embed` standing in for Azure AI Foundry with a deployment for each set:
+  searches embed their query through the current deployment and find a comment by its text version 1 text until the coverage answer carries `last_move`, then through the next deployment, by its text version 2 text;
+  the closing setup answers its first search from the moved set and embeds nothing again, and the closing build's coverage recheck drops the old set and empties `embeddings` once the base build has left.
+  `--capture` writes the three coverage answers it read into `packages/envoy/internal/dispatch/api/testdata`, which the coverage answer's readers' tests decode
+
 - `hook-prompt-two-builds.sh`
 
   the daemon that keeps a hook prompt's row waiting while no live session holds its role ships before the listener that refuses to keep a role publish naming no source session, driven through `TestIdleReleaseAndWake/TheHookPromptsOfAReleasedRoleReachItsWokenSessionOnce` (a real daemon, a real listener binary, a `nats-server` container and a loopback PostgreSQL the caller names) from two trees — the tree of the commit `--base-commit` names, taken with `git archive` into the run's own work directory, which for this proof is `legion-v23.21.0`, the daemon release before that change, and this checkout — with the listener of either tree (`LEGION_E2E_REPO_ROOT`):
@@ -4619,6 +4626,81 @@ LEGION_TEST_PG_DSN=… DISPATCH_CLI="$base/packages/envoy-client/bin/dispatch.ts
 # → FAIL naming c-l-cli alone (old and b refused from a, old refused from b), exit 1
 ```
 
+## dispatch-next-vector-set.sh
+
+```sh
+DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  bash scripts/e2e/dispatch-next-vector-set.sh [--base-commit <rev>] [--capture]
+# → "dispatch next vector set e2e: PASS in <n>s", exit 0
+```
+
+The live proof of RC4 of INFRA-5538: a next vector set of another size and text version, configured beside the current one while an older build of Dispatch still serves, fills, search moves to it by itself once it is whole, the closing setup answers from it with nothing embedded again, and only then is the old set dropped.
+It runs two real `envoy-dispatch` binaries against one loopback PostgreSQL, on [`lib/two-builds.sh`](#libtwo-buildssh): the base build, from main at the branch point (`git merge-base HEAD origin/main`, or `--base-commit`), and the build of this checkout.
+Both embed through `loadgen stub-embed` (`packages/envoy/loadtest/stubembed.go`), which stands in for Azure AI Foundry with three deployments: `embed-v-4-0` for the current embedder at 1,536 floats and text version 1, `embed-next` for the next one at 1,024 and text version 2, and `embed-probe` for the probe.
+It needs what `two-builds.sh` needs — `go`, `bun`, `curl`, `psql`, `git`, `tar`, `openssl` and `python3`, a full checkout, and a database that already holds `vector` — and no container or model service, so it runs in a Legion pod; a CI checkout is shallow and holds no base commit, so `.github/e2e-scripts.json` lists it under `elsewhere`.
+Its ports are `NEXT_VECTOR_SET_BASE_PORT` (19091), `NEXT_VECTOR_SET_HEAD_PORT` (19092), `NEXT_VECTOR_SET_ENVOY_PORT` (19093) and `NEXT_VECTOR_SET_STUB_PORT` (19094).
+A run in a Legion pod, with both builds already in the Go cache, passed in 926 s; ten minutes of it are the closing build's wait for its coverage recheck (`identityRecheckInterval`), the one step that drops a set, which no test setting shortens.
+
+The search answer names no vector set until INFRA-5536's search record, so the proof reads which set a search read three ways.
+The stub's `GET /calls` counts the query batches of each deployment, and a search's one query goes to the embedder of the set its snapshot reads.
+The query is a comment's window text as one set holds it (`embeddings.text_snapshot` at text version 1, `embedding_set_rows.text_snapshot` at text version 2), and since the stub's vector of a text is a hash of it, only the set holding that exact text answers the comment with its `block_id`, which the meaning leg alone sets.
+And the move is read from the coverage answer's `last_move` and from `embedding_set_moves`.
+A search before the move is judged only between two coverage answers that carry no `last_move`.
+
+While the base build serves, a set of the new store gets no window: its windows come from this build's window arm alone, in the block index's leased pass, which one process runs in each 30 s period of the epoch, the one whose tick comes first in it.
+Where that is the base build, this build logs `leased pass skipped lease=block-index` at its tick, so the marks in `embedding_windows_owed` wait and the next set holds its issues' rows alone.
+In a deployment the next embedder is configured once the roll of this build has ended; here the proof reads the next set filling while the base build serves, then stops the base build and reads the move that follows.
+A process ticks at its boot and a period after each tick, so the proof starts the base build at the head of a period and this build about 18 s into one, reads both builds' first ticks from their logs, and judges the marks and the new store's rows over the periods the base build's log shows it ran the pass, failing where this build's log shows it ran one.
+
+Each item below names a check, then what it holds.
+
+- `seed`
+
+  through the base build: a project, two issues, a document on an issue and a project document, a comment, an ask and a message on an issue, and a comment and an ask on the project document, every kind embedded in the current set
+
+- `probe-not-filled`
+
+  this build, with a current embedder whose set is new, answers `GET /api/v1/search/coverage` 503 `SEARCH_COVERAGE_NOT_FILLED`, the answer a copy run reads as "not yet"; the probe stops, and its set is dropped at the end
+
+- `next-set-filling`
+
+  this build, with the current embedder and the next one (`DISPATCH_NEXT_*`), answers the coverage route with `next` not filled and no `last_move`, and a search reads the current set
+
+- `live-writes`
+
+  writes through both builds while both serve
+
+- `base-serves`
+
+  over the base build's passes after those writes, every mark the next set was owed stays and the writes add more, the next set is not filled and no move is recorded
+
+- `base-pass`
+
+  the base build, restarted at the head of a period, runs its coverage pass, whose identity steps drop every vector of another identity in `embeddings`, and no row count of `embedding_sets`, `embedding_set_rows`, `embedding_windows_owed` or `embedding_set_counts` falls across it
+
+- `base-leaves`
+
+  the base build stops
+
+- `move`
+
+  each search embeds its query through `embed-v-4-0` and finds the comment by its text version 1 text until `last_move` appears, which records the move from the current set to the next one with nothing lacking, and the next set holds every item of every kind the current set holds
+
+- `after-move`
+
+  each search embeds its query through `embed-next` and finds the comment by its text version 2 text, which names the comment's issue, and not by the text version 1 text
+
+- `closing-setup`
+
+  this build, restarted with the current embedder set to the moved set's values and no next embedder, answers its first search from the moved set and its coverage answer for that set with no `next`, and embeds nothing again: the stub counts no passage batch more and no row of the moved set has a newer `embedded_at`
+
+- `old-set-dropped`
+
+  the closing build's coverage recheck, ten minutes after its boot (`identityRecheckInterval`), drops the old set, which empties `embeddings`, and the probe's set, keeping both catalog rows; search still answers from the moved set, and nothing is embedded again
+
+`--capture` writes the three coverage answers the run read into `packages/envoy/internal/dispatch/api/testdata/`: `search_coverage_next_set_filling.json`, `search_coverage_with_next_set.json` and `search_coverage_set_not_filled.json`.
+`packages/envoy/loadtest/seedfinish_test.go` and `scripts/dispatch/__tests__/meaning-search-check.test.ts` decode them.
+
 ## verification-results.sh
 
 ```sh
@@ -7088,7 +7170,7 @@ Python 3.9 or later, the standard library, and libpq itself, which it loads with
 Fourteen call sites read a DSN with it before they start anything, each of which creates, resets or drops something on the server its caller's DSN names.
 Seven are proofs of their own:
 [`plan-pointer-drive.sh`](#plan-pointer-drivesh), [`verification-results.sh`](#verification-resultssh), [`dispatch-claimant-delivery.sh`](#dispatch-claimant-deliverysh), `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, [`envoy-session-delivery.sh`](#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](#dispatch-session-settingssh).
-The eighth is [`lib/two-builds.sh`](#libtwo-buildssh), the harness the two two-builds proofs share, which reads `DATABASE_URL` once for `dispatch-two-builds.sh` and `dispatch-search-two-builds.sh`.
+The eighth is [`lib/two-builds.sh`](#libtwo-buildssh), the harness the three two-builds proofs share, which reads `DATABASE_URL` once for `dispatch-two-builds.sh`, `dispatch-search-two-builds.sh` and [`dispatch-next-vector-set.sh`](#dispatch-next-vector-setsh).
 Each of those eight call sites calls it in one line, through [`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s `require_loopback_dsn` or through its `run_database_url`, which begins with the same check.
 Seven of them source that file through [`lib/rig.sh`](#librigsh), and [`envoy-session-delivery.sh`](#envoy-session-deliverysh) sources it on its own:
 
@@ -7113,7 +7195,7 @@ That one copy also says which client each call site then writes the server with,
 A caller clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` before its first connection, because this helper reads the DSN alone.
 psql reads `PGHOSTADDR`, and `PGSERVICE` with `PGSERVICEFILE` name an entry of `~/.pg_service.conf` that can set `hostaddr`.
 Measured with an exported entry that sets `hostaddr=127.0.0.2`: psql connected to 127.0.0.2, and the helper printed `127.0.0.1` for the same DSN.
-Each of the nine proofs those eight call sites serve drops the three before its first connection: six in the sweep of the environment it does not inherit, the two two-builds proofs through [`lib/two-builds.sh`](#libtwo-buildssh), and `plan-pointer-drive.sh` in an `unset` of its own.
+Each of the ten proofs those eight call sites serve drops the three before its first connection: six in the sweep of the environment it does not inherit, the three two-builds proofs through [`lib/two-builds.sh`](#libtwo-buildssh), and `plan-pointer-drive.sh` in an `unset` of its own.
 [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) unsets the three in `prerequisites`, before its own call, and [`busy-relaunch-delivery.sh`](#busy-relaunch-deliverysh), [`left-session-claims.sh`](#left-session-claimssh) and [`approved-version-news.sh`](#approved-version-newssh) unset them before their own calls.
 The skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`, drops the three in the sweep of the environment it does not inherit, before its own calls in `services_up` and `own_dispatch`.
 
@@ -8235,8 +8317,8 @@ and takes a pane's Claude Code for its agent where that Claude Code, under anoth
 
 ## lib/two-builds.sh
 
-The harness the two live two-builds proofs share: `dispatch-two-builds.sh` and `dispatch-search-two-builds.sh`, each of which runs the `envoy-dispatch` binary of an older commit beside this checkout's against one PostgreSQL, the way a rolling release serves both at once.
-Everything both proofs do before their own cases is here, so a fix to the loopback guard or to the schema reset lands in one place: the `--base-commit` argument, the sweep of what a pane exports, the teardown, the HTTP call, the prerequisites, the build of both binaries, the reset of the database's `public` schema, the fake Envoy and the start of a server.
+The harness the three live two-builds proofs share: `dispatch-two-builds.sh`, `dispatch-search-two-builds.sh` and [`dispatch-next-vector-set.sh`](#dispatch-next-vector-setsh), each of which runs the `envoy-dispatch` binary of an older commit beside this checkout's against one PostgreSQL, the way a rolling release serves both at once.
+Everything every one of them does before its own cases is here, so a fix to the loopback guard or to the schema reset lands in one place: the `--base-commit` argument, the sweep of what a pane exports, the teardown, the HTTP call, the prerequisites, the build of both binaries, the reset of the database's `public` schema, the fake Envoy and the start of a server.
 Each proof keeps its own header, its own ports, its own seed and its own cases.
 
 ```sh
@@ -8252,11 +8334,12 @@ Each item below names a function, then what it does.
 - `two_builds_setup LABEL ARGUMENT…`
 
   reads the run's `--base-commit` and its `DATABASE_URL`, drops every inherited `DISPATCH_*`, `ENVOY_*`, `NATS_*`, `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`, and arms the teardown.
-  LABEL is the run's name in `cleanup`'s last line (`dispatch two builds e2e: PASS in Ns`), which is the one thing the two proofs' teardown differs in
+  LABEL is the run's name in `cleanup`'s last line (`dispatch two builds e2e: PASS in Ns`), which is the one thing the proofs' teardown differs in.
+  It sets `also_stop`, an empty list: a proof that starts a process of its own beside the two builds and the fake Envoy adds its pid there, and `cleanup` stops it after them, as `dispatch-next-vector-set.sh` does with its stub embedder, its probe and its closing build
 
 - `two_builds_prerequisites REFUSAL [CHECK…]`
 
-  makes every check the two proofs share, in the order they make them: the required `DATABASE_URL`, the caller's own `--base-commit` refusal REFUSAL, the URL scheme, the tool list, the loopback guard ([`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s `require_loopback_dsn`, which is why `python3` is in that list and why the guard runs after it), the `--base-commit` resolution into `base_sha`, the three ports and the `vector` extension.
+  makes every check the proofs share, in the order they make them: the required `DATABASE_URL`, the caller's own `--base-commit` refusal REFUSAL, the URL scheme, the tool list, the loopback guard ([`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s `require_loopback_dsn`, which is why `python3` is in that list and why the guard runs after it), the `--base-commit` resolution into `base_sha`, the three ports and the `vector` extension.
   CHECK, when given, is the proof's own prerequisite, run after the shared ones and before the two notes, so what it notes lands where it did
 
 - `two_builds_build NAME`, `two_builds_reset_database`, `two_builds_fake_envoy`
@@ -8269,7 +8352,7 @@ Each item below names a function, then what it does.
 
 - `start_server NAME BINARY PORT [VAR=VALUE…]`
 
-  starts one build under `env -i` with the run's own environment and nothing else, taking any extra variable the proof needs — which is how only the search proof passes `DISPATCH_DEV_EMBEDDER=1`
+  starts one build under `env -i` with the run's own environment and nothing else, taking any extra variable the proof needs — which is how the search proof passes `DISPATCH_DEV_EMBEDDER=1` and the next vector set proof the settings of its stub embedder
 
 - `call METHOD PATH [BODY]`, `json_field FIELD`, `cleanup RC`
 
@@ -8280,9 +8363,9 @@ Each item below names a function, then what it does.
   signs the person LOGIN, an email, in at the dev sign-in route of the build on `target_url` (`GET /auth/_dev/signin`, which `start_server`'s `DISPATCH_DEV_SIGNIN=1` mounts), which records them in `people` as a real sign-in does, and keeps their session cookie in the work directory;
   then `call` as that person, with the cookie and the build's own origin as `Origin`, which every cookie write needs, and no bearer, so Dispatch takes the write as the person's and the body names no actor.
   Every project names a person (its `default_assignee`), and the agent bearer acts for nobody, so each proof's seed creates its projects through these:
-  `dispatch-two-builds.sh` creates CORE on the base build as the person, whose `project.created` event is what this build's migration fills CORE's default assignee from, since nobody holds its issues, and `dispatch-search-two-builds.sh` signs its person in and names them as `default_assignee` in the agent's create of SRCH and ALFA
+  `dispatch-two-builds.sh` creates CORE on the base build as the person, whose `project.created` event is what this build's migration fills CORE's default assignee from, since nobody holds its issues, `dispatch-search-two-builds.sh` signs its person in and names them as `default_assignee` in the agent's create of SRCH and ALFA, and `dispatch-next-vector-set.sh` does the same on the base build for NVS
 
-Running the two proofs at once takes a database each: both reset their own `DATABASE_URL`'s `public` schema, so one database given to both leaves each build migrating a schema the other emptied.
+Running two of the proofs at once takes a database each: each resets its own `DATABASE_URL`'s `public` schema, so one database given to two leaves each build migrating a schema the other emptied.
 Their ports differ, so nothing else collides.
 
 ## lib/nats-image.sh

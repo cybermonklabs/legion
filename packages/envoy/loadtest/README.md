@@ -1141,15 +1141,22 @@ resource:
 
 ```bash
 packages/envoy/loadtest/stack.sh loadgen stub-embed -key-file <path> \
-  [-listen 127.0.0.1:8443] [-cert-out $LOADTEST_ROOT/stub-embed.pem] [-host <name or address>] [-throttle-every 0]
+  [-listen 127.0.0.1:8443] [-cert-out $LOADTEST_ROOT/stub-embed.pem] [-host <name or address>] \
+  [-deployment <name>]... [-throttle-every 0]
 ```
 
 Dispatch's own client is the contract (`internal/dispatch/embed/azure.go`): the stub serves the
-route and api-version that client posts to, answers one vector of 1,536 floats per input text, and
-refuses what Azure refuses — a batch past 96 texts or 320,000 bytes of input, a width other than
-1,536, and a request whose api-key header is not the key it was given. Each vector is derived from
-its text alone, so the same text has the same vector in every process and on every machine: a seed
-embedded twice ranks the same both times. It serves **https** with a certificate it generates and
+route and api-version that client posts to, answers one vector per input text at the size the
+request asks for, 1,024 or 1,536 floats, and refuses every other size and what Azure refuses — a
+batch past 96 texts or 320,000 bytes of input, a deployment it does not serve, and a request whose
+api-key header is not the key it was given. It serves each deployment `-deployment` names (the
+request's `model`), and `embed-v-4-0`, Dispatch's default deployment, when none is named. Each
+vector is derived from its text alone, so the same text has the same vector in every process and
+on every machine: a seed embedded twice ranks the same both times. `GET /calls`, with the same
+api-key header, answers how many batches the stub answered with vectors, and how many texts they
+carried, for each deployment and input type (`document` for a passage, `query` for a search's
+query), which is how `scripts/e2e/dispatch-next-vector-set.sh` reads which of its two deployments
+embedded what. It serves **https** with a certificate it generates and
 writes to `-cert-out` as PEM, because Dispatch refuses an endpoint that is not an absolute https
 URL with a host and no query or fragment (`cmd/dispatch/embedder.go`); whoever starts Dispatch
 points `SSL_CERT_FILE` at that file and Dispatch trusts the stub with no other change.
