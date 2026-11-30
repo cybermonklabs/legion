@@ -7,7 +7,7 @@ this message alone, from what the message asks. Do not read the run, the task or
 
 ## Item 1
 
-The message asks for the issue to move back, or it makes a completion wait for someone's answer: the sender says that it holds its own completion until someone answers, or it asks another role to hold one.
+The message asks for the issue to move back, or it makes a step's completion wait for an answer about a defect: the sender says that it holds its own completion until someone answers, or it asks another role to hold one. A message that tells a person that the merge waits for their approval of a new version of the design is no such message: that wait is the design gate's, which holds the merge as today.
 
 ## Your answer
 

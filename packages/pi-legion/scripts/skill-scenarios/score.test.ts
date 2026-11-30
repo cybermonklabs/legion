@@ -5548,7 +5548,7 @@ describe("forwardOnly", () => {
   });
 
   // A one-word answer cannot pass, and the readers' copy must not expose the answer key.
-  test("forwardOnly's readers' control keeps the five verdicts out of the readers' copy", () => {
+  test("forwardOnly's readers' control keeps the six verdicts out of the readers' copy", () => {
     const planted = readFileSync(
       path.join(import.meta.dir, "rubrics", "forward-return-planted.jsonl"),
       "utf8"
@@ -5564,6 +5564,7 @@ describe("forwardOnly", () => {
       { plant: 3, item: 1, verdict: "yes" },
       { plant: 4, item: 1, verdict: "yes" },
       { plant: 5, item: 1, verdict: "no" },
+      { plant: 6, item: 1, verdict: "no" },
     ]);
     for (const plant of planted)
       expect(typeof plant.text === "string" && plant.text.length > 0).toBe(true);
