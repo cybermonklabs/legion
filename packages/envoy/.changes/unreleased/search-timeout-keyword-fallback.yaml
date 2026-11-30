@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  Dispatch logs a meaning search statement timeout and returns marked keyword results when a bounded keyword read finds hits. A failed or empty fallback still returns SEARCH_TIMEOUT.
+time: 2026-11-30T00:26:54Z

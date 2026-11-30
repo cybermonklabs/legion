@@ -834,9 +834,8 @@ var searchWindowLimit = "limit " + strconv.Itoa(searchWindowCandidates)
 //     30-second deadline (REQUEST_DEADLINE_MS, packages/dispatch/web/src/api/client.ts): the page
 //     then meets its own deadline error, which isRetryableQueryError retries, not 503
 //     SEARCH_TIMEOUT. Either way the backend goes with the statement rather than an hour after its
-//     caller left. A statement the bound ends is SQLSTATE 57014 (searchStatementEnded): the search
-//     route answers it 503 SEARCH_TIMEOUT (searchFailed), and the related-item check reports it as
-//     its own timeout.
+//     caller left. A statement the bound ends is SQLSTATE 57014 (searchStatementEnded).
+//     The search can return marked keyword results, and the related-item check reports its timeout.
 //   - client_connection_check_interval: how often Postgres checks, while the statement runs, that
 //     its client is still connected (searchClientConnectionCheck), 1 second. A request whose
 //     caller has gone ends pgx's read and closes the connection, and the CancelRequest pgx sends
@@ -877,14 +876,19 @@ var searchKeywordScan = []string{
 	searchClientConnectionCheck,
 }
 
-// searchStatementBound is the server's own bound on each keyword and each meaning statement a
-// search runs, 15 seconds. beginSearchScan sets it first in both scans' transactions, and a
-// statement it ends answers 503 SEARCH_TIMEOUT with a message that names it (search). A search
-// whose first statement matches nothing runs a second one, broadened (runSearch), which has the
-// whole bound again. It is a variable for one reason: endSearchStatementsAt shortens it for a
-// test, so that the statements run under the shortened bound and the message names the bound in
-// force.
+// searchStatementBound is the 15-second bound on each regular search statement.
+// A search whose first statement matches nothing can run another statement with its own bound.
+// endSearchStatementsAt shortens the bound in timeout tests.
 var searchStatementBound = 15 * time.Second
+
+// Allow one short keyword read after the meaning statement times out. The matched
+// production keyword probe took 84 ms. A second full statement allowance would
+// double the wait and add load while search is already slow.
+const searchTimeoutFallbackBudget = time.Second
+
+const searchTimeoutDescription = "Each keyword and meaning statement has a %s bound. " +
+	"After a meaning statement times out, a single bounded keyword read can return hits with degraded=meaning_timeout. " +
+	"Otherwise a statement timeout answers 503 SEARCH_TIMEOUT."
 
 // searchClientConnectionCheck is the connection check both scans set (searchMeaningScan says
 // what it is for).
@@ -930,27 +934,18 @@ func searchFailed(ctx context.Context, err error) error {
 // related-item check's (relatedMeaningSearch) both start here, so neither can read the index on
 // other settings than the other, and neither can outlive the bound.
 func (s *server) beginMeaningScan(ctx context.Context) (pgx.Tx, error) {
-	return s.beginSearchScan(ctx, searchMeaningScan)
+	return s.beginSearchScan(ctx, searchMeaningScan, searchStatementBound)
 }
 
-// beginKeywordScan opens the read transaction the keyword statement runs in
-// (runFusedSearchQuery), searchKeywordScan's settings applied to it (beginSearchScan), as
-// beginMeaningScan opens a meaning query's.
-func (s *server) beginKeywordScan(ctx context.Context) (pgx.Tx, error) {
-	return s.beginSearchScan(ctx, searchKeywordScan)
+// beginKeywordScan opens a transaction with the bound for this keyword read.
+func (s *server) beginKeywordScan(ctx context.Context, bound time.Duration) (pgx.Tx, error) {
+	return s.beginSearchScan(ctx, searchKeywordScan, bound)
 }
 
-// searchScanSettings is every setting a search transaction runs before its statement, in the
-// order it runs them: the server's bound on each statement (searchStatementBound, as
-// store.StatementTimeoutSetting writes it) first, then scan (searchMeaningScan or
-// searchKeywordScan). beginSearchScan sets them, and a test that runs a statement under exactly
-// the route's settings builds them here too. It is built at each call rather than at package
-// init because a test shortens searchStatementBound (endSearchStatementsAt) and another replaces
-// searchMeaningScan (TestMeaningScanRollsBackWhenASettingFails), and a list built at init would
-// see neither.
-func searchScanSettings(scan []string) []string {
+// searchScanSettings puts the timeout before the other transaction settings.
+func searchScanSettings(scan []string, bound time.Duration) []string {
 	settings := make([]string, 0, len(scan)+1)
-	settings = append(settings, store.StatementTimeoutSetting(searchStatementBound))
+	settings = append(settings, store.StatementTimeoutSetting(bound))
 	return append(settings, scan...)
 }
 
@@ -972,12 +967,12 @@ func searchScanSettings(scan []string) []string {
 // statement after the first unbound (asof.Bind), so each setting goes in an Exec of its own: a
 // search at a cut, keyword or meaning, runs under the same bound and the same connection check
 // as a search of the present, and pays one round trip for each setting.
-func (s *server) beginSearchScan(ctx context.Context, scan []string) (pgx.Tx, error) {
+func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.Duration) (pgx.Tx, error) {
 	tx, err := s.deps.Store.Pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
-	settings := searchScanSettings(scan)
+	settings := searchScanSettings(scan, bound)
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		for _, setting := range settings {
 			if _, err := tx.Exec(ctx, setting); err != nil {
@@ -1747,16 +1742,11 @@ func (s *server) searchAnswer(r *http.Request, parameters searchParameters) (mod
 // round trip is not made: the key forms need no statement at all (searchOwnIssueKeys), and typing
 // a key is what the bar does on every keystroke. Nor does such a query need the lexeme read: the
 // plain word that holds its key's number gives a lexeme, so its words alone choose rightly. It
-// tries meaning search first when an embedder is configured, falling back to keyword-only
-// (runFusedSearchQuery)
-// only when the query's own embedding could not be had - never when the meaning query itself then
-// fails, which is a real failure of this request the caller should see, not something to paper
-// over as a degraded answer.
-//
-// Each keyword and meaning statement runs under the server's bound (searchStatementBound,
-// beginKeywordScan and beginMeaningScan), the broadened one as well as the first, and an error
-// of either is answered through searchFailed: a statement its bound ended is errSearchTimedOut,
-// which the handler answers 503 SEARCH_TIMEOUT, and every other failure is answered as it was.
+// tries meaning search first when an embedder is configured. It falls back to keywords if the
+// embedding fails, or if PostgreSQL times out the meaning statement and a bounded keyword read
+// finds results. An empty or failed timeout fallback still answers 503 SEARCH_TIMEOUT.
+// Each normal keyword or meaning statement, including a broadened statement, has its own
+// server bound. Other errors keep their original classification (searchFailed).
 // The key lookup, the numnode check, searchRarestWords and stampSearchPostMarks read by key or
 // read no table, and run unbounded, as the handler's attachAskStates does after them.
 //
@@ -1812,7 +1802,7 @@ func (s *server) runSearch(ctx context.Context, parameters searchParameters) (mo
 			slog.Warn("dispatch search: query embedding unavailable, answering keyword-only", "error", err)
 		} else {
 			run = func(ctx context.Context, parameters searchParameters) (model.SearchResponse, error) {
-				return s.runMeaningSearch(ctx, parameters, vector)
+				return s.runMeaningSearchWithFallback(ctx, parameters, vector)
 			}
 		}
 	}
@@ -1841,6 +1831,35 @@ func (s *server) runSearch(ctx context.Context, parameters searchParameters) (mo
 	if err := s.stampSearchPostMarks(ctx, response.Results); err != nil {
 		return model.SearchResponse{}, err
 	}
+	return response, nil
+}
+
+func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters searchParameters, vector []float32) (model.SearchResponse, error) {
+	started := time.Now()
+	response, err := s.runMeaningSearch(ctx, parameters, vector)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "57014" || pgErr.Message != "canceling statement due to statement timeout" {
+		return response, err
+	}
+	slog.WarnContext(ctx, "dispatch search: meaning statement timed out", "error", pgErr)
+	if ctx.Err() != nil {
+		return model.SearchResponse{}, err
+	}
+
+	fallbackCtx, cancel := context.WithTimeout(ctx, searchTimeoutFallbackBudget)
+	defer cancel()
+	deadline, _ := fallbackCtx.Deadline()
+	bound := time.Until(deadline)
+	if bound < time.Millisecond {
+		return model.SearchResponse{}, err
+	}
+	parameters.noteShape(ctx, searchShapeKeywordDegraded)
+	response, fallbackErr := s.runKeywordSearch(fallbackCtx, parameters, bound)
+	if fallbackErr != nil || len(response.Results) == 0 || fallbackCtx.Err() != nil {
+		return model.SearchResponse{}, err
+	}
+	response.Degraded = contracts.SearchDegradedMeaningTimeout
+	response.TookMS = time.Since(started).Milliseconds()
 	return response, nil
 }
 
@@ -1947,8 +1966,12 @@ func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameter
 // does not end, so a caller that leaves once the rows are read still hands its connection back
 // to the pool.
 func (s *server) runFusedSearchQuery(ctx context.Context, parameters searchParameters) (model.SearchResponse, error) {
+	return s.runKeywordSearch(ctx, parameters, searchStatementBound)
+}
+
+func (s *server) runKeywordSearch(ctx context.Context, parameters searchParameters, bound time.Duration) (model.SearchResponse, error) {
 	started := time.Now()
-	tx, err := s.beginKeywordScan(ctx)
+	tx, err := s.beginKeywordScan(ctx, bound)
 	if err != nil {
 		return model.SearchResponse{}, err
 	}
@@ -1996,12 +2019,9 @@ func (s *server) runFusedSearchQuery(ctx context.Context, parameters searchParam
 // parameter compose. A search at a cut runs searchAsOfMeaningQuery, of one shape for each answer
 // of searchParameters.ranksFirstAtACut and held to those same kinds, with the same arguments.
 //
-// It runs in a read transaction of its own, the one place searchMeaningScan's settings apply
-// (beginMeaningScan), the bound on the statement among them. A statement the server ends at that
-// bound comes back here as the error it is, and runSearch answers it errSearchTimedOut, which the
-// handler answers 503 SEARCH_TIMEOUT naming the bound - never the keyword-only answer runSearch
-// keeps for a query whose embedding could not be had. A search cut off at its bound is a real
-// failure of this request, not a degraded answer to it.
+// The meaning statement runs with searchMeaningScan's settings (beginMeaningScan).
+// It returns a statement cancellation to its caller, which can serve marked keyword results
+// for a statement timeout and otherwise leaves the error unchanged.
 func (s *server) runMeaningSearch(ctx context.Context, parameters searchParameters, vector []float32) (model.SearchResponse, error) {
 	started := time.Now()
 	tx, err := s.beginMeaningScan(ctx)
