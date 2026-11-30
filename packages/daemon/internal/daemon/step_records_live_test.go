@@ -118,12 +118,11 @@ func (l *stepRecordsLive) walkToTheSecondReview() {
 	l.note("implementing and testing completed again: %s in reviewing for the second time", l.key)
 }
 
-// outage stops Dispatch and walks the issue to done: the second review approves, the architect
-// signs off, the retro completes and GitHub merges the pull request, with no Dispatch to write the
-// records of those steps to. Dispatch then starts again on the same database, and the records of
-// the steps that ran while it was stopped reach it, each ended. The control holds the outage real:
-// once the walk is done and Dispatch still stopped, `dispatch steps` fails naming the server it
-// could not reach, and the daemon's outbox holds the issue's step records unfinished.
+// outage runs the second review, the architect's sign-off and the retro with Dispatch stopped.
+// While it is stopped, dispatch steps must fail naming the unreachable server and the outbox must
+// hold unfinished step records. The merger's start reads the design approval from Dispatch, so
+// the merge runs after Dispatch restarts on the same database. All four step records must reach
+// Dispatch and show their ends.
 func (l *stepRecordsLive) outage() {
 	t := l.t
 	l.dispatch.stop()
@@ -131,8 +130,7 @@ func (l *stepRecordsLive) outage() {
 	l.review("APPROVED", phase.Accepting)
 	l.accept()
 	l.retro()
-	l.merge()
-	l.note("the review, the acceptance, the retro and the merge walked %s to done with Dispatch stopped", l.key)
+	l.note("the review, the acceptance and the retro ran with Dispatch stopped")
 
 	out, code := l.steps()
 	if code == 0 || !strings.Contains(out, "is unreachable") {
@@ -146,7 +144,9 @@ func (l *stepRecordsLive) outage() {
 	l.note("control: the daemon's outbox holds %d unfinished step records of %s", unfinished, l.key)
 
 	l.dispatch.start()
-	l.note("Dispatch started again on the same database and port")
+	l.note("Dispatch started again on the same database and port; the merger's start reads the design approval from it")
+	l.merge()
+	l.note("the pull request merged with Dispatch up; %s reached done", l.key)
 	want := []stepWant{stepRecordsTen[6], stepRecordsTen[7], stepRecordsTen[8], stepRecordsTen[9]}
 	// A row Dispatch refused while it was stopped waits out its backoff, at most
 	// record.RetryBackoffMost, before it runs again, and the sweep finds a lease that lapsed within
@@ -169,9 +169,9 @@ func (l *stepRecordsLive) outage() {
 		last = holdsLines(parsed.lines, want, false)
 		return last == nil
 	}) {
-		t.Fatalf("within %s of Dispatch's start `dispatch steps` did not hold the four steps that ran while it was stopped: %v", within, last)
+		t.Fatalf("within %s of the merge `dispatch steps` did not hold the records of the review, acceptance, retro and merge: %v", within, last)
 	}
-	l.note("the records reached Dispatch %s after its start:", time.Since(started).Round(time.Second))
+	l.note("all four step records appeared in `dispatch steps` within %s of the merge:", time.Since(started).Round(time.Second))
 	for _, w := range want {
 		l.note("  %s", findLine(lines, w).text)
 	}

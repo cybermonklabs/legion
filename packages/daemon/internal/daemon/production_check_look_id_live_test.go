@@ -433,7 +433,7 @@ func (r *lookIDLive) fixtureOf(where string, rootChecked bool, tune func(*overri
 	g.t, g.key, g.number, g.base = f.t, f.key, f.number, f.base
 	g.url = githubtest.Server(f.t, githubtest.Spec{Handle: lookIDGitHub{g}.ServeHTTP})
 	f.github = g
-	board := httptest.NewServer(lookIDDispatch{f.board})
+	board := httptest.NewServer(lookIDDispatch{liveDispatch: f.board, root: f.root})
 	r.t.Cleanup(board.Close)
 	f.cfg.DispatchURL = board.URL
 	// Registered before the boot, so it runs after the daemon's stop.
@@ -441,16 +441,20 @@ func (r *lookIDLive) fixtureOf(where string, rootChecked bool, tune func(*overri
 	return f
 }
 
-// lookIDDispatch is the fixture's Dispatch: liveDispatch, which also answers the read of a
-// document's reviews as it answers the read of its changes, as Dispatch answers for a document it
-// does not hold (404 ARTIFACT_NOT_FOUND): the board keeps no document. The design news of the
-// root's spec gate, approved (seedRoot), reads the reviews of that document at the minute's tick,
-// which the daemon then records unreadable at once.
+// lookIDDispatch serves the root's approved spec and returns not found for artifact reviews.
+// The design gate reads the approval, and design news records the reviews as unreadable.
+// The embedded board serves the other routes.
 type lookIDDispatch struct {
 	*liveDispatch
+	root string
 }
 
 func (b lookIDDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if req.Method == http.MethodGet && req.URL.Path == "/api/v1/artifacts/artifact-"+b.root {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"approval":{"state":"approved","version":1,"latest_version":1}}`)
+		return
+	}
 	if req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/api/v1/artifacts/") && strings.HasSuffix(req.URL.Path, "/reviews") {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
@@ -1160,11 +1164,29 @@ func (a *lookIDAgent) begin(prompt string) {
 	a.startTurn(prompt)
 }
 
-// finish is the agent ending its turn: the agent_end, and behind it the result of the prompt the
-// turn was, where it was one's. It waits for nothing, since what the claim stands in after a
-// report's turn is what the step reads.
+// finish reports the agent's activity, then sends agent_end and any prompt result. It does not
+// wait for the daemon to record the end, so the step can read the claim's state after the turn.
 func (a *lookIDAgent) finish() {
 	a.f.t.Helper()
+	d := a.f.d
+	encoded, err := json.Marshal(claim.ActivityRequest{
+		ClaimToken: a.token,
+		SessionID:  a.session,
+		Secret:     a.secret,
+		Activity:   claim.SessionActivity{At: time.Now().UTC(), BackgroundWork: claim.BackgroundWork{}},
+	})
+	if err != nil {
+		a.f.t.Fatalf("encode the turn's report of %s: %v", a.token, err)
+	}
+	response, err := d.client.Post(d.base+"/legion/v1/claims/activity", "application/json", bytes.NewReader(encoded))
+	if err != nil {
+		a.f.t.Fatalf("post the turn's report of %s: %v", a.token, err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		body, _ := io.ReadAll(response.Body)
+		a.f.t.Fatalf("the turn's report of %s = %d %s, want 204", a.token, response.StatusCode, body)
+	}
 	a.mu.Lock()
 	a.inTurn = false
 	a.mu.Unlock()

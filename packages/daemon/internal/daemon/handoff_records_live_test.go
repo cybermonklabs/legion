@@ -1011,15 +1011,26 @@ func (c *handoffClaimant) send(frame shimwire.Frame) {
 	}
 }
 
-// endTurn ends the turn the last prompt started, when one is running, as the agent's turn ends.
+// endTurn reports that no background work remains before ending the running turn.
 func (c *handoffClaimant) endTurn() {
 	c.mu.Lock()
 	running := c.turn
+	c.mu.Unlock()
+	if !running {
+		return
+	}
+	if err := c.r.d.reportActivity(c.token, c.session, c.secret, claim.BackgroundWork{}); err != nil {
+		select {
+		case <-c.sh.stopping:
+			return
+		default:
+			c.r.t.Errorf("%v", err)
+		}
+	}
+	c.mu.Lock()
 	c.turn = false
 	c.mu.Unlock()
-	if running {
-		c.send(shimwire.AgentEnd{})
-	}
+	c.send(shimwire.AgentEnd{})
 }
 
 // awaitPrompt waits for the next task the daemon prompts this claim with whose message holds each
