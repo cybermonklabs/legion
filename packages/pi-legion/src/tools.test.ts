@@ -4347,6 +4347,7 @@ test("complete_step posts the owner's report naming the run its owner-step named
   expect(reports).toEqual([["implementing", "implementer"]]);
 
   const sent = calls.filter(([route]) => route === "completeStep").length;
+  const minted = calls.filter(([route]) => route === "grant").length;
   for (const [parameters, entries, refusal] of [
     [
       { issue: "LEGION-208", step: 2, summary: "Accepted.", verdict: "pass" },
@@ -4410,10 +4411,76 @@ test("complete_step posts the owner's report naming the run its owner-step named
       accepting,
       "plan_reason without plan_rating",
     ],
+    // Each field the request schema holds to handoff_complete's rules is refused by its name
+    // before a grant is minted, not as that schema's parse failure after it.
+    [
+      {
+        issue: "LEGION-208",
+        step: 2,
+        summary: "Sent back.",
+        verdict: "fail",
+        return_to: 0,
+        commit: REVIEWED,
+      },
+      accepting,
+      "complete_step's return_to is a whole number of 1 or more",
+    ],
+    [
+      {
+        issue: "LEGION-208",
+        step: 2,
+        summary: "Sent back.",
+        verdict: "fail",
+        return_to: 1.5,
+        commit: REVIEWED,
+      },
+      accepting,
+      "complete_step's return_to is a whole number of 1 or more",
+    ],
+    [
+      {
+        issue: "LEGION-208",
+        step: 2,
+        summary: "Accepted.",
+        verdict: "pass",
+        plan_rating: 4,
+        plan_reason: " \t",
+        commit: REVIEWED,
+      },
+      accepting,
+      "complete_step requires plan_reason",
+    ],
+    [
+      {
+        issue: "LEGION-208",
+        step: 2,
+        summary: "Accepted.",
+        verdict: "pass",
+        plan_rating: 4,
+        plan_reason: "x".repeat(2_001),
+        commit: REVIEWED,
+      },
+      accepting,
+      "complete_step's plan_reason holds at most 2,000 characters",
+    ],
+    [
+      {
+        issue: "LEGION-208",
+        step: 2,
+        summary: "Accepted.",
+        verdict: "pass",
+        plan_rating: 6,
+        plan_reason: "Fit.",
+        commit: REVIEWED,
+      },
+      accepting,
+      "complete_step's plan_rating is a whole number from 1 to 5",
+    ],
   ] as const) {
     const result = await run(parameters, entries);
     expect(result.isError, refusal).toBe(true);
     expect(result.content).toEqual([{ type: "text", text: expect.stringContaining(refusal) }]);
   }
   expect(calls.filter(([route]) => route === "completeStep")).toHaveLength(sent);
+  expect(calls.filter(([route]) => route === "grant")).toHaveLength(minted);
 });

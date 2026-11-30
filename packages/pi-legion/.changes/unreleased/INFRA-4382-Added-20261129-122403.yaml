@@ -6,8 +6,11 @@ body: |-
     the `run` of the newest `owner-step` notice of that step the session was shown, or the ones the
     agent gives, and sends nothing where neither names them. A review step's report (the
     reviewer's step, the acceptance) carries the `commit` the agent reviewed, and is refused with
-    none; any other step's carries the report its role would make, read once at the call, so a
-    report retried while the daemon restarts sends the same run and commit.
+    none; any other step's carries the report its role would make, built once: at the call where
+    the step's `owner-step` notice names its phase, else at the first attempt, from the issue's
+    record. So a report retried while the daemon restarts sends the same run and commit. A
+    `plan_rating`, `plan_reason` or `return_to` that `handoff_complete` would refuse is refused by
+    its name before anything is sent.
 time: 2026-11-29T12:24:03Z
 custom:
     Issue: INFRA-4382

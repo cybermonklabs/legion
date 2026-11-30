@@ -292,8 +292,10 @@ export async function findPushedBranchHead(input: {
  * works implementing and retro, and has left retro once the issue stands past it in the
  * workflow's order (`phase.MovesBack(at, retro)`, which merging alone answers) and implementing
  * anywhere else; the architect leaves no phase, so its answer is the issue's; and every other role,
- * a role of the deployment or of the plan and the role acceptance, works `step` (`phase.LeftBy`),
- * which ends with no handoff record, so its completion reports the commit the workspace stands on.
+ * a role of the deployment or of the plan, works `step` (`phase.LeftBy`), which ends with no
+ * handoff record, so its completion reports the commit the workspace stands on. The role
+ * acceptance works `step` too, but its report is empty: `findHandoffReport` returns it before it
+ * reads this.
  */
 function completedPhase(role: LegionStepRole, at: LegionPhase): LegionPhase {
   switch (role) {
@@ -347,7 +349,9 @@ async function settled<T>(pending: Promise<T>): Promise<() => T> {
  * commit its workspace stands on in both, so that commit is read at the call, as its retro's
  * report (`@-` alone), and the report of the phase the first attempt finds is built on it
  * (`HandoffReportInput.standing`), which every later attempt sends: only the choice of the
- * implement record or none waits for the phase.
+ * implement record or none waits for the phase. A read at the call that fails refuses nothing by
+ * itself: a report that uses no `@-`, as a late completion of implementing that sends its record's
+ * head is, goes as it is, and one that uses `@-` reads it then and throws that read's failure.
  */
 export async function reportAtCall(
   report: HandoffReporter,
@@ -355,10 +359,13 @@ export async function reportAtCall(
   issue: string
 ): Promise<(at: LegionPhase) => Promise<HandoffReport>> {
   if (role === "implementer") {
-    const standing = await settled(report("retro", role));
+    const standing = await report("retro", role).then(
+      (found) => found.commit,
+      () => undefined
+    );
     let built: Promise<HandoffReport> | undefined;
     return (at) => {
-      built ??= report(at, role, standing().commit);
+      built ??= report(at, role, standing);
       return built;
     };
   }

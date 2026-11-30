@@ -81,6 +81,8 @@ export function readInboundCard(text: string): InboundCard | undefined {
     const line = lines.indexOf(`${TOON_INDENT.repeat(depth)}${encode({ [key]: value })}`, 1);
     return line < 1 || line >= end ? undefined : { text: String(value), line };
   };
+  const message = dispatch === undefined ? fieldOf(envoy, "message") : undefined;
+  const summary = fieldOf(envoy, "summary");
   let words: InboundCard["words"];
   if (dispatch !== undefined) {
     const type = fieldOf(dispatch, "type");
@@ -89,16 +91,10 @@ export function readInboundCard(text: string): InboundCard | undefined {
         ? wordsAt(3, "body", fieldOf(fieldOf(dispatch, "payload"), "body"))
         : undefined;
   } else {
-    const message = fieldOf(envoy, "message");
-    words =
-      message === undefined
-        ? wordsAt(1, "summary", fieldOf(envoy, "summary"))
-        : wordsAt(1, "message", message);
+    words = message === undefined ? wordsAt(1, "summary", summary) : wordsAt(1, "message", message);
   }
   const note = fieldOf(envoy, "note");
   const bodyNote = fieldOf(envoy, "body_note");
-  const message = dispatch === undefined ? fieldOf(envoy, "message") : undefined;
-  const summary = fieldOf(envoy, "summary");
   return {
     bodyNote: typeof bodyNote === "string" ? bodyNote : undefined,
     dispatch: dispatch !== undefined,

@@ -919,6 +919,53 @@ test("the implementer's retried handoff_complete sends the commit its workspace 
   }
 });
 
+// The implementer's `@-` is read at the call, and a report that never uses it never fails on it: a
+// late completion of implementing, which finds the issue moved on to testing, reviewing or
+// accepting, sends its implement record's head and reads no `@-` (handoff-record's left-phase
+// rule). So a workspace whose jj cannot answer still completes there. Where the report does use
+// `@-`, in the retro, the failure is thrown at the attempt and nothing is posted.
+test("the implementer's completion fails on its @- read only where its report uses @-", async () => {
+  const x = "1".repeat(40);
+  const record = {
+    id: "7c2e9a1f-3b4d-4e5f-8a6b-1c2d3e4f5a6b",
+    version: 1,
+    body: JSON.stringify({ head: x }),
+  };
+  const failure =
+    "jj log -r @- --no-graph -T commit_id failed: Error: The lockfile at '/workspace/.jj/working_copy/working_copy.lock' might need manual deletion";
+  const pane = (ops: PhaseOpRuntime): PhaseOpRuntime => ({
+    ...ops,
+    handoffReport: (at, role, standing) =>
+      findHandoffReport({
+        phase: at,
+        role,
+        env: { LEGION_WORKSPACE: "/workspace", LEGION_ISSUE: "LEGION-208" },
+        jj: async () => {
+          throw new Error(failure);
+        },
+        latestHandoff: async () => record,
+        ...(standing === undefined ? {} : { standing }),
+      }),
+  });
+  for (const phase of ["testing", "reviewing", "accepting"] as const) {
+    const { ops, posted } = runtime(implementer, stateAtPhase(phase));
+    await executePhaseOp(pane(ops), { op: "handoff_complete", summary: "Done." });
+    expect(posted.at(-1), phase).toEqual({
+      grantId: "grant-for-one-command",
+      summary: "Done.",
+      verdict: "",
+      commit: x,
+      handoffId: record.id,
+      handoffVersion: 1,
+    });
+  }
+  const retro = runtime(implementer, stateAtPhase("retro"));
+  await expect(
+    executePhaseOp(pane(retro.ops), { op: "handoff_complete", summary: "Retro done." })
+  ).rejects.toThrow(failure);
+  expect(retro.routes).not.toContain("/legion/v1/handoff/complete");
+});
+
 // The fresh agent of acceptance names the commit it reviewed, X, in handoff_complete's commit, and
 // that commit is posted though the working copy moved to Y before the call: the tool reads no
 // commit of such a step from the workspace. With no commit it sends nothing and says the commit

@@ -36,6 +36,7 @@ import {
 import type { HandoffReport, HandoffReporter } from "@legion/pi-shared/handoff-record";
 import {
   type ClaimCapability,
+  CompleteStepFields,
   executePhaseOp,
   isPhaseOp,
   legionToolDescription,
@@ -230,7 +231,7 @@ function completeStepRun(parameters: Readonly<Record<string, unknown>>): {
       "complete_step's task is the task of the run you report, as its owner-step notice names it (ownerStep's task)"
     );
   }
-  if (run !== undefined && (typeof run !== "number" || !Number.isSafeInteger(run) || run < 0)) {
+  if (run !== undefined && !isWholeFromZero(run)) {
     throw new Error(
       "complete_step's run is a whole number of 0 or more: the run of the step you report, as its owner-step notice names it (ownerStep's starts)"
     );
@@ -823,6 +824,10 @@ function requiredString(
 /** A whole number from 1: a give-up's record id or a stream sequence. */
 const isWholeFromOne = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
+
+/** A whole number from 0: `complete_step`'s place of a step, 0 for the retro, or its run. */
+const isWholeFromZero = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
 /** The give-ups `operation` (replay_give_up or discard_give_up) names: `giveUp`, one record by its
  * id, or `consumer` with `throughSeq`, every open record of that consumer at or below that stream
@@ -1688,16 +1693,27 @@ export function createLegionTool(deps: {
               );
             }
             const step = parameters.step;
-            if (typeof step !== "number" || !Number.isSafeInteger(step) || step < 0) {
+            if (!isWholeFromZero(step)) {
               throw new Error(
                 "complete_step's step is a whole number of 0 or more: the place of the step you report in your issue's task, 1 for its first, as its owner-step notice names it"
               );
             }
             const summary = requiredString(parameters, operation, "summary");
-            const { verdict, return_to: returnTo, commit } = parameters;
+            const { verdict, commit } = parameters;
             if (verdict !== undefined && verdict !== "pass" && verdict !== "fail") {
               throw new Error("complete_step's verdict is pass or fail");
             }
+            // The rating of the plan, its reason and return_to, held to handoff_complete's rules
+            // (`CompleteStepFields`), each problem named.
+            const fields = CompleteStepFields.safeParse(parameters);
+            if (!fields.success) {
+              throw new Error(fields.error.issues.map((issue) => issue.message).join("; "));
+            }
+            const {
+              plan_rating: planRating,
+              plan_reason: planReason,
+              return_to: returnTo,
+            } = fields.data;
             // The daemon's own rules, refused in its words before anything is read or minted
             // (RETURN_TO_NEEDS_FAIL, PLAN_RATING_INPUT).
             if (returnTo !== undefined && verdict !== "fail") {
@@ -1705,11 +1721,7 @@ export function createLegionTool(deps: {
                 "complete_step names return_to without the verdict fail. Only the report of a step that failed names the step its task returns to. Send it again without return_to"
               );
             }
-            const { plan_rating: planRating, plan_reason: planReason } = parameters;
-            const lone = legionPlanRatingLoneField(
-              planRating as number | undefined,
-              planReason as string | undefined
-            );
+            const lone = legionPlanRatingLoneField(planRating, planReason);
             if (lone !== undefined) throw new Error(planRatingLoneRefusal(operation, lone));
             // The run the report answers, by the whole identity its owner-step notice names: the
             // task and the run the agent gives, else those of the newest owner-step of the step
@@ -1772,10 +1784,10 @@ export function createLegionTool(deps: {
                   summary,
                   ...(verdict === undefined ? {} : { verdict }),
                   ...report,
-                  ...(returnTo === undefined ? {} : { returnTo: returnTo as number }),
-                  ...(planRating === undefined
+                  ...(returnTo === undefined ? {} : { returnTo }),
+                  ...(planRating === undefined || planReason === undefined
                     ? {}
-                    : { planRating: planRating as number, planReason: planReason as string }),
+                    : { planRating, planReason }),
                 });
               },
               restart

@@ -49,7 +49,9 @@ export function newestOwnerStep(
     )
       continue;
     const text = cardText(Reflect.get(entry, "content"));
-    const notice = text === undefined ? undefined : readInboundCard(text);
+    // Only a card whose text holds the notice's kind can be one: the rest are not decoded.
+    if (text === undefined || !text.includes("owner-step")) continue;
+    const notice = readInboundCard(text);
     const message = notice?.structured;
     if (
       message === undefined ||
