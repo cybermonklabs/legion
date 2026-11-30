@@ -19,6 +19,7 @@ import (
 	"github.com/reearth/ygo/encoding"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -707,6 +708,9 @@ func TestDocumentSocketRefusesARoomOutsideTheSchema(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
+			// The refused socket's close takes the service's close-frame span (closeRefusedSocket),
+			// which ends at the shared give-up rather than production's one second of the wall clock.
+			service.srv.CloseFrameTimeout = socketWriteTimeout(clock.DeadlineAt(testwait.GiveUpAt(t)))
 			seedServiceText(t, service, artifactID, "before")
 			test.corrupt(t, service, artifactID)
 			httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
