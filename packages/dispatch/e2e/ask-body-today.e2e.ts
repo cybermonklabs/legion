@@ -1170,7 +1170,19 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   }
   if (surface === "ThreadBody") expect(paths).toContain(askRead(data.records.thread));
   if (answers) expect(paths).toContain(askRead(data.records.changed));
-  if (decisionsTab || specSurface) expect(paths).toContain(`${issue}/decisions`);
+  // The decisions are read on their own route, or by the landing of the issue's page, whose answer
+  // carries them and seeds them under that route's key (`web/src/api/queries.ts`,
+  // `seedIssuePage`), so a cold load of the page sends the landing in place of that read.
+  if (decisionsTab || specSurface) {
+    expect(
+      paths.filter(
+        (path) =>
+          path === `${issue}/decisions` ||
+          isIssueLanding(new URL(path, "http://ask-body.test"), data.key)
+      ),
+      `${surface} read no decisions, by their route or by the issue's landing`
+    ).not.toEqual([]);
+  }
 }
 
 interface Control {
