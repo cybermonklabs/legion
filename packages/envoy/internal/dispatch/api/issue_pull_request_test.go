@@ -19,7 +19,7 @@ import (
 var issueReadKeysWithoutPullRequest = []string{
 	"advances", "advances_revision", "artifacts", "assignee", "blocked_by", "blocks", "children",
 	"claim", "closed_at", "comment_count", "components", "created_at", "created_by",
-	"decisions_artifact_id", "design_gates", "external_links", "holder_state", "key", "labels",
+	"decisions_artifact_id", "design_gates", "due_date", "external_links", "holder_state", "key", "labels",
 	"last_seen", "last_seq", "number", "open_asks", "parent", "plan_artifact_id",
 	"primary_artifact_id", "priority", "priority_from", "progress", "project", "rank",
 	"referenced_by_count", "repo", "resolved_priority", "resolved_repo", "route", "route_holder",
