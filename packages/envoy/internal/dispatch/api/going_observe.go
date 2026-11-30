@@ -208,8 +208,6 @@ var goingWriteFields = map[string]string{
 	"dispatch_resolve_ask":       "state",
 	"dispatch_resolve_comment":   "resolved",
 	"dispatch_reopen_comment":    "resolved",
-	"dispatch_follow":            "following",
-	"dispatch_unfollow":          "following",
 	"dispatch_comment":           "comment",
 	"dispatch_suggest":           "suggestion",
 	"dispatch_message":           "message",

@@ -575,11 +575,12 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 // TestTheV2GoingTableIsTheSuccessorsOfTheV1Table: every tool the /api/v2 table names is a write
 // tool of the /api/v1 table (goingWriteTools, which holds more tools besides, with no /api/v2 row
 // yet), and each such tool's /api/v2 rows are the routes that answer its /api/v1 rows under
-// /api/v2 (each v1 row's Successor), no more and no fewer; a /api/v1 row that names no Successor
-// has no /api/v2 route to answer it and must be on the awaiting list
-// (testdata/v1-awaiting-v2-routes.txt); the /api/v2 catalogue builds on the served table, and a
-// /api/v2 row naming a route of /api/v1, or fixing a body member the tool takes as an argument,
-// fails the build.
+// /api/v2 (each v1 row's Successor), no more and no fewer, but for a /api/v1 row whose path the
+// bar's plan fills (goingSendIssue): no call of the tool names that issue, so no /api/v2 row
+// binds it; a /api/v1 row that names no Successor has no /api/v2 route to answer it and must be on
+// the awaiting list (testdata/v1-awaiting-v2-routes.txt); the /api/v2 catalogue builds on the
+// served table, and a /api/v2 row naming a route of /api/v1, or fixing a body member the tool
+// takes as an argument, fails the build.
 func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 	// Not parallel: its subtests add a tool's rows to goingToolRoutesV2, the table every server of
 	// the package reads at Register.
@@ -607,6 +608,9 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 			if !declared[name] {
 				t.Fatalf("%s: %s is no v1 row", tool, name)
 			}
+			if slices.Contains(slices.Collect(maps.Values(row.Path)), goingSendIssue) {
+				continue
+			}
 			next, named := successors[name]
 			if !named {
 				if !slices.Contains(awaiting, name) {
@@ -619,7 +623,11 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 			}
 		}
 		for _, row := range goingToolRoutesV2[tool] {
-			if name := row.Method + " " + row.Pattern; !slices.Contains(got, name) {
+			name := row.Method + " " + row.Pattern
+			if slices.Contains(slices.Collect(maps.Values(row.Path)), goingSendIssue) {
+				t.Errorf("%s: %s binds %s, the issue the bar's plan names, which no call of the tool fills", tool, name, goingSendIssue)
+			}
+			if !slices.Contains(got, name) {
 				got = append(got, name)
 			}
 		}

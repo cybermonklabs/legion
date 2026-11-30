@@ -24,10 +24,10 @@ body: |-
   review, every write Dispatch does not undo), a call that changed nothing, and one whose undo
   changed nothing are in none of them. Before, a page could only infer from `undoable` and
   `undone_at`, and read a run whose refused change still stood as undone. An undo whose request
-  its route answers below 300 while it commits nothing, as a follow of a session that follows the
-  ask already answers 204, now says the undo changed nothing and there is nothing to undo, and
-  records that as the call's undo landing (`going_landings`, phase `undo`, marked `unchanged`), so
-  a second press answers it again and sends nothing, and History no longer offers Undo for it.
+  its route answers below 300 while it commits nothing now says the undo changed nothing and there
+  is nothing to undo, and records that as the call's undo landing (`going_landings`, phase `undo`,
+  marked `unchanged`), so a second press answers it again and sends nothing, and History no longer
+  offers Undo for it.
   Before, it said the change was reversed, and each press sent the request again. An undo that
   keeps a change another writer made since the run is recorded the same way, whether its read
   found the change or its route refused the request for it, so a second press answers it as kept

@@ -580,11 +580,10 @@ func (u goingUndoer) landedItem(write goingLandedWrite) string {
 // the call's undo landed, the request answers that landing's line: its own, whatever its route
 // answered (a route may commit and then answer 5xx), or another press's, whose request of the same
 // undo landed first and rolled this one back. A request answered below 300 where nothing landed
-// changed nothing - its route found the item already as the undo asked, as a follow of a session
-// that follows the ask already answers 204 - and says so; a refusal `changed` names is another
-// writer's change since the undo's read, which is kept, in the send's own words where it names
-// them (changedMessage). Either is recorded as the call's undo landing in a statement of its own
-// (recordUndo), since the route's transaction recorded none.
+// changed nothing - its route found the item already as the undo asked - and says so; a refusal
+// `changed` names is another writer's change since the undo's read, which is kept, in the send's
+// own words where it names them (changedMessage). Either is recorded as the call's undo landing in
+// a statement of its own (recordUndo), since the route's transaction recorded none.
 // Otherwise nothing of it landed: the line is the route's refusal, and every field the undo would
 // have put back is left with it, for a later press to try again.
 func (u goingUndoer) send(ctx context.Context, key goingCallKey, send goingUndoSend) goingUndoLine {

@@ -545,6 +545,21 @@ func goingCatalogueDescription() string {
 		proposed, len(goingWriteTools), len(contracts.DispatchTools))
 }
 
+// goingCapabilityDescription is the prose of both rows getGoingCapability serves, GET
+// /api/v1/going/capability and GET /api/v2/settings/text-model, which give one answer. It is one
+// definition for the reason searchDescription is.
+const goingCapabilityDescription = "What the command bar can do on this deployment, each part apart: {answer: {configured, model, blocks}, decision: {configured, model, reachable}, session: {configured}, label: {configured}}. answer is the model that answers, named as configured, its blocks true once it accepted a structured reply, false once its service refused the structured output itself (a refusal for another cause, such as a content filter, is that run's alone), \"unknown\" before either; decision is the measured decision model, a name the committed record does not hold reading unset, and reachable whether its token file reads now; session and label are the two new-issue settings. It calls no model, and names no endpoint and no credential. Any caller Dispatch admits reads it, a pod's own agent token included."
+
+// goingStreamDescription is the prose of both rows streamGoingAnswer serves, GET
+// /api/v1/going/requests/{id}/stream and GET /api/v2/going-requests/{id}/stream, which write one
+// stream. It is one definition for the reason searchDescription is.
+func goingStreamDescription() string {
+	return fmt.Sprintf("One run's answer as server-sent events: each frame is `id:` its sequence, `event:` its name (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) and `data:` the JSON that frame carries, flushed as it is written, and the stream ends on %s or %s. With a measured decision model the first frame is %s, what it chose before the answer was written. After the answer's text frames come %s, the one typed block the words asked for, filled from the read its spec names, and %s, {age_ms, source: live or stored}, when the run read the roster. Last-Event-ID resumes after that sequence, so a reader that drops rereads nothing. Any pod serves it, since the frames are rows and not the memory of the process that took the POST: a run past its ends_at that stored no ending is ended by the reader itself, with the error %s, which is how a stream ends when the pod that took the POST is gone. Once a comment or an issue message whose text the run gave its model is deleted, every read of the stream gives none of the run's frames and only the error %s, under the id of the run's ending, and nothing to a reader that already holds that id. A run the record does not hold, an id that is not a uuid, and a run that is another caller's are one answer, 404 %s, so an id tells a caller nothing it did not already know.",
+		contracts.GoingEventDecision, contracts.GoingEventText, contracts.GoingEventItem, contracts.GoingEventCut, contracts.GoingEventChanged, contracts.GoingEventNone, contracts.GoingEventBlock, contracts.GoingEventRoster, contracts.GoingEventEnd, contracts.GoingEventError,
+		contracts.GoingEventEnd, contracts.GoingEventError, contracts.GoingEventDecision, contracts.GoingEventBlock, contracts.GoingEventRoster,
+		contracts.GoingErrorAnswerDidNotArrive, contracts.GoingErrorAnswerWithdrawn, apicode.GoingRequestNotFound.Name())
+}
+
 // replyQuoteDescription is what each of the six rows that write a reply to a block says of the
 // words of that block the reply quotes (replyQuoteRefusal, namedBlock.setQuote): field is the
 // row's block field and code the code its route gives a bad one. It is one definition, as

@@ -334,8 +334,8 @@ func goingIssuePath(key string, below ...string) string {
 
 // goingAskPath, goingCommentPath, goingMessagePath and goingArtifactPath are the same for an ask,
 // a comment, a message and a document by id.
-func goingAskPath(id string, below ...string) string {
-	return "/api/v1/asks/" + url.PathEscape(id) + goingBelow(below)
+func goingAskPath(id string) string {
+	return "/api/v1/asks/" + url.PathEscape(id)
 }
 
 func goingCommentPath(id string) string {

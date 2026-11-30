@@ -20,9 +20,10 @@ import (
 // least 95% of the 117 cases of packages/envoy/going/bakeoff/cases.json, and 95% of its answers
 // end in under 500 ms" (R13's floors in spec v61's words, JevRightFloor and JevP95Ceiling: the
 // right action on 95% of its answers to those cases, all together, and a p95 under 500 ms), and a
-// model a tie-break named names who broke the tie and why. decision_models.json is the record of
-// the measurement over twenty actions and those 117 cases until c14 runs again over the cases R13
-// names now (r13Cases, fit_test.go) and the 19 actions the decision offers.
+// model a tie-break named names who broke the tie and why. c14's runs measure the cases R13 names
+// now (r13Cases, fit_test.go) over the 19 actions the decision offers, and decision_models.json
+// keeps the record of the measurement over twenty actions and those 117 cases, which the server
+// reads to know which models were measured (DecisionRecord).
 func TestTheRecordReadsBack(t *testing.T) {
 	raw, err := os.ReadFile("decision_models.json")
 	if err != nil {
