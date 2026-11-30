@@ -1,0 +1,141 @@
+// Package selection chooses models and properties before any check runs.
+package selection
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/legion/tools/models/internal/manifest"
+)
+
+type Error struct{ Message string }
+
+func (e *Error) Error() string { return e.Message }
+
+type Options struct {
+	Models, Stages, Properties []string
+	Depth                      string
+	Seed, ChangedSince         *string
+	Samples, Steps             *int
+	Jobs                       int
+	All                        bool
+}
+
+type Model struct {
+	manifest.Model
+	Stages []string
+}
+
+func CheckDepth(depth string) error {
+	switch depth {
+	case "ci", "deep", "sim":
+		return nil
+	default:
+		return &Error{"run: --depth must be ci, deep or sim"}
+	}
+}
+
+func stagesOf(kind string) []string {
+	if kind == "quint" {
+		return []string{"typecheck", "test", "simulate", "exhaustive", "go-tests"}
+	}
+	return []string{"build", "axioms", "go-tests", "fuzz"}
+}
+
+func Select(ctx context.Context, root string, catalog []manifest.Model, o Options, lister *Packages, stderr io.Writer) ([]Model, error) {
+	refuse := func(message string) ([]Model, error) { return nil, &Error{"run: " + message} }
+	if (len(o.Models) != 0) == o.All {
+		return refuse("name one or more models or use --all")
+	}
+	for _, name := range o.Models {
+		if !slices.ContainsFunc(catalog, func(m manifest.Model) bool { return m.ID == name }) {
+			return refuse("unknown model " + name)
+		}
+	}
+	if o.Jobs <= 0 {
+		return refuse("--jobs must be a positive integer")
+	}
+	if err := CheckDepth(o.Depth); err != nil {
+		return nil, err
+	}
+	sim := o.Depth == "sim"
+	switch o.Depth {
+	case "ci", "deep":
+		if o.Seed != nil || o.Samples != nil || o.Steps != nil {
+			return refuse("--seed, --samples and --steps need --depth sim")
+		}
+	case "sim":
+		if o.Seed == nil || !manifest.IsSeed(*o.Seed) || o.Samples == nil || *o.Samples <= 0 || o.Steps != nil && *o.Steps <= 0 {
+			return refuse("sim needs --seed, positive --samples and optional positive --steps")
+		}
+		if slices.ContainsFunc(o.Stages, func(stage string) bool { return stage != "simulate" }) {
+			return refuse("sim runs only the simulate stage of Quint models")
+		}
+	}
+	var candidates []Model
+	stageNames, propertyNames := map[string]bool{}, map[string]bool{}
+	for _, m := range catalog {
+		if !o.All && !slices.Contains(o.Models, m.ID) {
+			continue
+		}
+		if sim && m.Kind != "quint" {
+			if !o.All {
+				return refuse("sim runs only the simulate stage of Quint models")
+			}
+			continue
+		}
+		var stages []string
+		for _, stage := range stagesOf(m.Kind) {
+			stageNames[stage] = true
+			if len(o.Stages) == 0 || slices.Contains(o.Stages, stage) {
+				if !sim || stage == "simulate" {
+					stages = append(stages, stage)
+				}
+			}
+		}
+		var props []manifest.Property
+		for _, p := range m.Properties {
+			propertyNames[p.Name] = true
+			if len(o.Properties) == 0 || slices.Contains(o.Properties, p.Name) {
+				props = append(props, p)
+			}
+		}
+		if len(stages) != 0 && len(props) != 0 {
+			m.Properties = props
+			candidates = append(candidates, Model{m, stages})
+		}
+	}
+	for _, filter := range []struct {
+		name    string
+		values  []string
+		allowed map[string]bool
+	}{
+		{"stage", o.Stages, stageNames}, {"property", o.Properties, propertyNames},
+	} {
+		var unknown []string
+		for _, value := range filter.values {
+			if !filter.allowed[value] {
+				unknown = append(unknown, value)
+			}
+		}
+		if len(unknown) != 0 {
+			slices.Sort(unknown)
+			return refuse("no selected model has " + filter.name + " " + strings.Join(slices.Compact(unknown), ", "))
+		}
+	}
+	if o.ChangedSince == nil {
+		return candidates, nil
+	}
+	changed, err := ChangedPaths(ctx, root, *o.ChangedSince)
+	if err != nil {
+		return nil, err
+	}
+	return Changed(ctx, root, candidates, changed, lister.List, stderr), nil
+}
+
+func noteUnknown(w io.Writer, id string, err error) {
+	fmt.Fprintf(w, "Selecting %s: the Go packages its tests compile are unknown: %s\n", id, manifest.OneLine(err.Error()))
+}

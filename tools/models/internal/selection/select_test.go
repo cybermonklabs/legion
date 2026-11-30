@@ -1,0 +1,207 @@
+package selection
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/tools/models/internal/checker"
+	"github.com/sjawhar/legion/tools/models/internal/manifest"
+)
+
+func catalog() []manifest.Model {
+	return []manifest.Model{
+		{ID: "fixture", Kind: "quint", Dir: "models/fixture", Properties: []manifest.Property{{Name: "mutex"}}, GoTests: []manifest.GoTest{{Module: "packages/fixture", Package: "./fixturechecks"}}},
+		{ID: "airlock", Kind: "lean", Dir: "models/airlock", Lean: manifest.Lean{AxiomsScript: "scripts/axioms.sh"}, Properties: []manifest.Property{{Name: "T1", Theorem: "M.T1"}}, GoTests: []manifest.GoTest{{Module: "products/app", Package: "./checks"}}},
+	}
+}
+
+func fixturePackages(_ context.Context, test manifest.GoTest) (map[string][]string, error) {
+	switch test.Package {
+	case "./fixturechecks":
+		return map[string][]string{"packages/fixture/fixturechecks": nil}, nil
+	case "./checks":
+		return map[string][]string{"products/app/checks": nil, "products/app/library": {"templates/x.html"}}, nil
+	default:
+		return nil, errors.New("unexpected Go test")
+	}
+}
+
+func TestRunSelectsTheTouchedModel(t *testing.T) {
+	models := catalog()
+	m := &models[1]
+	m.Dir = "models/example"
+	m.Code = []string{"products/app/code"}
+	m.Faults = []manifest.Fault{{Patch: "faults/example.patch"}}
+	m.Inputs = []manifest.Input{{Path: "inputs/seeds"}}
+	options := Options{Depth: "ci", All: true, Jobs: 1}
+	selected, err := Select(t.Context(), "", models, options, nil, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"models/example/Proofs.lean", "products/app/code/new.go", "faults/example.patch", "inputs/seeds/new", "products/app/checks/test.go", "products/app/go.mod", m.Lean.AxiomsScript, "products/app/library/dependency.go", "products/app/library/data.txt", "docs/model-notes.md", "models/example-other/file", "products/app/library/sub/file.go"} {
+		t.Run(p, func(t *testing.T) {
+			got := Changed(t.Context(), "", selected, []string{p}, fixturePackages, io.Discard)
+			want := !slices.Contains([]string{"docs/model-notes.md", "models/example-other/file", "products/app/library/sub/file.go"}, p)
+			if want && (len(got) != 1 || got[0].ID != "airlock") || !want && len(got) != 0 {
+				t.Fatalf("selected: %+v", got)
+			}
+		})
+	}
+}
+
+func TestChangedEmbeddedFileSelectsModel(t *testing.T) {
+	model := []Model{{Model: catalog()[1]}}
+	for _, tc := range []struct {
+		path string
+		want int
+	}{{"products/app/library/templates/x.html", 1}, {"products/app/library/templates/y.html", 0}} {
+		if got := Changed(t.Context(), "", model, []string{tc.path}, fixturePackages, io.Discard); len(got) != tc.want {
+			t.Fatalf("%s selects %+v", tc.path, got)
+		}
+	}
+}
+
+func TestNoGoListOutsideTheModule(t *testing.T) {
+	list := func(context.Context, manifest.GoTest) (map[string][]string, error) {
+		t.Fatal("listed Go packages outside their module")
+		return nil, nil
+	}
+	if got := Changed(t.Context(), "", []Model{{Model: catalog()[0]}}, []string{"unknown.go"}, list, io.Discard); len(got) != 0 {
+		t.Fatal(got)
+	}
+}
+
+func TestFiltersApplyBeforeListingGoPackages(t *testing.T) {
+	root := t.TempDir()
+	bin := t.TempDir()
+	git := `#!/bin/sh
+case "$1" in
+  rev-parse) [ "$2" = --verify ] && [ "$3" = --end-of-options ] && [ "$4" = 'base^{commit}' ] || exit 8; printf 'basehash\n';;
+  diff) [ "$*" = 'diff --name-only -z --no-renames basehash HEAD --' ] || exit 9; printf 'products/app/compiled/unknown.go\0';;
+  *) exit 7;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(git), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	if err := os.MkdirAll(filepath.Join(root, "products/app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	models := catalog()
+	models[0].GoTests[0].Module = "products/app"
+	base := "base"
+	for _, filter := range []Options{{Stages: []string{"build"}}, {Properties: []string{"T1"}}} {
+		filter.Depth, filter.All, filter.Jobs, filter.ChangedSince = "ci", true, 1, &base
+		calls := 0
+		p := Packages{Root: root, Run: func(_ context.Context, c checker.Command) checker.Output {
+			calls++
+			if c.Args[len(c.Args)-1] != "./checks" {
+				t.Fatalf("go list: %v", c.Args)
+			}
+			return checker.Output{Text: filepath.Join(root, "products/app/compiled") + "\n"}
+		}}
+		got, err := Select(t.Context(), root, models, filter, &p, io.Discard)
+		if err != nil || calls != 1 || len(got) != 1 || got[0].ID != "airlock" {
+			t.Fatalf("calls %d, selected %+v (%v)", calls, got, err)
+		}
+	}
+}
+
+func TestSharedInputsSelectEveryModel(t *testing.T) {
+	var models []Model
+	for _, m := range catalog() {
+		models = append(models, Model{Model: m})
+	}
+	for _, p := range []string{manifest.Path, "tools/models/cmd/models/main.go", "tools/models/internal/report/report_test.go", manifest.ToolRows, ".github/scripts/ci-tools.sh", ".github/actions/install-model-tools/install.sh", ".github/workflows/ci.yaml", ".github/actions/install-elan/action.yml", ".github/actions/go-test-events-upload/action.yml", "tools/go.mod", "tools/go.sum"} {
+		if got := Changed(t.Context(), "", models, []string{p}, nil, io.Discard); !reflect.DeepEqual(got, models) {
+			t.Errorf("%s selected %+v", p, got)
+		}
+	}
+}
+
+func TestUnknownGoReadsSelectTheModelAndSayWhy(t *testing.T) {
+	var stderr bytes.Buffer
+	models := []Model{{Model: catalog()[0]}}
+	got := Changed(t.Context(), "", models, []string{"packages/fixture/unknown.go"}, func(context.Context, manifest.GoTest) (map[string][]string, error) {
+		return nil, errors.New("go list failed")
+	}, &stderr)
+	if !reflect.DeepEqual(got, models) || stderr.String() != "Selecting fixture: the Go packages its tests compile are unknown: go list failed\n" {
+		t.Fatalf("%v %s", got, &stderr)
+	}
+}
+
+func TestSimAllSelectsQuintModelsOnly(t *testing.T) {
+	got, err := Select(t.Context(), "", catalog(), Options{All: true, Depth: "sim", Seed: new("0x51a7"), Samples: new(100), Jobs: 1}, nil, io.Discard)
+	if err != nil || len(got) != 1 || got[0].ID != "fixture" || !slices.Equal(got[0].Stages, []string{"simulate"}) {
+		t.Fatalf("%v %v", got, err)
+	}
+}
+
+func TestSimRefusesExplicitLeanModel(t *testing.T) {
+	_, err := Select(t.Context(), "", catalog(), Options{Models: []string{"fixture", "airlock"}, Depth: "sim", Seed: new("0x51a7"), Samples: new(100), Jobs: 1}, nil, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "sim runs only the simulate stage of Quint models") {
+		t.Fatal(err)
+	}
+}
+
+func TestRunRefusesInvalidSelections(t *testing.T) {
+	for _, tc := range []struct {
+		o    Options
+		want string
+	}{
+		{Options{}, "name one or more models or use --all"},
+		{Options{Models: []string{"fixture"}, All: true}, "name one or more models or use --all"},
+		{Options{Models: []string{"unknown"}}, "unknown model unknown"},
+		{Options{Models: []string{"fixture"}, Stages: []string{"build"}}, "no selected model has stage build"},
+		{Options{Models: []string{"fixture"}, Properties: []string{"T1"}}, "no selected model has property T1"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			tc.o.Depth, tc.o.Jobs = "ci", 1
+			_, err := Select(t.Context(), "", catalog(), tc.o, nil, io.Discard)
+			var refusal *Error
+			if !errors.As(err, &refusal) || refusal.Message != "run: "+tc.want {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestPackageListingKeepsTestEmbedsAndTags(t *testing.T) {
+	root := t.TempDir()
+	module := filepath.Join(root, "mod")
+	if err := os.Mkdir(module, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	test := manifest.GoTest{Module: "mod", Package: "./check", Tags: []string{"a", "b"}}
+	calls := 0
+	p := Packages{Root: root, Run: func(_ context.Context, c checker.Command) checker.Output {
+		calls++
+		if c.Dir != module || c.Env["GOWORK"] != "off" || !slices.Equal(c.Args[:6], []string{"go", "list", "-tags", "a,b", "-deps", "-test"}) {
+			t.Fatalf("Go listing: %+v", c)
+		}
+		for _, kind := range []string{".EmbedFiles", ".TestEmbedFiles", ".XTestEmbedFiles"} {
+			if !strings.Contains(c.Args[7], kind) {
+				t.Fatalf("missing %s: %s", kind, c.Args[7])
+			}
+		}
+		return checker.Output{Text: module + "/check\tmain.txt\ttest.txt\n" + module + "/check\ttest.txt\texternal.txt\n" + root + "/mod-other/packages\tother.txt\n"}
+	}}
+	for range 2 {
+		got, err := p.List(t.Context(), test)
+		if err != nil || !reflect.DeepEqual(got, map[string][]string{"mod/check": {"external.txt", "main.txt", "test.txt"}}) {
+			t.Fatalf("%v %v", got, err)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("go list called %d times", calls)
+	}
+}

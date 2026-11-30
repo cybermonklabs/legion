@@ -1,0 +1,180 @@
+package selection
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/legion/tools/models/internal/checker"
+	"github.com/sjawhar/legion/tools/models/internal/manifest"
+)
+
+var globalPaths = []string{manifest.Path, "tools/models", "tools/go.mod", "tools/go.sum", manifest.ToolRows, ".github/scripts/ci-tools.sh",
+	".github/actions/install-model-tools", ".github/actions/install-elan", ".github/actions/go-test-events-upload", ".github/workflows/ci.yaml"}
+
+func ChangedPaths(ctx context.Context, root, rev string) ([]string, error) {
+	git := func(args ...string) (string, error) {
+		out := checker.Capture(ctx, checker.Command{Args: append([]string{"git"}, args...), Dir: root, Timeout: 30 * time.Second, SplitStderr: true})
+		if out.Incomplete() {
+			return "", fmt.Errorf("git: %s", out.Problem)
+		}
+		if out.Code != 0 {
+			return "", &Error{"git: " + manifest.OneLine(out.Stderr)}
+		}
+		return out.Text, nil
+	}
+	base, err := git("rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
+	if err != nil {
+		return nil, err
+	}
+	diff, err := git("diff", "--name-only", "-z", "--no-renames", strings.TrimSpace(base), "HEAD", "--")
+	if err != nil || diff == "" {
+		return nil, err
+	}
+	return strings.Split(strings.TrimSuffix(diff, "\x00"), "\x00"), nil
+}
+
+type ListPackages func(context.Context, manifest.GoTest) (map[string][]string, error)
+
+func Changed(ctx context.Context, root string, models []Model, changed []string, list ListPackages, stderr io.Writer) []Model {
+	if len(changed) == 0 {
+		return nil
+	}
+	parents, paths := map[string]bool{}, map[string]bool{}
+	for _, p := range changed {
+		if slices.ContainsFunc(globalPaths, func(global string) bool { return manifest.Within(global, p) }) {
+			return models
+		}
+		parents[filepath.Dir(p)], paths[filepath.Clean(p)] = true, true
+	}
+	var selected []Model
+	for _, model := range models {
+		keys := append([]string{model.Dir}, model.Code...)
+		for _, f := range model.Faults {
+			keys = append(keys, f.Patch)
+		}
+		for _, input := range model.Inputs {
+			keys = append(keys, input.Path)
+		}
+		if model.Kind == "lean" {
+			keys = append(keys, model.Lean.AxiomsScript)
+		}
+		for _, test := range model.GoTests {
+			keys = append(keys, filepath.Join(test.Module, "go.mod"), filepath.Join(test.Module, "go.sum"), filepath.Join(test.Module, test.Package))
+		}
+		matched := slices.ContainsFunc(changed, func(p string) bool {
+			return slices.ContainsFunc(keys, func(key string) bool { return manifest.Within(key, p) || manifest.Within(p, key) })
+		})
+		if !matched {
+			matched = slices.ContainsFunc(model.GoTests, func(test manifest.GoTest) bool {
+				if !slices.ContainsFunc(changed, func(p string) bool { return manifest.Within(test.Module, p) }) {
+					return false
+				}
+				packages, err := list(ctx, test)
+				if err != nil {
+					noteUnknown(stderr, model.ID, err)
+					return true
+				}
+				for directory, embeds := range packages {
+					if parents[directory] || slices.ContainsFunc(embeds, func(file string) bool { return paths[filepath.Join(directory, file)] }) {
+						return true
+					}
+				}
+				return false
+			})
+		}
+		if matched {
+			selected = append(selected, model)
+		}
+	}
+	return selected
+}
+
+type Packages struct {
+	Root   string
+	Run    checker.Run
+	listed map[string]map[string][]string
+}
+
+func GoPackage(pkg string) string {
+	pkg = filepath.Clean(pkg)
+	if pkg == "." {
+		return pkg
+	}
+	return "./" + filepath.ToSlash(pkg)
+}
+
+func GoTags(tags []string) []string {
+	if len(tags) == 0 {
+		return nil
+	}
+	return []string{"-tags", strings.Join(tags, ",")}
+}
+
+// List returns same-module directories and their source, test, and external test embeds.
+func (p *Packages) List(ctx context.Context, test manifest.GoTest) (map[string][]string, error) {
+	pkg := GoPackage(test.Package)
+	key := filepath.Clean(test.Module) + "\x00" + pkg + "\x00" + strings.Join(test.Tags, ",")
+	if packages, ok := p.listed[key]; ok {
+		return packages, nil
+	}
+	root, err := filepath.EvalSymlinks(p.Root)
+	if err != nil {
+		return nil, err
+	}
+	root, err = filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
+	module, err := filepath.EvalSymlinks(filepath.Join(root, test.Module))
+	if err != nil {
+		return nil, err
+	}
+	const template = `{{if not .Standard}}{{.Dir}}{{range .EmbedFiles}}{{"\t"}}{{.}}{{end}}{{range .TestEmbedFiles}}{{"\t"}}{{.}}{{end}}{{range .XTestEmbedFiles}}{{"\t"}}{{.}}{{end}}{{end}}`
+	args := append([]string{"go", "list"}, GoTags(test.Tags)...)
+	args = append(args, "-deps", "-test", "-f", template, pkg)
+	env := checker.Environment()
+	env["GOWORK"] = "off"
+	out := p.Run(ctx, checker.Command{Args: args, Dir: module, Env: env, Timeout: 5 * time.Minute, SplitStderr: true})
+	if out.Incomplete() {
+		return nil, fmt.Errorf("go list: %s", out.Problem)
+	}
+	if out.Code != 0 {
+		if detail := manifest.OneLine(out.Stderr); detail != "" {
+			return nil, fmt.Errorf("%s", detail)
+		}
+		return nil, fmt.Errorf("go list exited %d", out.Code)
+	}
+	packages := map[string][]string{}
+	for line := range checker.Lines(out.Text) {
+		if line == "" {
+			continue
+		}
+		parts := strings.Split(line, "\t")
+		directory := parts[0]
+		if !filepath.IsAbs(directory) || !manifest.Within(module, directory) {
+			continue
+		}
+		local, err := filepath.Rel(root, directory)
+		if err != nil {
+			return nil, err
+		}
+		packages[local] = append(packages[local], parts[1:]...)
+	}
+	if len(packages) == 0 {
+		return nil, fmt.Errorf("go list named no package of %s for %s", test.Module, test.Package)
+	}
+	for dir, embeds := range packages {
+		slices.Sort(embeds)
+		packages[dir] = slices.Compact(embeds)
+	}
+	if p.listed == nil {
+		p.listed = map[string]map[string][]string{}
+	}
+	p.listed[key] = packages
+	return packages, nil
+}

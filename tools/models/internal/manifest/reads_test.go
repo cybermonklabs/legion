@@ -61,7 +61,7 @@ func TestValidationPathsCoverThePathsValidateChecks(t *testing.T) {
 	for _, p := range checked {
 		if !slices.ContainsFunc(declared, func(d readPath) bool {
 			return p == d.path || d.role != goModuleDirectory &&
-				fileKind(filepath.Join(f.root, d.path), "directory") && within(d.path, p)
+				fileKind(filepath.Join(f.root, d.path), "directory") && Within(d.path, p)
 		}) {
 			t.Errorf("undeclared read %s", p)
 		}

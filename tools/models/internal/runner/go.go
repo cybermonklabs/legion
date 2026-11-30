@@ -1,0 +1,253 @@
+package runner
+
+import (
+	"context"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/legion/tools/models/internal/checker"
+	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/sjawhar/legion/tools/models/internal/report"
+	"github.com/sjawhar/legion/tools/models/internal/selection"
+	"github.com/sjawhar/legion/tools/models/internal/verdict"
+)
+
+var (
+	goVersion  = regexp.MustCompile(`(?m)^go\s+(\S+)`)
+	literalRun = regexp.MustCompile(`^\^(?:(` + manifest.Ident + `)|\((` + manifest.Ident + `(?:\|` + manifest.Ident + `)*)\))\$$`)
+)
+
+func fuzzApplies(test manifest.GoTest, duration string) bool {
+	return duration != "" && test.Fuzz != ""
+}
+
+func (s *session) goTests(ctx context.Context, m manifest.Model, exe string, depth manifest.Depth, fuzz bool) error {
+	for _, test := range m.GoTests {
+		if fuzz && !fuzzApplies(test, depth.Fuzz) || !slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.GoTest == test.Name }) {
+			continue
+		}
+		row, err := s.checkGo(ctx, m, test, exe, depth, fuzz)
+		if err != nil {
+			return err
+		}
+		s.results.Time(row.Model, row.Stage, row.Bounds, row.Elapsed)
+		for _, prop := range m.Properties {
+			if prop.GoTest == test.Name {
+				row.Property = prop.Name
+				s.record(row)
+			}
+		}
+	}
+	return nil
+}
+
+func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.GoTest, exe string, depth manifest.Depth, fuzzStage bool) (report.Row, error) {
+	row := report.Row{Model: m.ID, Stage: "go-tests"}
+	pattern, fuzz := test.Run, ""
+	if fuzzStage {
+		pattern, fuzz = "^"+test.Fuzz+"$", depth.Fuzz
+		row.Stage = "fuzz"
+	}
+	seeds, cases := strings.Join(depth.Seeds, ","), depth.Cases.String()
+	row.Seed, row.Bounds = seeds, "run="+pattern
+	if cases != "" {
+		row.Bounds += " cases=" + cases
+	}
+	if fuzz != "" {
+		row.Bounds += " fuzztime=" + fuzz
+	}
+	module, err := manifest.ReadSource(filepath.Join(s.Root, test.Module, "go.mod"))
+	if err != nil {
+		return report.Row{}, err
+	}
+	row.Backend = "Go (no version in go.mod)"
+	if found := goVersion.FindSubmatch(module); found != nil {
+		row.Backend = "Go " + string(found[1])
+	}
+	if m.Kind == "lean" && exe == "" {
+		row.Verdict = noResult("Lean build did not pass")
+		return row, nil
+	}
+	tree, err := s.tree(ctx, m, treeOptions{test: &test})
+	if err != nil {
+		row.Verdict = noResult(manifest.OneLine(err.Error()))
+		return row, nil
+	}
+	defer os.RemoveAll(tree)
+
+	mod := filepath.Join(tree, test.Module)
+	pkg, tags := selection.GoPackage(test.Package), selection.GoTags(test.Tags)
+	env := maps.Clone(s.env)
+	env["GOWORK"] = "off"
+	inputs := s.inputs(m, "go-test-data")
+	for i, p := range inputs {
+		inputs[i] = filepath.Join(tree, p)
+	}
+	env["LEGION_MODEL_INPUTS"] = strings.Join(inputs, "\n")
+	delete(env, "LEGION_MODEL_SEEDS")
+	delete(env, "LEGION_MODEL_CASES")
+	if seeds != "" {
+		env["LEGION_MODEL_SEEDS"] = seeds
+	}
+	if cases != "" {
+		env["LEGION_MODEL_CASES"] = cases
+	}
+	if exe != "" {
+		env[m.Lean.ExeEnv] = exe
+	}
+	var outputs []checker.Output
+	capture := func(args []string, timeout time.Duration, split bool) checker.Output {
+		out := s.Capture(ctx, checker.Command{Args: args, Dir: mod, Env: env, Timeout: timeout, SplitStderr: split})
+		outputs = append(outputs, out)
+		return out
+	}
+	noresult := func(out checker.Output, detail string) (report.Row, error) {
+		row.Verdict, row.Elapsed = verdict.Unavailable(out, detail), checker.Elapsed(outputs...)
+		return row, nil
+	}
+	goArgs := func(subcommand string, args ...string) []string {
+		return append(append([]string{"go", subcommand}, tags...), args...)
+	}
+	imported := capture(goArgs("list", "-f", "{{.ImportPath}}", pkg), 0, false)
+	importPath := strings.TrimSpace(imported.Text)
+	if imported.Incomplete() || imported.Code != 0 || importPath == "" || strings.Contains(importPath, "\n") {
+		return noresult(imported, "go list did not report the package import path")
+	}
+	var expected []string
+	if match := literalRun.FindStringSubmatch(pattern); match != nil {
+		expected = strings.Split(match[1]+match[2], "|")
+	} else {
+		listing := capture(goArgs("test", "-list", pattern, pkg), 0, false)
+		if listing.Incomplete() || listing.Code != 0 {
+			return noresult(listing, "Go could not list selected tests")
+		}
+		for line := range checker.Lines(listing.Text) {
+			if manifest.IsIdent(line) {
+				expected = append(expected, line)
+			}
+		}
+	}
+	argv := goArgs("test", "-json", "-count=1", "-run", pattern)
+	timeout := checker.Timeout
+	var corpus string
+	var before []string
+	if fuzz != "" {
+		cache := capture([]string{"go", "env", "GOCACHE"}, 0, false)
+		dir := strings.TrimSpace(cache.Text)
+		if cache.Incomplete() || cache.Code != 0 || !filepath.IsAbs(dir) {
+			return noresult(cache, "go env did not report GOCACHE")
+		}
+		cacheCorpus := filepath.Join(dir, "fuzz", importPath, test.Fuzz)
+		count, size, err := corpusSize(cacheCorpus)
+		if err != nil {
+			row.Verdict = noResult(manifest.OneLine(err.Error()))
+			return row, nil
+		}
+		fmt.Fprintf(s.Stdout, "Go fuzz corpus: %s (%d entries, %d bytes)\n", cacheCorpus, count, size)
+		argv = append(argv, "-fuzz", pattern, "-fuzztime", fuzz, "-timeout=0")
+		extra, _ := time.ParseDuration(fuzz)
+		timeout += extra
+		corpus = filepath.Join(mod, test.Package, "testdata", "fuzz", test.Fuzz)
+		before, err = fuzzInputs(corpus)
+		if err != nil {
+			row.Verdict = noResult(manifest.OneLine(err.Error()))
+			return row, nil
+		}
+	}
+	out := capture(append(argv, pkg), timeout, true)
+	v, events := verdict.Go(out, expected, importPath, fuzz != "", s.options.Report != "")
+	if s.options.Report != "" {
+		s.results.GoEvents = append(s.results.GoEvents, events...)
+	}
+	if fuzz != "" && v.Status != verdict.Pass {
+		if err := saveFuzzInputs(&v, corpus, before, s.options.Report); err != nil {
+			v.Detail += "; could not save failing fuzz inputs: " + manifest.OneLine(err.Error())
+		}
+	}
+	row.Verdict, row.Elapsed = v, checker.Elapsed(outputs...)
+	return row, nil
+}
+
+func corpusEntries(corpus string) ([]fs.DirEntry, error) {
+	entries, err := os.ReadDir(corpus)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	return entries, err
+}
+
+func corpusSize(corpus string) (int, int64, error) {
+	entries, err := corpusEntries(corpus)
+	if err != nil {
+		return 0, 0, err
+	}
+	var count int
+	var size int64
+	for _, entry := range entries {
+		if info, err := os.Stat(filepath.Join(corpus, entry.Name())); err == nil && info.Mode().IsRegular() {
+			count++
+			size += info.Size()
+		}
+	}
+	return count, size, nil
+}
+
+func fuzzInputs(directory string) ([]string, error) {
+	entries, err := corpusEntries(directory)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, entry := range entries {
+		if entry.Type().IsRegular() {
+			names = append(names, entry.Name())
+		}
+	}
+	return names, nil
+}
+
+func saveFuzzInputs(v *verdict.Verdict, corpus string, original []string, report string) error {
+	after, err := fuzzInputs(corpus)
+	if err != nil {
+		return err
+	}
+	inputs := slices.DeleteFunc(after, func(name string) bool { return slices.Contains(original, name) })
+	if len(inputs) == 0 {
+		return nil
+	}
+	var parent string
+	if report != "" {
+		parent, err = filepath.Abs(filepath.Dir(report))
+		if err != nil {
+			return err
+		}
+		if real, err := filepath.EvalSymlinks(parent); err == nil {
+			parent = real
+		}
+	}
+	destination, err := os.MkdirTemp(parent, "legion-models-fuzz-")
+	if err != nil {
+		return err
+	}
+	for _, name := range inputs {
+		in, err := os.Open(filepath.Join(corpus, name))
+		if err != nil {
+			return err
+		}
+		saved := filepath.Join(destination, name)
+		err = copyFile(in, saved, 0o666)
+		in.Close()
+		if err != nil {
+			return err
+		}
+		v.Detail += "; failing fuzz input: " + saved
+	}
+	return nil
+}

@@ -16,23 +16,33 @@ import (
 	"unicode/utf8"
 )
 
-const ident = `[A-Za-z_][A-Za-z0-9_]*`
+const Ident = `[A-Za-z_][A-Za-z0-9_]*`
 
 var (
 	modelIDPattern = fullMatch(`[a-z][a-z0-9]*(-[a-z0-9]+)*`)
-	seedPattern    = fullMatch(`[0-9]+|0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+`)
-	identPattern   = fullMatch(ident)
+	seedPattern    = fullMatch(SeedPattern)
+	identPattern   = fullMatch(Ident)
 	integerPattern = fullMatch(`[1-9][0-9]*`)
 	ownerPattern   = fullMatch(`[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*`)
 	binaryPattern  = fullMatch(`[A-Za-z0-9_-][A-Za-z0-9_.-]*`)
-	fuzzPattern    = fullMatch(`Fuzz` + ident + `|Fuzz`)
+	fuzzPattern    = fullMatch(`Fuzz` + Ident + `|Fuzz`)
 	tagPattern     = fullMatch(`[A-Za-z0-9_.]+`)
-	theoremPattern = fullMatch(ident + `(?:\.` + ident + `)*`)
+	theoremPattern = fullMatch(Ident + `(?:\.` + Ident + `)*`)
 )
 
 var theorem = regexp.MustCompile(`(?m)^\s*(?:private\s+)?theorem\s+([^\s\[({:]+)`)
 var quintComments = regexp.MustCompile(`//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"`)
-var quintTokens = regexp.MustCompile(ident + `(?:::` + ident + `)*|[{}]`)
+var quintTokens = regexp.MustCompile(Ident + `(?:::` + Ident + `)*|[{}]`)
+
+func IsIdent(s string) bool { return identPattern.matches(s) }
+
+// LeanTheoremName returns the declaration name if the line begins a theorem.
+func LeanTheoremName(line string) string {
+	if m := theorem.FindStringSubmatch(line); m != nil {
+		return m[1]
+	}
+	return ""
+}
 
 type validator struct {
 	prefix, root, git string
@@ -161,7 +171,7 @@ func (v validator) path(value any, field, parent, kind string) (string, error) {
 	if err != nil {
 		return "", v.error(field, err.Error())
 	}
-	if !within(parent, resolved) {
+	if !Within(parent, resolved) {
 		return "", v.error(field, "path leaves its directory")
 	}
 	if !fileKind(full, kind) {
@@ -170,12 +180,14 @@ func (v validator) path(value any, field, parent, kind string) (string, error) {
 	return resolved, nil
 }
 
-func within(parent, path string) bool {
+// Within reports lexical containment (including equality). Resolve symlinks first if needed.
+func Within(parent, path string) bool {
 	rel, err := filepath.Rel(parent, path)
 	return err == nil && filepath.IsLocal(rel)
 }
 
-func readSource(path string) ([]byte, error) {
+// ReadSource reads UTF-8 source and normalizes CRLF and lone CR to LF.
+func ReadSource(path string) ([]byte, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -236,7 +248,7 @@ func (v validator) quintMain(config, bounds object, field, dir string) (map[stri
 	if !identPattern.matches(module) {
 		return nil, v.error(field+".module", "expected a Quint module name")
 	}
-	source, err := readSource(path)
+	source, err := ReadSource(path)
 	if err != nil {
 		return nil, v.error(field+".main", err.Error())
 	}
@@ -391,7 +403,7 @@ func (v validator) config(m object, kind, dir string) (object, map[string]string
 	if err != nil {
 		return c, nil, err
 	}
-	source, err := readSource(proofs)
+	source, err := ReadSource(proofs)
 	if err != nil {
 		return c, nil, v.error("lean.proofs", err.Error())
 	}
@@ -615,7 +627,7 @@ func (v validator) checkPatch(ctx context.Context, path string) error {
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
-		return fmt.Errorf("patch does not apply: %s", oneLine(string(exit.Stderr)))
+		return fmt.Errorf("patch does not apply: %s", OneLine(string(exit.Stderr)))
 	}
 	return err
 }

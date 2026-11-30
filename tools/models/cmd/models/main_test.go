@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -60,10 +61,7 @@ func TestListingAndToolsCommands(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "tool-dir")
 	t.Setenv("MODELS_TOOLS_DIR", dir)
-	const catalog = `{"schema":1,"models":[{"id":"lock","kind":"quint","protocol":"A lock.","owner":"DEMO-1","dir":"model",
-		"code":[],"quint":{"main":"lock.qnt","module":"lock","tests":[]},"properties":[{"name":"mutex","kind":"hold"}],
-		"faults":[],"depths":{"ci":{"limit":"1m","simulate":{"seed":"0","samples":1,"steps":1}},
-		"deep":{"simulate":{"samples":1,"steps":1}}},"inputs":[]}]}`
+	catalog := lockCatalog
 	const listOutput = `lock (quint): model
   id: "lock"
   kind: "quint"
@@ -135,5 +133,71 @@ func TestUsageErrorsExitTwo(t *testing.T) {
 		if code := execute(t.TempDir(), row.args, &stdout, &stderr); code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), row.want) {
 			t.Errorf("%v = (%d, %q, %q), want usage error naming %s", row.args, code, stdout.String(), stderr.String(), row.want)
 		}
+	}
+}
+
+const lockCatalog = `{"schema":1,"models":[{"id":"lock","kind":"quint","protocol":"A lock.","owner":"DEMO-1","dir":"model",
+		"code":[],"quint":{"main":"lock.qnt","module":"lock","tests":[]},"properties":[{"name":"mutex","kind":"hold"}],
+		"faults":[],"depths":{"ci":{"limit":"1m","simulate":{"seed":"0","samples":1,"steps":1}},
+		"deep":{"simulate":{"samples":1,"steps":1}}},"inputs":[]}]}`
+
+func runRepo(t *testing.T, catalog string) string {
+	t.Helper()
+	root := t.TempDir()
+	for name, content := range map[string]string{
+		manifest.Path:     catalog,
+		"tools/go.mod":    "module example.com/tools\n",
+		manifest.ToolRows: "",
+		"model/README.md": "",
+		"model/lock.qnt":  "module lock { invariant mutex = true }\n",
+		".github/actions/install-model-tools/install.sh": "printf '%s\\n' QUINT=/example/quint QUINT_VERSION=1 QUINT_HOME=/example/home QUINT_EVALUATOR_VERSION=2\n",
+	} {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+func TestRunRequiresModelsOrAll(t *testing.T) {
+	root := runRepo(t, `{"schema":1,"models":[]}`)
+	command(t, root, []string{"run", "--depth", "ci"}, 2, "", "run: name one or more models or use --all\n")
+}
+
+func TestRunAllOnEmptyManifest(t *testing.T) {
+	root := runRepo(t, `{"schema":1,"models":[]}`)
+	command(t, root, []string{"run", "--all", "--depth", "ci"}, 0, "## Formal models\n\nNo models selected.\n", "")
+}
+
+func TestRunRejectsGroupWritableQuintTools(t *testing.T) {
+	root := runRepo(t, lockCatalog)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MODELS_TOOLS_DIR", dir)
+	detail := fmt.Sprintf("tools directory %q must be a directory you own and not writable by group or others", dir)
+	want := "NORESULT lock tools: " + detail + " [backend=ci-tools manifest; bounds=none; seed=none; completed=no]\n" +
+		"## Formal models\n\n- `lock` (tools): **NORESULT** — " + detail + "\n- `lock` / `mutex`: not decided by this run.\n"
+	command(t, root, []string{"run", "lock", "--depth", "ci", "--stage", "typecheck"}, 1, want, "")
+}
+
+func TestRunExitBecomesProcessStatus(t *testing.T) {
+	const helper = "MODELS_TEST_RUN_MAIN"
+	if os.Getenv(helper) == "1" {
+		os.Args = []string{"models", "run", "lock", "--depth", "ci", "--stage", "simulate"}
+		main()
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRunExitBecomesProcessStatus$")
+	cmd.Dir = runRepo(t, lockCatalog)
+	cmd.Env = append(os.Environ(), helper+"=1", "MODELS_TOOLS_DIR="+t.TempDir())
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 3 || !strings.Contains(stdout.String(), "NOTRUN lock mutex simulate: search stage is not available") || stderr.Len() != 0 {
+		t.Fatalf("process = %v, %v; stdout %q, stderr %q", cmd.ProcessState, err, &stdout, &stderr)
 	}
 }

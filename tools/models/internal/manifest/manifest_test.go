@@ -228,6 +228,18 @@ func TestGoSeedMustFitUint64(t *testing.T) {
 	}
 }
 
+func TestModelsExposeDecimalSeedsForBothDepths(t *testing.T) {
+	f := newFixture(t)
+	f.depth("ci")["seeds"] = []string{"0x51a7", "00020", "0O17", "0B101"}
+	model := f.load().Models()[0]
+	if got, want := model.Depths["ci"].Seeds, []string{"20903", "20", "15", "5"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("ci seeds = %v, want %v", got, want)
+	}
+	if deep, ok := model.Depths["deep"]; !ok || len(deep.Seeds) != 0 {
+		t.Fatalf("deep seeds = %v, depth present = %t", deep.Seeds, ok)
+	}
+}
+
 func TestDeepSimulateRefusesFixedSeed(t *testing.T) {
 	f := newFixture(t)
 	f.depth("deep")["simulate"].(fields)["seed"] = "0x51a7"

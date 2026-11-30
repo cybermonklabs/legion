@@ -11,6 +11,21 @@ import (
 )
 
 var searchStages = []string{"simulate", "exhaustive"}
+
+// SeedPattern is the syntax accepted for nonnegative integer seed strings.
+const SeedPattern = `[0-9]+|0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+`
+
+func IsSeed(s string) bool { return seedPattern.matches(s) }
+
+// ParseSeed converts a seed matching SeedPattern to a Go test's uint64 seed.
+func ParseSeed(seed string) (uint64, error) {
+	base := 10
+	if len(seed) > 2 && seed[0] == '0' && strings.ContainsRune("xXbBoO", rune(seed[1])) {
+		base = 0
+	}
+	return strconv.ParseUint(seed, base, 64)
+}
+
 var tlcKinds = []string{"hold", "violate", "temporal", "witness", "fault"}
 var heapPattern = fullMatch(`[1-9][0-9]*[kKmMgG]`)
 
@@ -196,12 +211,7 @@ func (v validator) depthSettings(d object, name, field string) error {
 			if !seedPattern.matches(s) {
 				return v.error(key, "expected a nonnegative integer string")
 			}
-			seed := s.(string)
-			base := 10
-			if len(seed) > 2 && seed[0] == '0' && strings.ContainsRune("xXbBoO", rune(seed[1])) {
-				base = 0
-			}
-			if _, err := strconv.ParseUint(seed, base, 64); err != nil {
+			if _, err := ParseSeed(s.(string)); err != nil {
 				return v.error(key, "must fit in an unsigned 64-bit integer")
 			}
 		}

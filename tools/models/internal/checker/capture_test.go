@@ -1,0 +1,119 @@
+package checker
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func TestCaptureMeasuresStartedProcesses(t *testing.T) {
+	dir := t.TempDir()
+	out := Capture(t.Context(), Command{Args: []string{"sh", "-c", "printf 'checked\\n'"}, Dir: dir})
+	if out.Text != "checked\n" || out.Elapsed == nil || *out.Elapsed <= 0 || out.Incomplete() {
+		t.Fatalf("capture: %+v", out)
+	}
+	out = Capture(t.Context(), Command{Args: []string{filepath.Join(dir, "not-a-checker")}, Dir: dir})
+	if !out.Incomplete() || out.Elapsed != nil {
+		t.Fatalf("missing checker: %+v", out)
+	}
+}
+
+func TestCaptureStderrAndUTF8(t *testing.T) {
+	for _, tc := range []struct {
+		name, script, stdout, stderr, problem string
+		split                                 bool
+	}{
+		{"combined", "printf a; printf b >&2", "ab", "", "", false},
+		{"split", "printf a; printf b >&2", "a", "b", "", true},
+		{"invalid stdout", `printf '\377'`, "", "", "checker output is not UTF-8", false},
+		{"invalid stderr", `printf valid; printf '\377' >&2`, "", "", "checker output is not UTF-8", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := Capture(t.Context(), Command{Args: []string{"sh", "-c", tc.script}, SplitStderr: tc.split})
+			if out.Text != tc.stdout || out.Stderr != tc.stderr || out.Problem != tc.problem || out.Elapsed == nil || out.Code != 0 {
+				t.Fatalf("capture: %+v", out)
+			}
+		})
+	}
+}
+
+func TestLinesNormalizesLineEndings(t *testing.T) {
+	got := slices.Collect(Lines("first\r\nsecond\r\n\rthird\nlast\n"))
+	want := []string{"first", "second", "", "third", "last"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("lines = %q, want %q", got, want)
+	}
+}
+
+func TestCaptureTimeout(t *testing.T) {
+	out := Capture(t.Context(), Command{Args: []string{"sh", "-c", "exec sleep 30"}, Timeout: 20 * time.Millisecond})
+	if out.Problem != "timed out after 0.02s" || out.Elapsed == nil || !out.Incomplete() {
+		t.Fatalf("timeout: %+v", out)
+	}
+}
+
+func TestCaptureCancellationStopsLiveProcessGroup(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	dir := t.TempDir()
+	ready := filepath.Join(dir, "ready")
+	result := make(chan Output, 1)
+	go func() {
+		result <- Capture(ctx, Command{Args: []string{"sh", "-c", `sleep 30 & printf '%s\n' "$!" > ready; wait`}, Dir: dir, Timeout: 10 * time.Second})
+	}()
+	pid := 0
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for pid == 0 {
+		select {
+		case out := <-result:
+			t.Fatalf("checker ended before cancellation: %+v", out)
+		case <-deadline.C:
+			t.Fatal("checker did not announce its child")
+		case <-tick.C:
+			data, _ := os.ReadFile(ready)
+			pid, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+		}
+	}
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	cancel()
+	select {
+	case out := <-result:
+		if out.Problem != "interrupted" || out.Elapsed == nil {
+			t.Fatalf("cancellation: %+v", out)
+		}
+	case <-deadline.C:
+		t.Fatal("checker did not stop")
+	}
+	// A killed descendant can remain a zombie until its new parent waits for it.
+	for {
+		stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+		_, state, _ := strings.Cut(string(stat), ") ")
+		if os.IsNotExist(err) || strings.HasPrefix(state, "Z ") {
+			break
+		}
+		select {
+		case <-deadline.C:
+			t.Fatalf("checker child %d survived: %s (%v)", pid, stat, err)
+		case <-tick.C:
+		}
+	}
+}
+
+func TestCaptureDoesNotWaitOnOpenDescendantDescriptors(t *testing.T) {
+	out := Capture(t.Context(), Command{Args: []string{"sh", "-c", `sleep 30 & printf '%s\n' "$!"`}, Timeout: 2 * time.Second})
+	if pid, err := strconv.Atoi(strings.TrimSpace(out.Text)); err == nil {
+		defer syscall.Kill(pid, syscall.SIGKILL)
+	}
+	if out.Incomplete() || out.Elapsed == nil || *out.Elapsed > 2*time.Second {
+		t.Fatalf("capture waited on a descendant: %+v", out)
+	}
+}

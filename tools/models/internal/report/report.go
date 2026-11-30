@@ -1,0 +1,300 @@
+// Package report renders a model run as verdict lines, Go test events, and a Markdown summary.
+package report
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/sjawhar/legion/tools/models/internal/selection"
+	"github.com/sjawhar/legion/tools/models/internal/verdict"
+)
+
+const Pipeline = "pipeline schema 1"
+
+type Row struct {
+	Model, Property, Stage string
+	Verdict                verdict.Verdict
+	Backend, Bounds, Seed  string
+	Elapsed                *time.Duration
+}
+
+func (r Row) Line() string {
+	subject := r.Model
+	if r.Property != "" {
+		subject += " " + r.Property
+	}
+	completed := "no"
+	if r.Verdict.Status == verdict.Pass || r.Verdict.Status == verdict.Fail || r.Verdict.Searched {
+		completed = "yes"
+	}
+	timing := ""
+	if r.Elapsed != nil {
+		timing = fmt.Sprintf("; time=%.1fs", r.Elapsed.Seconds())
+	}
+	bounds, seed := r.Bounds, r.Seed
+	if bounds == "" {
+		bounds = "none"
+	}
+	if seed == "" {
+		seed = "none"
+	}
+	return fmt.Sprintf("%s %s %s: %s [backend=%s; bounds=%s; seed=%s; completed=%s%s]", r.Verdict.Status, subject, r.Stage, r.Verdict.Detail, r.Backend, bounds, seed, completed, timing)
+}
+
+type Timing struct {
+	Label   string
+	Elapsed time.Duration
+}
+
+type Run struct {
+	Models   []selection.Model
+	Rows     []Row
+	Timings  map[string][]Timing
+	GoEvents []string
+}
+
+func (r *Run) Record(stdout io.Writer, row Row) {
+	fmt.Fprintln(stdout, row.Line())
+	if row.Verdict.Trace != "" && (len(r.Rows) == 0 || r.Rows[len(r.Rows)-1].Model != row.Model || r.Rows[len(r.Rows)-1].Verdict.Trace != row.Verdict.Trace) {
+		fmt.Fprintln(stdout, strings.TrimRightFunc(row.Verdict.Trace, unicode.IsSpace))
+	}
+	r.Rows = append(r.Rows, row)
+}
+
+func (r *Run) Time(model, stage, bounds string, elapsed *time.Duration) {
+	if elapsed == nil {
+		return
+	}
+	if bounds != "" {
+		stage += " (" + bounds + ")"
+	}
+	if r.Timings == nil {
+		r.Timings = map[string][]Timing{}
+	}
+	r.Timings[model] = append(r.Timings[model], Timing{stage, *elapsed})
+}
+
+func DecidingStages(p manifest.Property) []string {
+	switch {
+	case p.GoTest != "":
+		return []string{"go-tests", "fuzz"}
+	case p.Theorem != "":
+		return []string{"axioms"}
+	case p.Temporal:
+		return []string{"exhaustive"}
+	default:
+		return []string{"simulate", "exhaustive"}
+	}
+}
+
+func decided(rows []Row, prop manifest.Property) bool {
+	stages := DecidingStages(prop)
+	return slices.ContainsFunc(rows, func(row Row) bool {
+		return row.Verdict.Status == verdict.Fail || (row.Verdict.Status == verdict.Pass && slices.Contains(stages, row.Stage))
+	})
+}
+
+func (r Run) ExitCode() int {
+	status := 0
+	for _, row := range r.Rows {
+		switch row.Verdict.Status {
+		case verdict.NoResult, verdict.Fail:
+			return 1
+		case verdict.NotRun:
+			status = 3
+		}
+	}
+	return status
+}
+
+type subject struct{ model, property string }
+
+func (r Run) group() map[subject][]Row {
+	grouped := map[subject][]Row{}
+	for _, row := range r.Rows {
+		key := subject{row.Model, row.Property}
+		grouped[key] = append(grouped[key], row)
+	}
+	return grouped
+}
+
+type event struct {
+	Package, Action string
+	Test            string   `json:",omitempty"`
+	OutputType      string   `json:",omitempty"`
+	Output          string   `json:",omitempty"`
+	Elapsed         *float64 `json:",omitempty"`
+}
+
+func (e event) output(text string, frame bool) event {
+	e.Action, e.Output = "output", text
+	if frame {
+		e.OutputType = "frame"
+	}
+	return e
+}
+
+func (e event) end(action, seconds string) event {
+	elapsed, _ := strconv.ParseFloat(seconds, 64)
+	e.Action, e.Elapsed = action, &elapsed
+	return e
+}
+
+func (r Run) events(yield func(event) bool) {
+	grouped := r.group()
+	rows := func(base event, rs []Row) bool {
+		for _, row := range rs {
+			if !yield(base.output(row.Line()+"\n", false)) || (row.Verdict.Trace != "" && !yield(base.output(row.Verdict.Trace, false))) {
+				return false
+			}
+		}
+		return true
+	}
+	for _, model := range r.Models {
+		pkg := event{Package: "models:" + model.ID, Action: "start"}
+		modelRows := grouped[subject{model: model.ID}]
+		if !yield(pkg) || !rows(pkg, modelRows) {
+			return
+		}
+		bad := slices.ContainsFunc(modelRows, func(row Row) bool { return row.Verdict.Status != verdict.Pass })
+		for _, prop := range model.Properties {
+			test := event{Package: pkg.Package, Test: prop.Name, Action: "run"}
+			testRows := grouped[subject{model.ID, prop.Name}]
+			if !yield(test) || !yield(test.output("=== RUN   "+prop.Name+"\n", true)) || !rows(test, testRows) {
+				return
+			}
+			allPass, failed := true, false
+			var elapsed time.Duration
+			for _, row := range testRows {
+				allPass = allPass && row.Verdict.Status == verdict.Pass
+				failed = failed || row.Verdict.Status == verdict.Fail
+				if row.Elapsed != nil {
+					elapsed += *row.Elapsed
+				}
+			}
+			bad = bad || !allPass
+			action := "pass"
+			if failed {
+				action = "fail"
+			} else if !allPass || !decided(testRows, prop) {
+				continue
+			}
+			seconds := fmt.Sprintf("%.2f", elapsed.Seconds())
+			frame := fmt.Sprintf("--- %s: %s (%ss)\n", strings.ToUpper(action), prop.Name, seconds)
+			if !yield(test.output(frame, true)) || !yield(test.end(action, seconds)) {
+				return
+			}
+		}
+		label, action := "ok  ", "pass"
+		if bad {
+			label, action = "FAIL", "fail"
+		}
+		seconds := fmt.Sprintf("%.3f", r.total(model.ID).Seconds())
+		if !yield(pkg.output(fmt.Sprintf("%s\t%s\t%ss\n", label, pkg.Package, seconds), bad)) || !yield(pkg.end(action, seconds)) {
+			return
+		}
+	}
+}
+
+func (r Run) Write(path string) (err error) {
+	file, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if closeErr := file.Close(); err == nil {
+			err = closeErr
+		}
+	}()
+	buf := bufio.NewWriter(file)
+	encoder := json.NewEncoder(buf)
+	encoder.SetEscapeHTML(false)
+	for e := range r.events {
+		if err := encoder.Encode(e); err != nil {
+			return err
+		}
+	}
+	for _, e := range r.GoEvents {
+		if _, err := fmt.Fprintln(buf, e); err != nil {
+			return err
+		}
+	}
+	return buf.Flush()
+}
+
+func (r Run) total(model string) time.Duration {
+	var total time.Duration
+	for _, check := range r.Timings[model] {
+		total += check.Elapsed
+	}
+	return total
+}
+
+func (r Run) Summary() string {
+	var out strings.Builder
+	out.WriteString("## Formal models\n\n")
+	props := map[subject]string{}
+	for _, model := range r.Models {
+		if checks := r.Timings[model.ID]; len(checks) > 0 {
+			fmt.Fprintf(&out, "- `%s`: %.1fs total checker time.\n", model.ID, r.total(model.ID).Seconds())
+			for _, check := range checks {
+				fmt.Fprintf(&out, "  - %s: %.1fs\n", check.Label, check.Elapsed.Seconds())
+			}
+		}
+		for _, prop := range model.Properties {
+			name := "`" + prop.Name + "`"
+			if prop.Kind == "witness" {
+				name = "witness " + name
+			}
+			props[subject{model.ID, prop.Name}] = name
+		}
+	}
+	allPass := true
+	for _, row := range r.Rows {
+		if row.Verdict.Status == verdict.Pass {
+			continue
+		}
+		allPass = false
+		name := "`" + row.Model + "`"
+		if row.Property != "" {
+			name += " / " + props[subject{row.Model, row.Property}]
+		}
+		fmt.Fprintf(&out, "- %s (%s): **%s** — %s\n", name, row.Stage, row.Verdict.Status, row.Verdict.Detail)
+	}
+	grouped := r.group()
+	for _, model := range r.Models {
+		for _, prop := range model.Properties {
+			key := subject{model.ID, prop.Name}
+			if !decided(grouped[key], prop) {
+				allPass = false
+				fmt.Fprintf(&out, "- `%s` / %s: not decided by this run.\n", model.ID, props[key])
+			}
+		}
+	}
+	if len(r.Models) == 0 {
+		out.WriteString("No models selected.\n")
+	} else if allPass {
+		out.WriteString("All selected checks passed.\n")
+	}
+	return out.String()
+}
+
+func (r Run) WriteSummary(stdout io.Writer, path string) error {
+	summary := r.Summary()
+	if _, err := io.WriteString(stdout, summary); err != nil {
+		return err
+	}
+	if path == "" {
+		return nil
+	}
+	return os.WriteFile(path, []byte(summary), 0o666)
+}

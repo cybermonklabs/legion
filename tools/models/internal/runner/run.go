@@ -1,0 +1,289 @@
+// Package runner executes the selected model checks in temporary trees.
+package runner
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/legion/tools/models/internal/checker"
+	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/sjawhar/legion/tools/models/internal/modeltools"
+	"github.com/sjawhar/legion/tools/models/internal/report"
+	"github.com/sjawhar/legion/tools/models/internal/selection"
+	"github.com/sjawhar/legion/tools/models/internal/verdict"
+)
+
+type Options struct{ Depth, Report, Summary string }
+
+type Runner struct {
+	Root           string
+	Stdout, Stderr io.Writer
+	Capture        checker.Run
+	Packages       selection.ListPackages
+	Tools          func(context.Context, string, bool, io.Writer) (map[string]string, error)
+	InstallLake    func(context.Context, checker.Env) error
+}
+
+func (r Runner) Run(ctx context.Context, models []selection.Model, options Options) (int, error) {
+	if r.Capture == nil {
+		r.Capture = checker.Capture
+	}
+	if r.Packages == nil {
+		r.Packages = (&selection.Packages{Root: r.Root, Run: r.Capture}).List
+	}
+	if r.Tools == nil {
+		r.Tools = modeltools.Tools
+	}
+	if r.InstallLake == nil {
+		r.InstallLake = r.installLake
+	}
+	s := session{Runner: r, options: options, results: report.Run{Models: models}}
+	if len(models) != 0 {
+		work, err := os.MkdirTemp("", "legion-models-")
+		if err != nil {
+			return 1, err
+		}
+		defer os.RemoveAll(work)
+		s.work = work
+		s.env = checker.Environment()
+		s.env["NO_COLOR"], s.env["FORCE_COLOR"] = "1", "0"
+		var toolsErr error
+		if slices.ContainsFunc(models, func(m selection.Model) bool { return m.Kind == "quint" }) {
+			var settings map[string]string
+			settings, toolsErr = s.Tools(ctx, s.Root, false, s.Stderr)
+			if toolsErr == nil {
+				maps.Copy(s.env, settings)
+				s.env.PrependPath(filepath.Dir(s.env["QUINT"]))
+			}
+		}
+		for i, model := range models {
+			if ctx.Err() != nil {
+				for _, skipped := range models[i:] {
+					s.record(report.Row{Model: skipped.ID, Stage: "selection", Verdict: noResult("interrupted"), Backend: report.Pipeline})
+				}
+				break
+			}
+			s.model(ctx, model, toolsErr)
+		}
+	}
+	if options.Report != "" {
+		if err := s.results.Write(options.Report); err != nil {
+			return 1, err
+		}
+	}
+	if err := s.results.WriteSummary(r.Stdout, options.Summary); err != nil {
+		return 1, err
+	}
+	return s.results.ExitCode(), nil
+}
+
+type session struct {
+	Runner
+	work    string
+	env     checker.Env
+	options Options
+	results report.Run
+}
+
+func (s *session) record(row report.Row) {
+	s.results.Record(s.Stdout, row)
+}
+
+func noResult(detail string) verdict.Verdict {
+	return verdict.Verdict{Status: verdict.NoResult, Detail: detail}
+}
+
+func (s *session) model(ctx context.Context, model selection.Model, toolsErr error) {
+	start := len(s.results.Rows)
+	m, stages := model.Model, model.Stages
+	depth := m.Depths[s.options.Depth]
+	goSelected := slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.GoTest != "" })
+	goTests := goSelected && slices.Contains(stages, "go-tests")
+	fuzz := ""
+	if m.Kind == "lean" && goSelected && slices.Contains(stages, "fuzz") {
+		fuzz = depth.Fuzz
+	}
+	if m.Kind == "quint" && toolsErr != nil {
+		s.record(report.Row{Model: m.ID, Stage: "tools", Verdict: noResult(manifest.OneLine(toolsErr.Error())), Backend: "ci-tools manifest"})
+	} else if err := s.runChecks(ctx, model, depth, goTests, fuzz); err != nil {
+		s.record(report.Row{Model: m.ID, Stage: "setup", Verdict: noResult(manifest.OneLine(err.Error())), Backend: report.Pipeline})
+	}
+	if len(s.results.Rows) == start {
+		s.record(report.Row{Model: m.ID, Stage: "selection", Verdict: noResult("no selected check ran at this depth"), Backend: report.Pipeline})
+	}
+	s.recordMissing(model, start, fuzz)
+}
+
+func (s *session) runChecks(ctx context.Context, model selection.Model, depth manifest.Depth, goTests bool, fuzz string) error {
+	m, stages := model.Model, model.Stages
+	var exe string
+	if m.Kind == "quint" {
+		if err := s.quintStatic(ctx, model, depth); err != nil {
+			return err
+		}
+		// Search stages are recorded as NOTRUN, so they never count as a proof.
+		for _, prop := range m.Properties {
+			for _, stage := range report.DecidingStages(prop) {
+				present := stage == "simulate" && (depth.Simulate != nil || s.options.Depth == "sim") || stage == "exhaustive" && depth.Exhaustive != nil
+				if present && slices.Contains(stages, stage) {
+					s.record(report.Row{Model: m.ID, Property: prop.Name, Stage: stage, Verdict: verdict.Verdict{Status: verdict.NotRun, Detail: "search stage is not available"}, Backend: report.Pipeline})
+				}
+			}
+		}
+	} else {
+		axioms := slices.Contains(stages, "axioms") && slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.Theorem != "" })
+		if slices.Contains(stages, "build") || axioms || goTests || slices.ContainsFunc(m.GoTests, func(test manifest.GoTest) bool {
+			return fuzzApplies(test, fuzz) && slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.GoTest == test.Name })
+		}) {
+			tree, err := s.tree(ctx, m, treeOptions{lean: true, axioms: axioms})
+			if err != nil {
+				return err
+			}
+			defer os.RemoveAll(tree)
+			exe, err = s.lean(ctx, model, tree, axioms)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	if goTests {
+		if err := s.goTests(ctx, m, exe, depth, false); err != nil {
+			return err
+		}
+	}
+	if fuzz != "" {
+		if err := s.goTests(ctx, m, exe, depth, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *session) recordMissing(model selection.Model, start int, fuzz string) {
+	m, stages := model.Model, model.Stages
+	ran := map[[2]string]bool{}
+	for _, row := range s.results.Rows[start:] {
+		ran[[2]string{row.Property, row.Stage}] = true
+	}
+	for _, p := range m.Properties {
+		deciding := report.DecidingStages(p)
+		if deciding[len(deciding)-1] == "exhaustive" && (ran[[2]string{p.Name, "simulate"}] || ran[[2]string{p.Name, "exhaustive"}]) {
+			continue
+		}
+		for _, stage := range deciding {
+			if stage == "fuzz" && !slices.ContainsFunc(m.GoTests, func(t manifest.GoTest) bool { return t.Name == p.GoTest && fuzzApplies(t, fuzz) }) {
+				continue
+			}
+			if slices.Contains(stages, stage) && !ran[[2]string{p.Name, stage}] {
+				s.record(report.Row{Model: m.ID, Property: p.Name, Stage: stage, Verdict: noResult("selected check did not produce a result"), Backend: report.Pipeline})
+			}
+		}
+	}
+}
+
+func (r Runner) installLake(ctx context.Context, env checker.Env) error {
+	if _, err := env.LookPath("lake"); err == nil {
+		return nil
+	}
+	home := env["ELAN_HOME"]
+	if home == "" {
+		dir, err := modeltools.ToolsDir(r.Root)
+		if err != nil {
+			return err
+		}
+		home = filepath.Join(dir, "elan")
+	}
+	home, err := filepath.Abs(home)
+	if err != nil {
+		return err
+	}
+	if real, err := filepath.EvalSymlinks(home); err == nil {
+		home = real
+	}
+	bin := filepath.Join(home, "bin")
+	lake := filepath.Join(bin, "lake")
+	if !manifest.RegularFile(lake) {
+		out := r.Capture(ctx, checker.Command{Args: []string{"bash", filepath.Join(r.Root, ".github/actions/install-elan/install.sh"), home}, Dir: r.Root, Env: env, Timeout: 30 * time.Minute})
+		fmt.Fprint(r.Stderr, out.Text)
+		if out.Problem != "" {
+			return fmt.Errorf("%s", out.Problem)
+		}
+		if out.Incomplete() || out.Code != 0 || !manifest.RegularFile(lake) {
+			return fmt.Errorf("installation of elan did not provide lake")
+		}
+	}
+	env["ELAN_HOME"] = home
+	env.PrependPath(bin)
+	return nil
+}
+
+func (s *session) lean(ctx context.Context, model selection.Model, tree string, axioms bool) (string, error) {
+	m := model.Model
+	dir := filepath.Join(tree, m.Dir)
+	toolchain, err := manifest.ReadSource(filepath.Join(dir, "lean-toolchain"))
+	if err != nil {
+		return "", err
+	}
+	backend := "Lean " + strings.TrimSpace(string(toolchain))
+	env := maps.Clone(s.env)
+	var out checker.Output
+	if err := s.InstallLake(ctx, env); err != nil {
+		out = checker.Output{Code: -1, Problem: err.Error()}
+	} else {
+		out = s.Capture(ctx, checker.Command{Args: []string{"lake", "build"}, Dir: dir, Env: env, Timeout: 30 * time.Minute})
+	}
+	baseline, err := verdict.LeanBuild(out, m.Lean.Proofs, dir)
+	if err != nil {
+		return "", err
+	}
+	exe := filepath.Join(dir, ".lake", "build", "bin", m.Lean.Exe)
+	if info, err := os.Stat(exe); baseline.Status == verdict.Pass && (err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0) {
+		baseline.Status, baseline.Detail = verdict.NoResult, "lake build did not make an executable "+m.Lean.Exe
+	}
+	s.results.Time(m.ID, "build", "", out.Elapsed)
+	if slices.Contains(model.Stages, "build") {
+		recorded := false
+		for _, prop := range m.Properties {
+			if prop.Theorem == "" {
+				continue
+			}
+			v, err := verdict.TheoremBuild(out, baseline, m.Lean.Proofs, dir, prop.Theorem)
+			if err != nil {
+				return "", err
+			}
+			s.record(report.Row{Model: m.ID, Property: prop.Name, Stage: "build", Verdict: v, Backend: backend, Elapsed: out.Elapsed})
+			recorded = true
+		}
+		if !recorded {
+			s.record(report.Row{Model: m.ID, Stage: "build", Verdict: baseline, Backend: backend, Elapsed: out.Elapsed})
+		}
+	}
+	if axioms {
+		var check checker.Output
+		if baseline.Status == verdict.Pass {
+			check = s.Capture(ctx, checker.Command{Args: []string{"bash", filepath.Join(tree, m.Lean.AxiomsScript), dir}, Dir: dir, Env: env, SplitStderr: true})
+			s.results.Time(m.ID, "axioms", "", check.Elapsed)
+		}
+		for _, prop := range m.Properties {
+			if prop.Theorem == "" {
+				continue
+			}
+			v := noResult("Lean build did not pass")
+			if baseline.Status == verdict.Pass {
+				v = verdict.Axioms(check, prop.Theorem)
+			}
+			s.record(report.Row{Model: m.ID, Property: prop.Name, Stage: "axioms", Verdict: v, Backend: backend, Elapsed: check.Elapsed})
+		}
+	}
+	if baseline.Status != verdict.Pass {
+		return "", nil
+	}
+	return exe, nil
+}
