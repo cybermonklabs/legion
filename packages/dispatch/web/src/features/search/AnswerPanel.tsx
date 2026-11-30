@@ -142,9 +142,10 @@ export function AnswerPanel({
   /** Submits the words in the box as a run in the panel; undefined where the card offers none,
    *  as the bar passes it for a `stale` answer. */
   readonly onOpenInPanel: (() => void) | undefined;
-  /** Stops the answer and cancels its run, which the card offers while the answer is asked or
-   *  streams; undefined where the card offers none, as the bar passes it for a `stale` answer
-   *  and for the last answer drawn again. */
+  /** Stops the answer and cancels its run: the card's Stop. The bar passes it only while the
+   *  answer can be stopped - the answer to the words in the box, asked or streaming - and
+   *  undefined otherwise, so the card offers no Stop on an answer that has settled, on a `stale`
+   *  answer, or on the last answer drawn again. */
   readonly onStop: (() => void) | undefined;
   /** Whether `answer` answers words the person has typed past. */
   readonly stale: boolean;
@@ -152,7 +153,7 @@ export function AnswerPanel({
   const answering = !stale && !answerSettled(answer);
   // A Dispatch with no answering model says its one sentence and offers no step.
   const offered = onOpenInPanel !== undefined && answer.error !== GOING_ERROR_NO_MODEL_CONFIGURED;
-  const stoppable = onStop !== undefined && answering;
+  const stoppable = onStop !== undefined;
   return (
     <section
       aria-busy={answering}

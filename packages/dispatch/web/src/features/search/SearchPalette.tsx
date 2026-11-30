@@ -1370,16 +1370,15 @@ function PaletteDialog({
   // listed, as over the empty box, which draws the last answer again; never under Do or a filing
   // line, which act on the words rather than answer them.
   const doOrFilingOnTop = lineRows[0] !== undefined && lineRows[0].line !== "ask";
-  // The card's Stop is offered as its Open in panel is: on the answer to the words in the box,
-  // never on one typed past (`stale`), whose run the keystroke already stopped, nor on the last
-  // answer drawn again, whose run ended. The card shows it while that answer is asked or streams
-  // (`answerStoppable`), and Esc in the box presses it then.
-  const answerStop =
-    shownAnswer === undefined || stale || shownAnswer.replayed ? undefined : stopAnswer;
+  // The answer can be stopped while it is asked or streams: the answer to the words in the box,
+  // under the line Ask, never one typed past (`stale`), whose run the keystroke already stopped,
+  // nor the last answer drawn again, whose run ended. The card shows Stop then, Esc in the box
+  // presses it, and the hints say Esc Stop.
   const answerStoppable =
-    answerStop !== undefined &&
-    !doOrFilingOnTop &&
     shownAnswer !== undefined &&
+    !stale &&
+    !shownAnswer.replayed &&
+    !doOrFilingOnTop &&
     !answerSettled(shownAnswer);
   // Continue on the empty box: the newest conversation History lists, where it is from the last
   // hour, by its first question.
@@ -1889,7 +1888,7 @@ function PaletteDialog({
                   onOpenInPanel={
                     stale || shownAnswer.replayed || searchText === "" ? undefined : askRow.select
                   }
-                  onStop={answerStop}
+                  onStop={answerStoppable ? stopAnswer : undefined}
                   stale={stale}
                 />
               )}

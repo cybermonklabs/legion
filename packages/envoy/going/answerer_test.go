@@ -100,8 +100,13 @@ func (s *answerStream) names() []string {
 
 // text is the whole answer a reader saw, which a dropped link must hold no byte of.
 func (s *answerStream) text() string {
+	return textOf(s.events)
+}
+
+// textOf is the text of the text frames among events, in order.
+func textOf(events []going.Event) string {
 	var out strings.Builder
-	for _, event := range s.events {
+	for _, event := range events {
 		if data, ok := event.Data.(going.TextData); ok {
 			out.WriteString(data.Text)
 		}
@@ -123,43 +128,38 @@ func (s *answerStream) count(name string) int {
 // answer is the answer the reader is shown: the text of the frames after the stream's replace
 // frame, which voids every frame of the answer before it, or of every frame where it holds none.
 func (s *answerStream) answer() string {
-	var out strings.Builder
-	for _, event := range s.events[slices.Index(s.names(), contracts.GoingEventReplace)+1:] {
-		if data, ok := event.Data.(going.TextData); ok {
-			out.WriteString(data.Text)
-		}
-	}
-	return out.String()
+	return textOf(s.events[slices.Index(s.names(), contracts.GoingEventReplace)+1:])
 }
 
 // replaced checks that the stream holds one replace frame, after the text frames of the answer
-// the check refused and nothing else, where want is 1, and none where it is 0.
-func (s *answerStream) replaced(t *testing.T, want int) {
+// the check refused and nothing else, where want is true, and none where it is false.
+func (s *answerStream) replaced(t *testing.T, want bool) {
 	t.Helper()
 	names := s.names()
-	if got := s.count(contracts.GoingEventReplace); got != want {
-		t.Errorf("stream %v holds %d replace frames, want %d", names, got, want)
+	frames := 0
+	if want {
+		frames = 1
+	}
+	if got := s.count(contracts.GoingEventReplace); got != frames {
+		t.Errorf("stream %v holds %d replace frames, want %d", names, got, frames)
 		return
 	}
 	at := slices.Index(names, contracts.GoingEventReplace)
-	if want == 1 && (at == 0 || slices.ContainsFunc(names[:at], func(name string) bool { return name != contracts.GoingEventText })) {
+	if want && (at == 0 || slices.ContainsFunc(names[:at], func(name string) bool { return name != contracts.GoingEventText })) {
 		t.Errorf("stream %v, want the refused answer's text frames before its replace frame, and nothing else", names)
 	}
 }
 
-// streamedRefusals is how many replace frames the stream of replies sends where call askedAt
-// asks again: one where the refused reply, the one served just before that call, is an answer
+// streamedRefusal reports whether the stream of replies sends a replace frame where call askedAt
+// asks again: it does where the refused reply, the one served just before that call, is an answer
 // that streamed, as every answer does but one that opens with the no-answer words, which waits
-// for its reply to be accepted; none where that answer waited, or where no call asks again.
-func streamedRefusals(replies []goingtest.Reply, askedAt int) int {
+// for its reply to be accepted; it does not where that answer waited, or where no call asks again.
+func streamedRefusal(replies []goingtest.Reply, askedAt int) bool {
 	if askedAt < 1 {
-		return 0
+		return false
 	}
 	refused := replies[askedAt-1].Final
-	if refused == nil || strings.HasPrefix(strings.TrimSpace(refused.Answer), "Dispatch holds no answer") {
-		return 0
-	}
-	return 1
+	return refused != nil && !strings.HasPrefix(strings.TrimSpace(refused.Answer), "Dispatch holds no answer")
 }
 
 // first is the first event of that name, and fails the test when the stream holds none.
@@ -639,7 +639,7 @@ func TestTheShortAnswerIsCheckedAgainstTheReadThatFillsItsBlock(t *testing.T) {
 			// A refused answer that streamed is voided by one replace frame, and the reader is
 			// shown the reply the run accepted alone after it. The text frames escape every
 			// punctuation byte, the full stop among them.
-			stream.replaced(t, streamedRefusals(c.replies, c.askedAt))
+			stream.replaced(t, streamedRefusal(c.replies, c.askedAt))
 			if got, want := stream.answer(), strings.ReplaceAll(c.answer, ".", `\.`); got != want {
 				t.Errorf("the reader was shown %q as the answer, want the reply the run accepted alone, %q", got, want)
 			}
@@ -689,7 +689,7 @@ func TestTheShortAnswerBesideAChartItsReadCannotFillGivesTheCounts(t *testing.T)
 	if got := model.Calls(); got != 3 {
 		t.Fatalf("model served %d calls, want 3: words that give none of the counts the read holds are asked for again, also beside a chart that names a table the read does not hold", got)
 	}
-	stream.replaced(t, 1)
+	stream.replaced(t, true)
 	// The text frames escape every punctuation byte, the full stop among them.
 	if got, want := stream.answer(), strings.ReplaceAll(counts, ".", `\.`); got != want {
 		t.Errorf("the reader was shown %q as the answer, want the reply with the counts alone, %q", got, want)
@@ -1052,7 +1052,7 @@ func TestTheShortAnswerToAChartQuestionEndsWithCountsFromAReadOrItsChart(t *test
 			// A refused reply's answer streamed, so one replace frame voids it, and the reader is
 			// shown the reply the run accepted alone after it. The text frames escape every
 			// punctuation byte, the full stop among them.
-			stream.replaced(t, streamedRefusals(c.replies, c.askedAt))
+			stream.replaced(t, streamedRefusal(c.replies, c.askedAt))
 			if got, want := stream.answer(), cmp.Or(c.shown, strings.ReplaceAll(c.answer, ".", `\.`)); got != want {
 				t.Errorf("the reader was shown %q as the answer, want the reply the run accepted alone, %q", got, want)
 			}
@@ -1127,17 +1127,8 @@ func TestTheShortAnswerReplacesAStreamedAnswerTheCheckRefused(t *testing.T) {
 				t.Errorf("the call asked again ends with the %s message %q, want the refusal that names read_roster", last.Role, last.Content)
 			}
 			names := stream.names()
-			want := 0
-			if c.replaced {
-				want = 1
-			}
-			if got := stream.count(contracts.GoingEventReplace); got != want {
-				t.Fatalf("stream %v holds %d replace frames, want %d", names, got, want)
-			}
+			stream.replaced(t, c.replaced)
 			at := slices.Index(names, contracts.GoingEventReplace)
-			if c.replaced && (at == 0 || slices.ContainsFunc(names[:at], func(name string) bool { return name != contracts.GoingEventText })) {
-				t.Errorf("stream %v, want the refused answer's text frames before its replace frame, and nothing else", names)
-			}
 			// After the replace frame, or from the first frame where there is none: the answer's
 			// text frames, then the end.
 			after := stream.events[at+1:]
@@ -1327,13 +1318,7 @@ func TestTheShortAnswerOfNoAnswerBeforeAnyReadIsAskedToRead(t *testing.T) {
 			// After the replace frame, or from the first frame where there is none, the reader is
 			// shown the answer the run accepted alone. The text frames escape every punctuation
 			// byte, the full stop among them.
-			var shown strings.Builder
-			for _, event := range stream.events[slices.Index(names, contracts.GoingEventReplace)+1:] {
-				if data, ok := event.Data.(going.TextData); ok {
-					shown.WriteString(data.Text)
-				}
-			}
-			if got, want := shown.String(), strings.ReplaceAll(c.answer, ".", `\.`); got != want {
+			if got, want := stream.answer(), strings.ReplaceAll(c.answer, ".", `\.`); got != want {
 				t.Errorf("the reader was shown %q, want the reply the run accepted alone, %q", got, want)
 			}
 			outcome := stream.reported(t)

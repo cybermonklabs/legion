@@ -1,4 +1,5 @@
 import { type Mock, spyOn } from "bun:test";
+import { GOING_RUN_MS } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 import { Profiler } from "react";
@@ -62,7 +63,7 @@ export function spyOnGoingBar(): GoingBarSpies {
     return {
       author: { id: "alice", kind: "user" },
       created_at: new Date().toISOString(),
-      ends_at: new Date(Date.now() + 30_000).toISOString(),
+      ends_at: new Date(Date.now() + GOING_RUN_MS).toISOString(),
       id: `run-${runs}`,
       project: input.project ?? "",
       words: input.words,

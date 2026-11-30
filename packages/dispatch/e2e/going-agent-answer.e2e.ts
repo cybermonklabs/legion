@@ -41,6 +41,7 @@ import {
   plainWords,
   runFrames,
   STATUS_CHART_SPEC,
+  seedCoreIssue,
   seedIssues,
 } from "./going-panel";
 import { expect, type Locator, type Page, test } from "./test";
@@ -98,7 +99,8 @@ import { withAlice } from "./users";
 // words in its box, and ends the run on the server, whose cancel ends the model call: the fake
 // writing model records that the call's caller left before the reply was whole. Negative control:
 // a stop that changes the card and sends no cancel (no `api.cancelGoingRequest` in
-// `useGoingAnswer`'s stop) leaves the model call running, which fails each row's server check.
+// `useGoingAnswer`'s `stopAnswer`) leaves the model call running, which fails each row's server
+// check.
 
 /** The value the chart draws for the point of `status`, whether the chart writes it as stored
  *  (`in_progress`) or in words (`In progress`). */
@@ -108,6 +110,17 @@ function chartValue(chart: Locator, status: string): Locator {
     .filter({ hasText: new RegExp(status.replaceAll("_", "[_ ]"), "i") })
     .locator("td")
     .nth(1);
+}
+
+/** Seeds project CORE with two issues set in progress and a third that keeps the status a new
+ *  issue is given, and answers that status: the counts every chart row reads are 2 and 1. */
+async function seedStatusIssues(): Promise<string> {
+  await createProject({ key: "CORE", name: "Core" });
+  for (const title of ["Grind the lens", "Silver the mirror"]) {
+    const made = await createIssue({ project: "CORE", title });
+    await patchIssue(made.key, { status: "in_progress" });
+  }
+  return (await createIssue({ project: "CORE", title: "Align the finder" })).status;
 }
 
 /** Records, in the page, each text the answer card shows from here on, in order, so a row reads
@@ -316,13 +329,7 @@ test("each number of a chart is the server's count over the read, and the number
 }) => {
   modelsLane();
   test.setTimeout(90_000);
-  await createProject({ key: "CORE", name: "Core" });
-  for (const title of ["Grind the lens", "Silver the mirror"]) {
-    const made = await createIssue({ project: "CORE", title });
-    await patchIssue(made.key, { status: "in_progress" });
-  }
-  // The third issue keeps the status a new issue is given.
-  const unstarted = (await createIssue({ project: "CORE", title: "Align the finder" })).status;
+  const unstarted = await seedStatusIssues();
   const words = "chart CORE's issues by status";
   await scriptChat({
     default: prose("A short answer while the person pauses."),
@@ -370,17 +377,12 @@ test("a chart question's card streams its answer as the model writes it, then dr
 }) => {
   modelsLane();
   test.setTimeout(90_000);
-  await createProject({ key: "CORE", name: "Core" });
-  for (const title of ["Grind the lens", "Silver the mirror"]) {
-    const made = await createIssue({ project: "CORE", title });
-    await patchIssue(made.key, { status: "in_progress" });
-  }
-  // The third issue keeps the status a new issue is given.
-  const unstarted = (await createIssue({ project: "CORE", title: "Align the finder" })).status;
+  const unstarted = await seedStatusIssues();
   const words = "chart the CORE issues by status";
-  // The answer writes no number, so the check, which holds each number beside a chart to the
-  // counts the run's reads returned, passes it.
-  const answer = "Most of the CORE issues are in progress and the rest wait to be started";
+  // Beside a chart, the check holds the answer to give a count the read returned, and every whole
+  // number it writes to a count or a total a read returned: 2 and 1 are the counts of the two
+  // statuses the read of CORE's progress returns.
+  const answer = "2 CORE issues are in progress and 1 waits to be started.";
   await scriptChat({
     replies: [
       {
@@ -400,11 +402,13 @@ test("a chart question's card streams its answer as the model writes it, then dr
     await openBarOver(page, "/projects/CORE/issues");
     await recordCardTexts(page);
     await askAndWait(page, words);
-    // The card showed the answer's first words before its later ones: it streamed, and was not
-    // held whole until the reply ended.
+    // The card showed the answer's first words without its middle ones: it streamed, and was not
+    // held whole until the reply ended. A middle word, not the last: the server holds the last
+    // word until a space or the reply's end completes it, so an answer fed whole still reaches
+    // the card as everything but its last word, then that word.
     const shown = await cardTexts(page);
     expect(
-      shown.some((text) => text.includes("Most of") && !text.includes("progress")),
+      shown.some((text) => text.includes("2 CORE") && !text.includes("progress")),
       `the card showed ${JSON.stringify(shown)}`
     ).toBe(true);
     await expect(answerText(page)).toHaveText(answer);
@@ -478,8 +482,7 @@ for (const [way, stop] of STOPS) {
     browser,
   }) => {
     modelsLane();
-    await createProject({ key: "CORE", name: "Core" });
-    await createIssue({ project: "CORE", title: "Map the lunar craters" });
+    await seedCoreIssue("Map the lunar craters");
     const words = "where are the lunar craters mapped";
     // 200 words, four characters a frame, a fifth of a second apart: a reply of over a minute,
     // so the card still streams when the row stops it.

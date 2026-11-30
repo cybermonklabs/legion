@@ -246,7 +246,7 @@ export interface GoingAnswerHook {
    *  box: cancels its run on Dispatch and lets its stream go, as a keystroke does, and keeps
    *  what it drew, settled as `stopped`. A replay, or an answer that has settled, has nothing to
    *  stop. */
-  readonly stop: () => void;
+  readonly stopAnswer: () => void;
   /** Drops the answer to the words in the box, under a line on top that acts on the words
    *  rather than answers them (Do, or a File line): stops its run as a keystroke does, lets the
    *  answer go, so the next words keep nothing of it, and forgets its run where it is the last
@@ -259,10 +259,10 @@ export interface GoingAnswerHook {
  * before it searches by meaning (`MEANING_PAUSE_MS`), never on a keystroke, so a person typing
  * without stopping costs no model call; the bar has one run out at most, and the next keystroke,
  * closing the bar, a line on top that acts on the words (`drop`) and the person's own stop
- * (`stop`) each cancel it (`POST /api/v1/going/requests/{id}/cancel`), so a run the person typed
- * past or stopped stops spending and no frame of it reaches the panel after the keystroke or the
- * stop. A question goes with the chip's `context`, and is asked only where `enabled` says this
- * Dispatch answers at all.
+ * (`stopAnswer`) each cancel it (`POST /api/v1/going/requests/{id}/cancel`), so a run the person
+ * typed past or stopped stops spending and no frame of it reaches the panel after the keystroke
+ * or the stop. A question goes with the chip's `context`, and is asked only where `enabled` says
+ * this Dispatch answers at all.
  *
  * What the panel drew of the run typed past stays, as it stood at the keystroke, as the `earlier`
  * answer, until the answer to the words in the box has words of its own, or finds none, or
@@ -274,7 +274,7 @@ export interface GoingAnswerHook {
  * still serves it.
  *
  * Answers the run of the words in the box, the replay while the box is empty, or undefined, the
- * earlier answer, `stop` and `drop`.
+ * earlier answer, `stopAnswer` and `drop`.
  */
 export function useGoingAnswer({
   context,
@@ -504,6 +504,6 @@ export function useGoingAnswer({
     answer: current,
     drop,
     earlier: current !== undefined && answerArrived(current) ? undefined : keeping.answer,
-    stop: stopAnswer,
+    stopAnswer,
   };
 }

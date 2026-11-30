@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -783,25 +784,31 @@ func (s *server) cancelGoingRequest(w http.ResponseWriter, r *http.Request) {
 }
 
 // endGoingRunsAtShutdown ends every short answer this process is answering as the server shuts
-// down (waitBackground), so that none holds the shutdown for the rest of its window. Each run is
-// ended with the error frame contracts.GoingErrorServerRestarted, stored by the terminal write
-// every other ending makes (endGoingRun), and then its context is cancelled, so its answer stops
-// at once and stores nothing more: goingAppendEvent stores no frame past a terminal one, and the
-// run's own ending loses to the one stored. A reader of such a run, on any pod, is written the
-// frames the run stored before it and then that error frame, which ends the stream, in place of
-// the end the answer never reached; the record is not marked cancelled, so no reader reads the
-// run as its person's cancel. The writes share goingStreamGrace; a run whose frame cannot be
-// stored in it is still cancelled, and then ends as its cancel ends it. A run that takes its
-// place after this call, from a POST the HTTP drain left running, ends itself the same way
-// (startGoingRun).
+// down (waitBackground), so that none holds the shutdown for the rest of its window. The runs are
+// ended at once, each on a goroutine of its own with a connection mark of its own
+// (store.ForConcurrentWorker), so a slow database leaves no run to wait for the writes of the
+// runs before it. Each run is ended with the error frame contracts.GoingErrorServerRestarted,
+// stored by the terminal write every other ending makes (endGoingRun), and then its context is
+// cancelled, so its answer stops at once and stores nothing more: goingAppendEvent stores no frame
+// past a terminal one, and the run's own ending loses to the one stored. A reader of such a run,
+// on any pod, is written the frames the run stored before it and then that error frame, which
+// ends the stream, in place of the end the answer never reached; the record is not marked
+// cancelled, so no reader reads the run as its person's cancel. The writes share one
+// goingStreamGrace; a run whose frame cannot be stored in it is still cancelled, and then ends as
+// its cancel ends it. A run that takes its place after this call, from a POST the HTTP drain left
+// running, ends itself the same way (startGoingRun).
 func (s *server) endGoingRunsAtShutdown() {
 	s.goingStopping.Store(true)
-	ending, done := context.WithTimeout(store.ForConcurrentWorker(context.Background()), goingStreamGrace)
+	ending, done := context.WithTimeout(context.Background(), goingStreamGrace)
 	defer done()
+	var ended sync.WaitGroup
 	s.goingCancels.Range(func(id, cancel any) bool {
-		s.endGoingRunAtShutdown(ending, id.(string), cancel.(context.CancelFunc))
+		ended.Go(func() {
+			s.endGoingRunAtShutdown(store.ForConcurrentWorker(ending), id.(string), cancel.(context.CancelFunc))
+		})
 		return true
 	})
+	ended.Wait()
 }
 
 // endGoingRunAtShutdown stores the run's SERVER_RESTARTED ending on ctx, then cancels the run.
