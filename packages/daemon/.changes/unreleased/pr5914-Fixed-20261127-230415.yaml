@@ -34,16 +34,17 @@ body: |-
     unread. Where the negotiation answers, its commits and the commits of the destination's branches
     and tags that the repository holds bound the push, and its commits alone where `git ls-remote`
     fails. Where it fails and `git ls-remote` answers, the commits of the destination's branches and
-    tags that the repository holds bound the push alone, and where it lists none of them, nothing
-    does, and the guard reads every commit of the push. The negotiation fails against an empty
-    repository, against a destination that shares no commit with a pushed tip (a new repository made
-    with a README, or an orphan branch), against one that speaks only protocol v0 or v1, and past
-    its bound. The remote-tracking refs still bound the push in two cases only: where both reads
-    fail, and for a push the guard makes neither read for (below). There a remote-tracking ref filed
-    by a push to a local path that the hook cleared still bounds the private-name rules, which then
-    do not read the commits it names: since the hook now clears such a push whatever its commits
-    hold, a later push of those commits after a `git remote set-url` to such a destination is
-    bounded by that ref.
+    tags that the repository holds bound the push alone, and where it lists none of them, no commit
+    of the reads does, and the guard reads every commit the push sends. In every case the commit
+    the destination's ref was at, where the repository holds it, bounds the push too, as it did
+    before. The negotiation fails against an empty repository, against a destination that shares
+    no commit with a pushed tip (a new repository made with a README, or an orphan branch), against
+    one that speaks only protocol v0 or v1, and past its bound. The remote-tracking refs still bound
+    the push in two cases only: where both reads fail, and for a push the guard makes neither read
+    for (below). There a remote-tracking ref filed by a push to a local path that the hook cleared
+    still bounds the private-name rules, which then do not read the commits it names: since the
+    hook now clears such a push whatever its commits hold, a later push of those commits after a
+    `git remote set-url` to such a destination is bounded by that ref.
     Where the negotiation fails, the guard fails closed: a destination whose `git ls-remote` lists
     no ref the repository holds is read as holding none of the push's commits, and a server that
     hides refs (`uploadpack.hideRefs`), a destination that moved past the repository's last fetch,

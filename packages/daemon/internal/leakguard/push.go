@@ -118,10 +118,10 @@ func PushName(remote string) string {
 // Push checks a push before it is made. The shared check runs in its pre-push shape — the update
 // lines on its standard input, the repository as its working directory — and then, where a rule is
 // named and for a destination GitHub reports public, the deployment's private-name rules read the
-// push's records: each ref name, and for each commit the destination does not already hold, the
-// author, the committer, the message, each added or renamed path, and each added line. Where no
-// rule is named, no visibility is read and no git reads a commit. Under a deployment that runs no
-// shared check (sharedCheck) the rules are the whole of it.
+// push's records: each ref name, and for each commit the push would add, as pushRecords bounds
+// them, the author, the committer, the message, each added or renamed path, and each added line.
+// Where no rule is named, no visibility is read and no git reads a commit. Under a deployment that
+// runs no shared check (sharedCheck) the rules are the whole of it.
 //
 // The records are scanned one at a time as git writes them (pass), so the rule pass never holds
 // the push's whole diff.
@@ -180,12 +180,14 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 // first update with a commit, the push's URL is read twice, its advertised refs and a fetch
 // negotiation from every update's local commit (destinationHolds), and the remotes whose
 // remote-tracking refs hold what the destination has are read (heldRemotes). Wherever one of the
-// two reads of the URL answers, the destination's answers bound the range alone, and the
+// two reads of the URL answers, the destination's answers bound the range, and the
 // remote-tracking refs bound nothing (Guard.commits): where the negotiation answers, its commits
 // and the advertised commits the repository holds; where it fails and the advertised read
 // answers, the advertised commits the repository holds, and where that read lists none of them,
-// nothing, so that every commit of the push is read. The remote-tracking refs bound the range
-// only where both reads fail, and where the URL is not read. The URL is read only where the reads
+// none, so that the push reads every commit it sends. In every case the update's remote commit
+// also bounds the range where the repository holds it, since the destination's ref was at that
+// commit when git push read it. The remote-tracking refs bound the range only where both reads
+// fail, and where the URL is not read. The URL is read only where the reads
 // reach the repository the push writes to (readsReachItsRepository), and so only for a URL whose
 // transport git serves itself: https://, http://, git://, file:// or a local path. git reaches the
 // server of any other URL through a program, over ssh an ssh program, the first `ssh` on PATH
@@ -649,8 +651,10 @@ func (g *Guard) commitRecords(ctx context.Context, dir, commit string, emit func
 // stand in none of the parents, and the files modified from all of them. That is what a merge
 // publishes of its own and what no other record of this push holds. Everything else the merge
 // carries came from one of its parents, and a parent is either a commit this same push adds —
-// read as records of its own, since Guard.commits lists every commit the destination does not
-// reach — or a commit the destination already holds. --cc, the dense form, drops more than this
+// read as records of its own, since Guard.commits lists every commit the update's bound does not
+// reach — or a commit inside that bound: one the destination says it holds, or, where neither of
+// its reads answers or none is made, one a remote-tracking ref or the update's remote commit
+// reaches (pushRecords). --cc, the dense form, drops more than this
 // (a hunk whose result matches one parent exactly), and -m, the diff against each parent in
 // turn, reads whole branches the destination already has; between the three, -c is the one that
 // reads the resolution and nothing the destination can already read.

@@ -76,7 +76,8 @@ func leakCheckCommand(use string, words int, usage, short string, do func(ctx co
 // this machine (leakguard's Guard.StaysLocal) is cleared before the guard runs: no shared check is
 // found or run, no commit is read and nothing is printed, since it copies bytes already on this
 // machine's disk and a later push of them to a host through the pod's git wrapper meets this hook
-// again. Every other push gets the guard as it always did.
+// again. Every other push gets the guard (leakguard's Guard.Push), whose range Guard.pushRecords
+// bounds.
 func runLeakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) int {
 	remote, url := args[0], args[1]
 	what := leakguard.PushName(remote)

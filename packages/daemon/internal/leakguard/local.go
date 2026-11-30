@@ -20,8 +20,9 @@ import (
 // `--<P>=<value>` where `<P>` is a non-empty prefix of `receive-pack` or of `exec`. git hands its
 // environment to the pre-push hook, where Guard.writesOnlyToItsURL reads the variable being set —
 // with any value, empty included — as a push that can write somewhere other than its URL: one
-// Guard.StaysLocal does not clear as local, and one whose commits the guard bounds by the
-// remote-tracking refs alone, with no read of what the URL holds (Guard.readsReachItsRepository).
+// Guard.StaysLocal does not clear as local, and one whose commits the guard bounds as the base
+// does, by the remote-tracking refs and the update's remote commit, with no read of what the URL
+// holds (Guard.readsReachItsRepository).
 // The wrapper never unsets it, so a caller that sets it by hand changes only that: the push is not
 // cleared, and its URL is not read.
 const PushNamesReceivePackVar = "LEGION_PUSH_NAMES_RECEIVE_PACK"

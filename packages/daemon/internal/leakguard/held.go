@@ -55,22 +55,26 @@ var fetchesNothing = []string{"GIT_NO_LAZY_FETCH=1"}
 //
 //   - Where the negotiation answers, its commits and the advertised commits the clone holds bound
 //     the push, so that it reads every commit the push sends that the destination does not hold,
-//     and none that it holds, also where the destination moved to a commit the clone does not
-//     have. Where the advertised read fails, the negotiation's commits bound the push alone, and
-//     the remote-tracking refs still bound nothing. A shallow destination does not hold the
-//     commits beneath its shallow commits, which the push does not send either (measured by the
-//     deep review of cybermonklabs/legion#5914 through the hook, with a bare clone one commit
-//     deep as the destination).
+//     and none that the negotiation names as held, also where the destination moved to a commit
+//     the clone does not have. Where the advertised read fails, the negotiation's commits bound
+//     the push alone, and the remote-tracking refs still bound nothing. A shallow destination does
+//     not hold the commits beneath its shallow commits, which the push does not send either
+//     (measured by the deep review of cybermonklabs/legion#5914 through the hook, with a bare
+//     clone one commit deep as the destination).
 //   - Where the negotiation fails and the advertised read answers, the advertised commits the
-//     clone holds bound the push alone; where the read lists none of them, nothing bounds it, and
-//     the push reads every commit it sends. The negotiation fails against an empty repository,
-//     against a destination that shares no commit with a pushed tip (a new repository made with a
-//     README, an orphan branch), against one that speaks only protocol v0 or v1, and past its
-//     bound (Guard.negotiated).
-//   - Where both reads fail, alone is false and not is empty: the remote-tracking refs bound the
-//     push with nothing beside them, as they did before these reads. Of the pushes these reads
-//     are made for, that is the one case where the remote-tracking refs bound the push; they also
-//     bound each push pushRecords makes no read for (readsReachItsRepository).
+//     clone holds bound the push alone; where the read lists none of them, no commit of the reads
+//     bounds it, and the push reads every commit it sends. The negotiation fails against an empty
+//     repository, against a destination that shares no commit with a pushed tip (a new
+//     repository made with a README, an orphan branch), against one that speaks only protocol v0
+//     or v1, and past its bound (Guard.negotiated).
+//   - Where both reads fail, alone is false and not is empty: the remote-tracking refs and the
+//     update's remote commit bound the push, as they did before these reads. Of the pushes these
+//     reads are made for, that is the one case where the remote-tracking refs bound the push; they
+//     also bound each push pushRecords makes no read for (readsReachItsRepository).
+//
+// In each case the update's remote commit also bounds the push where the clone holds it
+// (Guard.commits): the destination's ref was at that commit when git push read it, and git push
+// sends no commit it reaches.
 //
 // So where the negotiation fails and the advertised read answers, the guard fails closed: a
 // destination whose advertised read lists no ref the clone holds is read as holding none of the
@@ -117,9 +121,10 @@ func (g *Guard) destinationHolds(ctx context.Context, dir, url string, tips []st
 // destination holds (destinationHolds) for the push git hands the pre-push hook, to url from the
 // repository dir and the guard's environment name, under config, the push's configuration:
 // whether those reads, which connect as the push connects (Guard.heldRead), reach the repository
-// the push writes to. Where it answers false, the remote-tracking refs bound the push alone, as
-// they did before these reads, so that a read never stands for a repository the push does not
-// write to (R10 of dispatch://INFRA-3524's spec). It answers false where a read it makes fails,
+// the push writes to. Where it answers false, the remote-tracking refs and the update's remote
+// commit bound the push, as they did before these reads, so that a read never stands for a
+// repository the push does not write to (R10 of dispatch://INFRA-3524's spec). It answers false
+// where a read it makes fails,
 // and in each of these cases, a condition of its own:
 //
 //   - url is not one whose transport git serves itself (gitServesItsTransport): git reaches the
