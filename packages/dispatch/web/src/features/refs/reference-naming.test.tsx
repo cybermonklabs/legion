@@ -4,15 +4,10 @@ import { render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { answerAskNames, askNameMember } from "../../__tests__/ask-names";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
-import type {
-  Agent,
-  AskRead,
-  IssueCollaborators,
-  IssueReferenceSummary,
-  MyReplyRow,
-} from "../../api/types";
+import type { Agent, IssueCollaborators, IssueReferenceSummary, MyReplyRow } from "../../api/types";
 import { DismissControl, RowDismissContext } from "../inbox/DismissControl";
 import { ThreadTitle } from "../inbox/ThreadTitle";
 import { MarkdownBody } from "./MarkdownBody";
@@ -520,45 +515,12 @@ const ASK = `dispatch://CORE-1/ask/${ASK_ID}`;
 /** The comment a row below is the text of: its document declares the ask above as `q2`. */
 const COMMENT: TextSource = { id: "comment-1", issue: "CORE-1", kind: "comment" };
 
-/** An ask of CORE-1 whose question is `Ship it?`, as its own read answers it. */
-const shipIt = {
-  answers: [],
-  ask: {
-    anchor: null,
-    answer: null,
-    artifact_id: null,
-    asked_of: null,
-    asked_of_at: null,
-    asked_of_by: null,
-    author: { id: "planner", kind: "session" },
-    block_id: "q2",
-    created_at: "2026-01-01T00:00:00Z",
-    edited_at: null,
-    id: ASK_ID,
-    issue_key: "CORE-1",
-    kind: "question",
-    multiple: false,
-    opened_event_id: 1,
-    options: [],
-    question: "Ship it?",
-    state: "open",
-    urgency: "med",
-  },
-  claimant: null,
-  edits: [],
-  followers: [],
-  replies: [],
-  route: null,
-  route_holder: null,
-  route_status: null,
-  route_status_reason: null,
-} as AskRead;
-
-/** Answers the three reads the ask is reached through: its own, the graph read that resolves
- *  its id written short, and the question map of the comment above. */
+/** Answers the three reads the ask is reached through: the page's names read, which says its
+ *  question is `Ship it?`, the graph read that resolves its id written short, and the question map
+ *  of the comment above. */
 function answerTheAsk(): void {
   spies.push(
-    spyOn(api, "getAsk").mockResolvedValue(shipIt),
+    answerAskNames((ref) => (ref === ASK ? askNameMember(ref, "Ship it?") : undefined)),
     spyOn(api, "getReferences").mockResolvedValue({
       edges: [],
       node: graphNode({ id: ASK_ID, kind: "ask", ref: ASK }),

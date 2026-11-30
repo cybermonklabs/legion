@@ -7,6 +7,7 @@ import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { askNameMember } from "../../__tests__/ask-names";
 import { displayTree } from "../../__tests__/display-trees";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -18,7 +19,8 @@ import {
   documentSurfaceHandlers,
   renderProofDocument,
 } from "../../__tests__/proof-document";
-import type { Agent, Ask, AskRead, IssueReferenceSummary } from "../../api/types";
+import { referenceNameQuery } from "../../api/queries";
+import type { Agent, Ask, IssueReferenceSummary } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { shortForm } from "../refs/routes";
 import { DocumentRuntime } from "./runtime";
@@ -77,19 +79,6 @@ const ask: Ask = {
   urgency: "med",
 };
 
-const askRead: AskRead = {
-  answers: [],
-  ask,
-  claimant: null,
-  edits: [],
-  followers: [],
-  replies: [],
-  route: null,
-  route_holder: null,
-  route_status: null,
-  route_status_reason: null,
-};
-
 const summary: IssueReferenceSummary = {
   documents: [
     {
@@ -124,8 +113,8 @@ const referenced: IssueReferenceSummary = {
 };
 
 /** A query client holding everything the three references resolve through: the issue a bare key
- *  names, the question map the document's own source answers with and the ask a `#id` declares,
- *  and the issue whose document the bare reference names. */
+ *  names, the question map the document's own source answers with and the page's names read of
+ *  the ask a `#id` declares, and the issue whose document the bare reference names. */
 function seededQueryClient(): QueryClient {
   const queryClient = createQueryClient();
   queryClient.setQueryData(["issue-summary", "CORE-1"], summary);
@@ -136,7 +125,10 @@ function seededQueryClient(): QueryClient {
     document: artifact.id,
     questions: [{ ask: ask.id, block_id: "q2", reference: `dispatch://CORE-1/ask/${ask.id}` }],
   });
-  queryClient.setQueryData(["ask", "ask-1"], askRead);
+  const askReference = `dispatch://CORE-1/ask/${ask.id}`;
+  queryClient.setQueryData(referenceNameQuery(askReference).queryKey, {
+    targets: [askNameMember(askReference, ask.question)],
+  });
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   return queryClient;
 }

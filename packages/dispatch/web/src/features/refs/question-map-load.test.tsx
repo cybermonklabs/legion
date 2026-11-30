@@ -1,9 +1,15 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { focusManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  focusManager,
+  type QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
 import { act, type RenderResult, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { answerAskNames, askNameMember } from "../../__tests__/ask-names";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
@@ -12,7 +18,7 @@ import {
   refreshQueries,
   trackQueryFetches,
 } from "../../api/query-refresh";
-import type { AskRead, DispatchEvent, EventType, ReferenceQuestions } from "../../api/types";
+import type { DispatchEvent, EventType, ReferenceQuestions } from "../../api/types";
 import { appClient } from "../issue-page/window-focus-fixture";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -80,8 +86,18 @@ function documentOf(kind: string, id: string): string {
   throw new Error(`no text of this page has the source ${kind} ${id}`);
 }
 
-/** The page on `client`: each text in a section of its own, the one named by `without` left
- *  out. */
+/** A read of each text's own record beside it, which keeps the app's staleness (`appClient`): the
+ *  controls of the focus and remount rows count it, so a row that counts no question-map call
+ *  shows the focus or the remount reached the page's stale reads. */
+const staleRead = jest.fn(async (id: string) => id);
+
+function StaleRead({ id }: { id: string }): null {
+  useQuery({ queryFn: () => staleRead(id), queryKey: ["stale-read", id] });
+  return null;
+}
+
+/** The page on `client`: each text in a section of its own, with its stale read beside it, the
+ *  one named by `without` left out. */
 function PageView({ client, without }: { client: QueryClient; without?: string }): ReactNode {
   return (
     <QueryClientProvider client={client}>
@@ -94,6 +110,7 @@ function PageView({ client, without }: { client: QueryClient; without?: string }
               }
               source={source}
             />
+            <StaleRead id={source.id} />
           </section>
         ))}
       </MemoryRouter>
@@ -103,8 +120,9 @@ function PageView({ client, without }: { client: QueryClient; without?: string }
 
 interface Page {
   readonly client: QueryClient;
-  readonly getAsk: Mock<typeof api.getAsk>;
   readonly getReferenceQuestions: Mock<typeof api.getReferenceQuestions>;
+  /** The page's names read, which titles each `#id`'s link (`referenceNameQuery`). */
+  readonly names: Mock<typeof api.getReferenceTargets>;
   /** The map the server answers for each document, which a row may change. */
   readonly maps: Record<string, ReferenceQuestions>;
   readonly view: RenderResult;
@@ -161,41 +179,9 @@ async function openPage(): Promise<Page> {
       return structuredClone(map);
     }
   );
-  // The ask an `#id` names, which its link reads to title itself.
-  const getAsk = spyOn(api, "getAsk").mockImplementation(
-    async (id): Promise<AskRead> => ({
-      answers: [],
-      ask: {
-        anchor: null,
-        answer: null,
-        artifact_id: null,
-        asked_of: null,
-        asked_of_at: null,
-        asked_of_by: null,
-        author: { id: "planner", kind: "session" },
-        block_id: "q2",
-        created_at: "2026-11-29T00:00:00Z",
-        edited_at: null,
-        id,
-        issue_key: "CORE-1",
-        kind: "question",
-        multiple: false,
-        opened_event_id: 1,
-        options: [],
-        question: "Which way round?",
-        state: "open",
-        urgency: "med",
-      },
-      claimant: null,
-      edits: [],
-      followers: [],
-      replies: [],
-      route: null,
-      route_holder: null,
-      route_status: null,
-      route_status_reason: null,
-    })
-  );
+  // The page's names read, which names the ask an `#id` names for its link to title itself.
+  const names = answerAskNames((ref) => askNameMember(ref, "Which way round?"));
+  staleRead.mockClear();
   const client = appClient();
   // The feed starts the scheduler's record of each fetch as it subscribes (`useEventFeed`).
   trackQueryFetches(client);
@@ -206,11 +192,11 @@ async function openPage(): Promise<Page> {
       act(() => view.unmount());
       client.clear();
       getReferenceQuestions.mockRestore();
-      getAsk.mockRestore();
+      names.mockRestore();
     },
-    getAsk,
     getReferenceQuestions,
     maps,
+    names,
     view,
   };
   try {
@@ -238,7 +224,8 @@ async function openPage(): Promise<Page> {
     throw error;
   }
   getReferenceQuestions.mockClear();
-  getAsk.mockClear();
+  names.mockClear();
+  staleRead.mockClear();
   return page;
 }
 
@@ -454,10 +441,12 @@ test("a window focus 31 s after the page loaded reads no question map", async ()
     await tick(31_000);
     act(() => focusManager.setFocused(true));
     await tick(100, 10);
-    // The row's control: the ask each link reads keeps the app's staleness, so the focus, 31 s
-    // past it, read it again. The question maps beside it are held.
-    expect(page.getAsk, "the focus reached the page's reads").toHaveBeenCalled();
+    // The row's control: the read beside each text keeps the app's staleness, so the focus, 31 s
+    // past it, read it again. The question maps beside it are held, and so is the names read
+    // each link titles itself from, which events keep fresh.
+    expect(staleRead, "the focus reached the page's reads").toHaveBeenCalled();
     expectCalls(page, []);
+    expect(page.names, "the focus read the links' names again").not.toHaveBeenCalled();
   } finally {
     focusManager.setFocused(undefined);
     page.close();
@@ -478,10 +467,12 @@ test("a text that mounts again over a held map reads none", async () => {
     expect(linksBySource(page.view.container)["c-0"]).toEqual([
       `/issues/CORE-1/asks/${SOURCE_ASK}`,
     ]);
-    // The row's control: the ask the remounted link reads keeps the app's staleness, so the
-    // remount, 31 s past its read, read it again. The question maps beside it are held.
-    expect(page.getAsk, "the remount reached the page's stale reads").toHaveBeenCalled();
+    // The row's control: the read beside the remounted text keeps the app's staleness, so the
+    // remount, 31 s past its read, read it again. The question maps beside it are held, and so
+    // is the names read its link titles itself from.
+    expect(staleRead, "the remount reached the page's stale reads").toHaveBeenCalled();
     expectCalls(page, []);
+    expect(page.names, "the remount read its link's name again").not.toHaveBeenCalled();
   } finally {
     page.close();
   }

@@ -4,8 +4,9 @@ import { render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { answerAskNames, askNameMember } from "../../__tests__/ask-names";
 import { ApiError, api } from "../../api/client";
-import type { AskRead, ReferenceQuestions } from "../../api/types";
+import type { ReferenceQuestions } from "../../api/types";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import type { TextSource } from "./text-references";
@@ -25,52 +26,18 @@ beforeAll(async () => {
 });
 
 let restore = () => {};
-let restoreAskReads = () => {};
+let restoreAskNames = () => {};
 
 afterEach(() => {
   restore();
-  restoreAskReads();
+  restoreAskNames();
 });
 
-/** The ask a resolved `#id` names, which the reference reads to draw its title. */
-function askRead(id: string): AskRead {
-  return {
-    answers: [],
-    ask: {
-      anchor: null,
-      answer: null,
-      artifact_id: null,
-      asked_of: null,
-      asked_of_at: null,
-      asked_of_by: null,
-      author: { id: "planner", kind: "session" },
-      block_id: null,
-      created_at: "2026-09-09T00:00:00Z",
-      edited_at: null,
-      id,
-      issue_key: "CORE-1",
-      kind: "question",
-      multiple: false,
-      opened_event_id: 1,
-      options: [],
-      question: "Which way round?",
-      state: "open",
-      urgency: "med",
-    },
-    claimant: null,
-    edits: [],
-    followers: [],
-    replies: [],
-    route: null,
-    route_holder: null,
-    route_status: null,
-    route_status_reason: null,
-  };
-}
-
+// The page's names read, which names each ask a resolved `#id` names, for the reference to draw
+// its title: every ask asks the same question.
 beforeEach(() => {
-  const getAsk = spyOn(api, "getAsk").mockImplementation((id) => Promise.resolve(askRead(id)));
-  restoreAskReads = () => getAsk.mockRestore();
+  const names = answerAskNames((ref) => askNameMember(ref, "Which way round?"));
+  restoreAskNames = () => names.mockRestore();
 });
 
 /** The route spied, answering `questions` for every source, as the server answers it. */

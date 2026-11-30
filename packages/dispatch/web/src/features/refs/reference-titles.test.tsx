@@ -4,9 +4,11 @@ import { render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { answerAskNames, askNameMember } from "../../__tests__/ask-names";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
-import type { AskRead, CommentRead, IssueReferenceSummary, MessageRead } from "../../api/types";
+import { referenceNameQuery } from "../../api/queries";
+import type { CommentRead, IssueReferenceSummary, MessageRead } from "../../api/types";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { PlainText } from "./plain-text";
@@ -26,41 +28,6 @@ const summary: IssueReferenceSummary = {
   status: "in_progress",
   title: "Fix the thing",
 };
-
-function askRead(id: string, question: string): AskRead {
-  return {
-    answers: [],
-    ask: {
-      anchor: null,
-      answer: null,
-      artifact_id: null,
-      asked_of: null,
-      asked_of_at: null,
-      asked_of_by: null,
-      author: { id: "planner", kind: "session" },
-      block_id: null,
-      created_at: "2026-01-01T00:00:00Z",
-      edited_at: null,
-      id,
-      issue_key: "CORE-1",
-      kind: "question",
-      multiple: false,
-      opened_event_id: 1,
-      options: [],
-      question,
-      state: "open",
-      urgency: "med",
-    },
-    claimant: null,
-    edits: [],
-    followers: [],
-    replies: [],
-    route: null,
-    route_holder: null,
-    route_status: null,
-    route_status_reason: null,
-  };
-}
 
 function withQueries(queryClient: QueryClient, children: ReactNode): ReactNode {
   return (
@@ -261,11 +228,8 @@ test("a reference to an edited message marks it as edited, and one to a standing
 });
 
 test("a reference whose target is missing reads as the words its author wrote", async () => {
-  spies.push(
-    spyOn(api, "getAsk").mockRejectedValue(
-      new ApiError(404, { code: "NOT_FOUND", error: "no ask" })
-    )
-  );
+  // The names read answers the ask gone, as it answers an ask nothing answers to now.
+  spies.push(answerAskNames(() => undefined));
   const written = `dispatch://CORE-1/ask/${ASK_ID}`;
   const view = render(withQueries(freshClient(), <MarkdownBody markdown={`see ${written}`} />));
 
@@ -280,12 +244,16 @@ test("a reference whose target is missing reads as the words its author wrote", 
 
 test("a reference whose id is a prefix reads the item under the whole id, caching nothing under the prefix", async () => {
   const whole = `dispatch://CORE-1/ask/${ASK_ID}`;
+  const prefix = "dispatch://CORE-1/ask/2a7f1c90";
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
     edges: [],
     node: graphNode({ id: ASK_ID, kind: "ask", ref: whole }),
   });
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue(askRead(ASK_ID, "Ship it?"));
-  spies.push(getReferences, getAsk);
+  const names = answerAskNames((ref) =>
+    ref === whole ? askNameMember(ref, "Ship it?") : undefined
+  );
+  const getAsk = spyOn(api, "getAsk");
+  spies.push(getReferences, names, getAsk);
   const queryClient = freshClient();
   const view = render(
     withQueries(queryClient, <MarkdownBody markdown="See dispatch://CORE-1/ask/2a7f1c90 here." />)
@@ -297,12 +265,14 @@ test("a reference whose id is a prefix reads the item under the whole id, cachin
     const link = () => view.container.querySelector("a");
     await waitFor(() => expect(link()?.textContent).toBe("Ship it?"));
     expect(link()?.getAttribute("data-dispatch-ref")).toBe(whole);
-    expect(getReferences).toHaveBeenCalledWith("dispatch://CORE-1/ask/2a7f1c90");
-    expect(getAsk).toHaveBeenCalledWith(ASK_ID);
-    expect(getAsk).not.toHaveBeenCalledWith("2a7f1c90");
+    expect(getReferences).toHaveBeenCalledWith(prefix);
+    // The label names the ask from the page's names read, under the whole id, and reads no
+    // ask whole.
+    expect(names.mock.calls).toEqual([[[whole], { askLeadingBlocks: true }]]);
+    expect(getAsk).not.toHaveBeenCalled();
     // One cache entry per record, under the whole id: nothing is kept under the prefix.
-    expect(queryClient.getQueryData(["ask", ASK_ID])).toBeDefined();
-    expect(queryClient.getQueryData(["ask", "2a7f1c90"])).toBeUndefined();
+    expect(queryClient.getQueryData(referenceNameQuery(whole).queryKey)).toBeDefined();
+    expect(queryClient.getQueryData(referenceNameQuery(prefix).queryKey)).toBeUndefined();
   } finally {
     view.unmount();
   }

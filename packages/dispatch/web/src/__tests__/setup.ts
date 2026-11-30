@@ -10,6 +10,7 @@ import "fake-indexeddb/auto";
 import { notifyManager } from "@tanstack/react-query";
 import { resetPageGoing } from "../api/client";
 import { setDispatchOrigins } from "../api/origins";
+import { resetNameGathering } from "../api/queries";
 import { resetReachability } from "../api/reachability";
 import { resetFormRefusals } from "../features/doc/form-refusals";
 import { resetAnswerDrafts } from "../features/inbox/answer-drafts";
@@ -266,6 +267,12 @@ afterEach(resetTimestampTick);
 // `afterEach` of that row, this preload's included (the hook order below).
 beforeEach(resetRowReferenceReadings);
 afterEach(resetRowReferenceReadings);
+// So is the names read the labels of a row gather (`api/queries.ts`'s `referenceNameQuery`): it is
+// sent a frame after the first label asks it, so a row that ends inside that frame would leave it
+// to be sent inside the next row, after this row put its mocked client back. It is called off
+// before and after each row, for the reason just above.
+beforeEach(resetNameGathering);
+afterEach(resetNameGathering);
 
 // A fake clock a test installed is put back here as well as in that test's own `finally` or its
 // file's `afterEach`, because Bun keeps it across files: a test that installs it and then fails

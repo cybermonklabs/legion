@@ -21,7 +21,7 @@ import {
   type Target,
   type TargetKind,
 } from "./reference-surfaces";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page, type Response, test } from "./test";
 import { asUser } from "./users";
 
 /**
@@ -52,12 +52,13 @@ const KINDS = TARGET_KINDS.filter((kind) => kind !== "Message");
 /** An ask id of the right shape that no ask holds. */
 const MISSING_ASK = "00000000-0000-4000-8000-000000000000";
 
-/** An address whose target does not exist, and the API path whose 404 says so: until that read
+/** An address whose target does not exist, and the read whose answer says so: until that read
  *  answers, every surface shows what was written, so the checks wait for it. */
 interface Missing {
   readonly label: string;
   readonly address: string;
-  readonly path: string;
+  /** Whether `response` is that read's answer. */
+  readonly answers: (response: Response) => Promise<boolean>;
 }
 
 /** Where one reference text was written: a thread the Inbox lists as a Reply row, whose reply
@@ -100,16 +101,36 @@ function forms(kind: TargetKind, target: Target): readonly string[] {
  */
 async function seedTitles(): Promise<Seeded> {
   const world = await seedReferenceWorld();
+  const missingIssue = `${world.host.project}-999999`;
+  const missingQuestion = `dispatch://${world.target.key}/ask/${MISSING_ASK}`;
   const missing: Missing[] = [
     {
-      address: `dispatch://${world.host.project}-999999`,
+      address: `dispatch://${missingIssue}`,
+      // The issue's summary read, which answers 404.
+      answers: async (response) =>
+        new URL(response.url()).pathname === `/api/v1/issues/${missingIssue}/summary` &&
+        response.status() === 404,
       label: "Missing issue",
-      path: `/api/v1/issues/${world.host.project}-999999/summary`,
     },
     {
-      address: `dispatch://${world.target.key}/ask/${MISSING_ASK}`,
+      address: missingQuestion,
+      // The page's names read that names the ask, which answers it gone: a label names an ask
+      // from that read, and reads no ask whole (INFRA-6706).
+      answers: async (response) => {
+        const url = new URL(response.url());
+        if (
+          url.pathname !== "/api/v1/reference-targets" ||
+          !url.searchParams.getAll("ref").includes(missingQuestion) ||
+          response.status() !== 200
+        ) {
+          return false;
+        }
+        const { targets } = (await response.json()) as {
+          targets: readonly { readonly gone: boolean; readonly ref: string }[] | null;
+        };
+        return (targets ?? []).some((target) => target.ref === missingQuestion && target.gone);
+      },
       label: "Missing question",
-      path: `/api/v1/asks/${MISSING_ASK}`,
     },
   ];
   // The host's spec already opens with the anchor a margin thread quotes, so these lines are
@@ -201,16 +222,10 @@ async function expectDrawnTitles(scope: Locator, kind: TargetKind, target: Targe
   }
 }
 
-/** Resolves once every missing target's read has answered 404 on `page`. Registered before the
- *  navigation that makes the reads. */
+/** Resolves once every missing target's read has answered on `page` that the target is missing.
+ *  Registered before the navigation that makes the reads. */
 function missingAnswered(page: Page, seeded: Seeded): Promise<unknown> {
-  return Promise.all(
-    seeded.missing.map(({ path }) =>
-      page.waitForResponse(
-        (response) => new URL(response.url()).pathname === path && response.status() === 404
-      )
-    )
-  );
+  return Promise.all(seeded.missing.map(({ answers }) => page.waitForResponse(answers)));
 }
 
 for (const kind of KINDS) {

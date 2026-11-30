@@ -7,6 +7,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { createRef, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { answerAskNames, askNameMember } from "../../__tests__/ask-names";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -21,7 +22,6 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import type {
   Agent,
-  AskRead,
   Comment,
   IssueCollaborators,
   IssueReferenceSummary,
@@ -329,42 +329,6 @@ function summaryOf(key: string): IssueReferenceSummary {
   };
 }
 
-/** The ask `#q2` names, as its reference reads it for the title. */
-function askRead(id: string): AskRead {
-  return {
-    answers: [],
-    ask: {
-      anchor: null,
-      answer: null,
-      artifact_id: null,
-      asked_of: null,
-      asked_of_at: null,
-      asked_of_by: null,
-      author: { id: "planner", kind: "session" },
-      block_id: "q2",
-      created_at: "2026-09-09T00:00:00Z",
-      edited_at: null,
-      id,
-      issue_key: "CORE-1",
-      kind: "question",
-      multiple: false,
-      opened_event_id: 1,
-      options: [],
-      question: "Which way round?",
-      state: "open",
-      urgency: "med",
-    },
-    claimant: null,
-    edits: [],
-    followers: [],
-    replies: [],
-    route: null,
-    route_holder: null,
-    route_status: null,
-    route_status_reason: null,
-  };
-}
-
 /** Each pill under the draft, by its accessible name and the page it opens. */
 function pillsDrawn(pills: HTMLElement): { href: string | null; name: string }[] {
   return within(pills)
@@ -479,7 +443,8 @@ test("a draft's bare key and #id get the titled pills a reader of the stored tex
     document: "spec-1",
     questions: [{ ask: "ask-2", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-2" }],
   });
-  const getAsk = spyOn(api, "getAsk").mockImplementation((id) => Promise.resolve(askRead(id)));
+  // The page's names read of the ask `#q2` names, which its reference titles itself from.
+  const names = answerAskNames((ref) => askNameMember(ref, "Which way round?"));
   const text = "See CORE-2, CORE-9 and #q2 here.";
   const { view } = renderComposer();
   const stored = render(
@@ -519,7 +484,7 @@ test("a draft's bare key and #id get the titled pills a reader of the stored tex
     view.unmount();
     stored.unmount();
     getReferenceQuestions.mockRestore();
-    getAsk.mockRestore();
+    names.mockRestore();
   }
 });
 
@@ -541,7 +506,7 @@ test("a reply's #id gets the pill its parent comment's scope declares, not the s
             questions: [{ ask: "ask-3", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-3" }],
           }
   );
-  const getAsk = spyOn(api, "getAsk").mockImplementation((id) => Promise.resolve(askRead(id)));
+  const names = answerAskNames((ref) => askNameMember(ref, "Which way round?"));
   const { view } = renderComposer({
     replyTo: { actor: plannerAuthor, excerpt: "Question", id: "comment-9" },
   });
@@ -563,7 +528,7 @@ test("a reply's #id gets the pill its parent comment's scope declares, not the s
   } finally {
     view.unmount();
     getReferenceQuestions.mockRestore();
-    getAsk.mockRestore();
+    names.mockRestore();
   }
 });
 

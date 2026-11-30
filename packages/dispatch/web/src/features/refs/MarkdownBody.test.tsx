@@ -6,15 +6,12 @@ import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { answerAskNames, askNameMember } from "../../__tests__/ask-names";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
-import type {
-  AskRead,
-  IssueReferenceSummary,
-  IssueReferenceSummaryDocument,
-} from "../../api/types";
+import type { IssueReferenceSummary, IssueReferenceSummaryDocument } from "../../api/types";
 import { TextAskBlockCard } from "../doc/AskBlockCard";
 import { MarkdownBody } from "./MarkdownBody";
 import { TextAskCard } from "./markdown-cards";
@@ -911,40 +908,11 @@ test("a clock time such as 16:25Z renders as Markdown, not as the literal-text f
 
 test("a bare dispatch ask reference renders an inline link to the ask route with the resolved question", async () => {
   await warmMarkdownRenderer();
-  const askRead: AskRead = {
-    ask: {
-      artifact_id: null,
-      asked_of: null,
-      asked_of_at: null,
-      asked_of_by: null,
-      block_id: null,
-      id: "ask-1",
-      issue_key: "CORE-1",
-      kind: "question",
-      author: { id: "alice", kind: "user" },
-      question: "Ship it?",
-      question_tree: displayTree("Ship it?"),
-      options: [],
-      multiple: false,
-      urgency: "med",
-      anchor: null,
-      state: "open",
-      answer: null,
-      opened_event_id: 1,
-      created_at: "2026-09-09T00:00:00Z",
-      edited_at: null,
-    },
-    answers: [],
-    edits: [],
-    claimant: null,
-    followers: [],
-    route: null,
-    route_status: null,
-    route_holder: null,
-    route_status_reason: null,
-    replies: [],
-  };
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue(askRead);
+  const ask = "dispatch://CORE-1/ask/ask-1";
+  const names = answerAskNames((ref) =>
+    ref === ask ? askNameMember(ref, "Ship it?", displayTree("Ship it?")) : undefined
+  );
+  const getAsk = spyOn(api, "getAsk");
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <QueryClientProvider client={queryClient}>
@@ -953,16 +921,19 @@ test("a bare dispatch ask reference renders an inline link to the ask route with
   );
 
   try {
-    // Until the ask is read the link shows the reference as its author wrote it, never a short
-    // form of it: a target that never resolves then reads as the words on the page.
+    // Until the ask's name is read the link shows the reference as its author wrote it, never a
+    // short form of it: a target that never resolves then reads as the words on the page.
     const link = await within(view.container).findByRole("link", {
       name: "dispatch://CORE-1/ask/ask-1",
     });
     expect(link).toHaveAttribute("href", "/issues/CORE-1/asks/ask-1");
     await waitFor(() => expect(link.textContent).toBe("Ship it?"));
     expect(within(view.container).getAllByRole("link")).toHaveLength(1);
-    expect(getAsk).toHaveBeenCalledWith("ask-1");
+    // The link names the ask from the page's names read, and reads no ask whole.
+    expect(names.mock.calls).toEqual([[[ask], { askLeadingBlocks: true }]]);
+    expect(getAsk).not.toHaveBeenCalled();
   } finally {
+    names.mockRestore();
     getAsk.mockRestore();
     view.unmount();
   }
@@ -1153,40 +1124,12 @@ test("a bare email in text renders as a link to its mailto: address", async () =
 
 test("two references in one body each resolve their own inline link and title, reading only what each shows", async () => {
   await warmMarkdownRenderer();
-  const askRead: AskRead = {
-    ask: {
-      artifact_id: null,
-      asked_of: null,
-      asked_of_at: null,
-      asked_of_by: null,
-      block_id: null,
-      id: "ask-1",
-      issue_key: "CORE-1",
-      kind: "question",
-      author: { id: "alice", kind: "user" },
-      question: "Ship it?",
-      question_tree: displayTree("Ship it?"),
-      options: [],
-      multiple: false,
-      urgency: "med",
-      anchor: null,
-      state: "open",
-      answer: null,
-      opened_event_id: 1,
-      created_at: "2026-09-09T00:00:00Z",
-      edited_at: null,
-    },
-    answers: [],
-    edits: [],
-    claimant: null,
-    followers: [],
-    route: null,
-    route_status: null,
-    route_holder: null,
-    route_status_reason: null,
-    replies: [],
-  };
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue(askRead);
+  const names = answerAskNames((ref) =>
+    ref === "dispatch://CORE-1/ask/ask-1"
+      ? askNameMember(ref, "Ship it?", displayTree("Ship it?"))
+      : undefined
+  );
+  const getAsk = spyOn(api, "getAsk");
   const getProjectDocumentSummary = spyOn(api, "getProjectDocumentSummary").mockResolvedValue({
     id: "artifact-1",
     kind: "doc",
@@ -1212,7 +1155,10 @@ test("two references in one body each resolve their own inline link and title, r
     expect(documentLink).toHaveAttribute("href", "/projects/CORE/documents/runbook-md");
     expect(within(view.container).getAllByRole("link")).toHaveLength(2);
     expect(getProjectDocumentSummary).toHaveBeenCalledWith("CORE", "runbook-md");
-    // An ask link reads its ask alone, and an inline document link shows no text, so reads none.
+    // An ask link reads its name alone, from the page's names read and not the ask whole, and an
+    // inline document link shows no text, so reads none.
+    expect(names).toHaveBeenCalledTimes(1);
+    expect(getAsk).not.toHaveBeenCalled();
     expect(getIssue).not.toHaveBeenCalled();
     expect(getIssueSummary).not.toHaveBeenCalled();
     expect(getArtifactText).not.toHaveBeenCalled();
@@ -1222,6 +1168,7 @@ test("two references in one body each resolve their own inline link and title, r
     getIssue.mockRestore();
     getProjectDocumentSummary.mockRestore();
     getAsk.mockRestore();
+    names.mockRestore();
     view.unmount();
   }
 });
@@ -1245,40 +1192,11 @@ test("the inline variant drops a later paragraph's code span instead of leaking 
 
 test("a hand-authored Markdown link to a dispatch:// target resolves through data-dispatch-href", async () => {
   await warmMarkdownRenderer();
-  const askRead: AskRead = {
-    ask: {
-      artifact_id: null,
-      asked_of: null,
-      asked_of_at: null,
-      asked_of_by: null,
-      block_id: null,
-      id: "ask-1",
-      issue_key: "CORE-1",
-      kind: "question",
-      author: { id: "alice", kind: "user" },
-      question: "Ship it?",
-      question_tree: displayTree("Ship it?"),
-      options: [],
-      multiple: false,
-      urgency: "med",
-      anchor: null,
-      state: "open",
-      answer: null,
-      opened_event_id: 1,
-      created_at: "2026-09-09T00:00:00Z",
-      edited_at: null,
-    },
-    answers: [],
-    edits: [],
-    claimant: null,
-    followers: [],
-    route: null,
-    route_status: null,
-    route_holder: null,
-    route_status_reason: null,
-    replies: [],
-  };
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue(askRead);
+  const names = answerAskNames((ref) =>
+    ref === "dispatch://CORE-1/ask/ask-1"
+      ? askNameMember(ref, "Ship it?", displayTree("Ship it?"))
+      : undefined
+  );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   // @legion/proof-editor's Markdown link serializer sanitizes a dispatch:// href to "" (Milkdown
   // only allows http/https/mailto/tel/ftp) and carries the real target in data-dispatch-href
@@ -1296,9 +1214,14 @@ test("a hand-authored Markdown link to a dispatch:// target resolves through dat
     const link = await within(view.container).findByRole("link", { name: "the ask" });
     expect(link).toHaveAttribute("href", "/issues/CORE-1/asks/ask-1");
     expect(link).toHaveAttribute("data-dispatch-ref", "dispatch://CORE-1/ask/ask-1");
-    expect(getAsk).toHaveBeenCalledWith("ask-1");
+    // The read is gathered for a frame before it is sent (`referenceNameQuery`).
+    await waitFor(() =>
+      expect(names.mock.calls).toEqual([
+        [["dispatch://CORE-1/ask/ask-1"], { askLeadingBlocks: true }],
+      ])
+    );
   } finally {
-    getAsk.mockRestore();
+    names.mockRestore();
     view.unmount();
   }
 });

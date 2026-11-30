@@ -545,7 +545,7 @@ test.each([
       getMessage.mockRestore();
     };
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const hook = renderHook(() => useReferenceTarget(route, { text: false }), {
+    const hook = renderHook(() => useReferenceTarget(route, { ask: "name", text: false }), {
       wrapper: ({ children }: { children: ReactNode }) =>
         createElement(QueryClientProvider, { client: queryClient }, children),
     });
@@ -620,7 +620,7 @@ test("a reference answers the edit and the deletion of the post it names, or who
     () =>
       useReferenceTarget(
         { block: { id: "b2" }, id: "c-1", key: "CORE-1", kind: "comment" },
-        { text: false }
+        { ask: "name", text: false }
       ),
     { wrapper }
   );
@@ -628,7 +628,7 @@ test("a reference answers the edit and the deletion of the post it names, or who
     () =>
       useReferenceTarget(
         { block: { id: "b1" }, id: "m-1", key: "CORE-1", kind: "message" },
-        { text: false }
+        { ask: "name", text: false }
       ),
     { wrapper }
   );
@@ -636,7 +636,7 @@ test("a reference answers the edit and the deletion of the post it names, or who
     () =>
       useReferenceTarget(
         { block: { id: "b1" }, id: "m-2", key: "CORE-1", kind: "message" },
-        { text: false }
+        { ask: "name", text: false }
       ),
     { wrapper }
   );
@@ -693,7 +693,7 @@ const CITATIONS = {
 /** What a link to `route` and its cards read: the target's marks, the words the link writes and
  *  the title it is drawn with. */
 function useCitation(route: DispatchReferenceRoute) {
-  const target = useReferenceTarget(route, { text: false });
+  const target = useReferenceTarget(route, { ask: "name", text: false });
   const { deleted, edited, title } = target;
   return { deleted, edited, label: useReferenceLabel(route, target).text, title };
 }
@@ -876,7 +876,7 @@ test("watchPicturePath answers undefined at once for a reference to no artifact"
 
 /** Renders `useReferenceTarget` for `route` over `queryClient`, which the test has seeded. */
 function renderTarget(queryClient: QueryClient, route: Parameters<typeof useReferenceTarget>[0]) {
-  return renderHook(() => useReferenceTarget(route, { text: false }), {
+  return renderHook(() => useReferenceTarget(route, { ask: "name", text: false }), {
     wrapper: ({ children }: { children: ReactNode }) =>
       createElement(QueryClientProvider, { client: queryClient }, children),
   });

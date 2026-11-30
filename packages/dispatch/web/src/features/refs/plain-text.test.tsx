@@ -4,10 +4,11 @@ import { render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { answerAskNames, askNameMember } from "../../__tests__/ask-names";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
-import type { AskRead, IssueReferenceSummary } from "../../api/types";
+import type { IssueReferenceSummary } from "../../api/types";
 import { Publisher } from "../issue-page/projection-fixture";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -175,49 +176,19 @@ const LONG_QUESTION =
 // The architect's ruling (A) on R8's one rule: a name reads as a link to its target reads it. A
 // link titles an ask, a comment, a message and a block by the first 60 characters of its own
 // text and an ellipsis (`linkTitleMax`), so the name the page's batched read publishes for one is
-// cut there too: a plain line fed by the batch, a plain line that reads the ask itself and the
-// link to it read one question in the same words.
+// cut there too: a plain line fed by the batch, a plain line that reads the ask's own name and
+// the link to it read one question in the same words.
 test("a name past a link's room reads the same from the page's batch, from its own read and in a link", async () => {
   const words = `${[...LONG_QUESTION].slice(0, 60).join("")}…`;
   expect(words).toBe("Should the outline keep every folded branch closed after the…");
-  spies.push(
-    spyOn(api, "getAsk").mockResolvedValue({
-      answers: [],
-      ask: {
-        anchor: null,
-        answer: null,
-        artifact_id: null,
-        asked_of: null,
-        asked_of_at: null,
-        asked_of_by: null,
-        author: { id: "planner", kind: "session" },
-        block_id: null,
-        created_at: "2026-01-01T00:00:00Z",
-        edited_at: null,
-        id: LONG_ASK_ID,
-        issue_key: "CORE-1",
-        kind: "question",
-        multiple: false,
-        opened_event_id: 1,
-        options: [],
-        question: LONG_QUESTION,
-        question_tree: displayTree(LONG_QUESTION),
-        state: "open",
-        urgency: "med",
-      },
-      claimant: null,
-      edits: [],
-      followers: [],
-      replies: [],
-      route: null,
-      route_holder: null,
-      route_status: null,
-      route_status_reason: null,
-    } as unknown as AskRead)
-  );
-  const markdown = `See ${LONG_ASK} now`;
   const tree = displayTree(LONG_QUESTION);
   if (tree === undefined) throw new Error("the engine read no question");
+  spies.push(
+    answerAskNames((ref) =>
+      ref === LONG_ASK ? askNameMember(ref, LONG_QUESTION, tree) : undefined
+    )
+  );
+  const markdown = `See ${LONG_ASK} now`;
   const published: PublishedReferences = {
     ambiguous: new Set(),
     asked: new Set([LONG_ASK]),

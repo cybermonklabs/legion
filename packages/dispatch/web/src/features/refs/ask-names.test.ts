@@ -22,16 +22,22 @@ beforeAll(async () => {
 let restore = () => {};
 afterEach(() => restore());
 
-const LONG_HEAD = "Should the issue page ship on Friday with the redrawn header and the new outline";
+const LONG_HEAD =
+  "Should the issue page ship on Friday with the redrawn header and the new outline";
 const QUESTIONS: Readonly<Record<string, { readonly whole: string; readonly lead: string }>> = {
   // Shorter than 60 characters in all: every block is sent, and the title holds every word.
   "ask-short": { lead: "Ship it?\n\nYes or no.", whole: "Ship it?\n\nYes or no." },
   // A first block past 240 runes: that block alone is sent.
-  "ask-long": { lead: `${LONG_HEAD}. ${"Detail ".repeat(40)}`, whole: `${LONG_HEAD}. ${"Detail ".repeat(40)}\n\nMore.` },
+  "ask-long": {
+    lead: `${LONG_HEAD}. ${"Detail ".repeat(40)}`,
+    whole: `${LONG_HEAD}. ${"Detail ".repeat(40)}\n\nMore.`,
+  },
   // Short blocks: the blocks up to the one that reaches 240 runes.
   "ask-blocks": {
     lead: ["One short line.", "Two ".repeat(30), "Three ".repeat(30)].join("\n\n"),
-    whole: ["One short line.", "Two ".repeat(30), "Three ".repeat(30), "Four ".repeat(30)].join("\n\n"),
+    whole: ["One short line.", "Two ".repeat(30), "Three ".repeat(30), "Four ".repeat(30)].join(
+      "\n\n"
+    ),
   },
 };
 
@@ -41,12 +47,20 @@ const address = (id: string) => `dispatch://CORE-1/ask/${id}`;
 function member(id: string): ReferenceTarget {
   const question = QUESTIONS[id];
   if (question === undefined) throw new Error(`no question ${id}`);
-  return { gone: false, kind: "ask", name: question.whole.slice(0, 240), ref: address(id), text_tree: displayTree(question.lead) };
+  return {
+    gone: false,
+    kind: "ask",
+    name: question.whole.slice(0, 240),
+    ref: address(id),
+    text_tree: displayTree(question.lead),
+  };
 }
 
 function askRead(id: string): AskRead {
   const question = QUESTIONS[id]?.whole ?? "";
-  return { ask: { id, issue_key: "CORE-1", question, question_tree: displayTree(question) } } as unknown as AskRead;
+  return {
+    ask: { id, issue_key: "CORE-1", question, question_tree: displayTree(question) },
+  } as unknown as AskRead;
 }
 
 function spyReads() {
@@ -62,7 +76,8 @@ function spyReads() {
 }
 
 function wrapperOf(client: QueryClient) {
-  return ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
+  return ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
 }
 
 test("the labels of many asks drawn at once send one names read and no whole ask read", async () => {
@@ -74,7 +89,9 @@ test("the labels of many asks drawn at once send one names read and no whole ask
     { wrapper: wrapperOf(client) }
   );
   try {
-    await waitFor(() => expect(labels.result.current.every((title) => title !== undefined)).toBe(true));
+    await waitFor(() =>
+      expect(labels.result.current.every((title) => title !== undefined)).toBe(true)
+    );
     expect(names).toHaveBeenCalledTimes(1);
     expect([...(names.mock.calls[0]?.[0] ?? [])].sort()).toEqual(ids.map(address).sort());
     expect(names.mock.calls[0]?.[1]).toEqual({ askLeadingBlocks: true });
@@ -108,9 +125,12 @@ test("a label draws from the leading blocks the title the whole question draws",
 test("a question under 60 characters is drawn whole, with no ellipsis", async () => {
   spyReads();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const label = renderHook(() => useReferenceTarget(route("ask-short"), { ask: "name", text: false }).title, {
-    wrapper: wrapperOf(client),
-  });
+  const label = renderHook(
+    () => useReferenceTarget(route("ask-short"), { ask: "name", text: false }).title,
+    {
+      wrapper: wrapperOf(client),
+    }
+  );
   try {
     await waitFor(() => expect(label.result.current).toBe("Ship it? Yes or no."));
   } finally {
@@ -121,11 +141,16 @@ test("a question under 60 characters is drawn whole, with no ellipsis", async ()
 test("a card reads the ask whole, and no names read", async () => {
   const { asks, names } = spyReads();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const card = renderHook(() => useReferenceData(route("ask-long"), { ask: "whole", text: false }).ask, {
-    wrapper: wrapperOf(client),
-  });
+  const card = renderHook(
+    () => useReferenceData(route("ask-long"), { ask: "whole", text: false }).ask,
+    {
+      wrapper: wrapperOf(client),
+    }
+  );
   try {
-    await waitFor(() => expect(card.result.current?.ask.question).toBe(QUESTIONS["ask-long"]?.whole));
+    await waitFor(() =>
+      expect(card.result.current?.ask.question).toBe(QUESTIONS["ask-long"]?.whole)
+    );
     expect(asks).toHaveBeenCalledTimes(1);
     expect(names).not.toHaveBeenCalled();
   } finally {

@@ -3,10 +3,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
+import { answerAskNames, askNameMember } from "../../__tests__/ask-names";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
-import type { AskRead, DisplayTree, Suggestions, WriteSuggestion } from "../../api/types";
+import type { DisplayTree, Suggestions, WriteSuggestion } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { RelatedItems } from "./RelatedItems";
 import { RELATED_DEBOUNCE_MS } from "./related-timing";
@@ -112,14 +113,10 @@ test("a #id in a related ask's chosen label resolves against the ask's own quest
     document: "spec-30",
     questions: [{ ask: "ask-9", block_id: "q1", reference: "dispatch://CORE-30/ask/ask-9" }],
   });
-  // The ask the `#q1` names, which its link reads its title from.
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue({
-    answers: [],
-    ask: { id: "ask-9", issue_key: "CORE-30", options: [], question: "Which order first?" },
-    edits: [],
-    followers: [],
-    replies: [],
-  } as unknown as AskRead);
+  // The page's names read of the ask the `#q1` names, which its link reads its title from.
+  const names = answerAskNames((ref) =>
+    ref === "dispatch://CORE-30/ask/ask-9" ? askNameMember(ref, "Which order first?") : undefined
+  );
   const label = "Settled in #q1";
   const view = renderRelated(async () => ({
     outcome: "found",
@@ -149,7 +146,7 @@ test("a #id in a related ask's chosen label resolves against the ask's own quest
   } finally {
     view.unmount();
     getReferenceQuestions.mockRestore();
-    getAsk.mockRestore();
+    names.mockRestore();
   }
 });
 

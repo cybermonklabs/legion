@@ -6,6 +6,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { answerAskNames, askNameMember } from "../../__tests__/ask-names";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { type Lists, newQueryClient, stubLists, tab } from "../../__tests__/draft-matrix-fixture";
@@ -3002,18 +3003,10 @@ test("a Conversation turn links the `#q2` the question map of its message names"
     document: "spec-1",
     questions: [{ ask: "ask-2", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-2" }],
   });
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue({
-    answers: [],
-    ask: question,
-    claimant: null,
-    edits: [],
-    followers: [],
-    replies: [],
-    route: null,
-    route_holder: null,
-    route_status: null,
-    route_status_reason: null,
-  });
+  // The page's names read of the ask the `#q2` names, which its link titles itself from.
+  const names = answerAskNames((ref) =>
+    ref === "dispatch://CORE-1/ask/ask-2" ? askNameMember(ref, question.question) : undefined
+  );
   const stub = stubLists({
     messages: [thread(message("message-1", { body: "See #q2 for the rollout." }))],
   });
@@ -3036,7 +3029,7 @@ test("a Conversation turn links the `#q2` the question map of its message names"
   } finally {
     view.unmount();
     stub.restore();
-    getAsk.mockRestore();
+    names.mockRestore();
     getReferenceQuestions.mockRestore();
   }
 });

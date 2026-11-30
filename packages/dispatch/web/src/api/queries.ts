@@ -236,9 +236,27 @@ export const referenceTargetsQuery = (refs: readonly string[]) => {
  *  of one draw are named by one request. */
 const NAME_GATHER_MS = 16;
 
+/** One query waiting on the names read for its reference. */
+interface NameWait {
+  readonly resolve: (answer: ReferenceTargetsAnswer) => void;
+  readonly reject: (error: unknown) => void;
+}
+
 /** The references asked of the next names read, each with the queries waiting on it; undefined
  *  while no read is gathering. */
-let gatheringNames: Map<string, PromiseWithResolvers<ReferenceTargetsAnswer>[]> | undefined;
+let gatheringNames: Map<string, NameWait[]> | undefined;
+/** The timer that sends the gathered names read. */
+let gatheringTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Calls off the names read being gathered, and answers none of the queries waiting on it. The
+ *  unit-test preload calls it around each test, since the read outlives the test that started
+ *  it: sent inside a later test, after the test that mocked it put the client back, it would
+ *  reach the network and fail that later test. */
+export function resetNameGathering(): void {
+  clearTimeout(gatheringTimer);
+  gatheringTimer = undefined;
+  gatheringNames = undefined;
+}
 
 /** Sends one names read for every reference gathered, in as few requests as both bounds of one
  *  request allow (`referenceTargetBatches`), and answers each waiting query the member naming its
@@ -246,6 +264,7 @@ let gatheringNames: Map<string, PromiseWithResolvers<ReferenceTargetsAnswer>[]> 
 function readGatheredNames(): void {
   const waiting = gatheringNames;
   gatheringNames = undefined;
+  gatheringTimer = undefined;
   if (waiting === undefined) return;
   for (const batch of referenceTargetBatches([...waiting.keys()].sort())) {
     api.getReferenceTargets(batch, { askLeadingBlocks: true }).then(
@@ -286,16 +305,16 @@ export const referenceNameQuery = (reference: string) =>
     queryFn: (): Promise<ReferenceTargetsAnswer> => {
       if (gatheringNames === undefined) {
         gatheringNames = new Map();
-        setTimeout(readGatheredNames, NAME_GATHER_MS);
+        gatheringTimer = setTimeout(readGatheredNames, NAME_GATHER_MS);
       }
-      const wait = Promise.withResolvers<ReferenceTargetsAnswer>();
+      const { promise, reject, resolve } = Promise.withResolvers<ReferenceTargetsAnswer>();
       const waits = gatheringNames.get(reference);
       if (waits === undefined) {
-        gatheringNames.set(reference, [wait]);
+        gatheringNames.set(reference, [{ reject, resolve }]);
       } else {
-        waits.push(wait);
+        waits.push({ reject, resolve });
       }
-      return wait.promise;
+      return promise;
     },
   });
 
