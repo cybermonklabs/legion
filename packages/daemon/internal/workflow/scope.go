@@ -640,21 +640,36 @@ func (e *Engine) putScope(ctx context.Context, tx pgx.Tx, s *TaskScope) (record.
 // (issuePhaseOfTasks), with three readings of the issue's own standing kept over it: a root that
 // waits on a person before its first step stands in awaiting_person over admitted; a parent that
 // waits on its open Dispatch children stands in awaiting_children over the phase of the start it
-// holds (record.ChildrenWait.Start), where its task stands (awaitChildren); and, where keepsHold
-// says issue's hold is one the release before wrote on the issue alone beside its running task
-// (heldBefore, heldBeforeOver), that hold stands where the tasks derive none and put the issue in
-// the phase it is from.
+// holds (record.ChildrenWait.Start), where a running task stands (runsAt, awaitChildren), whatever
+// phase its other tasks stand at; and, where keepsHold says issue's hold is one the release before
+// wrote on the issue alone beside its running task (heldBefore, heldBeforeOver), that hold stands
+// where the tasks derive none and put the issue in the phase it is from.
+//
+// The wait is kept where any running task stands at its start, not only where that start is the
+// phase the tasks derive, the first of them in today's order: a parent of several tasks waits
+// holding the start of the task the child holds, which can stand after another task's (R8 of
+// dispatch://INFRA-6524). Of a plan of one task the running task is the one the issue derives, so
+// it is kept exactly where its start is that phase, as before.
 func derivedStanding(issue record.Issue, tasks []Walk, keepsHold bool) (phase.Phase, *record.Hold) {
 	at, hold := issuePhaseOfTasks(tasks)
 	switch {
 	case at == phase.Admitted && issue.Phase == phase.AwaitingPerson:
 		return issue.Phase, nil
-	case hold == nil && issue.Phase == phase.AwaitingChildren && issue.ChildrenWait != nil && issue.ChildrenWait.Start == at:
+	case issue.Phase == phase.AwaitingChildren && issue.ChildrenWait != nil && runsAt(tasks, issue.ChildrenWait.Start):
 		return issue.Phase, nil
 	case keepsHold && hold == nil && issue.Phase == phase.Held && issue.Hold != nil && issue.Hold.From == at:
 		return issue.Phase, issue.Hold
 	}
 	return at, hold
+}
+
+// runsAt says whether a task of tasks runs at the phase p: its state is running, and its place
+// stands in p (taskStanding). A running task leaves its issue no hold (issuePhaseOfTasks).
+func runsAt(tasks []Walk, p phase.Phase) bool {
+	return slices.ContainsFunc(tasks, func(w Walk) bool {
+		at, _ := taskStanding(w)
+		return w.State == record.TaskRunning && at == p
+	})
 }
 
 // heldBefore says whether s's copy holds a hold the release before wrote on the issue alone beside

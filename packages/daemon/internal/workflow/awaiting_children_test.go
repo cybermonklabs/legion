@@ -799,3 +799,106 @@ func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
 		})
 	}
 }
+
+// A parent whose tasks stand at two phases waits on an open Dispatch child holding the start of the
+// one task the child holds, and stands in awaiting_children over that start, whatever phase its
+// other task stands at (derivedStanding). LEGION-208 runs task a and task b each at its
+// implementer's step, each step its own agent's, and c, which needs both, waits; a Dispatch child
+// of LEGION-208 is open. b's implementation moves b on to its reviewer's step, whose start the child
+// holds: LEGION-208 stands in awaiting_children holding reviewing, b at step 2 and a at step 1, and
+// no reviewer is started. Once the child is done, the return starts b's reviewer, reviewer-2, at
+// step 2, and LEGION-208 stands in implementing, where its tasks put it, a's phase coming first in
+// today's order. A parent of one task waits over the phase its task stands at, as on the base
+// (TestAReturnOnAWalkWithNoTesterStartsTheReviewer, TestAnOpenChildHoldsTheStartOfADeploymentStep).
+//
+// The fault it catches is a wait kept only where its start is the phase the tasks derive, the first
+// of them in today's order (its control: derivedStanding comparing the held start with that phase,
+// under which b's move writes LEGION-208 in implementing with the start it holds, which the issues
+// table refuses, issues_children_wait_shape, so the move fails).
+func TestAParentOfTwoTasksAtTwoPhasesWaitsHoldingTheStartOfOne(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := definingAgents(returnEngine())
+	root := stepRoot(t, pool, phase.Implementing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: atStep(1)},
+		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: atStep(1)},
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+
+	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
+
+	waiting := issueOf(t, pool, engine, root.Key)
+	if waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil || waiting.ChildrenWait.Start != phase.Reviewing {
+		t.Fatalf("%s after b's implementation stands in %s holding %+v, want awaiting_children holding reviewing", root.Key, waiting.Phase, waiting.ChildrenWait)
+	}
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertRuns(t, tasks, "a", atStep(1))
+	assertRuns(t, tasks, "b", atStep(2))
+	if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 0 {
+		t.Fatalf("the reviewer's starts during the wait = %+v, want none", starts)
+	}
+
+	returnsFromChildren(t, pool, engine, root.Key)
+
+	back := issueOf(t, pool, engine, root.Key)
+	if back.Phase != phase.Implementing || back.ChildrenWait != nil {
+		t.Fatalf("%s after the return stands in %s holding %+v, want implementing, where its tasks stand, holding nothing", root.Key, back.Phase, back.ChildrenWait)
+	}
+	tasks = tasksOf(t, pool, engine, root.Key)
+	assertRuns(t, tasks, "a", atStep(1))
+	assertRuns(t, tasks, "b", atStep(2))
+	starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer)
+	if len(starts) != 1 || starts[0].Claim != agentClaim(t, root.Key, "reviewer-2") || starts[0].Phase != phase.Reviewing {
+		t.Fatalf("the reviewer's starts after the return = %+v, want one of reviewing, by b's reviewer-2", starts)
+	}
+}
+
+// The standing of a parent that waits on its open Dispatch children is awaiting_children over the
+// start it holds wherever a running task stands at that start, and where none does it is where its
+// tasks put it (derivedStanding). With task a at its implementer's step, task b at its reviewer's
+// and c, which needs both, waiting, a wait holding reviewing, b's, or implementing, a's, stands in
+// awaiting_children, and one holding testing, where no task stands, stands in implementing, where
+// the tasks put the issue. A plan of one task reads as on the base: its task at its reviewer's step
+// keeps a wait holding reviewing and not one holding implementing, and a held task keeps none.
+//
+// The fault it catches is a wait kept only where its start is the phase the tasks derive, the first
+// of them in today's order (its control: derivedStanding comparing the start with that phase, under
+// which the wait holding b's reviewing stands in implementing).
+func TestAWaitOnChildrenStandsOverTheStartOfAnyRunningTask(t *testing.T) {
+	t.Parallel()
+	planOf := func(tasks ...record.PlanTask) *record.StoredPlan {
+		stored := &record.StoredPlan{Tasks: tasks, Steps: map[string][]record.PlanStep{}}
+		for _, task := range tasks {
+			stored.Steps[task.Task] = []record.PlanStep{{Task: task.Task, Position: 1, Role: "implementer"}, {Task: task.Task, Position: 2, Role: "reviewer"}}
+		}
+		return stored
+	}
+	a := record.PlanTask{Task: "a", State: record.TaskRunning, Place: atStep(1)}
+	b := record.PlanTask{Task: "b", State: record.TaskRunning, Place: atStep(2)}
+	c := record.PlanTask{Task: "c", Needs: []string{"a", "b"}, State: record.TaskWaiting}
+	alone := record.PlanTask{Task: "a", State: record.TaskRunning, Place: atStep(2)}
+	held := record.PlanTask{Task: "a", State: record.TaskHeld, Place: atStep(2)}
+	for _, tc := range []struct {
+		name   string
+		stored *record.StoredPlan
+		start  phase.Phase
+		want   phase.Phase
+	}{
+		{name: "two tasks, the start of the later one's phase", stored: planOf(a, b, c), start: phase.Reviewing, want: phase.AwaitingChildren},
+		{name: "two tasks, the start of the earlier one's phase", stored: planOf(a, b, c), start: phase.Implementing, want: phase.AwaitingChildren},
+		{name: "two tasks, the start of a phase no task stands at", stored: planOf(a, b, c), start: phase.Testing, want: phase.Implementing},
+		{name: "one task, the start of its phase", stored: planOf(alone), start: phase.Reviewing, want: phase.AwaitingChildren},
+		{name: "one task, the start of another phase", stored: planOf(alone), start: phase.Implementing, want: phase.Reviewing},
+		{name: "one held task", stored: planOf(held), start: phase.Reviewing, want: phase.Held},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			issue := record.Issue{Key: cwParent, Phase: phase.AwaitingChildren, ChildrenWait: &record.ChildrenWait{Start: tc.start}}
+			got, hold := derivedStanding(issue, walksOf(cwParent, tc.stored), false)
+			if got != tc.want || (hold != nil) != (tc.want == phase.Held) {
+				t.Fatalf("a wait holding %s stands in %s (hold %+v), want %s", tc.start, got, hold, tc.want)
+			}
+		})
+	}
+}
