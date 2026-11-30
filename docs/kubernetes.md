@@ -7083,7 +7083,7 @@ reviewer, merger):
    - It runs a gVisor pod's memory guard, which near the limit ends one process that is neither Legion's own nor an agent's own, by the order of ends of [The memory guard in an issue pod](#the-memory-guard-in-an-issue-pod).
      In a microVM issue pod it runs the guest watch instead, which steers the pod's own kernel to stop a command ([Memory in a microVM pod](#memory-in-a-microvm-pod)).
 
-   - It sweeps the clone's stale git locks, and packs the loose refs under the clone's `refs/jj/` (item 3): a pass keeps a lock that a process of the container holds open and may remove one that none holds, and only PID 1 sees every role's processes.
+   - It sweeps the clone's stale git locks, and packs the loose refs under the clone's `refs/jj/` (items 3 and 4): a pass keeps a lock that a process of the container holds open and may remove one that none holds, and only PID 1 sees every role's processes.
      A launcher started any other way, by hand inside a role among them, sees that role's processes alone and would remove a lock another role's git or jj holds, so it writes one `launcher: git lock sweep: off reason=the launcher is pid <n>, …` line and sweeps nothing (`serveGitLockSweep`).
 
    A generation whose role-init fails before it starts the shim, setting up the role's namespaces, exits 71 (`launcher.RoleInitSetupFailedExit`, a status role-init uses for nothing else) and is reported with the exit code `-2` (`shimwire.LauncherExitSetupFailed`), which no shim exits with, and the daemon's detail for it quotes the role's last lines, role-init's reason among them;
@@ -7113,32 +7113,43 @@ reviewer, merger):
    It writes one line for each lock it removes and one for each it keeps, with the path, the size, when the file was last written, and for a kept lock the condition that kept it.
    A role whose git or jj fails on a lock reads a note that says the same and tells the role to run the command again in about 16 minutes (`StaleGitLockNote`, `internal/workspace/jjgit.go`).
    The note's last sentence tells the role to tell the issue's architect if the lock is still there.
-   The same pass packs the loose refs under `refs/jj/` of the clone into `packed-refs` (`internal/launcher/gitpack.go`).
+
+4. In the same pass of the sweep (item 3), the launcher packs the loose refs under `refs/jj/` of the clone into `packed-refs` (`internal/launcher/gitpack.go`).
    jj writes one loose ref under `refs/jj/keep` for each commit it writes, and the clone's own configuration turns off git's own maintenance (`gc.auto=0`, `maintenance.auto=false`), so nothing else packs these refs.
    On the issue's 9p volume each read of all refs reads one small file for each loose ref, and a push reads all refs three times: on 2026-11-15, 4,625 loose keep refs made a push take 14.5 to 20 s (dispatch://INFRA-3873).
-   The pack runs after the pass has decided the locks, under the sweep's own lock, and only when the pass could list the clone's locks.
-   The first pass packs when one or more refs under `refs/jj/` are loose.
-   A clock pass packs when 64 or more are loose, or when one or more are loose and either the pack before did not end with exit 0 or the layout check refused a first pass before it could pack.
-   A lock file is not a loose ref, and a pass with nothing to pack starts no git.
-   The command is `git --git-dir=<clone>/.git -c core.hooksPath=/dev/null -c core.fsmonitor=false pack-refs --include 'refs/jj/*'`, with `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`, run in the clone (`workspace.PackRefsCommand`).
-   So no hook runs, git reads no global or system configuration, and the layout check of the sweep holds the clone again right before each start.
-   The pack moves no ref outside `refs/jj/`, and each ref stays at its commit.
-   The launcher starts the pack through its `pidGuard`, so the orphan reaper leaves the pack's exit to the pack's own wait, and the memory guard does not choose it.
-   The first pass's pack runs under that pass's bound of 30 s, and does not start when the pass has used all of the bound.
-   Every other pack runs under a bound of its own, 30 s.
-   At the bound, or at the container's stop, the launcher sends SIGTERM to the pack's process group, and SIGKILL 1 s later if the pack has not ended.
-   The launcher writes a line for each pack that packed refs, with the loose counts before and after and the time it took.
-   It writes one line, once in a row, for a pack that ended with exit 0 and left the count as it was, for example over a broken ref.
-   It writes a line for each pack that did not start, exited with an error (with the end of what git printed) or was stopped, and the line says why.
-   git holds `packed-refs.lock` with no open file descriptor (`packed_refs_lock` in git 2.47.3's `refs/packed-backend.c`), so the read of `/proc` cannot tell the pack's lock from a role's.
-   So, after a pack that a signal ended, the launcher takes `packed-refs.lock` and `packed-refs.new` as the pack's when the file was written no earlier than 2 s before the pack started, and `packed-refs` is as the launcher read it right before the start, or newer than the file.
-   It also takes as the pack's each `.lock` file under `refs/jj/` written no earlier than 2 s before the start.
-   It removes these files in the same pass, with the read of `/proc` and with no 15-minute guard: at the first pass at once, and at a clock pass after the second read 2 s later.
-   After a pack that the container's stop ended, it uses the clock pass's rule, since roles can still run: it removes the files after the second read 2 s later, in at most 5 s.
-   Every other `packed-refs.lock` stays for the 15-minute rule, and the next pass packs again.
-   The sweep treats a `packed-refs.new` at the top of the clone's git directory as a lock (`workspace.GitLocksOf`).
-   git writes the new `packed-refs` to that file, and a git killed with SIGKILL during that write leaves it there; after that, each later pack and each delete of a packed ref fails with `File exists`.
-   The first pass removes such a file that no process holds at any age, and a clock pass removes it after 15 minutes.
+
+   - When it packs.
+     The pack runs after the pass has decided the locks, under the sweep's own lock, and only when the pass could list the clone's locks.
+     The first pass packs when one or more refs under `refs/jj/` are loose.
+     A clock pass packs when 64 or more are loose, or when one or more are loose and either the pack before did not end with exit 0 or the layout check refused a first pass before it could pack.
+     A lock file is not a loose ref, and a pass with nothing to pack starts no git.
+
+   - The command.
+     It is `git --git-dir=<clone>/.git -c core.hooksPath=/dev/null -c core.fsmonitor=false pack-refs --include 'refs/jj/*'`, with `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`, run in the clone (`workspace.PackRefsCommand`).
+     So no hook runs, git reads no global or system configuration, and the layout check of the sweep holds the clone again right before each start.
+     The pack moves no ref outside `refs/jj/`, and each ref stays at its commit.
+     The launcher starts the pack through its `pidGuard`, so the orphan reaper leaves the pack's exit to the pack's own wait, and the memory guard does not choose it.
+
+   - Its bound and its lines.
+     The first pass's pack runs under that pass's bound of 30 s, and does not start when the pass has used all of the bound.
+     Every other pack runs under a bound of its own, 30 s.
+     At the bound, or at the container's stop, the launcher sends SIGTERM to the pack's process group, and SIGKILL 1 s later if the pack has not ended.
+     The launcher writes a line for each pack that packed refs, with the loose counts before and after and the time it took.
+     It writes one line, once in a row, for a pack that ended with exit 0 and left the count as it was, for example over a broken ref.
+     It writes a line for each pack that did not start, exited with an error (with the end of what git printed) or was stopped, and the line says why.
+
+   - What a stopped pack left.
+     git holds `packed-refs.lock` with no open file descriptor (`packed_refs_lock` in git 2.47.3's `refs/packed-backend.c`), so the read of `/proc` cannot tell the pack's lock from a role's.
+     So, after a pack that a signal ended, the launcher takes `packed-refs.lock` and `packed-refs.new` as the pack's when the file was written no earlier than 2 s before the pack started, and `packed-refs` is as the launcher read it right before the start, or newer than the file.
+     It also takes as the pack's each `.lock` file under `refs/jj/` written no earlier than 2 s before the start.
+     It removes these files in the same pass, with the read of `/proc` and with no 15-minute guard: at the first pass at once, and at a clock pass after the second read 2 s later.
+     After a pack that the container's stop ended, it uses the clock pass's rule, since roles can still run: it removes the files after the second read 2 s later, in at most 5 s.
+     Every other `packed-refs.lock` stays for the 15-minute rule, and the next pass packs again.
+
+   - A left `packed-refs.new`.
+     The sweep treats a `packed-refs.new` at the top of the clone's git directory as a lock (`workspace.GitLocksOf`).
+     git writes the new `packed-refs` to that file, and a git killed with SIGKILL during that write leaves it there; after that, each later pack and each delete of a packed ref fails with `File exists`.
+     The first pass removes such a file that no process holds at any age, and a clock pass removes it after 15 minutes.
 
 The pod's disk is declared in the pod template itself, as a generic ephemeral volume (`issuePod.disk`, `podkind.go`):
 `ReadWriteOnce`, of `runtime.kubernetes.issue_volume` (50Gi by default) and `storage_class`.
