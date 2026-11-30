@@ -1,4 +1,4 @@
-import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the dialog form's own submit, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -77,8 +77,7 @@ function renderDialog(
   readProjects: () => Promise<Project[]> = () => Promise.resolve(projects)
 ) {
   const listProjects = spyOn(api, "listProjects").mockImplementation(readProjects);
-  // Every row types a title, so the dialog's related-item check is answered here instead of
-  // reaching the network.
+  // Answer the dialog's related-item check here instead of reaching the network.
   const relatedItems = spyOn(api, "relatedItems").mockResolvedValue({
     outcome: "none",
     related: [],
@@ -304,6 +303,23 @@ test.each([
     }
   }
 );
+
+test("pressing Create with no title writes nothing and keeps focus on Create", async () => {
+  const createIssue = mock(async (input: CreateIssueInput) => issue(input, "CORE-9"));
+  const view = renderDialog(userEvent.setup(), createIssue);
+  try {
+    await projectPicked();
+    const create = screen.getByRole("button", { name: "Create" });
+    await view.user.click(create);
+    expect(create).toHaveFocus();
+    await view.user.keyboard("{Enter}");
+    await act(async () => {});
+    expect(createIssue).not.toHaveBeenCalled();
+    expect(create).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
 
 // INFRA-3135, R3: "Every list of options a reader picks from holds a text box that narrows the
 // options." The Create issue dialog's Project is such a list: its options are every project,

@@ -2074,10 +2074,8 @@ test("the default shapes keep their recorded class strings", async () => {
     // not owner/name.
     "RepoControl line":
       "flex w-full min-w-0 flex-wrap items-center gap-2 text-sm text-slate-700 dark:text-slate-300",
-    // The default is now the shared list's, from #3729: the badge's wrapper, the list's trigger
-    // where the box was, no clear control and no description, since Inherit is a row of the list
-    // and the trigger's name says what the description said, and a refusal under the list's
-    // options.
+    // The shared list wraps the badge in a trigger and puts the clear action inside the list
+    // as Inherit. The trigger has a separate description.
     "RepoControl wrapper":
       "relative inline-flex min-h-11 min-w-0 max-w-full items-center rounded-sm md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400 ",
     "RepoControl box, its own":
@@ -2085,7 +2083,7 @@ test("the default shapes keep their recorded class strings", async () => {
     "RepoControl box, inherited":
       "flex cursor-pointer items-center self-stretch rounded-sm outline-none disabled:cursor-not-allowed md:max-xl:-my-1.5 min-w-0 max-w-full",
     "RepoControl clear": null,
-    "RepoControl description": null,
+    "RepoControl description": "sr-only",
     "RepoControl refusal":
       "border-t px-3 py-2 text-sm border-slate-200 dark:border-slate-800 text-rose-700 dark:text-rose-400",
 
@@ -3605,8 +3603,7 @@ test("Escape in the priorities' picker closes the picker alone and returns the f
 // or leaving the box with nothing typed, draws "None" again, Escape with the focus on it; a
 // refused draft keeps the box; a repository written with Enter is written once, and the box
 // stays while its write is out and gives the row back to "None" once the write lands, since the
-// issue still resolves to none. Outside `NoTooltips` the repository is the shared list (#3729),
-// whose own behaviour `features/issue/RepoControl.test.tsx` holds.
+// issue still resolves to none.
 test("inside NoTooltips the repository row with no repository reads None and opens the box", async () => {
   const user = userEvent.setup();
   const noneName = `${CONTROL_LABELS.none}, Repository of CORE-1`;
@@ -3679,6 +3676,26 @@ test("inside NoTooltips the repository row with no repository reads None and ope
   } finally {
     written.resolve({} as Issue);
     patchIssue.mockRestore();
+    undraw(view);
+  }
+});
+
+test("outside NoTooltips the empty Repository describes the badge and hints the format in its list", async () => {
+  const user = userEvent.setup();
+  const view = draw(
+    <RepoControl inRow issueKey="CORE-1" project="CORE" repo={null} resolvedRepo={null} />,
+    "outside"
+  );
+  try {
+    await settleReads();
+    const trigger = within(view.container).getByRole("button", {
+      name: "Repository of CORE-1 No repository",
+    });
+    expect(trigger).toHaveAccessibleDescription(CONTROL_LABELS.no_repository);
+    await user.click(trigger);
+    const search = within(panelOf(trigger)).getByRole("combobox", { name: "Search repositories" });
+    expect(search).toHaveAttribute("placeholder", "owner/name");
+  } finally {
     undraw(view);
   }
 });
@@ -6542,7 +6559,8 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
         expectAnswerBoxReadOnly(scope);
         expect(focus.moved).toHaveLength(0);
       } else {
-        expectDisabledAsOnMain(askBack);
+        expect(askBack).toBeDisabled();
+        expect(askBack).not.toHaveAttribute("aria-disabled");
         expect(document.activeElement).toBe(row);
         expect(focus.moved).toHaveLength(1);
       }
@@ -6550,7 +6568,10 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
       answerReread(threadOf(ask));
       await waitFor(() => expect(askBack.hasAttribute("disabled")).toBe(true));
       await settleReads();
-      expect(askBack.hasAttribute("aria-disabled")).toBe(false);
+      // At landing the button is disabled for the empty draft, not held for a write.
+      const landed = scope.getByRole("button", { name: "Ask back" });
+      expect(landed).toBeDisabled();
+      expect(landed).not.toHaveAttribute("aria-disabled");
       expectOneMoveToRow(focus, row);
       expect(createComment).toHaveBeenCalledTimes(1);
     } finally {
