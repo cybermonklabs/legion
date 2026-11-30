@@ -472,7 +472,12 @@ func TestCheckAfterCloseIsRefused(t *testing.T) {
 func TestOpenTreeEndsTheGroupsARunLeft(t *testing.T) {
 	f := newFixture(t, map[string]string{"a.txt": "base\n"})
 	tree := openTree(t, f.caller)
-	left, err := proc.RunCommand(context.Background(), proc.Command{ID: "left", Shell: "bash", Body: "sleep 60 &\n"})
+	token, err := tree.StartRun()
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := append(os.Environ(), RunTokenEnv+"="+token)
+	left, err := proc.RunCommand(context.Background(), proc.Command{ID: "left", Shell: "bash", Body: "sleep 60 &\n", Env: env})
 	if err != nil || !proc.GroupAlive(left.PID) {
 		t.Fatalf("no group was left running: %+v, %v", left, err)
 	}
@@ -493,6 +498,46 @@ func TestOpenTreeEndsTheGroupsARunLeft(t *testing.T) {
 	}
 	if raw, err := os.ReadFile(again.GroupsFile()); err != nil || strings.TrimSpace(string(raw)) != "" {
 		t.Fatalf("the groups file still holds %q, %v", raw, err)
+	}
+}
+
+// A recorded process group that no longer holds the run's own processes (its number reused by
+// another program) is left alone, and a run that ended normally leaves nothing to end.
+func TestOpenTreeLeavesAGroupItDidNotStart(t *testing.T) {
+	f := newFixture(t, map[string]string{"a.txt": "base\n"})
+	tree := openTree(t, f.caller)
+	if _, err := tree.StartRun(); err != nil {
+		t.Fatal(err)
+	}
+	// A group of another program, which holds no token of this run, under a recorded number.
+	other, err := proc.RunCommand(context.Background(), proc.Command{ID: "other", Shell: "bash", Body: "sleep 60 &\n"})
+	if err != nil || !proc.GroupAlive(other.PID) {
+		t.Fatalf("no unrelated group: %+v, %v", other, err)
+	}
+	t.Cleanup(func() { proc.EndGroup(other.PID) })
+	if err := tree.RecordGroup(other.PID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tree.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again := openTree(t, f.caller)
+	time.Sleep(200 * time.Millisecond)
+	if !proc.GroupAlive(other.PID) {
+		t.Fatal("OpenTree ended a group that holds no process of the earlier run")
+	}
+	// A run that ended normally cleared its groups.
+	if _, err := again.StartRun(); err != nil {
+		t.Fatal(err)
+	}
+	if err := again.RecordGroup(other.PID); err != nil {
+		t.Fatal(err)
+	}
+	if err := again.EndRun(); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := os.ReadFile(again.GroupsFile()); strings.Contains(string(raw), strconv.Itoa(other.PID)) {
+		t.Fatalf("a run that ended normally left %q in the groups file", raw)
 	}
 }
 

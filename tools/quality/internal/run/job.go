@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/tools/quality/internal/gitx"
 	"github.com/sjawhar/legion/tools/quality/internal/proc"
 )
 
@@ -356,7 +357,7 @@ func (e *executor) leftRunning(js *jobState) {
 		for proc.GroupAlive(pgid) && time.Now().Before(deadline) {
 			time.Sleep(50 * time.Millisecond)
 		}
-		if !proc.GroupAlive(pgid) {
+		if !proc.GroupAlive(pgid) || (e.opts.RunToken != "" && !proc.GroupHoldsEnv(pgid, gitx.RunTokenEnv+"="+e.opts.RunToken)) {
 			continue
 		}
 		proc.EndGroup(pgid)

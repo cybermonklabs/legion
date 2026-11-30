@@ -45,6 +45,9 @@ type ExecOptions struct {
 	// RecordGroup, when set, records each step's process group as it starts, beside the tree, so
 	// a run that dies leaves them for the next run to end.
 	RecordGroup func(pgid int) error
+	// RunToken is the value every step holds in gitx.RunTokenEnv: a group still running at a job's
+	// end is the job's own only when a process of it holds it.
+	RunToken string
 	// Log receives one line as each step starts and ends.
 	Log io.Writer
 }

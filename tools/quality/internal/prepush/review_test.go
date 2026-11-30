@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/tools/quality/internal/gitx"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
@@ -196,5 +197,27 @@ func TestACallWithAJobOfNoCheckEnds(t *testing.T) {
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("the run of a call with a job of no check did not end in 30 s")
+	}
+}
+
+// With a run token, work a step left running is the run's own only when it holds the token: the
+// job's end still finds it, and makes the step incomplete.
+func TestJobEndFindsOnlyItsOwnGroups(t *testing.T) {
+	job := routerWorkflow + "  test:\n    needs: changes\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Leaves work running\n        run: (sleep 30) &\n"
+	root, plan := fixture(t, map[string]string{".github/workflows/ci.yaml": job})
+	for _, tc := range []struct {
+		name   string
+		holds  bool
+		status string
+	}{{"holds the token", true, run.StepIncomplete}, {"holds no token", false, run.StepPassed}} {
+		res := executeWith(t, root, plan, map[string]string{"fast": "true", "slow": "false"}, func(o *run.ExecOptions, _ *run.Contexts) {
+			o.RunToken = "token-" + tc.name
+			if tc.holds {
+				o.BaseEnv = append(o.BaseEnv, gitx.RunTokenEnv+"="+o.RunToken)
+			}
+		})
+		if r := result(t, res, "Leaves work running"); r.Status != tc.status {
+			t.Errorf("%s: the step is %s, want %s", tc.name, r.Status, tc.status)
+		}
 	}
 }

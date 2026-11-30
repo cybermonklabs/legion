@@ -3,6 +3,7 @@
 package proc
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -285,4 +287,40 @@ func lookPathIn(name, path string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("%s is on no directory of the command's PATH %s", name, path)
+}
+
+// GroupHoldsEnv reports whether a process of the process group pgid holds kv (NAME=value) in its
+// environment: the proof that a group under a recorded number is still the one a run started,
+// and not another program's that the kernel has given the number since.
+func GroupHoldsEnv(pgid int, kv string) bool {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		stat, err := os.ReadFile(filepath.Join("/proc", e.Name(), "stat"))
+		if err != nil {
+			continue
+		}
+		// pid (comm) state ppid pgrp ...: comm may hold spaces and parentheses, so read after the
+		// last ')'.
+		fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+		if len(fields) < 3 || fields[2] != strconv.Itoa(pgid) {
+			continue
+		}
+		environ, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "environ"))
+		if err != nil {
+			continue
+		}
+		for _, v := range bytes.Split(environ, []byte{0}) {
+			if string(v) == kv {
+				return true
+			}
+		}
+	}
+	return false
 }

@@ -241,7 +241,11 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 			baseEnv = append(baseEnv, k+"="+v)
 		}
 	}
-	baseEnv = append(baseEnv, "LANG=C.UTF-8", "QUALITY_PREPUSH_TOOL_CACHE="+cache.Dir, MissingEnv+"="+missingBin)
+	token, err := tree.StartRun()
+	if err != nil {
+		return run.CIResult{}, err
+	}
+	baseEnv = append(baseEnv, "LANG=C.UTF-8", "QUALITY_PREPUSH_TOOL_CACHE="+cache.Dir, MissingEnv+"="+missingBin, gitx.RunTokenEnv+"="+token)
 	runIncomplete := filepath.Join(inv, "run-incomplete")
 	if err := os.WriteFile(runIncomplete, nil, 0o644); err != nil {
 		return run.CIResult{}, err
@@ -268,8 +272,11 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 		Workspace: tree.Dir, Home: filepath.Join(filepath.Dir(tree.Dir), "home"), Out: inv, Jobs: jobs,
 		Path: []string{bin}, BasePath: basePath, BaseEnv: baseEnv,
 		Actions: actions, Secret: secret, Changed: changed, Log: stderr, RunIncomplete: runIncomplete, SelectOnly: o.SelectOnly,
-		RecordGroup: tree.RecordGroup,
+		RecordGroup: tree.RecordGroup, RunToken: token,
 	})
+	if endErr := tree.EndRun(); endErr != nil {
+		fmt.Fprintf(stderr, "quality prepush: empty the record of this run's process groups: %v\n", endErr)
+	}
 	cleanScratch(inv, stderr)
 	if err != nil {
 		return run.CIResult{}, err

@@ -2,6 +2,7 @@ package gitx
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -145,10 +146,27 @@ func OpenTree(ctx context.Context, caller string) (*Tree, error) {
 	return t, nil
 }
 
-// GroupsFile is the file, beside the tree's lock, that holds the process group of each command
-// a run started in the tree, one a line.
+// RunTokenEnv names the variable each step of a run holds its run's token in: the proof that a
+// recorded process group is still that run's own.
+const RunTokenEnv = "QUALITY_PREPUSH_RUN_TOKEN"
+
+// GroupsFile is the file, beside the tree's lock, that holds the run in progress: its boot, its
+// token and the process group of each command it started in the tree, one a line.
 func (t *Tree) GroupsFile() string {
 	return filepath.Join(filepath.Dir(t.Dir), "groups")
+}
+
+// StartRun begins a run's record in GroupsFile and returns its token, which each of the run's
+// steps must hold in RunTokenEnv.
+func (t *Tree) StartRun() (string, error) {
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	token := hex.EncodeToString(raw)
+	t.groupsMu.Lock()
+	defer t.groupsMu.Unlock()
+	return token, os.WriteFile(t.GroupsFile(), []byte("run "+bootID()+" "+token+"\n"), 0o644)
 }
 
 // RecordGroup adds a command's process group to GroupsFile, so a run that dies before it ends
@@ -164,19 +182,41 @@ func (t *Tree) RecordGroup(pgid int) error {
 	return errors.Join(werr, f.Close())
 }
 
-// endLeftGroups ends each process group GroupsFile records that still runs (an earlier run that
-// died, SIGKILL included, left it running in the tree), then empties the file.
+// EndRun empties GroupsFile: the run ended its own groups.
+func (t *Tree) EndRun() error {
+	t.groupsMu.Lock()
+	defer t.groupsMu.Unlock()
+	return os.WriteFile(t.GroupsFile(), nil, 0o644)
+}
+
+// endLeftGroups ends each process group GroupsFile records that still holds a process of the run
+// that recorded it (a run that died, SIGKILL included, left it running in the tree): one whose
+// environment holds that run's token, since the same boot. A number the kernel has given another
+// program since holds no such process, and is left alone. Then it empties the file.
 func (t *Tree) endLeftGroups() error {
 	raw, err := os.ReadFile(t.GroupsFile())
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("read the groups an earlier run started: %w", err)
 	}
-	for _, line := range strings.Fields(string(raw)) {
-		if pgid, err := strconv.Atoi(line); err == nil && proc.GroupAlive(pgid) {
-			proc.EndGroup(pgid)
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if fields := strings.Fields(lines[0]); len(fields) == 3 && fields[0] == "run" && fields[1] == bootID() {
+		mark := RunTokenEnv + "=" + fields[2]
+		for _, line := range lines[1:] {
+			if pgid, err := strconv.Atoi(strings.TrimSpace(line)); err == nil && proc.GroupAlive(pgid) && proc.GroupHoldsEnv(pgid, mark) {
+				proc.EndGroup(pgid)
+			}
 		}
 	}
 	return os.WriteFile(t.GroupsFile(), nil, 0o644)
+}
+
+// bootID is this boot's identity, or "" where the kernel gives none.
+func bootID() string {
+	raw, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
 }
 
 // takeLock opens the lock file at path and takes its exclusive flock, trying again every
