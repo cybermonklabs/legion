@@ -2938,7 +2938,11 @@ type Store interface {
 	// implementer's handoff commit: an issue whose completion waits for an open pull request record,
 	// which the daemon's start reads GitHub for and tells the architect of when GitHub lists none
 	// on its branch. A merged record waits for none: a completion moves on it, and its merge told
-	// the architect.
+	// the architect. The pull requests are those of the task that handed off: for a plan of several
+	// tasks, the one on the branch of the task whose step the implementer's row ran
+	// (PhaseRow.StepTask), so that task is listed while another task's pull request is open; for an
+	// issue of one task, a run with no plan rows, and a row of a task its plan does not hold or that
+	// holds no branch of its own, every pull request of the issue, as before tasks had branches.
 	HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error)
 	// RepoNote is what the daemon last said on issue about its repository, nil for nothing;
 	// PutRepoNote records a note it posts.

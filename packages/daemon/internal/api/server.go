@@ -261,11 +261,12 @@ type Options struct {
 	ClaimReady func(c supervise.Claim)
 	// HandoffCompleted is told of the issue of each phase completion the workflow recorded, and of
 	// the task of the issue's plan whose step completed (api's completingTask; "" for an issue with
-	// no plan rows), once the fact has committed: the daemon reads the issue's pull request from
-	// GitHub then, as the backstop for a webhook that never arrived (the daemon's
-	// readIssuePullRequest, which does not read the task). A completion the route or the workflow
-	// refused, and a production check report, tell no one. Nil tells no one. It is called before
-	// the route answers the agent, so it returns at once, and this package reads no GitHub for it.
+	// no plan rows), once the fact has committed: the daemon reads that task's pull request from
+	// GitHub then, the issue's own for an issue with no plan rows, as the backstop for a webhook
+	// that never arrived (the daemon's readIssuePullRequest). A completion the route or the
+	// workflow refused, and a production check report, tell no one. Nil tells no one. It is called
+	// before the route answers the agent, so it returns at once, and this package reads no GitHub
+	// for it.
 	HandoffCompleted func(issue, task string)
 	// PromptAgents is the sorted names of every task agent the role prompts dispatch
 	// (prompts.RoleReferences), which the registration answers so a session's capability report
