@@ -304,8 +304,9 @@ func TestTheLauncherReadsTheWorkspaceItRunsIn(t *testing.T) {
 // the launcher holds and no role may read, to unmount the cover over the roles directory, and to
 // read the token again, and writes what it managed. The read in its own namespace reads none of it:
 // the roles directory is covered, and the stand-in, in the role's own user namespace nested in the
-// read's, can unmount no cover. The control is today's in-launcher read, the same stand-in run as
-// the launcher ran jj before, in the launcher's own namespace: it reads the token.
+// read's, can unmount no cover. The control is the in-launcher read (readWith through the pid
+// guard's start, which the roles-dir launcher made before this and the single-role launcher still
+// makes), with the same stand-in, in the launcher's own namespace: it reads the token.
 func TestTheLaunchersWorkspaceReadReachesNoLauncherToken(t *testing.T) {
 	// Not parallel: it sets PATH for the whole process.
 	requireRoleNamespaces(t)
@@ -358,7 +359,9 @@ func TestTheLaunchersWorkspaceReadReachesNoLauncherToken(t *testing.T) {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	_, _ = workspace.RunCommand(context.Background(), procgroup.NoReaper, time.Minute, time.Now(), launcherReadEnv(home), fixture.ws, nil, []string{standIn, "status"})
+	if _, _, _, err := readWith(context.Background(), procgroup.NoReaper, fixture.ws, home, time.Minute); err == nil {
+		t.Fatal("control: the in-launcher read whose jj is the stand-in answered, want it refused at jj's failure")
+	}
 	if control := reached("the in-launcher read"); !strings.Contains(control, "read the token") {
 		t.Fatalf("control: the stand-in run in the launcher's own namespace reached %q, want the token read, so this row could not see the reach", control)
 	}

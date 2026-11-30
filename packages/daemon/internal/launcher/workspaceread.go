@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -52,16 +53,18 @@ import (
 //
 // Second, the guards and jj's read are two steps, and a role whose process runs beside the read —
 // the reviewer, whose read this is, or a sibling — can write a legacy file again between them, which
-// jj then loads. So the read runs in a namespace of its own, never in the launcher's
-// (workspaceReadInNamespace): the launcher's own child, started as `legion launcher
-// workspace-read` (WorkspaceReadSubcommand) in its own user, mount, PID and IPC namespaces
-// (roleNamespaceAttr, as a role generation and the trimmer's deleter are), which covers every path
-// a role's namespace covers with an empty filesystem of its own before it reads anything — the
-// roles directory, where every role's launcher token is, among them — mounts a procfs of its own
-// PID namespace, and runs each jj in the role's own unprivileged user namespace nested in it
-// (enterRoleUserNamespace), where those covers are locked. A program a configuration names that jj
-// runs all the same sees none of what no role may read, and can neither unmount nor remount a
-// cover. /legion stays as the container mounted it, since the workspace is there.
+// jj then loads. So an issue pod's launcher, which runs a roles directory, makes the read in a
+// namespace of its own, never in the launcher's (workspaceReadInNamespace): the launcher's own
+// child, started as `legion launcher workspace-read` (WorkspaceReadSubcommand) in its own user,
+// mount, PID and IPC namespaces (roleNamespaceAttr, as a role generation and the trimmer's deleter
+// are), which covers every path a role's namespace covers with an empty filesystem of its own
+// before it reads anything — the roles directory, where every role's launcher token is, among
+// them — mounts a procfs of its own PID namespace, and runs each jj in the role's own unprivileged
+// user namespace nested in it (enterRoleUserNamespace), where those covers are locked. A program a
+// configuration names that jj runs all the same sees none of what no role may read, and can neither
+// unmount nor remount a cover. /legion stays as the container mounted it, since the workspace is
+// there. A launcher in its single-role form runs its one role in its own namespace, where that role
+// already reaches all the launcher holds, so it reads in its own process (workspaceWork).
 
 // WorkspaceReadSubcommand is `legion launcher`'s third hidden subcommand: the launcher's
 // workspace read in a namespace of its own (WorkspaceRead), which the launcher runs itself, as it
@@ -123,9 +126,14 @@ func (m *manager) readWorkspace(ctx context.Context, writer *shimwire.Writer, re
 
 // workspaceWork runs the read in the issue workspace, within the request's budget and the
 // container's context: Config.Workspace where a test names one, and otherwise the launcher's own
-// working directory, which the pod sets to the issue's workspace. It runs in the read's own
-// namespace (workspaceReadInNamespace), over the cover a role's namespace is built over, which only
-// an issue pod's launcher, one with a roles directory, has: a launcher without one reads nothing.
+// working directory, which the pod sets to the issue's workspace. An issue pod's launcher, which
+// runs a roles directory and starts each role in namespaces of its own, makes it in the read's own
+// namespace (workspaceReadInNamespace), over the cover a role's namespace is built over, so no
+// program jj runs sees what no role may. A launcher in its single-role form runs its one role in
+// its own namespace, where that role already reaches whatever the launcher does, so a namespace
+// for the read would hide nothing from it: that launcher reads in its own process, each command
+// started through its pid guard, so PID 1's reaper leaves its exit to the command's own wait
+// (pidGuard.starter), in a home made for the one read and removed after it.
 func (m *manager) workspaceWork(ctx context.Context, request shimwire.WorkspaceWork) (head string, changed bool, work []string, err error) {
 	dir := m.cfg.Workspace
 	if dir == "" {
@@ -133,11 +141,16 @@ func (m *manager) workspaceWork(ctx context.Context, request shimwire.WorkspaceW
 			return "", false, nil, fmt.Errorf("launcher: the launcher's working directory, which is the issue's workspace, cannot be read: %w", err)
 		}
 	}
-	if m.cfg.RolesDir == "" {
-		return "", false, nil, errors.New("launcher: only an issue pod's launcher, which runs a roles directory, reads an issue's workspace")
-	}
 	budget := time.Duration(request.TimeoutMs) * time.Millisecond
-	return workspaceReadInNamespace(ctx, m.guard, roleCoverFor(m.cfg.RolesDir), dir, budget)
+	if m.cfg.RolesDir != "" {
+		return workspaceReadInNamespace(ctx, m.guard, roleCoverFor(m.cfg.RolesDir), dir, budget)
+	}
+	home, err := os.MkdirTemp("", "legion-workspace-read-")
+	if err != nil {
+		return "", false, nil, fmt.Errorf("launcher: make the read's own home: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(home) }()
+	return readWith(ctx, m.guard.starter(), dir, home, budget)
 }
 
 // workspaceReadLaunch is the command line and the extra environment that run one read in its own
@@ -236,18 +249,18 @@ func WorkspaceRead(cover RoleCover, dir string, budget time.Duration, out io.Wri
 		return fmt.Errorf("workspace-read: %w", err)
 	}
 	var answer workspaceReadAnswer
-	answer.Head, answer.Changed, answer.Work, err = readContained(dir, home, budget)
+	answer.Head, answer.Changed, answer.Work, err = readWith(context.Background(), nestedReadStarter, dir, home, budget)
 	if err != nil {
 		answer = workspaceReadAnswer{Error: err.Error()}
 	}
 	return json.NewEncoder(out).Encode(answer)
 }
 
-// readContained is the read itself, in the read's namespace once containWorkspaceRead has built
-// it: the workspace guards, then workspace.ReadWork with the image's jj, each command started in
-// the role's own unprivileged user namespace (nestedReadStarter), with an environment of the read's
-// own whose home is home, within budget.
-func readContained(dir, home string, budget time.Duration) (string, bool, []string, error) {
+// readWith is the read itself: the workspace guards, then workspace.ReadWork with the image's jj,
+// each command started by start, with an environment of the read's own whose home is home, within
+// budget. The read's own namespace starts each command in the role's own unprivileged user
+// namespace (nestedReadStarter, in WorkspaceRead); a single-role launcher through its pid guard.
+func readWith(ctx context.Context, start procgroup.Starter, dir, home string, budget time.Duration) (string, bool, []string, error) {
 	jj, err := exec.LookPath("jj")
 	if err != nil {
 		return "", false, nil, fmt.Errorf("launcher: jj is not on PATH (%s); no jj to read the workspace with", os.Getenv("PATH"))
@@ -258,11 +271,11 @@ func readContained(dir, home string, budget time.Duration) (string, bool, []stri
 	if err := os.WriteFile(filepath.Join(home, readUserConfig), nil, 0o600); err != nil {
 		return "", false, nil, fmt.Errorf("launcher: write the read's empty jj configuration: %w", err)
 	}
-	bounded, cancel := context.WithTimeout(context.Background(), budget)
+	bounded, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	started, env := time.Now(), launcherReadEnv(home)
 	run := func(args ...string) (string, error) {
-		return workspace.RunCommand(bounded, nestedReadStarter, budget, started, env, dir, nil, args)
+		return workspace.RunCommand(bounded, start, budget, started, env, dir, nil, args)
 	}
 	return workspace.ReadWork(run, jj, dir, launcherReadConfig...)
 }
