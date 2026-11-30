@@ -42,6 +42,17 @@ warning annotations on the file they are about, so nothing else reaches the go t
 It exits 1 on a problem that is an error, naming each, and 2 on a usage error and when the file
 has no such module, job or leg.
 
+    go_legs.py --listed
+
+holds every module the file has an entry for to the rule docs/testing.md gives a change that adds,
+removes, renames or moves a package: it changes the package's line in the file in the same change.
+A package no place names and a place that names no package are each an error, named as an
+annotation on the file, and it exits 1; else it says how many packages it held, on standard error,
+and exits 0. A leg runs a package no place names and only warns, and daemon-go and envoy-go run in
+the merge queue and not on a pull request without their label, so neither reading would otherwise
+fail the pull request that brings it: ci-job-lint.yaml's lint job, which every change runs, runs
+this form.
+
 The repository is the one this script sits in, so a copy of it in a fixture tree reads that
 tree's file and module: go-legs.test.sh runs it so.
 """
@@ -60,6 +71,8 @@ LEGS = ".github/go-legs.yaml"
 ELSEWHERE = "elsewhere"
 TWICE = "twice"
 UNLISTED = "unlisted"
+# The second form's one argument: hold every module of the file to `go list ./...`, no leg run.
+LISTED = "--listed"
 # The module keys that are no job: each other key of a module's entry is a job whose legs it lists.
 NOT_JOBS = (ELSEWHERE, TWICE, UNLISTED)
 # Where a split package's groups are: GROUPS/<module>/<package>.yaml.
@@ -465,10 +478,45 @@ def run_group(module: str, job: str, leg: str, package: str, group: int, by_legs
     return 0
 
 
+def listed() -> int:
+    """`go_legs.py --listed`: every module the file has an entry for, held to `go list ./...` as a
+    leg holds it (problems), and with a package no place names an error here rather than the leg's
+    warning, since this is the check the pull request that adds it fails."""
+    path = ROOT / LEGS
+    modules = list(yaml.safe_load(path.read_text()) or {})
+    if not modules:
+        print(f"go_legs.py: {LEGS} has no module's entry, so no package was held", file=sys.stderr)
+        return 1
+    found, held = [], 0
+    for module in modules:
+        try:
+            entry = module_entry(module, path)
+            packages = go_packages(module)
+        except (LookupError, RuntimeError) as failed:
+            print(f"go_legs.py: {failed}", file=sys.stderr)
+            return 1
+        held += len(packages)
+        found += problems(module, entry, packages)
+        found += [f"{module}/{package} is a package `go list ./...` prints that no place of {LEGS} names: list it "
+                  f"in {LEGS}, in the leg of the job that should run it, as its time fits, in the change that adds "
+                  f"it (docs/testing.md)" for package in unlisted(entry, packages)]
+    if found:
+        say(found, "error", LEGS)
+        print(f"go_legs.py: {len(found)} problem(s) above; {LEGS} must give each package of "
+              f"{', '.join(modules)} its one place, and name no other", file=sys.stderr)
+        return 1
+    print(f"go_legs.py: {LEGS} gives each of the {held} packages of {', '.join(modules)} its place",
+          file=sys.stderr)
+    return 0
+
+
 def main(argv: list) -> int:
+    if argv == [LISTED]:
+        return listed()
     if len(argv) < 4 or not argv[3].isdigit() or int(argv[3]) < 1 or not all(f.startswith("-") for f in argv[4:]):
-        print("go_legs.py: usage: go_legs.py <module> <job> <leg> <legs> [<build flag>...], <legs> a number "
-              "above 0, each build flag one of the leg's go test's own (-race)", file=sys.stderr)
+        print(f"go_legs.py: usage: go_legs.py <module> <job> <leg> <legs> [<build flag>...], <legs> a number "
+              f"above 0, each build flag one of the leg's go test's own (-race); or go_legs.py {LISTED}",
+              file=sys.stderr)
         return 2
     module, job, leg, launched, flags = argv[0], argv[1], argv[2], int(argv[3]), argv[4:]
     try:

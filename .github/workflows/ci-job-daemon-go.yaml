@@ -220,9 +220,11 @@ jobs:
       # package of the module but the five the race legs test and internal/textcheck, whose tests
       # are the text-check job's, so each of the five runs once per run of the router, under the
       # detector, and the text checks run once too, in a job with no database. go_legs.py prints
-      # the leg's packages only once `go list ./...` and the file agree, every package in one
-      # place, so a package the file does not name fails every leg rather than run in none, and
-      # `set -o pipefail` is what fails the step then rather than test what xargs got.
+      # the leg's packages only once `go list ./...` and the file agree, so a place that names no
+      # package, or a package in two places, fails every leg, and `set -o pipefail` is what fails
+      # the step then rather than test what xargs got. A package the file does not name runs in the
+      # last leg, with a warning in every leg (the module's `unlisted`), and the lint job's
+      # `go_legs.py --listed` fails the pull request that leaves its line out.
       #
       # The -skip is the text-check job's two tests of internal/supervise, the pure table pins
       # ci_job_reads.py's SUPERVISE_TABLE_TESTS names: they read that package's own source and

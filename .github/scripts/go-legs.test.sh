@@ -2,7 +2,8 @@
 # Tests for go_legs.py: the packages it prints for a leg, and each way a legs file fails to run
 # every package of its module exactly once in the legs the job's matrix launches (a package in no
 # leg or in two, a leg naming a directory that is no package, a leg the matrix does not run, a leg
-# with no package), which stops the leg before its go test runs. A job key no matrix job runs is
+# with no package), which stops the leg before its go test runs; and its --listed form, the lint
+# job's check, which fails a package no place names as well. A job key no matrix job runs is
 # ci_job_reads.py's hold to refuse (hold_daemon_legs), since a leg sees only its own job's legs;
 # check-ci-filters.test.sh holds that one.
 #
@@ -173,6 +174,45 @@ check "one leg of the three prints the new package" "$(is "$(grep -c '^\./fresh/
 check "the plain job's last" "$(contains "$(legs "$root" job 2)" '^\./fresh/$')"
 check "and the package twice names is still in one leg of each job" \
   "$(is "$(grep -c '^\./a/$' <<<"$every")" 2)"
+
+echo "case: --listed, the lint job's check, fails a change that adds a package and no line"
+# Every leg passes such a change (the cases above), and daemon-go and envoy-go run in the merge
+# queue and not on a pull request without their label: --listed is what fails the pull request.
+# listed <root>: go_legs.py --listed's standard output, run from the repository's root, then
+# `exit=<status>`; its standard error goes to $work/stderr, as legs' does.
+listed() {
+  local out status=0
+  out=$(cd "$1" && python3 .github/scripts/go_legs.py --listed 2>"$work/stderr") || status=$?
+  printf '%s\nexit=%s\n' "$out" "$status"
+}
+root=$(tree listed "$whole")
+check "a file that places every package passes, printing nothing" "$(is "$(listed "$root")" "
+exit=0")"
+check "and says how many packages it held" "$(contains "$(err)" '^go_legs.py: .github/go-legs.yaml gives each of the 4 packages of mod its place$')"
+mkdir -p "$root/mod/fresh"
+printf 'package fresh\n\nimport "testing"\n\nfunc TestFresh(t *testing.T) {}\n' > "$root/mod/fresh/fresh_test.go"
+check "a package no place names fails" "$(contains "$(listed "$root")" '^exit=1$')"
+check "naming it as an error on the file" \
+  "$(contains "$(err)" '^::error file=.github/go-legs.yaml::mod/fresh is a package `go list ./...` prints that no place of .github/go-legs.yaml names: list it')"
+check "where every leg passes it, with a warning" "$(contains "$(legs "$root" job 2)" '^\./fresh/$')"
+rm -r "$root/mod/fresh" "$root/mod/a"
+check "a place that names a package the module no longer has fails" "$(contains "$(listed "$root")" '^exit=1$')"
+check "naming the place" "$(contains "$(err)" '^::error file=.github/go-legs.yaml::.github/go-legs.yaml names mod/a (job leg 1), which `go list ./...` does not print as a package')"
+# Every module of the file, not the first: a second module whose one package no place names.
+root=$(tree listed-two "$whole
+other:
+  job:
+    1: []
+  unlisted: job")
+mkdir -p "$root/other/x"
+printf 'module example.com/other\n\ngo 1.21\n' > "$root/other/go.mod"
+printf 'package x\n' > "$root/other/x/x.go"
+check "a package of the second module no place names fails" "$(contains "$(listed "$root")" '^exit=1$')"
+check "naming it" "$(contains "$(err)" '::other/x is a package `go list ./...` prints that no place')"
+check "and only it" "$(is "$(grep -c '^::error' "$work/stderr")" 1)"
+root=$(tree listed-none '{}')
+check "a file with no module's entry fails rather than pass having held nothing" "$(contains "$(listed "$root")" '^exit=1$')"
+check "saying so" "$(contains "$(err)" 'has no module.s entry, so no package was held')"
 
 echo "case: a package two places name"
 root=$(tree twice 'mod:

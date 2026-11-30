@@ -88,7 +88,10 @@ The rules the legs keep:
   the last leg of the job the module's `unlisted` names (daemon-go), and every leg warns, naming
   it: daemon-go runs in the merge queue and not on a pull request without its label, so a pull
   request that added a package and no line would otherwise pass its own run and fail every leg of
-  the group, and the queue would rebuild every group behind it. An entry without `unlisted`, or
+  the group, and the queue would rebuild every group behind it. That pull request fails instead in
+  the lint job, which every change runs: its step `go_legs.py --listed` holds every module of the
+  file to `go list ./...` and makes a package no place names an error, beside each error a leg
+  reports. An entry without `unlisted`, or
   one naming no job whose last leg runs whole packages, fails every leg. The gate's Run for the
   plain legs names the module's packages as `go list ./...` prints them, not as the file lists them
   (`.github/scripts/ci_job_reads.py#leg_run_packages`), so a change to only an unlisted package's
