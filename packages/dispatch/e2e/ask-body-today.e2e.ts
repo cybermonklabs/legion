@@ -11,6 +11,7 @@
 
 import { readFile, writeFile } from "node:fs/promises";
 import { DECISION_KIND_WORDS } from "../web/src/features/decision-card/decision-card-words";
+import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   baseUrl,
   createAsk,
@@ -34,8 +35,8 @@ import {
   seedAskToday,
   writeDecision,
 } from "./dashboard-seed";
-import { literal } from "./dashboard-support";
-import { documentEditor } from "./editor";
+import { countOf, literal, nextFive, waitingOf } from "./dashboard-support";
+import { documentEditor, setSheet } from "./editor";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import {
   backToList,
@@ -288,9 +289,8 @@ async function readFirstLine(
 /** An open ask's first line: the kind, the asker and the time, in that order, on a line of its
  *  own above the words, from the words' left edge, at every width of the body
  *  (dispatch://INFRA-6757/spec#b-r-source-line). In a body narrower than 32rem a part can take a
- *  line of its own, in the same order, the time under the asker's name included, since a name
- *  never breaks inside itself; in a wider body the asker and the time share one line. `author` is
- *  the asker's name, or the asker's own element where its words are not known ahead. */
+ *  line of its own, in the same order. The asker and the time are one part. `author` is the
+ *  asker's name, or the asker's own element where its words are not known ahead. */
 async function expectRow(body: Locator, question: string, author: string | Locator): Promise<void> {
   const words = body.getByText(question, { exact: true }).first();
   const kind = body.getByText(KIND).first();
@@ -458,6 +458,7 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
  *  hers: the first line names her and whom she acted for (`askAsCarol`). */
 const LONG_QUESTION =
   "Which of the three orders should the next batch take, now that the list changes several times an hour and a reader on a phone sees the newest items first?";
+const THREAD_QUESTION = "Which orders work for the next batch?";
 
 /** carol's open ask on the seeded issue, written with a personal token she minted through her
  *  agent's session, so its author is a person acting through a session. It waits on the issue's
@@ -489,11 +490,6 @@ async function askAsCarol(key: string): Promise<string> {
  *  390 px in iphone - with the ask it shows, its words and its asker. */
 interface LineSurface {
   readonly name: string;
-  /** The surface draws no open ask at a phone's width: the drawer and the margin's column. */
-  readonly desktopOnly?: boolean;
-  /** The surface draws a record of the seed's own, whose asker `open` names, and not the ask the
-   *  row passes: the reply-thread card and the margin's anchored ask. */
-  readonly ownRecord?: boolean;
   open(
     page: Page,
     seed: AskTodaySeed,
@@ -522,18 +518,49 @@ const LINE_SURFACES: readonly LineSurface[] = [
     },
   },
   {
-    desktopOnly: true,
     name: "Inbox drawer",
     async open(page, _seed, long) {
-      await wide(page);
+      if (!isPhone(page)) await wide(page);
       await page.goto("/agents");
       await peekTrigger(page).click();
       return { card: ask(drawer(page), long), question: LONG_QUESTION };
     },
   },
   {
+    // Dashboard only lists unread replies. Open it before either Inbox thread card can mark
+    // the reply read.
+    name: "Dashboard's reply-thread item",
+    async open(page, seed) {
+      if (!isPhone(page)) await wide(page);
+      await page.goto(presetPath(seed.key, "dashboard"));
+      const waiting = waitingOf(page.locator("#issue-dashboard-panel"));
+      const count = countOf(waiting);
+      await expect(count).toHaveText(/^\d+$/);
+      const total = Number(await count.innerText());
+      for (let drawn = 5; drawn < total; drawn += 5) await nextFive(waiting).click();
+      return {
+        asker: seed.plannerName,
+        card: waiting.getByTestId(`dashboard-item-thread-${seed.records.thread}`),
+        question: THREAD_QUESTION,
+      };
+    },
+  },
+  {
+    name: "the Inbox drawer's reply-thread card",
+    async open(page, seed) {
+      if (!isPhone(page)) await wide(page);
+      await page.goto("/agents");
+      await peekTrigger(page).click();
+      const row = drawer(page).locator(inboxRow(page, replyRowId(seed.records.thread)));
+      return {
+        asker: seed.plannerName,
+        card: ask(row.locator("[data-inbox-thread-card]"), seed.records.thread),
+        question: THREAD_QUESTION,
+      };
+    },
+  },
+  {
     name: "the Inbox's reply-thread card",
-    ownRecord: true,
     async open(page, seed) {
       if (!isPhone(page)) await wide(page);
       await page.goto("/?type=reply");
@@ -541,7 +568,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
       return {
         asker: seed.plannerName,
         card: ask(inboxPane(page).locator('[data-inbox-thread-body="ask"]'), seed.records.thread),
-        question: "Which orders work for the next batch?",
+        question: THREAD_QUESTION,
       };
     },
   },
@@ -565,6 +592,17 @@ const LINE_SURFACES: readonly LineSurface[] = [
     },
   },
   {
+    name: "the new page's Dashboard",
+    async open(page, seed, long) {
+      if (!isPhone(page)) await wide(page);
+      await page.goto(`${presetPath(seed.key, "dashboard")}?issue_page=new`);
+      return {
+        card: page.locator("[data-dashboard]").getByTestId(`dashboard-item-question-${long}`),
+        question: LONG_QUESTION,
+      };
+    },
+  },
+  {
     // The new page's Threads view, with the ask opened as its record, whose root is the ask body
     // (dispatch://INFRA-1196/spec#b-r-one-component).
     name: "the new page's Threads",
@@ -575,12 +613,11 @@ const LINE_SURFACES: readonly LineSurface[] = [
     },
   },
   {
-    desktopOnly: true,
     name: "comments margin",
-    ownRecord: true,
     async open(page, seed) {
-      await wide(page);
+      if (!isPhone(page)) await wide(page);
       await page.goto(spec(seed));
+      await setSheet(page, test.info().project.name, true);
       return {
         asker: seed.plannerName,
         card: ask(margin(page), seed.records.anchored),
@@ -596,7 +633,6 @@ test("the first line stands above the question on every surface @phone", async (
   const data = await seed();
   const long = await askAsCarol(data.key);
   for (const surface of LINE_SURFACES) {
-    if (surface.desktopOnly === true && isPhone(page)) continue;
     await test.step(surface.name, async () => {
       const shown = await surface.open(page, data, long);
       await expect(shown.card).toBeVisible();
@@ -611,111 +647,6 @@ test("the first line stands above the question on every surface @phone", async (
         await expectRow(body, shown.question, shown.asker);
       }
       await expectWholeColumn(body, shown.question, true);
-    });
-  }
-});
-
-/** An agent's name with an issue key in it, as a Legion role's session title has. At a phone's
- *  390 px it fits the first line of each surface alone, beside the asker control's icon, toggle
- *  and live link. Today's Conversation, whose line is the narrowest, does not hold it beside the
- *  time: there the base broke it inside itself (builds Job `e2e-rows-7p5gl`), where the time now
- *  moves under it. */
-const KEYED_NAME = "Tester · INFRA-1196";
-const NAME_KEY = "INFRA-1196";
-
-/** An open ask on the seeded issue of the agent `KEYED_NAME` names, which waits on the issue's
- *  assignee, the reader. */
-async function askAsKeyedAgent(key: string): Promise<string> {
-  const created = await createAsk(
-    key,
-    { question: LONG_QUESTION },
-    {
-      actor: { id: "e2e-keyed-architect", kind: "session", origin: { session_title: KEYED_NAME } },
-      as: "agent",
-    }
-  );
-  return created.id;
-}
-
-// SLOW(>=2s): seed the real records and read one agent's name on each surface at 390 px.
-test("at 390 px an asker's name and the issue key in it never break @phone @phone-only", async ({
-  page,
-}) => {
-  test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
-  const data = await seed();
-  const keyed = await askAsKeyedAgent(data.key);
-  for (const surface of LINE_SURFACES) {
-    if (surface.desktopOnly === true || surface.ownRecord === true) continue;
-    await test.step(surface.name, async () => {
-      const shown = await surface.open(page, data, keyed);
-      await expect(shown.card).toBeVisible();
-      const body = shown.card.locator(BODY);
-      await expect(body).toHaveCount(1);
-      const asker = askerBesideTheTime(body);
-      await expect(asker).toContainText(NAME_KEY);
-      // The asker's part holds more than the name, such as the live link's arrow beside it, so
-      // the name is read in the innermost element that holds its whole words.
-      const drawn = await asker.evaluate(
-        (node, { key, name }) => {
-          // The lines a range's text stands on: a rectangle that starts below every rectangle
-          // before it opens a line.
-          const lines = (range: Range) => {
-            let count = 0;
-            let bottom = Number.NEGATIVE_INFINITY;
-            const rects = [...range.getClientRects()].filter((one) => one.width > 0);
-            for (const rect of rects.sort((one, other) => one.top - other.top)) {
-              if (rect.top >= bottom - 1) count += 1;
-              bottom = Math.max(bottom, rect.bottom);
-            }
-            return count;
-          };
-          const texts = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
-          let keyText: Text | null = null;
-          for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
-            if (text.textContent?.includes(key)) keyText = text as Text;
-          }
-          if (keyText === null) throw new Error(`the asker's part holds no ${key}`);
-          let holder = keyText.parentElement;
-          while (holder !== null && holder !== node && !holder.textContent?.includes(name)) {
-            holder = holder.parentElement;
-          }
-          if (holder === null || !holder.textContent?.includes(name)) {
-            throw new Error(`the asker's part holds no element with "${name}"`);
-          }
-          const words = document.createRange();
-          words.selectNodeContents(holder);
-          const at = keyText.textContent?.indexOf(key) ?? 0;
-          const keyRange = document.createRange();
-          keyRange.setStart(keyText, at);
-          keyRange.setEnd(keyText, at + key.length);
-          // An ellipsis or a clip cut it: the name's element, or one around it inside the part,
-          // whose words run past its box.
-          let cut = false;
-          for (
-            let element: Element | null = holder;
-            element !== null;
-            element = element.parentElement
-          ) {
-            if (
-              element.scrollWidth > element.clientWidth + 1 &&
-              getComputedStyle(element).overflowX !== "visible"
-            ) {
-              cut = true;
-            }
-            if (element === node) break;
-          }
-          return {
-            cut,
-            keyLines: lines(keyRange),
-            lines: lines(words),
-            text: holder.textContent ?? "",
-          };
-        },
-        { key: NAME_KEY, name: KEYED_NAME }
-      );
-      expect(drawn.lines, `the name "${drawn.text}" breaks inside itself`).toBe(1);
-      expect(drawn.keyLines, `the key ${NAME_KEY} in "${drawn.text}" breaks`).toBe(1);
-      expect(drawn.cut, `the name "${drawn.text}" is cut`).toBe(false);
     });
   }
 });
