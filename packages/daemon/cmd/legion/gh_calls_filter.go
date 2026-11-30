@@ -216,13 +216,12 @@ type ghDebugFilter struct {
 	// held is what was read and neither passed on nor dropped.
 	held []byte
 	// inLine says bytes of the stream's line being read were passed on already, so the held bytes
-	// do not start a line: the fact a request line's line start is read from.
+	// do not start a line: the fact every debug line's line start is read from.
 	inLine bool
-	// midLine says gh's own line is open, its start passed on, and begun holds that start, up to
+	// begun holds the start of gh's own line where it is open, its start passed on, up to
 	// ghBegunMax, so the one line read whole, `error connecting to`, is read whole where gh wrote it
-	// in pieces, debug lines between them. A debug line leaves both as they are.
-	midLine bool
-	begun   []byte
+	// in pieces, debug lines between them. A debug line leaves it as it is.
+	begun []byte
 	// errorLine is a held error line (ghErrorLine).
 	errorLine []byte
 	// dnsHost is the host the last line named as `error connecting to`, whose `lookup` line
@@ -260,7 +259,6 @@ func (f *ghDebugFilter) feed(p []byte) {
 
 // ownStart notes b, passed on, as more of gh's own open line.
 func (f *ghDebugFilter) ownStart(b []byte) {
-	f.midLine = true
 	f.begun = append(f.begun, b[:min(len(b), max(0, ghBegunMax-len(f.begun)))]...)
 }
 
@@ -302,7 +300,8 @@ func startsOrPrefixes(buf []byte, word string) bool {
 
 // line reads one line of the stream, which ends in its newline.
 func (f *ghDebugFilter) line(seg []byte) {
-	kind, at := f.state.read(seg, !f.inLine, true)
+	atStart := !f.inLine
+	kind, at := f.state.read(seg, atStart, true)
 	f.inLine = false
 	switch kind {
 	case ghAtLine, ghToLine:
@@ -323,15 +322,15 @@ func (f *ghDebugFilter) line(seg []byte) {
 	f.flushErrorLine()
 	host := f.dnsHost
 	f.dnsHost = ""
-	if !f.midLine && (ghDebugGit.Match(seg) || (host != "" && bytes.HasPrefix(seg, []byte("lookup "+host)))) {
+	if atStart && (ghDebugGit.Match(seg) || (host != "" && bytes.HasPrefix(seg, []byte("lookup "+host)))) {
 		return
 	}
 	f.write(seg)
 	whole := seg
-	if f.midLine {
+	if len(f.begun) > 0 {
 		whole = append(f.begun, seg...)
 	}
-	f.midLine, f.begun = false, f.begun[:0]
+	f.begun = f.begun[:0]
 	if bytes.HasPrefix(whole, []byte("error connecting to ")) {
 		if m := ghDNSError.FindSubmatch(whole); m != nil {
 			f.dnsHost = string(m[1])

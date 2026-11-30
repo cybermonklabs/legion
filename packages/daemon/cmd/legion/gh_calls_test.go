@@ -751,9 +751,9 @@ func TestTheCredentialHelpersForkReadIsCountedOnItsLine(t *testing.T) {
 // api --verbose`, a standard output that holds the request's lines. gh's own debug and verbose
 // output is what `legion gh` reads, not a stand-in's copy of it. gh's on-disk cache answers a
 // second `gh api --cache` of one path with no request, which gh logs as a request all the same. A
-// read whose query holds a quote and non-ASCII text is counted, and none of its request lines
-// reaches the caller, with and without --verbose. (A space, which gh's request line holds too, is no
-// byte of a valid HTTP request line, so the proxy, an HTTP server, answers 400 and records
+// read whose query holds a quote and non-ASCII text is counted with and without --verbose; without
+// it, none of its request lines reaches the caller. (A space, which gh's request line holds too, is
+// no byte of a valid HTTP request line, so the proxy, an HTTP server, answers 400 and records
 // nothing; the filter's and the counter's own tests hold it.)
 func TestRealGhsRequestsAreCountedAsTheProxyReceivedThem(t *testing.T) {
 	t.Parallel()
@@ -904,7 +904,7 @@ func diff(got, want string) string {
 // output byte for byte with gh's standard error in it once, at whichever place among the standard
 // output it reached the file, and says how they differ otherwise.
 func ghOneFileDiff(file, stdout, stderr string) string {
-	if stderr == "" || !strings.Contains(file, stderr) {
+	if !strings.Contains(file, stderr) {
 		return diff(file, stdout+stderr)
 	}
 	return diff(strings.Replace(file, stderr, "", 1), stdout)
