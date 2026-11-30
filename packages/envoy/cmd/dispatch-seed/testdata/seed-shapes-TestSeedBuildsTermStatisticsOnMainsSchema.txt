@@ -1,9 +1,11 @@
 # The census (seedShapes) of TestSeedBuildsTermStatisticsOnMainsSchema's seed at scale 0.01 (testScale), at
-# merge base 467dfdcae9cbb5d9d1c9b2eb34c48a5daac0c527 (main as #5987 merged it forward; the seed's own code
-# there is the head's but for the names of write_docs.go's size bands): each shape that held rows, a tab,
-# and its count. assertSeedKeepsItsShapes holds the test's seed at oldSchemaScale to a row of each name;
-# it reads no count. Captured with the test edited to seed at CENSUS_SCALE and to log
-# formatShapes(seedShapes(t, database, run)) after its seed, keeping the lines whose count is above zero, by:
+# merge base 8d354c25fb1e1a01bc06469a0b28e1bc0dd01899 (main as #5987 merged it forward at d64d3fc9; the
+# seed's own code there is the head's but for the names of write_docs.go's size bands): each shape that
+# held rows, a tab, and its count. main's tables comment_thread_follows and doc_retired_clients, new since
+# the census before, hold no rows at 0.01, so it names neither. assertSeedKeepsItsShapes holds the test's
+# seed at oldSchemaScale to a row of each name; it reads no count. Captured with the test edited to seed
+# at CENSUS_SCALE and to log formatShapes(seedShapes(t, database, run)) after its seed, keeping the lines
+# whose count is above zero, by:
 #   CENSUS_SCALE=0.01 DISPATCH_TEST_DATABASE_URL=… go test -count=1 -v -run '^TestSeedBuildsTermStatisticsOnMainsSchema$' ./cmd/dispatch-seed/
 anchor paragraph in another document asks	45
 anchor paragraph in another document comments	528
@@ -71,8 +73,8 @@ table embeddings	10289
 table embeddings_project_key_backfill	1
 table embeddings_rate_limit	1
 table events	13420
-table graph_nodes	13772
-table graph_tuples	63641
+table graph_nodes	13774
+table graph_tuples	63670
 table issue_component_members	100
 table issue_components	50
 table issue_links	198
@@ -88,7 +90,7 @@ table projects	10
 table refs	1023
 table refs_forms_owed	4300
 table refs_grammar_owed	4700
-table schema_migrations	374
+table schema_migrations	383
 table search_coverage_deltas	10955
 table search_coverage_issues	200
 table search_term_queue	7524
