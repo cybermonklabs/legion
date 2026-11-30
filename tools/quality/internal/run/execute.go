@@ -40,6 +40,8 @@ type ExecOptions struct {
 	Changed []string
 	// RunIncomplete is the run's file RunIncompleteFile names, or "" for none.
 	RunIncomplete string
+	// SelectOnly runs the router job alone and decides every other step without running it.
+	SelectOnly bool
 	// Log receives one line as each step starts and ends.
 	Log io.Writer
 }
@@ -463,6 +465,14 @@ func (e *executor) jobContexts(n *node) (Contexts, Contexts, error) {
 		}
 		c.Needs[m.job.ID] = Need{Outputs: m.outputs, Result: m.result}
 		ci.Needs[m.job.ID] = Need{Outputs: m.ciOutputs, Result: m.result}
+		if e.opts.SelectOnly && m != e.router {
+			for _, v := range []*Contexts{&c, &ci} {
+				if v.UnreadNeeds == nil {
+					v.UnreadNeeds = map[string]string{}
+				}
+				v.UnreadNeeds[strings.ToLower(m.job.ID)] = "a select-only run did not run"
+			}
+		}
 		if m.result != ResultSuccess {
 			status = ResultFailure
 		}

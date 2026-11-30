@@ -51,6 +51,8 @@ type stepEffect struct {
 	env     map[string]string
 	path    []string
 	tools   map[string]string
+	// unread is a step a select-only run did not run: its outputs and outcome are unknown.
+	unread bool
 }
 
 // jobState is one running job's view: its contexts in the local view and in CI's, the
@@ -403,7 +405,9 @@ func (e *executor) step(js *jobState, s *Step, index int) {
 	effect := e.runStep(js, s, index, local, ci, &res)
 	js.mu.Lock()
 	defer js.mu.Unlock()
-	if s.ID != "" {
+	if s.ID != "" && effect.unread {
+		js.local.Unread[s.ID], js.ci.Unread[s.ID] = "a select-only run did not run it", "a select-only run did not run it"
+	} else if s.ID != "" {
 		st := StepState{Outputs: effect.outputs, Outcome: effect.outcome, Conclusion: effect.outcome}
 		if res.Advisory && effect.outcome == ResultFailure {
 			st.Conclusion = ResultSuccess
@@ -459,6 +463,10 @@ func (e *executor) runStep(js *jobState, s *Step, index int, local, ci Contexts,
 		}
 	}
 	res.Advisory = advisory
+	if e.opts.SelectOnly && js.n != e.router {
+		res.Status, res.Reason = StepSelected, "its conditions select it; a select-only run runs no step outside the router"
+		return stepEffect{outcome: ResultSuccess, unread: true}
+	}
 	// The router's preparation starts while other jobs prepare: it writes its runner temp and
 	// outputs, and what it installs is the same install another job's step shares.
 	if s.Marker.Class == ClassPrepare && js.n != e.router {

@@ -128,7 +128,7 @@ func conclusion(onCI bool, s CIStep) string {
 // verdictFinding compares a step both ran: passed and success, failed and failure. A report-only
 // step's verdict is not compared: CI's record keeps its outcome under a successful conclusion.
 func verdictFinding(name string, r run.StepResult, ci CIStep) []string {
-	if r.Advisory {
+	if r.Advisory || r.Status == run.StepSelected {
 		return nil
 	}
 	if (r.Status == run.StepPassed) != (ci.Conclusion == "success") {
@@ -215,4 +215,37 @@ type parityRun struct {
 func evidence(id int64, jobs []CIJob) []byte {
 	raw, _ := json.MarshalIndent(parityRun{Run: id, Jobs: jobs}, "", "  ")
 	return raw
+}
+
+// DropCallInput removes input from the `with:` of the job of file that calls a reusable
+// workflow: one of the parity driver's post-selector controls.
+func DropCallInput(plan *run.CIPlan, file, job, input string) error {
+	j := plan.Job(file, job)
+	if j == nil || j.Called == nil {
+		return fmt.Errorf("%s holds no job %s that calls a reusable workflow", file, job)
+	}
+	if _, ok := j.With[input]; !ok {
+		return fmt.Errorf("the call %s of %s passes no %s", job, file, input)
+	}
+	delete(j.With, input)
+	return nil
+}
+
+// FlipCondition negates the `if:` of the step identity names: the other post-selector control.
+func FlipCondition(plan *run.CIPlan, identity string) error {
+	for _, s := range plan.Steps {
+		if s.Identity != identity {
+			continue
+		}
+		cond := strings.TrimSpace(s.If)
+		if strings.HasPrefix(cond, "${{") && strings.HasSuffix(cond, "}}") {
+			cond = strings.TrimSpace(cond[3 : len(cond)-2])
+		}
+		if cond == "" {
+			cond = "success()"
+		}
+		s.If = "!(" + cond + ")"
+		return nil
+	}
+	return fmt.Errorf("the plan holds no step %s", identity)
 }

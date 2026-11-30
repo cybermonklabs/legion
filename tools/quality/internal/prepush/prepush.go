@@ -39,6 +39,12 @@ type Options struct {
 	// pinned Node), for the package's tests.
 	overrides map[string]run.LocalAction
 	runnerBin []string
+	// TargetCommit holds the target to one commit of Target's history (a CI run's merge base,
+	// for the parity driver); SelectOnly decides every step outside the router without running
+	// it; mutate changes the loaded definitions, for the parity driver's post-selector controls.
+	TargetCommit string
+	SelectOnly   bool
+	mutate       func(*run.CIPlan) error
 }
 
 // runnerPath is the PATH of a GitHub-hosted Ubuntu runner before any step adds to it: no tool of
@@ -125,7 +131,12 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 			target = pr.Base
 		}
 	}
-	checked, err := tree.Check(ctx, target)
+	var checked gitx.Checked
+	if o.TargetCommit != "" {
+		checked, err = tree.CheckCommit(ctx, target, o.TargetCommit)
+	} else {
+		checked, err = tree.Check(ctx, target)
+	}
 	if err != nil {
 		return run.CIResult{}, err
 	}
@@ -136,6 +147,11 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 	plan, err := Load(ctx, tree.Dir)
 	if err != nil {
 		return run.CIResult{}, fmt.Errorf("the checked merge %s: %w", checked.Merge, err)
+	}
+	if o.mutate != nil {
+		if err := o.mutate(&plan); err != nil {
+			return run.CIResult{}, fmt.Errorf("the control's change of the definitions: %w", err)
+		}
 	}
 	changed, err := ChangedFiles(ctx, tree.Dir, checked.MergeBase, checked.Head)
 	if err != nil {
@@ -223,7 +239,7 @@ func check(ctx context.Context, o Options, stdout, stderr io.Writer) (run.CIResu
 	res, err := run.ExecuteCI(ctx, plan, sel, run.ExecOptions{
 		Workspace: tree.Dir, Home: filepath.Join(filepath.Dir(tree.Dir), "home"), Out: inv, Jobs: jobs,
 		Path: []string{bin}, BasePath: basePath, BaseEnv: baseEnv,
-		Actions: actions, Secret: secret, Changed: changed, Log: stderr, RunIncomplete: runIncomplete,
+		Actions: actions, Secret: secret, Changed: changed, Log: stderr, RunIncomplete: runIncomplete, SelectOnly: o.SelectOnly,
 	})
 	if err != nil {
 		return run.CIResult{}, err

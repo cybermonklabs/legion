@@ -40,6 +40,9 @@ type Contexts struct {
 	// Unread names each step id whose outputs and outcome this command did not produce, and why:
 	// a step outside its scope, which it never runs.
 	Unread map[string]string
+	// UnreadNeeds names each needed job, by its lower-case id, whose outputs this run did not
+	// produce, and why: a select-only run's jobs outside the router.
+	UnreadNeeds map[string]string
 	// JobStatus is job.status, and what success(), failure() and cancelled() read.
 	JobStatus string
 	Runner    map[string]any
@@ -389,6 +392,9 @@ func (c Contexts) resolve(expr, root string, path []segment) error {
 		if _, ok := lookupFoldNeed(c.Needs, name); !ok {
 			return unknown(1, "names a job this one does not need, or one this command did not run")
 		}
+		if why, ok := c.UnreadNeeds[strings.ToLower(name)]; ok && len(path) > 1 && path[1].name == "outputs" {
+			return unknown(2, "is a job "+why)
+		}
 		return nil
 	case "steps":
 		if !named {
@@ -504,6 +510,7 @@ func (c Contexts) Clone() Contexts {
 	c.Needs = maps.Clone(c.Needs)
 	c.Steps = maps.Clone(c.Steps)
 	c.Unread = maps.Clone(c.Unread)
+	c.UnreadNeeds = maps.Clone(c.UnreadNeeds)
 	c.Matrix = maps.Clone(c.Matrix)
 	c.Strategy = maps.Clone(c.Strategy)
 	return c
