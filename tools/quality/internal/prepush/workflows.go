@@ -324,13 +324,13 @@ func (l *loader) mark(s *run.Step, n *yaml.Node) {
 	at := s.Line - 1
 	switch {
 	case len(markers) == 0:
-		l.refuse("%s:%d: step %s has no `%s` marker on the line right above it", s.File, s.Line, s.Display(), markerPrefix)
+		l.refuse("%s:%d: step %s has no `%s` marker on the line right above it: %s", s.File, s.Line, s.Display(), markerPrefix, markerForm)
 		return
 	case len(markers) > 1:
-		l.refuse("%s:%d: step %s has %d `%s` markers; it takes one", s.File, s.Line, s.Display(), len(markers), markerPrefix)
+		l.refuse("%s:%d: step %s has %d `%s` markers; it takes one: %s", s.File, s.Line, s.Display(), len(markers), markerPrefix, markerForm)
 		return
 	case !strings.HasPrefix(last, markerPrefix) || at < 1 || strings.TrimSpace(l.lines[s.File][at-1]) != last:
-		l.refuse("%s:%d: step %s's `%s` marker is not the line right above it", s.File, s.Line, s.Display(), markerPrefix)
+		l.refuse("%s:%d: step %s's `%s` marker is not the line right above it: %s", s.File, s.Line, s.Display(), markerPrefix, markerForm)
 		return
 	}
 	value := strings.TrimSpace(strings.TrimPrefix(last, markerPrefix))
@@ -346,9 +346,12 @@ func (l *loader) mark(s *run.Step, n *yaml.Node) {
 			l.refuse("%s:%d: step %s is out-of-scope with no reason", s.File, at, s.Display())
 		}
 	default:
-		l.refuse("%s:%d: step %s has the unknown class %q", s.File, at, s.Display(), string(s.Marker.Class))
+		l.refuse("%s:%d: step %s has the unknown class %q: %s", s.File, at, s.Display(), string(s.Marker.Class), markerForm)
 	}
 }
+
+// markerForm is how a refusal says to mark a step.
+const markerForm = "add `# prepush: check`, `# prepush: prepare`, `# prepush: completion` or `# prepush: out-of-scope: <reason>` on the line right above its `- ` (.github/ci-notes/ci.md, \"Local runs before a push\")"
 
 // uses reads the action a step names: a local composite action, expanded; a remote action,
 // held to its kind.
