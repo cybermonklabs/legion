@@ -350,6 +350,14 @@ let setLegionCapabilityHostForTests: typeof SetLegionCapabilityHostForTests;
 let setLegionCapabilitySendTimeoutForTests: typeof SetLegionCapabilitySendTimeoutForTests;
 let setLegionStallProcessesForTests: typeof SetLegionStallProcessesForTests;
 
+/** The bound of the two hooks that load the suite once: the first import of the extension entries,
+ * which transpiles them and every module they reach, and the template's `jj git init`. A plain
+ * `bun test` of this file keeps Bun's 5 s hook timeout (package.json's "//" note), and a fresh
+ * clone's first run in a build Job comes near it: one run of the cases of INFRA-4115's check
+ * `v-turn-end-report` at 635f4da447b2 ended there before any test ran, as `(fail) (unnamed)
+ * [5001.21ms]`, and three others at its neighbouring heads ran the file in 3.1 s to 5.5 s. */
+const COLD_LOAD_GUARD_MS = 60_000;
+
 beforeAll(async () => {
   await writeFile(envoyConfigFile, "{}\n");
   process.env.ENVOY_CONFIG_FILE = envoyConfigFile;
@@ -380,7 +388,7 @@ beforeAll(async () => {
   for (const key of environmentKeys) {
     if (key !== "HOME") delete process.env[key];
   }
-});
+}, COLD_LOAD_GUARD_MS);
 
 type RegisteredCommand = {
   readonly name: string;
@@ -473,7 +481,7 @@ beforeAll(async () => {
       `jj git init exited ${exitCode}${signal}: ${stderr === "" ? "no stderr" : stderr}`
     );
   }
-});
+}, COLD_LOAD_GUARD_MS);
 
 afterAll(async () => {
   // The template was never built when the file skipped, and there is nothing to remove.
