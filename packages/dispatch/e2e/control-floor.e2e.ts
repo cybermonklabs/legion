@@ -202,40 +202,43 @@ test("a dialog keeps the floor with touch @pr", async ({ browser }) => {
   }
 });
 
+/** The heights at 1280 and 1440 px at the base, `7844ebbb` (`main` before this part), which the
+ *  row below read there, with a mouse and with touch alike (builds Job `e2e-rows-9bjpk`): Focus
+ *  branch's, then each of the seven toggles' of the view row's toolbar, in order, to a tenth of a
+ *  pixel. */
+const BASE_HEIGHTS: Readonly<Record<1280 | 1440, readonly number[]>> = {
+  1280: [24, 33, 33, 33, 33, 33, 33, 33],
+  1440: [24, 33, 33, 33, 33, 33, 33, 33],
+};
+
 // SLOW(>=2s): an issue seeded and read at two widths, with a mouse and with touch.
-// @pr: R4 changes nothing from 1280 px: the toolbar and Focus branch are the same with a mouse and with touch.
+// @pr: R4 changes nothing from 1280 px: the toolbar and Focus branch keep the base's heights with a mouse and with touch.
 test("at 1280 px and above nothing changes @pr", async ({ browser }) => {
   const seed = await seedFloor();
-  /** The heights each pointer gives, by width: Focus branch's, then each toolbar toggle's. */
-  const heights = new Map<string, number[]>();
   for (const hasTouch of [false, true]) {
+    const pointer = hasTouch ? "touch" : "a mouse";
     const context = await aliceWith(browser, hasTouch);
     try {
       const page = await context.newPage();
-      for (const width of [1280, 1440]) {
-        const toggle = await box(
-          await focusToggle(page, seed.key, width),
-          `Focus branch at ${width}`
-        );
+      for (const width of [1280, 1440] as const) {
+        const read = [
+          (await box(await focusToggle(page, seed.key, width), `Focus branch at ${width}`)).height,
+        ];
         await expect(presetToolbar(page)).toBeVisible();
-        const toolbar: number[] = [];
         for (const one of await presetToggles(page).all()) {
-          toolbar.push((await box(one, `a toolbar toggle at ${width}`)).height);
+          read.push((await box(one, `a toolbar toggle at ${width}`)).height);
         }
-        expect(toolbar.length, `the toolbar draws no toggle at ${width} px`).toBeGreaterThan(0);
-        expect(toggle.height, `Focus branch at ${width} px is not its own 24 px`).toBeCloseTo(
-          24,
-          0
-        );
-        const key = `${width}`;
-        const read = [toggle.height, ...toolbar].map((height) => Math.round(height));
-        const mouse = heights.get(key);
-        if (mouse === undefined) heights.set(key, read);
-        else expect(read, `touch changes the heights at ${width} px`).toEqual(mouse);
+        const tenths = read.map((height) => Math.round(height * 10) / 10);
         test.info().annotations.push({
-          description: `${hasTouch ? "touch" : "mouse"} at ${width}: ${read.join(" ")}`,
+          description: `${hasTouch ? "touch" : "mouse"} at ${width}: ${tenths.join(" ")}`,
           type: "heights",
         });
+        expect
+          .soft(
+            tenths,
+            `Focus branch and the toolbar's toggles at ${width} px with ${pointer} are not the base's heights`
+          )
+          .toEqual(BASE_HEIGHTS[width]);
       }
     } finally {
       await context.close();

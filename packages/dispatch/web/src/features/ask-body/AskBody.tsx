@@ -341,17 +341,15 @@ export function AskBody({
         ? agentText.label(displayedAsk.author)
         : `${agentText.label(sessionAuthor)} · ${sessionAuthor.id}`;
   // The asker's name, cut with its tooltip where one is drawn, and never cut to nothing: the
-  // first line holds the kind and the time beside it. In a narrow body, where each part of that
-  // line takes a line of its own before it gives up width and the name shares its line with the
-  // time (`firstLine`), it wraps onto a second line before it is cut, so a name two lines hold
-  // stays whole. Inside `NoTooltips`, where no tooltip gives back what an ellipsis cut, it is a
-  // value that breaks anywhere instead.
+  // first line holds the kind and the time beside it. A name never breaks inside itself:
+  // "Legion architect · INFRA-1196" is no place for a line to end after "INFRA-"
+  // (dispatch://INFRA-6758). In a narrow body, where each part of that line takes a line of its
+  // own before it gives up width (`firstLine`), the name and the time wrap apart, and only a name
+  // wider than the whole line is cut, its whole text in the tooltip. Inside `NoTooltips`, where
+  // no tooltip gives back what an ellipsis cut, it is a value that breaks anywhere instead.
   const askerName = (name: ReactNode) =>
     tooltips ? (
-      <TruncatedText
-        className="min-w-8 @max-[32rem]/ask-body:line-clamp-2 @max-[32rem]/ask-body:whitespace-normal @max-[32rem]/ask-body:[overflow-wrap:anywhere]"
-        title={askerTitle}
-      >
+      <TruncatedText className="min-w-8" title={askerTitle}>
         {name}
       </TruncatedText>
     ) : (
@@ -605,12 +603,12 @@ export function AskBody({
   // one line, and the asker's name is what gives up width, cut with its tooltip; inside it no
   // title gives back what an ellipsis cut, and a name and an instant are values, which wrap. In a
   // body narrower than 32rem - the comments margin at its default 384 px, the Inbox's drawer, a
-  // phone - each of its parts moves to a line of its own before it gives up width. The rule reads
-  // the body's own box (`@container/ask-body` on its root), never the window's. Who asked and
-  // when are one part, narrow and wide: the time never opens a line of its own. Outside
-  // `NoTooltips` the time is held whole and the asker's name gives up the width the time needs
-  // (`askerName` says how); inside, the time is a value that breaks anywhere as the name does,
-  // and the part's one flex line keeps the two together. Each word of the body's on it, and each
+  // phone - each of its parts moves to a line of its own before it gives up width, the time
+  // included: it moves under the asker's name rather than break the name (`askerName`). The rule
+  // reads the body's own box (`@container/ask-body` on its root), never the window's. In a wider
+  // body who asked and when keep one line: outside `NoTooltips` the time is held whole and the
+  // asker's name gives up the width the time needs; inside, the time is a value that breaks
+  // anywhere as the name does. Each word of the body's on it, and each
   // dot between two parts, carries the mark of the body's words on its own element
   // (`AskBodyProps.marks`); the line itself carries none.
   //
@@ -646,7 +644,7 @@ export function AskBody({
           {dot}
         </>
       )}
-      <span className="flex min-w-0 items-center gap-x-1.5">
+      <span className="flex min-w-0 items-center gap-x-1.5 @max-[32rem]/ask-body:flex-wrap">
         {asker}
         {dot}
         <Timestamp at={displayedAsk.created_at} className={tooltips ? "shrink-0" : undefined} />

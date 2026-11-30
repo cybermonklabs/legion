@@ -50,6 +50,7 @@ import { inboxAt } from "./inbox-pane-scroll";
 import { replyRowId } from "./inbox-threads";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { viewportAt } from "./issue-page";
+import { openedRecord, threadsPath } from "./issue-page-threads";
 import { isPhone } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
@@ -287,8 +288,9 @@ async function readFirstLine(
 /** An open ask's first line: the kind, the asker and the time, in that order, on a line of its
  *  own above the words, from the words' left edge, at every width of the body
  *  (dispatch://INFRA-6757/spec#b-r-source-line). In a body narrower than 32rem a part can take a
- *  line of its own, in the same order; the asker and the time share one line. `author` is the
- *  asker's name, or the asker's own element where its words are not known ahead. */
+ *  line of its own, in the same order, the time under the asker's name included, since a name
+ *  never breaks inside itself; in a wider body the asker and the time share one line. `author` is
+ *  the asker's name, or the asker's own element where its words are not known ahead. */
 async function expectRow(body: Locator, question: string, author: string | Locator): Promise<void> {
   const words = body.getByText(question, { exact: true }).first();
   const kind = body.getByText(KIND).first();
@@ -320,9 +322,20 @@ async function expectRow(body: Locator, question: string, author: string | Locat
       : box.y >= previous.y + previous.height - 1;
     expect(inOrder, "the first line runs out of order").toBe(true);
   }
+  // The body's own box decides, as its container rule does (`@container/ask-body`): the content
+  // box of the root, against 32rem of the root's type.
+  const narrowBody = await body.evaluate((node) => {
+    const style = getComputedStyle(node);
+    const content =
+      node.clientWidth -
+      Number.parseFloat(style.paddingLeft) -
+      Number.parseFloat(style.paddingRight);
+    return content < 32 * Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+  });
+  if (narrowBody) return;
   expect(
     timeBox.y < authorBox.y + authorBox.height && authorBox.y < timeBox.y + timeBox.height,
-    "the time opens a line of its own"
+    "in a body 32rem wide or wider the time opens a line of its own"
   ).toBe(true);
 }
 
@@ -477,6 +490,9 @@ interface LineSurface {
   readonly name: string;
   /** The surface draws no open ask at a phone's width: the drawer and the margin's column. */
   readonly desktopOnly?: boolean;
+  /** The surface draws a record of the seed's own, whose asker `open` names, and not the ask the
+   *  row passes: the reply-thread card and the margin's anchored ask. */
+  readonly ownRecord?: boolean;
   open(
     page: Page,
     seed: AskTodaySeed,
@@ -516,6 +532,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
   },
   {
     name: "the Inbox's reply-thread card",
+    ownRecord: true,
     async open(page, seed) {
       if (!isPhone(page)) await wide(page);
       await page.goto("/?type=reply");
@@ -547,8 +564,19 @@ const LINE_SURFACES: readonly LineSurface[] = [
     },
   },
   {
+    // The new page's Threads view, with the ask opened as its record, whose root is the ask body
+    // (dispatch://INFRA-1196/spec#b-r-one-component).
+    name: "the new page's Threads",
+    async open(page, seed, long) {
+      if (!isPhone(page)) await wide(page);
+      await page.goto(`${threadsPath(seed.key, long)}?issue_page=new`);
+      return { card: openedRecord(page), question: LONG_QUESTION };
+    },
+  },
+  {
     desktopOnly: true,
     name: "comments margin",
+    ownRecord: true,
     async open(page, seed) {
       await wide(page);
       await page.goto(spec(seed));
@@ -583,6 +611,93 @@ test("the first line stands above the question on every surface @phone @pr", asy
         await expectRow(body, shown.question, shown.asker);
       }
       await expectWholeColumn(body, shown.question, true);
+    });
+  }
+});
+
+/** An agent's name with an issue key in it, as a Legion role's session title has, which at a
+ *  phone's 390 px fits the first line of the Inbox's reading view alone but not beside the time:
+ *  there the base broke it inside itself. */
+const KEYED_NAME = "Legion architect · INFRA-1196 · reading view";
+const NAME_KEY = "INFRA-1196";
+
+/** An open ask on the seeded issue of the agent `KEYED_NAME` names, which waits on the issue's
+ *  assignee, the reader. */
+async function askAsKeyedAgent(key: string): Promise<string> {
+  const created = await createAsk(
+    key,
+    { question: LONG_QUESTION },
+    {
+      actor: { id: "e2e-keyed-architect", kind: "session", origin: { session_title: KEYED_NAME } },
+      as: "agent",
+    }
+  );
+  return created.id;
+}
+
+// SLOW(>=2s): seed the real records and read one agent's name on each surface at 390 px.
+// @pr: a name never breaks inside itself: at a phone's width an agent's name and the issue key in it stay whole on one line.
+test("at 390 px an asker's name and the issue key in it never break @phone @phone-only @pr", async ({
+  page,
+}) => {
+  test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
+  const data = await seed();
+  const keyed = await askAsKeyedAgent(data.key);
+  for (const surface of LINE_SURFACES) {
+    if (surface.desktopOnly === true || surface.ownRecord === true) continue;
+    await test.step(surface.name, async () => {
+      const shown = await surface.open(page, data, keyed);
+      await expect(shown.card).toBeVisible();
+      const body = shown.card.locator(BODY);
+      await expect(body).toHaveCount(1);
+      const asker = askerBesideTheTime(body);
+      await expect(asker).toContainText(NAME_KEY);
+      const drawn = await asker.evaluate((node, key) => {
+        // The lines a range's text stands on: one per distinct top of its drawn rectangles.
+        const lines = (range: Range) =>
+          new Set(
+            [...range.getClientRects()]
+              .filter((rect) => rect.width > 0)
+              .map((rect) => Math.round(rect.top))
+          ).size;
+        const name = document.createRange();
+        name.selectNodeContents(node);
+        let keyLines = 0;
+        const texts = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+        for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
+          const at = text.textContent?.indexOf(key) ?? -1;
+          if (at < 0) continue;
+          const range = document.createRange();
+          range.setStart(text, at);
+          range.setEnd(text, at + key.length);
+          keyLines = lines(range);
+        }
+        const own = node.getBoundingClientRect();
+        const time = node.parentElement?.querySelector("time")?.getBoundingClientRect();
+        return {
+          // An ellipsis or a clip cut it: an element of the name whose words run past its box.
+          cut: [node, ...node.querySelectorAll("*")].some(
+            (element) =>
+              element.scrollWidth > element.clientWidth + 1 &&
+              getComputedStyle(element).overflowX !== "visible"
+          ),
+          keyLines,
+          lines: lines(name),
+          text: node.textContent ?? "",
+          timeBelow: time !== undefined && time.top >= own.bottom - 1,
+        };
+      }, NAME_KEY);
+      expect(drawn.lines, `the name "${drawn.text}" breaks inside itself`).toBe(1);
+      expect(drawn.keyLines, `the key ${NAME_KEY} in "${drawn.text}" breaks`).toBe(1);
+      expect(drawn.cut, `the name "${drawn.text}" is cut`).toBe(false);
+      if (surface === LINE_SURFACES[0]) {
+        // The case the row is for: the name and the time do not fit one line there, so the time
+        // moves under the name rather than break it.
+        expect(
+          drawn.timeBelow,
+          `the reading view holds "${drawn.text}" beside the time: the seed reads no wrap`
+        ).toBe(true);
+      }
     });
   }
 });
