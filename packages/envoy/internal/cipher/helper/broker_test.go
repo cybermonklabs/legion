@@ -763,16 +763,14 @@ func moveTo(fake *clocktest.Fake, at time.Time) []time.Time {
 }
 
 // awaitOnFake waits through the shared wait (testwait.Until) until done reports true, and returns
-// what done read then. It is for a row that has moved fake once, to a wait the code armed
-// (moveTo, which returned before), and waits for the fact that the fired wait lets the code
-// reach. Where the code does not reach that fact and arms another wait on fake instead, a retry,
-// nothing in the row moves fake again, and the row would wait until the test binary's deadline.
-// So while done reads false, a deadline pending on fake that before does not hold, each deadline
-// counted as often as it is pending, and that expected does not accept fails the row at once. The
-// failure names what, what done read, the new deadlines, every pending deadline and the fake's
-// moment, and says that nothing in the row fires that wait. expected accepts the waits the row
-// knows the code arms on fake and leaves to run out, such as a register's own; a nil expected
-// accepts none.
+// what done read then. It is for a row that waits for a fact the code reaches while fake stands
+// still. before is the deadlines pending on fake when the row last read or moved it: moveTo's
+// result, or a reading of fake.Armed(). Where the code does not reach that fact and arms another
+// wait on fake instead, a retry, nothing in the row moves fake, and the row would wait until the
+// test binary's deadline. So while done reads false, a deadline pending on fake that before does
+// not hold, each deadline counted as often as it is pending, and that expected does not accept
+// fails the row at once. expected accepts the waits the row knows the code arms on fake and leaves
+// to run out, such as a register's own; a nil expected accepts none.
 //
 // Each reading takes fake's deadlines first and done's reading second. The code arms its later
 // waits only once the fact done reads holds: installCredential records the issued login before
@@ -1055,9 +1053,8 @@ func TestALoginPendingWhenTheCredentialIsRefusedReportsItsOwnOutcome(t *testing.
 	f.mu.Unlock()
 	// The re-login's one token poll waits the interval the fake names on the Broker's fake
 	// (loginWait), and the row fires it only now, once it has set denied: the pending reads above
-	// came before any poll, and that one poll brings the denial the row waits for.
+	// came before any poll, and the row reads the denial that one poll brings.
 	fireFirstPoll(t, b)
-	waitFor(t, func() bool { return b.login.Load().State != "pending" })
 	if got := b.LoginStatus(); got.State != "denied" || got.Refused || got.CredentialHeld {
 		t.Fatalf("that re-login once denied: %+v, want denied, not refused, no credential", got)
 	}

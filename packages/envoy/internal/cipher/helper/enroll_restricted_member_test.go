@@ -5,6 +5,7 @@ package helper
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -31,10 +32,10 @@ import (
 // waiting out any backoff; the test waits for whichever comes first, the loop returning or that
 // second call, and then requires the first with exactly one call. A loop that retries never
 // returns, so it can only fail. The register is given an hour's wait, which only the refusal can
-// end, and the bounds below are for a box too stalled to answer at all, never a pass.
+// end. Each wait goes through the shared wait (internal/testwait), which gives up only before the
+// test binary's deadline and names what it waited for.
 func TestARestrictedMembersEnrollmentIsAskedOnce(t *testing.T) {
 	t.Parallel()
-	const stalled = 60 * time.Second
 	f := newFakeBroker(t)
 	f.enrollRestricted = true
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -85,9 +86,10 @@ func TestARestrictedMembersEnrollmentIsAskedOnce(t *testing.T) {
 			return false
 		}
 	}
-	if !testwait.Holds(stalled, 5*time.Millisecond, func() bool { return returned() || arrivals() >= 2 }) {
-		t.Fatalf("in %s the enroll loop neither returned nor made a second call (%d calls)", stalled, arrivals())
-	}
+	testwait.Until(t, "the enroll loop to return, or to make a second enroll call", func() (string, bool) {
+		ended, n := returned(), arrivals()
+		return fmt.Sprintf("%d enroll calls; the loop returned: %t", n, ended), ended || n >= 2
+	})
 	if !returned() {
 		t.Fatalf("the enroll loop is still retrying a session the broker refused RESTRICTED_MEMBER_ENROLLS_NOTHING: the broker received %d enroll calls, want one and the loop ended", arrivals())
 	}
@@ -106,13 +108,9 @@ func TestARestrictedMembersEnrollmentIsAskedOnce(t *testing.T) {
 
 	replied := make(chan Response, 1)
 	go func() { replied <- srv.registerReply(sess, time.Hour) }()
-	select {
-	case reg := <-replied:
-		if !reg.OK || reg.State != "refused" || !strings.Contains(reg.Error, "RESTRICTED_MEMBER_ENROLLS_NOTHING") {
-			t.Fatalf("register --wait of the refused session: %+v; want state refused naming RESTRICTED_MEMBER_ENROLLS_NOTHING", reg)
-		}
-	case <-time.After(stalled):
-		t.Fatalf("a register given an hour's wait was not answered in %s: it waits for an enrollment that cannot come, not for the refusal", stalled)
+	reg := testwait.Receive(t, "the answer to a register given an hour's wait, which only the refusal can end", replied)
+	if !reg.OK || reg.State != "refused" || !strings.Contains(reg.Error, "RESTRICTED_MEMBER_ENROLLS_NOTHING") {
+		t.Fatalf("register --wait of the refused session: %+v; want state refused naming RESTRICTED_MEMBER_ENROLLS_NOTHING", reg)
 	}
 
 	// The credential the refusal came under goes (the broker refuses it, say). The session stays
