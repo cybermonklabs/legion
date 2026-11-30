@@ -125,7 +125,7 @@ const GrantApproverLapsedMessage = "group approval lapsed"
 // noteLapsedApprover writes GrantApproverLapsedMessage for grant grantID, whose chain rests on
 // recordID and which holds granted, refused at at, when err holds a
 // record.ApproverNotAdmittedError, fresh or not, and writes nothing for any other error.
-func noteLapsedApprover(grantID, recordID, at string, granted []requestedSecret, err error) {
+func (m *Machine) noteLapsedApprover(grantID, recordID, at string, granted []requestedSecret, err error) {
 	var lapsed record.ApproverNotAdmittedError
 	if !errors.As(err, &lapsed) {
 		return
@@ -134,7 +134,7 @@ func noteLapsedApprover(grantID, recordID, at string, granted []requestedSecret,
 	for i, g := range granted {
 		names[i] = g.name
 	}
-	slog.Warn(GrantApproverLapsedMessage, "grant", grantID, "record_id", recordID, "secret", strings.Join(names, ","),
+	m.logger().Warn(GrantApproverLapsedMessage, "grant", grantID, "record_id", recordID, "secret", strings.Join(names, ","),
 		"decider", lapsed.Login, "group", lapsed.Group, "reason", "decider is not a member now", "at", at)
 }
 
@@ -242,7 +242,7 @@ func (m *Machine) checkRelease(ctx context.Context, grantID, owner, at string) (
 		return grantRelease{}, err
 	}
 	if recordID, err := m.verifyChainForRelease(ctx, grantID, enrollmentID, at); err != nil {
-		noteLapsedApprover(grantID, recordID, at, granted, err)
+		m.noteLapsedApprover(grantID, recordID, at, granted, err)
 		return grantRelease{}, err
 	}
 	// The grant's names, once the grant is the caller's and its chain verifies, so a refusal of
@@ -362,7 +362,7 @@ func (m *Machine) verifyChainForRelease(ctx context.Context, grantID, enrollment
 		if name, unserved := m.unservedJudgeKey(err); unserved {
 			return recordID, noLongerServed(name)
 		}
-		slog.Warn(GrantChainInvalidMessage, "grant", grantID, "record_id", recordID, "enrollment", enrollmentID, "at", at, "reason", err.Error())
+		m.logger().Warn(GrantChainInvalidMessage, "grant", grantID, "record_id", recordID, "enrollment", enrollmentID, "at", at, "reason", err.Error())
 		if ended := m.endJudgedGrant(ctx, grantID, err); ended != nil {
 			return recordID, ended
 		}
@@ -498,7 +498,7 @@ func (m *Machine) values(ctx context.Context, grantID, enrollmentID string, call
 	}
 	m.giveBack(ctx, heldBack(read))
 	if narrowing != nil {
-		logGitHubAppAnswer(ctx, "release", asked, checked.granted[0].name, checked.enr, *narrowing, "grant", grantID)
+		m.logGitHubAppAnswer(ctx, "release", asked, checked.granted[0].name, checked.enr, *narrowing, "grant", grantID)
 	}
 	return release, nil
 }
@@ -525,7 +525,7 @@ func (m *Machine) readValue(ctx context.Context, grantID, enrollmentID string, g
 		return secrets.Minted{}, mintedFrom{}, fmt.Errorf("%w: %s", ErrSecretNotInStore, g.name)
 	}
 	if errors.Is(err, secrets.ErrMintNarrowingRefused) {
-		slog.Warn(NarrowingRefusedMessage, "grant", grantID, "enrollment", enrollmentID, "name", g.name, "error", err)
+		m.logger().Warn(NarrowingRefusedMessage, "grant", grantID, "enrollment", enrollmentID, "name", g.name, "error", err)
 	}
 	if err != nil {
 		return secrets.Minted{}, mintedFrom{}, fmt.Errorf("read %s: %w", g.name, err)
@@ -760,7 +760,7 @@ func (m *Machine) endGrant(ctx context.Context, grantID string, reason error) er
 	// The grant's own release path reads no enrollment row here, so the line names the
 	// enrollment and nothing else of the session; the route's read fills the rest in
 	// (grantLogEvent).
-	logGrantRow("grant.revoked", GrantEndedActor, enrollmentRow{ID: enrollmentID}, requestID, grantID, rawJSON(rowDetail))
+	m.logGrantRow("grant.revoked", GrantEndedActor, enrollmentRow{ID: enrollmentID}, requestID, grantID, rawJSON(rowDetail))
 	return reason
 }
 
@@ -799,7 +799,7 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 		if err != nil {
 			return secrets.Minted{}, mintedFrom{}, err
 		}
-		return secrets.Minted{Value: trimmedValue(stored, g.name)}, mintedFrom{}, nil
+		return secrets.Minted{Value: m.trimmedValue(stored, g.name)}, mintedFrom{}, nil
 	}
 	if secretType == policy.TypeAzureLogin && g.decision != policy.Approval {
 		return secrets.Minted{}, mintedFrom{}, fmt.Errorf("%w: %w: Azure login requires a person's approval", ErrMintFailed, secrets.ErrMintRefused)
@@ -823,7 +823,7 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 	if err != nil {
 		return secrets.Minted{}, mintedFrom{}, err
 	}
-	spend := trimmedValue(value, g.name)
+	spend := m.trimmedValue(value, g.name)
 	token, err := mint(ctx, mintRequest(g.name, secretType, served, spend, scope))
 	if errors.Is(err, secrets.ErrMintNarrowingRefused) {
 		return secrets.Minted{}, mintedFrom{}, err
@@ -831,7 +831,7 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 	if err != nil {
 		// The minter's error names its class and why, never the stored value or a token, so the
 		// line is safe to log; the session sees the same words as MINT_FAILED.
-		slog.Error(MintFailedMessage, "name", g.name, "type", secretType, "class", secrets.MintErrorClass(err), "attempts", secrets.MintAttempts(err), "error", err)
+		m.logger().Error(MintFailedMessage, "name", g.name, "type", secretType, "class", secrets.MintErrorClass(err), "attempts", secrets.MintAttempts(err), "error", err)
 		if errors.Is(err, secrets.ErrMintStoredValue) {
 			m.Policy.RefuseValue(ctx, g.name, version, secretType, err)
 		}
@@ -839,7 +839,7 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 	}
 	for _, account := range slices.Sorted(maps.Keys(token.LeftOut)) {
 		for _, permission := range token.LeftOut[account] {
-			slog.Warn(ProfilePermissionLeftOutMessage, "name", g.name, "account", account, "permission", permission)
+			m.logger().Warn(ProfilePermissionLeftOutMessage, "name", g.name, "account", account, "permission", permission)
 		}
 	}
 	return token, mintedFromOf(secretType, spend, scope), nil
@@ -875,10 +875,10 @@ func mintRequest(name, secretType string, served policy.Secret, value string, sc
 // (TrailingLineEndingRemovedMessage) naming the secret each time the rule changed it. Both of
 // release's reads pass through it, so the value a session is handed and the input a minter is
 // given are read by the one rule and logged alike.
-func trimmedValue(value, name string) string {
+func (m *Machine) trimmedValue(value, name string) string {
 	spend, changed := policy.TrimLineEnding(value)
 	if changed {
-		slog.Info(TrailingLineEndingRemovedMessage, "name", name)
+		m.logger().Info(TrailingLineEndingRemovedMessage, "name", name)
 	}
 	return spend
 }
@@ -1608,7 +1608,7 @@ candidates:
 		// lapsed, is passed over for the next candidate, its lines written as a release writes
 		// them.
 		if recordID, err := m.verifyChainForRelease(ctx, match.grantID, enr.ID, "reuse"); err != nil {
-			noteLapsedApprover(match.grantID, recordID, "reuse", granted, err)
+			m.noteLapsedApprover(match.grantID, recordID, "reuse", granted, err)
 			if errors.Is(err, ErrGrantChainInvalid) || errors.Is(err, ErrGrantNotLive) {
 				continue candidates
 			}
@@ -2160,15 +2160,15 @@ type rowVerdict struct {
 // readRow is read's answer for one row of a list, into verdict. A panic in read is the row's error
 // (recoverRead), so the row fails closed, left off and logged as one Dispatch did not answer for,
 // and the list goes on.
-func readRow(verdict *rowVerdict, read func() (bool, error)) {
-	defer recoverRead(&verdict.err)
+func (m *Machine) readRow(verdict *rowVerdict, read func() (bool, error)) {
+	defer recoverRead(m.logger(), &verdict.err)
 	verdict.listed, verdict.err = read()
 }
 
 // readListRow is readRow for list's row, into verdict, followed by the report that its read has
 // ended (rowRead).
 func (m *Machine) readListRow(list, row string, verdict *rowVerdict, read func() (bool, error)) {
-	readRow(verdict, read)
+	m.readRow(verdict, read)
 	m.rowRead(list, row, verdict.listed, verdict.err)
 }
 
@@ -2216,16 +2216,16 @@ const readPanickedMessage = "requests: a read of whose request this is panicked,
 
 // recoverRead, deferred directly by a goroutine a read of the person rule runs in (a list's row
 // (readRow), one of maySee's questions, or a question the list's memo asks (accessMemoEntry.settle)),
-// turns a panic there into *err, errReadPanicked naming it, and logs it with its stack
+// turns a panic there into *err, errReadPanicked naming it, and logs it on log with its stack
 // (readPanickedMessage). net/http recovers a panic only on a handler's own goroutine, so one in a
 // goroutine a read started would end the broker; recovered, the row it was read for fails closed.
-func recoverRead(err *error) {
+func recoverRead(log *slog.Logger, err *error) {
 	p := recover()
 	if p == nil {
 		return
 	}
 	*err = fmt.Errorf("%w: %s", errReadPanicked, panicText(p))
-	slog.Error(readPanickedMessage, "error", *err, "stack", string(debug.Stack()))
+	log.Error(readPanickedMessage, "error", *err, "stack", string(debug.Stack()))
 }
 
 // listedInStead answers whether reader's list holds the agent-secret row p, whose record names
@@ -2321,7 +2321,7 @@ func (m *Machine) leaveOut(id, kind string, expires time.Time, reason error) {
 	m.leftOut[id] = keep
 	m.leftOutMu.Unlock()
 	if !logged {
-		slog.Warn(PendingLeftOutMessage, "record_id", id, "kind", kind, "reason", reason)
+		m.logger().Warn(PendingLeftOutMessage, "record_id", id, "kind", kind, "reason", reason)
 	}
 }
 

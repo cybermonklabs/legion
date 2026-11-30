@@ -18,7 +18,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
@@ -358,10 +357,10 @@ func (m *Machine) narrowedRelease(ctx context.Context, checked grantRelease, nar
 
 // logGitHubAppAnswer writes GitHubAppFieldAnsweredMessage for one answer at at, "request" or
 // "release", of name served as profile to enr, with ids, the request's or the grant's fields.
-func logGitHubAppAnswer(ctx context.Context, at, name, profile string, enr enrollmentRow, narrowing GitHubAppNarrowing, ids ...any) {
+func (m *Machine) logGitHubAppAnswer(ctx context.Context, at, name, profile string, enr enrollmentRow, narrowing GitHubAppNarrowing, ids ...any) {
 	attrs := append([]any{"at", at, "name", name, "profile", profile}, ids...)
 	attrs = append(attrs, "enrollment", enr.ID, "kind", enr.Kind, "person", deref(enr.Operator), "service", deref(enr.Service),
 		"owner", narrowing.Owner, "repositories", narrowing.Repositories, "read_only", narrowing.ReadOnly)
 	answer.FromContext(ctx).NoteSecrets(name)
-	slog.Info(GitHubAppFieldAnsweredMessage, attrs...)
+	m.logger().Info(GitHubAppFieldAnsweredMessage, attrs...)
 }

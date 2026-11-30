@@ -111,7 +111,7 @@ func sameAttr(got, want any) bool {
 func routeLine(t *testing.T, capture *logtest.Recorder, ev store.GrantLogEvent) loggedLine {
 	t.Helper()
 	before := len(loggedLines(t, capture, store.GrantLogMessage))
-	store.LogGrantEvent(ev)
+	store.LogGrantEvent(slog.Default(), ev)
 	lines := loggedLines(t, capture, store.GrantLogMessage)
 	if len(lines) != before+1 {
 		t.Fatalf("LogGrantEvent wrote %d lines, want one", len(lines)-before)
