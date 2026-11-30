@@ -13,7 +13,7 @@ const mergedNewWorkVersion = 20261130081102
 
 // mergedNewWorkRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
-const mergedNewWorkRelease = "the release that starts a next change for a request on a merged issue"
+const mergedNewWorkRelease = "the release that adds the request kind, the merge read kind and the never-merged column"
 
 // The statements of the three things the migration admits, for issue ACME-1 at generation 2: a
 // request for new work, a merge read of its history, and a read of its never-merged confirmation.
@@ -79,6 +79,10 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 		return `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ('` + kind + `', 'ACME-1', '{"kind": "` + noticeKind + `"}', 0, now(), '')`
 	}
+
+	released := emptyStore(t)
+	migrateAllBut(t, released, mergedNewWorkVersion)
+	releasedShape := schemaShape(t, released)
 	for _, tc := range []struct {
 		name  string
 		seed  []string
@@ -100,10 +104,7 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 		}, lists: [3]string{"[]", "[]", `["ACME-2"]`}},
 	} {
 		t.Run("its way back of "+tc.name, func(t *testing.T) {
-			store := emptyStore(t)
-			if _, err := store.Migrate(t.Context()); err != nil {
-				t.Fatalf("migrate: %v", err)
-			}
+			store := migratedStore(t)
 			execAll(t, store, doneByChecksIssue("ACME-1", "ACME-1", "done", "todo", 2, 2))
 			execAll(t, store, tc.seed...)
 			notices, err := openWayBackConn(t, store).run(t, block, "")
@@ -124,10 +125,8 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 			if got := rowsAsText(t, store, `select kind || ' ' || coalesce(payload->>'kind', '') from outbox order by id`); !slices.Equal(got, tc.outbox) {
 				t.Fatalf("the outbox after the way back = %v, want %v: the merge reads and the merge-unread notices go, and every other row stays", got, tc.outbox)
 			}
-			released := emptyStore(t)
-			migrateAllBut(t, released, mergedNewWorkVersion)
-			if got, want := schemaShape(t, store), schemaShape(t, released); !reflect.DeepEqual(got, want) {
-				extra, missing := shapeDiff(got, want)
+			if got := schemaShape(t, store); !reflect.DeepEqual(got, releasedShape) {
+				extra, missing := shapeDiff(got, releasedShape)
 				t.Fatalf("the store after the way back is not the store the release before migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)
 			}
 		})

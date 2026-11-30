@@ -812,8 +812,9 @@ func migrateThrough(t *testing.T, store *Store, version int) {
 
 // migrateAllBut applies every embedded migration but versions, in version order: the database of
 // the release before the one that adds versions, with each migration that sorts above them and
-// landed beside it. A caller names each version of one release that depends on another of them,
-// as the merged-new-work migration depends on the done-by-checks one's table of defects.
+// landed beside it. A caller names each version it leaves out, and with each every version that
+// depends on it: the merged-new-work migration alters the done-by-checks one's table of defects, so
+// leaving out 20261130081101 leaves out 20261130081102 too.
 func migrateAllBut(t *testing.T, store *Store, versions ...int) {
 	t.Helper()
 	ctx := context.Background()
@@ -1186,7 +1187,7 @@ var retiredOutboxKinds = []record.OutboxKind{"ready_merge", "auto_merge_disable"
 // merge_forward, design_changes, the two basis seeds of 20261122154643 (pending_basis_seed,
 // reparent_seed), the three state kinds of 20261126163320 (state_change, state_admission,
 // state_boot) and retro_bound of 20261126164240 are refused too, unless the list of
-// 20261129041016 and then the done-by-checks lists of 20261130081101 and 20261130081102, which
+// 20261129041016 and then the lists of the done-by-checks and merged-new-work migrations, which
 // run after each list that names them, name them too: 20261130081102 is now the last migration
 // that writes outbox_kind_check, standing above 20261130081101, 20261129041016, 20261126164240,
 // main's 20261126163320 and 20261126110259.
@@ -1235,7 +1236,7 @@ func TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan(t *testing.
 		}},
 		// A database main migrated once it took the removal of the merge holds (20261129041016)
 		// and the pull request conflict notice (20261129140936), which is every deployment running
-		// main now. It lacks this release's done-by-checks migrations — 20261130081101_done_by_checks
+		// main now. It lacks this release's done-by-checks and merged-new-work migrations — 20261130081101_done_by_checks
 		// and 20261130081102_merged_new_work — which stand above both, so the upgrade applies both
 		// after main's lists, as a fresh database does. The last list (20261130081102) is the last
 		// word: it must name every kind main's 20261129041016 keeps plus close_read,

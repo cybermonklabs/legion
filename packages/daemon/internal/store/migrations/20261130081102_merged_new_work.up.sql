@@ -17,16 +17,17 @@
 -- reads or writes the column.
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
--- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
--- database stopped, before the two blocks of 20261130081101_done_by_checks. It first prints three
--- lists that a person keeps, as notices: each open request, each issue whose merge read was pending,
--- and each issue whose confirmation no todo took. An issue of the second list is closed and Dispatch
--- shows it todo, so the release before would run its whole tree again: set each to backlog before
--- the release before starts. Then it deletes what the release before cannot read: the merge reads,
--- the merge-unread notices and the requests. It puts back the two kind checks as 20261130081101
--- wrote them, drops the column, and deletes this migration's schema_version row, so the roll
--- forward applies this file again. The statement that names the column runs only where it still
--- exists, so the block run again prints nothing it cannot read.
+-- this header, its last paragraph (migrations.WayBack). Run it at the rollback, with every
+-- project's daemon on that database stopped and before the earlier image is pinned; a rollback
+-- past the done-by-checks release too runs it before the two blocks of 20261130081101_done_by_checks.
+-- It first prints three lists that a person keeps, as notices: each open request, each issue whose
+-- merge read was pending, and each issue whose confirmation no todo took. An issue of the second
+-- list is closed and Dispatch shows it todo, so the release before would run its whole tree again:
+-- set each to backlog before the release before starts. Then it deletes what the release before
+-- cannot read: the merge reads, the merge-unread notices and the requests. It puts back the two
+-- kind checks as 20261130081101 wrote them, drops the column, and deletes this migration's
+-- schema_version row, so the roll forward applies this file again. The statement that names the
+-- column runs only where it still exists, so the block run again prints nothing it cannot read.
 --
 -- begin;
 -- do $$ begin

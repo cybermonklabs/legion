@@ -396,7 +396,11 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 		store := migratedStore(t)
 		seedTheWait(t, store, "ACME")
 		seedTheWait(t, store, "OTHER")
-		return store, openWayBackConn(t, store)
+		conn := openWayBackConn(t, store)
+		if _, err := conn.run(t, wayBackOf(t, mergedNewWorkVersion, mergedNewWorkRelease), ""); err != nil {
+			t.Fatalf("run the way back of %s, which runs before this one: %v", mergedNewWorkRelease, err)
+		}
+		return store, conn
 	}
 	phases := func(t *testing.T, store *Store) []string {
 		return rowsAsText(t, store, `select key || ' ' || phase from issues where key like '%-1' order by key`)
@@ -466,10 +470,11 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 
 // A database main migrated, upgraded with this release, ends at the schema a fresh database of
 // this release holds: each column, constraint, function, index and version recorded. This
-// migration is the version main lacks, and it stands above every migration main carries, so the
-// upgrade applies it last, where a fresh database applies it last as well. Were it below a
-// migration of main that writes one of the same objects, the fresh database would end at main's
-// text and the upgraded one at this migration's, and the two lines are what this test prints.
+// migration and the merged-new-work one above it are the versions main lacks, both stand above
+// every migration main carries, so the upgrade applies them last, in version order, as a fresh
+// database does. Were it below a migration of main that writes one of the same objects, the fresh
+// database would end at main's text and the upgraded one at this migration's, and the two lines are
+// what this test prints.
 func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
 	t.Parallel()
 	fresh := migratedStore(t)
