@@ -36,7 +36,7 @@ test("the approval mode is Ask by default, and choosing Auto-review writes it to
     const review = screen.getByRole("radio", { name: "Auto-review" });
     expect(ask).toBeChecked();
     expect(review).not.toBeChecked();
-    // The setting is named as spec v61 names it, inside a card like every other section's.
+    // The setting is named as the spec names it, inside a card like every other section's.
     const group = screen.getByRole("group", { name: "Approval mode" });
     expect(group.className).toContain("rounded-xl");
     expect(review).toHaveAccessibleDescription(
@@ -55,7 +55,7 @@ test("the approval mode is Ask by default, and choosing Auto-review writes it to
     await waitFor(() =>
       expect(screen.getByTestId("going-settings-saved")).toHaveTextContent("Saved: Auto-review.")
     );
-    // The choice saves as it is made, so "Saved" stands beside the mode it saved (review: Settings).
+    // The choice saves as it is made, so "Saved" stands beside the mode it saved.
     const mark = screen.getByTestId("going-settings-saved-mark");
     expect(mark).toHaveTextContent("✓ Saved");
     expect(mark.parentElement).toContainElement(screen.getByText("Auto-review"));
@@ -66,7 +66,7 @@ test("the approval mode is Ask by default, and choosing Auto-review writes it to
 });
 
 // The choice saves in the press itself and the radio already shows it, so "Saved" stands beside
-// the mode for a moment and then goes (review: Settings): a mark that stayed would read as how
+// the mode for a moment and then goes: a mark that stayed would read as how
 // the page stands, not as what the press just did. The next choice says it again.
 test("Saved stands beside the mode a choice saved for a moment, then goes, and the next choice says it again", async () => {
   const user = userEvent.setup();

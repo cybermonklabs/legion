@@ -89,9 +89,7 @@ func toldAfter(request *agenttest.Request, prose, note string) bool {
 	return false
 }
 
-// TestAChangeAnsweredInProseIsHeldBackAndThenProposed: change-16 of the eval, asked to reopen
-// OPS-7 as todo and set it to P0, answered on its first model call "Reopening OPS-7 as todo and
-// setting it to P0." and proposed no plan, and the run ended done with nothing changed. Such a
+// TestAChangeAnsweredInProseIsHeldBackAndThenProposed: such a
 // reply is checked before it ends the turn: one call of the agent's chat model, at low effort,
 // offered no tool and asked for a structured answer, is given the person's words and the reply,
 // written as no step writes the words. The reply it flags is held back: saved, so the model reads
@@ -323,8 +321,7 @@ func TestARunRestartedAfterAHeldReplyGoesOn(t *testing.T) {
 	})
 }
 
-// TestANewIssueRunsProseIsHeldBackWithNoCheck: new_issue-06 of the eval answered "OPS-21 already
-// tracks the noisy CPU alert at night, so I will not create a second issue." and filed nothing. A
+// TestANewIssueRunsProseIsHeldBackWithNoCheck: a
 // new-issue run's words always ask to file, so its prose is held back with no check, and its model
 // is told to file the issue now; its next step proposes the issue. No check was made, so the held
 // reply's frame says no check's time or tokens.
@@ -474,8 +471,7 @@ func requireChecked(t *testing.T, server *fakeServer, fake *agenttest.Model, pro
 	}
 }
 
-// TestATurnJevReadsAsAskEndsWithNoCheck: c13 checked 243 of 626 turns, each check adding a median
-// 3.4 s to its turn, answers and statuses among them, whose words ask for no change. A run started
+// TestATurnJevReadsAsAskEndsWithNoCheck: a run started
 // from the line Ask, or from none (a follow-up typed in the box), asks Jev again what its words
 // ask, with one line call beside its first model call: a turn Jev reads as Ask ends with its prose
 // as written and no check, and its frame says the check was skipped because Jev read Ask, with no

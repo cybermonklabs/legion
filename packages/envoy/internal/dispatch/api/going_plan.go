@@ -365,7 +365,7 @@ func readGoingPlan(ctx context.Context, q goingQuerier, run string, number int) 
 // maskDeletedPosts puts, in the place of the value now of each of rows that edits or deletes a
 // comment or an issue message its author deleted since, the delete's mark and no body
 // (goingDeletedPostNow), and marks the row deleted, whatever state the row is in: the plan's read
-// of the post holds its words, and no read of a deleted post gives them again (INFRA-1523 R3) - a
+// of the post holds its words, and no read of a deleted post gives them again - a
 // delete row once it ran among them. One statement reads every post the rows name.
 func maskDeletedPosts(ctx context.Context, q goingQuerier, rows []*goingPlanRowStored) error {
 	byPost := map[string][]*goingPlanRowStored{}
@@ -969,8 +969,7 @@ const goingNoSpec = "the issue has no spec, and an issue this run files carries 
 	"what they want and why in a few sentences, and propose the plan again"
 
 // specRequired reports whether each create of an issue the run proposes must carry a spec, as R9
-// gives a filed issue "a short spec that the agent wrote from the words" (the ruling of
-// dispatch://INFRA-1588/comment/2169c650-03f6-4a81-992d-316bd1270841): on the line File as a new
+// gives a filed issue "a short spec that the agent wrote from the words": on the line File as a new
 // issue (a new-issue run), whatever its person's mode, and in a run in Ask, a run stored with no
 // mode among them. A run in Auto-review is held to none: there a create with a title alone is the
 // create Auto-review may let through (goingAutoReviewClasses, R5).

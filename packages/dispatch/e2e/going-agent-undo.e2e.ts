@@ -32,7 +32,7 @@ import { newIssueRun, seedSplit, writeSpec } from "./going-panel";
 import { expect, type Page, test } from "./test";
 import { withAlice } from "./users";
 
-// Check c7 of dispatch://INFRA-1588/artifact/verification-md (spec R6): Undo on the result of the
+// Check c7 (spec R6): Undo on the result of the
 // split writes each old value back, closes the new issue, and names a value another person changed
 // in between as not reversed, keeping that person's value; Undo of a run that posted a suggestion
 // and a message rejects the open suggestion and names the message sent, not undone; and Undo of a

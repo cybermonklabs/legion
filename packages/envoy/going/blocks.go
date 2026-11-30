@@ -447,8 +447,7 @@ func fillTable(rows []map[string]any, columns []string) ([]map[string]any, error
 
 // fillChart is one series: x along the axis, y a number, at least chartPointMin points. Fewer is
 // refused with what to draw instead, so the model's next call draws a block and does not give up
-// on it: chart-17 of the eval was refused one point and wrote no chart, and at 59e2a6ec, told to
-// chart a field with more values, it kept only its chart of P1 issues.
+// on it.
 func fillChart(spec blockSpec, rows []map[string]any) ([]map[string]any, error) {
 	drawn, err := project(rows, []string{spec.X, spec.Y}, chartPointMax, []string{spec.Y})
 	if err != nil {
@@ -710,9 +709,8 @@ func numberIn(spec map[string]any) (string, json.Number, bool) {
 // choice for it (Chain.columns): a chart's x is the column of the chain's one group, its y the one
 // column a count, sum, mean, min or max writes, and a table's columns are the groups' and then
 // those, in the chain's order. Anything else left unnamed is refused, naming the columns the
-// chain's answer holds, so the model can write them in its next call: a chart's spec that named
-// no x or y was refused on the eval's second-to-last call of a run, whose last could write only
-// prose (chart-08). So is a column named that a chain which groups or counts does not write
+// chain's answer holds, so the model can write them in its next call. So is a column named that a
+// chain which groups or counts does not write
 // (unmadeColumn), and a chart whose chain groups by two fields: a chart plots one series, and its
 // x would hold each value of the first field once for each value of the second.
 func (b *RunBlock) fillColumns() error {
@@ -769,10 +767,7 @@ func (b *RunBlock) fillColumns() error {
 // unmadeColumn is the refusal of column, which the block draws and its chain's answer does not
 // hold: a chain that groups or counts answers only the columns it writes. Where column is the
 // field a group reads, or the last part of it, the refusal names the column the group writes its
-// values in. The eval's model drew x closed_at over a group of closed_at per week, whose column
-// is week, and was told the read's rows held no field closed_at: one run asked for closed_at
-// seven times and then charted another field (chart-01), and a table of session_title over a
-// group of claim.actor.origin.session_title was refused the same way (chart-09).
+// values in.
 func (b *RunBlock) unmadeColumn(column, held string) error {
 	refusal := fmt.Sprintf("going: the %s draws %q, and its chain's answer holds no such column: it holds %s", b.Kind, column, held)
 	for _, step := range b.Chain {

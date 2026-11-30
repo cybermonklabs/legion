@@ -417,8 +417,7 @@ func TestAnswerThroughAgentloopCutsAtTheWordCap(t *testing.T) {
 	}
 }
 
-// TestTheShortAnswerNamesEachItemByItsKey: a preview's short answer wrote "DEMO-1 (Board redesign,
-// in progress) has 5 open children", each item's title and status in parentheses, while the panel
+// TestTheShortAnswerNamesEachItemByItsKey: the panel
 // shows each link as its text alone and lists each linked item by its title beneath. The model is
 // told to name each item by its key as its link's text, an item with no key by what it is and its
 // issue, to write no title and no value in parentheses beside it, and to say a status that answers

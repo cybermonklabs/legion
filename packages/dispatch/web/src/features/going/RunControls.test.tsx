@@ -103,7 +103,7 @@ test("the keys move in the mode menu, and Escape closes it without closing the b
 });
 
 // The box beside the mode button is taller than the button, so a menu that opened just under the
-// button covered the box's lower-left corner (review a10): it opens clear of the whole row.
+// button covered the box's lower-left corner: it opens clear of the whole row.
 test("the mode menu opens a few pixels under the whole box row, never over the box's corner", async () => {
   const user = userEvent.setup();
   renderRow();
@@ -162,7 +162,7 @@ const readPlan: GoingPlanAnswer = {
 };
 const withdrawnPlan: GoingPlanAnswer = { ...readPlan, withdrawn: true };
 
-// While a plan waits, the hint under the box says what Enter does (design v3, Keys; review N1):
+// While a plan waits, the hint under the box says what Enter does (design v3, Keys):
 // in the empty box it approves, which the hint says wherever the card's Approve has scrolled to,
 // and with words in the box it sends them instead; before the plan is read it does nothing yet,
 // and once that read failed the hint says why, as the card does, not that it is being read. While
@@ -228,7 +228,7 @@ test("the box says what Enter does now, and that Dispatch withdrew a plan the ru
 });
 
 // The hint stands under the box, from the box's left edge (design v3, Keys: "the hint under the
-// box says so"; review R2), not under the mode button: it is indented by that button's width and
+// box says so"), not under the mode button: it is indented by that button's width and
 // the row's gap after it, 5 rem and 0.5 rem, which are the two the row holds.
 test("the hint under the box starts at the box's left edge, past the mode button and the row's gap", () => {
   render(

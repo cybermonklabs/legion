@@ -313,8 +313,8 @@ func TestANumberIsRefusedInEveryNameABlockDraws(t *testing.T) {
 }
 
 // TestASpecOfAnotherShapeIsToldDrawBlocksArguments: a block spec the model wrote in a shape of its
-// own - its results under data, or a chart's kind under chart, as two runs of the eval wrote them
-// (chart-08 of run 3) - is refused for the field draw_block does not take, not for the step and
+// own - its results under data, or a chart's kind under chart - is refused for the field
+// draw_block does not take, not for the step and
 // call numbers under it, and the refusal names every argument draw_block takes, so the model can
 // write the spec again in one call. A number of the model's own under such a field is still
 // refused as a number.
@@ -340,8 +340,7 @@ func TestASpecOfAnotherShapeIsToldDrawBlocksArguments(t *testing.T) {
 
 // TestAGroupAfterACountSaysToGroupFirst: a count before the chain's group reads every row as one
 // group, so the group after it is refused; the refusal says to put the group first, which is the
-// chain the model meant (chart-06 of the eval's run 3 wrote filter, count, group and, told only
-// that a chain groups once, gave up the grouping). The chain in that order draws one row a group.
+// chain the model meant. The chain in that order draws one row a group.
 func TestAGroupAfterACountSaysToGroupFirst(t *testing.T) {
 	const rows = `[{"key":"A","labels":["bug","ui"]},{"key":"B","labels":["bug"]}]`
 	_, err := runChain(t, `[{"op":"count","as":"issues"},{"op":"group","field":"labels"}]`, rows)
@@ -354,9 +353,7 @@ func TestAGroupAfterACountSaysToGroupFirst(t *testing.T) {
 	}
 }
 
-// TestASecondGroupSplitsEachGroup: at 59e2a6ec, chart-17 and chart-19 of the eval grouped by
-// project and then by priority or status, and were told the chain's answer held only the second
-// group's column, or that a chain groups once. A group after a group splits each of its groups by
+// TestASecondGroupSplitsEachGroup: a group after a group splits each of its groups by
 // its own field: one row of each pair of values, holding both columns, a row whose list holds a
 // value twice counted once in its pair, and a row with no value in none. A group after a count,
 // which has written each group's number already, is refused, saying to put every group first; so

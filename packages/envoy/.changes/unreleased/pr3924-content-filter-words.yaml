@@ -13,5 +13,4 @@ body: |-
   and `going-eval replay` sends such a body to the deployment with one part taken out at a time,
   or its words narrowed by bisection, and counts what the filter refuses.
   The note that tells a run's last model call it is offered no tool now ends that call's system
-  message instead of standing in the person's turn, word for word: there, Azure's jailbreak
-  shield refused every last call of the eval's chart-08 and change-14 it was replayed in.
+  message instead of standing in the person's turn, word for word.

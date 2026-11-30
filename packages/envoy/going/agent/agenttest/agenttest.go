@@ -62,8 +62,7 @@ type Reply struct {
 }
 
 // FilterRefusal is the 400 an Azure deployment answers a prompt its content filter blocked with,
-// a Reply's Error under http.StatusBadRequest: one stream chunk that stops for content_filter
-// (chat-calls.log of the eval's handoff-02).
+// a Reply's Error under http.StatusBadRequest: one stream chunk that stops for content_filter.
 const FilterRefusal = `data: {"created":1,"id":"chatcmpl-1","object":"chat.completion.chunk","choices":[{"delta":{},"finish_reason":"content_filter","index":0,` +
 	`"content_filter_results":{"error":{"code":"content_filter","message":"Response content blocked by label 'Jailbreak'."}}}]}` + "\n\n"
 

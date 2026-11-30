@@ -23,7 +23,7 @@ import { seedCoreIssue } from "./going-panel";
 import { expect, type Page, test } from "./test";
 import { withAlice } from "./users";
 
-// Check c16 of dispatch://INFRA-1588/artifact/verification-md (spec R10, R11, R1): an Ask run is
+// Check c16 (spec R10, R11, R1): an Ask run is
 // handed to the panel at the side, where Stop stops a run whose model never ends: the server goes
 // away from the model call in flight, the fake records no call after it, and the steps stay; Esc
 // in the panel's empty box while a run works stops it too and leaves the panel open; a run whose

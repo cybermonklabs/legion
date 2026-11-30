@@ -15,7 +15,7 @@ import { seedCoreIssue, seedIssues } from "./going-panel";
 import { expect, type Page, test } from "./test";
 import { withAlice } from "./users";
 
-// Check c2 of dispatch://INFRA-1588/artifact/verification-md (spec R2): a key gives its hit and
+// Check c2 (spec R2): a key gives its hit and
 // the fake models record no call; the fake Jev's action names the line on top - none gives Ask,
 // dispatch_issue_update gives Do, dispatch_issue gives File as a new issue, which names the
 // project it files in and, on an issue's page, the issue it files under; and with Jev holding
@@ -105,8 +105,7 @@ test("on an issue's page Jev answering dispatch_issue makes the line on top File
   browser,
 }) => {
   modelsLane();
-  // The page the ruling names (dispatch://INFRA-1588/comment/2df72357-f9f5-44cb-9cf9-d6daa3ce6b5e):
-  // DEMO-7, the seventh issue of the project DEMO.
+  // The page: DEMO-7, the seventh issue of the project DEMO.
   const seeded = await seedIssues(
     [
       "Polish the telescope",

@@ -2,9 +2,7 @@ package agent
 
 // noplan.go is the guard on a turn that ends in prose with no plan. The prompt tells the model
 // that words asking for a change end with propose_plan and that no answer says a change is made.
-// A low-effort model still broke that rule in the eval, and the person read a change that was
-// never made: "Reopening OPS-7 as todo and setting it to P0." ended the run done with no plan. So
-// before such a reply ends the turn, one structured call on the agent's own chat model checks it
+// Before such a reply ends the turn, one structured call on the agent's own chat model checks it
 // (checkProse). A reply the check flags is held back once: it is saved with a note to the model,
 // and the turn goes on. A reply flagged again, or on the run's last model call, ends the turn
 // with noPlanSaid before its text. A new-issue run is held back the same way with no check: its

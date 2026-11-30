@@ -36,7 +36,7 @@ const MODES: readonly { readonly mode: Mode; readonly label: string; readonly do
 const RADIO = `size-4 shrink-0 cursor-pointer appearance-none rounded-full border-2 outline-none checked:border-[5px] focus-visible:ring-2 focus-visible:ring-offset-2 ${radioRing} ${focusVisibleRing}`;
 
 /** How long "Saved" stands beside the mode a choice saved: a moment, as the choice saves in the
- *  press itself and the radio already shows it (review: Settings). */
+ *  press itself and the radio already shows it. */
 export const SAVED_SHOWS_MS = 3_000;
 
 /**
@@ -102,7 +102,7 @@ export function CommandBarSection(): ReactNode {
       <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} id="command-bar-heading">
         Command bar
       </h2>
-      {/* One sentence: each radio's own line says what its mode does (review n8). */}
+      {/* One sentence: each radio's own line says what its mode does. */}
       <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>
         The bar plans its changes before it makes any.
       </p>
@@ -151,7 +151,7 @@ export function CommandBarSection(): ReactNode {
                   </label>
                   {saved === mode ? (
                     // The choice saves as it is made, with no Save button, so the mode it saved
-                    // says so beside its name for a moment (review: Settings); the status line
+                    // says so beside its name for a moment; the status line
                     // below is the same notice for a screen reader.
                     <span
                       aria-hidden="true"

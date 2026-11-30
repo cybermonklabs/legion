@@ -853,8 +853,7 @@ func valueRow(issue StoredIssue, want Want, what string, assignment map[string]s
 // first: no replacement moves the place of another. Of suggestions whose places overlap, the one
 // whose place starts first is applied and the others are skipped, as a suggestion whose quote an
 // earlier one had rewritten was skipped before; of two that start together, the longer, then the
-// one whose replacement sorts first. The comments' ids order nothing: they are random, and
-// document-01 of the eval passed or failed by which of two suggestions' ids sorted first.
+// one whose replacement sorts first. The comments' ids order nothing: they are random.
 func withSuggestions(store *Store, d StoredDocument, fresh map[string]bool) (string, int) {
 	type place struct {
 		textSpan
@@ -913,7 +912,7 @@ type documentReading struct {
 // the whole text. Within either, the quote stands at its first place that starts and ends on word
 // bounds, else at its first place at all (placeQuote). Placed by its first place alone, that
 // heading's quote stood inside the title "Back-links in issue specs", where a suggestion on the
-// title stood too, and document-01 of the eval failed on a right edit.
+// title stood too.
 func (r *documentReading) placeSuggestion(d StoredDocument, c StoredComment) (textSpan, bool) {
 	if c.Quote == "" {
 		return textSpan{}, false

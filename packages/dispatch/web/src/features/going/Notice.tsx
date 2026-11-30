@@ -92,7 +92,7 @@ export function useNotice(): ShownNotice | undefined {
   return useSyncExternalStore(subscribe, readShown, readShown);
 }
 
-/** A notice's action (review a13): a small text button, as the bar's own buttons are, in the
+/** A notice's action: a small text button, as the bar's own buttons are, in the
  *  link's blue, filled on hover and ringed on focus - never an underlined link inside a line. */
 const actionClassName = `-my-0.5 rounded-md px-1.5 py-0.5 text-xs font-medium outline-none focus-visible:ring-2 ${linkText} ${linkHoverText} ${surfaceMutedHoverBg} ${focusVisibleRing}`;
 
@@ -147,7 +147,7 @@ function NoticeCard({ notice }: { readonly notice: ShownNotice }): ReactNode {
     enabled: notice.issue !== undefined,
   }).data?.title;
   // The words keep on their right the room each action keeps inside its fill (`px-1.5`), so each
-  // "·" stands as far from what comes before it as from the action after it (review N5).
+  // "·" stands as far from what comes before it as from the action after it.
   const followed = (notice.actions ?? []).length > 0 || offered !== undefined;
   return (
     <div

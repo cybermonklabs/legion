@@ -34,7 +34,7 @@ import { newIssueRun } from "./going-panel";
 import { expect, test } from "./test";
 import { withAlice } from "./users";
 
-// Check c10 of dispatch://INFRA-1588/artifact/verification-md (spec R8, R9): a hand-off to Legion
+// Check c10 (spec R8, R9): a hand-off to Legion
 // is the changes the words name, as the person - a label and a status, and no other row - and the
 // words alone give a question and no plan; and with a session set for new issues, Enter on the
 // line File as a new issue files it at once with its title, project, parent, priority, spec and

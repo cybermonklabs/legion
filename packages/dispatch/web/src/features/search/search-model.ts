@@ -272,7 +272,7 @@ function cutBlock(block: TreeNode): TreeNode {
 
 /**
  * A hit's snippet tree with the syntax of a Proof directive taken out of its text (design v3,
- * rule 1: no marker text; review N2). The server reads a hit's headline for display
+ * rule 1: no marker text). The server reads a hit's headline for display
  * (`pmdoc.DisplaySnippetJSON`), but the headline is a window of the body, and a window that
  * starts or ends inside a directive leaves its fence or its attributes cut - an opening line
  * whose `{` never closes, a closing `:::` whose opener the window left out - which the reader
@@ -306,7 +306,7 @@ export function snippetWithoutDirectives(tree: DisplayTree | undefined): Display
 const SENTENCE_TAIL = /^\p{Ll}[^.!?]*[.!?]+["'’”)\]]*\s+/u;
 
 /**
- * A cut snippet's tree started at the first word of a sentence (review A2): the server's headline
+ * A cut snippet's tree started at the first word of a sentence: the server's headline
  * window can begin on the tail of the sentence before the match ("table. A page is read…"), which
  * reads as a fragment. Where the tree's first text starts with a small letter, carries no mark -
  * no matched word, no link, no formatting - and ends its sentence inside that text, the tail

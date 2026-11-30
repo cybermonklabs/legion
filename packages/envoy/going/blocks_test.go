@@ -229,9 +229,8 @@ func openIssues(t *testing.T, more ...map[string]any) []going.Result {
 }
 
 // TestAFiltersValueMayBeANumber: a filter's value picks the rows the chain reads and is never
-// drawn, so a number there is no number of the model's that a block shows. chart-17 of the eval
-// filtered priority in [0, 1] and was refused for the 0, and wrote no chart; that chain draws the
-// open P0 and P1 issues of each project, and is, is_not and has take a number too. A number
+// drawn, so a number there is no number of the model's that a block shows, and is, is_not and has
+// take a number too. A number
 // anywhere a block could show it - its title, a group's or a count's as, any field other than a
 // filter's condition - is still refused.
 func TestAFiltersValueMayBeANumber(t *testing.T) {
@@ -271,10 +270,9 @@ func TestAFiltersValueMayBeANumber(t *testing.T) {
 	}
 }
 
-// TestAChartOrATableTakesTheColumnsItsChainMakes: chart-08 of the eval wrote a chart's chain of
-// a group by priority and a count, with no x and no y, and was refused on its run's second-to-last
-// call, whose last could write only prose. A chart that names no x takes the column of its chain's
-// group, and one that names no y the one column a count, sum, mean, min or max writes; a table that
+// TestAChartOrATableTakesTheColumnsItsChainMakes: a chart that names no x takes the column of its
+// chain's group, and one that names no y the one column a count, sum, mean, min or max writes; a
+// table that
 // names no columns takes the group's and then those, in the chain's order. A chain that leaves
 // either open - no group, or two counts - is refused, naming the columns its answer holds.
 func TestAChartOrATableTakesTheColumnsItsChainMakes(t *testing.T) {
@@ -369,9 +367,7 @@ func TestAnInheritedPriorityIsCountedAndDrawnAsTheOneItsIssueWorksAt(t *testing.
 	}
 }
 
-// TestAOnePointChartIsToldWhatToDrawInstead: chart-17 of the eval drew open P0 issues by project,
-// which one project held, and was refused a chart of one point with no word of what to draw; at
-// 59e2a6ec, told to chart a field with more values, it kept only its chart of P1 issues. The
+// TestAOnePointChartIsToldWhatToDrawInstead: the
 // refusal says to draw a metric or a table for one point; the minimum of two points stays (R3).
 func TestAOnePointChartIsToldWhatToDrawInstead(t *testing.T) {
 	results := openIssues(t)
@@ -392,10 +388,9 @@ var eachStatus = []struct {
 // TestTheChartTasksChainsDrawTheirRows: the chains the system prompt gives for the words of
 // chart-17, "P0 and P1 open issues per project", and of chart-19, "how many issues in each status
 // across DEMO and OPS", draw the rows going/eval/tasks.json grades them by: chart-17 counts
-// DEMO-10, open with no priority of its own under DEMO-1 at P1, among DEMO's P1 issues. At
-// 59e2a6ec the model grouped each by project and then by a second field, which drew no block. A
+// DEMO-10, open with no priority of its own under DEMO-1 at P1, among DEMO's P1 issues. A
 // count split by two fields, each status per project, is a table with a column for each and one
-// row for each pair of values; a chart of two groups, as chart-17 wrote it, is refused, saying to
+// row for each pair of values; a chart of two groups is refused, saying to
 // draw a table.
 func TestTheChartTasksChainsDrawTheirRows(t *testing.T) {
 	const openP0AndP1 = `"chain":[{"op":"filter","field":"status","is_not":"done"},{"op":"filter","field":"priority","in":[0,1]},{"op":"group","field":"project"}%s,{"op":"count","as":"issues"}]`
@@ -438,10 +433,8 @@ func TestTheChartTasksChainsDrawTheirRows(t *testing.T) {
 	}
 }
 
-// TestRowsNamedOnAListResultIsToldToLeaveRowsOut: chart-08 of the eval named rows "issues" on two
-// reads of every issue of a project, each of which answers the list itself, and was told only
-// that the result held no list there. The refusal says the result is the list and to leave rows
-// out, whatever rows names; the same spec with rows left out draws the list.
+// TestRowsNamedOnAListResultIsToldToLeaveRowsOut: the refusal says the result is the list and to
+// leave rows out, whatever rows names; the same spec with rows left out draws the list.
 func TestRowsNamedOnAListResultIsToldToLeaveRowsOut(t *testing.T) {
 	const spec = `{"kind":"chart","title":"Open issues by project","steps":[{"step":4,"call":1%s},{"step":5,"call":1%s}],` +
 		`"chain":[{"op":"filter","field":"status","is_not":"done"},{"op":"group","field":"project"},{"op":"count","as":"issues"}],"x":"project","y":"issues"}`
@@ -459,10 +452,7 @@ func TestRowsNamedOnAListResultIsToldToLeaveRowsOut(t *testing.T) {
 }
 
 // TestAColumnItsChainDoesNotWriteIsToldTheColumnsItDoes: a chain that groups or counts answers only
-// the columns it writes, a group's named as, else per, else field. chart-01 of the eval drew x
-// closed_at over a group of closed_at per week, whose column is week, and chart-09 a table of
-// session_title over a group of claim.actor.origin.session_title; each was told the read's rows
-// held no such field, which they did, and one run asked for closed_at seven times. The spec is
+// the columns it writes, a group's named as, else per, else field. The spec is
 // refused naming the columns the chain's answer holds and the column the group writes, and the
 // spec that draws that column draws its rows.
 func TestAColumnItsChainDoesNotWriteIsToldTheColumnsItDoes(t *testing.T) {

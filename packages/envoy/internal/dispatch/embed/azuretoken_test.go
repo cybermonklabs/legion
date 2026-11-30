@@ -360,7 +360,7 @@ func (s *stallFirst) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 // TestEntraTokenSourceMakesAnUnansweredExchangeAgain: an exchange that drew no answer - its TLS
-// handshake timed out, as one did under load in the eval's runs - is made again within the
+// handshake timed out - is made again within the
 // caller's time, and its token is the caller's; one stalled exchange fails no call.
 func TestEntraTokenSourceMakesAnUnansweredExchangeAgain(t *testing.T) {
 	fake := &fakeEntra{expiresIn: "3599"}

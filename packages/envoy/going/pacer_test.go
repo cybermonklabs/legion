@@ -90,7 +90,7 @@ func TestEachAttemptIsToldWhatThePacerChargedAndHeldIt(t *testing.T) {
 // its estimate allows; the pacer charges the rest as the call ends (Owe), so the next call waits
 // for it. Calls of an agent's Fast run, each estimated at its prompt's tokens and its level's
 // 1,000 output and 353 reasoning tokens, whose prompts the real model read at 1.21x to 1.65x the
-// estimate, and which wrote up to 222 output and 984 reasoning tokens (the preview's measures),
+// estimate, and which wrote up to 222 output and 984 reasoning tokens,
 // each spend more than they drew; made one after another, each as soon as its share allows, under
 // a share of 45,000 a minute, the calls sent in each 60 s after one whose draw emptied the share
 // spend at most the share and what the last of them spent past its draw, which the pacer charges

@@ -169,8 +169,8 @@ function ChipMark({ state }: { readonly state: RunState }): ReactNode {
 
 /** The chip on the screen: the conversation it names, and how many more go on. A plan that waits
  *  is named by its card's title once read. It is a pill of its own - a background, a border and a
- *  small shadow - 24 px tall, a target a pointer and a finger can press (review R4; WCAG 2.2's
- *  2.5.8), with room above it rather than against the screen's edge (review n6): 8 px from the
+ *  small shadow - 24 px tall, a target a pointer and a finger can press (WCAG 2.2's
+ *  2.5.8), with room above it rather than against the screen's edge: 8 px from the
  *  `md` width up, and 4 px below it, where a page's title spans the row under it. The shell
  *  floats it over the top of the page (`app.tsx`), from the 24 px band above the page's first
  *  row, so it moves nothing; its foot reaches a few pixels over that row's own leading, clear of

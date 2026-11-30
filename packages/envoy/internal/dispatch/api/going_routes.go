@@ -95,7 +95,7 @@ const (
 
 // goingCapability is what the capability route answers, and all it answers: each of the four
 // things the command bar needs, apart, so the bar can tell a deployment that answers and cannot
-// decide from one that does neither (a route spec v61's Design keeps from #3924). The models are
+// decide from one that does neither. The models are
 // named, since a name is what an operator and the production check compare with the record; no
 // endpoint and no credential has a field here, so none can appear in the answer.
 type goingCapability struct {

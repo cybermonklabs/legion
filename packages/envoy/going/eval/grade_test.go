@@ -236,7 +236,7 @@ func TestAChartShowsItsRowsByTheWeeksItDraws(t *testing.T) {
 
 // TestAChartShowsItsPriorityRowsByTheNumberItDraws: chart-04's rows, written P1 to P3, are shown by
 // a drawn chart whose server chain groups by priority and so names each group by the number the
-// issue reads carry, as run 3 of the eval drew it; a priority's number is not its count, so a row
+// issue reads carry; a priority's number is not its count, so a row
 // whose count is wrong still misses, and so does a number under another field.
 func TestAChartShowsItsPriorityRowsByTheNumberItDraws(t *testing.T) {
 	tasks, err := LoadTasks(Files)
@@ -267,12 +267,10 @@ func TestAChartShowsItsPriorityRowsByTheNumberItDraws(t *testing.T) {
 	}
 }
 
-// TestATablesCountIsReadInTheColumnItsChainWrites: chart-15 of the eval drew a table of the seven
-// OPS alerts themselves, each with its status and its priority, and the priority 2 of OPS-28, whose
-// status is done, was read as the count of the done alerts: three of the five rows were shown so.
-// A count is read only in a column the block's chain counts into, beside its label: that table
-// shows none of the rows, the table of the alerts grouped by status and counted shows each, and
-// the same table with one count wrong misses that row, whose count no row the server drew holds.
+// TestATablesCountIsReadInTheColumnItsChainWrites: a count is read only in a column the block's
+// chain counts into, beside its label: the table of the alerts grouped by status and counted shows
+// each, and the same table with one count wrong misses that row, whose count no row the server
+// drew holds.
 func TestATablesCountIsReadInTheColumnItsChainWrites(t *testing.T) {
 	tasks, err := LoadTasks(Files)
 	if err != nil {
@@ -345,8 +343,7 @@ func TestEachStatusWordIsThePagesWord(t *testing.T) {
 	}
 }
 
-// TestAStatusCountIsReadByItsValueOrThePagesWord: the agent writes a status by the page's words,
-// and chart-15 of the eval wrote "1 in progress", which was read as no count of in_progress. A
+// TestAStatusCountIsReadByItsValueOrThePagesWord: the agent writes a status by the page's words. A
 // status's count in the prose is read beside its value or beside the page's words for it, each
 // whole: "Todo" and "In progress" give todo and in_progress, and "Done", the words of another
 // status, "To do", which are not the page's, and "Todos" give no count of todo.
@@ -476,7 +473,7 @@ func TestSuggestionsAreGradedWhereEachStands(t *testing.T) {
 }
 
 // document01Suggestions is the three suggestions of DEMO-3's spec that document-01 of the eval
-// made to move its back-link first (at 584ef0d2, try 3), as the server stores them: the title's
+// made to move its back-link first, as the server stores them: the title's
 // text "Back-links in issue specs" with the back-link written under it, the heading
 // "## Back-link", whose stored quote is its text "Back-link", cleared to "##", and the line under
 // that heading cleared.

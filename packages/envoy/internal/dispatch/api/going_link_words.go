@@ -7,11 +7,9 @@ package api
 // first link to each issue shows the issue's chip in place of the link's words, and the eval's
 // judge reads an answer the same way (going/chips' RenderAnswer). So a fact the model wrote as the
 // words of such a link reached no one, though the prompt tells it to write each fact outside the
-// link (going/chips' KeepLinkWords says what the eval measured), and an issue it named by a bare
-// key, with no link, showed no chip, so no one read its title (going/chips' LinkBareKeys). In 1 of
-// 10 tries of "Chart the DEMO project's issues by status." at 9fc43c69 the answer wrote the block
-// draw_block drew, its JSON in a code block whose info string was draw, which the bar drew as a
-// box of code above the chart itself (goingDrawnFence). The server writes each answer so as it
+// link (going/chips' KeepLinkWords), and an issue it named by a bare
+// key, with no link, showed no chip, so no one read its title (going/chips' LinkBareKeys). The
+// server writes each answer so as it
 // stores the answer's frame (AgentListener.step): the run's events are the one text the bar's
 // conversation, History and the eval all read an answer from. The server writes it rather than
 // the agent since it reads each item the answer links from the store, as the bar reads it for its

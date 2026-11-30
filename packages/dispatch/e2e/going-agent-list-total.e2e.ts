@@ -8,9 +8,7 @@ import { plainWords, seedIssues } from "./going-panel";
 import { expect, test } from "./test";
 import { withAlice } from "./users";
 
-// A count in an answer's prose is the server's: in a preview with the real models at 8a3e562b an
-// answer said 41 issues beside a chart of 42, so a list result gives its total, as the architect
-// ruled (dispatch://INFRA-1588/comment/96cd5279-bc9b-4f8a-b8f8-435901cdca75).
+// A count in an answer's prose is the server's: a list result gives its total.
 // The row runs in the models lane alone (`bun run e2e:models`).
 
 // SLOW(>=2s): three seeded issues and a run of two model calls and a read.

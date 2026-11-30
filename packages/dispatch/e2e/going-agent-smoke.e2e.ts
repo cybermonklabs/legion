@@ -4,7 +4,7 @@ import { seedCoreIssue } from "./going-panel";
 import { expect, test } from "./test";
 import { withAlice } from "./users";
 
-// The harness of the command bar's agent (plan task t16 of dispatch://INFRA-1588/artifact/plan-md):
+// The harness of the command bar's agent:
 // the server's agent process calls the fake writing model as it calls a deployment's, the fake
 // answers a run from the turns a row scripts for its words, and records each call with the run's
 // page and the tool results it gave the model. One run proves the whole path: the person's words

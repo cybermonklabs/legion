@@ -199,7 +199,7 @@ test("one more letter keeps the answer on the screen as the earlier words', with
   }
 });
 
-// What the reader did with an answer's block is that answer's (class search, entry 71). A table
+// What the reader did with an answer's block is that answer's. A table
 // past 8 rows shows its first rows and "Show all", which opens it in place here. The next
 // answer's table is another block in the same place of the panel, and it starts at its own first
 // rows rather than opened by a press made on the table before it.

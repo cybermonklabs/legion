@@ -36,10 +36,9 @@ const goingReleaseBuildVariable = "DISPATCH_GOING_RELEASE_BUILD"
 // goingReleaseCommit is the commit of the release tagged legion-envoy-v32.15.0. Its maintenance
 // sweep (sweepGoingRequests in its internal/dispatch/api/going.go) ends each going request past
 // its answer window with an error frame, and deletes each going request older than an hour with
-// its frames. The row runs this release, and not the newest one, because
-// cybermonklabs/legion#4193 removes that delete, and a release without it could not delete a
-// run's record whatever this tree keys it to. The tag is lightweight, and a lightweight tag can be
-// moved, so the pin is the commit.
+// its frames. The row runs this release, and not the newest one, because a release without that
+// delete could not delete a run's record whatever this tree keys it to. The tag is lightweight,
+// and a lightweight tag can be moved, so the pin is the commit.
 const goingReleaseCommit = "6c46f6bb7dd6a1ac9b6235fb3bce990ec82eae86"
 
 // What goingReleaseCommit's sweep reads a going request by (GOING_RUN_MS and GOING_REQUEST_TTL_MS

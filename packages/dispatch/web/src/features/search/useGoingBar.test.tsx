@@ -497,7 +497,7 @@ test("Enter on File as a new issue files the words: the line reads Filing, then 
     });
     await waitFor(() => expect(closed).toBe(1));
     // The notice names what was filed: the key at once, then the issue's title, read from the
-    // issue's summary, which the run's end does not carry (review R4).
+    // issue's summary, which the run's end does not carry.
     const notice = screen.getByTestId("going-notice");
     await waitFor(() =>
       expect(notice).toHaveTextContent("Filed LEGION-46: Instruments · Open · Undo")
@@ -516,11 +516,10 @@ test("Enter on File as a new issue files the words: the line reads Filing, then 
   }
 });
 
-// The arrows the reader pressed are of the list they pressed them on (class search, entry 57;
-// INFRA-2952's class). A conversation takes that list's place, and the search New brings back is
+// The arrows the reader pressed are of the list they pressed them on. A conversation takes that
+// list's place, and the search New brings back is
 // a new list, where Continue takes the empty box's highlight as on any open. A filing of this
-// open that is still out is that list's head and takes no press: a highlight the old list's arrow
-// left to the head stood on it, and Enter did nothing instead of continuing.
+// open that is still out is that list's head and takes no press.
 test("New after an arrowed Enter lets Continue take the empty box's highlight again, above a filing still out", async () => {
   const user = userOnFakeClock();
   const asked = new Date(Date.now() - 600_000).toISOString();

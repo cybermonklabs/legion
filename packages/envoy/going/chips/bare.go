@@ -9,10 +9,8 @@ import (
 
 // LinkBareKeys is answer, an answer's markdown, with each issue key it writes bare that returned
 // reports true for written as the link to the issue, [KEY](dispatch://KEY), which the bar draws
-// as the issue's chip. The prompt tells the model to link each item it names, and the preview at
-// e2b341f7 measured that it does not always: answer-01 wrote "DEMO-21 is a P3 backlog feature
-// with no assignee" with DEMO-21 as text, so the bar drew no chip, and neither the person nor the
-// eval's judge read the issue's title. returned says whether a read of the run returned the key,
+// as the issue's chip. The prompt tells the model to link each item it names, and it does not
+// always. returned says whether a read of the run returned the key,
 // so an answer still links only items its run read: a key no read returned stays text.
 //
 // A bare key stands in the answer's plain text - outside a link's words and its href, an

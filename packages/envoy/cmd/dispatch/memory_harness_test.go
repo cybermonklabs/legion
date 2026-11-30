@@ -845,8 +845,6 @@ func (p *memoryServer) loadOverWebsocket(t *testing.T, artifactID string) {
 	// counts them. A settlement whose timer fired before the departure, or one that attempt arms
 	// again, runs on its own and can end after the line; this load sends no update, and the
 	// server it meets started owing nothing (drainBeforeStart), so it leaves neither.
-	// A fixed 3 s stood here before, which counted no settlement that ran past it: across nine
-	// cold loads of heavy documents the server spent at most 40 ms of CPU in those 3 s.
 	p.waitForRequestLine(t, written, "route=/ws/doc/{room}", "path=/ws/doc/"+artifactID)
 }
 

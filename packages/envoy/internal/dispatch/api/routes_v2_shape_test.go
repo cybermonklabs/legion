@@ -646,7 +646,7 @@ func TestTheV2TableKeepsTheOneShape(t *testing.T) {
 // merges of main added after it: #4374's dismiss, whose /api/v2 route is the state write
 // PUT /api/v2/credential-requests/{id}/state with {"state": "dismissed"}, and #3512's two history
 // reads, whose /api/v2 routes are GET /api/v2/comments/{id}/corrections and
-// GET /api/v2/messages/{id}/corrections; and #3924's four rows of the command bar, a question's
+// GET /api/v2/messages/{id}/corrections; and four rows of the command bar, a question's
 // cancel and a run's plan approve, plan reject and undo, which await their /api/v2 routes
 // (testdata/v1-awaiting-v2-routes.txt).
 var v1ActionWordPaths = []string{

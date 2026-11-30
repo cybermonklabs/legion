@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// TestAnUploadMadeACreateAloneMakesADocumentAndNeverWritesOverOne (review round 6, finding 3): the
+// TestAnUploadMadeACreateAloneMakesADocumentAndNeverWritesOverOne: the
 // condition the command bar's in-process caller carries (goingCondition.ExpectNew) on every upload
 // it sends but an undo's write back, which names the document it writes over instead, makes it
 // a create alone, decided under the owner's lock: under a name

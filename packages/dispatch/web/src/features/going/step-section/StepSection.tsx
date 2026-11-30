@@ -299,8 +299,8 @@ export interface StepLines {
 }
 
 /** Which of `steps` draw as lines while the run works, and which fold. The finished steps past
- *  the newest `FINISHED_LINES` fold into one line where they are two or more (review a7); one
- *  such step shows as its own line, since a line folded into one line saves nothing (review N2). */
+ *  the newest `FINISHED_LINES` fold into one line where they are two or more; one
+ *  such step shows as its own line, since a line folded into one line saves nothing. */
 export function stepLines(steps: readonly RunStep[]): StepLines {
   const finished = steps.filter((step) => !step.running);
   const running = steps.filter((step) => step.running);
@@ -542,7 +542,7 @@ function FoldLine({
  * While the run works (design v2, state 3), each call has a line, as Happy's section is live:
  * the newest finished ones, at most `FINISHED_LINES`, under one grey line that folds the older
  * ones where they are two or more and says how many ("2 earlier steps ›", which opens them; one
- * older step shows as its own line, review N2), then the
+ * older step shows as its own line), then the
  * calls that run, at most `RUNNING_LINES` of them and "and 2 more…" for the rest. The prose the
  * model wrote beside its calls heads them as a grey line and folds with them. The newest line
  * carries the run's timer, counted from `since`.

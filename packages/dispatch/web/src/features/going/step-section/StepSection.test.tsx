@@ -210,7 +210,7 @@ test("a long header keeps its whole words in its title, a time in the words the 
 });
 
 // Rule 2: a step is in the present tense while it runs and in the past tense once it ends, and so
-// is the header the model wrote over its calls (review M5): its first word, a verb in "-ing", takes
+// is the header the model wrote over its calls: its first word, a verb in "-ing", takes
 // its past form, regular or not, and a header that starts any other way keeps its words.
 test("a header over calls that ended takes the past tense of its first verb, and keeps any other words", () => {
   expect(pastHeader("Reading the telescope's issues…")).toBe("Read the telescope's issues");
@@ -244,8 +244,8 @@ test("calls that run at once each have a line, and past three the rest fold into
   expect(screen.getAllByTestId("going-step-timer")).toHaveLength(1);
 });
 
-// The design shows at most three finished lines (review a7); the older ones fold into one grey
-// line that says in plain words how many steps it holds (review N2), and opens them on a click.
+// The design shows at most three finished lines; the older ones fold into one grey
+// line that says in plain words how many steps it holds, and opens them on a click.
 test("at most three finished lines show, and two or more older ones fold into one line that counts them and a click opens", async () => {
   const user = userEvent.setup();
   render(
@@ -286,7 +286,7 @@ test("at most three finished lines show, and two or more older ones fold into on
   expect(labels()).toHaveLength(4);
 });
 
-// A line folded into one line saves nothing (review N2): one finished step past the newest three
+// A line folded into one line saves nothing: one finished step past the newest three
 // shows as its own line, in its own words, and no fold line shows.
 test("one finished step past the newest three shows as itself, and nothing folds", () => {
   const look = "Looked for a way to list an issue's messages";

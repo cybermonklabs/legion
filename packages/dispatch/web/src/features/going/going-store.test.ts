@@ -646,7 +646,7 @@ test("a run's stream read again from its first frame keeps the time each block w
 });
 
 // What Undo did and can still do of a run is Dispatch's record of it, which moves as the rows of
-// the run's plan run and as an Undo lands (class search, entries 36 and 55). The page reads the
+// the run's plan run and as an Undo lands. The page reads the
 // record again at each of those, so two reads can be out at once: the record held is the one the
 // newest read answered, whichever of them answers last.
 test("a run's record read again is the newest read's, though an older read answers after it", async () => {

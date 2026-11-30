@@ -30,9 +30,8 @@ func savedTool(t *testing.T, tool, result string) json.RawMessage {
 	return body
 }
 
-// TestAListResultGivesItsTotalBeforeItsBody: at 8a3e562b a chart answer said DEMO has 41 issues
-// where the list it was given, whole, and the chart held 42: the model counted the rows itself.
-// So a list result names its total on a line between its head and its body, in the label's noun:
+// TestAListResultGivesItsTotalBeforeItsBody: a list result names its total on a line between its
+// head and its body, in the label's noun:
 // a bare list how many items it holds, and a page how many items match and how many of them it
 // holds. A list past modelResultLimit, which the model is given only the first bytes of, still
 // names its whole count before the cut body. An answer that is no list, an object of a tool whose

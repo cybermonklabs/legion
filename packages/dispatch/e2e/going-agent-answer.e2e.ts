@@ -27,7 +27,7 @@ import { countAskedRuns, countStartedRuns, plainWords, runFrames } from "./going
 import { expect, type Locator, test } from "./test";
 import { withAlice } from "./users";
 
-// Check c3 of dispatch://INFRA-1588/artifact/verification-md (spec R3): a pause streams a
+// Check c3 (spec R3): a pause streams a
 // read-only preview into a card above the hits - for a brief reply and for a longer one, in
 // separate rows - and the card opens no panel, starts no run and records no write until the person
 // acts; Open in panel on the card and Enter on the line Ask, in separate rows, each start exactly
@@ -42,7 +42,7 @@ import { withAlice } from "./users";
 //
 // The card is Ask's alone (R3): under the line Do no card shows, not even the answer the bar keeps
 // on the screen for words the person typed past. Negative control: a bar that draws the card under
-// Do as well (mutant m-card-do) keeps that answer under the line Do, which fails that row's card.
+// Do as well keeps that answer under the line Do, which fails that row's card.
 
 /** The value the chart draws for the point of `status`, whether the chart writes it as stored
  *  (`in_progress`) or in words (`In progress`). */

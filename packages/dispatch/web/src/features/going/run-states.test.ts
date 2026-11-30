@@ -224,7 +224,7 @@ test("a bound reads as a pause at the run's level with what it did so far, and o
   );
 });
 
-// A Stop is the person's own pause (design v3, state 9; review n4): it says what the run did
+// A Stop is the person's own pause (design v3, state 9): it says what the run did
 // before it, "Stopped · read 1 item" - "kept what it did: read 1 item" read as if the reading kept
 // something - and offers Continue, never Try again, since the person stopped it on purpose.
 test("a Stop says what the run did before it, offers Continue, and never repeats the reason's code", () => {

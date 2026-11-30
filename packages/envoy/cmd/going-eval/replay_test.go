@@ -147,9 +147,8 @@ func TestReplayTalliesEachVariantAndNarrowsTheRefusalToItsWords(t *testing.T) {
 // puts "(removed)" in place of message i's text, its tool calls kept; and
 // drop-system-lines-A-B takes out those lines of the system message. whole sends the body's
 // own bytes; every other variant re-encodes it, as reencoded does with nothing taken out. all
-// leaves out a part the body does not have: a run whose page names no issue reads none, as the
-// eval's refused chart-08 and change-14 calls did, and all of such a body named no-page-read and
-// stopped there.
+// leaves out a part the body does not have: a run whose page names no issue reads none, and all
+// of such a body named no-page-read and stopped there.
 func TestEachReplayVariantTakesOutOnePart(t *testing.T) {
 	t.Parallel()
 	raw := replayBody(t)

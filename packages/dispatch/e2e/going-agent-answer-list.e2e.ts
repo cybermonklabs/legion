@@ -8,16 +8,7 @@ import { withAlice } from "./users";
 
 // The answer's rule for a list (ConversationView.tsx; its test in ConversationView.test.tsx says
 // it): a line whose first word is a chip takes no list mark, since the chip marks the line as a
-// bullet would, and a line of words keeps its bullet. In a preview with the real models at
-// 6607a6b4, the answers to "What is the state of this issue's open children?" drew it both ways
-// (dispatch://INFRA-1588/artifact/tester-c32-6607a6b4-q1-try4-png): in 4 of 10 answers each line
-// began with its chip and drew a bullet, and in one answer the first of four lines that began with
-// words drew none and the other three drew theirs. Two causes. The rule looks for the chip's link
-// as the first element of its line, and the bar wraps a chip and the punctuation written right
-// after it in a span (MarkdownBody.tsx, holdPunctuation), so a chip with a colon, a comma or a
-// full stop after it is no longer that first element. And the first element of a line is its
-// first element whatever words stand before it, so a line of words whose first link is a chip
-// with no punctuation after it loses its bullet.
+// bullet would, and a line of words keeps its bullet.
 // Every row runs in the models lane alone (`bun run e2e:models`).
 
 const TITLES = [

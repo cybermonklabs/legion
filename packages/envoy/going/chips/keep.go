@@ -9,11 +9,7 @@ import (
 // KeepLinkWords is answer, an answer's markdown, written so that no words the model gave a link to
 // an item are hidden behind the issue's chip, which the bar draws in place of them at the answer's
 // first link to an issue (Words). The prompt tells the model to write every fact outside the link,
-// and the eval measured that it does not always: "[Implementer of OPS-4](dispatch://OPS-4) is
-// unresponsive" reached the person as the chip of OPS-4 and "is unresponsive", the session's name
-// lost; and the eval's judge, which read every link to an item as the item's words, read the words
-// of a link to a comment as the comment's own head, cut at 60 characters (c13 at 9ae5605b,
-// status-02, status-05, status-06 and status-13).
+// and it does not always.
 //
 // So a link whose words say more than its chip draws (says) is written as those words, as text,
 // then a space and, in parentheses, the link with the item's short form as its words (Short, an

@@ -300,7 +300,7 @@ test("a lead with no body shows the lead alone", async () => {
 });
 
 // A trail is the app's own mark after the text, as a lead is its words before it: the "…" a
-// search hit's row ends a snippet with where the server cut it out of a longer text (review R4).
+// search hit's row ends a snippet with where the server cut it out of a longer text.
 // It is plain text at the end of the line, inside the clamp, and a preview given none ends as its
 // text does.
 test("a trail stands after the text as the app's own mark, and a preview given none has none", async () => {

@@ -24,12 +24,11 @@ import {
 import { expect, test } from "./test";
 import { withAlice } from "./users";
 
-// Spec R10 of dispatch://INFRA-1588/spec: "Stop, or Esc in the empty box of the bar, stops a run
+// Spec R10: "Stop, or Esc in the empty box of the bar, stops a run
 // at once". An Ask run is handed to the panel at the side, where going-agent-background.e2e.ts
 // holds Esc in the panel's box. A Do run keeps its conversation in the bar, and its Esc is the
-// bar's own (SearchPalette.tsx). No row held that one: with the bar's Esc made to stop nothing,
-// every row of the models lane still passed (the tester's farm at 31b66fa1, mutant esc-bar).
-// This row holds it. Negative control: that mutant fails this row, the run still working.
+// bar's own (SearchPalette.tsx). This row holds it. Negative control: with the bar's Esc made to
+// stop nothing, this row fails, the run still working.
 // Every row runs in the models lane alone (`bun run e2e:models`).
 
 // SLOW(>=2s): Jev's Do for the words, a run that never ends, and Esc in the bar.

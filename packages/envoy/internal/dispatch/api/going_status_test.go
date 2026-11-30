@@ -631,11 +631,10 @@ func (rig blockRig) seedHiddenProject(t *testing.T) {
 		`update projects set visibility = 'private', owner = 'alice' where key in ('DEMO', 'HIDDEN')`)
 }
 
-// The roster read names every session that holds a claim (status-11 of the eval, which no try
-// passed while the read listed the listener's sessions alone): a session the listener lists no
+// The roster read names every session that holds a claim: a session the listener lists no
 // more whose claim stands is listed after the listener's, gone, with the issue it holds and since
 // when, and no last_seen; a listed session that holds a claim carries it; and one that holds none
-// is the row GET /api/v1/agents answers, as before, while that route's own answer names neither
+// is the row GET /api/v1/agents answers, while that route's own answer names neither
 // the claims nor the gone session. A claim on an issue the run's person may not read (R12) adds
 // nothing: neither the claim of a listed session, which then reads as one that holds none, nor a
 // gone session whose one claim it is. The bar agent's read_roster, which reads that route

@@ -7,7 +7,7 @@ import { PrioritySource } from "../issue/PrioritySource";
 import { laneLabel } from "../project/board-model";
 
 /**
- * A priority in the one form the issue page draws it (design v3, rule 6; review a5), wherever the
+ * A priority in the one form the issue page draws it (design v3, rule 6), wherever the
  * command bar shows one - a plan row's value now and its new value, a new issue's line, a table's
  * cell: the priority the issue works at (`issuePriority`), P0 to P3 as the page's tinted badge,
  * the badge the page's priority menu draws (`PriorityEditor`), and no priority in the page's

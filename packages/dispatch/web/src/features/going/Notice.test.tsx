@@ -111,7 +111,7 @@ test("an action opens its page or runs its press, and the notice goes", async ()
   }
 });
 
-// The notice of a filing names what was filed (review R4, 13-filed): its line names the issue by
+// The notice of a filing names what was filed: its line names the issue by
 // its key at once, and says the issue's title after it once Dispatch answers the issue's summary,
 // the read every reference to the issue shares. A notice that names no issue reads none.
 test("a notice that names an issue says the issue's title after its line once Dispatch answers it", async () => {

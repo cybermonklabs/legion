@@ -4,7 +4,7 @@ import { seedIssue } from "./going-panel";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-// Check c3 of dispatch://INFRA-1588/artifact/verification-md@v16, serving R3 of spec v61: nothing
+// R3: nothing
 // the model writes in the prose becomes a link, an image or a tag. The fake writing model writes a
 // markdown link to an outside address, an image, a bare address and an img tag with an onerror
 // attribute, beside a link to the one issue it was given. The server escapes the prose and drops a

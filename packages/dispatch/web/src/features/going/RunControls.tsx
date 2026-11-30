@@ -60,7 +60,7 @@ interface MenuPlace {
 /** Where the mode menu of `button` opens: above it where more of the window is above it than
  *  below, as at the foot of the bar and of the panel, else below it, as at the top of the bar
  *  before Enter. It stands clear of the whole row the button is in (`row`), whose box is taller
- *  than the button, so the menu never covers a corner of the box beside it (review a10). The menu
+ *  than the button, so the menu never covers a corner of the box beside it. The menu
  *  is fixed to the window, so the bar's frame, which cuts off what overflows it, never cuts it. */
 function menuPlace(button: HTMLElement, row: HTMLElement): MenuPlace {
   const box = button.getBoundingClientRect();
@@ -618,7 +618,7 @@ export function BoxRow({
       </div>
       {hint === undefined ? null : (
         // The hint stands under the box, from the box's left edge (design v3, Keys: "the hint
-        // under the box says so"; review R2), not under the mode button: it is indented by that
+        // under the box says so"), not under the mode button: it is indented by that
         // button's width (`w-20`, `LevelControl`) and the row's gap after it (`gap-2`). The
         // hint shows only while a plan waits, when no Stop stands in the row, so the row does
         // not wrap and the box stands where this indent says.

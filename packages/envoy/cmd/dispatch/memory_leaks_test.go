@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Check c28 of INFRA-1588 compares production Dispatch's heap at the two ends of a window of at
+// Check c28 compares production Dispatch's heap at the two ends of a window of at
 // least 12 hours on one pod, in sets read from the pod's profiler: a heap profile after a
 // collection (/debug/pprof/heap?gc=1) and the document rooms' figures (/debug/vars,
 // dispatch_rooms). It compared the two kept profiles with go tool pprof -sample_index=inuse_space;
@@ -78,19 +78,6 @@ var (
 const c31Flat = 1_000_000
 
 // c28Leaks holds a test for each leak c28 named in production, under the leak's name (check c31).
-// c28 compared production's heap over 2026-11-19T18:02:06Z to 2026-11-20T15:11:12Z. The heap
-// outside the rooms and the read cache shrank by 11.47 MB, and the rooms' part divided by
-// resident_bytes stayed under twice its first value, but one cache with a bound held more than
-// it, which c28's cache rule names a leak: the display-tree cache, whose bound is 64 MiB
-// (67,108,864 B). Its part was 70.8 MB in the kept set at the window's start and 79.2 MB at its
-// end: the stored trees under displayTreeReader.storedTrees 54,834,403 B, the trees built under
-// encodeDisplayTree 19,013,086 B, and bytelru's entries and list nodes 5,359,880 B, as the tester
-// read the same profiles again with go tool pprof
-// (dispatch://INFRA-1588/artifact/tester-evidence-9e363310-md, section c28). The cache charged
-// each tree the bytes of its JSON alone. The fix charges each tree its whole array, its key and
-// its entry (6190183f), and makes the cache's map afresh as the cache turns over, so an entry
-// costs no more the longer the process runs (bytelru's renewItems, pmdoc's
-// displayCacheEntryBytes).
 //
 // A leak c28 names is one row here. Its test starts a server with the memory harness
 // (newMemoryHarness, memoryHarness.start, memoryServer.profiler), drives the leak's code path on it

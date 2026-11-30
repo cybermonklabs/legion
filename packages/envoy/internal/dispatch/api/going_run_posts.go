@@ -1,7 +1,7 @@
 package api
 
 // going_run_posts.go withdraws a command-bar run (going_runs) once a comment or an issue message
-// whose words it was given is deleted (dispatch://INFRA-1523, R3), as going.go's goingWithdrawal
+// whose words it was given is deleted, as going.go's goingWithdrawal
 // withdraws the short answer of a pause in typing. Every answer a call of the run gets is read for
 // the posts whose words it carries before the answer reaches the run's agent, and each is recorded
 // as the run's in going_run_posts (recordGoingRunPosts); a follow-up's claim records as its own the

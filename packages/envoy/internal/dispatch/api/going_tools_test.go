@@ -128,8 +128,7 @@ func goingRouteInventory(t *testing.T) {
 // daemon's with no gate of the server's behind it (goingExcludedDaemonUngated): the design-gate
 // and gated-step publications, which R12 names as routes only the daemon writes and whose
 // declarations name the deployment's daemon as their one writer, and which state no daemon's
-// gate, so the server refuses no other caller of them (the architect's ruling,
-// dispatch://INFRA-1588/comment/37ca4bfe-e740-41d5-b7fd-8a6327917f49). Every other route left out
+// gate, so the server refuses no other caller of them. Every other route left out
 // as the daemon's states the gate.
 var goingDaemonUngatedRoutes = []string{
 	"PUT /api/v1/issues/{key}/design-gates",

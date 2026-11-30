@@ -329,7 +329,7 @@ func TestWhatWaitsInEachMode(t *testing.T) {
 		}
 	})
 
-	// The ruling of 12:50Z on R5: a post's body is text, so an edit and a delete of a comment or an
+	// R5: a post's body is text, so an edit and a delete of a comment or an
 	// issue message each wait for the person in Ask and in Auto-review, never run unseen.
 	for _, mode := range []string{goingModeAsk, goingModeAutoReview} {
 		t.Run("an edit and a delete of a comment or an issue message wait in "+mode, func(t *testing.T) {
@@ -1909,9 +1909,8 @@ func TestTheInboxNamesTheVersionOfEachWaitingPlan(t *testing.T) {
 	}
 }
 
-// TestAReopenBesideOtherFieldsIsProposedAsTwoChanges: change-16 of the eval proposed one row that
-// reopened the done OPS-7 and set its priority, and the row failed 409 ISSUE_CLOSED when it ran:
-// the issue route takes a closed issue's status alone, with its rank, its components and links it
+// TestAReopenBesideOtherFieldsIsProposedAsTwoChanges: the issue route takes a closed issue's status
+// alone, with its rank, its components and links it
 // already holds, and refuses every other field beside it. A person on the issue page reopens the
 // issue first, then changes its fields. So the plan call refuses such a row before any of the plan
 // is kept, telling the model to propose the reopen alone and the other fields as a second change
@@ -2007,10 +2006,9 @@ func TestAReopenBesideOtherFieldsIsProposedAsTwoChanges(t *testing.T) {
 // wrote from the words", so on the line File as a new issue, whatever its person's mode, and in a
 // run in Ask, the plan call refuses a create of an issue whose spec is absent, empty or white space
 // alone, naming the change and telling the model to write a short spec from the person's words and
-// propose the plan again, and keeps nothing; a create with a spec is kept with that spec, as
-// before. In Auto-review each of them is kept: there a create with a title alone is the create R5
-// lets through, which TestWhatWaitsInEachMode runs (the ruling of
-// dispatch://INFRA-1588/comment/2169c650-03f6-4a81-992d-316bd1270841).
+// propose the plan again, and keeps nothing; a create with a spec is kept with that spec. In
+// Auto-review each of them is kept: there a create with a title alone is the create R5
+// lets through, which TestWhatWaitsInEachMode runs.
 func TestAPlanCallHoldsACreateOfAnIssueToItsSpec(t *testing.T) {
 	t.Parallel()
 	rig := newGoingPlanRig(t)
@@ -2265,7 +2263,7 @@ func TestAWritePlacedByItsRefIsTheRowOfTheCallNamingItsPlace(t *testing.T) {
 // before the approval, its row reads deleted: its value now is the delete's mark, the author and
 // who deleted it when, with no word of the body, the plan holds no word of it, and an approval that
 // ticks the row is refused, 409 POST_DELETED, with nothing written - every row still waits, and
-// the other post stands (INFRA-1523 R3).
+// the other post stands.
 func TestAPlanRowOfAPostShowsItsAuthorAndBodyUntilItIsDeleted(t *testing.T) {
 	t.Parallel()
 	rig := newGoingPlanRig(t)
@@ -2379,7 +2377,7 @@ func TestThePlanCallGivesTheRunNoWordOfAPostItsRowsRead(t *testing.T) {
 	}
 }
 
-// TestAPriorityRowShowsThePriorityItsIssueWorksAt: since #5854 an issue with no priority of
+// TestAPriorityRowShowsThePriorityItsIssueWorksAt: an issue with no priority of
 // its own works at the priority of the nearest issue above it that has one, and every read of an
 // issue answers that priority and the issue it comes from (resolved_priority, priority_from). A
 // plan row that changes the priority of a sub-issue with none of its own shows them beside its own,

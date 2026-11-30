@@ -142,8 +142,8 @@ test("the card's title is a sentence made from its rows", () => {
   ).toBe("Send 1 message and make 1 other change");
 });
 
-// Past two kinds of change the sentence runs to a second line, the last key alone on it (review
-// n3): the title counts instead, the changes of items in one count and the messages in their own.
+// Past two kinds of change the sentence runs to a second line, the last key alone on it: the
+// title counts instead, the changes of items in one count and the messages in their own.
 test("past two kinds of change, the title counts items and messages", () => {
   expect(
     planTitle([
@@ -284,7 +284,7 @@ test("a row's fields hold the value now and the new value; a claim's new holder 
   ).toEqual([]);
 });
 
-// Since #5854 the plan's read of an issue answers, beside its own priority, the priority
+// The plan's read of an issue answers, beside its own priority, the priority
 // the issue works at and the issue that comes from (going_observe.go `goingPriorityNow`). A change
 // of the priority keeps the own one as its value now - the one it replaces, and its Undo writes
 // back - with the one the issue works at beside it, which the row draws and says; and a change of
@@ -413,7 +413,7 @@ test("a row that closes, deletes or removes something is told apart from one tha
 });
 
 // A project's default repository is one tool, dispatch_set_default_repository, whose repo null
-// clears it (main's #4457 replaced the map and unmap tools with it). Its row reads no field, so
+// clears it. Its row reads no field, so
 // the row says what the press writes: the repository it sets, or that it clears the default,
 // which is marked as taking something out.
 test("a default repository row names the repository it sets, and a clear says so and is marked", () => {
@@ -431,8 +431,7 @@ test("a default repository row names the repository it sets, and a clear says so
   expect(removes(setting(null))).toBe(true);
 });
 
-// A preview's row that added a label replaced the issue's labels, and its red mark said "Removes"
-// and no more. A row that adds labels (labels_add) shows the labels now with those it adds, the
+// A row that adds labels (labels_add) shows the labels now with those it adds, the
 // added one marked, nothing taken out; a row that takes values out names each of them.
 test("a row that adds labels keeps the issue's others and shows them, and nothing as removed", () => {
   const adds = (now: string[], added: string[]) =>
@@ -480,7 +479,7 @@ test("a row that takes values out names each of them, and a close or a delete sa
   expect(words(labels(["board", "a11y"], ["accessibility"]))).toBe("Removes board and a11y");
   expect(words(labels(["board"], ["accessibility"]))).toBe("Removes board");
   expect(words(labels(["board", "api", "ui"], []))).toBe("Removes board, api and ui");
-  // A close alone says nothing under its red mark: "Status: Triage → Done" says it (review a1).
+  // A close alone says nothing under its red mark: "Status: Triage → Done" says it.
   expect(words(update(0, "DEMO-1", { status: "done" }))).toBe("");
   expect(words(labels(["board"], [], { status: "done" }))).toBe("Closes, and removes board");
   expect(
@@ -502,7 +501,7 @@ test("a row that takes values out names each of them, and a close or a delete sa
     )
   ).toBe("Removes DEMO-9");
   // A delete's own words say what it removes, and its red mark marks it: no bare "Removes"
-  // stands under them (review a1).
+  // stands under them.
   expect(words(row(0, { arguments: { priority: "p-1" }, tool: "dispatch_delete_priority" }))).toBe(
     ""
   );
@@ -630,8 +629,8 @@ test("each kind of row is told apart", () => {
   expect(rowKind(row(0, { tool: "dispatch_resolve_ask" }))).toBe("other");
 });
 
-// The line over the pinned Approve names each row under it that cannot be undone by its kind
-// (review A1): a message, a post's deletion; two or more of one kind counted.
+// The line over the pinned Approve names each row under it that cannot be undone by its kind:
+// a message, a post's deletion; two or more of one kind counted.
 test("rows that cannot be undone are named by their kind, and counted where one kind comes twice", () => {
   const removeComment = post(1, "dispatch_delete_comment");
   expect(irreversibleWords([message(0)])).toBe("a message");
@@ -648,7 +647,7 @@ test("rows that cannot be undone are named by their kind, and counted where one 
   ).toBe("");
 });
 
-// A document row names what it does from its own data, never from its tool's label (review N4):
+// A document row names what it does from its own data, never from its tool's label:
 // an issue's spec is "the spec", and the issue it is of follows the words, for the row's chip.
 test("a document row is named from its own data: the document, then the issue it is of", () => {
   const suggest = { quote: "a", replace_with: "b" };
@@ -777,7 +776,7 @@ test("a new issue's spec shows as its first two or three sentences, in plain wor
   expect(specSentences(long)).toBe(`${"A".repeat(200)}.`);
 });
 
-// The preview of a long edit of a post's body (review m1): two or three of its sentences, its
+// The preview of a long edit of a post's body: two or three of its sentences, its
 // lines run together, with the words the edit takes out and puts in marked, so the person reads
 // what changes without opening the diff. A change of several words reads as one run out and one
 // in. A change past the body's first sentences shows from the sentence that holds it, led by
@@ -969,7 +968,7 @@ test("a run Dispatch says was undone reads Undone at that time, or Partly undone
 });
 
 // What Undo did and can still do is what Dispatch's record of the run counts, never a count of
-// the plan's rows (class search, entries 36, 53 and 55): a row that ran can be a setting Undo
+// the plan's rows: a row that ran can be a setting Undo
 // leaves as it is, or a change whose undo is refused for good.
 test("what Undo took back, can still take back and leaves is read off the run's record", () => {
   const at = "2026-11-18T11:35:00Z";
@@ -997,7 +996,7 @@ test("what Undo took back, can still take back and leaves is read off the run's 
   expect(undoButtonWords(2)).toBe("Undo 2 changes");
 });
 
-// The line the steps fold into is the run's work (review R3 of 07-undone): it says what the run
+// The line the steps fold into is the run's work: it says what the run
 // applied, and an Undo since changes nothing of it.
 test("the fold line says what the run's plan applied, counting every row that ran", () => {
   const ran: GoingPlanAnswer = {
@@ -1010,7 +1009,7 @@ test("the fold line says what the run's plan applied, counting every row that ra
   expect(appliedWords(sentPlan("running", ["done", "running"]))).toBeUndefined();
 });
 
-// Whom a message on an issue reaches (review m5): the session its route names or that holds the
+// Whom a message on an issue reaches: the session its route names or that holds the
 // role it names, the session that holds its claim and the sessions that follow it, each once;
 // the role by its name where no session is known to hold it; and the followers only where the
 // page read them.
@@ -1084,7 +1083,7 @@ test("a row that no longer waits says how it stands: a message's result, a failu
   }
 });
 
-// R6 and the architect's ruling: nothing restores a deleted post, so a delete that ran reads
+// R6: nothing restores a deleted post, so a delete that ran reads
 // "Deleted, not undone", and so does its line once its run's Undo answered; a message stays "Sent,
 // not undone".
 test("a delete of a post that ran, and its Undo line, read Deleted, not undone", () => {
@@ -1125,7 +1124,7 @@ function deploy(number: number, args: Record<string, unknown> = {}): GoingPlanRo
   });
 }
 
-// The architect's ruling on dispatch_deploy: a record of a deploy is a row of the plan that names
+// dispatch_deploy: a record of a deploy is a row of the plan that names
 // the repository and the program, and shows the commit and, where the call names one, the URL it
 // records beside the program's current deploy; it waits in Auto-review as the person's own record,
 // and once it ran, and in its Undo line, it reads "Recorded, not undone", as R6 names a message
@@ -1182,7 +1181,7 @@ function provenSessions(number: number, setting: "on" | "off", now: boolean): Go
   });
 }
 
-// The architect's ruling on dispatch_project_update: a change of a project's proven-sessions
+// dispatch_project_update: a change of a project's proven-sessions
 // setting is a row of the plan that names the project and shows the setting before and after, on
 // or off, which the person cannot type over; it waits in Auto-review as every change of a setting
 // of Dispatch does, and says nothing of its own once it ran. Undo sends the other route, so its

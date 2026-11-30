@@ -14,8 +14,8 @@ package api
 // /api/v1 route, and the catalogue a run performs is built at /api/v1 (server.going). Every
 // /api/v2 route - a row's /api/v2 mount, a test hook's /api/v2/_test path, GET /api/v2 - is
 // outside it by that one rule, and goingExcludedRoutes names none: GET /api/v2/going-actions
-// serves the /api/v2 catalogue (goingToolRoutesV2) to clients, which move to /api/v2 in
-// dispatch://INFRA-4771, and the bar calls none of its rows.
+// serves the /api/v2 catalogue (goingToolRoutesV2) to clients, which move to /api/v2, and the bar
+// calls none of its rows.
 //
 // A tool whose spec binds its routes (contracts.DispatchTool.Routes) names no rows here: its rows
 // are its bindings, each translated by goingTranslateBound, so the binding is written once, in the
@@ -435,7 +435,7 @@ var goingWriteTools = map[string]goingWriteTool{
 	// row of each binds {session_id} to the calling session (goingCallerSession), and a bar run acts
 	// as a person with no session, so its plan refuses every such row (goingReadRow, going_plan.go)
 	// and no run writes one. A person's "follow this ask" goes to the full run, whose plan refuses
-	// a follow row (dispatch://INFRA-1588/comment/c159a45b-d1da-47e8-ba33-dadcd1442ae3). Both
+	// a follow row. Both
 	// tools keep their rows here because a person with the `person` scope may call the follower
 	// routes, and TestEveryPersonRouteHasATool holds every route a person may call to a tool's
 	// row or goingExcludedRoutes.

@@ -235,7 +235,7 @@ func TestReopenCommentClearsResolutionAndReprojects(t *testing.T) {
 	}
 }
 
-// TestReopenCommentOffTheNetworkIgnoresABodyThatDoesNotDecode (review round 5, thread 8): main's
+// TestReopenCommentOffTheNetworkIgnoresABodyThatDoesNotDecode: main's
 // reopen route read no body, so a caller off the network that sends one that does not decode -
 // a stray "{", a text where an object goes - still reopens the thread, as it did before the route
 // took its optional {actor}; only a request the command bar sends in-process is held to the body.

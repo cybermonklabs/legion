@@ -2300,7 +2300,7 @@ test("a body drawn with chips draws the chip in place of its link's words format
 // after a chip went on alone to the next line in the side panel. The link and the punctuation
 // written right after it share one span that does not break, with nothing between them. The
 // punctuation stands one pixel nearer the chip than its glyph does (`-ml-px`): a full stop's own
-// side bearing read as a gap after the chip's rule (review R4).
+// side bearing read as a gap after the chip's rule.
 test("a body drawn with chips keeps the punctuation after a chip against it, on its line", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [],

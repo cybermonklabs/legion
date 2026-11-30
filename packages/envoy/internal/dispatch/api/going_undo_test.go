@@ -1170,11 +1170,10 @@ func TestAnEditsUndoThatItsRecordSettlesWritesNothingBack(t *testing.T) {
 }
 
 // TestARowThatAddsALabelKeepsTheOthersAndItsUndoPutsThemBack: a plan row of dispatch_issue_update
-// with labels_add, proposed beside a priority as the preview's "add the label accessibility and set
-// its priority to P2" was, reads the field labels with the labels the issue holds; once it runs,
+// with labels_add, proposed beside a priority, reads the field labels with the labels the issue
+// holds; once it runs,
 // the issue holds those labels and the one added, and its Undo puts back the labels it held and
-// its priority. Before, the tool offered labels alone, which replaced the set, so the row removed
-// the label it did not name. The person's edit of the labels on such a row, the whole set the
+// its priority. The person's edit of the labels on such a row, the whole set the
 // label picker closed on, takes labels_add's place and writes that set.
 func TestARowThatAddsALabelKeepsTheOthersAndItsUndoPutsThemBack(t *testing.T) {
 	t.Parallel()
@@ -1432,7 +1431,7 @@ func (c goingPostCase) undoneEdit(t *testing.T, rig goingPlanRig) {
 	}
 }
 
-// TestAnEditOfAPostIsUndoneUnlessItChangedSince (R6, the architect's ruling of 12:50Z): Undo of a
+// TestAnEditOfAPostIsUndoneUnlessItChangedSince (R6): Undo of a
 // run's edit of a comment or an issue message writes the body it replaced back while the post holds
 // the body the run wrote. A body its author wrote after the run is kept, and the line names the
 // author as its writer and holds that body; a body written between Undo's read and its write is
@@ -1526,7 +1525,7 @@ func TestAnEditOfAPostIsUndoneUnlessItChangedSince(t *testing.T) {
 	}
 }
 
-// TestADeleteOfAPostIsNotUndone (R6, the architect's ruling of 12:50Z): a run's delete of a comment
+// TestADeleteOfAPostIsNotUndone (R6): a run's delete of a comment
 // or an issue message is undone by nothing - nothing restores a deleted post - so Undo's line names
 // it "deleted, not undone", sends nothing, and the run counts it in no count, before Undo and
 // after it, and is never undoable.
@@ -1550,7 +1549,7 @@ func TestADeleteOfAPostIsNotUndone(t *testing.T) {
 	}
 }
 
-// TestADeployRecordWaitsAndIsNotUndone (the architect's ruling on dispatch_deploy, R5, R6, R12): a
+// TestADeployRecordWaitsAndIsNotUndone (R5, R6, R12): a
 // run's record of a deploy is a row of its plan that waits for the person in Auto-review, as a
 // check result does, and reads the commit and the URL it records beside the program's current
 // deploy, with nothing sent. Once approved it lands POST /api/v1/deploys with the call's body, the
@@ -1659,8 +1658,8 @@ func (rig goingPlanRig) provenSessionsProject(t *testing.T, key string, on bool)
 	return key
 }
 
-// TestAProvenSessionsChangeWaitsAndIsUndoneUnlessItChangedSince (the architect's ruling on
-// dispatch_project_update, R5, R6, R12): a run's change of a project's proven-sessions setting is
+// TestAProvenSessionsChangeWaitsAndIsUndoneUnlessItChangedSince (R5, R6, R12): a run's change of
+// a project's proven-sessions setting is
 // a row of its plan that waits for the person in Ask and in Auto-review, as a setting of
 // Dispatch, and shows the setting now. Once approved it sends the PUT that turns the setting on
 // or the DELETE that turns it off, and Undo sends the other, while the project still holds what

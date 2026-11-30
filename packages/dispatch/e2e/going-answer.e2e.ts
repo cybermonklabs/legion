@@ -30,7 +30,7 @@ import {
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-// Check c1 of dispatch://INFRA-1588/artifact/verification-md@v16, serving R3 of spec v61: with
+// R3: with
 // the fake writing model, the bar's answer is short, linked to what it read, and absent when
 // there is none, in a panel of its own beside the hits. Each row scripts what the model writes
 // and reads what the panel draws of it, after the server's filter: the cut, the dropped link, the

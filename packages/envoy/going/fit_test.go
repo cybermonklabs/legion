@@ -26,10 +26,9 @@ type bakeoffCase struct {
 }
 
 // r13Cases is how many cases of cases.json R13 names: every case but those marked outside_r13,
-// which no count of R13's or check c14's includes. Spec v61's R13 named 117; R13 names 114 since
-// the three follow cases left the set, the decision being offered neither dispatch_follow nor
-// dispatch_unfollow (dispatch://INFRA-1588/comment/c159a45b-d1da-47e8-ba33-dadcd1442ae3), a count
-// a person approves with R13's new version.
+// which no count of R13's or check c14's includes. R13 names 114 since the three follow cases left
+// the set, the decision being offered neither dispatch_follow nor dispatch_unfollow, a count a
+// person approves with R13's new version.
 const r13Cases = 114
 
 func committedCases(t *testing.T) []bakeoffCase {

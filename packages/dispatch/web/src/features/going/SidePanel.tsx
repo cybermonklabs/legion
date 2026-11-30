@@ -203,8 +203,8 @@ export function SidePanel({ wideInset }: { readonly wideInset?: WideInset }): Re
   });
   return (
     // The panel clips what overflows it (`overflow-clip`), so no script, focus or scroll into
-    // view can scroll its header and its box out of place: only the conversation scrolls
-    // (review B1). Widened, it fills the room from `wideInset` (`left` and `top`) to the window's
+    // view can scroll its header and its box out of place: only the conversation scrolls.
+    // Widened, it fills the room from `wideInset` (`left` and `top`) to the window's
     // right and bottom edges: beside a column of navigation, which stays in view, or under a top
     // bar, which scrolls with the page (`WideInset`).
     <aside

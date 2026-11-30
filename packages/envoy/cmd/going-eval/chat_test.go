@@ -16,7 +16,7 @@ import (
 )
 
 // azureFilterRefusal is the answer the eval's grok-4.7 deployment gave a call its jailbreak shield
-// refused (chat-calls.log of the c13 rerun): a 400 holding one stream chunk.
+// refused: a 400 holding one stream chunk.
 const azureFilterRefusal = `data: {"created":1,"id":"chatcmpl-1","object":"chat.completion.chunk","choices":[{"delta":{},"finish_reason":"content_filter","index":0,` +
 	`"content_filter_results":{"error":{"code":"content_filter","message":"Response content blocked by label 'Jailbreak'."}}}]}` + "\n\n"
 

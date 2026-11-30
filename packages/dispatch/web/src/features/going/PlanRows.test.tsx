@@ -233,7 +233,7 @@ test("a change row names its item and each field in the page's words, the values
     expect(now.className).toContain(textMutedOnSurface);
     expect(now.className).not.toContain(linkText);
     // The new priority is the badge the issue page draws a priority in, the same one everywhere
-    // the bar shows one (review a5).
+    // the bar shows one.
     const issuePage = renderWithQueries(
       <PriorityEditor
         issueKey="DEMO-10"
@@ -266,7 +266,7 @@ test("a change row names its item and each field in the page's words, the values
   }
 });
 
-// Since #5854 an issue with no priority of its own works at the priority of the nearest
+// An issue with no priority of its own works at the priority of the nearest
 // issue above it that has one, and the plan's read of the issue answers that priority and the
 // issue it comes from beside its own (`resolved_priority`, `priority_from`). A change of the
 // priority draws its value now as the issue page draws the issue's priority (`issuePriority`): an
@@ -633,7 +633,7 @@ test("a row that closes or removes something is marked in red, and a removed lab
     expect(drawnRow(0).querySelector('[data-mark="removed"]')?.textContent).toBe("removed a11y");
     expect(drawnRow(1)).toHaveAttribute("data-removes", "true");
     // A close says nothing more than its red mark and its status line: no lone "Closes" under
-    // them (review a1).
+    // them.
     expect(within(drawnRow(1)).queryByTestId("going-plan-removes")).toBeNull();
     // The new status reads as its word, as a priority does, with one Edit that opens the issue
     // page's own status menu, set to the status the row writes.
@@ -722,7 +722,7 @@ test("a new issue row shows New, its title, its fields on one line and its spec 
 });
 
 // A message on an issue's conversation names whom Dispatch delivers it to, in the form a message
-// to a session and a broadcast have (review m5): the session or the role the issue sends its
+// to a session and a broadcast have: the session or the role the issue sends its
 // messages to, the session that holds its claim and the sessions that follow it, read from the
 // issue and its subscribers (`eventDestinations`, outbox/publisher.go) - one by its name, more by
 // their count with the sessions under it, and "no session" where the page read them all and the
@@ -909,7 +909,7 @@ function postRow(
 
 // An edit and a delete of a comment (R4, R6): the row names what it does to whose post on which
 // issue, by the issue's chip; an edit's body is drawn once, as an inline diff with the words it
-// changes marked and no "Body:" label (review a3), with Edit, as every change of a field has; a
+// changes marked and no "Body:" label, with Edit, as every change of a field has; a
 // delete's body shows whole, struck through under a grey bar, and the row says that a delete
 // cannot be undone. A comment deleted after the plan read it shows no word of it - nor the words
 // the edit would put there - says it was deleted, and has no tick: Approve leaves it out.
@@ -1028,10 +1028,10 @@ test("post rows name the author and the issue, show an edit's body as an inline 
 });
 
 // A comment the signed-in person wrote reads "your comment", never "the comment by <their own
-// login>" (review a3). A body too long for one line reads as two or three of its sentences, the
-// words the edit takes out struck and the words it puts in marked as the short row marks them
-// (review m1), with its whole diff folded under them, as a document's text change does (R4), and
-// its Edit on the diff's line, as an Edit stands on the line of what it edits (review m2).
+// login>". A body too long for one line reads as two or three of its sentences, the
+// words the edit takes out struck and the words it puts in marked as the short row marks them,
+// with its whole diff folded under them, as a document's text change does (R4), and
+// its Edit on the diff's line, as an Edit stands on the line of what it edits.
 test("an edit of the signed-in person's own comment says your comment, and a long body marks its changed words above its folded diff, with Edit on the diff's line", async () => {
   const signedIn = spyOn(api, "whoAmI").mockResolvedValue({
     event_head: "0",
@@ -1620,13 +1620,13 @@ test("Undo on the card reverts the run, names a value someone else changed, and 
     expect(screen.getByTestId("going-plan-title")).toHaveTextContent("Applied 3 changes");
     // The message row reads in the applied card as it reads while the plan waits: nothing routes,
     // claims or follows DEMO-1, so it reaches no session, and its result says where it went
-    // rather than "Sent" under "Message to no session" (review a8).
+    // rather than "Sent" under "Message to no session".
     await waitFor(() =>
       expect(within(drawnRow(2)).getByTestId("going-plan-message")).toHaveTextContent(
         /^Message to no session on DEMO-1In progressThe issue DEMO-1$/u
       )
     );
-    // The issue's chip stands in the line above, so the result names no issue again (review N1).
+    // The issue's chip stands in the line above, so the result names no issue again.
     await waitFor(() =>
       expect(within(drawnRow(2)).getByTestId("going-plan-row-state")).toHaveTextContent(
         /^Posted in the issue's conversation$/u
@@ -1649,7 +1649,7 @@ test("Undo on the card reverts the run, names a value someone else changed, and 
     );
     expect(screen.queryByTestId("going-undo-button")).toBeNull();
     // The change Undo took back reads reverted: no check, its line as the plan card drew it,
-    // plain "old → new" with no strike (review N3), and "Reverted" under it, above. The change
+    // plain "old → new" with no strike, and "Reverted" under it, above. The change
     // someone else kept, and the message sent, keep their check.
     expect(marks()).toEqual(["reverted", "done", "done"]);
     const priority = fieldOf(drawnRow(0), "priority");
@@ -1663,8 +1663,8 @@ test("Undo on the card reverts the run, names a value someone else changed, and 
   }
 });
 
-// A message that reached a session says "Sent", as before: "Posted in the issue's conversation"
-// is for the message that reached no session, whose line above says so (review a8).
+// A message that reached a session says "Sent": "Posted in the issue's conversation"
+// is for the message that reached no session, whose line above says so.
 test("a sent message that reached a session reads Sent, not Posted in the issue's conversation", async () => {
   const reaching = spyOn(api, "getIssueSubscribers").mockResolvedValue([
     {
@@ -1816,9 +1816,8 @@ const repositorySet = row(1, {
   tool: "dispatch_set_default_repository",
 });
 
-// What the card's Undo says its press takes back is Dispatch's count of it (class search, entry
-// 55), never the plan's rows that ran: a setting stays as it is, so a plan that updated an issue
-// and set a default repository offered "Undo 2 changes" for a press that takes back one.
+// What the card's Undo says its press takes back is Dispatch's count of it, never the plan's
+// rows that ran: a setting stays as it is.
 test("the card's Undo counts the changes Dispatch says it can take back, not the rows that ran", async () => {
   const restore = await openPlan(
     planOf([{ ...labelsAndPriority, state: "done" }, repositorySet], { state: "done" }),

@@ -756,7 +756,7 @@ CISTORE_MEMORY_STEP = "Memory tests of the CI store"
 CISTORE_MEMORY_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} memory ./internal/cistore)
 {gotestsum_prefix('dispatch-memory-cistore', verbose=True)} -tags memory -count=1 -timeout 40m -v -run "$pattern" ./internal/cistore"""
-# The memory-group test of INFRA-1588's c20 (ci-job-dispatch-memory.yaml's dispatch-memory-group
+# The memory-group test of c20 (ci-job-dispatch-memory.yaml's dispatch-memory-group
 # job, which SHARED_FILE sends there): one untagged test of ./cmd/dispatch, named by an anchored
 # -run, which is outside the simple form, so the step is pinned whole. envoy-go's unit step
 # compiles the same package and the test skips there.

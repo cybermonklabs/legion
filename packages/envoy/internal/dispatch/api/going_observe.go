@@ -706,7 +706,7 @@ func (o goingObserver) postDeleted(ctx context.Context, prepared goingPrepared, 
 // goingPostNow is a comment's or an issue message's value as a row of a plan that edits or
 // deletes it shows it (goingRowShown.Now): its author, and its body while it stands, or, once its
 // author deleted it, when and by whom, and no part of its body, as every read of a deleted post
-// answers it (dispatch://INFRA-1523, R3). A plan's read of a post deleted since is put in this
+// answers it. A plan's read of a post deleted since is put in this
 // same shape where it is read off the store (maskDeletedPosts).
 type goingPostNow struct {
 	Author    goingHolder  `json:"author"`

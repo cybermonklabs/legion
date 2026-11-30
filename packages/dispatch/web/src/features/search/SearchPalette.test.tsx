@@ -263,7 +263,7 @@ test("renders grouped results with marked snippets and dims a done issue", async
     expect(screen.getAllByRole("option")).toHaveLength(3);
     expect(screen.getAllByText("astrolabe", { selector: "mark" })).not.toHaveLength(0);
     expect(doneGroup).toHaveAttribute("data-status", "done");
-    // A hit's snippet stands under its kind, its match marked (review N2).
+    // A hit's snippet stands under its kind, its match marked.
     const owned = within(screen.getByRole("group", { name: "LEGION-2: Navigation instruments" }));
     const snippet = within(owned.getAllByRole("option")[0] as HTMLElement).getByTestId(
       "search-hit-snippet"
@@ -279,10 +279,10 @@ test("renders grouped results with marked snippets and dims a done issue", async
 });
 
 // A document hit whose headline window began in one Proof directive and ends inside the next
-// one's attributes (review N2, 13-filing-line): the server's reader reads neither cut piece as a
+// one's attributes: the server's reader reads neither cut piece as a
 // directive, so its tree holds them as paragraph text, a soft break between them a space. The
 // snippet line draws that tree with no fence and no attribute syntax: `table. A page is ready
-// once its plan loads`, its highlight kept, and its link as the words around it (review A2): no
+// once its plan loads`, its highlight kept, and its link as the words around it: no
 // anchor, no link look (`data-link-look="text"`, which styles.css's link look skips) and no tab
 // stop inside the row, whose own Enter and click are its one action, so a click on the link's
 // words opens the hit.
@@ -367,13 +367,13 @@ test("a document hit's snippet shows no directive fence or attributes a cut wind
 });
 
 // The server says where its headline window cut the text a hit's snippet was read out of, on the
-// snippet tree's doc (review R4, 13-filing-line): a line whose window began after a word of the
+// snippet tree's doc: a line whose window began after a word of the
 // text begins with "…", and one whose window stopped before a word of it ends with "…". The plan
-// the visual review's bar found is that tree as the server sends it: its window is cut at both
+// is that tree as the server sends it: its window is cut at both
 // ends though it holds ten runs between whitespace, since ts_headline counts the parser's tokens,
-// and its line begins with "…" where it read "table." with nothing to say the line began inside
-// the text. A window whose start the server cut and that began on a sentence's tail starts at the
-// next sentence's first word, after "…". A tree that says its window held the whole text draws
+// and its line begins with "…". A window whose start the server cut and that began on a
+// sentence's tail starts at the next sentence's first word, after "…". A tree that says its
+// window held the whole text draws
 // neither and keeps every word, though it starts on a small letter, ends a sentence a few words
 // in and holds two dozen words.
 test("a snippet begins and ends with … where the server says its window cut the text, and a whole one draws neither though it starts on a small letter", async () => {
@@ -1012,9 +1012,8 @@ test("arrow keys, Enter and Backspace inside an IME composition move no highligh
   });
   const view = renderPalette({ entries: ["/issues/LEGION-2/spec"] });
   const box = screen.getByRole<HTMLInputElement>("combobox", { name: "Search" });
-  // What the bar acts on is the chip in its box, and the chip's title says it (spec R2, by
-  // dispatch://INFRA-1588/comment/64841688-6216-4f43-a999-0543ac36bfa8): no header line above
-  // the box says it any more.
+  // What the bar acts on is the chip in its box, and the chip's title says it (spec R2): no
+  // header line above the box says it.
   const chip = () => screen.getByTestId("going-box-chip").getAttribute("title");
 
   try {
@@ -1075,9 +1074,8 @@ test("Tab inside an IME composition moves no chip, where a plain Tab would", asy
   window.getSelection()?.addRange(caret);
   const view = renderPalette({ entries: ["/issues/LEGION-2/spec"] });
   const box = screen.getByRole<HTMLInputElement>("combobox", { name: "Search" });
-  // What the bar acts on is the chip in its box, and the chip's title says it (spec R2, by
-  // dispatch://INFRA-1588/comment/64841688-6216-4f43-a999-0543ac36bfa8): no header line above
-  // the box says it any more.
+  // What the bar acts on is the chip in its box, and the chip's title says it (spec R2): no
+  // header line above the box says it.
   const chip = () => screen.getByTestId("going-box-chip").getAttribute("title");
 
   try {
@@ -2959,7 +2957,7 @@ test("the empty box lists Continue on the last hour's conversation, then at most
     ).toBeTruthy();
     const recent = within(screen.getByRole("group", { name: "Recent" })).getAllByRole("option");
     // Each recent issue reads as a best match does, as Raycast gives every list of items one row
-    // look (review a12): its kind's icon, its key, its title - the issue's own once its summary
+    // look: its kind's icon, its key, its title - the issue's own once its summary
     // is read - and its status at the row's end.
     await waitFor(() =>
       expect(recent.map((row) => row.textContent)).toEqual(
@@ -3359,7 +3357,7 @@ test("New brings the search back, in the same box", async () => {
     const search = screen.getByRole("combobox", { name: "Search" });
     expect(search).toBe(box);
     expect(search).toHaveAttribute("placeholder", "Search or ask…");
-    // The cursor is back in the box, so typing lands in it (review n2).
+    // The cursor is back in the box, so typing lands in it.
     expect(search).toHaveFocus();
     expect(screen.getByRole("button", { name: "Filter" })).toBeInTheDocument();
   } finally {

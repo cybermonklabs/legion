@@ -33,7 +33,7 @@ import { withIssuePage } from "./issue-page-option";
 import { expect, type Locator, type Page, test } from "./test";
 import { withAlice } from "./users";
 
-// Check c1 of dispatch://INFRA-1588/artifact/verification-md (spec R1): Ctrl-K opens the bar over
+// Check c1 (spec R1): Ctrl-K opens the bar over
 // the page and Esc closes it; the bar draws the short answer as a card above the hits, and Open in
 // panel on that card, and Enter on the line Ask, are one action - one run, with the words, level
 // and context the bar holds now, the bar closed and the cursor in the box of the panel at the
@@ -359,8 +359,7 @@ test("the panel stays open on navigation", async ({ browser }) => {
 });
 
 // Design v2, state 8, in the panel: the conversation follows a run's newest output while the
-// person stays at its foot, and only their own input stops it (the ruling at
-// dispatch://INFRA-1588/comment/f304b69f-323d-4032-92b2-730381827e8c). A turn of the wheel up
+// person stays at its foot, and only their own input stops it. A turn of the wheel up
 // while the run works leaves the view where the wheel put it, and the run's next output shows
 // "↓ New reply" rather than scroll the view back down. Negative control: a follow that takes no
 // wheel for the person's input scrolls the view back to its foot at that output and shows no

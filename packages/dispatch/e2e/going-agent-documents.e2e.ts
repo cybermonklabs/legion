@@ -22,7 +22,7 @@ import { writeSpec } from "./going-panel";
 import { expect, test } from "./test";
 import { withAlice } from "./users";
 
-// Check c9 of dispatch://INFRA-1588/artifact/verification-md (spec R7, R4): on an issue whose claim
+// Check c9 (spec R7, R4): on an issue whose claim
 // a session of the fake Envoy holds, a rewrite of the spec is a plan of one row, a suggestion in
 // spec.md that shows two or three sentences with its diff closed; Approve posts the suggestion and
 // leaves the spec's text as it was until Accept makes the new version; the words "suggest it and

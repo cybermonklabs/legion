@@ -2,8 +2,7 @@ package chips
 
 import "testing"
 
-// TestABareKeyAReadReturnedIsLinked: the preview at e2b341f7 answered "DEMO-21 is a P3 backlog
-// feature with no assignee" with DEMO-21 as text, so the bar drew no chip of it. LinkBareKeys
+// TestABareKeyAReadReturnedIsLinked: LinkBareKeys
 // writes each key that stands bare in an answer's text, and that a read of the run returned, as
 // the link to its issue, whatever punctuation follows it; a key no read returned stays text. A
 // key in a link's words or its href, in an autolink, a picture, a code span or a fenced block, in

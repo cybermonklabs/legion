@@ -91,7 +91,7 @@ test("a hit that is the issue itself shows its title once: the marked snippet wh
   // The snippet is the whole title: it shows, with its marks.
   expect(issueHitTitle(issue, [{ mark: false, text: "API: rate limit headers" }])).toBeUndefined();
   // The headline cut the title to the window around the match: the whole title shows instead,
-  // the word the window marked marked at its place in it (visual review n2, 13-filing-line).
+  // the word the window marked marked at its place in it.
   expect(
     issueHitTitle(issue, [
       { mark: false, text: "rate limit " },
@@ -119,7 +119,7 @@ test("a hit that is the issue itself shows its title once: the marked snippet wh
   ]);
 });
 
-// Rule 1: no marker text (review N2, 13-filing-line). A snippet is a window of a body, and a
+// Rule 1: no marker text. A snippet is a window of a body, and a
 // window that starts or ends inside a Proof directive leaves its fence or its attributes cut,
 // which the server's reader reads as no directive: they reach the snippet's tree as paragraph
 // text, a soft break between them a space (`pmdoc/parse.go`). Their syntax comes out of the text,
@@ -202,7 +202,7 @@ test("a snippet tree loses a cut directive's syntax across its text nodes, its m
 });
 
 // A window the server cut can begin on the tail of the sentence before the match ("table. A page
-// is…", 13-filing-line), which reads as a fragment (review A2): the line starts at the first word
+// is…"), which reads as a fragment: the line starts at the first word
 // of the next sentence. A window that starts with a capital, starts on a matched word or a link,
 // or holds nothing past the tail, starts where it does.
 test("a cut snippet that begins on a sentence's tail starts at the next sentence's first word", () => {

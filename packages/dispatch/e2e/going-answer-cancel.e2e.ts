@@ -5,7 +5,7 @@ import { countAskedRuns, plainWords, seedIssue } from "./going-panel";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-// Check c2 of dispatch://INFRA-1588/artifact/verification-md@v16, serving R3 of spec v61: a run
+// R3: a run
 // the person types past is cancelled, so a stale answer neither keeps running nor arrives. The
 // fake writing model streams the first answer slowly; one more character typed once it has begun
 // cancels the run, the fake counts its reply abandoned within one step, no further frame of it

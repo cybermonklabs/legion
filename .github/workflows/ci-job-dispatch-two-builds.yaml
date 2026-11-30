@@ -90,7 +90,7 @@ jobs:
       # commit.
       FIRST_ROLLOUT_COMMIT: edb69e0d7588ec037847182e74a04a343a0664c9
       # The going-runs build's commit, the release tagged legion-envoy-v32.15.0, whose sweep
-      # deletes going_requests older than an hour (check c25 of INFRA-1588); goingReleaseCommit in
+      # deletes going_requests older than an hour (check c25); goingReleaseCommit in
       # packages/envoy/cmd/dispatch/twobuild_going_runs_test.go holds the same commit.
       GOING_RELEASE_COMMIT: 6c46f6bb7dd6a1ac9b6235fb3bce990ec82eae86
     steps:
@@ -260,7 +260,7 @@ jobs:
         env:
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
         run: packages/envoy/scripts/build-dispatch-build.sh --commit "$FIRST_ROLLOUT_COMMIT" --out "$DISPATCH_FIRST_ROLLOUT_BUILD"
-      # The going-runs build: the release c25 of INFRA-1588 runs beside the head on one database,
+      # The going-runs build: the release c25 runs beside the head on one database,
       # fixed rather than the newest, because its sweep deletes going_requests older than an hour.
       # Pinned as the first-rollout build is: this step fails when the release's tag names another
       # commit than the pin, and its output is the pin, which the restore below and ci-caches.yaml's

@@ -1,4 +1,4 @@
-// Package eval is the eval of the command bar's agent (R13 of dispatch://INFRA-1588/spec): the
+// Package eval is the eval of the command bar's agent (R13): the
 // tasks it runs (tasks.json), the seeded Dispatch they run on (seed.json), and the floors a run of
 // the eval must meet. The eval program, cmd/going-eval, reads both files through LoadTasks and
 // LoadSeed, so a file the loader refuses never reaches a run.

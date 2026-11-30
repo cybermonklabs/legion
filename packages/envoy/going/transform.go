@@ -295,15 +295,11 @@ func (t Transform) keeps(row map[string]any, bound time.Time) bool {
 // group splits the rows of each group of table by the step's field: one row of each value they
 // hold, in the order each value first comes, holding the group's columns beside the value. The
 // chain's first group splits every row as one group (oneGroup), so it makes one row of each
-// value, and a group after it one row of each combination of the two fields' values. chart-17
-// and chart-19 of the eval grouped by project and then by priority or status, and were told the
-// chain's answer held no project: a chain grouped once, and its columns were the last group's. A
+// value, and a group after it one row of each combination of the two fields' values. A
 // key is its value as text, the text a filter's is compares (valueText), so a 1 and a "1" are one
 // group as a filter on "1" keeps both; and a row is a member of each of its groups once, whatever
 // a list of it holds twice. A field no row holds is refused, since it would put every row in the
-// group none: the eval's model grouped by priority_shown, the words the agent gives it beside each
-// priority, which no saved result holds, and was refused a chart of one point. So is a column an
-// earlier group writes, which this one would write over.
+// group none. So is a column an earlier group writes, which this one would write over.
 func (t Transform) group(table []chainRow) ([]chainRow, error) {
 	column := cmp.Or(t.As, t.Per, t.Field)
 	if len(table) > 0 {
@@ -726,10 +722,8 @@ func readPage(ref StepRef, result Result) (resultPage, error) {
 
 // rowsOf is the list of rows of body: at ref.Rows where ref names it, else the body where it is
 // a list, else the one field of the body that holds a list of objects. A body that is a list has
-// no field to name, so rows named on one is refused, saying to leave rows out: chart-08 of the
-// eval named rows "issues" on a read of every issue of a project, which answers the list itself,
-// and was told only that the result held no list there. Reading the list whatever rows names
-// could draw a list the model took for another, such as issues it named as asks.
+// no field to name, so rows named on one is refused, saying to leave rows out. Reading the list
+// whatever rows names could draw a list the model took for another, such as issues it named as asks.
 func rowsOf(body any, ref StepRef) ([]any, error) {
 	if ref.Rows != "" {
 		if _, isList := body.([]any); isList {

@@ -12,9 +12,7 @@ import (
 )
 
 // reviewRequirements and reviewPlan are the requirements.md and the plan.md
-// packages/dispatch/e2e/review-seed.ts seeds on its issue, CORE-1 there and here: the plan whose
-// snippet the visual review's shot 13-filing-line drew as "table." and the rest, with nothing to
-// say the line began inside the text (dispatch://INFRA-1588/artifact/visual-review-e775-md, n1).
+// packages/dispatch/e2e/review-seed.ts seeds on its issue, CORE-1 there and here.
 // A `serves` pointer is refused unless it names a requirement block that exists, so the
 // requirements are uploaded first, as the seed uploads them.
 const (

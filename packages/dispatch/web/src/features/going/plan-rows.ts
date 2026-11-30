@@ -502,7 +502,7 @@ export function rowRemoves(row: GoingPlanRow, changes: readonly RowChange[]): bo
  *  board" where it also closes its issue. A row that only closes its issue, or whose tool removes
  *  something and names no value of a field, says nothing more: its red mark and its own words
  *  ("Status: Triage → Done", "Delete the comment") say it, and a lone "Closes" or "Removes" under
- *  them is no sentence (review a1). */
+ *  them is no sentence. */
 export function removalWords(changes: readonly RowChange[]): string {
   const removed = changes.flatMap(removedValues).filter((words) => words !== "");
   if (removed.length === 0) return "";
@@ -550,7 +550,7 @@ function irreversibleNouns(row: GoingPlanRow): { readonly one: string; readonly 
 }
 
 /** The rows of `rows` that cannot be undone (`rowIrreversible`), each kind named and counted, in
- *  the order the rows first name it (review A1): "a message", "a message and a comment's
+ *  the order the rows first name it: "a message", "a message and a comment's
  *  deletion", "2 messages and a comment's deletion"; "" where none of them is one. */
 export function irreversibleWords(rows: readonly GoingPlanRow[]): string {
   const kinds = new Map<string, { readonly many: string; count: number }>();
@@ -692,7 +692,7 @@ export function deletedSince(row: GoingPlanRow): boolean {
 
 /** What a row that edits or deletes a post does, in its tool's verb, as an order: "Edit the
  *  comment", "Delete the message", and "Edit your comment" where the post is the person's own
- *  (`yours`, review a3); "" for a row of any other tool. */
+ *  (`yours`); "" for a row of any other tool. */
 export function postAction(row: GoingPlanRow, yours = false): string {
   const post = postToolOf(row.tool);
   if (post === undefined) return "";
@@ -1452,7 +1452,7 @@ function plainWords(body: string): string {
 }
 
 /**
- * The preview of a long edit of a post's body (review m1): two or three of its sentences in plain
+ * The preview of a long edit of a post's body: two or three of its sentences in plain
  * words (`plainWords`), its lines run together, the words the edit takes out struck and the words
  * it puts in marked, as the diff folded under it marks them (`changedWords`), so the person reads
  * what changes without opening the diff. They are the body's first sentences where those hold the
@@ -1567,7 +1567,7 @@ export function documentChange(row: GoingPlanRow, summary: string): DocumentChan
   }
 }
 
-/** What a document row does, in the page's own words (review N4): the words before the issue
+/** What a document row does, in the page's own words: the words before the issue
  *  whose document it changes, and that issue ("" for a project's document), which the row draws
  *  as its chip after them. */
 export interface DocumentNaming {
@@ -1591,7 +1591,7 @@ const DOCUMENT_REF = /^dispatch:\/\/[^/]+\/(?:(spec)|artifact\/([^/#@?]+))(?:[/#
 /**
  * How a document row names what it does (`DocumentNaming`), drawn from the row's own data - its
  * tool, the document's name, the issue it is of - and never from the tool's label, whose words
- * the server and the model share (review N4): an issue's spec is "the spec", any other document
+ * the server and the model share: an issue's spec is "the spec", any other document
  * its name or slug, and the issue follows: "Suggest a change to the spec of" DEMO-15, "Edit the
  * text of notes.md of" DEMO-15, "Upload design.md to" DEMO-16. A project's document ends with its
  * project in words, "Upload design.md to DEMO", or with its name where the row names none.

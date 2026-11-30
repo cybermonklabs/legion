@@ -212,9 +212,9 @@ test("the chip is a pill of its own, apart from the page: a background, a border
     }
     expect(chip).toHaveClass("border", "rounded-full", "shadow-md");
     // The shell floats the chip over the top of the page (`app.tsx`), in a row of no height. The
-    // chip is 24 px tall (review R4): its button, which is the whole pill with its rule
+    // chip is 24 px tall: its button, which is the whole pill with its rule
     // (`-m-px`), holds that height, and takes no 44 px floor (`data-run-chip`). It keeps room
-    // above it (review n6), 4 px and 8 px from the `md` width, rather than stretching.
+    // above it, 4 px and 8 px from the `md` width, rather than stretching.
     expect(chip).toHaveClass("self-start", "mt-1", "md:mt-2", "leading-4");
     expect(chip).toHaveAttribute("data-run-chip");
     expect(screen.getByTestId("going-chip-open")).toHaveClass("min-h-6", "-m-px");

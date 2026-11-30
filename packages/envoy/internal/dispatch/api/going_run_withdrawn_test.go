@@ -1,7 +1,7 @@
 package api
 
-// going_run_withdrawn_test.go holds R3 of dispatch://INFRA-1523 on the command bar's agent runs
-// (going_runs): each answer a call of a run gets records, before the agent is given it, the
+// going_run_withdrawn_test.go holds the command bar's agent runs (going_runs) to this: each answer
+// a call of a run gets records, before the agent is given it, the
 // comments and issue messages whose words it carries (recordGoingRunPosts), and once one of them is
 // deleted every read of the run gives none of what it stored that may quote the post - its stream
 // the withdrawal alone, in the place of its ending; its record stopped with
@@ -592,7 +592,7 @@ func goingListed(t *testing.T, handler http.Handler, run string) goingRun {
 	return goingRun{}
 }
 
-// TestARunWithdrawnOnlyByItsOwnDeleteShowsItsPlan (the architect's ruling of 15:53Z): a run read a
+// TestARunWithdrawnOnlyByItsOwnDeleteShowsItsPlan: a run read a
 // comment, or an issue message, and deleted it through its approved plan, then answered quoting it,
 // so it is withdrawn by its own delete alone. Its record and History read it stopped with
 // ANSWER_WITHDRAWN_BY_RUN, keeping its words; its stream writes its plan frames, which carry no
@@ -641,7 +641,7 @@ func TestARunWithdrawnOnlyByItsOwnDeleteShowsItsPlan(t *testing.T) {
 	}
 }
 
-// TestARunWithdrawnByAnotherWritersDeleteTooIsWithdrawn (the architect's ruling of 15:53Z): a run
+// TestARunWithdrawnByAnotherWritersDeleteTooIsWithdrawn: a run
 // read two comments and deleted the first through its plan, so it is withdrawn by its own delete
 // alone, ANSWER_WITHDRAWN_BY_RUN. Once alice deletes the second, off the bar, a post it read was
 // deleted by another writer than the run, and it is withdrawn as before: stopped with

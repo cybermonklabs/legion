@@ -174,7 +174,7 @@ func TestATimeLinkWhoseWordsAreAKeyIsRenderedAsTheChipAndTheDate(t *testing.T) {
 
 // TestAnAnswerWhoseLinksKeepTheirWordsRendersThem: the server stores an answer with the words of
 // each link that say more than its chip draws written beside the link (chips.KeepLinkWords), so
-// the judge reads them where it read the chip alone (c13 at 9ae5605b): a session's name written
+// the judge reads them where it read the chip alone: a session's name written
 // as the words of a link to its issue, a comment's words past the head the bar cuts its text to,
 // and words a message's head does not hold. The link beside them has the item's short form as its
 // words, which the bar draws as the issue's chip at the answer's first link to the issue, and as

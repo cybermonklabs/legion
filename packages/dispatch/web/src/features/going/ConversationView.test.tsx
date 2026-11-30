@@ -175,7 +175,7 @@ test("a failure reads one sentence in the end card and Try again, which runs the
   }
 });
 
-// A Stop ends in the same card (design v3, state 9; review n4): what the run did before it, in
+// A Stop ends in the same card (design v3, state 9): what the run did before it, in
 // words, and Continue, since the person stopped it on purpose. Its steps fold closed above the
 // card, as an answered run's do: they are the work, never the result.
 test("a Stop says what the run did and offers Continue, in the end card, its steps folded", async () => {
@@ -254,8 +254,7 @@ const STOPPED_AT_REPLY_LENGTH: readonly [string, unknown] = [
 ];
 
 // A run stopped at its reply length limit keeps the text its last model call wrote, which ends
-// where the cut fell: that text ends with "…" where it is drawn, so it never reads as whole
-// (review M3).
+// where the cut fell: that text ends with "…" where it is drawn, so it never reads as whole.
 test("an answer the reply length limit cut ends with an ellipsis", async () => {
   const restore = await showRun("stopped", [
     READ_DEMO_2,
@@ -599,8 +598,7 @@ test("the conversation follows new output until the person scrolls up, and New r
 
 // Design v2, state 8, against a browser's order of events: the view follows to its foot, and more
 // output lands before the browser dispatches the scroll that the follow made, so the scroll event
-// reads the view 88 px short of its new foot with no person's input (the tester's trace at cc3ef63d:
-// scrollTop 25 against a scrollHeight of 909 at the conversation's first overflow). It must keep
+// reads the view 88 px short of its new foot with no person's input. It must keep
 // following, as it does for a person who stays at the foot; a person who scrolls up is the test above.
 test("a scroll the follow itself made, read after more output landed, keeps the conversation followed", () => {
   let send: ((name: string, data: unknown) => void) | undefined;
@@ -700,8 +698,7 @@ function followedRun(content: { height: number }): FollowedRun {
   return { send, stream, view };
 }
 
-// Design v2, state 8, by the person's own input (the ruling at
-// dispatch://INFRA-1588/comment/f304b69f-323d-4032-92b2-730381827e8c): after a turn of the wheel,
+// Design v2, state 8, by the person's own input: after a turn of the wheel,
 // the scroll the browser reports says where the person is. Away from the foot, the conversation
 // stays where they put it and "↓ New reply" shows at the next output; back at the foot, it follows
 // again, with no pill.
@@ -873,9 +870,8 @@ test("while it follows, the conversation keeps its foot in view as what it holds
   }
 });
 
-// How far the reader follows is of one conversation (class search, entry 71). The side panel keeps
-// one view while the Inbox's Review opens another conversation in it, and that conversation
-// opened at the first one's scroll offset, under "↓ New reply" for output it never had.
+// How far the reader follows is of one conversation. The side panel keeps
+// one view while the Inbox's Review opens another conversation in it.
 test("another conversation opened under the same view starts followed at its foot, with no New reply", async () => {
   let send: ((name: string, data: unknown) => void) | undefined;
   const stream = spyOn(api, "streamGoingRunEvents").mockImplementation((id, onFrame) => {
@@ -1559,7 +1555,7 @@ function BoxedConversation(): ReactNode {
   );
 }
 
-// Try again shows the key that does it, as Continue and Approve do (design v3, rule 7; review a9):
+// Try again shows the key that does it, as Continue and Approve do (design v3, rule 7):
 // Enter in the empty box runs the failed run's words again, and the button says so. A failure that
 // asks for a new conversation has no such key.
 test("Try again shows ↵, and Enter in the empty box runs the failed run's words again", async () => {
@@ -1717,7 +1713,7 @@ test("while the newest run's plan waits, the conversation follows no further tha
       expect.arrayContaining(["sticky", "bottom-0", "border-t"])
     );
     // The scroll keeps no padding of its own at its foot, where a browser pins the bar to the
-    // padding's edge and the next row showed under it (review R1): what the scroll holds keeps
+    // padding's edge and the next row showed under it: what the scroll holds keeps
     // that space, and the bar is its card's last part.
     expect(view.className.split(" ")).toEqual(expect.arrayContaining(["px-3", "pt-3"]));
     expect(view.className).not.toMatch(/(?:^|\s)(?:p|py|pb)-\d/u);
@@ -1853,8 +1849,7 @@ const appliedFrames: readonly (readonly [string, unknown])[] = [
 // pressed, the run's record is read again, and where it says an undo landed and no change stays,
 // the answer, which speaks of the changes, turns grey and the line under it reads "Undone"; the
 // card's title says what was taken back, so no second line under the answer says it again. The
-// fold line is the run's work, and says what the run applied after the Undo as before it
-// (review R3).
+// fold line is the run's work, and says what the run applied after the Undo as before it.
 test("an applied plan's run says what it applied, and after Undo greys its answer and reads Undone", async () => {
   const user = userEvent.setup();
   const read = spyOn(api, "goingPlan").mockImplementation(async () => appliedPlan);
@@ -2037,9 +2032,9 @@ test("a run undone in part before this page was opened says what stays, and its 
   }
 });
 
-// The class search's entry 36: a run can hold a change an Undo tried and could not take back - its
+// A run can hold a change an Undo tried and could not take back - its
 // undo is refused for good - beside one whose undo landed. Undo has nothing left to take back of
-// such a run, and the page read that as "Undone" and greyed its answer, though the change
+// such a run, though the change
 // stands. Dispatch's record counts it (`standing_count`), and the page says only that.
 test("a run whose undo left a change standing reads Partly undone, never Undone, and offers no Undo", async () => {
   const read = spyOn(api, "goingPlan").mockImplementation(async () => appliedPlan);
@@ -2474,7 +2469,7 @@ function deletingFrames(
   ];
 }
 
-// The architect's ruling of 15:53Z: a run withdrawn only by a delete its own approved plan made
+// A run withdrawn only by a delete its own approved plan made
 // keeps its plan's card, its rows and their results - the deleted comment by its author and the
 // delete's mark, "Deleted, not undone" - and gives way to the withdrawal's line only in its answer
 // and its steps, which may quote the comment; the line says that this run deleted it.

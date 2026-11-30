@@ -27,7 +27,7 @@ import { type Split, seedSplit } from "./going-panel";
 import { expect, type Page, type Request, test } from "./test";
 import { withAlice } from "./users";
 
-// Check c4 of dispatch://INFRA-1588/artifact/verification-md (spec R4, plan.md settlement 7): a
+// Check c4 (spec R4, plan.md settlement 7): a
 // split request, asked with Enter on the line Ask and so kept in the panel at the side, draws its
 // plan on the page that shows its items - the issue list, the board, the parent's Children tab, a
 // document's page - and otherwise in the plan card of the panel; the person unticks a row, which
@@ -442,7 +442,7 @@ test("a priority change of an issue that works at its parent's priority shows th
   });
   const child = await createIssue({ parent: parent.key, project: "CORE", title: "Raise the dome" });
   // The sub-issue has no priority of its own and works at its parent's P1, which the issue page
-  // draws as "P1 · from <parent>" (main's #5854, issue-priority.ts).
+  // draws as "P1 · from <parent>" (issue-priority.ts).
   const read = await getIssue(child.key);
   expect(read.priority).toBeNull();
   expect(read.resolved_priority).toBe(1);

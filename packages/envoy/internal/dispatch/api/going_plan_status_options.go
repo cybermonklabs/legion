@@ -1,7 +1,7 @@
 package api
 
 // going_plan_status_options.go writes out, as the rows of a plan, what the options of
-// dispatch_issue_update ask for (R4, INFRA-1588). The status change route behind the options
+// dispatch_issue_update ask for (R4). The status change route behind the options
 // (POST /api/v1/issues/{key}/status-change) writes several issues, each in a transaction of its
 // own, so one landing of one request cannot record it and Undo's write back of one issue cannot
 // cover it: the bar never calls it. A plan call that sets include_children, unlink_children or
@@ -9,8 +9,8 @@ package api
 // each issue the option changes, before it reads any row, so every row is an ordinary update with
 // its own approval, its own landing and its own Undo, which walks the rows newest first.
 //
-// Which issues an option reaches, and in which order the writes keep the parent status rule (R24
-// of dispatch://INFRA-3320/spec), are the route's own: expandStatusOptions reads the plan with
+// Which issues an option reaches, and in which order the writes keep the parent status rule, are
+// the route's own: expandStatusOptions reads the plan with
 // readStatusChange and statusChangeRead.steps, the two functions the route plans its call with, so
 // the bar and the route cannot disagree. It reads them from the store, not through the route with
 // dry_run: a dry run answers each issue's new status and parent but not the option that moved it,

@@ -72,7 +72,7 @@ func TestEventStreamRelayProvesItsOwnObservationAtOnce(t *testing.T) {
 	// caught up, but the relay's listener dials and LISTENs on a goroutine of its own after
 	// subscribe returns, and its catch-up read follows that LISTEN. Among this package's parallel
 	// tests under the race detector that read can come after settle, inside the 600 ms the idle
-	// relay must observe nothing in (envoy-go-race-api at 37c11565 counted 1 observation there).
+	// relay must observe nothing in.
 	_, database, deps := newTestServer(t, testServerOptions{})
 	relay, horizon := newCadenceRelay(t, deps, database, time.Millisecond)
 	subscription, _, _ := subscribeRelay(t, relay)

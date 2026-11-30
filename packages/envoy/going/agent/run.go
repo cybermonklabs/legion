@@ -582,9 +582,7 @@ func (w *worker) filterStopped(detail string) stepOutcome {
 // proposed in that call, so the answer says nothing changed and why, rather than that it is made.
 // It ends the call's system message, as the agent's own rules do, and never stands in the
 // person's turn: said there as the person's last words, Azure's jailbreak shield refused the call
-// for it (the c13 rerun at 8465df75: every refused call of chart-08 and change-14 was a run's last
-// call; replayed, a body with the note in the person's turn was refused 5 of 5, and with it at
-// the end of the system message, word for word, 0 of 10).
+// for it.
 const lastCallNote = "This is the last model call this run's level allows, and it is offered no tool: answer the person now, from what the results above hold, and say what you did not read. Write no promise to read more. Where the words ask for a change that no plan of this run proposed, say that nothing changed and what stopped it."
 
 // runModel makes request's one model call on the run's context, under the watchdog, adds what it

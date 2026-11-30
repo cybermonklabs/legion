@@ -19,7 +19,7 @@ import (
 // labelCases are calls of the run's tools, each by its tool and its arguments, with the words the
 // bar shows while it runs and once it ended with no list to count: every form dispatch_read's spec
 // takes (packages/contracts/src/dispatch-tools.ts, its ref's forms and its arguments' forms), the
-// calls of a real-model preview's status question (search, read, find_tools, call_tool), a read of
+// calls of a status question (search, read, find_tools, call_tool), a read of
 // each kind call_tool runs (a tool of Dispatch, a read of going's, GitHub, the web, draw_block),
 // propose_plan, a test hook, a tool no label names, and the changes a plan's rows make.
 var labelCases = []struct {
@@ -58,7 +58,7 @@ var labelCases = []struct {
 	{toolRead, `{"ref":"https://dispatch.example/issues/DEMO-4/artifacts/plan-md"}`, "Reading the document plan-md of DEMO-4", "Read the document plan-md of DEMO-4"},
 	{toolRead, `{"ref":"https://dispatch.example/issues/DEMO-4"}`, "Reading DEMO-4", "Read DEMO-4"},
 	{toolRead, `{"ref":"acme/infra#12"}`, "Reading acme/infra#12", "Read acme/infra#12"},
-	// The status question a real-model preview asked, in its order.
+	// The status question, in its order.
 	{toolRead, `{"issue":"DEMO-1"}`, "Reading DEMO-1", "Read DEMO-1"},
 	{toolFindTools, `{"need":"list issue messages and handoffs for DEMO-1"}`, "Looking for a way to list issue messages and handoffs for DEMO-1", "Looked for a way to list issue messages and handoffs for DEMO-1"},
 	// A need the model wrote as a tool's name reads as that tool's work in words.

@@ -44,7 +44,7 @@ async function chipsRead(count: number): Promise<void> {
 // A table the command bar's agent draws of issues counted by priority, as the server's chain
 // answers it: each priority as the number the issue reads carry, and the issues with none in the
 // group "none". The person reads each priority as Dispatch writes it everywhere else, and a set
-// one in the form the issue page draws it, the badge of its priority menu (review a5).
+// one in the form the issue page draws it, the badge of its priority menu.
 test("a table of issues by priority shows each priority as Dispatch writes it", () => {
   const block: BlockOf<"table"> = {
     kind: "table",

@@ -336,7 +336,7 @@ test("a row whose run read a post deleted since says the answer is withdrawn, un
   }
 });
 
-// The architect's ruling of 15:53Z: a run only its own plan's deletes withdrew
+// A run only its own plan's deletes withdrew
 // (ANSWER_WITHDRAWN_BY_RUN) says that this run deleted the post, and one another writer's delete
 // withdrew says the post was deleted: one code is the start of the other, and neither row reads as
 // the other's or names a code.
@@ -430,9 +430,7 @@ test("Undo in History undoes that run and names a value another person changed, 
   }
 });
 
-// An Undo line carries its tool and its item alone (class search, entries 33 and 53), and a label
-// filled from those two dropped a setting's project and said a value its write never set: "Set
-// the default repository of to none: Sent, not undone" for a row that set acme/infra. The Undo
+// An Undo line carries its tool and its item alone. The Undo
 // reads the run's plan, and names each line by the row it undid.
 test("Undo in History names each line by its plan row, a setting by its project and the value it set", async () => {
   const user = userEvent.setup();

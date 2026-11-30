@@ -435,7 +435,7 @@ function RunTurn({
   const ended = endWords(state, reason, run.record.level, foldWords(steps));
   // A bound that cut the reply of the run's latest model call at its output tokens cut the
   // answer, where that call wrote it: the text ends where the cut fell, mid-sentence as often as
-  // not, so it ends with "…" where it is drawn and never reads as whole (review M3).
+  // not, so it ends with "…" where it is drawn and never reads as whole.
   const cut = answer !== undefined && run.frames.answerLast && cutsReply(reason);
   const shownPlan = plan.plan;
   const planWords = shownPlan === undefined ? undefined : appliedWords(shownPlan);
@@ -630,8 +630,8 @@ function cutAbove(element: HTMLElement): boolean {
  * the "↓ New reply" pill; back at the foot, it follows again; `follow` takes them back and follows
  * again. While it follows, a scroll no input of theirs made, and a scroll that leaves the view
  * where the follow put it whatever input came, say nothing of where they are and stop nothing: the
- * follow's own, read once more output had landed, stood 88 px short of the new foot (the tester's
- * trace at `cc3ef63d`), and a press of Approve, Retry or Continue in the view comes just before
+ * follow's own, read once more output had landed, stood 88 px short of the new foot, and a press
+ * of Approve, Retry or Continue in the view comes just before
  * the output it brings. The scroll keeps the browser's own anchoring off
  * (`[overflow-anchor:none]`), so the browser makes no scroll of its own there as what it holds
  * grows. `cut` says whether anything is scrolled out of view above, where the conversation fades
@@ -868,7 +868,7 @@ export function ConversationView({
         // hard line under the header, where a bubble read as cut in half (design v3, state 6).
         // The scroll keeps no padding of its own at its foot: a browser pins what sticks there -
         // a waiting plan's Approve and Discard (`PlanCard`) - to the edge of the scroll's padding,
-        // so a foot padding left a strip under them where the next row showed (review R1). What
+        // so a foot padding left a strip under them where the next row showed. What
         // it holds keeps that space instead. The browser's own scroll anchoring is off, as on the
         // app's other scrolls that keep a place of their own (`app.tsx`'s navigation,
         // `AgentThread.tsx`): the browser moves nothing there as what it holds grows (`useFollow`).

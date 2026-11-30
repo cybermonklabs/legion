@@ -1,4 +1,4 @@
-// Command going-eval is the eval of the command bar's agent (R13 of dispatch://INFRA-1588/spec),
+// Command going-eval is the eval of the command bar's agent (R13),
 // over the tasks and the seeded Dispatch of going/eval. It has four subcommands:
 //
 //	go run ./cmd/going-eval seed --database-url <url> [--envoy-fixture-out <file>]

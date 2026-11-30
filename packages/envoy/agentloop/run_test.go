@@ -1791,8 +1791,6 @@ func TestAContentFilterRefusalNamesTheProvidersWords(t *testing.T) {
 		name, body, want string
 	}{
 		{
-			// The stream chunk the eval's grok-4.7 deployment answered chart-08 and change-14
-			// with (chat-calls.log of the c13 rerun).
 			name: "an Azure stream chunk",
 			body: `data: {"created":1,"id":"chatcmpl-1","object":"chat.completion.chunk","choices":[{"delta":{},"finish_reason":"content_filter","index":0,` +
 				`"content_filter_results":{"error":{"code":"content_filter","message":"Response content blocked by label 'Jailbreak'."}}}]}` + "\n\n",

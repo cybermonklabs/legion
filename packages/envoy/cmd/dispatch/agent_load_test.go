@@ -37,8 +37,8 @@ const (
 	// is recorded, so it is the 200,000 c26's negative control names.
 	loadRosterSessions = 200_000
 	// loadIssues is the issues of the project the runs list: production's largest project held at
-	// least 4,580 on 2026-11-20, the number of the latest issue its records name
-	// (dispatch://INFRA-4580), since an issue's key numbers it within its project.
+	// least 4,580, the number of the latest issue its records name, since an issue's key numbers it
+	// within its project.
 	loadIssues = 5_000
 	// loadComments is the comments of the issue whose events the runs read, each an event, which
 	// the search finds too. No figure of production's is recorded.
@@ -72,8 +72,8 @@ const (
 	loadPadding   = 6 << 20
 )
 
-// loadRooms matches a frame of the document rooms, ygo's and the docs package's room code, whose
-// heap dispatch://INFRA-179's room budget bounds: c26 bounds the heap outside them.
+// loadRooms matches a frame of the document rooms, ygo's and the docs package's room code: c26
+// bounds the heap outside them.
 var loadRooms = regexp.MustCompile(`reearth/ygo|internal/dispatch/docs\.\(\*room`)
 
 // loadRig is c26's server, its profiler, the fake model's script, the agent's limits, and what the
@@ -151,7 +151,7 @@ func rosterListener(t *testing.T, sessions int) string {
 
 // seed writes the project of loadIssues issues, the issue of loadComments comments, and a spec of
 // 1 MiB for each run, and fills the document read cache to its budget, as production's is
-// (/debug/vars of 2026-11-20: 268,213,454 bytes of its 268,435,456).
+// (/debug/vars: 268,213,454 bytes of its 268,435,456).
 func (r *loadRig) seed(t *testing.T) {
 	t.Helper()
 	s := r.server
@@ -515,7 +515,7 @@ const (
 	// past cpuReads until it has: time for the agent at its soft limit to make collections, which
 	// the test requires of a window it judges. On a GKE node of 4 CPUs the hook's allocation filled
 	// the heap from its live ~600 MiB to its goal of ~920 MiB in about 300 ms, while 500 reads took
-	// 236 to 288 ms there (INFRA-1588, 2026-11-21), so a window of 500 reads could miss every
+	// 236 to 288 ms there, so a window of 500 reads could miss every
 	// collection; a second holds about three, and still one at a third of that allocation rate.
 	cpuWindowLeast = time.Second
 	// cpuLivez is the longest /livez may take to answer while the agent works.
@@ -532,8 +532,7 @@ const (
 	// cpuAtLimitWindows is the most windows at the agent's soft limit the test times, one after
 	// another, for one the guard accepts (cpuWindow.refusal): on a shared node the agent at
 	// SCHED_IDLE had 31 to 37% of its CPU in a second, and a mark the GC CPU limiter capped did not
-	// end in the window, while the windows before and after it were judged (INFRA-1588,
-	// 2026-11-21).
+	// end in the window, while the windows before and after it were judged.
 	cpuAtLimitWindows = 3
 )
 
@@ -1033,7 +1032,7 @@ const cpuAgentShare = 4
 // 7.0 kernel is such a build, the read's p99 at the load was 2.0 to 2.6 times its idle p99 in five
 // runs, the server's threads waiting 136 to 250 ms to run beside the agent at SCHED_IDLE against
 // 9 to 10 ms beside it idle; on a GKE node of the 6.12 line production runs it was 1.00 and 1.06
-// times (INFRA-1588, 2026-11-21). So check c29 runs it as a builds Job on a build-nosandbox node
+// times. So check c29 runs it as a builds Job on a build-nosandbox node
 // of its own, since other pods on a shared node delay every process of the test's pod, the agent
 // included (cmd/dispatch/README.md, "c29").
 func TestTheAgentLeavesTheServerItsCPU(t *testing.T) {

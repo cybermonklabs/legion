@@ -193,10 +193,10 @@ func goingConditionEditBody() string {
 	return fmt.Sprintf("Written in process, edit %d.", goingConditionEdits.Add(1))
 }
 
-// TestGoingConditionOnTheRequestsContextIsDecidedByItsRoute (deep review round 5, finding C): each
+// TestGoingConditionOnTheRequestsContextIsDecidedByItsRoute: each
 // route that takes a compare-and-set decides the one the command bar's in-process caller carries
-// on the request's context, under the lock it takes for the write, as it decided the body member
-// that carried it before: a condition the item no longer meets is refused, 409 with the route's
+// on the request's context, under the lock it takes for the write: a condition the item no longer
+// meets is refused, 409 with the route's
 // own code, and nothing is written. These are the conditions TestAnOutsideRequestNamingAnOld
 // ConditionMemberIsNotConditional sends in a body, which its routes take unconditioned, and the
 // document an undo's write back names beside its token (ExpectArtifact), here one the name does
@@ -458,8 +458,8 @@ func TestACommandBarUploadOverAProjectDocumentSeesAVersionWrittenUnderItsOwnersL
 	}
 }
 
-// TestGoingWriteBackWithoutItsConditionIsRefusedWithNothingWritten (deep review round 5, finding C,
-// the architect's rule): a request the command bar's undo sends says it requires its condition
+// TestGoingWriteBackWithoutItsConditionIsRefusedWithNothingWritten: a request the command bar's
+// undo sends says it requires its condition
 // (goingCondition.WriteBack), so a write back whose condition a change lost is never made
 // unconditioned: each route that takes a condition refuses one marked as a write back that
 // carries no condition the route decides - none at all, an empty one, one that leaves a field it
@@ -574,7 +574,7 @@ func goingMultipartUpload(t *testing.T, handler http.Handler, target string, fie
 	return response.Code, response.Body.String()
 }
 
-// TestAnOutsideRequestNamingAnOldConditionMemberIsNotConditional (deep review round 5, finding C):
+// TestAnOutsideRequestNamingAnOldConditionMemberIsNotConditional:
 // the compare-and-sets the command bar's undo and uploads make ride on the request's context, so a
 // body off the network that names one under its old member - expect, expect_new (JSON and
 // multipart), expect_unclaimed, expect_holder, expect_resolved_at - is answered as one that names

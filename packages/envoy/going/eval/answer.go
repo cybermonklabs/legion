@@ -117,8 +117,7 @@ type drawnBlock struct {
 // writes, of a table or of a chart whose y it is, or in a chart's y where its chain writes none,
 // which plots a number the read gave, such as each project's open_asks. A sum, a mean, a least or
 // a greatest counts no items, and a table with no count draws the read's own values, such as each
-// issue's priority: chart-15 of the eval drew a table of seven alerts, and the priority 2 beside
-// an issue whose status is done was read as "done=2". A metric is one number, with no label in its
+// issue's priority. A metric is one number, with no label in its
 // rows.
 func (b drawnBlock) countColumns() (counts, aggregates []string) {
 	for _, step := range b.Spec.Chain {
@@ -227,8 +226,7 @@ func sameLabel(value, label string) bool {
 // the count as a number of its own. A status's label is its value or the page's words for it
 // (chips.StatusWords, which grade_test.go holds to the status rows of
 // packages/contracts/fixtures/shown-values.json), each whole, on word bounds, and no other: the
-// agent writes a status by the page's words, so chart-15 of the eval wrote "1 in progress" for
-// in_progress and was read as not giving it, while "to do", which is not the page's "Todo", is
+// agent writes a status by the page's words, while "to do", which is not the page's "Todo", is
 // still not todo.
 func inLines(lines []string, row ChartRow) bool {
 	forms := []string{strings.ToLower(row.Label)}

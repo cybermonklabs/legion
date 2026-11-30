@@ -324,14 +324,14 @@ function PieceDiff({ piece }: { readonly piece: ChangePiece }): ReactNode {
 const INLINE_BODY_MAX = 160;
 
 /**
- * An edit of a post's body (review a3), drawn as VS Code's inline diff draws a change: the body
+ * An edit of a post's body, drawn as VS Code's inline diff draws a change: the body
  * once, the words the edit takes out struck through in red and the words it puts in in green,
  * the rest as they are, so the change is read and not hunted for between two copies; then the
  * line's Edit and "Edited" (`trailing`). A long body - more than one line, or past
  * `INLINE_BODY_MAX` - reads as two or three of its sentences with the words the edit changes
- * marked the same way (`editPreview`, review m1), and its whole diff under them, closed, as a
+ * marked the same way (`editPreview`), and its whole diff under them, closed, as a
  * document's text change has (R4); its Edit and "Edited" stand on the diff's line, as an Edit
- * stands on the line of what it edits in every other row (review m2).
+ * stands on the line of what it edits in every other row.
  */
 function BodyDiff({
   next,
@@ -496,7 +496,7 @@ const VALUE_BUTTON = `rounded text-left underline decoration-dotted underline-of
  * issue then takes from above ("Priority: P2 → P1 · from DEMO-1"); as a new issue's title, the
  * value alone; as a part of a new issue's line, the value with the word that says what it is
  * ("under CORE-1"); as a post's body (`diff`), the body once with the words the edit changes
- * marked (`BodyDiff`) and no field name, since the row already says it is a comment (review a3).
+ * marked (`BodyDiff`) and no field name, since the row already says it is a comment.
  * While the row waits, each line the person may edit has one Edit, whatever its field, which
  * swaps the new value for the field's own control from the issue page and opens it: the priority
  * menu, the label picker, the status menu, the assignee picker, or a box of text; a pick puts the
@@ -508,7 +508,7 @@ const VALUE_BUTTON = `rounded text-left underline decoration-dotted underline-of
  * so a revised plan or a new run's never opens with an earlier plan's value or the person's
  * unsaved typing. An edited value says "Edited". Once Undo took the change back, a line reads as
  * the plan card drew it, "Priority: No priority → P2", with no strike: the row's own status says
- * it was reverted (review N3).
+ * it was reverted.
  */
 function FieldChange({
   change,
@@ -753,8 +753,7 @@ function FieldChange({
 }
 
 /** The words a row posts or sends, whole, as a quote; struck through where the row deletes them,
- *  under a grey bar rather than a message's blue one, which reads as words that go out (review
- *  a2). */
+ *  under a grey bar rather than a message's blue one, which reads as words that go out. */
 function Quote({
   struck = false,
   text,
@@ -949,8 +948,8 @@ function MessageBody({
 /**
  * What a message on an issue's conversation, `row`, says once it was sent (R7): where it went,
  * "Posted in the issue's conversation", where it reaches no session (`reachesNoSession`), since
- * "Sent" under "Message to no session" leaves the person asking to whom (review a8), and the
- * issue's chip stands in the line above it already (review N1); "Sent" where a session takes it.
+ * "Sent" under "Message to no session" leaves the person asking to whom, and the
+ * issue's chip stands in the line above it already; "Sent" where a session takes it.
  */
 function SentOnIssue({
   issue,
@@ -966,7 +965,7 @@ function SentOnIssue({
 /**
  * A row that edits or deletes a comment or an issue message: what it does to whose post on which
  * issue, "Edit the comment by alice on DEMO-15", or "Edit your comment on DEMO-15" where the post
- * is the signed-in person's own (review a3), the issue by its chip; then an edit's body once,
+ * is the signed-in person's own, the issue by its chip; then an edit's body once,
  * with the words it changes marked (`BodyDiff`) and Edit while the row waits, as every change of
  * a field has; or a delete's body, whole and struck through, and while it waits, that it cannot
  * be undone once deleted (R6), as a message cannot once sent. A post deleted after the plan read
@@ -1138,8 +1137,8 @@ function NewIssueBody({
  * a failure's reason with "Say what to do instead" (`onFix`, where given), "Not run: it needs the
  * change above". Once its run was undone, it says what became of its change (`undo`): a change
  * Undo took back whole reads reverted - the revert arrow in place of its check, its change drawn
- * as the plan card drew it, plain "old → new" with no strike, and "Reverted" under it (review
- * N3) - while a change that stayed keeps its check and says why.
+ * as the plan card drew it, plain "old → new" with no strike, and "Reverted" under it - while a
+ * change that stayed keeps its check and says why.
  */
 export function PlanRowView({
   draft,
@@ -1266,7 +1265,7 @@ export function PlanRowView({
       : borderTransparent;
   // A new issue's title carries its Edit while the row waits, a button as tall as the line (44 px
   // on a phone, 28 px from `sm`), so the tick stands lower to sit level with that line's words, as
-  // every other row's tick sits level with its first line (review a4).
+  // every other row's tick sits level with its first line.
   const tickTop = kind === "new_issue" && tickable ? "mt-3.5 sm:mt-1.5" : "mt-0.5";
   return (
     <li
@@ -1476,7 +1475,7 @@ function scrollerOf(element: HTMLElement): HTMLElement | undefined {
 
 /** Scrolls the conversation that holds `row` until the row's top stands at the conversation's
  *  top edge, and moves nothing else. `scrollIntoView` scrolls every ancestor that can scroll, and
- *  it scrolled the bar's frame under its header and its box (review B1). */
+ *  it scrolled the bar's frame under its header and its box. */
 function scrollToRow(row: HTMLElement): void {
   const scroller = scrollerOf(row);
   if (scroller === undefined) return;
@@ -1485,7 +1484,7 @@ function scrollToRow(row: HTMLElement): void {
 
 /**
  * The rows of a waiting plan's card that its pinned Approve and Discard (`bar`) cover, by their
- * numbers, read again on every scroll, resize and change of the list's size (review A1): each row
+ * numbers, read again on every scroll, resize and change of the list's size: each row
  * any of whose words stand below the bar's top edge. Its bottom padding may stand there: a row
  * whose words all show is read. None while `watching` is false.
  */
@@ -1534,7 +1533,7 @@ function useHiddenRows(
  * title made from the plan's rows and its approval mode, linked to its setting; the rows no page
  * on the screen draws, with "2 changes show on this page" for the rest; and the plan's Approve and
  * Discard, pinned at the foot of the view while the card is taller than it. While rows stand under
- * that bar (review A1), its top edge casts a soft shadow and it says how many and names those of
+ * that bar, its top edge casts a soft shadow and it says how many and names those of
  * them that cannot be undone - "3 more ↓ · includes a message that cannot be undone" - its "3
  * more ↓" a button that scrolls the conversation to them, so Enter never approves a row the
  * person was not shown was there. A row the page draws
@@ -1765,7 +1764,7 @@ export function PlanCard({
         >
           {covered.length === 0 ? null : (
             // The line is an action, in the link's blue with a ring on focus, and it names each
-            // row under the bar that nothing takes back once Approve runs it (review A1).
+            // row under the bar that nothing takes back once Approve runs it.
             <p className={`mb-2 text-xs ${textMutedOnSurface}`} data-testid="going-plan-more">
               <button
                 className={`rounded font-medium outline-none hover:underline focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`}
@@ -1783,7 +1782,7 @@ export function PlanCard({
               {final === "" ? null : (
                 // "↓" keeps room on its right that the words keep none of on their left, about
                 // 4 px in the shots, so the words keep it as padding and the "·" stands as far
-                // from the arrow as from them (review m4, as N5 did for the notice).
+                // from the arrow as from them.
                 <>
                   {" · "}
                   <span className="pl-1">includes {final} that cannot be undone</span>

@@ -1,5 +1,5 @@
-/** The command bar in the visual review: one row per state of the bar's design (design v3 of
- *  dispatch://INFRA-1588, "How it is judged"), each driving the bar into that state through a run
+/** The command bar in the visual review: one row per state of the bar's design (design v3,
+ *  "How it is judged"), each driving the bar into that state through a run
  *  of the fake models and comparing what it draws against a committed baseline, at 1440 x 900,
  *  over the page and, for states 2, 3, 4, 6 and 10, in the panel at the side.
  *
@@ -48,9 +48,8 @@
  *  is hidden by `toHaveScreenshot`'s default (`caret: "hide"`), and a focus ring is the one the
  *  keys under review leave, which is the same on every run.
  *
- *  HOW A ROW REACHES THE BAR. Enter on the line Ask hands the run to the panel at the side (the
- *  approved choice of dispatch://INFRA-1588/ask/00f2a090-0324-49a1-b352-b04cb4ff4f50), so a row
- *  that shoots the conversation over the page asks and then brings it back with Ctrl-K, the
+ *  HOW A ROW REACHES THE BAR. Enter on the line Ask hands the run to the panel at the side, so
+ *  a row that shoots the conversation over the page asks and then brings it back with Ctrl-K, the
  *  panel's own key for that (`askIntoTheBar`): the bar holds the same conversation it held when
  *  it started the run, and states 2, 3, 4 and 6 move it to the side with its key for their panel
  *  shots, as before. State 10 is the handoff itself, the panel docked with the cursor in its box
@@ -280,7 +279,7 @@ async function chipsRead(where: Locator, count: number): Promise<void> {
 }
 
 /** Reads that the waiting plan's Approve and Discard, in `surface` (the bar, or the panel), are
- *  pinned to the foot of the conversation's scroll (design v3, state 6; review R1): the bar that
+ *  pinned to the foot of the conversation's scroll (design v3, state 6): the bar that
  *  holds them ends where the scroll ends, to the pixel, so no row shows under it. */
 async function approvePinned(surface: Locator): Promise<void> {
   const actions = surface.getByTestId("going-plan-actions");
@@ -301,7 +300,7 @@ async function approvePinned(surface: Locator): Promise<void> {
 }
 
 /** Reads that the hint under the box of `surface` starts at the box's left edge, under the box
- *  and not under the mode button (design v3, Keys; review R2): its words begin where its own
+ *  and not under the mode button (design v3, Keys): its words begin where its own
  *  indent ends, which is where the box's frame begins. */
 async function hintUnderBox(surface: Locator): Promise<void> {
   const words = await surface
@@ -320,7 +319,7 @@ async function hintUnderBox(surface: Locator): Promise<void> {
 }
 
 /** Reads that the plan card's pinned bar (`surface`'s) says rows stand under it, how many and
- *  which of those cannot be undone, by name, with its soft shadow on its top edge (review A1): a
+ *  which of those cannot be undone, by name, with its soft shadow on its top edge: a
  *  person sees at once that more is below, and what Enter would approve there that nothing
  *  takes back. Of the rows that stand under the bar in each shot, the message is the one. */
 async function rowsUnderTheBar(surface: Locator): Promise<void> {
@@ -331,7 +330,7 @@ async function rowsUnderTheBar(surface: Locator): Promise<void> {
   await expect(surface.getByTestId("going-plan-actions")).toHaveClass(/shadow-/u);
 }
 
-/** Where the parts of `surface` that never scroll stand in the window (review B1): its header -
+/** Where the parts of `surface` that never scroll stand in the window: its header -
  *  the title, History, New, the move and Close - and its box, each as the left, top, width and
  *  height of its box. */
 function framePlaces(surface: Locator): Promise<number[]> {
@@ -372,7 +371,7 @@ function rowsMeetingTheBar(surface: Locator): Promise<number> {
 /** Presses that line's button, which scrolls the conversation to the rows, then scrolls the
  *  conversation to its end, so every row kind of the plan has stood above the bar and the line
  *  and shadow are gone: the bar shows no cue because nothing stands under it. Only the
- *  conversation scrolls (review B1): the header and the box of `surface` stand where they stood
+ *  conversation scrolls: the header and the box of `surface` stand where they stood
  *  before the press, to the pixel, after it and at the end. At the end the bar is the card's
  *  last part, not pinned: the conversation's own foot padding stands below it. So the end is
  *  read once it has settled: the scroll at its end, the header and the box in place, and no row
@@ -494,8 +493,7 @@ const barRows: readonly BarRow[] = [
         // that write is out cuts it, and the browser finishes it after the page has gone
         // (`keepalive`), so the record of this page's requests holds it with no answer and no
         // failure for good: the next page's settle wait counts it as an Inbox read still out
-        // and never settles (CI at 9e517ae6, state 01, two cut marks 4 ms and 11 ms before the
-        // two gotos). So the row leaves each issue once its mark is answered.
+        // and never settles. So the row leaves each issue once its mark is answered.
         const marked = page.waitForResponse(
           (response) =>
             response.request().method() === "PUT" &&
@@ -515,7 +513,7 @@ const barRows: readonly BarRow[] = [
       await expect(bar(page).locator("#search-option-continue")).toHaveText(
         "Continue: What waits on the observatory dome"
       );
-      // Each recent item reads as an Issues hit does (review a12): its kind's icon, its key, its
+      // Each recent item reads as an Issues hit does: its kind's icon, its key, its
       // title and its status at the row's end, which the row reads from the issue's summary after
       // it draws its key, so the shot waits for them.
       const recent = bar(page).getByRole("group", { name: "Recent" }).getByRole("option");
@@ -581,7 +579,7 @@ const barRows: readonly BarRow[] = [
     // State 3. Scripts a run that looks for a tool twice, reads two issues in one model call
     // under the words it wrote beside them, searches, then streams without end: five finished
     // steps, of which the newest three show as lines and the two oldest, the looks, fold into
-    // the one grey line above them, which counts them (review a7, N2); then "Thinking…" with the
+    // the one grey line above them, which counts them; then "Thinking…" with the
     // run's timer, since no call runs while the model writes, and the run still working. Words
     // sent while it works wait under it; the row drops them before
     // it stops the run.
@@ -793,7 +791,7 @@ const barRows: readonly BarRow[] = [
       // Sharing no word with any row's search, so no comment is a hit of one: state 13's shot
       // draws the hits of its words. Two are short; the third is long enough to fold, so its edit
       // reads as its first sentences, the words it changes marked, with its diff closed under them
-      // and Edit on the diff's line (reviews a3, m1 and m2).
+      // and Edit on the diff's line.
       const hingeNow = "Oil its hinge every week.";
       const hingeNext = "Oil its hinge every month.";
       const latchNow = "Its latch rattles in wind.";
@@ -870,11 +868,11 @@ const barRows: readonly BarRow[] = [
       ]);
       // The three post rows, in the bar and then in the panel: each says what it does to whose
       // comment on the shutter, by the shutter's chip - "your comment", since the author is the
-      // row's own login (`drawState`; review a3). The short edit shows its body once, the words
+      // row's own login (`drawState`). The short edit shows its body once, the words
       // it changes marked as a diff marks them; the delete shows the words it takes out, struck
       // through, and that a delete cannot be undone. Both stand in view under the question. The
       // long edit reads as the first sentences of what it writes, "once a month" struck and
-      // "every two weeks" marked in them, its diff folded under them (review m1).
+      // "every two weeks" marked in them, its diff folded under them.
       const postRows = planCard(page).locator('[data-testid="going-plan-row"][data-kind="post"]');
       const longEdit = postRows.nth(2);
       const postRowsDrawn = async (): Promise<void> => {
@@ -941,9 +939,9 @@ const barRows: readonly BarRow[] = [
       await approvePinned(bar(page));
       await expect(bar(page).getByTestId("going-box-hint")).toHaveText("↵ Approve");
       await hintUnderBox(bar(page));
-      // Rows stand under the pinned bar, which says so and what Enter would approve there
-      // (review A1); the shot after it is the plan scrolled to its end, every row kind read, the
-      // header and the box where they stood (review B1), and the long edit's diff folded under
+      // Rows stand under the pinned bar, which says so and what Enter would approve there; the
+      // shot after it is the plan scrolled to its end, every row kind read, the
+      // header and the box where they stood, and the long edit's diff folded under
       // its sentences.
       await rowsUnderTheBar(bar(page));
       await shoot(page, "06-plan-bar");
@@ -967,7 +965,7 @@ const barRows: readonly BarRow[] = [
       await hintUnderBox(sidePanel(page));
       await rowsUnderTheBar(sidePanel(page));
       await shoot(page, "06-plan-panel");
-      // The panel's line scrolls its conversation alone, as the bar's does (review B1).
+      // The panel's line scrolls its conversation alone, as the bar's does.
       await scrollPlanToItsEnd(sidePanel(page));
       await planCard(page).getByTestId("going-plan-reject").click();
       await expect(planCard(page)).not.toHaveAttribute("data-state", "waiting", {
@@ -1039,8 +1037,8 @@ const barRows: readonly BarRow[] = [
       // Undo names what Dispatch says it can take back: the two changes, never the message.
       await expect(planCard(page).getByTestId("going-undo-button")).toHaveText("Undo 2 changes");
       await expect(message).toHaveText(reachesNoSession);
-      // The message reached no session, so its result says where it went (review a8), and names
-      // the issue no second time: its chip stands in the line above (review N1).
+      // The message reached no session, so its result says where it went, and names
+      // the issue no second time: its chip stands in the line above.
       await expect(
         planCard(page)
           .locator('[data-testid="going-plan-row"][data-kind="message"]')
@@ -1059,14 +1057,14 @@ const barRows: readonly BarRow[] = [
         timeout: RUN_STEPS_MS,
       });
       await expect(planCard(page).getByTestId("going-plan-title")).toHaveText(/^Undone/);
-      // The folded line is the run's work and stays as it was (review R3); the line under the
+      // The folded line is the run's work and stays as it was; the line under the
       // answer says what Dispatch's record says of the Undo: no change of the run stays, a
       // message sent being no change Undo takes back or leaves.
       await expect(fold).toHaveAccessibleName(/^Worked for \d+ s · applied 3 changes$/);
       await expect(newestRun(page).getByTestId("going-run-state")).toHaveText("Undone");
       await expect(finderChip).not.toContainText("to the mount");
       // Each row shows its change as the plan card did, plain "old → new" with no strike, and
-      // its own status says it was reverted (review N3).
+      // its own status says it was reverted.
       await expect(planCard(page).getByTestId("going-plan-field").locator("del")).toHaveCount(0);
       await shoot(page, "07-undone");
     },
@@ -1120,7 +1118,7 @@ const barRows: readonly BarRow[] = [
     // run that spends its model calls or its time ends with no reply of its own, since a reply
     // in prose that calls no tool ends the turn done (going/agent's run.go, `saveReply`). So the
     // bound's card stands under the findings, as the design draws it, and the findings end with
-    // "…", since the cut fell mid-sentence (review M3). The second reads one issue
+    // "…", since the cut fell mid-sentence. The second reads one issue
     // in a slow turn and then streams without end, and the row stops it with Escape; the third
     // is answered 500 twice, the call and its one retry, so it fails. The three end in one card
     // with one next step - Continue at the bound and after the Stop, Try again after the failure
@@ -1300,7 +1298,7 @@ const barRows: readonly BarRow[] = [
         await expect(chip).toBeVisible();
         await expect(title).toBeVisible();
         const chipBox = await chip.boundingBox();
-        // The chip is a target a pointer and a finger can press: 24 px tall (review R4).
+        // The chip is a target a pointer and a finger can press: 24 px tall.
         expect(chipBox?.height ?? 0, `the chip's height at ${width} px`).toBeGreaterThanOrEqual(24);
         expect(
           boxesMeet(chipBox, await title.boundingBox()),

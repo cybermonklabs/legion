@@ -296,12 +296,12 @@ function PaletteOption({
 }
 
 /**
- * The one look of a row that opens an item (design v3, state 1; review a12), a hit's and a recent
+ * The one look of a row that opens an item (design v3, state 1), a hit's and a recent
  * item's alike, as Raycast gives every list of its bar one row look: its kind's icon, its owner's
  * key small and grey, its words at the size of the line on top (`name`), then `after` on the
  * same line, and the issue's status at the row's end, the one place the row says it, in a column
  * of its own beside `under`, a second line under the key, which stops before it rather than
- * running on under it (review R4). A row of a done issue reads muted.
+ * running on under it. A row of a done issue reads muted.
  */
 function ItemRow({
   after,
@@ -453,8 +453,8 @@ function ResultOption({
  *  of a row that opens an item (`ItemRow`), since it stands under no owner's row. A hit that is
  *  the issue itself is one line, its title. Any other hit names its owner - the issue's title,
  *  and the document's name where it is one of the issue's - on the first line, and its snippet on
- *  a second line under it, one size below the title and in the grey of the bar's hints (review
- *  A2), cleaned as a hit under its owner's row is (`ResultOption`). */
+ *  a second line under it, one size below the title and in the grey of the bar's hints,
+ *  cleaned as a hit under its owner's row is (`ResultOption`). */
 function BestOption({
   active,
   onSelect,
@@ -653,8 +653,8 @@ function CommandOption({
   );
 }
 
-/** A recent item (design v3, state 1) in the one look of a row that opens an item (`ItemRow`;
- *  review a12), since it is an item to open in the same list as a hit: an issue by its icon, its
+/** A recent item (design v3, state 1) in the one look of a row that opens an item (`ItemRow`),
+ *  since it is an item to open in the same list as a hit: an issue by its icon, its
  *  key, its title and its status, read from the issue's summary - the one read every reference
  *  to it shares - with the title its visit recorded until that read answers; a project document
  *  by its icon, its project's key and its name. */
@@ -1149,7 +1149,7 @@ function PaletteDialog({
   useSendQueued(asking.enter);
   const [history, setHistory] = useState(false);
   // New leaves the header, and the button pressed with it, so once the search is back the cursor
-  // goes into the box, where typing then lands (review n2); the box shows again only once History
+  // goes into the box, where typing then lands; the box shows again only once History
   // has gone too, so this waits for that render.
   const focusAfterNew = useRef(false);
   useLayoutEffect(() => {
@@ -1517,7 +1517,7 @@ function PaletteDialog({
   // does nothing, until they arrow.
   // A list that answered this search and highlighted nothing - it held no row to highlight, a
   // stale empty answer among them - held no row the reader could lose, so the first row of that
-  // search to arrive takes the head (INFRA-2952).
+  // search to arrive takes the head.
   // A conversation takes the list's place, and the search that New brings back is a new list:
   // the arrows the reader pressed on the old one are let go with it, as new words let them go.
   // So Continue takes the empty box's highlight again, whichever row Enter opened the

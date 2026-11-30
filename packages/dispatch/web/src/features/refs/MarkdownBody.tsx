@@ -274,7 +274,7 @@ const CLOSING_PUNCTUATION = /^[.,;:!?…)\]}"'”’]+/u;
  * (`ItemChip`), and a line may end after a box where it may not end after a word, so without this
  * the full stop after a chip at the end of a line went on alone to the next one. The punctuation
  * stands against the chip, one pixel nearer than its glyph does: a full stop's own side bearing
- * reads as nothing after a letter, and as a gap after the chip's rule (review R4). Answers what
+ * reads as nothing after a letter, and as a gap after the chip's rule. Answers what
  * stands for the chip in its line from now on: that span, or `anchor` itself where no
  * punctuation follows it.
  */

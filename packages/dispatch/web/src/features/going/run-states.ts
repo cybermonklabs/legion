@@ -221,7 +221,7 @@ const FAILURE_WORDS: Readonly<
 /** The sentence of a Dispatch with no answering model (design v2, state 13). */
 export const NO_MODEL_WORDS = "Answers are off on this Dispatch: it has no answering model.";
 
-/** How an answer was withdrawn (dispatch://INFRA-1523, R3): a comment or an issue message it read
+/** How an answer was withdrawn: a comment or an issue message it read
  *  was deleted by another writer (`read_deleted`), or only by deletes the run's own approved plan
  *  made (`run_deleted`). */
 export type Withdrawal = "read_deleted" | "run_deleted";

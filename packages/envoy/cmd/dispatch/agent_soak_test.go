@@ -36,7 +36,7 @@ const (
 	soakWaitingPlans = 1000
 	// soakRunBytes is less than what the agent's live heap may grow by for each run the soak
 	// works. With each run's context ended as its turn ends (worker.work), three soaks on the
-	// build farm read 59.9, 56.7 and 66.0 bytes a run (INFRA-1588, 2026-11-22); 256 bytes a run
+	// build farm read 59.9, 56.7 and 66.0 bytes a run; 256 bytes a run
 	// is room for noise over the most of them, and a run's context left live in the agent, about
 	// 500 bytes a run, passes it. c21's own bound, 1 KiB, let that pass.
 	soakRunBytes = 256

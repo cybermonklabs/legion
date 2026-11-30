@@ -257,7 +257,7 @@ export async function fileLineWords({
     if (end?.state === "done" && end.issue !== "") {
       set({ filed: filing, filing: store.filing === filing ? undefined : store.filing });
       // The notice names what was filed: the issue's key at once, and its title, which the run's
-      // model wrote and its end does not carry, once the notice has read it (review R4).
+      // model wrote and its end does not carry, once the notice has read it.
       showNotice({
         actions: [{ label: "Open", to: buildIssuePath({ key: end.issue, kind: "issue" }) }],
         issue: end.issue,

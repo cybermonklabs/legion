@@ -15,10 +15,8 @@ import (
 )
 
 // TestAnAnswerIsStoredWithTheWordsOfItsLinks: the bar draws the first link of an answer to an
-// issue as the issue's chip in place of the link's words, and the eval's judge read every link to
-// an item as the item's words, so the eval's answers lost what they wrote as those words (c13 at
-// 9ae5605b): a session's name written as the words of a link to its issue, and a comment's words
-// past the head the judge read in their place. The server stores the reply frame of an answer with
+// issue as the issue's chip in place of the link's words. The server stores the reply frame of an
+// answer with
 // such words written beside the link, which then reads as the item's short form, and every other
 // field of the frame as the agent sent it. Words the chip draws - the issue's key, its title, a
 // run of the comment's head - stay a link, as do a time and a web address; and a reply frame of
@@ -85,9 +83,8 @@ func TestAnAnswerIsStoredWithTheWordsOfItsLinks(t *testing.T) {
 	})
 }
 
-// TestAnAnswerIsStoredWithTheBareKeysItsReadsReturnedLinked: the preview at e2b341f7 answered
-// "DEMO-21 is a P3 backlog feature with no assignee" with DEMO-21 as text, not a link, so the bar
-// drew no chip of it and no one read its title. The server stores the reply frame of an answer
+// TestAnAnswerIsStoredWithTheBareKeysItsReadsReturnedLinked: the server stores the reply frame of
+// an answer
 // with each issue key it names bare that a tool result of the run holds written as the issue's
 // link, and every other field as the agent sent it. A key no read of the run returned stays text,
 // though its issue is real, so the answer links only items its run read; and a word of a key's
@@ -124,10 +121,8 @@ func TestAnAnswerIsStoredWithTheBareKeysItsReadsReturnedLinked(t *testing.T) {
 	requireStoredReplies(t, rig, run, want)
 }
 
-// TestAnAnswerIsStoredWithoutTheBlocksItsRunDrew: in 1 of 10 tries of "Chart the DEMO project's
-// issues by status." at 9fc43c69 the answer wrote the block draw_block drew, its JSON in a code
-// block whose info string was draw, and the bar drew it as a box of code above the chart itself.
-// The server stores the answer of a run without each fenced code block that holds a block the run
+// TestAnAnswerIsStoredWithoutTheBlocksItsRunDrew: the server stores the answer of a run without
+// each fenced code block that holds a block the run
 // drew, its spacing aside, or whose info string is draw; every other code block, JSON or not,
 // stays as it came, byte for byte.
 func TestAnAnswerIsStoredWithoutTheBlocksItsRunDrew(t *testing.T) {
