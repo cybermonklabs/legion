@@ -953,7 +953,9 @@ The harness's wrapper checks the configured `PassTimeout`; the fake preserves
 `context.DeadlineExceeded`. Pacing tests use the same clock for query durations, request gaps and
 pass deadlines, and check the exact production gaps. Settlement tests wait for a scheduling
 decision from a completed pass that matches each durable record of the pull request's subject,
-then check NATS. Filing alone precedes verify-mode publication and is not an absence witness.
+which the witness lists from the CI stream's subject state (`subjectKeys`: nats.go's `Keys` can
+leave out a key written again while it lists), then check NATS. Filing alone precedes
+verify-mode publication and is not an absence witness.
 These tests run beside the others. One deadline control keeps the real timer and stays serial.
 
 A test stays serial when it, or a helper it calls, changes something the whole test process
@@ -1128,6 +1130,27 @@ A settlement timer's callback therefore holds the service and the room's state w
 `packages/envoy/internal/dispatch/docs` is the only package of this repository that registers a cleanup today, and no repository-wide check holds that true:
 `grep -rn "runtime.AddCleanup\|runtime.SetFinalizer" --include=*.go .` finds those two sites and nothing else.
 A `runtime.AddCleanup` or `runtime.SetFinalizer` added in another package puts `GODEBUG=checkfinalizers=1` on the go test line that already runs that package's tests, in the same pull request, rather than a job that runs them again; `.github/scripts/ci_job_reads.py`'s `CLEANUP_DETECTOR_PACKAGES` names the packages whose lines carry it.
+
+## The server `LEGION_TEST_PG_DSN` names
+
+The daemon's Go tests run against the server `LEGION_TEST_PG_DSN` names. CI's daemon-go jobs give
+them the pgvector row of `.github/ci-images.yaml` (`pgvector-2358fcba`, PostgreSQL 18.6 with
+pgvector), the `services:` Postgres of `.github/workflows/ci-job-daemon-go.yaml`, and 18 is Cloud
+SQL's major too. On a development box, start that image with the three lines the daemon's skip
+message prints (`testdb.SkipMessage`, `packages/daemon/internal/testpg/testdb/testdb.go`): a daemon
+test skips with it where `LEGION_TEST_PG_DSN` is unset, which `go test -v` shows, and its
+`docker run` line names the image by digest.
+
+In a Legion pod with a test database, `LEGION_TEST_PG_DSN` names the pod's own PostgreSQL 18
+([A test database in the pod](kubernetes.md#a-test-database-in-the-pod)).
+
+A server of another major is not the same test: it can plan a statement another way.
+`internal/record`'s `TestSessionOfTreeReadsTheClaimsAndTheirSessionsByTheirIndexes` passes on
+18.6 and fails on 16.16 and 17.11, whose planner has no B-tree skip scan and reads
+`claim_sessions` whole at the test's size. The daemon's three other tests
+that read a plan pass on all three servers. The PostgreSQL 16.16 row of
+`.github/ci-images.yaml` is the server `internal/ompsessions`' `TestTheClientHoldsUnderEveryLeftSetting`
+starts for itself; no test reads it through `LEGION_TEST_PG_DSN`.
 
 ## A database a Go test creates
 
