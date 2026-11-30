@@ -57,7 +57,8 @@ const newsModelLatest = 40
 // person's new version once of each kind, so the reviewer's credit, counted from the version its
 // record took from the tester's, is made final while the tester's stands; from then on the tester's
 // provider error is listed six times, which gives the tester's credit back on the tester's record
-// alone and ends the turn. The second is held to a clear under a credit of the run it
+// and on the reviewer's copy of it, leaves the reviewer's credit waiting for that version, and ends
+// the turn. The second is held to a clear under a credit of the run it
 // ends: its tester's turn runs to the end of the drive, a re-entry and a re-admission are each listed
 // four times while it does and its run stands, until one of them is made (handoverClearDue, whether
 // or not the reviewer holds a prompt and outside newsModelClears), and a person's new version six
@@ -472,7 +473,7 @@ func (m *newsModel) settled(row *newsModelRow, rec *newsModelRecord, stored map[
 func (m *newsModel) clear(row *newsModelRow) {
 	row.run++
 	for _, rec := range row.records {
-		rec.written, rec.base, rec.final = false, newsModelUnknown, nil
+		rec.written, rec.base, rec.final, rec.inherited = false, newsModelUnknown, nil, nil
 		rec.cleared, rec.told = map[int]bool{}, map[int]bool{}
 	}
 	for _, a := range row.agents {
@@ -481,10 +482,11 @@ func (m *newsModel) clear(row *newsModelRow) {
 }
 
 // entered is the model's side of the entry of agent of the child: its entry wrote its own record,
-// which it reads and credits from then on, at version base (record.Store.BaselineTold).
+// which it reads and credits from then on, at version base (record.Store.BaselineTold), and which
+// inherits no credit.
 func (m *newsModel) entered(agent claim.Agent, base int) *newsModelRecord {
 	rec := m.child.record(agent)
-	rec.written, rec.base = true, base
+	rec.written, rec.base, rec.inherited = true, base, nil
 	return rec
 }
 
@@ -553,8 +555,9 @@ func (m *newsModel) startReviewer() {
 // record. The tester starts the turn of that task, which confirms it, and completes its phase in that
 // turn, which moves the child into reviewing; its turn goes on, so its credit stands and is not
 // final. The reviewer is a fresh agent of the run: its entry writes its record from the tester's as
-// every reader reads it then, that standing credit counted (record.Store.BaselineTold), so the
-// tester's give-back of it later lowers the tester's record alone. A person then approves another
+// every reader reads it then, its stored versions and opening with that standing credit copied and
+// bound to the tester's confirmation (record.Store.BaselineTold), so the tester's give-back of it
+// later lowers both records, and its fold makes it final on both. A person then approves another
 // version, the reconcile records what changed, and the reviewer's phase start tells the reviewer
 // that version from the one its record took from the tester's.
 func (m *newsModel) handover() {
@@ -594,13 +597,30 @@ func (m *newsModel) handover() {
 	if child := readIssue(m.t, m.r.pool, pathChild); child.Phase != phase.Reviewing {
 		m.fail("%s stands in %s after its tester completed, want reviewing", pathChild, child.Phase)
 	}
+	m.drain()
 	_, stored := m.storedClaims()
 	took := m.child.record(claim.Agent(claim.RoleTester))
-	links, opens := m.standing(m.child, took, stored)
-	base, _ := newsModelClosure(took.base, append(slices.Clone(took.final), links...))
-	fresh := m.entered(claim.Agent(claim.RoleReviewer), base)
+	in := &newsModelInherited{told: !m.owesOpening(took, nil)}
+	in.base, _ = newsModelClosure(took.base, took.final)
+	for _, a := range m.child.agents {
+		d := stored[a.token]
+		if a.machine == nil || d == nil || d.ConfirmedAt.IsZero() || d.Ran || len(d.Carried) == 0 {
+			continue
+		}
+		if links, opens := m.credits(m.child, took, d.Carried); len(links) > 0 || len(opens) > 0 {
+			in.credits = append(in.credits, newsModelInheritedCredit{token: a.token, confirmedAt: d.ConfirmedAt, links: links, opens: opens})
+		}
+	}
+	fresh := m.entered(claim.Agent(claim.RoleReviewer), newsModelUnknown)
+	// The record takes the credits the tester's keeps waiting too.
+	fresh.final = slices.Clone(took.final)
 	fresh.openSeq = m.toldRows()[toldKey{pathChild, record.AudienceHolder, fresh.agent}].Opening
-	fresh.told[fresh.openSeq] = !m.owesOpening(took, opens)
+	in.seq = fresh.openSeq
+	fresh.inherited = in
+	fresh.start()
+	if len(in.credits) == 0 {
+		fresh.inherited = nil
+	}
 	m.approve(false)
 	m.reconcile()
 	m.startReviewer()

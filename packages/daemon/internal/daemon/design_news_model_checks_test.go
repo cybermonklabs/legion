@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -82,6 +83,7 @@ func (m *newsModel) owesOpening(rec *newsModelRecord, opens map[int]bool) bool {
 func (m *newsModel) drain() {
 	m.t.Helper()
 	for _, w := range m.claims.drain() {
+		m.endInherited(w)
 		a := m.agentOf(w.token)
 		if a == nil {
 			continue
@@ -109,6 +111,49 @@ func (m *newsModel) drain() {
 			rec.final = append(rec.final, links...)
 			if opens[rec.openSeq] {
 				rec.cleared[rec.openSeq] = true
+			}
+		}
+	}
+}
+
+// endInherited ends each credit a record inherited that w, a write of the claim store, ends: the
+// write of its delivery whose turn ran, with the copy it confirmed, makes it final with the
+// delivery's own credit (the claim store's settleDesignNews), so it stays a part of the record's
+// start; and any other write of that claim that holds another confirmation or none, or the
+// delivery's retirement, gives it back with the delivery's credit, so the record's start falls back
+// to what is left (newsModelRecord.start). A write that keeps the confirmation and whose turn has not
+// run leaves it standing.
+func (m *newsModel) endInherited(w newsModelWrite) {
+	for _, row := range m.rows() {
+		for _, rec := range row.records {
+			in := rec.inherited
+			if in == nil {
+				continue
+			}
+			given := false
+			in.credits = slices.DeleteFunc(in.credits, func(credit newsModelInheritedCredit) bool {
+				d := w.delivery
+				if credit.token != w.token {
+					return false
+				}
+				// The claim store holds an instant to the microsecond, and the machine's to the nanosecond.
+				confirmed := d != nil && !d.ConfirmedAt.IsZero() && d.ConfirmedAt.Sub(credit.confirmedAt).Abs() < time.Microsecond
+				switch {
+				case confirmed && !d.Ran:
+					return false
+				case confirmed && len(d.Carried) > 0:
+					in.base, _ = newsModelClosure(in.base, credit.links)
+					in.told = in.told || credit.opens[in.seq]
+				default:
+					given = true
+				}
+				return true
+			})
+			if given {
+				rec.start()
+			}
+			if len(in.credits) == 0 {
+				rec.inherited = nil
 			}
 		}
 	}

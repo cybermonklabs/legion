@@ -27,6 +27,17 @@
 -- changes, so each is dropped and created again. The way back below creates each as
 -- 20261119203047 wrote it.
 --
+-- design_news_inherited holds what a fresh agent's record took of the credits that stood on the
+-- record it started from (record.Postgres.BaselineTold): for each confirmed delivery whose turn had
+-- not run, a copy (carried, in the shape of carried_news) of the items and openings of it that
+-- counted on that record, each naming the fresh agent, bound to that delivery's confirmation
+-- (claim_token and confirmed_at). design_news_told_in counts the copy on the fresh agent's record
+-- while that confirmation stands and its turn has not run; the claim store folds it into that record
+-- with the delivery's own credit when the turn's result makes the credit final (settleDesignNews);
+-- and a take-back, a second confirmation or the retirement of the delivery ends the copy with the
+-- credit. So a fresh agent's record follows the record it started from, that record's credits that
+-- are not final included, whichever way each ends. A clear of the record deletes its copies with it.
+--
 -- The upgrade gives each holder row to the agent that holds the issue's phase at the release, as
 -- the release before named it (its phaseHolder): the role of the issue's running step at its phase
 -- (a phase of Legion's own workers, or a step of a role the deployment defines), whose claim is the
@@ -38,7 +49,13 @@
 -- carried_news takes the agent of that delivery's own claim_token, never the phase holder's, so a
 -- credit standing at the release raises only the record of the agent that received it; that agent
 -- gets a record equal to the issue's row, with its claim's session, where it has none. No row is
--- copied to an agent that no delivery and no phase names.
+-- copied to an agent that no delivery and no phase names. An architect's delivery carries the news
+-- of each member it holds in accepting in the holder form, which this release reads on the record of
+-- the member's accepting step's agent (workflow's acceptingStepAgent): none for the key owner's
+-- acceptance, the one acceptance step a plan or a project's default steps may name (plan.Supported),
+-- and for a member with no plan rows the architect's role name, which has no record and so reads the
+-- issue's (design_news_recipient). So each holder item and opening of an architect's delivery names
+-- agent "", the issue's own record, and the architect gets no holder record.
 --
 -- The release before names each column of design_news_told it writes and reads, and reads a
 -- delivery's news by JSON names that leave `agent` out, so it ignores the key that this release
@@ -49,7 +66,9 @@
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon on that database stopped, since
 -- design_news_told and pending_task_deliveries are one table each for all their projects, and
--- before the release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. It folds
+-- before the release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. It drops
+-- design_news_inherited first: the release before keeps no copy of a credit, and each credit copied
+-- there still stands on its delivery, which the release before reads. It then folds
 -- the records of each issue and audience into one row, at the highest version of each document any
 -- of them took, owing the opening where any of them owed it, at the highest opening number, and
 -- with no credit waiting (unreached): the one row the release before reads for every holder of the
@@ -59,9 +78,10 @@
 -- and creates each function it replaced as 20261119203047 wrote it, and deletes this migration's
 -- row, which the roll-forward needs to run this file again. A delivery's items and openings keep
 -- their `agent`, which the release before does not read, and the roll-forward names each item by its
--- delivery's claim again.
+-- delivery's claim again, and an architect's by none.
 --
 -- begin;
+-- drop table design_news_inherited;
 -- create temporary table design_news_told_back on commit drop as
 -- select told.issue, told.audience,
 --   coalesce((select jsonb_object_agg(taken.step, taken.version) from (select each.key as step, max(each.value::int) as version
@@ -166,6 +186,21 @@ alter table design_news_told add column agent text not null default '', add colu
 alter table design_news_told drop constraint design_news_told_pkey;
 alter table design_news_told add primary key (issue, audience, agent);
 
+-- design_news_inherited is each copy a fresh agent's record took of a credit that stood on the
+-- record it started from, as the header says: the record that holds it (issue, audience, agent),
+-- the confirmation it is bound to (claim_token, confirmed_at) and the copy (carried). The delivery's
+-- retirement deletes the copy, and so does a clear of the record.
+create table design_news_inherited (
+  issue text not null,
+  audience text not null,
+  agent text not null,
+  claim_token text not null references pending_task_deliveries (claim_token) on delete cascade,
+  confirmed_at timestamptz not null,
+  carried jsonb not null,
+  primary key (issue, audience, agent, claim_token, confirmed_at),
+  foreign key (issue, audience, agent) references design_news_told (issue, audience, agent) on delete cascade);
+create index design_news_inherited_confirmation on design_news_inherited (claim_token, confirmed_at);
+
 -- design_news_recipient is the record a write or a credit for agent of issue's audience lands on:
 -- the agent's own record, and, for a holder agent with no record of its own, the issue's record
 -- (agent ""), which such an agent reads as its own until its entry writes it one
@@ -264,8 +299,10 @@ $$;
 -- design_news_told_in is 20261119203047's one read of what each audience took, record by record: a
 -- standing credit counts on the record its item names (design_news_recipient), so a confirmed
 -- delivery to one agent raises that agent's record and no other, and the opening it carried clears
--- that record's alone. A record a standing credit names while it has no row is read as a row that
--- knows only what the credits give and owes no opening.
+-- that record's alone. A copy a fresh agent's record inherited of such a credit counts as one on that
+-- record while the confirmation it is bound to stands and its turn has not run
+-- (design_news_inherited). A record a standing credit names while it has no row is read as a row
+-- that knows only what the credits give and owes no opening.
 create function design_news_told_in(tree text)
   returns table (issue text, audience text, agent text, session text, versions jsonb, opening_owed boolean, opening_seq integer,
     told_at timestamptz)
@@ -273,7 +310,12 @@ create function design_news_told_in(tree text)
   with member as (select owner.key from issues owner where owner.tree = $1),
   standing as (
     select delivery.carried_news from pending_task_deliveries delivery
-    where delivery.confirmed_at is not null and not delivery.carried_ran and delivery.carried_news is not null),
+    where delivery.confirmed_at is not null and not delivery.carried_ran and delivery.carried_news is not null
+    union all
+    select inherited.carried from design_news_inherited inherited
+    join pending_task_deliveries delivery on delivery.claim_token = inherited.claim_token
+      and delivery.confirmed_at = inherited.confirmed_at
+    where not delivery.carried_ran and inherited.issue in (select member.key from member)),
   credit as (
     select credited.issue, credited.audience, design_news_recipient(credited.issue, credited.audience, credited.agent) as agent,
       credited.link
@@ -351,16 +393,19 @@ from design_news_phase_holders holder
 where told.issue = holder.key and told.audience = 'holder';
 
 -- The agent of each pending delivery's claim (claim.Token.Cut): its name after the issue's part of
--- the token, none for a token that names no agent of an issue.
+-- the token, none for a token that names no agent of an issue, and "" for an architect's, as the
+-- header says.
 create temporary table design_news_delivery_agents on commit drop as
-select delivery.claim_token, substring(delivery.claim_token from '^legion-[^-]+-[^-]+-[^-]+-(.+)$') as agent
-from pending_task_deliveries delivery
+select delivery.claim_token, case cut.agent when 'architect' then '' else cut.agent end as agent
+from pending_task_deliveries delivery,
+  lateral (select substring(delivery.claim_token from '^legion-[^-]+-[^-]+-[^-]+-(.+)$') as agent) cut
 where (delivery.design_news is not null or delivery.carried_news is not null)
   and delivery.claim_token ~ '^legion-[^-]+-[^-]+-[^-]+-.+$'
-  and substring(delivery.claim_token from '^legion-[^-]+-[^-]+-[^-]+-(.+)$') <> 'controller';
+  and cut.agent <> 'controller';
 
 -- Each delivery's agent gets a record equal to the issue's row where it has none, with its claim's
--- session, for each holder item and opening its news or the copy its prompt carried names.
+-- session, for each holder item and opening its news or the copy its prompt carried names. An
+-- architect's delivery, whose agent is "", gets none.
 insert into design_news_told (issue, audience, agent, session, versions, opening_owed, opening_seq, told_at, unreached)
 select distinct on (named.issue, named.agent) named.issue, 'holder', named.agent,
   coalesce((select claim.session from claims claim where claim.token = named.claim_token), ''),
@@ -383,6 +428,7 @@ from (
       then delivery.carried_news -> 'openings' else '[]'::jsonb end) news) said
   where said.value ->> 'audience' = 'holder') named
 join design_news_told issue_row on issue_row.issue = named.issue and issue_row.audience = 'holder'
+where named.agent <> ''
 order by named.issue, named.agent, issue_row.agent
 on conflict (issue, audience, agent) do nothing;
 

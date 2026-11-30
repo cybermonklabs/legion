@@ -102,18 +102,40 @@ func TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews(t *testing.T) {
 // TestAPhaseStartIntoReviewingCarriesTheNewsTheTesterNeverTook holds of the issue's one record. A
 // fresh agent written from the versions approved at its entry would be handed nothing in the second
 // row.
+//
+// In the last two rows the tester's turn confirms the news-only task and completes the tester's
+// phase, so the reviewer enters while the tester's credit of version 5 stands and is not final, and
+// its record takes that credit as the tester's record holds it, bound to the same confirmation. In
+// the first of them the turn then ends in a provider error, which takes the confirmation back
+// (supervise's takeBackConfirmation): the take-back ends the reviewer's copy with the tester's
+// credit, so the reviewer's phase start hands it version 5, as main's one record, which the take-back
+// puts back at 4, owes it. A fresh agent that stores the standing credit as final would say version 5
+// though nobody took it, and be handed nothing. In the second the turn ends in its result, which
+// makes the credit final on both records, and the reviewer is handed nothing of version 5 again, as
+// on main. A fresh agent that copies the tester's record without the standing credit would be
+// handed it.
 func TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		took bool
+		// took is whether the tester's turn confirms the news-only task that tells it version 5;
+		// handsOff whether that turn completes the tester's phase before it ends, and takenBack
+		// whether it then ends in a provider error rather than its result.
+		took, handsOff, takenBack bool
 	}{
 		{name: "the tester took version 5", took: true},
 		{name: "the tester never took version 5"},
+		{name: "a credit of version 5 taken back after the reviewer entered", took: true, handsOff: true, takenBack: true},
+		{name: "a credit of version 5 made final after the reviewer entered", took: true, handsOff: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing})
+			if tc.takenBack {
+				// The provider error's ladder waits on this clock, so the tester's news task is not
+				// sent again while the case runs.
+				r.sup.deps.Clock = &heldClock{}
+			}
 			r.told(pathRoot, record.AudienceHolder, 4)
 			r.told(pathRoot, record.AudienceArchitect, 4)
 			testerToken := mustClaimToken(t, pathRoot, claim.RoleTester)
@@ -130,13 +152,16 @@ func TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask(t *testing.T) {
 			r.dispatchEvent(intake.DispatchArtifactVersion, 5)
 			r.dispatchEvent(intake.DispatchArtifactApproved, 5)
 			r.run(ofKind(record.OutboxKindDesignChanges))
+			var news supervise.Delivery
 			if tc.took {
 				if got := r.run(startOf(pathRoot, claim.RoleTester, true)); len(got) != 1 {
 					t.Fatalf("the tester's news-only starts = %d, want the one the reconcile queued", len(got))
 				}
-				r.delivered(tester)
+				news = r.delivered(tester)
 				r.startTurn(tester)
-				endTurn(r.ctx, t, tester, testerToken)
+				if !tc.handsOff {
+					endTurn(r.ctx, t, tester, testerToken)
+				}
 				r.wantTold("after the tester's turn took version 5", pathRoot, record.AudienceHolder, 5, false)
 			}
 
@@ -144,14 +169,30 @@ func TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask(t *testing.T) {
 			if issue := readIssue(t, r.pool, pathRoot); issue.Phase != phase.Reviewing {
 				t.Fatalf("%s stands in %s after the tester's completion, want reviewing", pathRoot, issue.Phase)
 			}
+			switch {
+			case tc.takenBack:
+				if err := tester.Handle(r.ctx, supervise.StreamTurnEnd{Claim: testerToken}); err != nil {
+					t.Fatalf("end the tester's turn: %v", err)
+				}
+				if err := tester.Handle(r.ctx, supervise.StreamPromptResult{Claim: testerToken, DeliveryID: news.ID, AgentInvoked: true,
+					Error: "overloaded_error", HTTPStatus: 529}); err != nil {
+					t.Fatalf("report the provider error of the tester's turn: %v", err)
+				}
+				if owed := tester.Claim().Pending; owed == nil || !owed.ConfirmedAt.IsZero() {
+					t.Fatalf("the tester holds %+v after the provider error, want its news task with the confirmation taken back", owed)
+				}
+			case tc.handsOff:
+				endTurn(r.ctx, t, tester, testerToken)
+			}
 			if got := r.run(startOf(pathRoot, claim.RoleReviewer, false)); len(got) != 1 {
 				t.Fatalf("the reviewer's start rows = %d, want the one the tester's completion wrote", len(got))
 			}
 			reviewer, _ := r.connect(pathRoot, claim.RoleReviewer)
 			sent := r.delivered(reviewer)
 			items := decodedItems(t, sent.News)
-			if handed := len(items) > 0; handed == tc.took {
-				t.Fatalf("the reviewer's phase task carries %+v, want version 5 handed %t: a fresh agent starts from what the tester took", items, !tc.took)
+			want := !tc.took || tc.takenBack
+			if handed := len(items) > 0; handed != want {
+				t.Fatalf("the reviewer's phase task carries %+v, want version 5 handed %t: a fresh agent starts from what the tester took", items, want)
 			}
 		})
 	}

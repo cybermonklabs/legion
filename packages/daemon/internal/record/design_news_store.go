@@ -37,8 +37,9 @@ func scanTold(row scanner) (DesignTold, error) {
 // took it: what OwedNews weighs the tree's gate against, in one read. It reads the rows through
 // the SQL function design_news_told_in, which counts beside each row's own versions the credit of
 // every confirmed delivery whose turn's result has not yet made it final (the claim store's
-// carried_news), each item and opening of it on the record of the agent it names, and only while
-// the record still holds the run it was rendered in (DeliveryNewsItem.Generation and
+// carried_news), each item and opening of it on the record of the agent it names, and the copy of
+// such a credit a fresh agent's record inherited while that confirmation stands (BaselineTold),
+// only while the record still holds the run it was rendered in (DeliveryNewsItem.Generation and
 // TreeGeneration), so every reader of a told row — OwedNews, the reconcile's settlement and raise,
 // a start and a send — weighs the same answer, and the give-back of a credit needs no write here.
 func (s *Postgres) TreeTold(ctx context.Context, tx pgx.Tx, tree string) ([]DesignTold, error) {
@@ -82,13 +83,21 @@ type ToldAgent struct {
 // record, which then names agent.Session where it named none: an agent that comes back to its task
 // is owed what its own record lacks. An agent is fresh when it has no record, or its record was
 // written for another session (a name NameAgents gives to a new session; a keyed agent whose
-// session was lost), and its record is then written, replaced where it stands, from what the agent
-// of its task's step that ran last before it took (agent.Before, read as TreeTold reads it, its
-// standing credits counted); where its task ran none, or that agent has no record, from the issue's
-// own record (agent "", DesignTold.Agent); and where there is none either, from the approved
-// versions root's gate holds now, as the architect's is. So a name a new session takes never
-// inherits what the old session took, and a fresh agent starts from what the agent before it on its
-// task took, as a new holder of an issue's phase does on the release before.
+// session was lost), and its record is then written, replaced where it stands, from the record of
+// the agent of its task's step that ran last before it (agent.Before); where its task ran none, or
+// that agent has no record, from the issue's own record (agent "", DesignTold.Agent); and where
+// there is none either, from the approved versions root's gate holds now, as the architect's is. So
+// a name a new session takes never inherits what the old session took, and a fresh agent starts
+// from what the agent before it on its task took, as a new holder of an issue's phase does on the
+// release before.
+//
+// The record it starts from is taken as it stands: its versions, the credits it keeps waiting and
+// its opening, as stored, and each credit of a confirmed delivery whose turn has not run that counts
+// on it (TreeTold), copied onto the fresh agent's record and bound to that delivery's confirmation
+// (the store table design_news_inherited). The copy counts while the confirmation stands, is made
+// final with the delivery's credit when its turn's result comes, and ends with it where the
+// confirmation is taken back, so the fresh agent is owed again what the take-back leaves the agent
+// before it owed, and is told nothing twice where the credit becomes final.
 func (s *Postgres) BaselineTold(ctx context.Context, tx pgx.Tx, issue string, audience DesignAudience, agent ToldAgent, root string, at time.Time) error {
 	if audience != AudienceHolder {
 		if _, err := tx.Exec(ctx, `insert into design_news_told (issue, audience, versions, opening_owed, told_at)
@@ -116,8 +125,6 @@ func (s *Postgres) BaselineTold(ctx context.Context, tx pgx.Tx, issue string, au
 		}
 		return nil
 	}
-	// The first of the agent before it, the issue's own record, and the gate's approved versions
-	// that the record holds, as every reader reads it.
 	beforeAgent := agent.Before
 	if beforeAgent == "" && agent.BeforeOf != nil {
 		var err error
@@ -129,30 +136,76 @@ func (s *Postgres) BaselineTold(ctx context.Context, tx pgx.Tx, issue string, au
 	if beforeAgent != agent.Name {
 		before = string(beforeAgent)
 	}
-	if _, err := tx.Exec(ctx, `with told as (
-			select * from design_news_told_in($6::text) t
-			where t.issue = $1::text and t.audience = 'holder'
-		),
-		source as (
-			select told.versions, told.opening_owed, told.opening_seq, 0 as rank from told
-			where told.agent = $4::text and $4::text <> ''
-				and exists (select 1 from design_news_told stored where stored.issue = $1::text and stored.audience = 'holder'
-					and stored.agent = $4::text)
-			union all
-			select told.versions, told.opening_owed, told.opening_seq, 1 from told
-			where told.agent = '' and $2::text <> ''
-			union all
-			select coalesce(jsonb_object_agg(step, approved_version) filter (where approved_version is not null), '{}'::jsonb),
-				false, 0, 2
-			from design_gates where issue = $6::text)
-		insert into design_news_told (issue, audience, agent, session, versions, opening_owed, opening_seq, told_at)
-		select $1::text, 'holder', $2::text, $3::text, source.versions, source.opening_owed, source.opening_seq, $5::timestamptz
-		from source order by source.rank limit 1
+	// The first of the record of the agent before it and the issue's own record that is stored.
+	var source *string
+	switch err := tx.QueryRow(ctx, `select agent from design_news_told where issue = $1::text and audience = 'holder'
+			and ((agent = $2::text and $2::text <> '') or (agent = '' and $3::text <> '')) order by agent = '' limit 1`,
+		issue, before, string(agent.Name)).Scan(&source); {
+	case errors.Is(err, pgx.ErrNoRows):
+	case err != nil:
+		return fmt.Errorf("read the record %s's fresh agent %s starts from: %w", issue, agent.Name, err)
+	}
+	if _, err := tx.Exec(ctx, `delete from design_news_inherited where issue = $1 and audience = 'holder' and agent = $2`,
+		issue, string(agent.Name)); err != nil {
+		return fmt.Errorf("delete what the earlier record of %s's agent %s inherited: %w", issue, agent.Name, err)
+	}
+	if source == nil {
+		if _, err := tx.Exec(ctx, `insert into design_news_told (issue, audience, agent, session, versions, opening_owed, opening_seq, told_at)
+			select $1::text, 'holder', $2::text, $3::text,
+				coalesce(jsonb_object_agg(step, approved_version) filter (where approved_version is not null), '{}'::jsonb),
+				false, 0, $4::timestamptz
+			from design_gates where issue = $5::text
+			on conflict (issue, audience, agent) do update set session = excluded.session, versions = excluded.versions,
+				unreached = '[]'::jsonb, opening_owed = excluded.opening_owed, opening_seq = excluded.opening_seq,
+				told_at = excluded.told_at`,
+			issue, string(agent.Name), agent.Session, at, root); err != nil {
+			return fmt.Errorf("write the record %s's fresh agent %s starts from %s's gate: %w", issue, agent.Name, root, err)
+		}
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `insert into design_news_told (issue, audience, agent, session, versions, unreached, opening_owed,
+			opening_seq, told_at)
+		select issue, audience, $2::text, $3::text, versions, unreached, opening_owed, opening_seq, $4::timestamptz
+		from design_news_told where issue = $1::text and audience = 'holder' and agent = $5::text
 		on conflict (issue, audience, agent) do update set session = excluded.session, versions = excluded.versions,
-			opening_owed = excluded.opening_owed, opening_seq = excluded.opening_seq, told_at = excluded.told_at,
-			unreached = '[]'::jsonb`,
-		issue, string(agent.Name), agent.Session, before, at, root); err != nil {
-		return fmt.Errorf("write the record %s's fresh agent %s starts from: %w", issue, agent.Name, err)
+			unreached = excluded.unreached, opening_owed = excluded.opening_owed, opening_seq = excluded.opening_seq,
+			told_at = excluded.told_at`,
+		issue, string(agent.Name), agent.Session, at, *source); err != nil {
+		return fmt.Errorf("write the record %s's fresh agent %s starts from %q's: %w", issue, agent.Name, *source, err)
+	}
+	// Each item and opening of the issue's holder audience that counts on the source record now, of
+	// a confirmed delivery whose turn has not run or of a copy the source record inherited that still
+	// stands, for the run the issue stands in, grouped by the confirmation it is bound to.
+	if _, err := tx.Exec(ctx, `insert into design_news_inherited (issue, audience, agent, claim_token, confirmed_at, carried)
+		select $1::text, 'holder', $2::text, lent.claim_token, lent.confirmed_at,
+			jsonb_build_object(
+				'items', coalesce(jsonb_agg(lent.said || jsonb_build_object('agent', $2::text)) filter (where lent.kind = 'items'), '[]'::jsonb),
+				'openings', coalesce(jsonb_agg(lent.said || jsonb_build_object('agent', $2::text)) filter (where lent.kind = 'openings'), '[]'::jsonb))
+		from (
+			select delivery.claim_token, delivery.confirmed_at, said.kind, said.value as said
+			from pending_task_deliveries delivery
+			cross join lateral (
+				select 'items' as kind, each.value from jsonb_array_elements(coalesce(delivery.carried_news -> 'items', '[]'::jsonb)) each
+				union all
+				select 'openings', each.value from jsonb_array_elements(coalesce(delivery.carried_news -> 'openings', '[]'::jsonb)) each) said
+			where delivery.confirmed_at is not null and not delivery.carried_ran and delivery.carried_news is not null
+				and said.value ->> 'issue' = $1::text and said.value ->> 'audience' = 'holder'
+				and design_news_recipient($1::text, 'holder', coalesce(said.value ->> 'agent', '')) = $3::text
+			union all
+			select inherited.claim_token, inherited.confirmed_at, said.kind, said.value
+			from design_news_inherited inherited
+			join pending_task_deliveries delivery on delivery.claim_token = inherited.claim_token
+				and delivery.confirmed_at = inherited.confirmed_at and not delivery.carried_ran
+			cross join lateral (
+				select 'items' as kind, each.value from jsonb_array_elements(inherited.carried -> 'items') each
+				union all
+				select 'openings', each.value from jsonb_array_elements(inherited.carried -> 'openings') each) said
+			where inherited.issue = $1::text and inherited.audience = 'holder' and inherited.agent = $3::text) lent
+		where lent.said ->> 'issue' = $1::text and lent.said ->> 'audience' = 'holder'
+			and design_news_current($1::text, (lent.said ->> 'generation')::bigint, (lent.said ->> 'tree_generation')::bigint)
+		group by lent.claim_token, lent.confirmed_at`,
+		issue, string(agent.Name), *source); err != nil {
+		return fmt.Errorf("copy the standing credits of %q's record onto the record of %s's fresh agent %s: %w", *source, issue, agent.Name, err)
 	}
 	return nil
 }

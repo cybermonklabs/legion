@@ -22,18 +22,20 @@ import (
 // pending_task_deliveries.carried_news), written when a prompt is acknowledged, after its
 // working-copy adoption and identity mint went through.
 //
-// That copy, on a confirmed delivery, is the delivery's credit, and it is held nowhere else: the
-// record of what each audience took (design_news_told, 20261119203047_design_news) is read as a
-// function of the told rows and of every credit that stands (the SQL function
-// design_news_told_in), so no write raises or puts back a told version for a confirmation. The
-// write that records the confirmation makes the credit by writing the delivery; the write that
-// takes it back, a second confirmation that replaces its copy, and the retirement of the delivery
-// end it by writing or deleting the delivery, and touch no credit of any other delivery, whatever
-// has been credited since. A write that fails leaves the row, and with it the credit, as the last
-// write that landed left it, which the machine's next write of the same delivery finishes or
-// undoes. Once the turn's result says the turn ran (supervise.Delivery.Ran), the write that records
-// it folds the copy into the told rows (settleDesignNews), so the credit is final and outlives the
-// delivery's row.
+// That copy, on a confirmed delivery, is the delivery's credit, and it is held nowhere else but in
+// the copies a fresh agent's record inherited of it, each bound to its confirmation
+// (design_news_inherited, record.Postgres.BaselineTold): the record of what each audience took
+// (design_news_told, 20261119203047_design_news) is read as a function of the told rows and of
+// every credit that stands (the SQL function design_news_told_in), so no write raises or puts back
+// a told version for a confirmation. The write that records the confirmation makes the credit by
+// writing the delivery; the write that takes it back, a second confirmation that replaces its copy,
+// and the retirement of the delivery end it, and every copy bound to it, by writing or deleting the
+// delivery, and touch no credit of any other delivery, whatever has been credited since. A write
+// that fails leaves the row, and with it the credit, as the last write that landed left it, which
+// the machine's next write of the same delivery finishes or undoes. Once the turn's result says the
+// turn ran (supervise.Delivery.Ran), the write that records it folds the copy, and each copy bound
+// to it, into the told rows (settleDesignNews), so the credit is final and outlives the delivery's
+// row.
 //
 // The confirmation is the machine's, and a turn the agent started by itself confirms a task that
 // carries news only where a prompt of that task was acknowledged (supervise.Delivery.Carried):
@@ -59,16 +61,45 @@ import (
 
 // settleDesignNews folds a delivery's final credit into the told rows: on a write of a confirmed
 // delivery whose turn's result said the turn ran (supervise.Delivery.Ran), what its copy carried
-// (carried, the write's own) is folded (foldDesignNews). Every other write folds nothing, since a
-// standing credit is the delivery's own row and is read from it (design_news_told_in). Folding
-// the same copy again changes nothing, so a final delivery written again — the repair of a write
-// that failed, or any later write of it before its retirement — needs no reading of the row it
-// replaces.
+// (carried, the write's own) is folded (foldDesignNews), and so is each copy of that credit a fresh
+// agent's record inherited, bound to the same confirmation (foldInheritedNews). Every other write
+// folds nothing, since a standing credit is the delivery's own row and is read from it
+// (design_news_told_in), and an inherited copy is read beside it while the confirmation it is bound
+// to stands. Folding the same copy again changes nothing, so a final delivery written again — the
+// repair of a write that failed, or any later write of it before its retirement — needs no reading
+// of the row it replaces.
 func settleDesignNews(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.Delivery, carried []byte) error {
 	if d.ConfirmedAt.IsZero() || !d.Ran || len(carried) == 0 {
 		return nil
 	}
-	return foldDesignNews(ctx, tx, token, d.ID, carried, d.ConfirmedAt)
+	if err := foldDesignNews(ctx, tx, token, d.ID, carried, d.ConfirmedAt); err != nil {
+		return err
+	}
+	return foldInheritedNews(ctx, tx, token, d)
+}
+
+// foldInheritedNews folds each copy a fresh agent's record inherited of the credit of d, a delivery
+// on token whose turn ran, into that record, as foldDesignNews folds the credit itself, and deletes
+// the copies: the credit is final on both records. A copy's record names no session by it, since the
+// turn was another agent's.
+func foldInheritedNews(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.Delivery) error {
+	if _, err := tx.Exec(ctx, `select design_news_folded(credit.issue, credit.audience, credit.agent, '', jsonb_agg(credit.link),
+			$2::timestamptz)
+		from design_news_inherited inherited cross join design_news_credits(inherited.carried) credit
+		where inherited.claim_token = $1 and inherited.confirmed_at = $2::timestamptz
+		group by credit.issue, credit.audience, credit.agent`, string(token), d.ConfirmedAt); err != nil {
+		return fmt.Errorf("fold what the records that inherited the delivery %s on %s took of the approved design: %w", d.ID, token, err)
+	}
+	if _, err := tx.Exec(ctx, `select design_news_opening_told(opened.issue, opened.audience, opened.agent, opened.seq)
+		from design_news_inherited inherited cross join design_news_openings(inherited.carried) opened
+		where inherited.claim_token = $1 and inherited.confirmed_at = $2::timestamptz`, string(token), d.ConfirmedAt); err != nil {
+		return fmt.Errorf("clear the opening the records that inherited the delivery %s on %s took: %w", d.ID, token, err)
+	}
+	if _, err := tx.Exec(ctx, `delete from design_news_inherited where claim_token = $1 and confirmed_at = $2::timestamptz`,
+		string(token), d.ConfirmedAt); err != nil {
+		return fmt.Errorf("delete what the records that inherited the delivery %s on %s took: %w", d.ID, token, err)
+	}
+	return nil
 }
 
 // foldDesignNews folds what carried told into the told rows: the credits of each audience and agent

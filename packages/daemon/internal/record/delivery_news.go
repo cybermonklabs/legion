@@ -63,7 +63,7 @@ type DeliveryNewsItem struct {
 	// record, which an agent with no record of its own reads and raises. A confirmed credit raises
 	// that record and no other (the SQL function design_news_told_in). It is "" for the architect's
 	// item, and an item a delivery of the release before carried names the agent of that delivery's
-	// claim (store migration 20261129005419_design_news_agents).
+	// claim, or "" where that claim is an architect's (store migration 20261129005419_design_news_agents).
 	Agent    claim.Agent `json:"agent,omitempty"`
 	Step     DesignStep  `json:"step"`
 	Artifact string      `json:"artifact"`
