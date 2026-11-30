@@ -492,7 +492,8 @@ func TestRejectSuggestionDeletesTheInsertsText(t *testing.T) {
 // running from the text before into a callout or an ask, which the join would leave empty, and one
 // running from one table into the next, which the browser joins into one table, and one whose
 // removal leaves a task item the renderer cannot write. The subtests run beside each other on one
-// service and database, each on a document of its own.
+// service and database, each on a document of its own on an issue of its own, so no two share the
+// issue's owner lock (lockArtifactOwner).
 func TestRejectSuggestionRefusesARemovalTheDocumentCannotHold(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -500,7 +501,7 @@ func TestRejectSuggestionRefusesARemovalTheDocumentCannotHold(t *testing.T) {
 	drainsToTheGiveUp(t, service)
 	service.settle = time.Hour
 	const callout = ":::callout{#c1 kind=\"note\" title=\"T\"}\nZZ world.\n:::\n"
-	for _, test := range []struct {
+	for index, test := range []struct {
 		name, spec string
 		runs       []string
 		says       string
@@ -516,7 +517,7 @@ func TestRejectSuggestionRefusesARemovalTheDocumentCannotHold(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			artifactID := createDocument(t, database, "# First")
+			artifactID := createIssueDocument(t, database, index+1, "# First")
 			seedServiceText(t, service, artifactID, test.spec)
 			runs := test.runs
 			if runs == nil {
@@ -1655,7 +1656,8 @@ func TestAcceptSuggestionInAFootnoteDefinitionWhoseReferenceIsGone(t *testing.T)
 // An accept changes only the text it writes. Code beside it keeps the line break that ends it and
 // the comment anchored on that break, and code whose ending breaks a mark splits takes an accept
 // over its text, with or without a break of its own. The subtests run beside each other on one
-// service and database, each on a document of its own.
+// service and database, each on a document of its own on an issue of its own, so no two share the
+// issue's owner lock (lockArtifactOwner).
 func TestAcceptSuggestionLeavesCodeItDoesNotWrite(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1674,14 +1676,14 @@ func TestAcceptSuggestionLeavesCodeItDoesNotWrite(t *testing.T) {
 			return tree
 		}
 	}
-	for _, test := range []struct{ name, spec, code, quote, with string }{
+	for index, test := range []struct{ name, spec, code, quote, with string }{
 		{"text beside code in the same list", "- Body.\n- ```\n  c\n  ```\n", "c", "Body.", "Changed."},
 		{"text over code whose ending breaks a mark splits", "Intro.\n\n```\nabc\n```\n", "abc\n", "abc", "xyz"},
 		{"text ending in a break over code a marked break ends", "Intro.\n\n```\nabc\n```\n", "abc", "abc", "xyz\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			artifactID := createDocument(t, database, "# First")
+			artifactID := createIssueDocument(t, database, index+1, "# First")
 			seedServiceText(t, service, artifactID, test.spec)
 			editLiveTree(t, service, artifactID, codeWithMarkedBreak(test.code))
 			spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "session", ID: "s1"}}
