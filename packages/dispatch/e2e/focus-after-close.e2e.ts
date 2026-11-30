@@ -1,3 +1,10 @@
+/**
+ * The real Dispatch server supplies the issues and Inbox threads and takes the writes whose
+ * responses the rows hold while checking where focus goes. INFRA-5612's Verification check
+ * `c-r2` (dispatch://INFRA-5612/artifact/verification-md#b-c-r2) and the deployment rule for
+ * Dispatch page changes require driving each control in Chromium against the real server and
+ * showing the rows fail on a build of the merge-base, not testing against recorded answers.
+ */
 import { inboxThreadRow } from "@legion/contracts";
 
 import { setLiveSessions } from "./agents";
@@ -7,6 +14,7 @@ import { inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
 import { READING_PANE_WIDTH } from "./reading-pane";
+import { settledState } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 
 test.use({ viewport: { height: 900, width: READING_PANE_WIDTH } });
@@ -122,9 +130,11 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
         const rows = inboxList(page).locator("[data-inbox-row]");
         await expect(rows, `${label}: seeded rows are present`).toHaveCount(count);
         const index = position === "previous row" ? 1 : 0;
-        const id = await rows.nth(index).getAttribute("data-inbox-row");
-        if (id !== first && id !== second)
-          throw new Error(`${label}: expected a seeded thread at index ${index}, got ${id}`);
+        const rowAtIndex = rows.nth(index);
+        const id = await settledState(`${label}: seeded thread at index ${index}`, [
+          [first, rowAtIndex.and(inboxRow(page, first))],
+          [second, rowAtIndex.and(inboxRow(page, second))],
+        ]);
         const target =
           count === 1
             ? page.getByRole("region", { name: "Inbox items" })
