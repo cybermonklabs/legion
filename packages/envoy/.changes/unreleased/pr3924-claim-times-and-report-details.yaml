@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The command bar's system prompt says that, for a session that holds a claim on the issue the
+  person asks about, the answer states both when the claim began (the claim's `at`) and when the
+  session was last seen: neither stands in for the other. A report of how the work on an issue
+  stands gives each detail of the session's newest words, in prose outside the link to them: the
+  work it says it is doing, how much of it there is, such as a count of tasks, the order it names,
+  how far it says it got, its next step and what it waits on, never a shorter form that leaves one
+  out.

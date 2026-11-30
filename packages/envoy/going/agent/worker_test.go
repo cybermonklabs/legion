@@ -1598,7 +1598,12 @@ func TestThePromptNamesTheArgumentsOfAMessageAnAnswerAndAQuote(t *testing.T) {
 // find-18, status-02), and a summary of the page issue's thread with no priority or assignee
 // (answer-01): the link rule says what the bar draws of each link - the first link to each issue
 // as its chip, a later link to it and a link to another item with words of its own as those words
-// - and puts every other fact outside the link, with an example of each.
+// - and puts every other fact outside the link, with an example of each. A session that holds a
+// claim on the issue the words ask about is given both its times, when the claim began and when
+// the session was last seen, and never one of them as an example of the other; and a report of
+// how the work stands gives every detail of the session's newest words - its work, how much of it
+// there is, the order it names, how far it got, its next step and what it waits on - never a
+// shorter form in the model's own words.
 func TestThePromptSaysWhatAnAnswerAndAStatusGive(t *testing.T) {
 	for _, said := range []string{
 		`a count of any items - issues, asks, comments, documents, sessions - with the total it is of, such as "21 open issues of 31", and with the items it counts, each linked, where they fit`,
@@ -1619,6 +1624,9 @@ func TestThePromptSaysWhatAnAnswerAndAStatusGive(t *testing.T) {
 		"by its role only where it has no title, and never by its id where the roster gives its title",
 		"A claim gives its holder's title as its actor.origin.session_title: name the holder by it",
 		"an open ask with what it asks, not only whom it waits on",
+		"For a session that holds a claim on the issue the words ask about, state both when the claim began, the claim's at, and when the session was last seen: one never stands in for the other.",
+		"say in prose, outside its link, each detail its words give - the work it says it is doing, how much of it there is, such as a count of tasks, " +
+			"the order it names, how far it says it got, the next step it names and what it waits on - never a shorter form that leaves one out",
 		`Name each holder by its title and say its state, a gone one with its id too, such as "ACME-26 is held by Implementer of ACME-26, session-impl-09, which is gone"`,
 		"read in this run (dispatch_doc_read for a document or a file), not only from the issue that lists it, and the answer links it",
 		"A quote or a summary of words someone wrote - a comment, a thread, a suggestion, a message, an ask's answer - starts with who wrote them, by the login or session title the read gives, in whole clauses",
@@ -1628,6 +1636,11 @@ func TestThePromptSaysWhatAnAnswerAndAStatusGive(t *testing.T) {
 	} {
 		if !strings.Contains(systemPrompt, said) {
 			t.Errorf("the system prompt does not say %q", said)
+		}
+	}
+	for _, either := range []string{"such as when the claim began or when the session was last seen", "say in your own words, outside its link"} {
+		if strings.Contains(systemPrompt, either) {
+			t.Errorf("the system prompt still says %q, which lets an answer give one detail in place of all", either)
 		}
 	}
 }
