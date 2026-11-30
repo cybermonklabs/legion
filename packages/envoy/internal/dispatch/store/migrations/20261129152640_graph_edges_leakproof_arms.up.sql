@@ -45,10 +45,11 @@
 -- security, so the arm answers the rows it answered. A read keyed at the item's end reads the item
 -- by its id and its document by artifacts_pkey: the arm computes the anchor's document id behind
 -- `offset 0` (form F1), so the join compares two uuid columns, which no row security keeps from the
--- key, and the function then answers that document's items, the item among them. Each arm still
--- reads its own table first, so the arm is named by it. CREATE OR REPLACE VIEW replaces a view's
--- options with the ones it states, so it states security_invoker = on again (20261128165639), and
--- graph_edge_links is made with it:
+-- key, and the function then answers that document's items, the item among them. The two
+-- FROM-less lateral selects write `limit all offset 0` because sqruff 0.44.0 cannot parse an OFFSET
+-- without a FROM; the fence is the `offset 0`. Each arm still reads its own table first, so the arm
+-- is named by it. CREATE OR REPLACE VIEW replaces a view's options with the ones it states, so it
+-- states security_invoker = on again (20261128165639), and graph_edge_links is made with it:
 -- each reads its base tables under the row security of whoever reads it. The role migration's
 -- default privileges give dispatch_app select on the new view, as on every relation this login
 -- creates.
@@ -166,13 +167,13 @@ with (security_invoker = on) as
   union all
   select 'ask', k.id::text, 'anchored_to', 'artifact', a.ref_key, k.created_at, null
   from asks k
-  cross join lateral (select coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid) as id offset 0) anchored
+  cross join lateral (select coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid) as id limit all offset 0) anchored
   join (artifacts a cross join lateral public.dispatch_document_anchored_asks(a.id) found)
     on a.id = anchored.id and found.id = k.id
   union all
   select 'comment', c.id::text, 'anchored_to', 'artifact', a.ref_key, c.created_at, null
   from comments c
-  cross join lateral (select (c.anchor->>'artifact_id')::uuid as id offset 0) anchored
+  cross join lateral (select (c.anchor->>'artifact_id')::uuid as id limit all offset 0) anchored
   join (artifacts a cross join lateral public.dispatch_document_anchored_comments(a.id) found)
     on a.id = anchored.id and found.id = c.id
   where c.node_kind is null
