@@ -63,9 +63,10 @@ import { assertPageFits } from "./unclipped";
  * first reading is an assertion of its own on the view, so on a build whose slot draws nothing
  * it fails there and not on its deadline.
  *
- * Rows (1), (2) and (4) read `seedPlanOrder`, whose second write deletes the gone task by its
- * block id; row (5) reads the tree's names (a block chip named by the words of its `text_tree`,
- * and a number label kept with its sentence) as the outline's chip draws them; and row (2)
+ * Rows (1), (2) and (4) read `seedPlanOrder` with a size on each task the order places
+ * (`seedSizedPlanOrder`), whose second write deletes the gone task by its block id; row (5)
+ * reads the tree's names (a block chip named by the words of its `text_tree`, and a number label
+ * kept with its sentence) as the outline's chip draws them; and row (2)
  * reads at 390 px that a card the keys move to stands clear of what stays at the top of the
  * screen, whose height the page publishes for the rows to be placed below
  * (`--issue-identity-height`).
@@ -97,6 +98,16 @@ async function primarySlug(key: string): Promise<string> {
   expect(primary, `${key} carries no primary document`).toBeDefined();
   return primary?.slug ?? "";
 }
+
+/** `seedPlanOrder` with a size of 30 minutes on `T.first`, `T.second`, `T.third` and `T.loose`
+ *  (`PLAN_ORDER_SIZE`), so each of those four has a known end and the chart draws its planned
+ *  bar and the curves that join them (Departure 6 of dispatch://INFRA-5519's plan). */
+function seedSizedPlanOrder(): Promise<PlanOrderSeed> {
+  return seedPlanOrder({ sized: true });
+}
+
+/** How long each sized task of `seedSizedPlanOrder` is, in minutes and in the chart's words. */
+const SIZED = { minutes: 30, words: "30 min" } as const;
 
 /** `seedPlanOrder`'s places by node id: its four steps, the chart's rows (the cycle as
  *  `"cycle"`) and the steps' rows, each in the order the page draws them, which is the order the
@@ -357,18 +368,19 @@ async function expectRetryAfterAFailedFirstRead(page: Page, seeded: WholeIssueSe
 // the page draws, with the line of the tasks that need each other where the page places it
 // (`web/src/features/issue-page/plan-filter/plan-order.ts`): after every step, since none waits
 // on it. Each bar's place is the page's own, worked out from the `needs` the plan document holds.
-// Not read here: each task's size - the plan holds none, so every bar is one unit long and its
-// row says "No size" - a parent's Plan view drawing its children's tasks, and a step's state.
+// Not read here: a parent's Plan view drawing its children's tasks, and a step's state. Each step
+// the order places holds 30 minutes (`seedSizedPlanOrder`), so each draws its planned bar from now
+// or from the end of the step it needs, and its row says "30 min".
 // Read here too: each task is drawn once, and after every task it needs. Beyond the check: the
 // head row's three columns, the box's place, the treeitem's name and the switch's group, a press
 // on the edge of a statement chip, the breakpoints at 760, 761, 1240 and 1241 px and 1000 px, and
 // the words filter, which keeps the whole plan's places.
-// The plan is `seedPlanOrder` (e2e/issue-layout-seed.ts), whose second write deletes the gone
+// The plan is `seedSizedPlanOrder` (e2e/issue-layout-seed.ts), whose second write deletes the gone
 // task by its block id, which leaves the loose task's need pointing at no task the plan holds.
 // SLOW(>=2s): a seeded plan read at seven widths, under both drawings and at a second address.
 test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser }) => {
   test.setTimeout(180_000);
-  await phase(browser, seedPlanOrder, async (page, seeded) => {
+  await phase(browser, seedSizedPlanOrder, async (page, seeded) => {
     const { bars, charted, step, stepped } = await planOrderPlaces(seeded);
     const specSlug = await primarySlug(seeded.key);
     const T = PLAN_ORDER_TASKS;
@@ -399,26 +411,26 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
     // row alone.
     const bar = (id: string) => chart.find((row) => row.kind === "bar" && row.id === id);
 
-    // One bar per step, each drawn once, starting where every task it needs has ended.
+    // One bar per step, each drawn once, starting where every task it needs has ended: no task
+    // has run, so the first and the loose task start now, and each other 30 minutes after the
+    // task it needs.
     const ids = chart.filter((row) => row.kind === "bar").map((row) => row.id);
     expect(ids.length - new Set(ids).size, "a step is drawn more than once").toBe(0);
     expect(
       bars.map((id) => bar(id)?.start),
-      "a bar does not start after the tasks it needs"
-    ).toEqual([0, 1, 2, 0]);
+      "a planned bar does not start, in minutes after now, after the tasks it needs"
+    ).toEqual([0, SIZED.minutes, 2 * SIZED.minutes, 0]);
     for (const [task, needed] of [
       [T.first, T.second],
       [T.second, T.third],
     ] as const) {
-      const mine = bar(step(task))?.bar;
-      const theirs = bar(step(needed))?.bar;
       expect(
-        mine?.left ?? -1,
-        `the bar of ${task} starts before the bar of ${needed}, which it needs, has ended`
-      ).toBeGreaterThanOrEqual((theirs?.left ?? 0) + (theirs?.width ?? 1e6) - 1);
+        bar(step(task))?.planned?.from ?? -1,
+        `the planned bar of ${task} does not start where the planned bar of ${needed}, which it needs, ends`
+      ).toBe(bar(step(needed))?.planned?.to ?? Number.NaN);
     }
-    // Today's model holds no size, so each bar is one unit long and its row says so: a
-    // dashed border in the step's colour around the step's plain tint, which is no hatch.
+    // Each step holds 30 minutes, so each planned bar is as long as the others: a solid border in
+    // the step's colour around the step's plain tint, which is no hatch.
     const layouts = await stepLayouts(page);
     expect(
       layouts.map((layout) => layout.id),
@@ -427,15 +439,15 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
     const widths = layouts.map((layout) => layout.bar.width);
     expect(
       Math.max(...widths) - Math.min(...widths),
-      `the bars are not one unit long each: ${widths}`
+      `the planned bars of four steps of 30 minutes each are not one length: ${widths}`
     ).toBeLessThanOrEqual(1);
     expect(Math.min(...widths), "a bar draws no box").toBeGreaterThan(20);
     for (const layout of layouts) {
       const at = `the bar of ${layout.id}`;
-      expect(layout.bar.borderStyle, `${at} has no dashed border`).toBe("dashed");
+      expect(layout.bar.borderStyle, `${at} has no solid border`).toBe("solid");
       expect(layout.bar.borderColor, `${at}'s border is not the step's colour`).toBe(COLOURS.step);
       expect(layout.bar.backgroundImage, `${at} is drawn with a hatch`).toBe("none");
-      expect(layout.bar.height, `${at} is not 22 px high`).toBeCloseTo(22, 0);
+      expect(layout.bar.height, `${at} is not 16 px high`).toBeCloseTo(16, 0);
       expect(
         layout.row.height,
         `the row of ${layout.id} is under 54 px high`
@@ -443,13 +455,13 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
     }
     expect(
       bars.map((id) => bar(id)?.size),
-      "a bar whose task holds no size does not say so"
-    ).toEqual(bars.map(() => PLAN_WORDS.no_estimate));
+      "a bar whose task holds 30 minutes does not say so"
+    ).toEqual(bars.map(() => SIZED.words));
     await expect(
       issuePage(page).getByRole("treeitem", {
-        name: new RegExp(`^Task ${T.third}.*${PLAN_WORDS.no_estimate}`),
+        name: new RegExp(`^Task ${T.third}.*${SIZED.words}`),
       }),
-      `the row of ${T.third} is not named by its first line, then "No size"`
+      `the row of ${T.third} is not named by its first line, then "${SIZED.words}"`
     ).toHaveCount(1);
 
     // Each step shows what it needs and the statements it serves, each statement a link to it;
@@ -465,15 +477,13 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
           [...line.children].map((part) => (part.textContent ?? "").replace(/\s+/g, " ").trim())
         );
     expect(await facts(T.first), `${T.first} does not name ${T.second} after "needs"`).toEqual([
-      PLAN_WORDS.no_estimate,
+      SIZED.words,
       `· ${PLAN_WORDS.needs}`,
       expect.stringMatching(new RegExp(`^Task ${T.second}\\b`)),
     ]);
     expect(bar(step(T.third))?.needs, `${T.third} names a step it does not need`).toEqual([]);
     expect(bar(step(T.loose))?.needs, `${T.loose} names a step the plan does not hold`).toEqual([]);
-    expect(await facts(T.loose), `${T.loose} names a task after "needs"`).toEqual([
-      PLAN_WORDS.no_estimate,
-    ]);
+    expect(await facts(T.loose), `${T.loose} names a task after "needs"`).toEqual([SIZED.words]);
     // A statement chip's name comes with the batched names read, as the words of the treeitem's
     // name read above do, and the chart draws no chip that has no name yet: so the statements
     // are read again until they hold.
@@ -550,7 +560,7 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       Math.abs((head?.serves ?? 0) - (head?.servesColumn ?? 1e6)),
       '"Serves" does not stand over the column of the statements'
     ).toBeLessThanOrEqual(1);
-    expect(head?.axis.length ?? 0, "the head row draws no axis").toBeGreaterThan(0);
+    expect(head?.ticks.length ?? 0, "the head row draws no tick of the axis").toBeGreaterThan(0);
     expect(
       (head?.axis ?? []).filter(
         (line) =>
@@ -692,12 +702,13 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       .toEqual(charted);
     expect(
       (await planChartRows(page)).filter((row) => row.kind === "bar").map((row) => row.size),
-      "a bar does not say it holds no size at 390 px"
-    ).toEqual(bars.map(() => PLAN_WORDS.no_estimate));
+      "a bar does not say it holds 30 minutes at 390 px"
+    ).toEqual(bars.map(() => SIZED.words));
     await assertPageFits(page);
 
     // The words filter chooses which places are drawn, and every place is the whole plan's:
-    // `T.first` alone, its bar where it stands on the whole plan, naming the task it needs.
+    // `T.first` alone, its planned bar where it stands on the whole plan, an hour after now, after
+    // the two steps before it, naming the task it needs.
     await page.setViewportSize(DESKTOP);
     await gotoIssue(page, planPath(seeded.key, "?q=Task%20t1"));
     await expect
@@ -710,7 +721,7 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
           })),
         { message: `?q=Task t1 does not draw ${T.first} alone, where the whole plan puts it` }
       )
-      .toEqual([{ id: step(T.first), needs: [step(T.second)], start: 2 }]);
+      .toEqual([{ id: step(T.first), needs: [step(T.second)], start: 2 * SIZED.minutes }]);
   });
 });
 
@@ -719,13 +730,13 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
 // a cycle puts the focus on the cycle's row, one naming a node the view draws no row for lands on
 // it in the outline, Escape gives a row back from its link, and a press of the switch under an
 // address leaves the focus on the button pressed.
-// The plan is `seedPlanOrder`, as row (1) reads it. At 390 by 664 px, after End and after Home,
+// The plan is `seedSizedPlanOrder`, as row (1) reads it. At 390 by 664 px, after End and after Home,
 // the focused card stands on screen, clear of what stays at the top, whose height the page
 // publishes (`--issue-identity-height`).
 // SLOW(>=2s): a seeded plan walked by the keyboard at two widths and at five addresses.
 test("the Plan view's chart is reached in order with the keyboard @phone", async ({ browser }) => {
   test.setTimeout(180_000);
-  await phase(browser, seedPlanOrder, async (page, seeded) => {
+  await phase(browser, seedSizedPlanOrder, async (page, seeded) => {
     const { charted, step, stepped } = await planOrderPlaces(seeded);
     const specSlug = await primarySlug(seeded.key);
     const T = PLAN_ORDER_TASKS;
@@ -1201,16 +1212,16 @@ test("the Plan view's steps are drawn as every row of the outline @phone", async
 });
 
 // c-rows (4): at 760 px and below the chart is one card for each step, in the same order, with
-// no head row and no curve, and the page does not scroll sideways from 320 px. "No size" is read
-// on the card's line under the track, with the needs and the statements: `T.third`'s line wraps,
-// so it is not the card's last line of text.
-// The plan is `seedPlanOrder`, as row (1) reads it.
+// no head row and no curve, and the page does not scroll sideways from 320 px. The estimate's
+// words are read on the card's line under the track, with the needs and the statements:
+// `T.third`'s line wraps, so it is not the card's last line of text.
+// The plan is `seedSizedPlanOrder`, as row (1) reads it.
 // SLOW(>=2s): a seeded plan read at two phone widths, with a key pressed between.
 test("on a phone the Plan chart is one card for each step @phone @phone-only", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
-  await phase(browser, seedPlanOrder, async (page, seeded) => {
+  await phase(browser, seedSizedPlanOrder, async (page, seeded) => {
     const { bars, charted, step } = await planOrderPlaces(seeded);
     const T = PLAN_ORDER_TASKS;
     await page.setViewportSize(PHONE_K);
@@ -1242,20 +1253,21 @@ test("on a phone the Plan chart is one card for each step @phone @phone-only", a
       expect(card.row.borderLeftColor, `${at}'s left edge is not the step's colour`).toBe(
         COLOURS.step
       );
-      expect(card.track.height, `${at}'s track is not 10 px high`).toBeCloseTo(10, 0);
+      expect(card.track.height, `${at}'s track is not 28 px high`).toBeCloseTo(28, 0);
       expect(
-        card.bar.left >= card.track.left - 0.5 &&
+        card.bar.width > 0 &&
+          card.bar.left >= card.track.left - 0.5 &&
           card.bar.right <= card.track.right + 0.5 &&
           card.bar.top >= card.track.top - 0.5 &&
           card.bar.bottom <= card.track.bottom + 0.5,
-        `${at}'s track does not hold its bar`
+        `${at}'s track does not hold its planned bar`
       ).toBe(true);
-      expect(card.line.noSize, `${at} does not say "No size"`).not.toBeNull();
+      expect(card.line.estimate, `${at} does not say its estimate`).not.toBeNull();
       expect(
-        [card.line.noSize ?? -1, ...card.line.needs, ...card.line.serves].filter(
+        [card.line.estimate ?? -1, ...card.line.needs, ...card.line.serves].filter(
           (top) => top < card.track.bottom
         ),
-        `${at} draws "No size", a need or a statement above the bottom of its track`
+        `${at} draws its estimate, a need or a statement above the bottom of its track`
       ).toEqual([]);
     }
 

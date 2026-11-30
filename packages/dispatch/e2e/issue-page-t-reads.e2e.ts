@@ -215,10 +215,13 @@ test("the first load reads the tree once and a filter its view once", async ({ b
       ).toBe(withLoad ? 0 : 1);
       expect(blocksReads(pressed), `${name} sends no blocks read`).toEqual([]);
       if (late) {
+        // The first press of Plan mounts the view, which reads the issue's steps once, as nothing
+        // holds that read yet (Reading 14 and Departure 9 of dispatch://INFRA-5519's plan). The
+        // seed's plan needs no issue, so the press reads none.
         expect(
           besideViewRead(pressed, seeded.key, filter),
-          "a view pressed after 31 s sends no read"
-        ).toEqual([]);
+          "a view pressed after 31 s sends no read but its view's and its one steps read"
+        ).toEqual([`GET /api/v1/issues/${seeded.key}/steps`]);
       }
       await releaseFilter(page, filter);
       if (late) await pastStaleTime(page, traffic, live);

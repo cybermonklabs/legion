@@ -392,18 +392,30 @@ export const PLAN_ORDER_TASKS = {
   third: "t3",
 } as const;
 
+/** The size `planOrderDocument` writes on each task the order places, where it is asked to. */
+const PLAN_ORDER_SIZE = "30m";
+
 /** A plan whose tasks are written in an order their `needs` refuse: `t1` needs `t2` and `t2`
  *  needs `t3`, so the page draws `t3`, `t2`, `t1`; `t3` serves two statements, and is one task;
  *  `t4` and `t5` need each other; `t6` needs `t9`, which `seedPlanOrder` then removes, leaving
  *  a `needs` the plan does not hold - the one way such a pointer is made, since a write that
  *  introduces one is refused and a write that keeps one unchanged is not
- *  (`packages/envoy/internal/dispatch/pmdoc/pointers.go`). */
-export function planOrderDocument(issueKey: string, holdsGone: boolean): string {
+ *  (`packages/envoy/internal/dispatch/pmdoc/pointers.go`). With `sized`, `t1`, `t2`, `t3` and `t6`
+ *  each hold a size of `PLAN_ORDER_SIZE`, so each has a known end and the chart draws its planned
+ *  bar and the arrows between them (Departure 6 of dispatch://INFRA-5519's plan); without it no
+ *  task holds a size. */
+export function planOrderDocument(
+  issueKey: string,
+  holdsGone: boolean,
+  { sized = false }: { readonly sized?: boolean } = {}
+): string {
   const task = (id: string) => `dispatch://${issueKey}/artifact/plan-md#b-${id}`;
   const T = PLAN_ORDER_TASKS;
+  const sizedTasks: readonly string[] = sized ? [T.first, T.second, T.third, T.loose] : [];
   const block = (id: string, serves: string, needs?: string, alsoServes?: string) =>
     `:::plan_task{#${id} serves="${specBlockRef(issueKey, serves)}` +
     `${alsoServes === undefined ? "" : ` ${specBlockRef(issueKey, alsoServes)}`}"` +
+    `${sizedTasks.includes(id) ? ` size="${PLAN_ORDER_SIZE}"` : ""}` +
     `${needs === undefined ? "" : ` needs="${task(needs)}"`}}\n` +
     `Task ${id} of the redesign is one step of the build.\n:::`;
   const blocks = [

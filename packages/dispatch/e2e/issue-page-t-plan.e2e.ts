@@ -31,16 +31,18 @@ import { expect, test } from "./test";
 
 /**
  * The Plan view's row of sizes and of the tasks of the issues under an issue: on the seeded
- * issue's `/plan` (`seedPlanSizes`), each step draws its size in words and its bar as long as its
- * size on one scale, a task with no size draws one line of the axis long, dashed, and says "No
- * size", and the plan holds the tasks of the issue under it after the issue's own, each in the
- * order the Plan view's read answers (`plan.position`), which the page draws
- * (`plan-filter/plan-order.ts`), and marked with that issue's key, a link to it.
+ * issue's `/plan` (`seedPlanSizes`), each step draws its size in words, a step of the issue's
+ * own that holds a size draws its planned bar as long as its size on the chart's one time axis,
+ * a task with no size draws no planned bar and says "No estimate", and the plan holds the tasks
+ * of the issue under it after the issue's own, each in the order the Plan view's read answers
+ * (`plan.position`), which the page draws (`plan-filter/plan-order.ts`), marked with that
+ * issue's key, a link to it, and drawing no planned bar, since the page does not know when
+ * another issue's task starts: its track names its issue (dispatch://INFRA-5519 R6).
  * On the issue under it, its own `/plan` draws its tasks in the same order and with no mark. On
  * the second seeded issue's `/plan`, the tasks `t1` of the two issues under it, which share that
  * block id, are two rows, each with its own issue's words and marked with that issue's key. The
- * chart and the steps are read through the marks `plan-filter/PlanFilterBody.tsx` carries, as
- * `e2e/issue-page-k.ts` names them.
+ * chart and the steps are read through the marks `plan-filter/GanttChart.tsx` and
+ * `plan-filter/PlanFilterBody.tsx` carry, as `e2e/issue-page-k.ts` names them.
  */
 
 /** A link to an issue's page a row draws, by the key it reads and the address it goes to. */
@@ -54,18 +56,26 @@ function keyLinkOf(key: string): readonly KeyLink[] {
   return [{ href: buildIssuePath({ key, kind: "issue" }), key }];
 }
 
-/** One step of the chart as the row reads it: its bar's left edge, width and border, how far
- *  apart two lines of the axis stand in its own track (0 where the track draws no axis, at 760
- *  px and below), the issue keys it links, the tasks it names after "needs" by their words, the
- *  statements it serves and its size in words. */
+/** One step of the chart as the row reads it: its planned bar's left edge and width and the
+ *  instants it runs between (`data-from`, `data-to`), or null where it draws none; why it draws
+ *  none (`data-plan-reason`) and what its track says then; the issue keys its facts link and the
+ *  ones its track links; the tasks it names after "needs" by their words; the statements it
+ *  serves; and its estimate in words. */
 interface ChartStep {
-  readonly axisStep: number;
-  readonly bar: { readonly borderStyle: string; readonly left: number; readonly width: number };
+  readonly bar: {
+    readonly from: number;
+    readonly left: number;
+    readonly to: number;
+    readonly width: number;
+  } | null;
   readonly id: string;
   readonly keys: readonly KeyLink[];
   readonly needs: readonly { readonly id: string; readonly words: string }[];
+  readonly reason: string | null;
+  readonly says: string;
   readonly serves: readonly string[];
   readonly size: string;
+  readonly trackKeys: readonly KeyLink[];
 }
 
 /** Every step of the chart, in the order it is drawn. */
@@ -73,30 +83,42 @@ function chartSteps(page: Page): Promise<ChartStep[]> {
   return page.evaluate((selector) => {
     const text = (element: Element | null) =>
       (element?.textContent ?? "").replace(/\s+/g, " ").trim();
+    const links = (within: Element | null) =>
+      [...(within?.querySelectorAll("a[data-child-key]") ?? [])].map((link) => ({
+        href: link.getAttribute("href") ?? "",
+        key: text(link),
+      }));
     return [...document.querySelectorAll(selector)].map((row) => {
       const bar = row.querySelector("[data-plan-bar]");
       const box = bar?.getBoundingClientRect();
-      const lines = [...row.querySelectorAll("[data-plan-axis] > i")].map(
-        (line) => line.getBoundingClientRect().left
+      const facts = row.querySelector("[data-plan-facts]");
+      const track = row.querySelector("[data-plan-track]");
+      // The estimate's words are the first part of the facts that is no issue's key and no
+      // separator: a task of another issue names its issue before them.
+      const estimate = [...(facts?.children ?? [])].find(
+        (part) => !part.matches("a[data-child-key]") && text(part) !== "·"
       );
       return {
-        axisStep: lines.length < 2 ? 0 : (lines[1] ?? 0) - (lines[0] ?? 0),
-        bar: {
-          borderStyle: bar === null ? "" : getComputedStyle(bar).borderTopStyle,
-          left: box?.left ?? 0,
-          width: box?.width ?? 0,
-        },
+        bar:
+          bar === null || box === undefined
+            ? null
+            : {
+                from: Date.parse(bar.getAttribute("data-from") ?? ""),
+                left: box.left,
+                to: Date.parse(bar.getAttribute("data-to") ?? ""),
+                width: box.width,
+              },
         id: row.getAttribute("data-node-id") ?? "",
-        keys: [...row.querySelectorAll("a[data-child-key]")].map((link) => ({
-          href: link.getAttribute("href") ?? "",
-          key: text(link),
-        })),
+        keys: links(facts),
         needs: [...row.querySelectorAll("[data-plan-need]")].map((need) => ({
           id: need.getAttribute("data-plan-need") ?? "",
           words: text(need),
         })),
+        reason: row.getAttribute("data-plan-reason"),
+        says: text(track),
         serves: [...row.querySelectorAll("[data-plan-serve]")].map(text),
-        size: text(row.querySelector("[data-plan-size], [data-plan-no-size]")),
+        size: text(estimate ?? null),
+        trackKeys: links(track),
       };
     });
   }, CHART_ROWS);
@@ -104,13 +126,13 @@ function chartSteps(page: Page): Promise<ChartStep[]> {
 
 /** One step under Steps as the row reads it: the facts its body draws whose label is one of the
  *  labels asked, each as its label and its value, the issue keys it links, the names of its
- *  `needs` chips, and how many times its words say "No size". */
+ *  `needs` chips, and how many times its words say "No estimate". */
 interface StepRow {
   readonly facts: readonly (readonly string[])[];
   readonly id: string;
   readonly keys: readonly KeyLink[];
   readonly needs: readonly string[];
-  readonly noSize: number;
+  readonly noEstimate: number;
 }
 
 /** The fact labels a step's size and its issue are drawn under. */
@@ -119,7 +141,7 @@ const STEP_FACT_LABELS = { issue: nodeFactLabel("issue"), size: nodeFactLabel("s
 /** Every step under Steps, in the order it is drawn. */
 function stepRows(page: Page): Promise<StepRow[]> {
   return page.evaluate(
-    ({ labels, needsLabel, noSize, selector }) => {
+    ({ labels, needsLabel, noEstimate, selector }) => {
       const text = (element: Element | null) =>
         (element?.textContent ?? "").replace(/\s+/g, " ").trim();
       return [...document.querySelectorAll(selector)].map((row) => ({
@@ -136,13 +158,13 @@ function stepRows(page: Page): Promise<StepRow[]> {
             ? [text(chip.querySelector("[data-chip-name]"))]
             : []
         ),
-        noSize: (row.textContent ?? "").split(noSize).length - 1,
+        noEstimate: (row.textContent ?? "").split(noEstimate).length - 1,
       }));
     },
     {
       labels: [STEP_FACT_LABELS.issue, STEP_FACT_LABELS.size],
       needsLabel: BLOCK_ATTRIBUTE_LABELS.needs,
-      noSize: PLAN_WORDS.no_estimate,
+      noEstimate: PLAN_WORDS.no_estimate,
       selector: STEP_ROWS,
     }
   );
@@ -153,7 +175,9 @@ const CHART_ROWS = "[data-issue-page] [data-plan-chart] [data-plan-bar-row]";
 const STEP_ROWS = '[data-issue-page] [data-plan-body] [data-node-row][data-node-type="plan_task"]';
 
 /** One task row, of the chart or of Steps, as the row reads it: its node's id, the issue keys it
- *  links and its words. */
+ *  links and its words. A chart row's track also names the issue of a task of another issue,
+ *  whose start is not known (`data-plan-reason="start-unknown"`); that is no key the row is
+ *  marked with, so the keys are read outside the track. */
 interface TaskRow {
   readonly id: string;
   readonly keys: readonly KeyLink[];
@@ -167,10 +191,12 @@ function taskRows(page: Page, rows: string): Promise<TaskRow[]> {
       (element?.textContent ?? "").replace(/\s+/g, " ").trim();
     return [...document.querySelectorAll(selector)].map((row) => ({
       id: row.getAttribute("data-node-id") ?? "",
-      keys: [...row.querySelectorAll("a[data-child-key]")].map((link) => ({
-        href: link.getAttribute("href") ?? "",
-        key: text(link),
-      })),
+      keys: [...row.querySelectorAll("a[data-child-key]")]
+        .filter((link) => link.closest("[data-plan-track]") === null)
+        .map((link) => ({
+          href: link.getAttribute("href") ?? "",
+          key: text(link),
+        })),
       words: text(row.querySelector("[data-node-words], [data-node-first-line]")),
     }));
   }, rows);
@@ -318,32 +344,37 @@ test("Plan draws each task's size, and a parent's plan holds the steps of the is
         .toEqual([[W.statements[1]], [W.statements[0]], [W.statements[2]]]);
       const chart = await chartSteps(page);
       const step = (id: string) => chart.find((one) => one.id === id);
+      // a and b, the issue's own steps that hold a size and need nothing, each plan from now, as
+      // long as its size; c holds no size, and the child's two are another issue's tasks, whose
+      // start the page does not know, so neither draws a planned bar (dispatch://INFRA-5519 R2).
       const sized = [
         { id: a, minutes: PLAN_SIZES.a.minutes },
         { id: b, minutes: PLAN_SIZES.b.minutes },
-        { id: xa, minutes: PLAN_SIZES.childFirst.minutes },
-        { id: xb, minutes: PLAN_SIZES.childSecond.minutes },
-      ].map((one) => ({ ...one, width: step(one.id)?.bar.width ?? 0 }));
+      ].map((one) => ({ ...one, bar: step(one.id)?.bar ?? null }));
       const widths = sized
-        .map(({ id, minutes, width }) => `${id} ${minutes} min ${width.toFixed(1)} px`)
+        .map(({ bar, id, minutes }) => `${id} ${minutes} min ${bar?.width.toFixed(1) ?? "no"} px`)
         .join(", ");
-      console.log(`PLAN-SIZES [${project}] the bars ${where}: ${widths}`);
+      console.log(`PLAN-SIZES [${project}] the planned bars ${where}: ${widths}`);
+      expect(
+        sized.map(({ bar }) => (bar === null ? null : (bar.to - bar.from) / 60_000)),
+        `the planned bars of a and b ${where} do not run as many minutes as their sizes: ${widths}`
+      ).toEqual([PLAN_SIZES.a.minutes, PLAN_SIZES.b.minutes]);
       const perMinute =
-        sized.reduce((sum, one) => sum + one.width, 0) /
+        sized.reduce((sum, one) => sum + (one.bar?.width ?? 0), 0) /
         sized.reduce((sum, one) => sum + one.minutes, 0);
       expect(
         sized
-          .filter(({ minutes, width }) => Math.abs(width - minutes * perMinute) > PX)
+          .filter(({ bar, minutes }) => Math.abs((bar?.width ?? 0) - minutes * perMinute) > PX)
           .map(({ id }) => id),
-        `the bars ${where} are not as long as their sizes on one scale, 45 : 90 : 120 : 30: ${widths}`
+        `the planned bars ${where} are not as long as their sizes on one scale, 45 : 90: ${widths}`
       ).toEqual([]);
       expect(
-        PLAN_SIZES.childSecond.minutes * perMinute,
-        `the shortest sized bar ${where} draws no box: ${widths}`
+        PLAN_SIZES.a.minutes * perMinute,
+        `the shorter planned bar ${where} draws no box: ${widths}`
       ).toBeGreaterThan(10);
       expect(
         order.map((id) => step(id)?.size),
-        `a step ${where} does not draw its size in words, or "No size" where it holds none`
+        `a step ${where} does not draw its size in words, or "No estimate" where it holds none`
       ).toEqual([
         SIZE_WORDS.b,
         SIZE_WORDS.a,
@@ -352,39 +383,31 @@ test("Plan draws each task's size, and a parent's plan holds the steps of the is
         SIZE_WORDS.childSecond,
       ]);
       expect(
-        order.map((id) => step(id)?.bar.borderStyle),
-        `the bar ${where} of c, which holds no size, is not the one dashed`
-      ).toEqual(["solid", "solid", "dashed", "solid", "solid"]);
-      // The axis is drawn from 761 px up alone, so the bar of no size is read against it there.
-      if (size.width > 760) {
-        expect(step(c)?.axisStep ?? 0, `c's track draws no axis ${where}`).toBeGreaterThan(10);
-        expect(
-          Math.abs((step(c)?.bar.width ?? 0) - (step(c)?.axisStep ?? 0)),
-          `c's bar ${where} is not one line of the axis long: ${step(c)?.bar.width} px, the axis's ` +
-            `lines ${step(c)?.axisStep} px apart`
-        ).toBeLessThanOrEqual(PX);
-      }
-      // A bar starts where the bars it needs end, and one that needs nothing at the chart's start.
-      for (const [mine, needed] of [
-        [c, a],
-        [xb, xa],
-      ] as const) {
-        expect(
-          Math.abs(
-            (step(mine)?.bar.left ?? Number.NaN) -
-              (step(needed)?.bar.left ?? 0) -
-              (step(needed)?.bar.width ?? 0)
-          ),
-          `the bar of ${mine} ${where} does not start where the bar of ${needed}, which it needs, ends`
-        ).toBeLessThanOrEqual(PX);
-      }
+        order.map((id) => (step(id)?.bar ?? null) !== null),
+        `${where} a step other than a and b draws a planned bar, or one of them draws none`
+      ).toEqual([true, true, false, false, false]);
+      // A step that draws no planned bar says why in its track: c holds no size, and each of the
+      // child's two names its issue, a link to it (Reading 9 of INFRA-5519's plan).
       expect(
-        Math.max(
-          ...[a, xa].map((id) =>
-            Math.abs((step(id)?.bar.left ?? Number.NaN) - (step(b)?.bar.left ?? 0))
-          )
-        ),
-        `a bar ${where} that needs nothing does not start where b's, which needs nothing, starts`
+        order.map((id) => step(id)?.reason ?? null),
+        `${where} c does not say it holds no estimate, or a task of the child that its start is not known`
+      ).toEqual([null, null, "no-estimate", "start-unknown", "start-unknown"]);
+      expect(
+        order.map((id) => step(id)?.says),
+        `${where} c's track does not say "No estimate", or a track of the child's two does not name the child`
+      ).toEqual(["", "", PLAN_WORDS.no_estimate, seeded.child, seeded.child]);
+      expect(
+        order.map((id) => step(id)?.trackKeys),
+        `${where} the track of a task of the child does not link the child's key`
+      ).toEqual([[], [], [], childKey, childKey]);
+      // Two steps that need nothing both plan from now, so their planned bars start together.
+      expect(
+        step(a)?.bar?.from ?? Number.NaN,
+        `a's planned bar ${where} does not start where b's, which needs nothing either, starts`
+      ).toBe(step(b)?.bar?.from ?? Number.NaN);
+      expect(
+        Math.abs((step(a)?.bar?.left ?? Number.NaN) - (step(b)?.bar?.left ?? 0)),
+        `a's planned bar ${where} is not drawn where b's starts`
       ).toBeLessThanOrEqual(PX);
       expect(
         order.map((id) => step(id)?.keys),
@@ -431,8 +454,8 @@ test("Plan draws each task's size, and a parent's plan holds the steps of the is
         ],
       ]);
       expect(
-        steps.slice(0, 3).reduce((sum, row) => sum + row.noSize, 0),
-        `"No size" is not drawn once among the issue's own steps ${where}`
+        steps.slice(0, 3).reduce((sum, row) => sum + row.noEstimate, 0),
+        `"No estimate" is not drawn once among the issue's own steps ${where}`
       ).toBe(1);
       expect(
         steps.map((row) => row.keys),

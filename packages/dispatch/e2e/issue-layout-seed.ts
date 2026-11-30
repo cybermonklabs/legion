@@ -862,8 +862,12 @@ export interface PlanOrderSeed {
 
 /** The plan c-plan-order reads: tasks written in an order their `needs` refuse, two tasks that
  *  need each other, and a task whose `needs` names a task the plan no longer holds. The second
- *  write is what leaves that pointer dangling, and it changes no pointer of its own. */
-export async function seedPlanOrder(): Promise<PlanOrderSeed> {
+ *  write is what leaves that pointer dangling, and it changes no pointer of its own. With `sized`,
+ *  the tasks the order places each hold a size (`planOrderDocument`), which the Plan view's rows
+ *  of `e2e/issue-page-k.e2e.ts` read; `e2e/issue-page-t.ts` seeds it with none. */
+export async function seedPlanOrder(
+  options: { readonly sized?: boolean } = {}
+): Promise<PlanOrderSeed> {
   await createProject({ key: PROJECT, name: "Issue layout" });
   const issue = await createIssue({
     force: true,
@@ -872,7 +876,7 @@ export async function seedPlanOrder(): Promise<PlanOrderSeed> {
     title: "The plan is drawn as ordered steps",
   });
   const plan = await createIssueArtifact(issue.key, {
-    content: planOrderDocument(issue.key, true),
+    content: planOrderDocument(issue.key, true, options),
     name: "plan.md",
   });
   // The server matches a quote against the block's text as it renders it, not the directive's
