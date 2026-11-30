@@ -74,6 +74,10 @@ type windowTestGitHub struct {
 	restPulls     int  // REST reads of a pull request
 	queueReads    int  // reads of the merge queue
 	queueRefused  bool // GitHub refuses every read of the merge queue
+	// queueRateLimited answers every read of the merge queue with GitHub's spent GraphQL budget.
+	queueRateLimited bool
+	// restRateLimited answers every REST read of a pull request with GitHub's spent REST budget.
+	restRateLimited bool
 	// endlessReviews answers every further page of a pull request's reviews with one more page.
 	endlessReviews bool
 	reviewPages    int
@@ -136,6 +140,12 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		data := map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}
 		var errs []any
 		switch {
+		case strings.Contains(body.Query, "mergeQueue") && state.queueRateLimited:
+			state.queueReads++
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+			mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "RATE_LIMITED", "message": "API rate limit exceeded for installation"}}})
+			return
 		case strings.Contains(body.Query, "mergeQueue") && state.queueRefused:
 			state.queueReads++
 			mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "INTERNAL", "message": "Something went wrong while executing your query."}}})
@@ -207,6 +217,13 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		state.mu.Lock()
 		defer state.mu.Unlock()
 		state.restPulls++
+		if state.restRateLimited {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("Retry-After", "60")
+			w.WriteHeader(http.StatusForbidden)
+			mustEncode(t, w, map[string]any{"message": "API rate limit exceeded"})
+			return
+		}
 		number, _ := strconv.Atoi(req.PathValue("number"))
 		pull, ok := state.rest[number]
 		if !ok {

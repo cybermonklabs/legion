@@ -183,6 +183,32 @@ func TestPeriodServedBoundsItsRead(t *testing.T) {
 	}
 }
 
+// PeriodServed reads the record Exclusive writes on PostgreSQL: a pass at due D serves D's period
+// and leaves the next period unserved. Negative control: a read of another record, or a period
+// boundary computed from the wrong due, answers the wrong value for one row.
+func TestPeriodServedReadsThePeriodExclusiveRecorded(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	leases := leasesOf(t, database)
+	const name, period = "period-served-record", time.Hour
+	if !duty.Exclusive(t.Context(), nil, leases, name, tickDue, period, func(context.Context) {}) {
+		t.Fatal("Exclusive served no period")
+	}
+	for _, row := range []struct {
+		name string
+		due  time.Time
+		want bool
+	}{
+		{"the period Exclusive recorded", tickDue, true},
+		{"the next period", tickDue.Add(period), false},
+	} {
+		served, err := duty.PeriodServed(t.Context(), database.Pool, name, row.due, period)
+		if err != nil || served != row.want {
+			t.Fatalf("PeriodServed for %s = %t, %v; want %t", row.name, served, err, row.want)
+		}
+	}
+}
+
 // deadlineReader is a duty.LeaseReader that keeps the deadline of the context its read ran under
 // and answers that no pass served the period.
 type deadlineReader struct {
