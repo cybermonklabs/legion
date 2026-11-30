@@ -58,6 +58,7 @@ func TestStopWaitsForARereadRunAfterItsAnswer(t *testing.T) {
 	testwait.Receive(t, "the reread run after the 202 to reach the store", entered)
 
 	shutdownReturned, stopped := make(chan struct{}), make(chan struct{})
+	waitEntered := make(chan struct{})
 	go func() {
 		defer close(stopped)
 		stop(t.Context(), brokerStop{
@@ -69,21 +70,33 @@ func TestStopWaitsForARereadRunAfterItsAnswer(t *testing.T) {
 				close(shutdownReturned)
 				return err
 			},
-			WaitDetached: detached.Wait,
-			EndServing:   func() { ran.record(theServingEnded) },
-			CloseStore:   func() { ran.record(theStoreClosed) },
-			Log:          orderingLog(),
+			WaitDetached: func(ctx context.Context) error {
+				close(waitEntered)
+				return detached.Wait(ctx)
+			},
+			EndServing: func() { ran.record(theServingEnded) },
+			CloseStore: func() { ran.record(theStoreClosed) },
+			Log:        orderingLog(),
 		})
 	}()
 	testwait.Receive(t, "the stop's shutdown of the API port to return", shutdownReturned)
-	// One-sided: a stop that does not wait for the held reread has nothing left to do once its
-	// shutdown returns, and returns at once; a stop that waits cannot return here however long
-	// this is, since the store answers only once it is released below.
-	select {
-	case <-stopped:
-		t.Fatalf("the stop ran %s and returned with the reread still held in the store; want it to wait for that reread and its notice to the other pods", &ran)
-	case <-time.After(2 * time.Second):
-	}
+	// The stop's wait for the held reread begins at its call of WaitDetached, which the test sees
+	// rather than holding a span of its own: a stop that does not wait has nothing left to do
+	// once its shutdown returns, and returns at once, before any such call. The order check below
+	// shows the wait held until the reread had told the other pods.
+	testwait.Until(t, "the stop to begin waiting for the held reread", func() (string, bool) {
+		select {
+		case <-stopped:
+			t.Fatalf("the stop ran %s and returned with the reread still held in the store; want it to wait for that reread and its notice to the other pods", &ran)
+		default:
+		}
+		select {
+		case <-waitEntered:
+			return "WaitDetached called", true
+		default:
+			return "WaitDetached not called", false
+		}
+	})
 	close(release)
 	testwait.Receive(t, "the stop to return once the store answered the held reread", stopped)
 	want := []string{theShutdownReturned, thePeersTold, theServingEnded, theStoreClosed}
