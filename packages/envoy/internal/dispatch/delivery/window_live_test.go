@@ -154,13 +154,18 @@ func TestWindowReconcileLive(t *testing.T) {
 		r := NewWindowReconcile(pool, fake.newTestClient(), &windowTestCI{present: false}, []string{repo}, logger)
 		// The pass runs on the production clock, with its waits, against real GitHub: its own
 		// deadline (windowPassTimeout) ends a pass still reading past its 4 minutes with that
-		// deadline's error, which fails the row. The time read here feeds the log line alone, the
-		// measurement cmd/dispatch/README.md gives.
+		// deadline's error, which fails the row. The time read here is the row's own verdict on
+		// those 4 minutes, which holds whatever windowPassTimeout is, and the log line's
+		// measurement, the one cmd/dispatch/README.md gives.
 		start := testwait.Now()
 		if err := r.Pass(ctx); err != nil {
 			t.Fatalf("%s complete Pass: %v", repo, err)
 		}
-		t.Logf("%s complete Pass: %s", repo, testwait.Now().Sub(start))
+		elapsed := testwait.Now().Sub(start)
+		if elapsed > 4*time.Minute {
+			t.Fatalf("%s complete Pass took %s", repo, elapsed)
+		}
+		t.Logf("%s complete Pass: %s", repo, elapsed)
 	}
 	for _, repo := range repos {
 		run(repo)
