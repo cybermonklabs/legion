@@ -29,13 +29,13 @@ func refusedBy(err error, code, constraint string) bool {
 
 // 20261129140937 gives each task of a plan its branch and the needs whose join conflicted, keeps
 // the names a generation gave to its tasks, and lets the outbox queue a task's branch. The database
-// is one the release before wrote, migrated through every version below this one (main's newest is
-// 20261129140936_pull_request_conflict_notice), with a plan written in that release's columns by
-// plain SQL: the new columns and the table are unknown before the migration, which is what shows
-// the fixture is the old shape. No release before gave a task a branch of its own, so each task the
-// migration finds reads no branch, which is the issue's own (record.PlanTask.BranchOf), and no
-// conflicted join, and the migration gives the issue's branch to the generation that holds those
-// tasks, as to the one task of a plan of one, since a task of the release before worked on it.
+// is one the release before wrote, migrated through every version below this one, with a plan
+// written in that release's columns by plain SQL: the new columns and the table are unknown before
+// the migration, which is what shows the fixture is the old shape. No release before gave a task a
+// branch of its own, so each task the migration finds reads no branch, which is the issue's own
+// (record.PlanTask.BranchOf), and no conflicted join, and the migration gives the issue's branch to
+// the generation that holds those tasks, as to the one task of a plan of one, since a task of the
+// release before worked on it.
 //
 // The outbox refuses a task_branch row before the migration and queues it after. Every kind the
 // check admitted before, read off the schema by queueing each kind the lanes run, is still queued

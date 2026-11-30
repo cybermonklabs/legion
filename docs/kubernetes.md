@@ -2645,7 +2645,11 @@ So a rollback runs the way back while no daemon of the database runs, then start
 
 1. Stop every daemon of the database, for every project.
 
-2. Run the way back in one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session, with the database as [Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand) gives it.
+2. On a store that the task copies' release of dispatch://INFRA-4113 or a later one migrated, first run the way back in the header of `20261129140937_task_copies.up.sql`, the last paragraph of that header, in one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session, with the database as [Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand) gives it, since the ways back of a rollback run newest first ([Rolling back the release whose owner's plan picks the steps](#rolling-back-the-release-whose-owners-plan-picks-the-steps)).
+   It deletes each queued `task_branch` row, which the check that step 3 writes would refuse, and writes the check again as `20261129041016_drop_merge_holds` wrote it; step 3 then writes it again with `merge_holds_changed`.
+   On a store that no such release migrated, go on to step 3.
+
+3. Run this release's way back in the same session, or, where step 2 ran nothing, in one such session.
    It is the last paragraph of the header of `20261129041016_drop_merge_holds.up.sql`:
 
    ```sql
@@ -2663,13 +2667,10 @@ So a rollback runs the way back while no daemon of the database runs, then start
    commit;
    ```
 
-   On a store that the task copies' release of dispatch://INFRA-4113 or a later one migrated, first run the way back in the header of `20261129140937_task_copies.up.sql`, the last paragraph of that header, in the same session and before the block above, since the ways back of a rollback run newest first ([Rolling back the release whose owner's plan picks the steps](#rolling-back-the-release-whose-owners-plan-picks-the-steps)).
-   It deletes each queued `task_branch` row, which the check the block above writes would refuse, and writes the check again as `20261129041016_drop_merge_holds` wrote it; the block above then writes it again with `merge_holds_changed`, which the task copies' way back, run after it, would take out again.
-
-3. Start the release before, for every project of the database.
+4. Start the release before, for every project of the database.
 
 The check is the one `20261126164240_run_retros` wrote, so it admits every kind the release before writes.
-The way back deletes no row: the release before decodes every kind this release queues.
+This release's way back, the block of step 3, deletes no row: the release before decodes every kind this release queues.
 The delete of the version row leaves the version the store reports (its highest recorded row, `schemaVersion` in `internal/store/store.go`) at the release before's: `20261129140936_pull_request_conflict_notice`, which landed before this release and stands above this migration's version, stays recorded.
 At the roll-forward, the store finds no row of this version and runs the migration again, which deletes the rows the release before queued in the meantime and writes this release's list again.
 
