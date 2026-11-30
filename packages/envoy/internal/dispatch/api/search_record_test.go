@@ -20,6 +20,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -716,6 +717,34 @@ func TestASearchRecordClipsTheClientAndTheCallerIDAsTheAccessLogDoes(t *testing.
 	}
 	if len(record.Client) > 256 || len(record.CallerID) > 256 {
 		t.Errorf("the client and the caller id are stored as %d and %d bytes, past 256", len(record.Client), len(record.CallerID))
+	}
+}
+
+// A User-Agent is text the caller wrote, and HTTP lets it hold bytes that are not UTF-8, such as
+// Latin-1's é (0xE9). A search sent with one still stores its one record, a route search and an
+// answerer search alike, and the record's client is valid UTF-8 that keeps the valid start of what
+// was sent, so a client the real-caller rule names by its start (realCallerClientPrefixes) still
+// reads as one.
+func TestASearchRecordIsStoredForAUserAgentThatIsNotUTF8(t *testing.T) {
+	t.Parallel()
+	answerer := &scriptedAnswerer{searches: map[string][]string{"when do the herons nest?": {"heron nesting"}}}
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{answerer: answerer})
+	seedGoingProject(t, handler, "HERON")
+	const start = "dispatch/1.4.0 (caf"
+	agent := start + "\xe9)"
+	if utf8.ValidString(agent) {
+		t.Fatalf("the User-Agent %q is valid UTF-8; the test needs one that is not", agent)
+	}
+	id := searchIDOf(t, "a search whose User-Agent is not UTF-8", serveSearch(handler, searchAs("/api/v1/search?q=heron", "alice", agent)))
+	askAs(t, handler, "/api/v1/going/requests", "bob", agent, map[string]any{"words": "when do the herons nest?", "project": "HERON"})
+	served.detached.wait()
+	for _, record := range []storedSearchRecord{
+		oneSearchRecord(t, database, "id = $1::uuid", id),
+		oneSearchRecord(t, database, "words = $1", "heron nesting"),
+	} {
+		if !utf8.ValidString(record.Client) || !strings.HasPrefix(record.Client, start) {
+			t.Errorf("the %s search's client is stored as %q, want valid UTF-8 that starts %q", record.Source, record.Client, start)
+		}
 	}
 }
 
