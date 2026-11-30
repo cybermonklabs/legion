@@ -59,6 +59,11 @@
 #               documents the rest. It prints the page size, the node count, the number of comment
 #               pages and the number of blocks it read.
 #   child       the child issue's ask is a conversation node of the child's tree.
+#   declined    the person declines two asks an agent opened, one with a note of their own and one
+#               with none, and an agent replies under each: the read with no view answers both asks,
+#               the reply under the first as a node of the tree, since a decline with a note is
+#               writing in the ask's thread (R2), and not the reply under the second; the issue's
+#               comments hold both replies.
 #
 # A node the tree must leave out, if it is in the answer, is printed with its kind and its id, and
 # the run fails; a message of the daemon's thread with its root too; a missing node by its id.
@@ -871,5 +876,47 @@ tree_keep child "/api/v1/issues/$child/tree" "$work/child-tree.json"
 conversation_view_present child "$work/child-tree.json" "the child's ask is a conversation node of the child's tree" ask "$child_ask" tree
 tree_kept_expect "$work/child-tree.json" child "the child's tree answers no artifact and no document version" '[]' \
   '[.nodes[] | select(.kind == "artifact" or .kind == "version") | {kind, id}]'
+
+# --- a person's decline ----------------------------------------------------------------------------
+
+tree_section declined
+# A decline with a note holds the person's own words, so it is writing in the ask's thread (R2), and
+# an agent's reply under it answers those words; a decline with no note holds none, and the thread
+# stays one no person wrote in.
+corpus_ask declined "$key" "Which store holds the conversation the person declines with a note?"
+readonly noted_ask="$corpus_item"
+tree_person_send POST "/api/v1/asks/$noted_ask/decline" "$(jq -cn '{note: "Not mine to choose: take the store the pod runs."}')"
+tree_want 200 declined "$person_login declines the ask $noted_ask with a note"
+corpus_ask declined "$key" "Which store holds the conversation the person declines with no note?"
+readonly silent_ask="$corpus_item"
+tree_person_send POST "/api/v1/asks/$silent_ask/decline" '{}'
+tree_want 200 declined "$person_login declines the ask $silent_ask with no note"
+# conversation_view_ask_reply ASK BODY: the agent replies under ASK, a comment in its thread (ask_id);
+# sets corpus_item.
+conversation_view_ask_reply() {
+  tree_send POST "/api/v1/issues/$key/comments" "$(jq -cn --arg a "$1" --arg b "$2" --argjson actor "$(tree_actor)" \
+    '{body: $b, ask_id: $a, actor: $actor}')"
+  tree_want 201 declined "an agent replies under the ask $1"
+  tree_field declined "an agent replies under the ask $1" .id
+  corpus_item="$tree_value"
+}
+conversation_view_ask_reply "$noted_ask" "The agent answers the note the person declined the ask with."
+readonly noted_reply="$corpus_item"
+conversation_view_ask_reply "$silent_ask" "The agent goes on without an answer."
+readonly silent_reply="$corpus_item"
+pass declined "wrote the reply $noted_reply under the ask $noted_ask, declined with a note, and the reply $silent_reply under the ask $silent_ask, declined with none"
+tree_keep declined "/api/v1/issues/$key/tree" "$work/tree-declined.json"
+for declined_ask in "$noted_ask" "$silent_ask"; do
+  conversation_view_present declined "$work/tree-declined.json" "the read with no view answers the declined ask $declined_ask as a node of the tree" \
+    ask "$declined_ask" tree
+done
+conversation_view_present declined "$work/tree-declined.json" \
+  "the read with no view answers the agent's reply under the ask the person declined with a note as a node of the tree" comment "$noted_reply" tree
+conversation_view_absent declined "$work/tree-declined.json" "the read answers no agent's reply under the ask the person declined with no note" \
+  comment "$silent_reply" "under the ask $silent_ask"
+tree_keep declined "/api/v1/issues/$key/comments" "$work/comments-declined.json"
+tree_kept_expect "$work/comments-declined.json" declined "the issue's comments hold the agent's replies under both declined asks" \
+  '[true,true]' --arg a "$noted_reply" --arg b "$silent_reply" \
+  '[.. | objects | select(has("body") and has("author")) | .id] as $ids | [$a, $b] | map(. as $m | $ids | index($m) != null)'
 
 printf 'PASS: %s complete %d sections\n' "$driver" "$sections"

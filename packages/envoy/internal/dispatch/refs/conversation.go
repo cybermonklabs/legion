@@ -34,7 +34,9 @@ import (
 // (api's answers, replies and unread reads). A thread a person wrote in is:
 //   - for a comment, its thread: the comments of one head, the comment its reply_to chain climbs
 //     to, or, for a comment in an ask's thread (ask_id), the comments of that ask; a person wrote
-//     in an ask's thread too where the ask is theirs or they answered it;
+//     in an ask's thread too where the ask is theirs, they answered it, or they declined it with a
+//     note of their own (model.AskResolutionDeclined, its reason holding their words), which an
+//     agent's reply under it answers; a decline with no note holds no words, and is none;
 //   - for a message, the messages of one root, the message its in_reply_to chain climbs to.
 //
 // IsConversationNode answers the test for one node, ConversationNodes for every item of an issue,
@@ -425,7 +427,8 @@ func conversationItemIDs(ctx context.Context, q Queryer, kind ItemKind, ids []st
 // at $3 links, as the comment create's thread climb is (api's threadHeadFrom): each comment's
 // thread is the top of its reply_to chain - the ask its chain reaches, else its head - and a
 // person wrote in that thread by $2 when one of its comments written by then is a person's, or,
-// for an ask's thread, the ask is a person's or a person had answered it by then.
+// for an ask's thread, the ask is a person's, or a person had answered it, or declined it with a
+// note, by then.
 var commentConversationStatement = commentConversationSQL(`c.id = any($1::uuid[])`)
 
 // commentsOffPageStatement is commentConversationStatement over the comments $1 names that are
@@ -473,9 +476,12 @@ func commentConversationSQL(subjects string) string {
 
 // commentConversationThreads is the threads of the comments the condition subjects selects that
 // no person wrote, written by $2 - top, each such comment with its thread - and voiced, each of
-// those threads a person wrote in by then. A comment a person wrote climbs to no thread, so an
-// issue whose comments are a person's walks none: the walk of every comment of an issue of 9,252
-// cost its read half its time.
+// those threads a person wrote in by then: one of its comments is a person's, or, for an ask's
+// thread, the ask is a person's, a person's answer stands on it, or a person declined it with a
+// note - a resolution of kind declined whose actor is a person and whose reason holds a character
+// that is no space, at or before $2. A comment a person wrote climbs to no thread, so an issue
+// whose comments are a person's walks none: the walk of every comment of an issue of 9,252 cost
+// its read half its time.
 func commentConversationThreads(subjects string) string {
 	return `
 	with recursive up as (
@@ -511,6 +517,8 @@ func commentConversationThreads(subjects string) string {
 		from threads t join asks a on a.id = t.ask_id
 		where (` + personAuthor("a.author") + ` and a.created_at <= $2)
 		   or (a.answer->>'user' is not null and (a.answer->>'at')::timestamptz <= $2)
+		   or (a.resolution->>'kind' = '` + model.AskResolutionDeclined + `' and ` + personAuthor("a.resolution->'actor'") + `
+		       and a.resolution->>'reason' ~ '[^[:space:]]' and (a.resolution->>'at')::timestamptz <= $2)
 	)`
 }
 

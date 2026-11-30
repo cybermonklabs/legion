@@ -3348,10 +3348,11 @@ type AskResolution struct {
 
 // AskResolutionDeclined is the AskResolution kind a person's decline of an ask records, and the
 // one kind that carries DeclineDispatchWords, which docs.WriteAskResolution writes under it. It
-// is a constant of this package because the four places that write or read it sit in three
-// packages - the write of every resolution (docs), the decline route and the reminder of an
-// issue's declined asks (api), and the list of what people wrote to a session
-// (sessionanswers) - and api imports the other two, so neither can import api.
+// is a constant of this package because the places that write or read it sit in four packages -
+// the write of every resolution (docs), the decline route and the reads of an issue's declined
+// asks (api), the list of what people wrote to a session (sessionanswers), and the test of an
+// ask's thread a person wrote in, where a decline with a note counts (refs) - and api imports the
+// other three, so none of them can import api.
 const AskResolutionDeclined = "declined"
 
 // AskResolutionWithdrawn is the AskResolution kind an issue's close records on each open ask it
