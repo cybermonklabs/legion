@@ -1,13 +1,6 @@
 package cireconcile
 
-import (
-	"strconv"
-	"testing"
-)
-
-// verdictApp is the verdict App's id, as GitHub's own JSON carries it: the App that writes
-// `legion-verdict` and that GitHub makes a check suite for on every push.
-const verdictApp = 5341240
+import "testing"
 
 // A head settles beside the verdict App's queued suite, which the listener leaves out of its
 // record. The App's run then completes that suite: the listener leaves the completed suite out
@@ -17,10 +10,7 @@ const verdictApp = 5341240
 // be published a second time.
 func TestAPassOverTheVerdictAppsCompletedSuitePublishesTheHeadOnce(t *testing.T) {
 	t.Parallel()
-	h := newHarnessBeforeTheListener(t, reviewerAppID)
-	h.verdict = strconv.Itoa(verdictApp)
-	h.reconciler.VerdictAppID = h.verdict
-	h.startListener()
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")

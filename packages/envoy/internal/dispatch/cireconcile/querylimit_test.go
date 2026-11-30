@@ -14,7 +14,7 @@ import (
 // process reaches GitHub before the reset. It is k7.
 func TestAGraphQLRateLimitStopsEveryProcess(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	h.github.setCheckRuns(gitHubRepository, headSHA,
@@ -82,7 +82,7 @@ func TestAPrimaryGraphQLRateLimitLeavesRESTReadsAlone(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			h := newHarness(t, reviewerAppID)
+			h := newHarness(t, verdictAppID)
 			h.seedProjectDefault(rowRepository)
 			h.listHead()
 			other := h.replica()
@@ -142,7 +142,7 @@ func TestASecondaryQueryLimitHoldsTheInstallationsRESTReads(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			h := newHarness(t, reviewerAppID)
+			h := newHarness(t, verdictAppID)
 			h.seedProjectDefault(rowRepository)
 			h.listHead()
 			other := h.replica()
@@ -200,7 +200,7 @@ func TestASecondaryQueryLimitHoldsTheInstallationsRESTReads(t *testing.T) {
 // (githubapp.GraphQLRateLimit).
 func TestACheckRunNamedForTheLimitIsNotALimit(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	h.github.setCheckRuns(gitHubRepository, headSHA,

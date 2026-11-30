@@ -51,7 +51,7 @@ func (w *unansweringWriter) RecordRuns(ctx context.Context, observations []contr
 // answering, writes both and the head settles with its failure.
 func TestAPassWhoseWriteOfOneFinishedRunFailedSettlesNothing(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	h.github.setCheckRuns(gitHubRepository, headSHA,
@@ -101,7 +101,7 @@ func (h *harness) answerNoRunWriteCarrying(check string, failures int) {
 // pass, with the bus answering, writes the queued run, and the head waits for it.
 func TestAPassWhoseRunWriteFailedWritesNothingMoreOfTheHead(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	settlements := h.subscribe()
@@ -155,7 +155,7 @@ func TestAPassWhoseRunWriteFailedWritesNothingMoreOfTheHead(t *testing.T) {
 // pass records the ends and the head settles again, superseding the first settlement.
 func TestAPassOverRunsNoWebhookCarriedSettlesNothingWhileGitHubStillRunsSome(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	settlements := h.subscribe()
@@ -228,7 +228,7 @@ func TestAPassOverRunsNoWebhookCarriedSettlesNothingWhileGitHubStillRunsSome(t *
 func TestAPassWritesAnUnfinishedRunOnlyWhereItIsGitHubsNewest(t *testing.T) {
 	t.Parallel()
 	t.Run("a queued run never replaces the same run completed", func(t *testing.T) {
-		h := newHarness(t, reviewerAppID)
+		h := newHarness(t, verdictAppID)
 		h.seedProjectDefault(rowRepository)
 		h.listHead()
 		settlements := h.subscribe()
@@ -258,7 +258,7 @@ func TestAPassWritesAnUnfinishedRunOnlyWhereItIsGitHubsNewest(t *testing.T) {
 	})
 
 	t.Run("a queued run never replaces a newer run of its name", func(t *testing.T) {
-		h := newHarness(t, reviewerAppID)
+		h := newHarness(t, verdictAppID)
 		h.seedProjectDefault(rowRepository)
 		h.listHead()
 		settlements := h.subscribe()
@@ -289,7 +289,7 @@ func TestAPassWritesAnUnfinishedRunOnlyWhereItIsGitHubsNewest(t *testing.T) {
 	})
 
 	t.Run("a re-run GitHub has not finished re-arms the head and it settles again superseding", func(t *testing.T) {
-		h := newHarness(t, reviewerAppID)
+		h := newHarness(t, verdictAppID)
 		h.seedProjectDefault(rowRepository)
 		h.listHead()
 		settlements := h.subscribe()

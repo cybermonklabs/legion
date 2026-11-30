@@ -1,0 +1,37 @@
+package contracts
+
+import "testing"
+
+// The verdict App's id and GitHub Actions' App's, as the text of the numbers GitHub's own JSON
+// carries them as.
+const (
+	verdictApp = "5341240"
+	actionsApp = "15368"
+)
+
+// The verdict rule decides one check run by its name and the App that created it. A `tester` or
+// `architect` run is a verdict only when the verdict App created it, and a `legion-verdict` run is
+// recorded from no App: the verdict App's is its own output, and any other App's is untrusted.
+// None is judged while the verdict App is unset, and every other run is no verdict at all.
+func TestLegionVerdictRunsCountOnlyFromTheVerdictApp(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, appID, verdictAppID string
+		want                      ReviewerVerdict
+	}{
+		{name: "tester", appID: verdictApp, verdictAppID: verdictApp, want: VerdictTrusted},
+		{name: "architect", appID: verdictApp, verdictAppID: verdictApp, want: VerdictTrusted},
+		{name: LegionVerdictCheck, appID: verdictApp, verdictAppID: verdictApp, want: VerdictAppsOwnRun},
+		{name: "tester", appID: actionsApp, verdictAppID: verdictApp, want: VerdictUntrusted},
+		{name: "architect", appID: "", verdictAppID: verdictApp, want: VerdictUntrusted},
+		{name: LegionVerdictCheck, appID: actionsApp, verdictAppID: verdictApp, want: VerdictUntrusted},
+		{name: "tester", appID: verdictApp, verdictAppID: "", want: VerdictNoVerdictApp},
+		{name: LegionVerdictCheck, appID: verdictApp, verdictAppID: "", want: VerdictNoVerdictApp},
+		{name: "unit-tests", appID: actionsApp, verdictAppID: verdictApp, want: VerdictNotAVerdict},
+		{name: "unit-tests", appID: actionsApp, verdictAppID: "", want: VerdictNotAVerdict},
+	} {
+		if got := ReviewerVerdictDecision(c.name, c.appID, c.verdictAppID); got != c.want {
+			t.Errorf("ReviewerVerdictDecision(%q, %q, %q) = %d, want %d", c.name, c.appID, c.verdictAppID, got, c.want)
+		}
+	}
+}

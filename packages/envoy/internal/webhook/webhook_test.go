@@ -100,7 +100,7 @@ func TestAWebhookDeliveryStillInProcessIsNotLoggedAsAFailedPublish(t *testing.T)
 		request func() *http.Request
 	}{
 		{"github", func(p Publisher) http.Handler {
-			return GitHubHandler(secret, "@legion", "", "", p, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+			return GitHubHandler(secret, "@legion", "", p, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
 		}, func() *http.Request {
 			req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(push))
 			req.Header.Set("X-GitHub-Delivery", "d-in-process")

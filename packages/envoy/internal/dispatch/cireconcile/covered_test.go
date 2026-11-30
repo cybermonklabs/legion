@@ -20,7 +20,7 @@ const unrenamedRow = "zed/other"
 // is among the defaults, so the App missing from it is a fault a person mends (appAbsent).
 func TestEveryProjectDefaultIsReadWhenAnotherNamesARename(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.seedRenamePair(renamedAwayRow, rowRepository)
 	// A project whose default the boot's rename pass did not reach still names the old name.
@@ -55,7 +55,7 @@ func TestCoveredReadsEveryProjectDefaultAndEveryIssuesOwnRepository(t *testing.T
 		defaultOnlyRow = "acme/default-only"
 		issueOnlyRow   = "acme/issue-only"
 	)
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(defaultOnlyRow)
 	h.issueInRepository(issueOnlyRow)
 	h.seedProjectDefault(bothRow)
@@ -146,7 +146,7 @@ func (h *harness) collateDefaultsAsADeploymentDoes() {
 // end of the order records that the cycle covered it.
 func TestEveryCoveredRepositoryIsReadHoweverTheDatabaseCollatesTheNames(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.collateDefaultsAsADeploymentDoes()
 	defaults := []struct {
 		row, repository string
@@ -216,7 +216,7 @@ func TestEveryCoveredRepositoryIsReadHoweverTheDatabaseCollatesTheNames(t *testi
 // silently, since nothing ever asked GitHub about that repository to skip it.
 func TestAHeadSettlesInARepositoryOnlyAnIssueNames(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.issueInRepository(rowRepository)
 	h.listHead()
 	h.github.setCheckRuns(gitHubRepository, headSHA,

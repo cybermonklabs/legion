@@ -264,7 +264,7 @@ func webhookListenerEnv(args []string, stdout, stderr io.Writer) int {
 	s.fs.Var(&natsURLs, "nats-url", "natsUrls: one NATS server's URL; give it once per URL, in order")
 	s.fs.Var(&webhooks, "webhook", "webhooks: one webhook the listener serves; this version takes none, or exactly github, then slack")
 	s.fs.StringVar(&reviewerAppID, "reviewer-app-id", "", "reviewerAppId: ENVOY_REVIEWER_APP_ID, required with --webhook github and refused without it")
-	s.fs.StringVar(&verdictAppID, "verdict-app-id", "", "verdictAppId: ENVOY_VERDICT_APP_ID, the App whose own check suites the listener leaves out of the CI record; optional with --webhook github and refused without it")
+	s.fs.StringVar(&verdictAppID, "verdict-app-id", "", "verdictAppId: ENVOY_VERDICT_APP_ID, the verdict App, whose tester and architect check runs alone the listener records, with no legion-verdict run from any App, and whose own check suites it leaves out of the CI record; left out, the listener reads --reviewer-app-id's ENVOY_REVIEWER_APP_ID in its place; optional with --webhook github and refused without it")
 	s.fs.StringVar(&mentionTrigger, "mention-trigger", "", "mentionTrigger: ENVOY_GITHUB_MENTION_TRIGGER, required with --webhook github and refused without it")
 	s.fs.StringVar(&listenHost, "listen-host", "", "listenHost: ENVOY_LISTEN_HOST")
 	s.fs.IntVar(&natsReplicas, "nats-replicas", 0, fmt.Sprintf("natsReplicas: ENVOY_NATS_REPLICAS, the deployment's replica count, 1 to %d", bus.MaxReplicas))

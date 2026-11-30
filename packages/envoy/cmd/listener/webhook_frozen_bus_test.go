@@ -129,7 +129,7 @@ func TestAGitHubCIDeliveryAnswersAFrozenBusInsideTheRecordWait(t *testing.T) {
 	if err := store.WaitForCacheReady(ready); err != nil {
 		t.Fatalf("wait for the CI cache: %v", err)
 	}
-	handler := webhook.GitHubHandler(webhookSecret, "@legion", "", "", frozen.client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler := webhook.GitHubHandler(webhookSecret, "@legion", "", frozen.client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 	checkSuite := func(number string) string {
 		return `{"action":"completed","check_suite":{"id":900,"status":"completed","conclusion":"success",` +
 			`"updated_at":"2026-10-26T03:01:00Z","head_sha":"abcdef1234567890abcdef1234567890abcdef12","app":{"id":77},` +
@@ -161,7 +161,7 @@ func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T)
 	// within callerGoneWithin (2 s) of a caller that gives up at 1 s (wantDeliveryFailed).
 	frozen := newFrozenWebhookBus(t)
 	slack := webhook.SlackHandler(webhookSecret, frozen.client, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
-	github := webhook.GitHubHandler(webhookSecret, "@legion", "", "", frozen.client, noCI{}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	github := webhook.GitHubHandler(webhookSecret, "@legion", "", frozen.client, noCI{}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 	slackEvent := func(eventID string) string {
 		return `{"type":"event_callback","event_id":"` + eventID + `","team_id":"T01234567",` +
 			`"event":{"type":"message","channel":"C01234567","user":"U01234567","text":"hello world","ts":"1700000000.000100"}}`

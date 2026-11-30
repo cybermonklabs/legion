@@ -33,11 +33,12 @@ const webhookTestSecret = "webhook-test-secret"
 
 // serveWebhookRoutes serves every webhook route the listener takes as main does: the
 // configuration read from the environment (webhook.LoadWebhookConfig) with every provider of
-// webhook.Providers enabled, each variable a provider requires set to webhookTestSecret, and env
-// added; the routes built from it (webhookRoutes) behind an open webhook gate (openWebhooks), on
-// the listener's own HTTP server (newHTTPServer). The providers come from the table the
-// configuration reads, so a provider added there is served here with no edit of this helper. It
-// returns the server's address and the publisher the routes publish through.
+// webhook.Providers enabled, each variable a provider requires set to webhookTestSecret, the
+// GitHub route's verdict App set, and env added; the routes built from it (webhookRoutes) behind
+// an open webhook gate (openWebhooks), on the listener's own HTTP server (newHTTPServer). The
+// providers come from the table the configuration reads, so a provider added there is served
+// here with no edit of this helper. It returns the server's address and the publisher the routes
+// publish through.
 func serveWebhookRoutes(t *testing.T, env map[string]string) (string, *slowBodyPublisher, *metrics.Registry) {
 	t.Helper()
 	var enabled []string
@@ -49,6 +50,9 @@ func serveWebhookRoutes(t *testing.T, env map[string]string) (string, *slowBodyP
 	}
 	t.Setenv("ENVOY_WEBHOOKS", strings.Join(enabled, ","))
 	t.Setenv("ENVOY_GITHUB_REPOSITORY_RENAMES", "")
+	// The GitHub route needs a verdict App id, which either of two variables names
+	// (webhook.LoadWebhookConfig), so the table of required variables does not list it.
+	t.Setenv("ENVOY_VERDICT_APP_ID", "1")
 	t.Setenv(webhook.BodyBudgetEnvVar, "")
 	for name, value := range env {
 		t.Setenv(name, value)

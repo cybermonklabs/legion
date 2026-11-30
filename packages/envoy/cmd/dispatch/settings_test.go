@@ -1308,15 +1308,32 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 		},
 		"DISPATCH_REVIEWER_APP_ID": func(t *testing.T) {
-			if boot := resolveWith(t, nil); boot.ReviewerAppID != "" {
-				t.Errorf("unset: ReviewerAppID = %q, want empty, which records no verdict check", boot.ReviewerAppID)
-			}
+			// The former name of DISPATCH_VERDICT_APP_ID, read while that is unset or blank.
 			boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": " 5341243 "})
-			if boot.ReviewerAppID != "5341243" {
-				t.Errorf("ReviewerAppID = %q, want %q", boot.ReviewerAppID, "5341243")
+			if boot.VerdictAppID != "5341243" {
+				t.Errorf("VerdictAppID = %q, want %q", boot.VerdictAppID, "5341243")
 			}
+			if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": "5341243", "DISPATCH_VERDICT_APP_ID": "5341240"}); boot.VerdictAppID != "5341240" {
+				t.Errorf("both set: VerdictAppID = %q, want the new name's %q", boot.VerdictAppID, "5341240")
+			}
+			// A leading zero is read as the number, as DISPATCH_APP_ID's reader reads one; the
+			// listener reads it as no App id, the one value the two programs read apart.
+			if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": "05341243"}); boot.VerdictAppID != "5341243" {
+				t.Errorf("a leading zero: VerdictAppID = %q, want %q", boot.VerdictAppID, "5341243")
+			}
+			// Any other value that is no positive decimal number starts Dispatch, kept as it was
+			// set, which matches no App, with a warning that names the variable: the compose file
+			// fills it from the listener's ENVOY_REVIEWER_APP_ID, and refusing it would stop
+			// Dispatch at the upgrade.
 			for _, value := range []string{"x", "0", "-1", "5341243x", "5 341 243"} {
-				refusedWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": value}, "DISPATCH_REVIEWER_APP_ID")
+				var logged cmdtest.LockedBuffer
+				logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
+				if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": value}); boot.VerdictAppID != value {
+					t.Errorf("%q: VerdictAppID = %q, want %q, which matches no App", value, boot.VerdictAppID, value)
+				}
+				if !strings.Contains(logged.String(), `"level":"WARN"`) || !strings.Contains(logged.String(), "DISPATCH_REVIEWER_APP_ID is not a positive decimal number") {
+					t.Errorf("%q: the start logged %q, want a WARN naming DISPATCH_REVIEWER_APP_ID", value, logged.String())
+				}
 			}
 			// Its reader: the pass main starts, which compares a verdict check's app.id against
 			// this id. The pass this builds runs nothing, so the rate limits it would read make
@@ -1324,17 +1341,17 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			_, url := testnats.Start(t)
 			_, pemText := githubapptest.Key(t)
 			reconciler, err := ciReconciler(startDispatchStream(t, []string{url}, nil), &store.Store{},
-				&auth.AppConfig{ClientID: "Iv1.reviewer", PEM: pemText}, "", boot.ReviewerAppID, "", cireconcile.Interval, &registeredInstance{}, refs.Renames{}, nil, newCIVerifyWatch())
+				&auth.AppConfig{ClientID: "Iv1.reviewer", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, refs.Renames{}, nil, newCIVerifyWatch())
 			if err != nil || reconciler == nil {
 				t.Fatalf("build the CI reconcile pass: %+v, %v", reconciler, err)
 			}
-			if reconciler.ReviewerAppID != "5341243" {
-				t.Errorf("the pass's ReviewerAppID = %q, want %q", reconciler.ReviewerAppID, "5341243")
+			if reconciler.VerdictAppID != "5341243" {
+				t.Errorf("the pass's VerdictAppID = %q, want %q", reconciler.VerdictAppID, "5341243")
 			}
 		},
 		"DISPATCH_VERDICT_APP_ID": func(t *testing.T) {
 			if boot := resolveWith(t, nil); boot.VerdictAppID != "" {
-				t.Errorf("unset: VerdictAppID = %q, want empty, which leaves no App's suites out", boot.VerdictAppID)
+				t.Errorf("unset: VerdictAppID = %q, want empty, which records no verdict check and leaves no App's suites out", boot.VerdictAppID)
 			}
 			if boot := resolveWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "  "}); boot.VerdictAppID != "" {
 				t.Errorf("blank: VerdictAppID = %q, want empty", boot.VerdictAppID)
@@ -1346,11 +1363,15 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			for _, value := range []string{"x", "0", "-1", "5341240x", "5 341 240"} {
 				refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": value}, "DISPATCH_VERDICT_APP_ID")
 			}
-			// Its reader: the pass main starts, which leaves that App's suites out of the record.
+			// A value of the new name that is not a positive decimal number is refused also beside a
+			// good former one.
+			refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "x", "DISPATCH_REVIEWER_APP_ID": "5341243"}, "DISPATCH_VERDICT_APP_ID")
+			// Its reader: the pass main starts, which records a verdict check only from that App
+			// and leaves that App's own suites out of the record.
 			_, url := testnats.Start(t)
 			_, pemText := githubapptest.Key(t)
 			reconciler, err := ciReconciler(startDispatchStream(t, []string{url}, nil), &store.Store{},
-				&auth.AppConfig{ClientID: "Iv1.verdict", PEM: pemText}, "", "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, refs.Renames{}, nil, newCIVerifyWatch())
+				&auth.AppConfig{ClientID: "Iv1.verdict", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, refs.Renames{}, nil, newCIVerifyWatch())
 			if err != nil || reconciler == nil {
 				t.Fatalf("build the CI reconcile pass: %+v, %v", reconciler, err)
 			}

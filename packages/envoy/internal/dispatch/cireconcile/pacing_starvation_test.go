@@ -22,7 +22,7 @@ import (
 // heads, learns their pages, and the pass after it paces itself by those again.
 func TestThePassAfterOneThatReadNoHeadWholeReadsAtTheFloor(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	clock := h.paceOnTheTestClock()
 	h.seedProjectDefault(rowRepository)
 	h.listHeads(head(7), head(8))
@@ -87,7 +87,7 @@ func starveFirstPass(t *testing.T, h *harness) {
 // arithmetic, which spreads the one identity read over the bound and lands on the ceiling again.
 func TestARateLimitAfterAPassThatReachedNoHeadLeavesTheFloorInPlace(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	clock := h.paceOnTheTestClock()
 	h.seedProjectDefault(rowRepository)
 	h.listHeads(head(7), head(8))
@@ -141,7 +141,7 @@ func TestARateLimitAfterAPassThatReachedNoHeadLeavesTheFloorInPlace(t *testing.T
 // the floor never makes a pass slower than the pause configured.
 func TestThePassAfterOneThatReachedNoHeadKeepsAShorterConfiguredPace(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	clock := h.paceOnTheTestClock()
 	h.seedProjectDefault(rowRepository)
 	h.listHeads(head(7), head(8))
@@ -170,7 +170,7 @@ func TestThePassAfterOneThatReachedNoHeadKeepsAShorterConfiguredPace(t *testing.
 // cursor's own case -- at ten requests a second for good.
 func TestAPassThatReachesAHeadAndThenEndsOnItsBoundClearsTheFloor(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	clock := h.paceOnTheTestClock()
 	h.seedProjectDefault(rowRepository)
 	h.listHeads(head(7), head(8))
@@ -225,7 +225,7 @@ func readBothHeads(t *testing.T, h *harness, clock *advancingPaceClock) {
 // Reconciler holds, not at the floor.
 func TestACallersDeadlineLeavesThePaceAsItWas(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	clock := h.paceOnTheTestClock()
 	h.seedProjectDefault(rowRepository)
 	h.listHeads(head(7), head(8))
@@ -262,7 +262,7 @@ func TestACallersDeadlineLeavesThePaceAsItWas(t *testing.T) {
 // fails with DeadlineExceeded after ending the pass's deadline, as a blocked database write does.
 func TestALimitGitHubAnswersAsTheBoundFallsLeavesThePaceAsItWas(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	clock := h.paceOnTheTestClock()
 	h.seedProjectDefault(rowRepository)
 	h.listHeads(head(7), head(8))
@@ -298,7 +298,7 @@ func TestALimitGitHubAnswersAsTheBoundFallsLeavesThePaceAsItWas(t *testing.T) {
 // floor.
 func TestABoundThatEndsAPassBeforeItReadsGitHubSetsTheFloor(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	clock := h.paceOnTheTestClock()
 	h.seedProjectDefault(rowRepository)
 	h.listHeads(head(7), head(8))

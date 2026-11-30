@@ -18,7 +18,7 @@ import (
 // the pass's progress against.
 func TestAPageTwoPassesShareCountsItsHeadsOnce(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	// Twenty-five heads are two pages, and every one of them is read over REST, so the pass can
 	// be cut short in the middle of the second page.
@@ -72,7 +72,7 @@ func TestAPageTwoPassesShareCountsItsHeadsOnce(t *testing.T) {
 // page of the cycle read by a query at all.
 func TestACycleThatReadsARepositoryBothWaysCountsEachPageOnce(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	// Forty-five heads are three pages of a query, and three windows of the REST listing.
 	all := heads(45)
@@ -148,7 +148,7 @@ func TestACycleThatReadsARepositoryBothWaysCountsEachPageOnce(t *testing.T) {
 // below it.
 func TestARepositoryReadOverRESTIsTakenUpAtTheNumberTheCursorNames(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	// Forty-five heads are three windows of the REST listing.
 	all := heads(45)
@@ -221,7 +221,7 @@ const pullsPath = "/repos/" + gitHubRepository + "/pulls"
 // while the pass that closed the cycle recorded that it had covered them.
 func TestAPageAQueryWasRefusedForIsTakenUpAtItsNumber(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	// Forty-five heads are three pages of a query, and three windows of the REST listing.
 	all := heads(45)
@@ -298,7 +298,7 @@ func TestAPageAQueryWasRefusedForIsTakenUpAtItsNumber(t *testing.T) {
 // and GitHub answers each of them from the pull requests open at the moment it is asked.
 func TestARefusedPageIsReadFromItsNumberWithinOnePass(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	// Forty-five heads are three pages of a query, and three windows of the REST listing.
 	all := heads(45)
@@ -354,7 +354,7 @@ func TestARefusedPageIsReadFromItsNumberWithinOnePass(t *testing.T) {
 // query that answered the first page and the query that asks for the second.
 func TestAMergeBelowAQueryCursorMovesNoPageOfTheQuery(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	// Forty-five heads are three pages of a query.
 	all := heads(45)

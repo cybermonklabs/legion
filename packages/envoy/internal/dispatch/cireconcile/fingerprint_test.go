@@ -135,7 +135,7 @@ func (h *harness) dropRecord(pull fakePull) {
 // already holds about 178 seconds of GitHub's own time. It is k6.
 func TestASecondPassOverUnchangedHeadsWritesNothing(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	pulls := unchangingHeads(h, 5)
 	counted := h.countWrites()
@@ -192,7 +192,7 @@ func TestASecondPassOverUnchangedHeadsWritesNothing(t *testing.T) {
 // the checks it is waiting on ended, which is the very failure this pass exists to mend.
 func TestAHeadGitHubHasMoreForIsWrittenThroughTheFingerprint(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	h.github.setCheckSuites(gitHubRepository, headSHA,
@@ -246,7 +246,7 @@ func TestAHeadGitHubHasMoreForIsWrittenThroughTheFingerprint(t *testing.T) {
 // lacks would never reach it.
 func TestAFailedWriteDropsTheHeadsFingerprint(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	h.github.setCheckRuns(gitHubRepository, headSHA,
@@ -295,7 +295,7 @@ func TestAFailedWriteDropsTheHeadsFingerprint(t *testing.T) {
 // finished, is for ever.
 func TestAHeadWhoseRecordHasGoneIsWrittenAgain(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	h.github.setCheckRuns(gitHubRepository, headSHA,
@@ -335,7 +335,7 @@ func TestAHeadWhoseRecordHasGoneIsWrittenAgain(t *testing.T) {
 // fingerprints the Reconciler holds follow the open pull requests there are.
 func TestACycleThatNoLongerListsAHeadForgetsItsFingerprint(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	pulls := unchangingHeads(h, 2)
 	counted := h.countWrites()
@@ -377,7 +377,7 @@ func TestACycleThatNoLongerListsAHeadForgetsItsFingerprint(t *testing.T) {
 // them and the pass after it writes nothing for any of the heads.
 func TestACutPassKeepsTheFingerprintsOfTheHeadsItRead(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	// Twenty-five open pull requests are two pages of a query: twenty and five.
 	pulls := unchangingHeads(h, 25)

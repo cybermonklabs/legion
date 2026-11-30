@@ -33,7 +33,7 @@ func installationPath(repository string) string {
 // about must not cost every other repository its pass.
 func TestAProjectDefaultGitHubDoesNotAnswerIsSkipped(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(absentRow)
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
@@ -76,7 +76,7 @@ func TestAProjectDefaultGitHubDoesNotAnswerIsSkipped(t *testing.T) {
 // on the checks GitHub holds.
 func TestARenamedProjectDefaultIsReconciledUnderTheNameItHasNow(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.seedRenamePair(renamedAwayRow, rowRepository)
 	h.seedProjectDefault(renamedAwayRow)
@@ -122,7 +122,7 @@ func TestARenamedProjectDefaultIsReconciledUnderTheNameItHasNow(t *testing.T) {
 // installation it found, so the pass holds this answer itself.
 func TestAnIssuesRepositoryWithoutTheAppIsNoSkippedDefaultAndIsAskedAboutOnce(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.issueInRepository(uninstalledRow)
 	h.listHead()
@@ -173,7 +173,7 @@ func TestAnIssuesRepositoryWithoutTheAppIsNoSkippedDefaultAndIsAskedAboutOnce(t 
 // GitHub is asked about it once all the same: the answer is held whoever names the repository.
 func TestAProjectDefaultWithoutTheAppIsSkippedAtEveryPassAndAskedAboutOnce(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(uninstalledRow)
 	h.issueInRepository(uninstalledRow)
 	h.seedProjectDefault(rowRepository)
@@ -228,7 +228,7 @@ func TestAProjectDefaultWithoutTheAppIsSkippedAtEveryPassAndAskedAboutOnce(t *te
 // gave up on, so every later pass would read GitHub in full and record nothing until a restart.
 func TestNoBucketYetNoPass(t *testing.T) {
 	t.Parallel()
-	h := newHarnessBeforeTheListener(t, reviewerAppID)
+	h := newHarnessBeforeTheListener(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	h.github.setCheckRuns(gitHubRepository, headSHA,
@@ -294,7 +294,7 @@ func TestNoBucketYetNoPass(t *testing.T) {
 // `/repos/acme/../installation`.
 func TestARefusedStoredNameIsSkippedAndNamed(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault("acme/..")
 	h.seedProjectDefault("acme/.git")
 	h.seedProjectDefault("acme/")

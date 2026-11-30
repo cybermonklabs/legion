@@ -106,7 +106,7 @@ func text(t *testing.T, line map[string]any, name string) string {
 // for 26 minutes and the pass held its lease for every one of them.
 func TestAPassEndsOnItsBoundAndTheNextTakesTheCursorUpThere(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	// Forty-five open pull requests are three pages of twenty, twenty and five.
 	h.listHeads(heads(45)...)
@@ -175,7 +175,7 @@ func TestAPassEndsOnItsBoundAndTheNextTakesTheCursorUpThere(t *testing.T) {
 // that reaches the last page of the order ends there rather than reading the first page again.
 func TestAPageThePassDidNotReachIsReadByTheNextPass(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHeads(heads(45)...)
 	h.reconciler.PassTimeout = 2 * time.Second
@@ -213,7 +213,7 @@ func TestAPageThePassDidNotReachIsReadByTheNextPass(t *testing.T) {
 // over REST at all.
 func TestTheGapComesFromTheWorkThePassExpects(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	clock := h.paceOnTheTestClock()
 	h.seedProjectDefault(rowRepository)
 	h.listHeads(head(7), head(8))
@@ -258,7 +258,7 @@ func TestTheGapComesFromTheWorkThePassExpects(t *testing.T) {
 // the secondary limit the floor sits inside is the App's, shared with its other readers.
 func TestTheGapNeverGoesBelowTheFloor(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	clock := h.paceOnTheTestClock()
 	h.seedProjectDefault(rowRepository)
 	h.listHeads(head(7), head(8), head(9), head(10), head(11), head(12))
@@ -293,7 +293,7 @@ func TestTheGapNeverGoesBelowTheFloor(t *testing.T) {
 // the pace the deployment asked for.
 func TestTheGapNeverGrowsPastTheConfiguredPace(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	clock := h.paceOnTheTestClock()
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
@@ -325,7 +325,7 @@ func TestTheGapNeverGrowsPastTheConfiguredPace(t *testing.T) {
 // so the process would go down with it.
 func TestAPassWithNoWorkExpectedOfItPacesItselfAtTheFloor(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	clock := h.paceOnTheTestClock()
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
@@ -365,7 +365,7 @@ func TestAPassWithNoWorkExpectedOfItPacesItselfAtTheFloor(t *testing.T) {
 func TestQueriesGoOneAtATimeInsideGitHubsGraphQLBudget(t *testing.T) {
 	t.Parallel()
 	const answersIn = 150 * time.Millisecond
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	clock := h.paceOnTheTestClock()
 	h.seedProjectDefault(rowRepository)
 	// Sixty-one open pull requests are four pages, which is four queries and three waits.
@@ -477,7 +477,7 @@ func requireConditional(t *testing.T, h *harness, from int, line map[string]any)
 // to it, which is what the reads of it that did finish before the limit are worth.
 func TestARateLimitLeavesTheCursorAtTheHeadItCutShort(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHeads(head(7), head(8), head(9))
 	for _, pull := range []fakePull{head(7), head(8), head(9)} {
@@ -586,7 +586,7 @@ func (l *boundRecordLimits) Record(ctx context.Context, scope string, wait time.
 // read before GitHub's answer.
 func TestALimitAnsweredAsTheBoundFallsIsALimit(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHeads(head(7), head(8))
 	h.github.refuseChecks(gitHubRepository, head(7).sha)
@@ -654,7 +654,7 @@ func TestAHeadCutShortKeepsItsETags(t *testing.T) {
 	} {
 		t.Run(cut.name, func(t *testing.T) {
 			t.Parallel()
-			h := newHarness(t, reviewerAppID)
+			h := newHarness(t, verdictAppID)
 			h.seedProjectDefault(rowRepository)
 			h.listHeads(head(7), head(8))
 			h.github.refuseChecks(gitHubRepository, head(7).sha)
@@ -702,7 +702,7 @@ func TestAHeadCutShortKeepsItsETags(t *testing.T) {
 // today.
 func TestASecondCycleReadsEveryHeadConditionally(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	// Twenty-five heads are two pages, and every one of them is read over REST, so a pass cut
 	// short between the pages leaves the second page's heads to the pass after it.
@@ -753,7 +753,7 @@ func TestASecondCycleReadsEveryHeadConditionally(t *testing.T) {
 // a page for that reason, and what it leaves behind is the cursor the next pass takes up.
 func TestAPassCutShortInsideAPageStopsAtTheHeadItWasWriting(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	// One page, so the pass is cut short on the last page of the last repository: the pass that
 	// reaches the end of the order closes the cycle and records that it completed, and this one
@@ -829,7 +829,7 @@ func TestABoundThatFallsOnAPagesLastHeadEndsThePassThere(t *testing.T) {
 		laterRepository = "Acme/Zinc"
 		laterID         = 4343
 	)
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.seedProjectDefault(laterRow)
 	h.github.setRepository(laterRow, laterRepository, laterID)
@@ -894,7 +894,7 @@ func TestABoundThatFallsOnAPagesLastHeadEndsThePassThere(t *testing.T) {
 // writes failed to the cycle after.
 func TestABoundThatFallsOnTheLastHeadOfTheOrderIsNoCompletePass(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	all := heads(3)
 	h.listHeads(all...)

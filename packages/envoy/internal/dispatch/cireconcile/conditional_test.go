@@ -96,7 +96,7 @@ func (h *harness) refuseWrites(check string) {
 // nothing. The next pass reads it conditionally and GitHub answers 304.
 func TestARefusedWriteKeepsTheHeadsETags(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	// Only a head read over REST holds ETags, so every head in this file is one a query cannot
@@ -142,7 +142,7 @@ func TestARefusedWriteKeepsTheHeadsETags(t *testing.T) {
 // answers 304 to each, and the head's record is left exactly where it was.
 func TestNothingChangedSoNothingIsReadInFull(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	h.github.refuseChecks(gitHubRepository, headSHA)
@@ -197,7 +197,7 @@ func TestNothingChangedSoNothingIsReadInFull(t *testing.T) {
 // would never reach it.
 func TestAWriteThatDidNotLandIsNotHiddenBehindAnETag(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	h.github.refuseChecks(gitHubRepository, headSHA)
@@ -245,7 +245,7 @@ func TestAWriteThatDidNotLandIsNotHiddenBehindAnETag(t *testing.T) {
 // the answers as they now stand writes nothing and settles nothing more.
 func TestGitHubsOwnNewsIsWrittenOnce(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	h.github.setCheckRuns(gitHubRepository, headSHA,
@@ -292,7 +292,7 @@ func TestGitHubsOwnNewsIsWrittenOnce(t *testing.T) {
 // for ever.
 func TestAHeadWithNothingToRecordKeepsItsETags(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	h.github.refuseChecks(gitHubRepository, headSHA)
@@ -339,7 +339,7 @@ func TestAHeadWithNothingToRecordKeepsItsETags(t *testing.T) {
 // page afterwards is found by the next pass, whose first page answers 304.
 func TestAListingIsReadPageByPage(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	// One full page of GitHub's own size, and three runs on the page after it.
