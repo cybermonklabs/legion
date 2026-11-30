@@ -55,19 +55,17 @@ const WorkRevset = `(::(working_copies() | bookmarks()) ~ ::(remote_bookmarks() 
 // squash commit GitHub writes on the base: a squash merge's head is a commit the branch no longer
 // reaches, which no bookmark holds once a fetch has moved the branch off it, but its work is on the
 // base and belongs to the merged pull request, not to this workspace, so the start must not name
-// it. A non-empty mergedHead is a commit id the caller has already validated, named through
-// present() so it is a revset symbol wherever the clone holds it: a fresh pod clone after a release
-// fetches origin's branches, and after a squash merge that deleted or moved the branch no branch
-// holds the merged head, so the clone lacks that commit; a bare ::<mergedHead> would make jj answer
+// it. mergedHead is a commit id the caller has already validated, named through present() so it is
+// a revset symbol wherever the clone holds it: a fresh pod clone after a release fetches origin's
+// branches, and after a squash merge that deleted or moved the branch no branch holds the merged
+// head, so the clone lacks that commit; a bare ::<mergedHead> would make jj answer
 // `Revision "<id>" doesn't exist` and the read error at every start, while present() answers none
-// for a commit the clone does not hold. An empty mergedHead names no commit to subtract, so its
-// term is left out of the revset (StartAt.MergedHead, shimwire.StartAtBranch.Validate).
+// for a commit the clone does not hold. A start needs the merged head — without it the start cannot
+// tell the merged pull request's commits from work only this workspace holds — so an empty mergedHead
+// is refused before the revset is built (StartAt.MergedHead, shimwire.StartAtBranch.Validate,
+// StartAtBranch).
 func leftBehindRevset(mergedHead string) string {
-	merged := ""
-	if mergedHead != "" {
-		merged = " | present(" + mergedHead + ")"
-	}
-	return fmt.Sprintf(`(::@ ~ ::(bookmarks() | remote_bookmarks() | tags() | (working_copies() ~ @)%s)) ~ (empty() & description(exact:""))`, merged)
+	return fmt.Sprintf(`(::@ ~ ::(bookmarks() | remote_bookmarks() | tags() | (working_copies() ~ @) | present(%s))) ~ (empty() & description(exact:""))`, mergedHead)
 }
 
 // ReadWork runs the read's two jj commands in the workspace dir with jj, through run, which runs

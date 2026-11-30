@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 var (
@@ -56,7 +57,7 @@ type Call struct {
 	PodUID string
 	// Role is WorkspaceWork's role.
 	Role claim.Role
-	// StartAt is StartAtBranch's bookmark and base.
+	// StartAt is StartAtBranch's bookmark, base, and merged head.
 	StartAt runtime.StartAt
 }
 
@@ -814,8 +815,15 @@ func (r *Runtime) AdoptWorkingCopy(_ context.Context, loc runtime.Locator, id ru
 
 // StartAtBranch records the start of the working copy at the branch the daemon asked for, and
 // answers what ScriptStartAtBranch scripted, or FailStartAtBranch's error. The fake runs no shim
-// and no jj: the start itself is the shim's, which its own tests run (internal/shim).
+// and no jj: the start itself is the shim's, which its own tests run (internal/shim). It first holds
+// the start to the rule the wire holds the frame the daemon would send to
+// (shimwire.StartAtBranch.Validate): a malformed start, an empty merged head or one that is no
+// commit id among them, is a bug the fake names rather than a start it records, as the wire would.
 func (r *Runtime) StartAtBranch(_ context.Context, loc runtime.Locator, at runtime.StartAt) (runtime.StartedAt, error) {
+	frame := shimwire.StartAtBranch{ID: "fake", Bookmark: at.Bookmark, Base: at.Base, MergedHead: at.MergedHead, TimeoutMs: int(runtime.StartAtBranchTimeout.Milliseconds())}
+	if err := frame.Validate(); err != nil {
+		return runtime.StartedAt{}, err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, Call{Method: "StartAtBranch", Locator: loc, StartAt: at})

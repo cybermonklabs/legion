@@ -603,7 +603,7 @@ type WorkspaceWork struct {
 }
 
 // StartAtBranchTimeout is how long the agent's side is given to start a next change's working copy
-// at its branch (Runtime.StartAtBranch): a fetch of two branches and five more jj commands
+// at its branch (Runtime.StartAtBranch): a fetch of two branches and up to seven more jj commands
 // (workspace.StartAtBranch). It is the runtimes' budget for the request, not a setting: a start
 // that cannot finish in this long fails, since the shim ends its commands at the budget and the
 // stream waits no longer than the budget and the RPC timeout for the answer
@@ -615,9 +615,10 @@ const StartAtBranchTimeout = 2 * time.Minute
 // MergedHead, the pull request's final head, not the merge or squash commit GitHub writes on the
 // base. The start subtracts MergedHead's ancestry from the work a move would leave behind, so the
 // merged head, a commit the branch no longer reaches once a fetch has moved the branch off it, is
-// not named as work left behind (workspace.StartAtBranch, leftBehindRevset). An empty MergedHead
-// names no commit to subtract, so the start leaves the merged head's term out of that work rather
-// than refusing: #5975's record may leave an unread head empty, and the next change still starts.
+// not named as work left behind (workspace.StartAtBranch, leftBehindRevset). A start needs the
+// merged head: without it the start cannot tell that pull request's commits from work only the
+// workspace holds, so an empty MergedHead is refused, and a caller that holds no merged head sends
+// no start.
 type StartAt struct {
 	Bookmark   string `json:"bookmark"`
 	Base       string `json:"base"`

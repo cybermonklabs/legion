@@ -991,7 +991,8 @@ type StartAtBranch struct {
 // bookmark (Moved), the working copy's commit before the request (From), the bookmark's commit the
 // working copy stands on now (At), and whether origin's base holds a commit the bookmark does not
 // (BehindBase). A refusal carries its reason and leaves the working copy where it was, though the
-// start's fetch may have moved the branch's bookmark.
+// start's fetch may have moved the branch's bookmark, and a refusal after the track step leaves a
+// new local bookmark tracked at origin's commit.
 type StartAtBranchResult struct {
 	ID         string `json:"id"`
 	OK         bool   `json:"ok"`
@@ -1390,15 +1391,18 @@ func (f WorkspaceWorkResult) Validate() error {
 var commitIDShape = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // Validate refuses a start at the branch the shim would refuse. The daemon is its only sender. An
-// empty MergedHead passes: it names no commit to subtract, which the start leaves out of the work
-// it refuses to leave (workspace.StartAtBranch, leftBehindRevset).
+// empty MergedHead is malformed: without the merged pull request's final head the start cannot tell
+// that pull request's commits from work only the workspace holds (workspace.StartAtBranch,
+// leftBehindRevset).
 func (f StartAtBranch) Validate() error {
 	switch {
 	case f.ID == "":
 		return fmt.Errorf("%w: start-at-branch carries no id", ErrMalformedFrame)
 	case f.Bookmark == "" || f.Base == "":
 		return fmt.Errorf("%w: start-at-branch names no bookmark or no base", ErrMalformedFrame)
-	case f.MergedHead != "" && !commitIDShape.MatchString(f.MergedHead):
+	case f.MergedHead == "":
+		return fmt.Errorf("%w: start-at-branch names no merged head: without the merged pull request's final head the start cannot tell that pull request's commits from work only the workspace holds", ErrMalformedFrame)
+	case !commitIDShape.MatchString(f.MergedHead):
 		return fmt.Errorf("%w: start-at-branch mergedHead %q is not a commit id", ErrMalformedFrame, cutForError(f.MergedHead))
 	case f.TimeoutMs <= 0:
 		return fmt.Errorf("%w: start-at-branch timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)

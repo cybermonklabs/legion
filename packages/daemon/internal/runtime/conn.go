@@ -45,7 +45,8 @@ var ErrAdoptRefused = errors.New("runtime: the shim refused to adopt the working
 // does not hold, a working copy that reaches work no bookmark and no tag holds, a fetch that
 // failed, a jj that ran out of its time — and a shim built before the start, whose Oh My Pi
 // refuses the frame as an unknown command. The shim's refusal leaves the working copy where it
-// was, though the start's fetch may have moved the branch's bookmark. StartAtBranch wraps it for a
+// was, though the start's fetch may have moved the branch's bookmark, and a refusal after the track
+// step leaves a new local bookmark tracked at origin's commit. StartAtBranch wraps it for a
 // refusal and for nothing else. supervise.Charges charges its outcome nothing
 // (OutcomeStartAtRefused): what resolves it is a person's or the owning architect's act on the
 // bookmark or on the working copy's work, which a charge that fails the claim would not wait for.

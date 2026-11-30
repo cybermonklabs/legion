@@ -605,8 +605,6 @@ func TestStartAtBranchFramesRefuseTheirMalformedForms(t *testing.T) {
 	commit := strings.Repeat("c", 40)
 	for _, good := range []StartAtBranch{
 		{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: commit, TimeoutMs: 1},
-		// An empty merged head passes: it names no commit to subtract (StartAtBranch.Validate).
-		{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", TimeoutMs: 1},
 	} {
 		if err := good.Validate(); err != nil {
 			t.Fatalf("StartAtBranch.Validate %+v: %v", good, err)
@@ -620,6 +618,7 @@ func TestStartAtBranchFramesRefuseTheirMalformedForms(t *testing.T) {
 		{"no bookmark", StartAtBranch{ID: "s1", Base: "main", MergedHead: commit, TimeoutMs: 1}},
 		{"no base", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", MergedHead: commit, TimeoutMs: 1}},
 		{"a merged head that is no commit id", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: "main; rm -rf /", TimeoutMs: 1}},
+		{"no merged head", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", TimeoutMs: 1}},
 		{"no timeout", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: commit}},
 	} {
 		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
