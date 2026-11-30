@@ -95,6 +95,47 @@ func versionCreatedAt(t *testing.T, database *store.Store, document string, numb
 	return created
 }
 
+// holdNextSettlementAfterItsVersionWrite holds the first settlement of the document that reaches
+// afterSettleVersionWrite, at that hook: after the owner's and the advisory locks a busy document
+// makes a settlement wait on and before its write phase. It starts that settlement (settleNow) on
+// a goroutine of its own and returns once it is held, failing the test if the settlement returns
+// without reaching the hold. whose names the person whose edit the settlement versions, for the
+// wait's texts. The hook only holds the settlement, so every wait is the test goroutine's: the
+// caller reads what it needs while the settlement is held, calls letGo, receives from settled once
+// the settlement has committed, and clears the hook. A test that fails while the settlement is
+// held lets it go in its cleanup, which runs before the service's shutdown.
+func holdNextSettlementAfterItsVersionWrite(t *testing.T, service *Service, artifactID, whose string) (letGo func(), settled <-chan struct{}) {
+	t.Helper()
+	held, proceed := make(chan struct{}), make(chan struct{})
+	letGo = sync.OnceFunc(func() { close(proceed) })
+	testcleanup.Add(t, letGo)
+	var reached atomic.Int32
+	service.afterSettleVersionWrite = func(room string) error {
+		if room == artifactID && reached.Add(1) == 1 {
+			close(held)
+			<-proceed
+		}
+		return nil
+	}
+	waitForLandedAppends(t, service, artifactID)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		settleNow(service, artifactID)
+	}()
+	testwait.Until(t, whose+"'s settlement to reach the hold after its version write", func() (bool, bool) {
+		select {
+		case <-held:
+			return true, true
+		case <-done:
+			t.Fatalf("%s's settlement returned without reaching the hold after its version write", whose)
+		default:
+		}
+		return false, false
+	})
+	return letGo, done
+}
+
 // A person's settled browser edit opens the document's quiet window: one row, from the version
 // before theirs to theirs, naming them, due a quiet time after the settlement. A second person's
 // edit inside the window keeps where it starts, moves where it ends and when it is due, and names
@@ -191,36 +232,7 @@ func TestEditNoticeQuietStartsWhenTheNoticeIsWrittenNotWhenItsTransactionBegan(t
 	settleCurrentGeneration(t, service, artifactID)
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
 	editAsConnectedPeer(t, service, artifactID, 1, alice, replaceRun("First.", "First, edited."))
-	// The hook holds the first settlement of the document that reaches it until the test lets it
-	// go. A row that fails while it is held lets it go in its cleanup, which runs before the
-	// service's shutdown.
-	held, proceed := make(chan struct{}), make(chan struct{})
-	letGo := sync.OnceFunc(func() { close(proceed) })
-	testcleanup.Add(t, letGo)
-	var reached atomic.Int32
-	service.afterSettleVersionWrite = func(room string) error {
-		if room == artifactID && reached.Add(1) == 1 {
-			close(held)
-			<-proceed
-		}
-		return nil
-	}
-	waitForLandedAppends(t, service, artifactID)
-	settled := make(chan struct{})
-	go func() {
-		defer close(settled)
-		settleNow(service, artifactID)
-	}()
-	testwait.Until(t, "alice's settlement to reach the hold after its version write", func() (bool, bool) {
-		select {
-		case <-held:
-			return true, true
-		case <-settled:
-			t.Fatal("alice's settlement returned without reaching the hold after its version write")
-		default:
-		}
-		return false, false
-	})
+	letGo, settled := holdNextSettlementAfterItsVersionWrite(t, service, artifactID, "alice")
 	var heldAt time.Time
 	if err := service.store.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&heldAt); err != nil {
 		t.Fatalf("read the database's clock while the settlement is held: %v", err)
@@ -791,36 +803,7 @@ func TestEditNoticeSweepDuringSettlement(t *testing.T) {
 		sent int
 		err  error
 	}
-	// The hook holds the first settlement of the document that reaches it until the test lets it
-	// go. A row that fails while it is held lets it go in its cleanup, which runs before the
-	// service's shutdown.
-	held, proceed := make(chan struct{}), make(chan struct{})
-	letGo := sync.OnceFunc(func() { close(proceed) })
-	testcleanup.Add(t, letGo)
-	var reached atomic.Int32
-	service.afterSettleVersionWrite = func(room string) error {
-		if room == artifactID && reached.Add(1) == 1 {
-			close(held)
-			<-proceed
-		}
-		return nil
-	}
-	waitForLandedAppends(t, service, artifactID)
-	settled := make(chan struct{})
-	go func() {
-		defer close(settled)
-		settleNow(service, artifactID)
-	}()
-	testwait.Until(t, "bob's settlement to reach the window after its version write", func() (bool, bool) {
-		select {
-		case <-held:
-			return true, true
-		case <-settled:
-			t.Fatal("bob's settlement returned without reaching the window after its version write")
-		default:
-		}
-		return false, false
-	})
+	letGo, settled := holdNextSettlementAfterItsVersionWrite(t, service, artifactID, "bob")
 	swept := make(chan sweepResult, 1)
 	go func() {
 		sent, err := service.sendDueEditNotices(context.Background())
@@ -832,10 +815,7 @@ func TestEditNoticeSweepDuringSettlement(t *testing.T) {
 			t.Fatalf("the sweep returned (%d sent, %v) before it waited on the document owner's lock the settlement holds", result.sent, result.err)
 		default:
 		}
-		waiting, err := storetest.CountLockWaits(context.Background(), service.store, "%as owner_lock%")
-		if err != nil {
-			t.Fatalf("count the sweep's lock waits: %v", err)
-		}
+		waiting := lockWaits(t, context.Background(), service.store, ownerLockWait)
 		return waiting, waiting > 0
 	})
 	letGo()

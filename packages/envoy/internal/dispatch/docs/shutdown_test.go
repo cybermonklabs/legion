@@ -231,15 +231,9 @@ func TestShutdownJoinsATimersSettlementUnderWay(t *testing.T) {
 	budget := drainClock.Now().Add(ShutdownDrainBudget)
 	drainClock.AwaitArmedAt(t, "Shutdown's drain budget on Deps.Clock", budget)
 	drainClock.Advance(ShutdownDrainBudget)
-	starter := goroutinetest.ID()
-	testwait.Until(t, "Shutdown, its drain budget over, to be parked in its join of the settlements under way (waitSettles)", func() (string, bool) {
-		select {
-		case got := <-shutdown:
-			t.Fatalf("Shutdown answered (%v) once its drain budget was over, while the timer's settlement was still under way", got.err)
-		default:
-		}
-		return shutdownParkedInJoin(starter, settlementsJoin)
-	})
+	awaitShutdownParkedIn(t, shutdown, settlementsJoin,
+		"the settlements under way (waitSettles)",
+		"the timer's settlement was still under way")
 	hold.let()
 	got := testwait.Receive(t, "Shutdown to answer once the timer's settlement could go on", shutdown)
 	join(t)
@@ -343,6 +337,24 @@ func shutdownParkedInJoin(starter uint64, chain string) (string, bool) {
 		return header + " " + strings.Join(functions, " < "), joined
 	}
 	return fmt.Sprintf("no goroutine that shutdownOnTheSide started from goroutine %d in the snapshot", starter), false
+}
+
+// awaitShutdownParkedIn waits until the Shutdown that shutdownOnTheSide started, its drain budget
+// over, is parked in the join chain names (settlementsJoin, workersJoin), and fails the test if
+// Shutdown answers on shutdown first. It reads goroutinetest.ID() for shutdownParkedInJoin's
+// starter, so it runs on the test goroutine that called shutdownOnTheSide. what names the join in
+// the wait's text, and whileHeld what was still held when Shutdown answered, in the failure's.
+func awaitShutdownParkedIn(t *testing.T, shutdown <-chan shutdownAnswer, chain, what, whileHeld string) {
+	t.Helper()
+	starter := goroutinetest.ID()
+	testwait.Until(t, "Shutdown, its drain budget over, to be parked in its join of "+what, func() (string, bool) {
+		select {
+		case got := <-shutdown:
+			t.Fatalf("Shutdown answered (%v) once its drain budget was over, while %s", got.err, whileHeld)
+		default:
+		}
+		return shutdownParkedInJoin(starter, chain)
+	})
 }
 
 // shutdownAnswer is what shutdownOnTheSide's Shutdown answered: its error, and held, whether the
@@ -517,7 +529,7 @@ func TestShutdownSettlesABurstOfAppendsIncludingOneRecordedAfterItsScan(t *testi
 // per-room workers (waitGroup(ctx, &workers)) runs under the whole outer deadline, not the drain
 // budget alone, because a render or commit already under way when the budget ends does not stop
 // for it. A commit the expired budget then refuses leaves the document to resume from its
-// pending-settlement row, which is a documented, non-error outcome (LEGION-501).
+// pending-settlement row, which is a documented, non-error outcome.
 //
 // What the row needs is that order of events, not a duration. The service, its drain budget and
 // Shutdown's own deadline - ShutdownDrainBudget plus the 5 s reserve cmd/dispatch/shutdown.go's
@@ -576,17 +588,9 @@ func TestShutdownReturnsNilForARenderStillRunningPastItsDrainBudget(t *testing.T
 	// ended under it, and Shutdown's own deadline is still 1.6 s off. A render or commit already
 	// running does not stop the instant drainCtx's deadline passes.
 	drainClock.Advance(ShutdownDrainBudget + 3400*time.Millisecond)
-	// The render is let go only once Shutdown, its budget over, is seen still waiting for the
-	// worker whose render is held, in its join under its whole deadline.
-	starter := goroutinetest.ID()
-	testwait.Until(t, "Shutdown, its drain budget over, to be parked in its join of the per-room workers while the render is held", func() (string, bool) {
-		select {
-		case got := <-shutdown:
-			t.Fatalf("Shutdown answered (%v) once its drain budget was over, while the render was still held: its wait for the per-room workers ran under the drain budget, not its whole deadline", got.err)
-		default:
-		}
-		return shutdownParkedInJoin(starter, workersJoin)
-	})
+	awaitShutdownParkedIn(t, shutdown, workersJoin,
+		"the per-room workers while the render is held",
+		"the render was still held: its wait for the per-room workers ran under the drain budget, not its whole deadline")
 	letGo()
 
 	got := testwait.Receive(t, "Shutdown to answer once the render finished", shutdown)

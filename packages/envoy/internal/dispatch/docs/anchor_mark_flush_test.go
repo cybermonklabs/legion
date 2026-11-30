@@ -193,8 +193,9 @@ func TestAMarkAnchorOnAClosedIssueAsksItsFlushBeforeTheDocumentsLock(t *testing.
 	logs, logger := testLogger(slog.LevelWarn)
 	pair := markedPair(t, "c1", logger, nil)
 	closeIssueAgo(t, pair.database, "DOC-1", closeMargin+30*time.Second)
+	ctx := testwait.Context(t)
 
-	anchored, snapshot, err := anchorToAMark(testwait.Context(t), pair.taskA, pair.artifactID, "c1", model.Actor{Kind: "user", ID: "carol"}, joinBeforeTheVersion)
+	anchored, snapshot, err := anchorToAMark(ctx, pair.taskA, pair.artifactID, "c1", model.Actor{Kind: "user", ID: "carol"}, joinBeforeTheVersion)
 
 	if err != nil {
 		t.Fatalf("a comment anchored to a mark already in the closed issue's document: %v", err)
@@ -211,7 +212,7 @@ func TestAMarkAnchorOnAClosedIssueAsksItsFlushBeforeTheDocumentsLock(t *testing.
 	if markdown := versionMarkdown(t, pair.database, pair.artifactID, snapshot.Version.Number); !strings.Contains(markdown, "Alpha") {
 		t.Fatalf("the pinned version reads %q, want the stored document the mark is in", markdown)
 	}
-	if err := rereadMark(testwait.Context(t), pair, "c1"); err != nil {
+	if err := rereadMark(ctx, pair, "c1"); err != nil {
 		t.Fatalf("the mark the pinned version names, read again: %v", err)
 	}
 }

@@ -1071,16 +1071,9 @@ func TestThreeCopiesOfARetractedAskShareTheOneAskTheFirstOpens(t *testing.T) {
 	}
 	cutSourceArmingCopies(t, service, fake, original, 1, copies...)
 
-	generations := make([]uint64, len(copies))
-	for index, copy := range copies {
-		generations[index] = roomGeneration(t, service, copy)
-	}
-	reconciled := newSettlementBarrier(t, service, len(copies), issueOwnerLock)
+	reconciled := newSettlementBarrier(t, service, len(copies), ownerLockOrder)
 	service.afterSettleReconcile = reconciled.hook
-	var settling sync.WaitGroup
-	for index, copy := range copies {
-		settling.Go(func() { service.settleRoom(copy, generations[index]) })
-	}
+	settling := settleRoomsAtOnce(t, service, copies)
 	reconciled.open(t)
 	testwait.Returns(t, "the three copies' settlements to return once the barrier opened", settling.Wait)
 	service.afterSettleReconcile = nil
@@ -1103,7 +1096,7 @@ func requireCopiesShareOneAsk(t *testing.T, service *Service, copies []string) {
 	}
 	pending := pendingSettlements(t, service)
 	if len(open) != 1 || pending != 0 || !sharesOneAsk(t, service, copies, open[0], shown) {
-		t.Fatalf("open asks under shared = %v, pending settlements = %d, want one open ask on a copy that the other two name, none pending; copies:\n%v", open, pending, shown)
+		t.Fatalf("open asks under shared = %v, pending settlements = %d, want one open ask on a copy that the other copies name, none pending; copies:\n%v", open, pending, shown)
 	}
 }
 
@@ -1145,11 +1138,11 @@ const ownerLockWait = "%as owner_lock%"
 type orderingLock struct{ name, wait string }
 
 var (
-	// projectCopyLock orders the copy bookkeeping of a project's documents (lockProjectCopies).
-	projectCopyLock = orderingLock{name: "the project's copy lock", wait: copyLockWait}
-	// issueOwnerLock orders every settlement of an issue's documents, each of which takes it first
+	// copyLockOrder orders the copy bookkeeping of a project's documents (lockProjectCopies).
+	copyLockOrder = orderingLock{name: "the project's copy lock", wait: copyLockWait}
+	// ownerLockOrder orders every settlement of an issue's documents, each of which takes it first
 	// (lockArtifactOwner).
-	issueOwnerLock = orderingLock{name: "the issue's owner lock", wait: ownerLockWait}
+	ownerLockOrder = orderingLock{name: "the issue's owner lock", wait: ownerLockWait}
 )
 
 // settlementBarrier holds each settlement that calls its hook (afterSettleLock,
@@ -1221,6 +1214,22 @@ func roomGeneration(t *testing.T, service *Service, document string) uint64 {
 	return state.roomGeneration
 }
 
+// settleRoomsAtOnce starts a settlement of each of rooms on a goroutine of its own, at the
+// generation its live updates left (roomGeneration, read before any starts), and returns the group
+// the goroutines count in. The caller installs its settlement hooks first, which hold them.
+func settleRoomsAtOnce(t *testing.T, service *Service, rooms []string) *sync.WaitGroup {
+	t.Helper()
+	generations := make([]uint64, len(rooms))
+	for index, room := range rooms {
+		generations[index] = roomGeneration(t, service, room)
+	}
+	settling := new(sync.WaitGroup)
+	for index, room := range rooms {
+		settling.Go(func() { service.settleRoom(room, generations[index]) })
+	}
+	return settling
+}
+
 // Three copies of one open ask on a project's documents, settling at once after settlement retracts
 // the ask, open one ask between them. A project document's owner row is the document itself, so no
 // row orders its siblings' settlements; the project's copy lock does. Each settlement is held past
@@ -1255,18 +1264,11 @@ func TestThreeProjectCopiesOfARetractedAskSettlingAtOnceShareOneAsk(t *testing.T
 		t.Fatalf("pending settlements after the retraction = %d, want the three copies'", pending)
 	}
 
-	generations := make([]uint64, len(copies))
-	for index, copy := range copies {
-		generations[index] = roomGeneration(t, service, copy)
-	}
-	locked := newSettlementBarrier(t, service, len(copies), projectCopyLock)
-	reconciled := newSettlementBarrier(t, service, len(copies), projectCopyLock)
+	locked := newSettlementBarrier(t, service, len(copies), copyLockOrder)
+	reconciled := newSettlementBarrier(t, service, len(copies), copyLockOrder)
 	service.afterSettleLock = locked.hook
 	service.afterSettleReconcile = reconciled.hook
-	var settling sync.WaitGroup
-	for index, copy := range copies {
-		settling.Go(func() { service.settleRoom(copy, generations[index]) })
-	}
+	settling := settleRoomsAtOnce(t, service, copies)
 	locked.open(t)
 	reconciled.open(t)
 	testwait.Returns(t, "the three copies' settlements to return once the barriers opened (a deadlock on the project's copy lock never does)", settling.Wait)

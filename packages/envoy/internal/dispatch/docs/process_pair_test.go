@@ -69,7 +69,6 @@ func newProcessPairOnClock(t *testing.T, logger *slog.Logger, serviceClock clock
 // moves it only while no other timer is due before its target): such a query ends with its
 // answers, or on its context at the shared give-up.
 func roomQueryTestWait(t *testing.T) time.Duration {
-	t.Helper()
 	if end, bounded := testwait.GiveUpAt(t); bounded {
 		return max(time.Until(end), time.Nanosecond)
 	}
