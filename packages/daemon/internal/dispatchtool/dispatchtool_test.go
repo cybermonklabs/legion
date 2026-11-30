@@ -454,6 +454,36 @@ func TestOutputIsCutAndASlowCallIsEnded(t *testing.T) {
 	}
 }
 
+// A refusal is cut at gh_output_chars as dispatch's output is: a file of the host named at more
+// length than the bound, which the refusal quotes, gives a result, a record and an `answers:
+// dispatch` line holding the refusal's first gh_output_chars characters and the cut's note.
+func TestARefusalIsCutAtTheOutputBound(t *testing.T) {
+	const limit = 100
+	f := newFixture(t, "")
+	f.answer.host.Bounds = config.AnswerBounds{GHCall: 20 * time.Second, GHOutputChars: limit, GHCalls: 5}
+	file := "/" + strings.Repeat("é", 2*limit)
+	got := f.run(1, "", "comment", "--issue", "LEGION-9", "--body-file", file)
+	whole := []rune(store.RefusedPrefix + fmt.Sprintf(fileRefusal, "--body-file "+file))
+	want := string(whole[:limit]) + fmt.Sprintf("\n[cut: %d more characters]", len(whole)-limit)
+	if got.Ran || got.Exit != -1 || f.ran() {
+		t.Fatalf("the call = %+v, ran %t; want it refused, dispatch never started", got, f.ran())
+	}
+	row, ok := f.calls.row(1)
+	if !ok || row.Result == nil || !row.RefusedBeforeRun() {
+		t.Fatalf("the call is recorded as %+v (%t); want its refusal and no exit", row, ok)
+	}
+	lines := f.logLines("answers: dispatch")
+	if len(lines) != 1 {
+		t.Fatalf("%d answers: dispatch lines, want 1: %s", len(lines), f.logs.String())
+	}
+	refused, _ := lines[0]["refused"].(string)
+	for what, held := range map[string]string{"the result": got.Output, "the record": *row.Result, "the log line": refused} {
+		if held != want {
+			t.Errorf("%s holds %q, want %q", what, held, want)
+		}
+	}
+}
+
 // Each call is recorded as the dispatch tool's, with no App and no owner, before dispatch starts,
 // with its arguments as run, and finished after with what the model read and dispatch's exit.
 // Its one `answers: dispatch` line names the question, the seq, the session it ran as, the command

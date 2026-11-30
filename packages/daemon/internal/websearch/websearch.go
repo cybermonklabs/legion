@@ -386,9 +386,9 @@ func (a *Answer) read(reply messageReply) Result {
 const maxUsesExceeded = "max_uses_exceeded"
 
 // refuse records and logs a call refused before any request was made, its argument arg, and
-// answers its refusal (ghtool.RecordRefusal).
+// answers its refusal, cut at gh_output_chars as every result is (ghtool.RecordRefusal).
 func (a *Answer) refuse(ctx context.Context, seq int, arg string, started time.Time, why string) Result {
-	result := Result{Output: ghtool.RecordRefusal(ctx, a.host.Calls, a.host.Log, a.host.Now, a.record(seq, arg, started), why), IsError: true}
+	result := Result{Output: ghtool.RecordRefusal(ctx, a.host.Calls, a.host.Log, a.host.Now, a.record(seq, arg, started), why, a.host.Bounds.GHOutputChars), IsError: true}
 	a.log(seq, arg, result)
 	return result
 }

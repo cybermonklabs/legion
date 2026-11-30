@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/url"
@@ -28,6 +29,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/programfile"
 
@@ -301,8 +303,8 @@ type Call struct {
 
 // Result is what the model reads of a call: gh's output, stdout and stderr interleaved and cut to
 // the bound with a note saying how much was cut, with the agent's usage after it where the call
-// failed for naming no repository, or the refusal; gh's exit status, -1 when gh never ran or was
-// stopped by a signal; and whether gh ran.
+// failed for naming no repository, or the refusal, cut as gh's output is (RecordRefusal); gh's
+// exit status, -1 when gh never ran or was stopped by a signal; and whether gh ran.
 type Result struct {
 	Output string
 	Exit   int
@@ -347,23 +349,23 @@ func Run(ctx context.Context, call Call) Result {
 	started := a.host.Now()
 	argv, err := DecodeArgs(call.Args, "gh")
 	if err != nil {
-		return a.refuse(ctx, call.Seq, []string{call.Args}, started, err.Error())
+		return a.refuse(ctx, call, []string{call.Args}, started, err.Error())
 	}
 	switch {
 	case call.Seq < 1 || call.N < 1:
-		return a.refuse(ctx, call.Seq, argv, started, fmt.Sprintf("call %d is no call of the answer: calls are numbered from 1", call.Seq))
+		return a.refuse(ctx, call, argv, started, fmt.Sprintf("call %d is no call of the answer: calls are numbered from 1", call.Seq))
 	case call.Bounds.GHCall <= 0 || call.Bounds.GHOutputChars <= 0:
-		return a.refuse(ctx, call.Seq, argv, started, "the gh tool has no time or output bound (answers.bounds), so it runs nothing")
+		return a.refuse(ctx, call, argv, started, "the gh tool has no time or output bound (answers.bounds), so it runs nothing")
 	case call.N > call.Bounds.GHCalls:
-		return a.refuse(ctx, call.Seq, argv, started, fmt.Sprintf("this answer has made its %d gh calls (answers.bounds.gh_calls); answer with what the calls so far found", call.Bounds.GHCalls))
+		return a.refuse(ctx, call, argv, started, fmt.Sprintf("this answer has made its %d gh calls (answers.bounds.gh_calls); answer with what the calls so far found", call.Bounds.GHCalls))
 	}
 	words := commandWords(argv)
 	if why := refusal(argv, words, a.usage); why != "" {
-		return a.refuse(ctx, call.Seq, argv, started, why)
+		return a.refuse(ctx, call, argv, started, why)
 	}
 	pr, review, why := reviewOf(argv, words, a.agent.Head)
 	if why != "" {
-		return a.refuse(ctx, call.Seq, argv, started, why)
+		return a.refuse(ctx, call, argv, started, why)
 	}
 	head := ""
 	if review {
@@ -371,28 +373,28 @@ func Run(ctx context.Context, call Call) Result {
 	}
 	run, why := withFooter(argv, words, footer(a.agent, a.question, call.Seq, head))
 	if why != "" {
-		return a.refuse(ctx, call.Seq, argv, started, why)
+		return a.refuse(ctx, call, argv, started, why)
 	}
 	check, err := a.host.LeakCheck.Check()
 	if err != nil {
-		return a.guardRefusal(ctx, call.Seq, run, started, "", err)
+		return a.guardRefusal(ctx, call, run, started, "", err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, call.Bounds.GHCall)
 	defer cancel()
 	if review {
 		if why := a.headRefusal(ctx, pr, readLimit(call.Bounds)); why != "" {
-			return a.refuse(ctx, call.Seq, run, started, why)
+			return a.refuse(ctx, call, run, started, why)
 		}
 	}
 	target, owner, dir, err := a.route(ctx, argv)
 	if err != nil {
-		return a.refuse(ctx, call.Seq, run, started, err.Error())
+		return a.refuse(ctx, call, run, started, err.Error())
 	}
 	if why := canonicalRefusal(words, target.Command, a.usage); why != "" {
-		return a.refuse(ctx, call.Seq, run, started, why)
+		return a.refuse(ctx, call, run, started, why)
 	}
 	if err := a.leakGuard(ctx, check, run, target, dir); err != nil {
-		return a.guardRefusal(ctx, call.Seq, run, started, targetRepo(target), err)
+		return a.guardRefusal(ctx, call, run, started, targetRepo(target), err)
 	}
 	if err := a.host.Calls.StartAnswerToolCall(ctx, a.record(call.Seq, run, owner, started)); err != nil {
 		result := Result{Output: fmt.Sprintf("%sthe call could not be recorded, so it did not run: %v", store.RefusedPrefix, err), Exit: -1}
@@ -450,21 +452,32 @@ func DecodeArgs(raw, name string) ([]string, error) {
 	return argv, nil
 }
 
-// refuse records and logs a call refused before gh ran it, and answers its refusal.
-func (a *Answer) refuse(ctx context.Context, seq int, argv []string, started time.Time, why string) Result {
-	result := Result{Output: RecordRefusal(ctx, a.host.Calls, a.host.Log, a.host.Now, a.record(seq, argv, "", started), why), Exit: -1}
-	a.log(seq, argv, "", result)
+// refuse records and logs call, refused with argv before gh ran it, and answers its refusal, cut
+// at the call's gh_output_chars (RecordRefusal).
+func (a *Answer) refuse(ctx context.Context, call Call, argv []string, started time.Time, why string) Result {
+	result := Result{Output: RecordRefusal(ctx, a.host.Calls, a.host.Log, a.host.Now, a.record(call.Seq, argv, "", started), why, call.Bounds.GHOutputChars), Exit: -1}
+	a.log(call.Seq, argv, "", result)
 	return result
 }
 
 // RecordRefusal records call, which its tool refused before its program started or its request
 // was made, as the loop's every tool records a refusal: started, then finished at now with no exit
 // and why, store.RefusedPrefix put before it where it lacks it, whatever ctx's end did meanwhile.
-// A record that fails is logged on log, naming the call's tool, and the refusal stands. It answers
-// the refusal as recorded.
-func RecordRefusal(ctx context.Context, calls CallRecorder, log *slog.Logger, now func() time.Time, call store.AnswerToolCall, why string) string {
+// The refusal is cut at limit, the tool's gh_output_chars, as a call's output is (CappedOutput):
+// its first limit characters, then the note of how many were cut, in the record, in the answer
+// and so in the tool's line. The cut keeps store.RefusedPrefix whole, by which the record reads
+// as a refusal (store.AnswerToolCall.RefusedBeforeRun), however small limit is; a limit of 0 or
+// less is no bound, under which no tool runs a call, and cuts nothing, so the refusal saying so is
+// read whole. A record that fails is logged on log, naming the call's tool, and the refusal
+// stands. It answers the refusal as recorded.
+func RecordRefusal(ctx context.Context, calls CallRecorder, log *slog.Logger, now func() time.Time, call store.AnswerToolCall, why string, limit int) string {
 	if !strings.HasPrefix(why, store.RefusedPrefix) {
 		why = store.RefusedPrefix + why
+	}
+	if limit > 0 {
+		out := NewCappedOutput(max(limit, utf8.RuneCountInString(store.RefusedPrefix)))
+		_, _ = io.WriteString(out, why)
+		why = out.String()
 	}
 	ctx = context.WithoutCancel(ctx)
 	switch err := calls.StartAnswerToolCall(ctx, call); {
@@ -482,10 +495,10 @@ func RecordRefusal(ctx context.Context, calls CallRecorder, log *slog.Logger, no
 // answer, logging the one line of its own a guard's refusal gets before the call's: the issue,
 // the role, the repository the call was routed to ("" for one refused before routing) and the
 // reason.
-func (a *Answer) guardRefusal(ctx context.Context, seq int, run []string, started time.Time, repository string, err error) Result {
-	a.host.Log.Warn("answers: gh call refused by the leak guard", "question", a.question, "seq", seq,
+func (a *Answer) guardRefusal(ctx context.Context, call Call, run []string, started time.Time, repository string, err error) Result {
+	a.host.Log.Warn("answers: gh call refused by the leak guard", "question", a.question, "seq", call.Seq,
 		"issue", a.agent.Issue, "role", a.agent.Role, "repository", repository, "why", err.Error())
-	return a.refuse(ctx, seq, run, started, err.Error())
+	return a.refuse(ctx, call, run, started, err.Error())
 }
 
 // record is the row a call starts with, the gh tool's.

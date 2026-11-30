@@ -1715,6 +1715,49 @@ func TestTheCallPastTheBoundIsRefused(t *testing.T) {
 	}
 }
 
+// A refusal is cut at gh_output_chars as gh's output is: arguments that are no JSON array of
+// strings, which the refusal quotes, give a result, a record and an `answers: gh` line holding the
+// refusal's first gh_output_chars characters, a multi-byte character counting once, and the cut's
+// note. Under a bound shorter than the refusal's "refused: " the cut keeps that whole, so the
+// record still reads as a refusal, and a call with no output bound reads its refusal whole.
+func TestARefusalIsCutAtTheOutputBound(t *testing.T) {
+	f := newFixture(t, implementer, behaviour{Stdout: "ran"})
+	raw := strings.Repeat("é", 200)
+	whole := []rune(fmt.Sprintf("refused: the gh tool takes gh's arguments as a JSON array of strings, without `gh` (%q is none)", raw))
+	cut := func(limit int) string {
+		return string(whole[:limit]) + fmt.Sprintf("\n[cut: %d more characters]", len(whole)-limit)
+	}
+	for i, c := range []struct {
+		chars int
+		want  string
+	}{
+		{100, cut(100)},
+		{3, cut(len(store.RefusedPrefix))},
+		{0, string(whole)},
+	} {
+		seq := i + 1
+		got := Run(context.Background(), Call{Answer: f.answer, Seq: seq, N: seq, Args: raw, Bounds: config.AnswerBounds{GHCall: 20 * time.Second, GHOutputChars: c.chars, GHCalls: 5}})
+		if got.Output != c.want || got.Exit != -1 || got.Ran {
+			t.Errorf("under %d characters the call = %+v; want %q, gh never run", c.chars, got, c.want)
+		}
+		if row, ok := f.calls.row(question, seq); !ok || row.Result == nil || *row.Result != c.want || !row.RefusedBeforeRun() {
+			t.Errorf("under %d characters the call is recorded as %+v (%t); want %q and no exit", c.chars, row, ok, c.want)
+		}
+		var line map[string]any
+		for _, l := range f.logLines("answers: gh") {
+			if l["seq"] == float64(seq) {
+				line = l
+			}
+		}
+		if line["refused"] != c.want {
+			t.Errorf("under %d characters the call logged %v; want its refusal %q", c.chars, line, c.want)
+		}
+	}
+	if ran := f.invocations(true); len(ran) != 0 {
+		t.Errorf("a refused call started gh: %+v", ran)
+	}
+}
+
 // Each call's `answers: gh` line says whether it wrote (write), so its reader need not judge the
 // arguments: true for a call gh ran that writes as Writes and CallWrites read one (writeCommand),
 // false for a read, a write command's help, which posts nothing, and a write refused before gh

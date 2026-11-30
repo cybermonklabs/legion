@@ -112,8 +112,8 @@ type Call struct {
 
 // Result is what the model reads of a call, as a gh call's (ghtool.Result): dispatch's output,
 // stdout and stderr interleaved and cut to the bound with a note saying how much was cut, or the
-// refusal; dispatch's exit status, -1 when it never ran or was stopped by a signal; and whether it
-// ran.
+// refusal, cut as dispatch's output is (ghtool.RecordRefusal); dispatch's exit status, -1 when it
+// never ran or was stopped by a signal; and whether it ran.
 type Result = ghtool.Result
 
 // Run runs call. It is refused, with dispatch never started, when its arguments are no JSON array
@@ -207,10 +207,10 @@ func (a *Answer) runDispatch(ctx context.Context, argv []string, stdin string) R
 	return ghtool.RunCapped(ctx, cmd, "dispatch", a.host.Bounds)
 }
 
-// refuse records and logs a call refused before dispatch ran it, and answers its refusal
-// (ghtool.RecordRefusal).
+// refuse records and logs a call refused before dispatch ran it, and answers its refusal, cut at
+// the host's gh_output_chars (ghtool.RecordRefusal).
 func (a *Answer) refuse(ctx context.Context, seq int, argv []string, started time.Time, why string) Result {
-	result := Result{Output: ghtool.RecordRefusal(ctx, a.host.Calls, a.host.Log, a.host.Now, a.record(seq, argv, started), why), Exit: -1}
+	result := Result{Output: ghtool.RecordRefusal(ctx, a.host.Calls, a.host.Log, a.host.Now, a.record(seq, argv, started), why, a.host.Bounds.GHOutputChars), Exit: -1}
 	a.log(seq, argv, result)
 	return result
 }

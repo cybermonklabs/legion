@@ -545,3 +545,30 @@ func TestAFailedSearchIsCutAtTheOutputBound(t *testing.T) {
 		}
 	}
 }
+
+// A refusal is cut at gh_output_chars as every result is: an input that names no query, which the
+// refusal quotes, at more length than the bound gives a result, a record and a line holding the
+// refusal's first gh_output_chars characters and the cut's note, with no request made.
+func TestARefusalIsCutAtTheOutputBound(t *testing.T) {
+	const limit = 100
+	f := newFixture(t, config.AnswerBounds{OutputTokens: 4000, GHOutputChars: limit})
+	input := `{"q":"` + strings.Repeat("é", 2*limit) + `"}`
+	result := f.answer.Run(context.Background(), Call{Seq: 1, N: 1, Input: input})
+	whole := []rune(fmt.Sprintf(`refused: the web_search tool takes {"query": "<text>"}, a query that is not empty (%q is none)`, input))
+	want := string(whole[:limit]) + fmt.Sprintf("\n[cut: %d more characters]", len(whole)-limit)
+	row, _ := f.calls.row(1)
+	if !result.IsError || row.Result == nil || !row.RefusedBeforeRun() || len(f.requests()) != 0 {
+		t.Fatalf("the search answered %+v and its record is %+v; want a refusal recorded with no exit, and no request made", result, row)
+	}
+	var line struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(f.logs.Bytes()), &line); err != nil {
+		t.Fatalf("the search logged %s, which is no one line: %v", f.logs, err)
+	}
+	for what, got := range map[string]string{"the result": result.Output, "the record": *row.Result, "the log line": line.Error} {
+		if got != want {
+			t.Errorf("%s holds %q, want %q", what, got, want)
+		}
+	}
+}
