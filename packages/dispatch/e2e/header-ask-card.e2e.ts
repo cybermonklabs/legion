@@ -100,14 +100,20 @@ test("row 1: the card head and the Inbox controls are lower than on main @pr", a
     if (width === 390) expect(head, "the head at 390 px").toBeLessThanOrEqual(MAIN.head[390]);
     else expect(head, `the head at ${width} px`).toBeLessThan(MAIN.head[width]);
   }
-  // The thread view, which the owner named the worst.
+  // The thread view, which the owner named the worst: a question's record, at its address
+  // `/threads/<ask id>`, draws the ask body itself (`ThreadRecord`), not the ask card, so its head
+  // is the space from the record's top to the body's.
   await at(page, 1440);
   await page.goto(`/issues/${seed.issueKey}/threads/${seed.askId}?issue_page=new`);
-  await expect(
-    page.locator(`[data-ask-card="${seed.askId}"] [data-ask-body]`).first()
-  ).toBeVisible();
+  await expect(page.locator("[data-thread-record] [data-ask-body]").first()).toBeVisible();
+  const threadsHead = await page.evaluate(() => {
+    const top = (selector: string) =>
+      document.querySelector(selector)?.getBoundingClientRect().top ?? 0;
+    return top("[data-thread-record] [data-ask-body]") - top("[data-thread-record]");
+  });
+  console.log(`ROW1 threads head at 1440: ${threadsHead}`);
   if (MAIN.threadsHead1440 > 0) {
-    expect(await headSpace(page, seed.askId)).toBeLessThan(MAIN.threadsHead1440);
+    expect(threadsHead, "the Threads head at 1440 px").toBeLessThan(MAIN.threadsHead1440);
   }
 });
 
@@ -119,15 +125,11 @@ test("row 2: the header title is drawn at the page title size @pr", async ({ pag
       await page.goto(address);
       const title = page.getByRole("heading", { level: 1 }).first();
       await expect(title).toBeVisible();
-      const type = await title.evaluate((element) => {
-        const style = getComputedStyle(element);
-        return { lineHeight: style.lineHeight, size: style.fontSize, weight: style.fontWeight };
-      });
-      expect(type, `${address} at ${width}`).toEqual({
-        lineHeight: "28px",
-        size: "20px",
-        weight: "600",
-      });
+      // Read as assertions that retry, so a heading the page draws again (the sidebar's slot
+      // mounting) is read once it stands.
+      await expect(title, `${address} at ${width}`).toHaveCSS("font-size", "20px");
+      await expect(title, `${address} at ${width}`).toHaveCSS("line-height", "28px");
+      await expect(title, `${address} at ${width}`).toHaveCSS("font-weight", "600");
     }
   }
 });
@@ -194,9 +196,14 @@ test("row 5: an approval in the Inbox shows its thread under the request @pr", a
   const seed = await seedApprovalWithReplies(3);
   for (const width of WIDTHS) {
     await at(page, width);
-    await openInboxItem(page, seed.askId, width).catch(async () => {
-      await expect(page.locator(`[data-inbox-row="${seed.askId}"]`).first()).toBeVisible();
-    });
+    // An approval request draws no ask card: the pane draws its request and its document, so the
+    // row is opened and the pane waited for.
+    await page.goto(
+      width >= 1280 ? `/?item=${seed.askId}&assignee=everyone` : "/?assignee=everyone"
+    );
+    await expect(page.locator(`[data-inbox-row="${seed.askId}"]`).first()).toBeVisible();
+    if (width < 1280) await page.locator(`[data-inbox-row="${seed.askId}"] time`).first().click();
+    await expect(page.getByTestId("pane-approval-question")).toBeVisible();
     const pane = page.getByTestId("inbox-pane");
     const thread = pane.getByTestId(`thread-${seed.askId}`);
     await expect(thread, `the thread at ${width}`).toBeVisible();

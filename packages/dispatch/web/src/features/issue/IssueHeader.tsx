@@ -712,7 +712,7 @@ export function IssueHeader({
           {isClosed ? null : (
             <button
               aria-label="Close issue"
-              className={`ds-control h-7 shrink-0 rounded-md px-2 text-sm font-medium ${textSecondaryHoverToPrimary} ${secondaryButtonDisabledText}`}
+              className={`ds-control h-7 shrink-0 rounded-md px-2 text-sm font-medium max-md:h-9 ${textSecondaryHoverToPrimary} ${secondaryButtonDisabledText}`}
               disabled={statusBusy}
               onClick={() => requestStatus("done")}
               type="button"

@@ -298,7 +298,14 @@ export function AskCard({
       ) : (
         <AskFrameHead ask={ask} head={head} reference={reference} />
       )}
-      <div className={variant === "compact" || dense ? "px-3 pt-3 pb-3" : "px-4 pt-3 pb-4"}>
+      {/* In a phone's reading view the strip above the card names its kind, so the body starts
+          4 px under the card's edge: the first line's own 24 px line gives it room, and the space
+          above the question stays within main's 52 px (row 1). */}
+      <div
+        className={
+          dense ? "px-3 pt-1 pb-3" : variant === "compact" ? "px-3 pt-3 pb-3" : "px-4 pt-3 pb-4"
+        }
+      >
         {content}
       </div>
     </article>
