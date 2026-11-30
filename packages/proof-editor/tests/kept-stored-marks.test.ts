@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Mark, Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import { TextSelection, type Transaction } from "@milkdown/kit/prose/state";
-import { AddMarkStep } from "@milkdown/kit/prose/transform";
+import { Plugin, TextSelection, type Transaction } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { type MarksEditor, withMarksEditor } from "./marks-editor";
 
@@ -78,21 +77,37 @@ function textUnder(doc: ProseMirrorNode, markName: string): string {
   return text;
 }
 
-/** Whether one of `transactions` is the authored tracker's, which marks typed text as the
- *  person's and, changing the document, drops the stored marks. */
-function writesAuthorship(transactions: readonly Transaction[]): boolean {
-  return transactions.some((tr) =>
-    tr.steps.some((step) => step instanceof AddMarkStep && step.mark.type.name === "proofAuthored")
-  );
+/**
+ * Adds to the editor's state a plugin that appends a transaction changing the document after each
+ * transaction of the person's that changes the document and stores marks, as a mark's input rule
+ * does: it strikes through the document's last character, away from the caret. The guard holds
+ * the stored marks against any plugin that appends such a transaction, and the editor's own
+ * plugins append none to the rules' transactions these rows type through. A row adds it before it
+ * types: the new state re-creates the plugin views, and y-prosemirror's re-renders the document
+ * with a transaction that sets the selection, which drops stored marks. Returns the transactions
+ * it appends.
+ */
+function appendDocChangeAfterStoredMarks(view: EditorView): Transaction[] {
+  const appended: Transaction[] = [];
+  const plugin = new Plugin({
+    appendTransaction(transactions, _oldState, newState) {
+      const stores = transactions.some(
+        (tr) =>
+          tr.docChanged && tr.storedMarksSet && tr.getMeta("appendedTransaction") === undefined
+      );
+      if (!stores) return null;
+      const end = newState.doc.content.size - 1;
+      const tr = newState.tr.addMark(end - 1, end, newState.schema.marks.strike_through.create());
+      appended.push(tr);
+      return tr;
+    },
+  });
+  view.updateState(view.state.reconfigure({ plugins: [...view.state.plugins, plugin] }));
+  return appended;
 }
 
-/**
- * Runs `run` with the caret in an empty paragraph above a paragraph of text. The authored tracker
- * marks the range it noted for the closing `*` at the positions that range had before the rule
- * took three delimiters out, so the transaction it appends covers the second character of the
- * paragraph below; with nothing below, the range lies past the document's end and it appends
- * none, where a real document has more text below.
- */
+/** Runs `run` with the caret in an empty paragraph above a paragraph of text, as a person starts
+ *  a paragraph in a document that already holds one. */
 async function withEmptyParagraph(run: (editor: MarksEditor) => void): Promise<void> {
   await withMarksEditor(BELOW, (editor) => {
     const { view } = editor;
@@ -124,10 +139,12 @@ test("the input rule that makes a run bold on its second closing asterisk stores
   });
 });
 
-test("the transaction the authored tracker appends after a bold run closes leaves no bold stored", async () => {
+test("the transaction a plugin appends after a bold run closes leaves no bold stored", async () => {
   await withEmptyParagraph(({ view }) => {
-    const [, ...appended] = closeBoldRun(view);
-    expect(writesAuthorship(appended)).toBe(true);
+    const appended = appendDocChangeAfterStoredMarks(view);
+    const [, ...after] = closeBoldRun(view);
+    expect(appended).toHaveLength(1);
+    expect(after).toContain(appended[0]);
     expect(storedMarkNames(view.state.storedMarks)).toEqual([]);
   });
 });
@@ -144,11 +161,10 @@ test("a space and a capital typed after a closed bold run are not bold", async (
 // A plugin appends a transaction while a bold the person turned on is stored only after a mark's
 // input rule: the toggle changes no text, so no plugin appends to it, and a typed character takes
 // the stored marks into the text. An italic run's rule closes on one `*` and stores again the marks
-// the caret had, the person's bold; it takes one delimiter out, so the range the authored tracker
-// noted covers the second character after the caret, and the run is typed before text of its own
-// paragraph for a character to stand there.
+// the caret had, the person's bold, and the plugin the row adds then appends its transaction.
 test("a bold the person turned on is still stored after a plugin appends a transaction, and the next character is bold", async () => {
   await withMarksEditor(BELOW, ({ view }) => {
+    const appended = appendDocChangeAfterStoredMarks(view);
     select(view, 1);
     type(view, "*Status quo");
     toggleBold(view);
@@ -157,7 +173,8 @@ test("a bold the person turned on is still stored after a plugin appends a trans
     const dispatches = recordDispatches(view);
     type(view, "*");
     expect(dispatches).toHaveLength(1);
-    expect(writesAuthorship(dispatches[0])).toBe(true);
+    expect(appended).toHaveLength(1);
+    expect(dispatches[0]).toContain(appended[0]);
     expect(storedMarkNames(view.state.storedMarks)).toEqual(toggled);
     type(view, "R");
     expect(textUnder(view.state.doc, "emphasis")).toBe("Status quo");

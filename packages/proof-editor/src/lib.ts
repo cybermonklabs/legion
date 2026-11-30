@@ -74,7 +74,7 @@ import { brokenAskInputGuards, keepUnselectedAskBlocks, relaxAskContentCheck } f
 import { remarkProofMarksPlugin } from 'proof-sdk-upstream/src/editor/schema/remark-proof-marks-plugin';
 import { proofMarkHandler } from 'proof-sdk-upstream/src/formats/remark-proof-marks';
 
-import { authoredTrackerPlugin } from 'proof-sdk-upstream/src/editor/plugins/authored-tracker';
+import { authoredTrackerPlugin } from './editor/plugins/authored-tracker';
 import { heatmapPlugin, heatmapCtx } from 'proof-sdk-upstream/src/editor/plugins/heatmap-decorations';
 import type { HeatMapMode } from 'proof-sdk-upstream/src/editor/plugins/heatmap-decorations';
 import { agentCursorPlugin, agentCursorCtx } from 'proof-sdk-upstream/src/editor/plugins/agent-cursor';
@@ -517,8 +517,8 @@ export async function createProofEditor(
     .use(trailingNewlineInputPlugin)
     // The composer's own record-mark writes are never undo steps
     .use(recordMarkHistoryPlugin)
-    // A mark's input rule closes its mark for the text typed next, which the authored tracker's
-    // appended transaction would undo (./kept-stored-marks.ts)
+    // A mark's input rule closes its mark for the text typed next, which a doc-changing transaction
+    // a plugin appends would undo (./kept-stored-marks.ts)
     .use(keptStoredMarksPlugin)
     .use(editorHighlightsPlugin)
     .use(editorChangeDecorationsPlugin)

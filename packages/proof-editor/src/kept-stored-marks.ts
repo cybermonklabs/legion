@@ -8,13 +8,14 @@ import { $prose } from "@milkdown/kit/utils";
  *
  * A mark's input rule (`**text**`, `*text*`, `` `text` ``) closes the mark it adds by storing the
  * marks the cursor had before, so the text typed next is not under it. ProseMirror drops stored
- * marks whenever a transaction changes the document without storing marks of its own, and the
- * authored tracker appends one after every typed character, marking it as the person's. So the
- * marks the rule stored were gone by the next keystroke, and the bold mark, which reaches the
- * character typed at its end, took the rest of the line: typing
- * `**Status quo is not an excuse.** Reject historical mistakes.` stored the whole sentence bold,
- * and a person who then turned bold off after the space left a bold run ending in a space, which
- * the markdown can only write `&#32;**&#82;eject` (dispatch://INFRA-1387, INFRA-4345 R6).
+ * marks whenever a transaction changes the document without storing marks of its own, and any
+ * plugin may append such a transaction to the rule's, such as one that adds a mark to text. The
+ * marks the rule stored would then be gone by the next keystroke, and the bold mark, which reaches
+ * the character typed at its end, would take the rest of the line: typing
+ * `**Status quo is not an excuse.** Reject historical mistakes.` would store the whole sentence
+ * bold, and a person who then turned bold off after the space would leave a bold run ending in a
+ * space, which the markdown can only write `&#32;**&#82;eject` (dispatch://INFRA-1387, INFRA-4345
+ * R6).
  *
  * This plugin remembers the marks a person's own transaction stored, with where its cursor stood,
  * and stores them again after any transaction a plugin appends to it drops them, while the cursor

@@ -98,6 +98,8 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
 
 33. `src/lib.ts` installs `keptStoredMarksPlugin` from `./kept-stored-marks`, with a comment saying why, so text typed after a mark's closing delimiter is not under that mark.
 
+34. `src/editor/plugins/authored-tracker.ts` imports `typedRange`, `placeTypedRanges` and `TypedRange` from `../../typed-ranges`, notes each keystroke as a `TypedRange`, and marks only the ranges `placeTypedRanges` finds holding its text, with a comment saying why, so the authorship mark (`proofAuthored`) lands only on the characters a person typed.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.
