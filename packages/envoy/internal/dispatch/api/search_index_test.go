@@ -454,10 +454,12 @@ var searchPlanViewer = model.Viewer{Open: true, AnyPrivate: true}
 // searchRequestRole is plan D2's settings statement for searchPlanViewer, written out whole, for a
 // plan read on a connection of the system pool's (a prepared statement's generic plan, which the
 // request pool, handing out no connection, cannot prepare): it takes dispatch_app and the
-// viewer's settings for the rest of the transaction, as the request pool's own statement does.
+// viewer's settings for the rest of the transaction, as the request pool's own statement does,
+// with each of the six settings that statement sends, the empty credential of a viewer with none.
 const searchRequestRole = `select set_config('role', 'dispatch_app', true), set_config('dispatch.viewer_sees', '', true),
 	set_config('dispatch.viewer_person', '', true), set_config('dispatch.viewer_open', 'true', true),
-	set_config('dispatch.viewer_session', '', true), set_config('dispatch.viewer_private', 'true', true)`
+	set_config('dispatch.viewer_session', '', true), set_config('dispatch.viewer_private', 'true', true),
+	set_config('dispatch.viewer_credential', '', true)`
 
 // requestPlanWithoutSeqScans is planWithoutSeqScans as the request role runs statement: in a
 // transaction of database's request store (storetest.Request) under searchPlanViewer.
@@ -486,12 +488,19 @@ func requestPlanWithoutSeqScans(t *testing.T, database *store.Store, statement s
 // pg_proc, so it is the text the function runs.
 func candidatePlanWithoutSeqScans(t *testing.T, database *store.Store, function string, arguments ...any) json.RawMessage {
 	t.Helper()
+	return planWithoutSeqScans(t, database, lookupBody(t, database, function), arguments...)
+}
+
+// lookupBody is the body of the owner-run function, read from pg_proc: the statement the function
+// runs as its owner, which a plan test explains bound to the function's arguments.
+func lookupBody(t *testing.T, database *store.Store, function string) string {
+	t.Helper()
 	var body string
 	if err := database.Pool.QueryRow(context.Background(), `
 		select p.prosrc from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = $1`, function).Scan(&body); err != nil {
 		t.Fatalf("read the body of %s: %v", function, err)
 	}
-	return planWithoutSeqScans(t, database, body, arguments...)
+	return body
 }
 
 // planCallsFunction reports whether the plan reads function through a Function Scan.

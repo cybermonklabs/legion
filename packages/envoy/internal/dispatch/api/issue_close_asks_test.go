@@ -1025,9 +1025,12 @@ func TestACloseSweepThatWaitedOutAReopenWritesNothing(t *testing.T) {
 	if err := store.LockOwner(ctx, holder, store.IssueOwner(issue.Key)); err != nil {
 		t.Fatalf("take the issue's owner lock: %v", err)
 	}
+	// The sweep runs on a copy of the closing request's context (outlivingTheClient), which keeps
+	// the viewer its caller, alice, resolved to.
+	closer := asPerson(t, served, "alice")
 	swept := make(chan error, 1)
 	go func() {
-		swept <- served.sweepClosedIssueAsksTx(ctx, issue.Key, nil, model.Actor{Kind: "user", ID: "alice"})
+		swept <- served.sweepClosedIssueAsksTx(closer, issue.Key, nil, model.Actor{Kind: "user", ID: "alice"})
 	}()
 	if err, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the close's sweep", swept); early {
 		t.Fatalf("the sweep answered %v while this test held the issue's owner lock: it decided on the issue "+

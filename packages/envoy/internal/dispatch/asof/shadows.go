@@ -103,7 +103,7 @@ const postHistoryMigration = "20261110224508"
 // postHistoryBegan is the time post_body_history began, as a SQL expression: the shadows pair a
 // post's history rows with its edit and delete events from this time on. The owner lookups of a
 // post's rewrites at a cut (dispatch_comment_rewrites_at, dispatch_message_rewrites_at, migration
-// 20261129182417) read the same time.
+// 20261129182417) are given the same time as their argument (postRewritesAt).
 const postHistoryBegan = `(select m.applied_at from public.schema_migrations m where m.version = ` + postHistoryMigration + `)`
 
 // postBodyAtCut is the body a comment or a message had at the cut, by decision 2's one clock,

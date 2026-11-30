@@ -115,7 +115,7 @@ func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritie
 	}
 	return prioritiesReadServer{
 		plan: plan, handler: handler, requests: deps.Store,
-		viewed: testViewer(t, context.Background(), personViewer(t, served, "alice")), trace: trace,
+		viewed: store.WithViewer(context.Background(), personViewer(t, served, "alice")), trace: trace,
 	}
 }
 

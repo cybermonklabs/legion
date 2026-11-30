@@ -82,7 +82,7 @@ type goingRoutesRig struct {
 func newGoingRoutesRig(t *testing.T, answerer Answerer) goingRoutesRig {
 	t.Helper()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{answerer: answerer})
-	return goingRoutesRig{handler: handler, server: directServer(deps), asker: testViewer(t, context.Background(), personViewer(t, database, goingAsker.ID)), database: database}
+	return goingRoutesRig{handler: handler, server: directServer(deps), asker: store.WithViewer(context.Background(), personViewer(t, database, goingAsker.ID)), database: database}
 }
 
 // ask asks one question as login, answering the route's response.

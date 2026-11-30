@@ -730,33 +730,33 @@ var sessionItems = `case when dispatch_request_role() then coalesce((
 // Naming them is the point: with the report carrying the covered kinds alone, a reader could
 // not tell a kind that is covered with nothing left to embed from one nothing indexes.
 //
-// kept says whether the coverage counts keep the kind's count. Each kind's is kept but the
-// session's: the recount counts a kept kind from its table into its one class for each project
-// (projects, a select of (project_key, items), one row per project, the empty key for rows of no project, as
-// search_coverage_count_rows reads each row's project: a component's own, a version's document's,
-// a result's and a handoff's issue's) (countsGroups) and the report reads that class, while
-// route_roster holds one row whatever the sessions it lists, so the report reads the session count
-// (items) from that row itself (coverageReadStatement). Each groups by the key it joins on before
-// it joins, so a project's documents and issues are read once each rather than once a row. Under
-// the request role the session count is of the listed sessions the viewer may read, each judged by
-// access.SessionClause over the viewer the settings give (route_roster itself passes an open viewer
-// alone, so a limited member's credential counts none); any other role, the boot pass's owner,
-// counts every listed session (sessionItems).
+// Each kind sets exactly one of items and projects. The coverage counts keep every kind's count
+// but the session's, and a kept kind is one with projects: the recount counts it from its table
+// into its one class for each project (projects, a select of (project_key, items), one row per
+// project, the empty key for rows of no project, as search_coverage_count_rows reads each row's
+// project: a component's own, a version's document's, a result's and a handoff's issue's)
+// (countsGroups) and the report reads that class, while route_roster holds one row whatever the
+// sessions it lists, so the report reads the session count (items) from that row itself
+// (coverageReadStatement). Each groups by the key it joins on before it joins, so a project's
+// documents and issues are read once each rather than once a row. Under the request role the
+// session count is of the listed sessions the viewer may read, each judged by
+// access.SessionClause over the viewer the settings give (route_roster itself passes an open
+// viewer alone, so a limited member's credential counts none); any other role, the boot pass's
+// owner, counts every listed session (sessionItems).
 var notIndexedKinds = []struct {
 	kind, items, projects string
-	kept                  bool
 }{
-	{"component", "", "select project_key, count(*) from components group by project_key", true},
-	{"session", sessionItems, "", false},
+	{"component", "", "select project_key, count(*) from components group by project_key"},
+	{"session", sessionItems, ""},
 	{"document_version", "", `select coalesce(a.project_key, ''), sum(v.items)::bigint
 		from (select artifact_id, count(*) as items from artifact_versions group by artifact_id) v
-		left join artifacts a on a.id = v.artifact_id group by 1`, true},
+		left join artifacts a on a.id = v.artifact_id group by 1`},
 	{"result", "", `select coalesce(i.project_key, ''), sum(r.items)::bigint
 		from (select issue_key, count(*) as items from check_results group by issue_key) r
-		left join issues i on i.key = r.issue_key group by 1`, true},
+		left join issues i on i.key = r.issue_key group by 1`},
 	{"handoff", "", `select coalesce(i.project_key, ''), sum(h.items)::bigint
 		from (select issue_key, count(*) as items from handoffs group by issue_key) h
-		left join issues i on i.key = h.issue_key group by 1`, true},
+		left join issues i on i.key = h.issue_key group by 1`},
 }
 
 // notIndexedPositions is each notIndexedKinds kind's place in the report's list, so the rows of
@@ -855,7 +855,7 @@ var coverageReadStatement = func() string {
 	}
 	for _, kind := range notIndexedKinds {
 		items, from := "coalesce(sum(items), 0)", " from classes where kind = '"+kind.kind+"'"
-		if !kind.kept {
+		if kind.projects == "" {
 			items, from = kind.items, ""
 		}
 		arms = append(arms, "select '"+kind.kind+"'::text, false, ("+items+")::bigint, 0::bigint, 0::bigint, null::bigint"+from)

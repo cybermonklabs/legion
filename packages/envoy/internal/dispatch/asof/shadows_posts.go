@@ -172,9 +172,11 @@ func MessageHistoryRowsAtCut(cut Cut) string {
 
 // postRewritesAt is the number of the edit and delete events of the post whose row the alias post
 // names that began at or after post_body_history began and at or before cut, read by rewritesAt
-// (dispatch_comment_rewrites_at or dispatch_message_rewrites_at).
+// (dispatch_comment_rewrites_at or dispatch_message_rewrites_at). The statement reads the time
+// post_body_history began (postHistoryBegan) and passes it, so the lookup's migration names no
+// schema_migrations, which a store migrated into another schema does not hold.
 func postRewritesAt(rewritesAt, post, cut string) string {
-	return `(select r.rewrites from public.` + rewritesAt + `(` + post + `.id::text, ` + cut + `) r)`
+	return `(select r.rewrites from public.` + rewritesAt + `(` + post + `.id::text, ` + cut + `, ` + postHistoryBegan + `) r)`
 }
 
 // commentsShadow is decision 2's comments: each comment whose creating event (comment.created, or
@@ -229,7 +231,7 @@ func commentsShadow(cut string) string {
 		c.replies_to_quote as replies_to_quote,
 		c.replies_to_occurrence as replies_to_occurrence
 	from public.comments c
-	cross join lateral (select from ` + commentCreatedEvent("c", cut) + ` e) created
+	cross join lateral (select from ` + commentCreatedEvent("c.id", cut) + ` e) created
 	cross join lateral public.dispatch_comment_state_at(c.id::text, ` + cut + `) p
 	left join lateral public.dispatch_comment_rewrite_after(c.id::text, ` + cut + `) f on true
 	cross join lateral (select ` + postBodyAtCut("c", "comment_id", "p", "f", "dispatch_comment_rewrites_at", cut) + ` as body) b`
@@ -314,7 +316,7 @@ func commentDeliveriesShadow(cut string) string {
 	join public.comments c on c.id = d.comment_id
 	left join lateral public.dispatch_comment_delivery_at(d.comment_id::text, d.target, d.attempt::text, c.issue_key, c.artifact_id, ` + cut + `) r on true
 	left join lateral (
-		select e.id from public.dispatch_comment_created_at(d.reply_id::text, ` + cut + `) e
+		select e.id from ` + commentCreatedEvent("d.reply_id", cut) + ` e
 		where d.reply_id is not null
 	) y on true
 	where d.created_at <= ` + cut + ` or r.id is not null or y.id is not null`

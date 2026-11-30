@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // personNodeTitleRunes is how much of a row's text the page shows: its first line, cut here so
@@ -99,7 +100,8 @@ var personNodesTied = `
 		) current
 		where current.asserted
 	), related as (
-		select from_kind, from_id, array_agg(distinct relation order by relation) as relations
+		select from_kind, from_id, ` + store.CanonicalUUID("from_id") + ` as from_uuid,
+		       array_agg(distinct relation order by relation) as relations
 		from (select * from authored union all select * from received) ties
 		group by from_kind, from_id
 	)`
@@ -149,6 +151,13 @@ var personPageKinds = refs.VisibilityKinds()
 // its row, and its text is the empty body the delete left. An edit or a delete of a comment
 // delivers from the comment's own node (the outbox's deliveredItem), so the delivered_to tuples
 // it writes fold into the comment's one row in related, and no correction is a row of its own.
+//
+// A comment is read by its primary key, as the uuid its node's text id names in its canonical
+// spelling (related's from_uuid), the one spelling c.id::text has, so the same comments join. The
+// uuid is made where related groups the ties, so the join compares two uuids alone (uuid_eq,
+// leakproof) and comments' primary key serves it under row security (plan D6, form F1), where a
+// cast in the join's own condition, of the column to text or of the text to a uuid, calls a
+// function that is not leakproof and leaves comments to a scan.
 var personNodesQuery = personNodesTied + `, items as (
 		select r.from_kind as kind, c.id::text as id, r.relations, c.body as text, c.created_at,
 		       c.edited_at, c.deleted_at, c.deleted_by,
@@ -158,7 +167,7 @@ var personNodesQuery = personNodesTied + `, items as (
 		       end as href,
 		       coalesce(i.project_key, a.project_key) as project
 		from related r
-		join comments c on r.from_kind = '` + graphstore.KindComment + `' and r.from_id = c.id::text
+		join comments c on r.from_kind = '` + graphstore.KindComment + `' and c.id = r.from_uuid
 		left join issues i on i.key = c.issue_key
 		left join artifacts a on a.id = c.artifact_id
 		where (i.key is not null or a.id is not null)

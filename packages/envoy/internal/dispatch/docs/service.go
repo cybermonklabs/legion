@@ -168,6 +168,12 @@ type Deps struct {
 	// Persistence the caller hands, which keeps its builder's), the ygo server's lines
 	// (Server.Logger) and the lease lines of the service's duty loops.
 	Logger *slog.Logger
+	// Request is the request store (api.Deps.Store), whose statements run as dispatch_app under the
+	// viewer the context carries: the document socket's admission reads its room on it under the
+	// viewer of the person its browser signed in as (readAdmittedIssue, plan D1, D11). Store stays
+	// the system store. Nil admits a socket by the room read on Store, as before projects could be
+	// private.
+	Request *store.Store
 }
 
 // VersionedStore is Dispatch's transactional extension of ygo's durable room
@@ -223,6 +229,9 @@ type Service struct {
 	events      *events.Broker
 	identity    identity.Identity
 	origins     text.Origins
+	// request is the request store a document socket's admission reads its room on, under its
+	// person's viewer (Deps.Request); nil reads the room on store.
+	request *store.Store
 	// formGate is the form gate of The Spec that each carry of an approval asks (SetFormGate),
 	// nil until api.NewSpecForm sets it: a carry with no gate writes nothing (writeCarriedReview).
 	formGate          atomic.Pointer[FormGate]
@@ -1102,6 +1111,7 @@ func New(deps Deps) *Service {
 	}
 	service := &Service{
 		store:             deps.Store,
+		request:           deps.Request,
 		persistence:       persist,
 		processID:         processID,
 		events:            deps.Events,

@@ -101,8 +101,8 @@ end`
 // It names the ask a, its issue i and its project p, so every query reading it joins all three
 // the way askReadFrom does, the ask's own document among them: a question owned by an issue has
 // no document row and one owned by a document has no issue row, so the project is reached
-// through coalesce(i.project_key, ar.project_key). A query that reads the expression without
-// those joins fails at run time rather than at compile time, which is why
+// through the issue's project key, else the document's (ownerProjectJoin). A query that reads the
+// expression without those joins fails at run time rather than at compile time, which is why
 // TestOneExpressionDecidesWhoWaits drives the routes behind the reads and
 // TestTheWriteNamesThePerson the writes behind askWaitingOnPerson; the joins themselves are
 // askedOfPersonJoins below, which every statement reading the expression builds its FROM clause
@@ -118,8 +118,32 @@ const askedOfPersonExpression = `coalesce(a.asked_of, i.assignee, p.default_assi
 // ownerProjectJoin attaches the projects row as p for a row already joined to its issue as i and
 // its document as ar. Both askedOfPersonJoins and projectOfComment (api/project_scope.go) append
 // it so the join has one spelling across the module.
+//
+// The key it joins by is the issue's project key when the row has an issue and the document's
+// otherwise, the key coalesce(i.project_key, ar.project_key) answers, spelled as a case over null
+// tests (plan D6, form F1). Under row security PostgreSQL keys projects_pkey only by a condition it
+// can prove leakproof. It proves texteq, a case and a null test leakproof, and never a coalesce: with
+// coalesce the request role read every project and sorted the joined rows by that key to merge
+// them, where the owner read each row's project by its key (replies_plan_test.go).
 const ownerProjectJoin = `
-	left join projects p on p.key = coalesce(i.project_key, ar.project_key)`
+	left join projects p on p.key = ` + ownerProjectKey
+
+// ownerProjectKey is the key ownerProjectJoin joins by, for a read that groups, filters or selects
+// by the project of a row already joined to its issue as i and its document as ar without joining
+// projects: the inbox's and the open asks' project filters, the /api/v2 asks' ?project=, the
+// projects' open-ask counts, and the project a mark or a snooze locks or owns its event by. It is
+// the same case over null tests, for the same reason: a coalesce in a filter or a join under row
+// security is no condition PostgreSQL can prove leakproof, so the key it compares with can key no
+// index of the table that holds it.
+const ownerProjectKey = `case when i.project_key is not null then i.project_key else ar.project_key end`
+
+// askDocumentID is the document the ask aliased k is in - its own, else the one its typed block
+// is in - which the ask arms of search (searchKeywordLegs, meaning_ask_candidates, and at a cut
+// searchAsOfAskDocument) and of the related reads join artifacts on. It is a case over a null test
+// rather than coalesce(k.artifact_id, k.block_artifact_id) for ownerProjectKey's reason:
+// PostgreSQL proves no coalesce leakproof, so under row security a join on it read artifacts
+// whole, where the case keeps artifacts_pkey.
+const askDocumentID = `case when k.artifact_id is null then k.block_artifact_id else k.artifact_id end`
 
 // askedOfPersonJoins are the three tables askedOfPersonExpression reads beside the ask aliased
 // a: its issue as i, its own document as ar, and the project of whichever of the two owns it as
@@ -134,7 +158,7 @@ const ownerProjectJoin = `
 //
 // Each is an outer join: a question owned by an issue has no document row and one owned by a
 // document has no issue row, and the constraint asks_one_owner (migration 0009) guarantees
-// exactly one of the two, so the coalesce names the project either way - the shape this
+// exactly one of the two, so the join names the project either way - the shape this
 // repository already reads a question's project through (api/inbox.go, api/asks.go,
 // projectListQuery in api/projects.go). The leading newline makes it a block a caller appends
 // to its own `from <table> a`, whatever that caller indents its statement by.

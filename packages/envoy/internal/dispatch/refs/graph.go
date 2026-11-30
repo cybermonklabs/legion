@@ -412,6 +412,10 @@ func componentID(address string) string {
 var typedEdgeArms = []typedEdgeArm{
 	{fromKind: "artifact", kind: "attached_to", toKind: "issue", table: `artifacts x`, where: `x.issue_key is not null`,
 		fromID: `x.id::text`, toID: `x.issue_key`, createdAt: `x.created_at`, fromKey: uuidEnd(`x.id`)},
+	// The view's two anchored_to arms find an ask's or a comment's document through an owner
+	// lookup keyed by the document (dispatch_document_anchored_asks, _comments), which serves a
+	// read keyed at the document's end; keyed at the item's own uuid, these two read the item by
+	// its primary key and compute the expression the lookup's index keys, the same rows.
 	{fromKind: "ask", kind: "anchored_to", toKind: "artifact", table: `asks x`,
 		computed: `coalesce(x.block_artifact_id, (x.anchor->>'artifact_id')::uuid)`, join: `join artifacts a on a.id = x.computed`,
 		fromID: `x.id::text`, toID: `a.ref_key`, createdAt: `x.created_at`, fromKey: uuidEnd(`x.id`)},
@@ -522,7 +526,7 @@ func edgesAt(side, kind, address string) string {
 func CanonicalUUIDs(ids []string) []string {
 	kept := make([]string, 0, len(ids))
 	for _, id := range ids {
-		if parsed, err := uuid.Parse(id); err == nil && parsed.String() == id {
+		if c, ok := canonicalUUID(id); ok && c == id {
 			kept = append(kept, id)
 		}
 	}

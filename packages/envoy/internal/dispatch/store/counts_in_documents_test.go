@@ -1,6 +1,6 @@
 package store
 
-//ci:reads docs/site/src/content/docs/dispatch/running-dispatch.md internal/dispatch/store/counts_in_documents_test.go reads it: the connection counts it states of this package's pools must equal the constants that decide them: store.LeasePoolSize, store.ConnectionsPerProcess and every pool of the sum (requestPoolSize, sharedPoolSize, RoomsPoolSize, roomAppendsPoolSize, compactionPoolSize, healthPoolSize, outboxPoolSize, horizonPoolSize, registryPoolSize, listenerConnections)
+//ci:reads docs/site/src/content/docs/dispatch/running-dispatch.md internal/dispatch/store/counts_in_documents_test.go reads it: the connection counts it states of this package's pools must equal the constants that decide them: store.LeasePoolSize, store.ConnectionsPerProcess and every pool of the sum (requestPoolSize, systemPoolSize, RoomsPoolSize, roomAppendsPoolSize, compactionPoolSize, healthPoolSize, outboxPoolSize, horizonPoolSize, registryPoolSize, listenerConnections)
 //ci:reads .dispatch/architecture/dispatch-store.md internal/dispatch/store/counts_in_documents_test.go reads it, for the lease pool's own count, which that document states in words
 //ci:reads packages/envoy/cmd/dispatch/README.md TestTheDocumentsStateTheCountsThisPackageHolds docnumbers.Check and sumTerms os.ReadFile under ../../../../..: the pool table and connection sum it states must equal the same constants
 
@@ -85,13 +85,13 @@ func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
 		// other fails here rather than in a person's reading.
 		{File: readme, Pattern: `\| Request \(` + "`requestPoolSize`" + `\) \| ` + number + ` \|`,
 			Number: requestPoolSize, Says: "the request pool's row of the pool table"},
-		{File: readme, Pattern: `\| System \(` + "`sharedPoolSize`" + `\) \| ` + number + ` \|`,
-			Number: sharedPoolSize, Says: "the system pool's row of the pool table"},
+		{File: readme, Pattern: `\| System \(` + "`systemPoolSize`" + `\) \| ` + number + ` \|`,
+			Number: systemPoolSize, Says: "the system pool's row of the pool table"},
 		// The site page counts the request pool and the system pool together as what a server
 		// opens for requests: the system pool serves each request's reads before it has a viewer
 		// beside the background work, and the page names no pool.
 		{File: site, Pattern: `up\s+to ` + number + ` connections for requests`,
-			Number: requestPoolSize + sharedPoolSize, Says: "the connections one server opens for requests and its own work"},
+			Number: requestPoolSize + systemPoolSize, Says: "the connections one server opens for requests and its own work"},
 		{File: readme, Pattern: `\| Room appends \(` + "`roomAppendsPoolSize`" + `\) \| ` + number + ` \|`,
 			Number: roomAppendsPoolSize, Says: "the room-appends pool's row of the pool table"},
 		{File: site, Pattern: `up to ` + number + ` for saving what people type in documents`,
@@ -155,7 +155,7 @@ func sumTerms(t *testing.T, root, readme, number string) []docnumbers.Stated {
 		says  string
 	}{
 		{requestPoolSize, "the request pool"},
-		{sharedPoolSize, "the system pool"},
+		{systemPoolSize, "the system pool"},
 		{LeasePoolSize, "the lease pool"},
 		{roomAppendsPoolSize, "the room-appends pool"},
 		{RoomsPoolSize, "the rooms pool"},

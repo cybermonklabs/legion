@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -32,7 +33,8 @@ var ErrNoViewer = errors.New("store: the request pool runs a statement only unde
 // Listener, Dedicated), a copy (CopyFrom) and every side pool (plan D1, D2).
 var ErrRequestPoolRefuses = errors.New("store: the request pool hands out no connection, copy or side pool, since a statement sent on one would run outside the viewer's settings; take it from the system pool")
 
-// viewerKey is the context key WithViewer stores the viewer under.
+// viewerKey is the context key WithViewer stores the viewer under, with its settings
+// (viewerContext).
 type viewerKey struct{}
 
 // systemWorkKey is the context key WithSystemWork marks the server's own work with.
@@ -40,15 +42,20 @@ type systemWorkKey struct{}
 
 // WithViewer returns ctx carrying viewer, as access.Resolve answers it for the request's caller:
 // each statement the request pool runs under ctx runs as dispatch_app with the viewer's settings
-// (plan D2).
+// (plan D2). The settings' values are computed here, once (viewerContext), since the viewer a
+// context carries never changes; a viewer whose settings cannot be sent (settingValues) is
+// refused at the first statement under ctx, before any SQL.
 func WithViewer(ctx context.Context, viewer model.Viewer) context.Context {
-	return context.WithValue(ctx, viewerKey{}, viewer)
+	return context.WithValue(ctx, viewerKey{}, newViewerContext(viewer))
 }
 
 // ViewerFrom is the viewer ctx carries (WithViewer), and false when it carries none.
 func ViewerFrom(ctx context.Context) (model.Viewer, bool) {
-	viewer, ok := ctx.Value(viewerKey{}).(model.Viewer)
-	return viewer, ok
+	viewed, ok := ctx.Value(viewerKey{}).(*viewerContext)
+	if !ok {
+		return model.Viewer{}, false
+	}
+	return viewed.viewer, true
 }
 
 // WithSystemWork marks ctx as the server's own work: under it, with no viewer, the request store's
@@ -95,65 +102,135 @@ const viewerSettingsSelect = `set_config('dispatch.viewer_sees', $1, true), set_
 	`set_config('dispatch.viewer_open', $3, true), set_config('dispatch.viewer_session', $4, true), ` +
 	`set_config('dispatch.viewer_private', $5, true), set_config('dispatch.viewer_credential', $6, true)`
 
+// The index of each of the viewer's settings among the values of its settings statement
+// (viewerSettings.values), $1 to $6 in viewerSettingsSelect's order: settingValues writes each,
+// and queue sends each as its placeholder's argument.
+const (
+	settingSees = iota
+	settingPerson
+	settingOpen
+	settingSession
+	settingPrivate
+	settingCredential
+	settingCount
+)
+
 // requestSettingsSQL is the settings statement of a request pool (OpenRequestPool). It sets the
 // role first, local to the transaction, so the transaction runs as RequestRole even on a connection
 // whose session role something reset.
 const requestSettingsSQL = `select set_config('role', '` + RequestRole + `', true), ` + viewerSettingsSelect
 
+// ownerReadSettingsSQL is the settings statement of a statement AsOwnerIn sends on a request pool
+// as the table owner: the same viewer settings, with the role set to none, local to the
+// transaction, so the role falls back to the session user, the login that owns the tables, for
+// that transaction alone, as AsOwner's switch sets it.
+const ownerReadSettingsSQL = `select set_config('role', 'none', true), ` + viewerSettingsSelect
+
 // ownerSettingsSQL is the settings statement of the test-only request pool that runs as the owner
 // (OpenRequestPoolAsOwnerForTest): the same viewer settings, and no role.
 const ownerSettingsSQL = `select ` + viewerSettingsSelect
 
-// viewerSettings is one viewer's settings statement, as a request pool sends it first in each
-// transaction it opens under that viewer: sql, the request pool's (requestSettingsSQL or
-// ownerSettingsSQL), and the value of each of its placeholders, $1 to $6, in order.
-type viewerSettings struct {
-	sql    string
-	values [6]string
+// settingsForm is which settings statement a request pool's transactions begin with, and where a
+// viewer holds its settings statement in that form (viewerContext.settings).
+type settingsForm int
+
+const (
+	// asRequestRole is the request pool's form (requestSettingsSQL).
+	asRequestRole settingsForm = iota
+	// asOwnerRead is the form of a statement AsOwnerIn sends on the request pool as the owner
+	// (ownerReadSettingsSQL).
+	asOwnerRead
+	// asOwnerForTest is the form of the test-only request pool that runs as the owner
+	// (ownerSettingsSQL).
+	asOwnerForTest
+	settingsForms
+)
+
+// settingsSQL is the settings statement of each form.
+var settingsSQL = [settingsForms]string{
+	asRequestRole:  requestSettingsSQL,
+	asOwnerRead:    ownerReadSettingsSQL,
+	asOwnerForTest: ownerSettingsSQL,
 }
 
-// settingsFor is viewer's settings statement in the form sql, the request pool's (requestSettingsSQL
-// or ownerSettingsSQL). It refuses a project key holding a comma, which viewer_sees, a list joined
-// with commas, cannot carry: a project key is [A-Z][A-Z0-9]{1,9}, so no stored key holds one. It
-// refuses a value holding a NUL byte, which no setting holds and no string literal carries
-// (beginWith), so a value the statement cannot carry whole is refused before any SQL. The viewer's
-// credential goes as its JSON object, which only the going rule reads (dispatch_viewer_credential),
-// and a viewer with none sends the empty string, which that reader reads as none.
-func settingsFor(sql string, viewer model.Viewer) (*viewerSettings, error) {
+// viewerSettings is one viewer's settings statement, as a request pool sends it first in each
+// transaction it opens under that viewer: sql, the statement of the pool's form (settingsSQL), the
+// value of each of its placeholders, $1 to $6, in order, and whether the viewer reads every row
+// by the policies' fast path (readsEveryRow).
+type viewerSettings struct {
+	sql      string
+	values   [settingCount]string
+	everyRow bool
+}
+
+// viewerContext is what WithViewer keeps on a context: the viewer, and its settings statement in
+// each form (settingsForm), which route hands the pool a statement runs on, so no statement
+// computes them again; err is why the viewer's settings cannot be sent (settingValues), which
+// route answers for each statement under the context, before any SQL.
+type viewerContext struct {
+	viewer   model.Viewer
+	settings [settingsForms]viewerSettings
+	err      error
+}
+
+// newViewerContext is viewer's viewerContext.
+func newViewerContext(viewer model.Viewer) *viewerContext {
+	viewed := &viewerContext{viewer: viewer}
+	values, err := settingValues(viewer)
+	if err != nil {
+		viewed.err = err
+		return viewed
+	}
+	everyRow := viewer.ReadsEveryRow()
+	for form := range viewed.settings {
+		viewed.settings[form] = viewerSettings{sql: settingsSQL[form], values: values, everyRow: everyRow}
+	}
+	return viewed
+}
+
+// settingValues is the value of each of viewer's settings, in the order of their placeholders. It
+// refuses a project key holding a comma, which viewer_sees, a list joined with commas, cannot
+// carry: a project key is [A-Z][A-Z0-9]{1,9}, so no stored key holds one. It refuses a value
+// holding a NUL byte, which no setting holds and no string literal carries (beginWith), so a value
+// the statement cannot carry whole is refused before any SQL. The viewer's credential goes as its
+// JSON object, which only the going rule reads (dispatch_viewer_credential), and a viewer with
+// none sends the empty string, which that reader reads as none.
+func settingValues(viewer model.Viewer) ([settingCount]string, error) {
 	for _, key := range viewer.Sees {
 		if strings.Contains(key, ",") {
-			return nil, fmt.Errorf("store: the viewer sees a project key %q holding a comma, which the viewer_sees setting cannot carry", key)
+			return [settingCount]string{}, fmt.Errorf("store: the viewer sees a project key %q holding a comma, which the viewer_sees setting cannot carry", key)
 		}
 	}
 	credential := ""
 	if viewer.Credential != nil {
 		encoded, err := json.Marshal(viewer.Credential)
 		if err != nil {
-			return nil, fmt.Errorf("store: encode the viewer's credential: %w", err)
+			return [settingCount]string{}, fmt.Errorf("store: encode the viewer's credential: %w", err)
 		}
 		credential = string(encoded)
 	}
-	settings := &viewerSettings{sql: sql, values: [6]string{
-		strings.Join(viewer.Sees, ","),
-		viewer.Person,
-		strconv.FormatBool(viewer.Open),
-		viewer.Session,
-		strconv.FormatBool(viewer.AnyPrivate),
-		credential,
-	}}
-	for index, value := range settings.values {
+	values := [settingCount]string{
+		settingSees:       strings.Join(viewer.Sees, ","),
+		settingPerson:     viewer.Person,
+		settingOpen:       strconv.FormatBool(viewer.Open),
+		settingSession:    viewer.Session,
+		settingPrivate:    strconv.FormatBool(viewer.AnyPrivate),
+		settingCredential: credential,
+	}
+	for index, value := range values {
 		if strings.IndexByte(value, 0) >= 0 {
-			return nil, fmt.Errorf("store: the viewer's setting $%d holds a NUL byte, which no setting can carry", index+1)
+			return [settingCount]string{}, fmt.Errorf("store: the viewer's setting $%d holds a NUL byte, which no setting can carry", index+1)
 		}
 	}
-	return settings, nil
+	return values, nil
 }
 
 // queue queues the settings statement into batch, its values as its arguments: the form a
 // pipeline carries it in (sendPipeline).
 func (s *viewerSettings) queue(batch *pgx.Batch) {
 	values := &s.values
-	batch.Queue(s.sql, values[0], values[1], values[2], values[3], values[4], values[5])
+	batch.Queue(s.sql, values[settingSees], values[settingPerson], values[settingOpen],
+		values[settingSession], values[settingPrivate], values[settingCredential])
 }
 
 // beginWith is the begin query of a transaction a request pool opens with options under these
@@ -209,7 +286,7 @@ func writeBegin(query *strings.Builder, options pgx.TxOptions) {
 // backslash in it doubled: in such a literal a backslash starts an escape whatever
 // standard_conforming_strings says, so a doubled one stands for itself, as a doubled quote does.
 // Neither byte occurs inside a UTF-8 character of more than one byte, the encoding every Dispatch
-// connection runs with, so the value is copied byte by byte. settingsFor has refused a value
+// connection runs with, so the value is copied byte by byte. settingValues has refused a value
 // holding a NUL byte, which no literal carries.
 func quoteLiteral(query *strings.Builder, value string) {
 	query.WriteString("E'")
@@ -334,13 +411,13 @@ func (s *statementPipeline) end(error) error {
 // included. It sends nothing where the connection is idle, as a failed commit leaves it, or closed,
 // as pgx leaves one whose read failed; pgxpool closes a connection given back inside a
 // transaction, as one whose rollback failed is. The rollback runs on a context the end of the
-// caller's does not end, bounded by readRollbackTimeout, as rollbackBounded's does.
+// caller's does not end, bounded by rollbackTimeout, as rollbackBounded's does.
 func (s *statementPipeline) rollback() {
 	conn := s.conn.Conn()
 	if conn.IsClosed() || conn.PgConn().TxStatus() == 'I' {
 		return
 	}
-	rollback, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), readRollbackTimeout)
+	rollback, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), rollbackTimeout)
 	defer cancel()
 	_, _ = conn.Exec(rollback, "rollback")
 }
@@ -431,7 +508,8 @@ func (p *Pool) queryViewed(ctx context.Context, settings *viewerSettings, sql st
 // runs out of rows, or a Scan or Values error, which pgx treats as fatal and closes the rows on -
 // ends the statement (statementEnd), and then clears the caller's mark. The end's error, the
 // commit's, is the rows' error (Err), so a caller that reads every row and then checks Err learns
-// that its statement's write did not land.
+// that its statement's write did not land. Its four methods repeat trackedRows' on purpose: a
+// trackedRows whose release is end would cost a method value, one allocation, on every Query.
 type statementRows struct {
 	pgx.Rows
 	statement statementEnd
@@ -637,14 +715,13 @@ func (s *viewerSettings) runsAsRequestRole() bool {
 }
 
 // readsEveryRow reports whether the policies of a transaction begun with s pass every row to its
-// role by their first two arms: the settings it carries hold dispatch.viewer_open true and
-// dispatch.viewer_private false, the two values that `dispatch_viewer_open() and not
-// dispatch_viewer_private()` in every policy reads (the R5 fast path). Both are the strings the
-// settings statement sent (values[2] and values[4], as strconv.FormatBool wrote them), which those
-// readers parse as booleans, so this and the database read one transaction alike, and no statement
-// is sent to ask.
+// role by their first two arms, `dispatch_viewer_open() and not dispatch_viewer_private()` in every
+// policy (the R5 fast path): whether its viewer reads every row (model.Viewer.ReadsEveryRow), which
+// newViewerContext asks once. The settings statement sends those two readers the same two fields
+// (settingOpen and settingPrivate, as strconv.FormatBool wrote them), which they parse as booleans,
+// so this and the database read one transaction alike, and no statement is sent to ask.
 func (s *viewerSettings) readsEveryRow() bool {
-	return s != nil && s.values[2] == "true" && s.values[4] == "false"
+	return s != nil && s.everyRow
 }
 
 // trackedOf returns the *trackedTx carried by tx (unwrapping a cutTx when present), or nil when tx
@@ -662,7 +739,8 @@ func trackedOf(tx pgx.Tx) *trackedTx {
 // changes no role (plan D5).
 //
 // A transaction the request pool began says what it runs as and what its policies pass in the
-// settings it began with (viewerSettings). One not run as RequestRole runs fn as it is. So does one
+// settings it began with (viewerSettings). One not run as RequestRole runs fn as it is, and so does
+// one the system pool began, which carries no settings and runs as the owner already. So does one
 // whose viewer is open in a deployment that holds no private project (viewerSettings.readsEveryRow):
 // every policy passes every row to dispatch_app there, so the owner would read what the request
 // role reads, and the switch would only put statements into a write's window. Any other
@@ -676,18 +754,16 @@ func trackedOf(tx pgx.Tx) *trackedTx {
 // in an aborted transaction but its rollback. A rule that reads through AsOwner again, inside fn,
 // finds the owner role the outer call set and switches nothing.
 //
-// A transaction the pool began with no settings to hold (a system pool's, or one a test opened on
-// a connection of its own) is asked for its role, as it always was: select current_user.
+// A transaction the pool did not track (trackedOf: a system pool's under a context that holds no
+// mark or step, or one a test opened on a connection of its own) is asked for its role, as it
+// always was: select current_user.
 func AsOwner(ctx context.Context, tx pgx.Tx, fn func(tx pgx.Tx) error) error {
 	tracked := trackedOf(tx)
-	switch {
-	case tracked != nil && tracked.inOwner:
-		return fn(tx)
-	case tracked != nil && tracked.settings != nil:
-		if !tracked.settings.runsAsRequestRole() || tracked.settings.readsEveryRow() {
+	if tracked != nil {
+		if tracked.inOwner || !tracked.settings.runsAsRequestRole() || tracked.settings.readsEveryRow() {
 			return fn(tx)
 		}
-	default:
+	} else {
 		var user string
 		if err := tx.QueryRow(ctx, `select current_user::text`).Scan(&user); err != nil {
 			return fmt.Errorf("store: read the role a rule's transaction runs as: %w", err)
@@ -717,21 +793,79 @@ func AsOwner(ctx context.Context, tx pgx.Tx, fn func(tx pgx.Tx) error) error {
 	return ruleErr
 }
 
-// InTransaction runs fn on q's transaction, for a rule that reads through AsOwner and may be handed
-// a pool or a transaction: q itself where it is a pgx.Tx, so fn sees that transaction's own
-// uncommitted writes and takes no second connection, else a transaction it opens on q (a pool or a
-// connection: on a request pool one that sends the context's viewer settings first) and commits
-// where fn answers nil and rolls back where it fails (pgx.BeginFunc).
-func InTransaction(ctx context.Context, q interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}, fn func(tx pgx.Tx) error) error {
+// Queryer is what a rule read as the owner sends its statements through (AsOwnerIn): a pool's
+// statements and a transaction's alike.
+type Queryer interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// AsOwnerIn runs fn as the table owner on q, for a rule that reads through AsOwner and may be
+// handed a pool or a transaction (plan D5).
+//
+// On a transaction it is AsOwner: fn runs on q itself, so it sees that transaction's own
+// uncommitted writes and takes no second connection.
+//
+// On a Pool, fn's statements go through the pool as any of its statements does (Pool.route), each
+// in a transaction of its own, and none of them shares a transaction with another: a rule whose
+// reads must share one hands AsOwnerIn a transaction. Under a viewer whose transaction AsOwner
+// would switch, the request pool begins that transaction with the owner's form of the viewer's
+// settings (ownerReadSettingsSQL), which sets the role to none, local to the transaction, where
+// the request pool's sets dispatch_app: the statement runs as the login that owns the tables and
+// still goes with its begin, settings and commit as one round trip (sendPipeline), and the role
+// ends with its transaction, so no statement of the caller's runs as the owner after it. Under any
+// other viewer the request pool runs the statement as it runs every one, and with no viewer it
+// runs it on the system pool under the system-work mark and refuses it (ErrNoViewer) without; the
+// system pool runs it as the owner it runs as, adding no statement. A statement sent through what
+// fn was handed after AsOwnerIn returns is refused (errOwnerReadEnded).
+//
+// Any other q gets a transaction of its own, opened on q (pgx.BeginFunc), in which fn runs through
+// AsOwner.
+func AsOwnerIn(ctx context.Context, q Queryer, fn func(q Queryer) error) error {
 	switch q := q.(type) {
 	case pgx.Tx:
-		return fn(q)
+		return AsOwner(ctx, q, func(tx pgx.Tx) error { return fn(tx) })
+	case *Pool:
+		owner := &ownerStatements{pool: q}
+		defer owner.ended.Store(true)
+		return fn(owner)
 	case interface {
 		Begin(context.Context) (pgx.Tx, error)
 	}:
-		return pgx.BeginFunc(ctx, q, fn)
+		return pgx.BeginFunc(ctx, q, func(tx pgx.Tx) error {
+			return AsOwner(ctx, tx, func(tx pgx.Tx) error { return fn(tx) })
+		})
 	}
-	return fmt.Errorf("store: a rule read as the owner runs in a transaction, and %T is none and opens none", q)
+	return fmt.Errorf("store: a rule read as the owner runs on a pool or in a transaction, and %T is neither and opens none", q)
+}
+
+// errOwnerReadEnded is a statement sent through the pool AsOwnerIn handed a rule (ownerStatements)
+// after AsOwnerIn returned: the read as the owner ended with the rule.
+var errOwnerReadEnded = errors.New("store: a rule read as the owner sent a statement after store.AsOwnerIn returned")
+
+// ownerStatements is a pool as AsOwnerIn hands it to a rule: Query and QueryRow, each guarded as
+// the pool's own are, run the statement as the owner (Pool.route) until AsOwnerIn returns (ended).
+type ownerStatements struct {
+	pool  *Pool
+	ended atomic.Bool
+}
+
+func (o *ownerStatements) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if err := o.pool.guard(ctx); err != nil {
+		return nil, err
+	}
+	if o.ended.Load() {
+		return nil, errOwnerReadEnded
+	}
+	return o.pool.query(ctx, true, sql, args)
+}
+
+func (o *ownerStatements) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if err := o.pool.guard(ctx); err != nil {
+		return errRow{err: err}
+	}
+	if o.ended.Load() {
+		return errRow{err: errOwnerReadEnded}
+	}
+	return o.pool.queryRow(ctx, true, sql, args)
 }

@@ -896,7 +896,7 @@ func TestCrossProjectRelatedAnswersWithLessThanTheGraceLeft(t *testing.T) {
 	processAllPending(t, database, embedder)
 
 	// The check a create of alice's runs, under the viewer she resolves to.
-	marked := context.WithValue(testViewer(t, context.Background(), personViewer(t, database, "alice")), heldReadKey{}, true)
+	marked := context.WithValue(store.WithViewer(context.Background(), personViewer(t, database, "alice")), heldReadKey{}, true)
 	started := time.Now()
 	meaningDeadline := started.Add(relatedMeaningAllowance)
 	suggestions := answeredBeforeTheBinaryDeadline(t, "the check", func() *model.Suggestions {

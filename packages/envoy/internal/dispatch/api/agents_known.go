@@ -33,8 +33,11 @@ type knownSessions struct {
 //     unresponsive sessions that GET /api/v1/agents lists (migration 0159), read whatever its age,
 //     since a session it ever listed existed. It is one row of a few hundred entries, unnested
 //     once.
-//   - agent activity: an event a session wrote (events_session_actor_created_at_idx, 0026), which
-//     is every ask, comment, reply, claim, document version and handoff a session made.
+//   - agent activity: an event a session wrote, which is every ask, comment, reply, claim, document
+//     version and handoff a session made: the newest of them events' own rule passes, which
+//     dispatch_session_last_event (plan D6, form F3, migration 20261129182417) reads as the owner
+//     through events_session_actor_created_at_idx (0026), read by its id under row security,
+//     since under row security no index serves the actor's expression.
 //   - the conversation's roots: a message targeted at the session (messages_session_roots, 0051),
 //     by the target 'session:<id>' worked out for each asked id in a sub-select run with offset 0,
 //     so the probe compares the index's column with a plain value: a concatenation of the asked
@@ -72,8 +75,8 @@ const knownSessionsStatement = `
 	) asked
 	left join listed on listed.id = asked.id
 	where listed.id is not null
-	   or exists (select 1 from events e
-	              where e.actor->>'kind' = 'session' and e.actor->>'id' = asked.id)
+	   or exists (select 1 from public.dispatch_session_last_event(asked.id) newest
+	              where exists (select 1 from events e where e.id = newest.id))
 	   or exists (select 1 from messages m
 	              where m.in_reply_to is null and m.target = asked.target)
 	   or exists (select 1 from message_deliveries d where d.session_id = asked.id)

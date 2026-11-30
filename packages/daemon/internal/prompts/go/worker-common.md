@@ -42,10 +42,9 @@ For a merge of the base, `git show --remerge-diff <merge>` shows its resolution 
 Rerun each check that the merge can affect and any check the merge was needed to run.
 A completion at the replaced head, or one with no head once the merge lands, is refused with `HANDOFF_HEAD_MERGED_FORWARD`.
 Write the handoff again with the new head and complete there.
-If the task's reviewer step already ran, the daemon asks the reviewer to read and judge the merge.
-The reviewer tells the architect and the current worker what it decided.
-The merger waits for the approval on the pull request.
-A task with no reviewer step has no approval to wait for.
+A forward merge after approval requires no new review from Legion.
+A reviewer step that has not run reviews the head when its turn comes.
+The merger follows the repository's required checks and reviews on the new head.
 
 A news task tells you of an approved new version of your tree's design. It comes as a task of its own, or after a blank line at the end of a phase task, before a reviewer's two `Last reviewed commit` and `Review entry` sentences, which stay last. Its first sentence can be the gate's sentence. The daemon writes it when it sends the task. It says that the design gate opened. If a later version closed the gate before the send, it says that the gate closed. When the new version changes something your issue holds, the news starts `The approved design of <tree> changed for <issue>, which you hold in <phase>:`. For each document it names the version your phase last took, the new version, the sections, requirements or checks that changed, and the `dispatch doc-read` command that prints the new version. Read each named section and check at the new version, then give one of two answers:
 - If your work is stale, call the `legion` tool's `request_backward_move` with `to`, the phase that must do the work again, and a `reason` that names the version and the change. Before that call, the implementer pushes the work it has. No other role pushes before it.
