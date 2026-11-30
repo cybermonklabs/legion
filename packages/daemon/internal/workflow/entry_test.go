@@ -37,7 +37,7 @@ var seededRaisedAt = time.Date(2026, 9, 20, 0, 0, 0, 0, time.UTC)
 // number on the start's payload, all in the transition's own transaction. The issue's run cannot
 // do this work: one run holds every phase entry, so the testing phase the tester is given after a
 // failed round and an implementing pass has to be told from the testing phase before it by
-// something the run does not carry (api/handoff.go).
+// something the run does not carry (intake.EntryFence).
 //
 // Entering one phase twice is the case that proves the number is raised rather than set: the
 // implementer is started in implementing, completes, and is started there again, which leaves its

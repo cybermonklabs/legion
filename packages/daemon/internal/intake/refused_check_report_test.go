@@ -25,9 +25,11 @@ func (h *decidingHandler) Apply(context.Context, pgx.Tx, Fact) (Result, error) {
 // already received, and the report of the deploy it drove would never be recorded. A refused
 // report leaves its event unmarked instead, and applies when it is sent again
 // (dispatch://INFRA-714/spec R12). Every other refusal stands, except one its handler leaves
-// unspent (Result.Unspent), such as a completion of an entry raised since the route's read, so
-// that the same call sent again is judged again rather than answered as one already received: an
-// unmarked refusal of any other kind would make a refused handoff apply on its next delivery.
+// unspent (Result.Unspent): one whose cause can clear while the fact's id stays the same, or the
+// entry fence's refusal of a completion under the fact's lock, which the completion route makes
+// on the same rule before the fact and records nothing for, so that a later call under the same
+// key is judged by the fence again. An unmarked refusal of any other kind would make a refused
+// handoff apply on its next delivery.
 func TestARefusedCheckReportAppliesWhenItIsSentAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

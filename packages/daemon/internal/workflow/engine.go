@@ -1146,18 +1146,13 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// (HANDOFF_NOT_NEW holds only the phases with one), a completion of a phase the role has left
 	// since would be recorded on the row over the run it stands on (leftItsPhase), and one of a task
 	// stopped since would be refused as late with its record written as the row's last one
-	// (spendLateHandoff). So the route's one rule (intake.EntryFence) is judged again here, first,
-	// on the row and the pull request this transaction reads, before any other answer reads the
-	// completion and before anything is written. A completion level with its row is none of the
+	// (spendLateHandoff). So the route's one rule (intake.EntryFence) is judged again here, after
+	// the generation's and the architect's refusals, before any answer that writes, on the row and
+	// the pull request this transaction reads. A completion level with its row is none of the
 	// rule's (record.EntriesDiffer), and goes on as before.
 	//
-	// Its refusal is left unspent, as the route's writes nothing under the completion's key. That is
-	// not so the report applies later: the refusal tells the worker never to send this completion's
-	// record, commit or verdict again (intake.StaleEntryInstruction). It is so a retry of the same
-	// call, such as the one pi-shared's retryWhileDaemonRestarts sends after a dropped connection, is
-	// refused again rather than answered HANDOFF_ALREADY_RECORDED, "received", as a completion the
-	// daemon processed: the reason api's answerCompletion gives for refusing HANDOFF_STALE_GENERATION
-	// before the fact.
+	// Its refusal is left unspent, as the route's writes nothing under the completion's key, so a
+	// later call under that key is judged by the fence again.
 	row, err := e.phaseRow(ctx, tx, fact.Issue, fact.Role)
 	if err != nil {
 		return intake.Result{}, err
@@ -1196,7 +1191,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		return refusedLingering(*issue, fmt.Sprintf("the %s's completion of phase %s", fact.Role, reported)), nil
 	}
 	if late != nil {
-		if err := e.spendLateHandoff(ctx, tx, fact); err != nil {
+		if err := e.spendLateHandoff(ctx, tx, fact, row); err != nil {
 			return intake.Result{}, err
 		}
 		return intake.Result{Refusal: late}, nil
@@ -2682,9 +2677,11 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	// again after the work went back, while that turn still ran — is work that turn never saw, and
 	// the move would send it back on a reason written about the work before it. So the move is
 	// judged here, on the row this transaction reads, before anything is written, and refused
-	// unspent where the row stands on a later entry.
+	// where the row stands on a later entry. The refusal is spent, as every refusal of this route
+	// is: each request of `phase/backward` is a fact of its own id (api's requestFactID), so no
+	// later call is answered under the refused one's.
 	if fact.PhaseEntry != 0 && fact.PhaseEntry < row.Entry {
-		return intake.Result{Refusal: staleBackwardMove(issue.Key, fact.Requester, issue.Phase, row.Entry, fact.PhaseEntry), Unspent: true}, nil
+		return intake.Result{Refusal: staleBackwardMove(issue.Key, fact.Requester, issue.Phase, row.Entry, fact.PhaseEntry)}, nil
 	}
 	return intake.Result{}, e.transition(ctx, tx, *issue, TriggerBackward, fact.To, row, pr, fact.Reason)
 }

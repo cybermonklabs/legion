@@ -175,7 +175,7 @@ func TestACompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) 
 				return
 			}
 			if !result.Unspent {
-				t.Fatalf("the refused completion of entry %d left its fact spent, want it unspent, so the same call sent again is refused again rather than answered as one already received", entry)
+				t.Fatalf("the refused completion of entry %d left its fact spent, want it unspent, as the route's refusal of the same rule records nothing under the completion's key", entry)
 			}
 			if after := roleRowOf(t, pool, engine, root.Key, claim.RoleTester); after.Verdict != second.Verdict || !after.CompletedAt.Equal(second.CompletedAt) ||
 				after.HandoffRecord != second.HandoffRecord || after.LastHandoff != second.LastHandoff || after.Entry != second.Entry {
@@ -185,12 +185,13 @@ func TestACompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) 
 	}
 }
 
-// The workflow judges a completion's entry before it reads anything else of the completion, so a
-// completion of an entry raised after the route's read is refused by the entry fence alone, and
-// not answered by any rule after it. Here, on the plan `implementer tester`, the route read the
-// tester's row on entry `first` and passed the completion, which names the handoff record
-// test-1; then, while that turn still ran, a move back the tester did not make sent the work back,
-// the implementer's completion entered testing again on entry `second`, and the owner stopped the
+// The workflow judges a completion's entry after the generation's and the architect's refusals,
+// before any answer that writes, so a completion of an entry raised after the route's read is
+// refused by the entry fence, and not answered by any rule after it. Here, on the plan
+// `implementer tester`, the route read the tester's row on entry `first` and passed the
+// completion, which names the handoff record test-1; then, while that turn still ran, a move back
+// the tester did not make sent the work back, the ready transition of implementing
+// (TriggerImplementationReady) entered testing again on entry `second`, and the owner stopped the
 // task at step 2. The issue is held for its stopped task, where the tester works no phase, so the
 // tester's completion of entry `first` is refused HANDOFF_NOT_CURRENT_PHASE, unspent, and writes
 // nothing: not the TASK_STOPPED a late report of the step the stop ended is answered with, which

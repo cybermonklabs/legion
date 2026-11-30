@@ -14,7 +14,7 @@ import (
 // judges it on the requester's phases row under the fact's lock. Here the tester took the task of
 // entry `first` at step 2 of `implementer tester`; a move back the tester did not make sent the
 // work back while that turn ran, and the implementer's completion entered step 2 again on entry
-// `second`. The tester's move back of entry `first` is refused BACKWARD_REFUSED, unspent, and the
+// `second`. The tester's move back of entry `first` is refused BACKWARD_REFUSED, and the
 // task stays at step 2 with the tester's row as it stood. The controls: the same move of entry
 // `second`, and a move that names no entry (the architect's, or a claim that serves none), each
 // send the task back to implementing.
@@ -59,9 +59,9 @@ func TestAMoveBackOfAnEntryRaisedSinceMovesNothing(t *testing.T) {
 				assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
 				return
 			}
-			if refusalCode(result) != "BACKWARD_REFUSED" || !result.Unspent {
-				t.Fatalf("the tester's move back of entry %d, with entry %d standing: refusal %+v, unspent %t; want BACKWARD_REFUSED, unspent",
-					entry, second.Entry, result.Refusal, result.Unspent)
+			if refusalCode(result) != "BACKWARD_REFUSED" {
+				t.Fatalf("the tester's move back of entry %d, with entry %d standing: refusal %+v; want BACKWARD_REFUSED",
+					entry, second.Entry, result.Refusal)
 			}
 			assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(2))
 			if after := roleRowOf(t, pool, engine, root.Key, claim.RoleTester); after.Entry != second.Entry || after.EntryTask != second.EntryTask {
