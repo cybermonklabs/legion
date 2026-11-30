@@ -8,8 +8,10 @@ when the last record is an error. A caller must inspect error records itself.
 
 The CLI calls follow(namespace, label, container, raw_log_path, logging_project)
 with a Job label such as `batch.kubernetes.io/job-name=example-job`, the container
-`runner`, and a fresh or empty file under $TMPDIR. The kubectl prefix selects the
-worker. An optional job_finished callback checks the manager if no pod has appeared.
+`copy-run`, and a fresh or empty file under $TMPDIR. The kubectl prefix selects the
+worker. An optional job_finished callback checks the manager if no pod has appeared, and
+an optional job_failure callback gives the Job's own failure reason, such as
+DeadlineExceeded, which the Job controller writes on the Job and not on the pod.
 Follow saves validated frames without timestamps or repeats and returns the decoded
 records. check_log(path) validates an existing raw log and returns the same records.
 read_frames(lines) validates any text line iterator. FrameError identifies a log
@@ -373,7 +375,7 @@ def _open_private(path, flags):
 
 def follow(namespace, label, container, raw_log_path, logging_project, *, kubectl=("kubectl",),
            run=subprocess.run, popen=subprocess.Popen, sleep=time.sleep, now=_utc_now,
-           logging_page=None, job_finished=None):
+           logging_page=None, job_finished=None, job_failure=None):
     """Follow one pod, resume at the last timestamp, and validate any Cloud Logging tail."""
     if not label.startswith(_JOB_LABEL) or not (job := label[len(_JOB_LABEL):]):
         raise ValueError("expected a batch.kubernetes.io/job-name label")
@@ -412,6 +414,12 @@ def follow(namespace, label, container, raw_log_path, logging_project, *, kubect
             failed = status.get("phase") == "Failed" or (terminated and terminated.get("exitCode"))
             if failed and (followed or terminated is None):
                 reason = status.get("reason") or (terminated or {}).get("reason") or "Failed"
+                if (terminated or {}).get("exitCode") is not None:
+                    reason += f" (exit {terminated['exitCode']})"
+                # A Job past its deadline is ended by the Job controller, which records
+                # DeadlineExceeded on the Job alone: its pod reads Error, exit 143.
+                if job_failure is not None and (job_reason := job_failure()):
+                    reason += f"; the Job: {job_reason}"
                 # The command deletes the Job, and its pod with it, so keep the pod's status for a
                 # reader: it holds the reason and the exit codes. The spec stays out of the file.
                 status_path = f"{path}.pod-status.json"

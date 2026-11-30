@@ -225,9 +225,10 @@ TESTDATA = Path(__file__).resolve().parent / "testdata"
 
 POD_NAME = "example-job-abcd"
 LABEL = "batch.kubernetes.io/job-name=example-job"
+CONTAINER = "copy-run"
 POD = {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": POD_NAME},
        "status": {"phase": "Running", "containerStatuses": [
-           {"name": "runner", "state": {"running": {"startedAt": TIMESTAMPS[0]}}},
+           {"name": CONTAINER, "state": {"running": {"startedAt": TIMESTAMPS[0]}}},
        ]}}
 
 
@@ -239,7 +240,7 @@ def log_entry(index, line):
     # A stand-in entry for the state tests; F9, the real capture, has its own test.
     return {"timestamp": TIMESTAMPS[index], "textPayload": line.removesuffix("\n"),
             "resource": {"type": "k8s_container", "labels": {
-                "namespace_name": "example-ns", "pod_name": POD_NAME, "container_name": "runner",
+                "namespace_name": "example-ns", "pod_name": POD_NAME, "container_name": CONTAINER,
             }}}
 
 
@@ -288,7 +289,7 @@ class FollowTest(unittest.TestCase):
     def popen(self, args, **_kwargs):
         self.log_commands.append(args)
         self.assertEqual(args[:9], ["kubectl", "-n", "example-ns", "logs", "-f", "--timestamps",
-                                    "-c", "runner", f"pod/{POD_NAME}"])
+                                    "-c", CONTAINER, f"pod/{POD_NAME}"])
         process = LogProcess(self.streams.pop(0))
         self.processes.append(process)
         return process
@@ -300,7 +301,7 @@ class FollowTest(unittest.TestCase):
     def follow(self, **options):
         options = {"run": self.kubectl, "popen": self.popen, "logging_page": self.cloud,
                    "sleep": self.sleeps.append, "now": lambda: NOW} | options
-        return follow("example-ns", LABEL, "runner", self.path, "example-project", **options)
+        return follow("example-ns", LABEL, CONTAINER, self.path, "example-project", **options)
 
     def test_the_stream_ends_while_running_reconnect_and_drop_repeats(self):
         self.pod_lists.insert(0, [])
@@ -334,28 +335,30 @@ class FollowTest(unittest.TestCase):
         self.assertEqual(self.requests, [])
         self.assertEqual(check_log(self.path), RECORDS)
 
-    def assert_failed(self, status, reason):
-        # F8 replaces these kubectl get pod -o json stand-ins when the captures exist.
-        self.states = [{**POD, "status": {"phase": "Failed", **status}}]
+    def assert_failed(self, status, reason, **options):
+        self.states = [{**POD, "status": status}]
         self.streams = [self.live[:1]]
         with self.assertRaisesRegex(FollowError, f"{POD_NAME} ended without END: {reason}"):
-            self.follow()
+            self.follow(**options)
         self.assertEqual(self.path.read_text(), self.frames[0])
         self.assertEqual(self.requests, [])
         # The pod's status outlives the deleted Job beside the raw log, without the pod's spec.
         saved = json.loads(Path(f"{self.path}.pod-status.json").read_text(encoding="utf-8"))
-        self.assertEqual(saved, {"name": POD_NAME, "status": {"phase": "Failed", **status}})
+        self.assertEqual(saved, {"name": POD_NAME, "status": status})
 
     def test_pod_failed_without_end_names_oomkilled(self):
-        self.assert_failed({"containerStatuses": [
-            {"name": "sidecar", "state": {"terminated": {"reason": "Completed", "exitCode": 0}}},
-            {"name": "runner", "state": {"terminated": {"reason": "OOMKilled", "exitCode": 137}}},
-        ]}, "OOMKilled")
+        # F8: the OOM probe's pod as kubectl read it, the phase still Running when the container
+        # was already OOMKilled with exit code 128.
+        status = json.loads((TESTDATA / "pod-oomkilled.json").read_text(encoding="utf-8"))["status"]
+        self.assert_failed(status, r"OOMKilled \(exit 128\); the Job: BackoffLimitExceeded",
+                           job_failure=lambda: "BackoffLimitExceeded")
 
     def test_pod_failed_without_end_names_deadlineexceeded(self):
-        self.assert_failed({"reason": "DeadlineExceeded", "containerStatuses": [
-            {"name": "runner", "state": {"terminated": {"reason": "Error", "exitCode": 137}}},
-        ]}, "DeadlineExceeded")
+        # F8: the deadline probe's pod. The Job controller ends a Job past its deadline, and the
+        # pod reads only Error, exit 143; DeadlineExceeded is the Job's own reason.
+        status = json.loads((TESTDATA / "pod-deadline.json").read_text(encoding="utf-8"))["status"]
+        self.assert_failed(status, r"Error \(exit 143\); the Job: DeadlineExceeded",
+                           job_failure=lambda: "DeadlineExceeded")
 
     def test_pod_gone_without_end_reads_cloud_logging_and_refuses_a_gap(self):
         self.states = [None]
@@ -368,7 +371,7 @@ class FollowTest(unittest.TestCase):
         self.assertEqual(request["resourceNames"], ["projects/example-project"])
         self.assertEqual(request["orderBy"], "timestamp asc")
         for term in ('resource.type="k8s_container"', 'resource.labels.namespace_name="example-ns"',
-                     'labels."k8s-pod/job-name"="example-job"', 'resource.labels.container_name="runner"',
+                     'labels."k8s-pod/job-name"="example-job"', f'resource.labels.container_name="{CONTAINER}"',
                      f'resource.labels.pod_name="{POD_NAME}"', 'timestamp>="2026-01-01T00:00:00Z"'):
             self.assertIn(term, request["filter"])
         self.assertEqual(self.path.read_text(), self.frames[0])

@@ -493,20 +493,29 @@ def run_job(profile, manifest, runner, *, out=print):
     if not job:
         raise Refused("kubectl create did not return a Job name")
 
-    def job_finished():
+    def job_conditions():
         result = runner.run(cmd + ["get", "job", job, "--ignore-not-found", "-o", "json"],
                             capture_output=True, text=True, check=True, timeout=65)
         if not result.stdout.strip():
-            return True
-        conditions = json.loads(result.stdout).get("status", {}).get("conditions", [])
-        return any(condition.get("status") == "True" and condition.get("type") in (
+            return None
+        return [condition for condition in json.loads(result.stdout).get("status", {}).get("conditions", [])
+                if condition.get("status") == "True"]
+
+    def job_finished():
+        conditions = job_conditions()
+        return conditions is None or any(condition.get("type") in (
             "Failed", "FailureTarget", "Complete", "SuccessCriteriaMet") for condition in conditions)
+
+    def job_failure():
+        failed = [condition.get("reason") for condition in job_conditions() or ()
+                  if condition.get("type") in ("Failed", "FailureTarget") and condition.get("reason")]
+        return failed[0] if failed else None
 
     try:
         out(f"Job: {job}")
         records = copy_frames.follow(namespace, f"batch.kubernetes.io/job-name={job}", CONTAINER,
                                      raw_log, profile["cloud_logging_project"], run=runner.run,
-                                     popen=runner.popen, job_finished=job_finished)
+                                     popen=runner.popen, job_finished=job_finished, job_failure=job_failure)
         if any(record.get("kind") == "error" for record in records):
             raise Refused(f"Job {job} reported an error; see {raw_log}")
         return records
