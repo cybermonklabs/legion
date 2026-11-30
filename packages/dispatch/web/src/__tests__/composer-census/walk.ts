@@ -84,10 +84,14 @@ interface Walk {
 }
 
 /** How many steps a walk follows from where it started: each slot followed into the component it
- *  is handed to, each registered function followed into from the call drawing what it answers,
- *  and each helper, local or parameter followed to where it is drawn, is one step.
- *  A place more steps away is unread, so the census fails closed there. */
-const MAX_DEPTH = 6;
+ *  is handed to, each registered function or render prop followed into the function a caller
+ *  wrote for it, and each helper, local or parameter followed to where it is drawn, is one step.
+ *  A place more steps away is unread, so the census fails closed there. Eight: the Inbox's thread
+ *  column draws its document inside the ask's card (`inbox/ThreadPane.tsx` hands `DocumentPane`
+ *  the card its host draws around it, which hands the document on to `AskBody`, and the card
+ *  hands the box the reader answers in to the thread), which is eight steps from the margin
+ *  composer of that document up to the routes. */
+const MAX_DEPTH = 8;
 
 export function containsReturn(node: ts.Node): boolean {
   let found = false;
@@ -357,13 +361,27 @@ function callKey(program: Program, call: ts.CallExpression, comp: Comp): string 
   return hook === undefined ? undefined : `${hook}()`;
 }
 
+/** Props a component is handed that draw what it hands them: a render prop it calls, whose
+ *  answer it draws where the call stands, by `<module>#<Component>#<prop>` and with why the
+ *  census reads it that way. What such a call is handed is followed into each function a caller
+ *  hands that prop (`followSlotFunction`), as a slot is followed into the component it is handed
+ *  to; a composer handed to any other call of a prop is unread. */
+const SLOT_FUNCTIONS: Readonly<Record<string, string>> = {
+  "features/ask-body/AskBody.tsx#AskBody#threadWithBox":
+    "is the card's own placing of the thread (`inbox/AskCard.tsx`): the body hands it the box the reader answers in and the controls that send it, and draws what it answers in their place, so each stands where the card's function draws that parameter - the box in the slot the thread's order gives the newest message, the controls under the whole thread (c-fixes row 12) - and mounts and unmounts with that place",
+  "features/inbox/PaneDocument.tsx#DocumentPane#around":
+    "is the card a host draws around the document the pane opened (`inbox/ReadingPane.tsx`, `inbox/ThreadPane.tsx`): the pane hands it the opened document, or the skeleton while it opens, and draws what it answers in its place, so the document stands where the host's function draws that parameter - inside the card, between the question and the thread (the design's Part 2, 9.6 row 3) - and mounts and unmounts with it",
+};
+
 /** What `current` does with `child`, where the walk, coming up from `child`, finds it handed to a
  *  call the census does not follow as a helper. A call of `CALL_WRAPPERS` draws it as it is, or
- *  where each function registered for the call draws it, which the walk is taken into here
- *  (`followRegistered`, `depth` steps from where it started). Answers why the census cannot read
- *  any other call: it draws what it is handed somewhere the census does not follow. Undefined
- *  where `current` is no such call (no call, `child` no argument of it, `child` a function, which
- *  the walk reads as drawn by the call) or a call of `CALL_WRAPPERS`. */
+ *  where each function registered for the call draws it; a call of a render prop of
+ *  `SLOT_FUNCTIONS` draws it where each caller's own function draws that parameter. The walk is
+ *  taken into both here (`followRegistered`, `followSlotFunction`, `depth` steps from where it
+ *  started). Answers why the census cannot read any other call: it draws what it is handed
+ *  somewhere the census does not follow. Undefined where `current` is no such call (no call,
+ *  `child` no argument of it, `child` a function, which the walk reads as drawn by the call) or
+ *  one of those two. */
 function handedTo(
   walk: Walk,
   current: ts.Node,
@@ -384,6 +402,23 @@ function handedTo(
       followRegistered(walk, wrapper.registeredBy, index, depth);
     }
     return undefined;
+  }
+  // A render prop the component calls: followed where the census knows why it draws what it is
+  // handed, and named for the reader where it does not.
+  const found = ts.isIdentifier(current.expression) ? lookup(current.expression, comp) : undefined;
+  const prop = found?.kind === "prop" ? found.prop : undefined;
+  if (prop !== undefined) {
+    if (SLOT_FUNCTIONS[`${comp.id}#${prop}`] !== undefined) {
+      followSlotFunction(
+        walk,
+        comp,
+        prop,
+        current.arguments.indexOf(child as ts.Expression),
+        depth
+      );
+      return undefined;
+    }
+    return `${callee}(…) is handed what holds the composer, and is a prop the census does not follow (add ${comp.id}#${prop} to SLOT_FUNCTIONS in composer-census/walk.ts with why the call draws what it is handed where each caller's function draws it)`;
   }
   const allow =
     key === undefined
@@ -427,6 +462,97 @@ function followRegistered(walk: Walk, hook: string, index: number, depth: number
       for (const use of uses) walkFrom(walk, use, owner, true, depth, [], fn);
     }
   }
+}
+
+/** Follows what a call of a render prop of `comp` is handed, its argument `index`, into each
+ *  function a caller hands that prop, as a registered function is followed into its caller
+ *  (`followRegistered`): from each place that function draws the parameter, up to the function
+ *  and no further, since the walk that met the call goes on from the call. A caller that hands
+ *  on a render prop of its own, as a body drawing the pane for its host does, is followed one
+ *  hop further, to the callers that write the function. A place `comp` is drawn without the prop
+ *  hands it nothing and is no place what the call draws stands in. A caller the census cannot
+ *  read - `comp` drawn nowhere it reads or in no component it reads, its props spread, the prop
+ *  handed no function it reads, or one drawing the parameter nowhere it can see - is unread
+ *  where that caller draws `comp`. */
+function followSlotFunction(
+  walk: Walk,
+  comp: Comp,
+  prop: string,
+  index: number,
+  depth: number
+): void {
+  const { program } = walk;
+  if (depth > MAX_DEPTH) {
+    unreadAt(walk, comp.fn, `the ${prop} of <${comp.name}> sits deeper than the census reads`);
+    return;
+  }
+  const drawn = program.usesById.get(comp.id) ?? [];
+  if (drawn.length === 0) {
+    unreadAt(walk, comp.fn, `<${comp.name}> is drawn nowhere the census reads, so its ${prop} is`);
+    return;
+  }
+  for (const { element } of drawn) {
+    const passed = attribute(element, prop);
+    if (passed === undefined) {
+      if (spreads(element).length > 0) {
+        unreadAt(
+          walk,
+          element,
+          `<${comp.name}> is handed its props spread, so the census cannot read its ${prop}`
+        );
+      }
+      continue;
+    }
+    const value = passed.initializer;
+    const handed = value !== undefined && ts.isJsxExpression(value) ? value.expression : undefined;
+    const owners = drawnIn(program, element);
+    if (owners.length === 0) {
+      unreadAt(walk, passed, `<${comp.name} ${prop}={…}> stands in no component the census reads`);
+    }
+    for (const owner of owners) {
+      if (handed === undefined) {
+        unreadAt(
+          walk,
+          passed,
+          `<${comp.name} ${prop}={…}> is handed no expression the census reads`
+        );
+        continue;
+      }
+      for (const candidate of handedFunctions(handed)) {
+        if (ts.isIdentifier(candidate)) {
+          const found = lookup(candidate, owner);
+          if (found.kind === "prop") {
+            // Handed on: the function is its own caller's, so the walk goes one hop further up.
+            followSlotFunction(walk, owner, found.prop, index, depth + 1);
+            continue;
+          }
+        }
+        const fn = registeredFunction(candidate, owner);
+        const uses = fn === undefined ? [] : paramUses(fn, index, owner);
+        if (fn === undefined || uses.length === 0) {
+          const why =
+            fn === undefined
+              ? `is handed no function the census reads (hand it a function written there, or a local of ${owner.name} holding one or its useCallback)`
+              : "is handed a function that draws what the call hands it nowhere the census can see";
+          unreadAt(walk, passed, `<${comp.name} ${prop}={…}> ${why}`);
+          continue;
+        }
+        walk.receivers.add(owner.id);
+        for (const use of uses) walkFrom(walk, use, owner, true, depth, [], fn);
+      }
+    }
+  }
+}
+
+/** The functions a render prop may be handed where its caller chooses between them: each arm of
+ *  a conditional, less the `undefined` that hands none - the component then draws what it would
+ *  have handed over itself, which is a conditional of its own there. */
+function handedFunctions(value: ts.Expression): ts.Expression[] {
+  if (ts.isParenthesizedExpression(value)) return handedFunctions(value.expression);
+  if (ts.isConditionalExpression(value)) {
+    return [...handedFunctions(value.whenTrue), ...handedFunctions(value.whenFalse)];
+  }
+  return ts.isIdentifier(value) && value.text === "undefined" ? [] : [value];
 }
 
 /** The function a hook in `comp` is handed to register (`value`): one written there, a function

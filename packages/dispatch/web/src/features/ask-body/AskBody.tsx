@@ -1056,11 +1056,10 @@ export function AskBody({
       ) : null}
       {documentPanel === undefined ? null : <div className="mt-4">{documentPanel}</div>}
       {framedTurn}
-      {threadWithBox === undefined ? (
-        answerBox
-      ) : (
-        <div className="mt-4">{threadWithBox(answerBox, answerControls)}</div>
-      )}
+      {/* The thread stands at the card's own level, with its own space above it, so what it
+          pins at the foot of the column (`inbox/AskThread.tsx`'s `pinAnswer`) sticks over the
+          whole card and not over the thread's own box alone. */}
+      {threadWithBox === undefined ? answerBox : threadWithBox(answerBox, answerControls)}
     </>
   );
 

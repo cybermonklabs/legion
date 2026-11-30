@@ -697,13 +697,18 @@ export interface CardStateSeed extends OpenAskSeed {
   readonly session?: string;
   /** The project document that owns the ask, where the state is made of it (`issueKey` is ""). */
   readonly document?: { readonly name: string; readonly project: string };
+  /** The row the Inbox lists the ask as, where that is not the ask's own id: a settled ask the
+   *  reader took part in comes back to her as her Reply row (`reply:<ask>`, `rowId` in
+   *  `web/src/features/inbox/list-row.ts`), which the card-fields row opens the settled shape by
+   *  too. */
+  readonly rowId?: string;
 }
 
 async function stand(
   state: CardCase,
   host: CardStateSeed["host"],
   seed: OpenAskSeed,
-  more: Pick<CardStateSeed, "document" | "session" | "title"> = {}
+  more: Pick<CardStateSeed, "document" | "rowId" | "session" | "title"> = {}
 ): Promise<CardStateSeed> {
   return { ...seed, ...more, host, question: (await getAsk(seed.askId)).ask.question, state };
 }
@@ -756,6 +761,32 @@ async function seedThread(title: string, writers: readonly Writer[]): Promise<Op
 /** Five replies, four of them the reader's own, read, and the agent's last: more than two, so
  *  the earlier ones fold by count alone. */
 const FIVE_READ: readonly Writer[] = ["reader", "reader", "reader", "reader", "agent"];
+
+/**
+ * A thread of eight replies whose fold holds unread ones: the reader wrote in it, then answered
+ * the question - her own write moves her read mark through it (the server's `user_threads_record`,
+ * migration 0095) - and six replies of another person's came after, more than the five a thread
+ * shows unfolded (`threads/thread-layout.ts`).
+ *
+ * The ask is settled, which is what makes those replies unread in the Inbox at all: the Inbox
+ * reads what the reader has not read from her thread row of `GET /api/v1/me/replies`, and that
+ * read leaves out an open ask on an open issue that waits on her, which the Inbox lists under
+ * Waiting on you instead (`myRepliesOwner` in the server's `api/replies.go`). So a settled ask,
+ * which comes back to her as her own Reply row (`expectReadersThread`), is the one card in the
+ * Inbox whose thread knows which of its replies are new.
+ */
+async function seedUnreadFold(title: string): Promise<OpenAskSeed> {
+  const seed = await seedOpenAsk({ title });
+  await replyUnder(seed, "reader", "Reply 1: the floor was measured again this week.");
+  await replyUnder(seed, "agent", "Reply 2: the floor was measured again this week.");
+  await answerWith(seed, OPTIONS[0], "The cap holds until the vendor answers.");
+  expect((await getAsk(seed.askId)).ask.state, `${seed.askId} is settled`).toBe("answered");
+  for (let index = 3; index <= 8; index += 1) {
+    await replyUnder(seed, "bob", `Reply ${index}: the floor was measured again this week.`);
+  }
+  await expectReadersThread(seed);
+  return seed;
+}
 
 /** The shortest question of the design's sizes (9.5): 23 characters. */
 export const SHORT_QUESTION = "Ship the ledger change?";
@@ -958,12 +989,6 @@ export async function seedCardState(name: CardStateName): Promise<CardStateSeed[
         ["one reply", ["agent"]],
         ["two replies", ["reader", "agent"]],
         ["more than two, folded", FIVE_READ],
-        // Six replies of another person's the reader has not read, more than the five a thread
-        // shows unfolded, so the fold holds unread ones: "(N new)".
-        [
-          "folded with an unread reply",
-          ["bob", "bob", "bob", "bob", "bob", "bob", "reader", "agent"],
-        ],
         ["opened", FIVE_READ],
         ["oldest first", FIVE_READ],
         ["newest first", FIVE_READ],
@@ -974,6 +999,14 @@ export async function seedCardState(name: CardStateName): Promise<CardStateSeed[
           await stand(state, "inbox", await seedThread(`The ledger's thread: ${state}`, writers))
         );
       }
+      // The fold that holds unread replies is the reader's own Reply row: an open ask that waits
+      // on her carries no unread set in the Inbox at all (`seedUnreadFold`).
+      const unread = await seedUnreadFold("The ledger's thread: folded with an unread reply");
+      seeds.push(
+        await stand("folded with an unread reply", "inbox", unread, {
+          rowId: `reply:${unread.askId}`,
+        })
+      );
       return seeds;
     }
     case "sizes: a short question, eight options, a 1,000-character issue title, a session with no title, a project-document ask": {

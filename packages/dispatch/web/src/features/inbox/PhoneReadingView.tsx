@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefCallback,
@@ -12,12 +13,14 @@ import {
   useState,
 } from "react";
 
+import { issueQuery } from "../../api/queries";
 import { usePanelDismiss } from "../../components/usePanelDismiss";
 import { canvasText, card, textMutedOnCanvas } from "../../theme/classes";
 import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
-import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
-import { type InboxListRow, rowId } from "./list-row";
+import { IssueUnit } from "./AskFrameHead";
+import { InboxOwnerLink, inboxAskOwner, ThreadOwnerLine } from "./AskOwnerLink";
+import { type InboxListRow, rowId, threadOwner } from "./list-row";
 import { PhoneShape, phoneControl } from "./phone-controls";
 import { PANE_SCROLLER_SELECTOR } from "./reading-view-landing";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
@@ -36,11 +39,46 @@ export interface PhoneMore {
   readonly reach: (element: HTMLElement, act: (element: HTMLElement) => void) => void;
 }
 
+/** The issue of the open row, as the strip draws it: one unit, with the status its row carries
+ *  (an ask's) or the issue's own read (a thread's, whose row names key and title alone - the
+ *  read the thread's own body already holds, so the strip asks for nothing a second time). */
+function StripIssue({
+  issue,
+  status,
+}: {
+  issue: { readonly key: string; readonly title: string };
+  status: string | undefined;
+}): ReactNode {
+  const read = useQuery({ ...issueQuery(issue.key), enabled: status === undefined });
+  return (
+    <IssueUnit
+      className="min-w-0 flex-1"
+      issueKey={issue.key}
+      status={status ?? read.data?.status}
+      title={issue.title}
+    />
+  );
+}
+
 /** The open item's title on a phone's strip: the issue, document or session it belongs to, as
  *  the list's row names it, on one line that ends in an ellipsis; a project document's question
  *  says so (the design's Part 2, 9.2 row 2). Its box clips what runs past its room, so the card's
- *  kind the strip carries beside it (`StripMark`) is never drawn over (dispatch://INFRA-6758). */
+ *  kind the strip carries beside it (`StripMark`) is never drawn over (dispatch://INFRA-6758).
+ *
+ *  An issue is the same unit the card's head draws at every other width - its status, its key and
+ *  its title, cut after a whole word (`AskFrameHead`'s `IssueUnit`) - since below 768 px the
+ *  strip is where the issue stands and the head draws none, so the issue reads the same way
+ *  wherever it is drawn (INFRA-6758's architect, Verification v25; c-fixes row 16). */
 function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
+  const owner = row.kind === "ask" ? inboxAskOwner(row.ask) : threadOwner(row.thread);
+  const issue = owner?.issue;
+  if (issue !== undefined) {
+    return (
+      <div className="flex min-w-0 flex-1 items-center overflow-hidden" data-inbox-reading-title="">
+        <StripIssue issue={issue} status={row.kind === "ask" ? row.ask.issue?.status : undefined} />
+      </div>
+    );
+  }
   return (
     <div
       className="flex min-w-0 flex-1 items-center overflow-hidden [&>*]:min-w-0 [&>*]:truncate"

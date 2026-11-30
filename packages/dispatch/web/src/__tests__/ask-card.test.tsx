@@ -1348,12 +1348,14 @@ for (const row of [
   });
 }
 
-// The press that Dispatch refused for the form is answered, not lost: Answer disables while the
-// answer is out, which hands the focus to the row, and the refusal gives it back to Answer, the
-// press the refusal's last line names. The control: an answer that lands leaves the focus on the
-// row, as every answered card does.
+// The press that Dispatch refused for the form is answered, not lost: Approve disables while the
+// answer is out, which hands the focus to the row, and the refusal gives it to the reason box,
+// which the refusal filled with Dispatch's findings - the reader's next step is to read that
+// reason and add to it, so the box takes the focus rather than the press that sends it (the
+// design's Part 2, 9.2 row 10d; `useAnswerFormFocus`'s `reasonRequired`). The control: an answer
+// that lands leaves the focus on the row, as every answered card does.
 for (const variant of ["full", "compact"] as const) {
-  test(`a ${variant} approval card refused for the form gives the focus back to Answer, and an answered one leaves it on the row`, async () => {
+  test(`a ${variant} approval card refused for the form gives the focus to the reason, and an answered one leaves it on the row`, async () => {
     const user = userEvent.setup();
     const submitted: AnswerAskInput[] = [];
     const input = ask({
@@ -1380,7 +1382,7 @@ for (const variant of ["full", "compact"] as const) {
       await user.click(await within(card).findByRole("button", { name: "Approve" }));
       await within(card).findByRole("alert");
       const send = within(card).getByRole("button", { name: "Send request for changes" });
-      await waitFor(() => expect(send).toHaveFocus());
+      await waitFor(() => expect(within(card).getByLabelText("Reason (required)")).toHaveFocus());
 
       await user.click(send);
       await waitFor(() => expect(submitted).toHaveLength(2));
@@ -1395,10 +1397,11 @@ for (const variant of ["full", "compact"] as const) {
 // One page can show one approval request in two cards, as the issue page's Conversation tab and
 // its Needs you card do. Dispatch's refusal of Approve belongs to the request, so both cards show
 // it and pick Request changes with the reason. The focus stays in the card that the person
-// pressed, on Answer: the other card takes no focus. One row presses the first card of the page,
-// and the other row presses the second.
+// pressed, in the reason the refusal filled there (the design's Part 2, 9.2 row 10d): the other
+// card takes no focus. One row presses the first card of the page, and the other row presses the
+// second.
 for (const pressed of ["first", "second"] as const) {
-  test(`a form refusal of Approve shows in both cards of one request, and the focus stays on Answer in the ${pressed} card, which the person pressed`, async () => {
+  test(`a form refusal of Approve shows in both cards of one request, and the focus stays on the reason in the ${pressed} card, which the person pressed`, async () => {
     const user = userEvent.setup();
     const input = ask({
       kind: "approval",
@@ -1432,9 +1435,7 @@ for (const pressed of ["first", "second"] as const) {
           within(each).getByRole("button", { name: "Send request for changes" })
         ).toBeInTheDocument();
       }
-      await waitFor(() =>
-        expect(within(card).getByRole("button", { name: "Send request for changes" })).toHaveFocus()
-      );
+      await waitFor(() => expect(within(card).getByLabelText("Reason (required)")).toHaveFocus());
       expect(other.contains(document.activeElement)).toBe(false);
     } finally {
       view.unmount();
@@ -1483,8 +1484,9 @@ test("a card of the request that the person did not press shows Dispatch's form 
 
 // One request has one refusal. The document's header (`ApprovalChip`) and a card of the request
 // share it, so a refused Approve in one shows in the other, which picks Request changes with the
-// reason. The focus stays where the person pressed. One row presses the header, and the other
-// presses the card.
+// reason. The focus stays where the person pressed: on the header's own Approve, or in the card's
+// reason, which the refusal filled and the reader adds to (the design's Part 2, 9.2 row 10d). One
+// row presses the header, and the other presses the card.
 for (const pressed of ["header", "card"] as const) {
   test(`a form refusal of Approve in the ${pressed} shows in the other place of the same request, and the focus stays in the ${pressed}`, async () => {
     const user = userEvent.setup();
@@ -1546,9 +1548,7 @@ for (const pressed of ["header", "card"] as const) {
         ).toBe(specFormRefusalBody.changes_reason)
       );
       const focused =
-        pressed === "header"
-          ? approve
-          : within(card).getByRole("button", { name: "Send request for changes" });
+        pressed === "header" ? approve : within(card).getByLabelText("Reason (required)");
       await waitFor(() => expect(focused).toHaveFocus());
     } finally {
       createArtifactReview.mockRestore();

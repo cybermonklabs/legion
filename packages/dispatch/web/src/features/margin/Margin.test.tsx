@@ -674,9 +674,10 @@ test("Margin's Needs you card keeps Dispatch's form refusal of Approve through i
     expect((within(card).getByLabelText("Reason (required)") as HTMLTextAreaElement).value).toBe(
       specFormRefusalBody.changes_reason
     );
-    await waitFor(() =>
-      expect(within(card).getByRole("button", { name: "Send request for changes" })).toHaveFocus()
-    );
+    // The refusal filled the reason, which is what the reader reads and adds to, so the focus a
+    // refused press owes goes there rather than to the press that sends it (the design's Part 2,
+    // 9.2 row 10d; `inbox/useAnswerFormFocus.ts`'s `reasonRequired`).
+    await waitFor(() => expect(within(card).getByLabelText("Reason (required)")).toHaveFocus());
   } finally {
     view.unmount();
     answerAsk.mockRestore();

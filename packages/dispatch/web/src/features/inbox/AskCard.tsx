@@ -221,20 +221,24 @@ export function AskCard({
   // hands the box and those controls here, and this places them (c-fixes row 12).
   const threadWithBox = (box: ReactNode, controls: ReactNode): ReactNode =>
     thread === "collapsed" ? (
-      <AskThreadDisclosure
-        answerBox={box}
-        answerControls={controls}
-        ask={currentAsk}
-        createReply={reply}
-        currentReplyId={currentReplyId}
-        embedded={completed === null}
-        markNewest={answerIsNewest ? undefined : markNewest}
-        onOrderChange={setThreadOrder}
-        order={threadOrder}
-        thread={threadQuery}
-        unread={unreadReplies}
-        uploadOwner={uploadOwner}
-      />
+      // The collapsed thread keeps the space the card's body gave it, which the inline thread
+      // now carries itself (`AskThread`'s own `mt-4`, so its pinned foot spans the card).
+      <div className="mt-4">
+        <AskThreadDisclosure
+          answerBox={box}
+          answerControls={controls}
+          ask={currentAsk}
+          createReply={reply}
+          currentReplyId={currentReplyId}
+          embedded={completed === null}
+          markNewest={answerIsNewest ? undefined : markNewest}
+          onOrderChange={setThreadOrder}
+          order={threadOrder}
+          thread={threadQuery}
+          unread={unreadReplies}
+          uploadOwner={uploadOwner}
+        />
+      </div>
     ) : (
       <AskThread
         answerBox={box}
@@ -246,6 +250,10 @@ export function AskCard({
         markNewest={answerIsNewest ? undefined : markNewest}
         onOrderChange={setThreadOrder}
         order={threadOrder}
+        // The card that holds a document pins what answers it at the foot of its column, so a
+        // reader at the top of a long document reaches it without scrolling (the design's Part
+        // 4, 9.6 row 4): with no reply the box and the controls, with replies the jump to them.
+        pinAnswer={documentPanel !== undefined}
         thread={threadQuery}
         unread={unreadReplies}
         uploadOwner={uploadOwner}

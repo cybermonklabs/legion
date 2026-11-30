@@ -1,7 +1,7 @@
 import { dispatchWritingBox } from "@legion/contracts";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useId, useState } from "react";
+import { type FormEvent, type ReactNode, useCallback, useId, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { type ArtifactOwner, api, type WriteBounds } from "../../api/client";
@@ -15,8 +15,12 @@ import {
   borderDefault,
   borderStrong,
   enabledCardHoverBorder,
+  linkHoverText,
+  linkText,
+  pageHairBorder,
   pageInkText,
   pageLineBorder,
+  pagePaneBg,
   pageQuietText,
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
@@ -341,6 +345,12 @@ export interface AskThreadProps {
   /** The reply a deep link named, which only the Conversation passes: that reply carries
    *  `aria-current`, and the fold over the older replies opens when it is one of them. */
   currentReplyId?: string;
+  /** Whether the card's host pins what answers the ask at the foot of its column, in view while
+   *  the document the card holds scrolls above it (the design's Part 4, 9.6 row 4): with no
+   *  reply the box and the controls stand there, and with replies the jump to them does, until
+   *  the discussion is on screen. The Inbox's reading column passes it for a card that holds a
+   *  document; every other host and every card without one draws them where they stand. */
+  pinAnswer?: boolean;
   /** The order the thread reads in: the reader's own choice, which the card holds
    *  (`threads/thread-order.ts`). */
   order: ThreadOrder;
@@ -374,6 +384,7 @@ export function AskThread({
   uploadOwner,
   markNewest,
   currentReplyId,
+  pinAnswer = false,
   order,
   onOrderChange,
   unread,
@@ -429,6 +440,20 @@ export function AskThread({
   // nothing stands between the two in either order.
   const [sendFoot, setSendFoot] = useState<HTMLDivElement | null>(null);
   const ownComposer = answerBox === undefined && showComposer && takesReply(ask);
+  // Whether the discussion is on screen, which the jump the host pins at the foot goes by
+  // (`pinAnswer`): its own watch, since what it reads is one element's place in the column and
+  // not how long a message has been read (`shell/useDwell.ts`). A browser with no observer
+  // leaves it unseen, and the jump stands while the host pins one, which reaches the thread
+  // either way.
+  const [threadOnScreen, setThreadOnScreen] = useState(false);
+  const watchThread = useCallback((element: HTMLElement | null) => {
+    if (element === null || typeof IntersectionObserver === "undefined") return undefined;
+    const watching = new IntersectionObserver((entries) => {
+      setThreadOnScreen(entries.some((entry) => entry.isIntersecting));
+    });
+    watching.observe(element);
+    return () => watching.disconnect();
+  }, []);
   // The box in the slot the order gives the newest message: the card's answer box where the
   // card hands one (an open question), else the thread's own reply composer, which a settled
   // ask takes. A reply the reader had not sent when the ask opened again stands read-only
@@ -458,43 +483,90 @@ export function AskThread({
         {unsent}
       </>
     );
-
-  return (
-    <>
-      <section
-        aria-label="Replies"
-        className={embedded ? "space-y-3" : `mt-4 space-y-3 border-t pt-4 ${borderDefault}`}
-        data-testid={`thread-${ask.id}`}
+  // What the host pins at the foot of its column (`pinAnswer`): with no reply the box and the
+  // controls, which have nothing to stand under, and with replies the jump to them, which goes
+  // once the discussion is on screen (the design's Part 4, 9.6 row 4). The pinned block takes
+  // the card's whole width, under a hairline, so a document scrolling above it is never read as
+  // part of it.
+  const pinned = pinAnswer && (answerBox !== undefined || answerControls !== undefined);
+  const answerFoot =
+    answerControls === undefined && !ownComposer ? null : (
+      <div
+        className={pinned && replies.length === 0 ? "space-y-3" : "mt-3 space-y-3"}
+        ref={setSendFoot}
       >
-        {onOrderChange === undefined || replies.length === 0 ? null : (
-          <div className="flex items-center gap-2" data-thread-head="">
-            <span className={`text-xs font-semibold ${pageQuietText}`}>
-              {replies.length === 1 ? "1 reply" : `${replies.length} replies`}
-            </span>
-            <button
-              aria-label={`Thread order: ${THREAD_ORDER_LABELS[order]}`}
-              className={`ml-auto ${dsGhostControl} ${pageQuietText}`}
-              data-thread-order={order}
-              onClick={() => onOrderChange(order === "oldest" ? "newest" : "oldest")}
-              type="button"
-            >
-              <OrderIcon />
-              {THREAD_ORDER_LABELS[order]}
-            </button>
-          </div>
-        )}
-        {/* Three slots, so a change of order moves the ends and leaves the replies where they
-            are: the box the reader writes in sits next to the newest message, the fold over the
-            earlier replies furthest from it. */}
-        {composerFirst ? composer : fold}
-        {replyList}
-        {composerFirst ? fold : composer}
-      </section>
-      {answerControls === undefined && !ownComposer ? null : (
-        <div className="mt-3 space-y-3" ref={setSendFoot}>
-          {answerControls}
+        {answerControls}
+      </div>
+    );
+  const pinnedBlock = (children: ReactNode) => (
+    <div
+      className={`sticky bottom-0 z-10 -mx-4 mt-3 space-y-3 border-t px-4 py-3 max-md:-mx-3 max-md:px-3 ${pageHairBorder} ${pagePaneBg}`}
+      data-ask-pinned-answer=""
+    >
+      {children}
+    </div>
+  );
+  const threadSection = (
+    <section
+      aria-label="Replies"
+      className={embedded ? "mt-4 space-y-3" : `mt-4 space-y-3 border-t pt-4 ${borderDefault}`}
+      data-testid={`thread-${ask.id}`}
+      ref={pinned ? watchThread : undefined}
+    >
+      {onOrderChange === undefined || replies.length === 0 ? null : (
+        <div className="flex items-center gap-2" data-thread-head="">
+          <span className={`text-xs font-semibold ${pageQuietText}`}>
+            {replies.length === 1 ? "1 reply" : `${replies.length} replies`}
+          </span>
+          <button
+            aria-label={`Thread order: ${THREAD_ORDER_LABELS[order]}`}
+            className={`ml-auto ${dsGhostControl} ${pageQuietText}`}
+            data-thread-order={order}
+            onClick={() => onOrderChange(order === "oldest" ? "newest" : "oldest")}
+            type="button"
+          >
+            <OrderIcon />
+            {THREAD_ORDER_LABELS[order]}
+          </button>
         </div>
       )}
+      {/* Three slots, so a change of order moves the ends and leaves the replies where they
+          are: the box the reader writes in sits next to the newest message, the fold over the
+          earlier replies furthest from it. */}
+      {pinned && replies.length === 0 ? null : composerFirst ? composer : fold}
+      {replyList}
+      {pinned && replies.length === 0 ? null : composerFirst ? fold : composer}
+    </section>
+  );
+  if (pinned && replies.length === 0) {
+    return (
+      <>
+        {threadSection}
+        {pinnedBlock(
+          <>
+            {composer}
+            {answerFoot}
+          </>
+        )}
+      </>
+    );
+  }
+  return (
+    <>
+      {threadSection}
+      {answerFoot}
+      {pinned && !threadOnScreen
+        ? pinnedBlock(
+            <button
+              className={`ds-control inline-flex h-7 items-center text-sm font-medium max-md:h-9 ${linkText} ${linkHoverText}`}
+              data-ask-answer-jump=""
+              onClick={() => sendFoot?.scrollIntoView({ block: "end" })}
+              type="button"
+            >
+              {`${replies.length === 1 ? "1 reply" : `${replies.length} replies`}, then the answer`}
+            </button>
+          )
+        : null}
     </>
   );
 }

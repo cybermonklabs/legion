@@ -90,12 +90,22 @@ export function AskThreadDisclosure({
     );
   }
 
+  // With replies the thread holds the box in the slot the order gives it and its controls under
+  // the whole of it; with none both stand here, where the thread would.
+  const boxAlone = (
+    <>
+      {answerBox}
+      {answerControls === undefined ? null : <div className="mt-3">{answerControls}</div>}
+    </>
+  );
   // The composer follows the control that reveals it, so the next Tab from the control lands in
   // the field and a screen reader meets the expanded panel right after its button. The control is
   // "Write a reply" so a screen reader can tell it from the form's own "Reply" submit button.
   // The pair sits where the order puts a reply box: next to the newest message.
   const threadNode =
-    replyCount === 0 ? null : (
+    replyCount === 0 ? (
+      boxAlone
+    ) : (
       <AskThread
         answerBox={answerBox}
         answerControls={answerControls}
@@ -135,22 +145,14 @@ export function AskThreadDisclosure({
     </>
   );
 
-  // With replies the thread holds the box in the slot the order gives it and its controls under
-  // the whole of it; with none both stand here, where the thread would.
-  const boxAlone = (
-    <>
-      {answerBox}
-      {answerControls === undefined ? null : <div className="mt-3">{answerControls}</div>}
-    </>
-  );
   return composerFirst(order) ? (
     <>
       {composer}
-      {threadNode ?? boxAlone}
+      {threadNode}
     </>
   ) : (
     <>
-      {threadNode ?? boxAlone}
+      {threadNode}
       {composer}
     </>
   );

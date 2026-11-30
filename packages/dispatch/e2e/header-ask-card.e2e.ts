@@ -2848,11 +2848,34 @@ const CARD_STATE_CASES: Record<CardCase, StateCase> = {
       ).toBeVisible();
     },
   },
+  // A version written since a request moves the open request to that version (the server's
+  // `docs.MoveApprovalAsk`), and the card draws it as the request it now is: its documents name
+  // that version, and Approve answers it. The design's Part 2, 9.6 row 5 draws it as a request
+  // back with its agent instead, with no Approve; INFRA-6758's architect kept the behaviour of
+  // `main` (dispatch://INFRA-6758/comment/26478a1e-24e1-437d-9b83-57521708c052), so neither
+  // "Back with the agent" nor "Nothing waits on you" stands beside a working Approve.
   "approval moved": {
     words: async ({ card, named }) => {
-      await soft(card, `${named}: the chip`).toContainText("Back with the agent");
-      await soft(card, `${named}: nothing waits on the reader`).toContainText(
-        "Nothing waits on you until it asks again."
+      const moved = card
+        .locator("[data-request-document]")
+        .filter({ hasText: "verification.md" })
+        .first();
+      await soft(
+        moved,
+        `${named}: the Verification document at the version written since`
+      ).toContainText("verification.md v2");
+      await soft(moved, `${named}: that version awaits the reader`).toContainText(
+        "Awaiting approval"
+      );
+      await soft(
+        card.getByRole("button", { exact: true, name: "Approve" }).first(),
+        `${named}: Approve`
+      ).toBeVisible();
+      await soft(card, `${named}: no request back with its agent`).not.toContainText(
+        "Back with the agent"
+      );
+      await soft(card, `${named}: nothing says that nothing waits on the reader`).not.toContainText(
+        "Nothing waits on you"
       );
     },
   },
@@ -3009,7 +3032,7 @@ function cardStateTests(name: CardStateName): void {
         const state = CARD_STATE_CASES[seed.state];
         await state.prepare?.(page);
         const named = `${seed.state} in ${HOST_NAMES[seed.host]} at ${width} px`;
-        const card = await openCard(page, seed.host, seed);
+        const card = await openCard(page, seed.host, seed, seed.rowId);
         if (!(await framed(card, cardHead(card, seed.host, width), named))) continue;
         await state.words({
           card,
@@ -4134,7 +4157,45 @@ async function wheelInPane(page: Page, delta: number): Promise<void> {
   await page.mouse.wheel(0, delta);
 }
 
-test(`${APPROVAL_FOOT}: replies below the screen, the pane opens: no jump stands at its foot`, async ({
+// Row 18 of Verification v29, "a long approval's answer is in reach from its top": the card that
+// holds a document pins what answers it at the foot of the column (the design's Part 4, 9.6 row
+// 4). With no reply the box and the two controls stand there, in view with no scroll; with
+// replies the jump to them stands there instead, and a press on it brings the discussion and
+// those controls into view.
+test(`${APPROVAL_FOOT}: no replies, the pane opens: Approve, Request changes and the note box stand pinned at its foot`, async ({
+  page,
+}) => {
+  const seed = await seedLongApproval({ replies: 0 });
+  const pane = await openApproval(page, seed.askId);
+  await expect(documentVersion(pane, 2), "the document").toBeVisible();
+  const pinned = pane.locator("[data-ask-pinned-answer]").first();
+  await expect(pinned, "the answer pinned at the pane's foot").toBeInViewport();
+  for (const name of ["Approve", "Request changes"]) {
+    await expect(
+      pinned.getByRole("button", { exact: true, name }),
+      `${name} at the pane's foot`
+    ).toBeInViewport();
+  }
+  await expect(
+    pinned.locator("[data-ask-answer]").first(),
+    "the note box at the pane's foot"
+  ).toBeInViewport();
+  // It stays there while the document scrolls under it.
+  const before = (await pinned.boundingBox())?.y ?? 0;
+  await wheelInPane(page, 400);
+  await expect
+    .poll(
+      () => paneScroller(page).evaluate((scroller) => scroller.scrollTop),
+      "the document scrolls"
+    )
+    .toBeGreaterThan(0);
+  expect(
+    Math.abs(((await pinned.boundingBox())?.y ?? 0) - before),
+    "the answer keeps the pane's foot while the document scrolls"
+  ).toBeLessThanOrEqual(2);
+});
+
+test(`${APPROVAL_FOOT}: replies below the screen, the pane opens: the jump to them stands at its foot`, async ({
   page,
 }) => {
   const seed = await seedLongApproval({ replies: 2 });
@@ -4143,50 +4204,17 @@ test(`${APPROVAL_FOOT}: replies below the screen, the pane opens: no jump stands
   const thread = pane.getByTestId(`thread-${seed.askId}`);
   await expect(thread, "the replies").toBeAttached();
   await expect(thread, "the replies stand below the screen").not.toBeInViewport();
-  await expect(
-    pane.getByText(/replies, then the answer$/),
-    "no jump stands at the pane's foot"
-  ).toHaveCount(0);
-  // The answer stands with the thread, under the document, not pinned over it.
+  const jump = pane.getByRole("button", { name: /replies, then the answer$/ }).first();
+  await expect(jump, "the jump to them at the pane's foot").toBeInViewport();
+  await jump.click();
+  await expect(thread, "the discussion comes into view").toBeInViewport();
   for (const name of ["Approve", "Request changes"]) {
-    const control = pane.getByRole("button", { exact: true, name }).first();
-    await expect(control, `${name} in the card`).toBeAttached();
-    expect(await above(thread, control), `${name} stands with the thread`).toBe(true);
+    await expect(
+      pane.getByRole("button", { exact: true, name }).first(),
+      `${name} comes into view with it`
+    ).toBeInViewport();
   }
-});
-
-test(`${APPROVAL_FOOT}: no replies, the pane opens: Approve and Request changes stand under the document and scroll with it`, async ({
-  page,
-}) => {
-  const seed = await seedLongApproval({ replies: 0 });
-  const pane = await openApproval(page, seed.askId);
-  await expect(documentVersion(pane, 2), "the document").toBeVisible();
-  const controls = ["Approve", "Request changes"].map(
-    (name) =>
-      [
-        name,
-        pane.getByRole("button", { exact: true, name }).filter({ visible: true }).first(),
-      ] as const
-  );
-  const panel = pane.locator("[data-approval-panel]").first();
-  const tops: number[] = [];
-  for (const [name, control] of controls) {
-    await expect(control, `${name}, in the card`).toBeAttached();
-    expect(await above(panel, control), `${name} stands under the document`).toBe(true);
-    tops.push((await control.boundingBox())?.y ?? 0);
-  }
-  // Nothing is pinned: the card's answer scrolls with the document it follows.
-  await wheelInPane(page, 400);
-  await expect
-    .poll(
-      () => paneScroller(page).evaluate((scroller) => scroller.scrollTop),
-      "the document scrolls"
-    )
-    .toBeGreaterThan(0);
-  for (const [index, [name, control]] of controls.entries()) {
-    const top = (await control.boundingBox())?.y ?? 0;
-    expect(top, `${name} scrolls with the document`).toBeLessThan(tops[index] ?? 0);
-  }
+  await expect(jump, "the jump goes once the discussion is on screen").toHaveCount(0);
 });
 
 const TABS = "the approval pane's tabs";
