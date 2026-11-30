@@ -33,6 +33,7 @@
 package judge
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -235,12 +236,7 @@ func New(ctx context.Context, o Options) *Runner {
 }
 
 // clock is the time a run's bounds are armed on: Options.Clock, or the wall clock when it is nil.
-func (r *Runner) clock() clock.Clock {
-	if r.opts.Clock == nil {
-		return clock.Real()
-	}
-	return r.opts.Clock
-}
+func (r *Runner) clock() clock.Clock { return cmp.Or[clock.Clock](r.opts.Clock, clock.Real()) }
 
 // Consider starts one run for one pending request, on a goroutine of its own with runBudget off
 // the runner's context, and returns at once: the request that created p is already answered, and

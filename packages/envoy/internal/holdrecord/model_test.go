@@ -748,10 +748,10 @@ func TestTheVisitedSetKeepsStatesWithOneHashApart(t *testing.T) {
 // package's Step1, Proven, Epoch, Expected and Moved read the record as the model does.
 func TestTheHoldJournalModel(t *testing.T) {
 	// A soft memory limit keeps the heap near its live size if the model grows. The default run at
-	// parallelism 4, four large walks at once (failWalks), peaked at 1,355,500 kB and 1,742,648 kB
-	// RSS in two runs (pinnedBound2), under the limit's 4 GiB. Cleanup restores the limit after the
-	// parallel subtests; a defer would run before they resume. Bound 3's opt-in walk has no measured
-	// live size with this representation, so it runs without the limit in the capped scope below.
+	// parallelism 4, four large walks at once (failWalks), peaks under the limit's 4 GiB
+	// (pinnedBound2's cost). Cleanup restores the limit after the parallel subtests; a defer would
+	// run before they resume. Bound 3's opt-in walk has no measured live size with this
+	// representation, so it runs without the limit in the capped scope below.
 	if os.Getenv("HOLDRECORD_MODEL_BOUND3") != "1" {
 		prev := debug.SetMemoryLimit(4 << 30)
 		t.Cleanup(func() { debug.SetMemoryLimit(prev) })

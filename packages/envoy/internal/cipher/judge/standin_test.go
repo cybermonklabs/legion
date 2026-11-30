@@ -764,7 +764,7 @@ func (f *fakeRequests) rows() (applied, logged []map[string]any) {
 }
 
 // boundedCall is one call of a method that reads Dispatch in the real machine, and whether it was
-// made under requests.JudgeDispatch.
+// made under the judge's bound on Dispatch (requests.UnderJudgeDispatch).
 type boundedCall struct {
 	method  string
 	bounded bool
@@ -832,20 +832,13 @@ func standInClock(c clock.Clock) clock.Clock { return cmp.Or[clock.Clock](c, clo
 
 // standInWait is a stand-in's wait of d on c (standInClock), cut short when ctx, the context of
 // the request it answers, ends first; it reports whether d passed. A wait of zero or less passes
-// at once. The timer it arms is stopped when ctx ends first, so a wait the judge gave up on
-// leaves nothing pending on a fake clock for the test's reading of what is armed to see.
+// at once. The clock's Sleep stops the timer it arms when ctx ends first, so a wait the judge
+// gave up on leaves nothing pending on a fake clock for the test's reading of what is armed to see.
 func standInWait(ctx context.Context, c clock.Clock, d time.Duration) bool {
 	if d <= 0 {
 		return true
 	}
-	timer := standInClock(c).NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-timer.C():
-		return true
-	case <-ctx.Done():
-		return false
-	}
+	return standInClock(c).Sleep(ctx, d) == nil
 }
 
 // armedAt is how many of armed, the deadlines pending on a fake clock, fall at at.

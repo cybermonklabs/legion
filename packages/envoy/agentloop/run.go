@@ -1,6 +1,7 @@
 package agentloop
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -57,13 +58,8 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	messages := append(history, input...)
 
 	// Every wait of the run is on one clock: Bounds.Time, armed below, and the transport's one
-	// retry, whose pause runs on it and which reads the run's time left from end on it. The nil
-	// check is no cmp.Or: cmp.Or compares the interfaces, which panics on a caller's clock whose
-	// type is not comparable.
-	var c Clock = clock.Real()
-	if req.Clock != nil {
-		c = req.Clock
-	}
+	// retry, whose pause runs on it and which reads the run's time left from end on it.
+	c := cmp.Or[Clock](req.Clock, clock.Real())
 	end := c.Now().Add(req.Bounds.Time)
 	transport := newModelTransport(req.Model.Endpoint, req.Final, req.Log, c, end)
 	model, options, err := languageModel(req, transport.client())

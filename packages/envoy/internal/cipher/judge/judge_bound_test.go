@@ -77,7 +77,7 @@ func TestEveryDispatchReadOfARunIsUnderTheOneBound(t *testing.T) {
 			if c.method == want {
 				found = true
 				if !c.bounded {
-					t.Errorf("%s was asked outside requests.JudgeDispatch", want)
+					t.Errorf("%s was asked outside the judge's bound on Dispatch (requests.UnderJudgeDispatch)", want)
 				}
 			}
 		}
@@ -91,7 +91,7 @@ func TestEveryDispatchReadOfARunIsUnderTheOneBound(t *testing.T) {
 	}
 	for i, bounded := range gets {
 		if !bounded {
-			t.Errorf("the issue check's GET %d was sent outside requests.JudgeDispatch", i+1)
+			t.Errorf("the issue check's GET %d was sent outside the judge's bound on Dispatch (requests.UnderJudgeDispatch)", i+1)
 		}
 	}
 }
