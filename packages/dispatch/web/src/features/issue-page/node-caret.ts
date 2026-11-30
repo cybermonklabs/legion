@@ -770,8 +770,7 @@ export function holdEditorAtBlock(host: HTMLElement, blockId: string | undefined
       // the scroll needs past the range its content gives it at that height, in whole pixels:
       // `scrollHeight` is one, and a padding of a fraction more can leave the range a pixel short.
       const short = to - (box.scrollHeight - Number.parseFloat(box.style.maxHeight));
-      if (to < 0) box.style.paddingTop = `${-to}px`;
-      else if (short > 0) box.style.paddingBottom = `${Math.ceil(short)}px`;
+      if (short > 0) box.style.paddingBottom = `${Math.ceil(short)}px`;
       box.scrollTop = Math.max(0, to);
       return;
     }
