@@ -454,12 +454,12 @@ func (s *server) keptDecision(ctx context.Context, who model.Actor, document mod
 }
 
 // readDecisionNode is the agent's decision whose node is block blockID of document, a document
-// of an issue, as who reads it, and whether the store holds such a node: a live node of the
-// `decision` supertag at that block's address. It is read through decisionread.Decisions, the one
-// reader every read of a decision node answers from, so the Keep compares a posted sum with the
-// sum the Decisions read served, and writes the version its words last changed in: its words
-// are its own (refs.DecisionWords), and no reading it closes with moves its text, its sum or that
-// version.
+// of an issue, as who reads it, and whether the store holds such a node: a node of the `decision`
+// supertag at that block's address, at any state but gone. It is read through
+// decisionread.Decisions, the one reader every read of a decision node answers from, so the Keep
+// compares a posted sum with the sum the Decisions read served, and writes the version its words
+// last changed in: its words are its own (refs.DecisionWords), and no reading it closes with
+// moves its text, its sum or that version.
 func (s *server) readDecisionNode(ctx context.Context, q queryer, who model.Actor, document model.Artifact, blockID string) (model.Decision, bool, error) {
 	if document.IssueKey == nil || document.Kind != "doc" {
 		return model.Decision{}, false, nil
