@@ -34,7 +34,7 @@ export function useAnsweredAsks(owner: MarginOwner | undefined, artifactID: stri
     ...freshness,
     ...(issueRead !== undefined && typeof readIssueAsks === "function"
       ? {
-          ...issueRead,
+          queryKey: issueRead.queryKey,
           queryFn: (context: QueryFunctionContext): AskWithTrees[] | Promise<AskWithTrees[]> =>
             readIssueAsks({ ...context, queryKey: issueRead.queryKey }),
         }
