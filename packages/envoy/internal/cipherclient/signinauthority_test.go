@@ -416,7 +416,7 @@ func TestAWaitBehindATradeEndsWithTheWaitersContext(t *testing.T) {
 	}
 
 	letGo.Do(func() { close(release) })
-	if err := <-traded; err != nil {
+	if err := testwait.Receive(t, "the trade the waits stood behind to answer once it was let go", traded); err != nil {
 		t.Fatalf("the trade the waits stood behind: %v", err)
 	}
 	if n := len(rig.broker.Requests()); n != 1 {

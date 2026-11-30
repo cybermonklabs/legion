@@ -115,8 +115,13 @@ func TestProjectedServiceAccountTokenIsTradedAndRenewed(t *testing.T) {
 			t.Error("a trade carried a refresh token: this grant issues none, so a renewal is a fresh subject token traded again")
 		}
 	}
-	if wait := <-waits; wait != (lifetime-300)*time.Second {
-		t.Errorf("the client waited %s before renewing, want %s: RenewBefore ahead of the token's expiry", wait, (lifetime-300)*time.Second)
+	select {
+	case wait := <-waits:
+		if wait != (lifetime-300)*time.Second {
+			t.Errorf("the client waited %s before renewing, want %s: RenewBefore ahead of the token's expiry", wait, (lifetime-300)*time.Second)
+		}
+	default:
+		t.Fatal("the client renewed with no wait: Run never called After")
 	}
 }
 

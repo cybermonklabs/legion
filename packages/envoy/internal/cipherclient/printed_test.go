@@ -28,6 +28,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // printedSecret stands for a credential in a place it does not belong. No printed text holds it.
@@ -488,6 +489,7 @@ func TestADiscoveryWhoseBodyFailsPrintsTheReadFailure(t *testing.T) {
 
 	flushed := make(chan struct{})
 	var flush sync.Once
+	giveUp := testwait.Context(t)
 	stalled := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Content-Length", "4096")
@@ -495,8 +497,14 @@ func TestADiscoveryWhoseBodyFailsPrintsTheReadFailure(t *testing.T) {
 		w.Write([]byte(half))
 		w.(http.Flusher).Flush()
 		flush.Do(func() { close(flushed) })
-		// The client's deadline ends the request, and with it this context.
-		<-r.Context().Done()
+		// The client's deadline ends the request, and with it this context. A client that ignores
+		// its deadline would hold the request open for good: the give-up of the test's waits
+		// (testwait.Context) ends it instead, with a body short of its length, so Start answers a
+		// cut read and the test fails on its "timed out" check, which names that failure.
+		select {
+		case <-r.Context().Done():
+		case <-giveUp.Done():
+		}
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer cancel()
