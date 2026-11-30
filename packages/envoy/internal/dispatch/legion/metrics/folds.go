@@ -12,8 +12,11 @@ import (
 // every delivery and CI number is (measures/parts.go): a day builder (the functions named
 // <Measure>Day) turns the facts of the issues that finished on one UTC day, and the filings of
 // that day, into the day's parts, and one exported fold (the functions named Fold<Measure>) turns
-// any set of those parts into the answer, reading no database. The refresher stores the parts as
-// eval_days rows (evals/legion_days.go) and the eval routes fold a window's rows.
+// any set of those parts into the answer, reading no database. A fold reads each series of its
+// cut by name from the set (measures.SeriesParts): every part as one list, which a read of the
+// day rows folds, or each series' parts apart, which the stored figures' fold reads, so the fold
+// of a series visits that series' parts alone. The refresher stores the parts as eval_days rows
+// (evals/legion_days.go) and the eval routes fold a window's rows.
 //
 // A part folds the per-issue values IssueFacts holds (factsOf), which issue_facts stores: each
 // finished issue's work time, its part of each of its bars (the seven, and one for each role the
@@ -337,8 +340,9 @@ type SampleFold struct {
 }
 
 // foldSamples folds the parts of series among parts, nil when they hold none.
-func foldSamples(parts []measures.DayPart, series string) *SampleFold {
-	return sampleFoldOf(parts, series, measures.FoldSeries(parts, series))
+func foldSamples(parts measures.SeriesParts, series string) *SampleFold {
+	own := parts.Of(series)
+	return sampleFoldOf(own, series, measures.FoldSeries(own, series))
 }
 
 // sampleFoldOf is the fold of series among parts, given those parts added up
@@ -359,7 +363,7 @@ func sampleFoldOf(parts []measures.DayPart, series string, folded measures.Folde
 // the work time of every finished issue of the cut that has one, as series `hours` (statistics
 // `n`, `median`, `p90`); nil when parts hold no part of the cut's series. parts are the eval's
 // own: legion-slot-wait's series has the same name.
-func FoldWorkTime(parts []measures.DayPart, cut Scope) *SampleFold {
+func FoldWorkTime(parts measures.SeriesParts, cut Scope) *SampleFold {
 	return foldSamples(parts, CutSeries(SeriesHours, cut))
 }
 
@@ -368,7 +372,7 @@ func FoldWorkTime(parts []measures.DayPart, cut Scope) *SampleFold {
 // hours left out (slotWaitHours), as series `hours` (statistics `hours` the sum, `n`, `median`,
 // `p90`); nil when parts hold no part of the cut's series. parts are the eval's own:
 // legion-work-time's series has the same name.
-func FoldSlotWait(parts []measures.DayPart, cut Scope) *SampleFold {
+func FoldSlotWait(parts measures.SeriesParts, cut Scope) *SampleFold {
 	return foldSamples(parts, CutSeries(SeriesHours, cut))
 }
 
@@ -377,7 +381,7 @@ func FoldSlotWait(parts []measures.DayPart, cut Scope) *SampleFold {
 // role's bar with the role out of a turn (idleByRole), as series `<role>` (statistics `hours` the
 // sum, `n`, `median`, `p90`). A role whose series parts hold no part of has no entry, and the
 // answer is nil when no role has one.
-func FoldIdleTime(parts []measures.DayPart, cut Scope) map[string]SampleFold {
+func FoldIdleTime(parts measures.SeriesParts, cut Scope) map[string]SampleFold {
 	var roles map[string]SampleFold
 	for _, bar := range bars {
 		if bar.Role == barNoRole {
@@ -430,16 +434,17 @@ type PhaseTimeFold struct {
 // finished issue of the cut they hold no sample of, up to the N of the no-role bar, which holds
 // every one (paddedParts): a bar whose samples left those issues out would read its median and
 // its N over fewer issues than its peers.
-func FoldPhaseTime(parts []measures.DayPart, cut Scope) *PhaseTimeFold {
+func FoldPhaseTime(parts measures.SeriesParts, cut Scope) *PhaseTimeFold {
 	roles, finished := stepBarsIn(parts, cut)
 	fold := &PhaseTimeFold{Bars: map[string]BarFold{}}
 	var whole, idle float64
 	for _, bar := range barsOf(roles) {
 		series := CutSeries(bar.Role, cut)
-		added := measures.FoldSeries(parts, series)
-		sampled := parts
+		own := parts.Of(series)
+		added := measures.FoldSeries(own, series)
+		sampled := own
 		if bar.step {
-			sampled = paddedParts(parts, series, finished)
+			sampled = paddedParts(own, series, finished)
 		}
 		samples := sampleFoldOf(sampled, series, added)
 		if samples == nil {
@@ -467,18 +472,19 @@ func FoldPhaseTime(parts []measures.DayPart, cut Scope) *PhaseTimeFold {
 // series that name none of the seven bars (ownBar), each once, and how many samples the cut's
 // no-role bar holds: every finished issue of the cut, since a day builds that bar in every cut
 // (PhaseTimeDay).
-func stepBarsIn(parts []measures.DayPart, cut Scope) ([]string, int) {
+func stepBarsIn(parts measures.SeriesParts, cut Scope) ([]string, int) {
 	var roles []string
-	finished := 0
-	noRole := CutSeries(barNoRole, cut)
-	for _, part := range parts {
-		if part.Series == noRole {
-			finished += len(part.Samples)
-			continue
-		}
-		role, of := SplitCutSeries(part.Series)
+	for series := range parts.Series() {
+		role, of := SplitCutSeries(series)
 		if of == cut && !ownBar(role) && !slices.Contains(roles, role) {
 			roles = append(roles, role)
+		}
+	}
+	finished := 0
+	noRole := CutSeries(barNoRole, cut)
+	for _, part := range parts.Of(noRole) {
+		if part.Series == noRole {
+			finished += len(part.Samples)
 		}
 	}
 	return roles, finished
@@ -525,12 +531,12 @@ type ReworkFold struct {
 // FoldRework is legion-rework over parts, cut by cut (computed:legion/metrics.FoldRework): metric
 // 3's review rounds, share sent back and hours after the first review (reworkOf); nil when parts
 // hold no part of any of its three series in the cut.
-func FoldRework(parts []measures.DayPart, cut Scope) *ReworkFold {
+func FoldRework(parts measures.SeriesParts, cut Scope) *ReworkFold {
 	fold := ReworkFold{
 		ReviewRounds:          foldSamples(parts, CutSeries(SeriesReviewRounds, cut)),
 		HoursAfterFirstReview: foldSamples(parts, CutSeries(SeriesHoursAfterFirstReview, cut)),
 	}
-	if sent := measures.FoldSeries(parts, CutSeries(SeriesSentBack, cut)); sent.Parts > 0 {
+	if sent := measures.FoldSeries(parts.Of(CutSeries(SeriesSentBack, cut)), CutSeries(SeriesSentBack, cut)); sent.Parts > 0 {
 		fold.SentBack = &ShareFold{Num: int(sent.Num), Den: int(sent.Den)}
 		if sent.Den > 0 {
 			fold.SentBack.Share = new(round(sent.Num / sent.Den))
@@ -569,13 +575,13 @@ type SplittingFold struct {
 // FoldSplitting is legion-splitting over parts, cut by cut
 // (computed:legion/metrics.FoldSplitting): metric 4's filings by class and the issues that
 // finished, and the root figures; nil when parts hold no part of any of its series in the cut.
-func FoldSplitting(parts []measures.DayPart, cut Scope) *SplittingFold {
+func FoldSplitting(parts measures.SeriesParts, cut Scope) *SplittingFold {
 	fold := &SplittingFold{Filed: make(map[string]int, len(classes))}
 	held := false
 	for _, class := range classes {
 		fold.Filed[class] = 0
 		series := CutSeries(FilingSeries(class), cut)
-		for _, part := range parts {
+		for _, part := range parts.Of(series) {
 			if part.Series != series {
 				continue
 			}
@@ -586,7 +592,7 @@ func FoldSplitting(parts []measures.DayPart, cut Scope) *SplittingFold {
 		}
 	}
 	finished := CutSeries(SeriesFinished, cut)
-	for _, part := range parts {
+	for _, part := range parts.Of(finished) {
 		if part.Series != finished {
 			continue
 		}
@@ -595,7 +601,7 @@ func FoldSplitting(parts []measures.DayPart, cut Scope) *SplittingFold {
 			fold.Finished += count
 		}
 	}
-	if roots := measures.FoldSeries(parts, CutSeries(SeriesRoots, cut)); roots.Parts > 0 {
+	if roots := measures.FoldSeries(parts.Of(CutSeries(SeriesRoots, cut)), CutSeries(SeriesRoots, cut)); roots.Parts > 0 {
 		held = true
 		fold.Roots = &RootsFold{
 			FinishedRoots:        int(roots.Sum),

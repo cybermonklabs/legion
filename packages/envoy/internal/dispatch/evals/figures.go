@@ -607,17 +607,21 @@ func rowsStamp(rows []stampedRow) int64 {
 // (sortWindowRows), and what folds them: the stored figures of every range and day of the rows are
 // folded from it. parts is the rows' parts in the same order and, in a repository's cut, the zero
 // part of each series of the eval each day holds no row of after that day's (withZeros): the parts
-// every fold of the group reads, as SeriesValuesOf folds them. jobs is, of an eval whose ranges
-// fold its jobs (foldsJobs), its job rows of the cut and deploy repository, in the same order, and
-// jobParts their parts, which each range folds into its jobs' cells (jobFigures) and each day's
-// stamp stamps beside its listed rows, and jobPrints each job row's print (partPrint); none of any
-// other eval. cells, where it is not nil, counts the jobs' cells its ranges fold (figureTimes).
+// every fold of the group reads, as SeriesValuesOf folds them. bySeries is parts held by series,
+// each series' parts in their order in parts, and so in day order, with the index each carries
+// (measures.BySeries): what each range's folds read (window), each series' fold the run of its own
+// parts of the range's days. jobs is, of an eval whose ranges fold its jobs (foldsJobs), its job
+// rows of the cut and deploy repository, in the same order, and jobParts their parts, which each
+// range folds into its jobs' cells (jobFigures) and each day's stamp stamps beside its listed
+// rows, and jobPrints each job row's print (partPrint); none of any other eval. cells, where it is
+// not nil, counts the jobs' cells its ranges fold (figureTimes).
 type figureGroup struct {
 	entry            Entry
 	listed, headline []Series
 	key              int64
 	rows             []WindowRow
 	parts            []measures.DayPart
+	bySeries         measures.PartsBySeries
 	jobs             []WindowRow
 	jobParts         []measures.DayPart
 	jobPrints        []uint64
@@ -640,16 +644,19 @@ type figureGroup struct {
 // read of that range folds. A job has no zero part: a job with no result that day has no row
 // (ZeroDeliveryDay).
 func newFigureGroup(entry Entry, key int64, rows []WindowRow) *figureGroup {
-	group := unindexedFigureGroup(entry, key, rows)
-	measures.IndexSamples(group.parts)
-	measures.IndexSamples(group.jobParts)
-	return group
+	return figureGroupOf(entry, key, rows, true)
 }
 
 // unindexedFigureGroup is newFigureGroup with no index of its parts: every range reads its ranks
 // by selection across its days' lists (measures.MergedSamples), the fold the index answers alike,
 // which TestTheIndexedFoldStoresTheFiguresTheSelectionFolds compares it with.
 func unindexedFigureGroup(entry Entry, key int64, rows []WindowRow) *figureGroup {
+	return figureGroupOf(entry, key, rows, false)
+}
+
+// figureGroupOf is newFigureGroup, with its parts indexed only where indexed is true: the index
+// is set on parts before bySeries holds them apart, so each series' parts carry it there too.
+func figureGroupOf(entry Entry, key int64, rows []WindowRow, indexed bool) *figureGroup {
 	var jobs []WindowRow
 	if foldsJobs(entry.Definition) {
 		listed := rows[:0]
@@ -667,6 +674,11 @@ func unindexedFigureGroup(entry Entry, key int64, rows []WindowRow) *figureGroup
 	parts := sortedParts(rows)
 	group.parts = withZeros(parts, cutZeros(entry.Definition, rows))
 	group.jobParts = sortedParts(jobs)
+	if indexed {
+		measures.IndexSamples(group.parts)
+		measures.IndexSamples(group.jobParts)
+	}
+	group.bySeries = measures.BySeries(group.parts)
 	if len(jobs) > 0 {
 		group.jobPrints = make([]uint64, len(jobs))
 		for index := range group.jobParts {
@@ -708,12 +720,18 @@ func daysSpan(rows []WindowRow, from, to time.Time) (int, int) {
 	return first, last
 }
 
-// partsIn is the group's parts, in day order, of the days [from, to), which a fold of those days
-// reads.
+// partsIn is the group's parts, in day order, of the days [from, to), which the fold of one of
+// those days reads (dayFigure).
 func (g *figureGroup) partsIn(from, to time.Time) []measures.DayPart {
 	first := sort.Search(len(g.parts), func(k int) bool { return !g.parts[k].Day.Before(from) })
 	last := sort.Search(len(g.parts), func(k int) bool { return !g.parts[k].Day.Before(to) })
 	return g.parts[first:last]
+}
+
+// window is the group's parts of the days [from, to) as a range's folds read them: each series'
+// parts of those days apart (bySeries), the parts partsIn holds of the series, in the same order.
+func (g *figureGroup) window(from, to time.Time) measures.SeriesParts {
+	return g.bySeries.Days(from, to)
 }
 
 // rangeOf is the n days ending at end, exclusive.
@@ -738,7 +756,7 @@ func (g *figureGroup) rangeFigureOver(n int, end time.Time, stored []byte) ([]by
 	if first == last {
 		return nil, time.Time{}, false
 	}
-	folded := FoldStatistics(g.entry.Definition, g.listed, g.partsIn(r.From, r.To), r)
+	folded := foldStatistics(g.entry.Definition, g.listed, g.window(r.From, r.To), r)
 	via := map[string]int{}
 	oldest := g.rows[first].UpdatedAt
 	for index := first; index < last; index++ {
@@ -1821,15 +1839,16 @@ func (p *figurePlan) sortByKey() {
 
 // fold folds the index-th of p's ranges, with the entries of its stored row's jobs whose rows stand
 // (rangeTarget.stored), and then of its days into its own target. The folds of one
-// group, on as many goroutines as fold them, share it, which newFigureGroup sorted and indexed
-// before any of them began, since none writes into its rows or parts: rangeFigure and dayFigure
-// read them, and a day's stamp sorts a list of its own (rowsStamp); FoldStatistics' folds add the
-// parts up (measures.FoldSeries) and merge their samples (measures.MergedSamples), which reads a
-// range's ranks from the group's index (measures.IndexSamples), built once for every goroutine
-// that reads it, where the series has one, and otherwise reads the parts' lists as they stand where
-// each ascends, or merges and sorts a list of its own, a quantile selecting its ranks across those
-// lists (SortedSamples' Quantile, At and kth) with indexes of its own; and each fold writes only
-// the statistics it makes (writable) and its own target.
+// group, on as many goroutines as fold them, share it, which newFigureGroup sorted, indexed and
+// held by series before any of them began, since none writes into its rows or parts: rangeFigure
+// and dayFigure read them, a range each series' parts of its days (window), and a day's stamp
+// sorts a list of its own (rowsStamp); foldStatistics' folds add the parts up (measures.FoldSeries)
+// and merge their samples (measures.MergedSamples), which reads a range's ranks from the group's
+// index (measures.IndexSamples), built once for every goroutine that reads it, where the series
+// has one, and otherwise reads the parts' lists as they stand where each ascends, or merges and
+// sorts a list of its own, a quantile selecting its ranks across those lists (SortedSamples'
+// Quantile, At and kth) with indexes of its own; and each fold writes only the statistics it
+// makes (writable) and its own target.
 func (p *figurePlan) fold(index int) {
 	if index < len(p.ranges) {
 		target := &p.ranges[index]

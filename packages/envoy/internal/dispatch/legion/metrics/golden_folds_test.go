@@ -325,7 +325,7 @@ func compareGoldenWindows(built window, windows []goldenReports, removed *time.T
 func compareGoldenFolds(check *goldenCheck, parts goldenParts, cut Scope, report goldenReport) {
 	finished := float64(report.Finished)
 
-	work := FoldWorkTime(parts.workTime, cut)
+	work := FoldWorkTime(measures.EveryPart(parts.workTime), cut)
 	if work == nil {
 		work = &SampleFold{}
 	}
@@ -333,7 +333,7 @@ func compareGoldenFolds(check *goldenCheck, parts goldenParts, cut Scope, report
 	check.hours("work time's median", work.Median, report.WorkTime.MedianHours)
 	check.hours("work time's p90", work.P90, report.WorkTime.P90Hours)
 
-	phase := FoldPhaseTime(parts.phaseTime, cut)
+	phase := FoldPhaseTime(measures.EveryPart(parts.phaseTime), cut)
 	if phase == nil {
 		phase = &PhaseTimeFold{}
 	}
@@ -359,7 +359,7 @@ func compareGoldenFolds(check *goldenCheck, parts goldenParts, cut Scope, report
 	}
 	check.share("the idle share", phase.IdleShare, report.PhaseTime.IdleShare)
 
-	rework := FoldRework(parts.rework, cut)
+	rework := FoldRework(measures.EveryPart(parts.rework), cut)
 	if rework == nil {
 		rework = &ReworkFold{}
 	}
@@ -382,7 +382,7 @@ func compareGoldenFolds(check *goldenCheck, parts goldenParts, cut Scope, report
 	check.hours("hours after the first review", &after.Sum, report.Rework.HoursAfterFirstReview)
 	check.hours("hours after the first review's median", after.Median, report.Rework.MedianHoursAfterFirstReview)
 
-	split := FoldSplitting(parts.splitting, cut)
+	split := FoldSplitting(measures.EveryPart(parts.splitting), cut)
 	if split == nil {
 		split = &SplittingFold{}
 	}
@@ -413,7 +413,7 @@ func compareGoldenFolds(check *goldenCheck, parts goldenParts, cut Scope, report
 	}
 	// The root figures count roots alone at every scope: the all cut carries them, the roots cut
 	// carries the same, and the children cut none.
-	all := FoldSplitting(parts.splitting, ScopeAll)
+	all := FoldSplitting(measures.EveryPart(parts.splitting), ScopeAll)
 	roots := &RootsFold{}
 	if all != nil && all.Roots != nil {
 		roots = all.Roots

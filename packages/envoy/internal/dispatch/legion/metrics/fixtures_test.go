@@ -206,7 +206,7 @@ func (w window) fact(t *testing.T, key string) IssueFacts {
 
 // workTime is legion-work-time over the window in its cut, a fold of no value where it holds none.
 func (w window) workTime() SampleFold {
-	if fold := FoldWorkTime(w.workTimeParts, w.cut); fold != nil {
+	if fold := FoldWorkTime(measures.EveryPart(w.workTimeParts), w.cut); fold != nil {
 		return *fold
 	}
 	return SampleFold{}
@@ -215,7 +215,7 @@ func (w window) workTime() SampleFold {
 // phaseTime is legion-phase-time over the window in its cut.
 func (w window) phaseTime(t *testing.T) PhaseTimeFold {
 	t.Helper()
-	fold := FoldPhaseTime(w.phaseTimeParts, w.cut)
+	fold := FoldPhaseTime(measures.EveryPart(w.phaseTimeParts), w.cut)
 	if fold == nil {
 		t.Fatalf("legion-phase-time over the window, cut %s, holds no bar: %d issues finished", w.cut, len(w.finished))
 	}
@@ -248,7 +248,7 @@ func barOf(t *testing.T, w window, role string) BarFold {
 // rework is legion-rework over the window in its cut.
 func (w window) rework(t *testing.T) ReworkFold {
 	t.Helper()
-	fold := FoldRework(w.reworkParts, w.cut)
+	fold := FoldRework(measures.EveryPart(w.reworkParts), w.cut)
 	if fold == nil || fold.ReviewRounds == nil || fold.SentBack == nil {
 		t.Fatalf("legion-rework over the window, cut %s, holds no value: %d issues finished", w.cut, len(w.finished))
 	}
@@ -258,7 +258,7 @@ func (w window) rework(t *testing.T) ReworkFold {
 // splitting is legion-splitting over the window in its cut.
 func (w window) splitting(t *testing.T) SplittingFold {
 	t.Helper()
-	fold := FoldSplitting(w.splittingParts, w.cut)
+	fold := FoldSplitting(measures.EveryPart(w.splittingParts), w.cut)
 	if fold == nil {
 		t.Fatalf("legion-splitting over the window, cut %s, holds no value", w.cut)
 	}
@@ -288,7 +288,7 @@ func splittingWeeks(parts []measures.DayPart, cut Scope) []splitWeek {
 	}
 	var weeks []splitWeek
 	for _, start := range slices.SortedFunc(maps.Keys(byWeek), time.Time.Compare) {
-		fold := FoldSplitting(byWeek[start], cut)
+		fold := FoldSplitting(measures.EveryPart(byWeek[start]), cut)
 		if fold == nil {
 			continue
 		}
@@ -313,7 +313,7 @@ func mondayOf(at time.Time) time.Time {
 // cut and which its all cut carries.
 func (w window) roots(t *testing.T) RootsFold {
 	t.Helper()
-	fold := FoldSplitting(w.splittingParts, ScopeAll)
+	fold := FoldSplitting(measures.EveryPart(w.splittingParts), ScopeAll)
 	if fold == nil || fold.Roots == nil {
 		t.Fatalf("legion-splitting over the window holds no root figures")
 	}

@@ -62,7 +62,7 @@ func TestFoldSlotWaitMergesTheDaysSamplesOfItsCut(t *testing.T) {
 		{"a zero part alone", []measures.DayPart{sampleDay(5, SeriesHours)}, ScopeAll, "n=0 sum=0 median=none p90=none"},
 		{"no part at all", nil, ScopeAll, "no value"},
 	} {
-		if got := showFold(FoldSlotWait(one.parts, one.cut)); got != one.want {
+		if got := showFold(FoldSlotWait(measures.EveryPart(one.parts), one.cut)); got != one.want {
 			t.Errorf("%s: FoldSlotWait = %s, want %s", one.name, got, one.want)
 		}
 	}
@@ -81,7 +81,7 @@ func TestFoldIdleTimeAnswersEachRoleItsPartsHold(t *testing.T) {
 		sampleDay(3, CutSeries("implementer", ScopeChildren), 3),
 		sampleDay(3, barNoRole, 7),
 	}
-	idle := FoldIdleTime(parts, ScopeAll)
+	idle := FoldIdleTime(measures.EveryPart(parts), ScopeAll)
 	want := map[string]string{
 		"architect":   "n=4 sum=8 median=1.5 p90=4.1",
 		"implementer": "n=2 sum=3 median=1.5 p90=2.7",
@@ -104,14 +104,14 @@ func TestFoldIdleTimeAnswersEachRoleItsPartsHold(t *testing.T) {
 			t.Errorf("the %s's idle time = %s, want no entry: no part of its series is in the set", absent, showFold(&fold))
 		}
 	}
-	children := FoldIdleTime(parts, ScopeChildren)
+	children := FoldIdleTime(measures.EveryPart(parts), ScopeChildren)
 	if got := showFold(new(children["implementer"])); len(children) != 1 || got != "n=1 sum=3 median=3 p90=3" {
 		t.Errorf("the children cut = %v, want the implementer alone, n=1 sum=3", children)
 	}
-	if got := FoldIdleTime(parts, ScopeRoots); got != nil {
+	if got := FoldIdleTime(measures.EveryPart(parts), ScopeRoots); got != nil {
 		t.Errorf("the roots cut, which no part holds, = %v, want no value", got)
 	}
-	if got := FoldIdleTime(nil, ScopeAll); got != nil {
+	if got := FoldIdleTime(measures.EveryPart(nil), ScopeAll); got != nil {
 		t.Errorf("FoldIdleTime of no part = %v, want no value", got)
 	}
 }
@@ -136,7 +136,7 @@ func TestTheIdleAndSlotWaitBuildersCutEachIssueByItsRoot(t *testing.T) {
 		{ScopeRoots, "n=1 sum=6 median=6 p90=6"},
 		{ScopeChildren, "n=2 sum=1 median=0.5 p90=0.9"},
 	} {
-		if got := showFold(FoldSlotWait(slot, one.cut)); got != one.want {
+		if got := showFold(FoldSlotWait(measures.EveryPart(slot), one.cut)); got != one.want {
 			t.Errorf("slot wait, %s = %s, want %s", one.cut, got, one.want)
 		}
 	}
@@ -155,13 +155,13 @@ func TestTheIdleAndSlotWaitBuildersCutEachIssueByItsRoot(t *testing.T) {
 		{ScopeChildren, "tester", "n=2 sum=0.5 median=0.25 p90=0.45"},
 		{ScopeAll, "merger", "n=3 sum=0 median=0 p90=0"},
 	} {
-		fold := FoldIdleTime(idle, one.cut)[one.role]
+		fold := FoldIdleTime(measures.EveryPart(idle), one.cut)[one.role]
 		if got := showFold(&fold); got != one.want {
 			t.Errorf("idle time, %s, %s = %s, want %s", one.cut, one.role, got, one.want)
 		}
 	}
 	for _, cut := range []Scope{ScopeAll, ScopeRoots, ScopeChildren} {
-		if got := showFold(FoldSlotWait(SlotWaitDay(day, nil), cut)); got != "n=0 sum=0 median=none p90=none" {
+		if got := showFold(FoldSlotWait(measures.EveryPart(SlotWaitDay(day, nil)), cut)); got != "n=0 sum=0 median=none p90=none" {
 			t.Errorf("slot wait of a day with no issue, %s = %s, want a zero part", cut, got)
 		}
 	}

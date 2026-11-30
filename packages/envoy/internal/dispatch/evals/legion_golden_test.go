@@ -391,7 +391,7 @@ func compareLegionWindows(t *testing.T, r rig, project string, windows []goldenR
 func compareFolds(check *legionCheck, parts map[string][]measures.DayPart, cut metrics.Scope, report goldenReport) {
 	finished := float64(report.Finished)
 
-	work := metrics.FoldWorkTime(parts[SlugLegionWorkTime], cut)
+	work := metrics.FoldWorkTime(measures.EveryPart(parts[SlugLegionWorkTime]), cut)
 	if work == nil {
 		work = &metrics.SampleFold{}
 	}
@@ -399,7 +399,7 @@ func compareFolds(check *legionCheck, parts map[string][]measures.DayPart, cut m
 	check.optional("work time's median", work.Median, report.WorkTime.MedianHours, goldenHours, len(report.WorkTime.Issues) > 0)
 	check.optional("work time's p90", work.P90, report.WorkTime.P90Hours, goldenHours, len(report.WorkTime.Issues) > 0)
 
-	phase := metrics.FoldPhaseTime(parts[SlugLegionPhaseTime], cut)
+	phase := metrics.FoldPhaseTime(measures.EveryPart(parts[SlugLegionPhaseTime]), cut)
 	if phase == nil {
 		phase = &metrics.PhaseTimeFold{}
 	}
@@ -434,7 +434,7 @@ func compareFolds(check *legionCheck, parts map[string][]measures.DayPart, cut m
 	}
 	check.optional("the idle share", phase.IdleShare, report.PhaseTime.IdleShare, goldenShare, barHours > 0)
 
-	rework := metrics.FoldRework(parts[SlugLegionRework], cut)
+	rework := metrics.FoldRework(measures.EveryPart(parts[SlugLegionRework]), cut)
 	if rework == nil {
 		rework = &metrics.ReworkFold{}
 	}
@@ -457,7 +457,7 @@ func compareFolds(check *legionCheck, parts map[string][]measures.DayPart, cut m
 	check.hours("hours after the first review", &after.Sum, report.Rework.HoursAfterFirstReview)
 	check.optional("hours after the first review's median", after.Median, report.Rework.MedianHoursAfterFirstReview, goldenHours, report.Finished > 0)
 
-	split := metrics.FoldSplitting(parts[SlugLegionSplitting], cut)
+	split := metrics.FoldSplitting(measures.EveryPart(parts[SlugLegionSplitting]), cut)
 	if split == nil {
 		split = &metrics.SplittingFold{}
 	}
@@ -488,7 +488,7 @@ func compareFolds(check *legionCheck, parts map[string][]measures.DayPart, cut m
 	}
 	// The root figures count roots alone at every scope: the all cut carries them, the roots cut
 	// carries the same, and the children cut none.
-	all := metrics.FoldSplitting(parts[SlugLegionSplitting], metrics.ScopeAll)
+	all := metrics.FoldSplitting(measures.EveryPart(parts[SlugLegionSplitting]), metrics.ScopeAll)
 	roots := &metrics.RootsFold{}
 	if all != nil && all.Roots != nil {
 		roots = all.Roots
@@ -526,7 +526,7 @@ func splittingWeeks(parts []measures.DayPart, cut metrics.Scope) []splittingWeek
 	}
 	var weeks []splittingWeek
 	for _, start := range slices.SortedFunc(maps.Keys(byWeek), time.Time.Compare) {
-		fold := metrics.FoldSplitting(byWeek[start], cut)
+		fold := metrics.FoldSplitting(measures.EveryPart(byWeek[start]), cut)
 		if fold == nil {
 			continue
 		}

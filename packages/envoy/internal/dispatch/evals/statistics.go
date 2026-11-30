@@ -32,9 +32,10 @@ import (
 type Statistics map[string]*float64
 
 // seriesFold folds an eval's day parts of one range into the statistics of each of series, by
-// series name; days is the range, whole UTC days, which a per-day figure divides by. A series the
-// fold has no figure of answers an empty Statistics.
-type seriesFold func(parts []measures.DayPart, days Range, series []string) map[string]Statistics
+// series name; days is the range, whole UTC days, which a per-day figure divides by. It reads each
+// series' parts from the set by name (measures.SeriesParts). A series the fold has no figure of
+// answers an empty Statistics.
+type seriesFold func(parts measures.SeriesParts, days Range, series []string) map[string]Statistics
 
 // computedSource is what a computed eval's source names in this package: the fold of its day
 // parts, the exported function the source names read out as statistics; and its headline, the
@@ -95,7 +96,23 @@ func init() {
 // has no value: each day row holds finite parts (the readings write refuses a row that would not,
 // CodeReadingDayOverflow), but the parts of a range of days can still sum past the largest float,
 // and no read could answer that figure.
+//
+// A computed eval's folds read parts as one list, each series' fold passing over the parts of the
+// others (measures.EveryPart), and the aggs of a logged eval of several series read each series'
+// parts apart (measures.BySeries); foldStatistics folds a set already held by series.
 func FoldStatistics(definition Definition, series []Series, parts []measures.DayPart, days Range) map[string]Statistics {
+	if !definition.Computed() && len(series) > 1 {
+		return foldStatistics(definition, series, measures.BySeries(parts), days)
+	}
+	return foldStatistics(definition, series, measures.EveryPart(parts), days)
+}
+
+// foldStatistics is FoldStatistics over parts as a set that answers each series' parts by name: a
+// stored figure's range (figureGroup.window) answers each series' parts of its days alone, so the
+// fold of each series visits no part of another. Each set answers a series' parts in the order
+// the list it holds them from does, so every fold adds the same parts in the same order, and
+// answers the same bits, whichever set it reads.
+func foldStatistics(definition Definition, series []Series, parts measures.SeriesParts, days Range) map[string]Statistics {
 	var folded map[string]Statistics
 	source, held := computedSources[definition.Source]
 	switch {
@@ -112,18 +129,8 @@ func FoldStatistics(definition Definition, series []Series, parts []measures.Day
 		}
 	default:
 		folded = make(map[string]Statistics, len(series))
-		if len(series) <= 1 {
-			for _, one := range series {
-				folded[one.Series] = aggStatistics(one.Agg, parts, one.Series)
-			}
-			break
-		}
-		bySeries := make(map[string][]measures.DayPart, len(series))
-		for _, part := range parts {
-			bySeries[part.Series] = append(bySeries[part.Series], part)
-		}
 		for _, one := range series {
-			folded[one.Series] = aggStatistics(one.Agg, bySeries[one.Series], one.Series)
+			folded[one.Series] = aggStatistics(one.Agg, parts.Of(one.Series), one.Series)
 		}
 	}
 	return writable(folded)
@@ -608,12 +615,12 @@ func stated(statistic string) func(string) string {
 
 // oneSeries is the fold of an eval stated by one series alone: each other name answers no figure.
 func oneSeries(series string, fold func(parts []measures.DayPart, days Range) Statistics) seriesFold {
-	return func(parts []measures.DayPart, days Range, names []string) map[string]Statistics {
+	return func(parts measures.SeriesParts, days Range, names []string) map[string]Statistics {
 		folded := make(map[string]Statistics, len(names))
 		for _, name := range names {
 			folded[name] = Statistics{}
 			if name == series {
-				folded[name] = fold(parts, days)
+				folded[name] = fold(parts.Of(series), days)
 			}
 		}
 		return folded
@@ -623,8 +630,8 @@ func oneSeries(series string, fold func(parts []measures.DayPart, days Range) St
 // byCut is the fold of a Legion eval, whose every series is stored in its cuts (metrics.CutSeries):
 // fold runs once per cut the names hold, and read states one series, by its name before the cut,
 // from that cut's fold.
-func byCut[F any](fold func([]measures.DayPart, metrics.Scope) F, read func(F, string) Statistics) seriesFold {
-	return func(parts []measures.DayPart, _ Range, names []string) map[string]Statistics {
+func byCut[F any](fold func(measures.SeriesParts, metrics.Scope) F, read func(F, string) Statistics) seriesFold {
+	return func(parts measures.SeriesParts, _ Range, names []string) map[string]Statistics {
 		cuts := map[metrics.Scope]F{}
 		folded := make(map[string]Statistics, len(names))
 		for _, name := range names {

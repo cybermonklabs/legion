@@ -107,7 +107,7 @@ func TestTheBarOfARoleTheDeploymentDefinesIsCountedAndStated(t *testing.T) {
 				parts = append(parts, metrics.PhaseTimeDay(day, facts)...)
 			}
 		}
-		folded := metrics.FoldPhaseTime(parts, metrics.ScopeAll)
+		folded := metrics.FoldPhaseTime(measures.EveryPart(parts), metrics.ScopeAll)
 		if folded == nil || folded.Bars[role].Issues == 0 {
 			t.Fatalf("main's metrics fold no checker bar over %s, so there is nothing to compare", days)
 		}
