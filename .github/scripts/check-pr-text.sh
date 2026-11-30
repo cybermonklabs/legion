@@ -211,6 +211,12 @@ GRAPHQL
 # last_attempt <directory>: the highest <n> among the stderr.<n> and status.<n> retry_fetch kept in
 # that directory, named in CI_RETRY_ATTEMPT_DIR (ci-retry.sh's header), which is the last attempt
 # the ladder made; 0 where it holds none, a ladder retry_fetch refused before its first attempt.
+# Its scan mirrors retry_fetch's own numbering in .github/scripts/ci-retry.sh (the names
+# stderr.<n> and status.<n>, a suffix with a leading zero or a non-digit skipped), so a change of
+# that rule changes each copy, this one and those in cancel-started-act.sh (attempt_words),
+# dispatch-browser-fetch-binaries.sh and dispatch-browser-run-reads.sh; ci-retry.sh may define no
+# second function (its header, which ci-retry.test.sh holds it to), which is why each script
+# carries its own copy.
 last_attempt() {
   local entry n=0
   for entry in "$1"/stderr.* "$1"/status.*; do
@@ -224,11 +230,12 @@ last_attempt() {
 # variables (a JSON object) and writes the answer to <answer>, retry_fetch's ladder run through
 # gh_wait_reset. The request is a file, so every attempt, and the ladder gh_wait_reset runs again
 # after a wait for a spent GraphQL budget, sends it whole: an attempt after the first would find
-# stdin already read. gh's standard error goes straight to the log, inside each attempt's block,
-# where gh_wait_reset reads a rate limit's refusal in it, and retry_fetch keeps each attempt's
-# words apart in the directory this call names in CI_RETRY_ATTEMPT_DIR, a directory for each
-# call, so the refusal reads the words of the attempt with the highest number there, the last one
-# the ladder made (after a wait, the second ladder's last: both number into the one directory).
+# stdin already read. gh's standard error reaches the log, in order, when gh_wait_reset's run of
+# the ladder ends (gh-read.sh's stated limit), inside each attempt's block, where gh_wait_reset
+# reads a rate limit's refusal in it, and retry_fetch keeps each attempt's words apart in the
+# directory this call names in CI_RETRY_ATTEMPT_DIR, a directory for each call, so the refusal
+# reads the words of the attempt with the highest number there, the last one the ladder made
+# (after a wait, the second ladder's last: both number into the one directory).
 # Until dispatch://INFRA-2037 each attempt was a wrapper that copied gh's words aside, because the
 # helper kept none, and --stderr is no way round that: it would send every attempt's lines,
 # retry_fetch's own among them, to one file rather than to the log. An answer that carries any
@@ -639,8 +646,8 @@ else
       # attempt's lines, retry_fetch's own among them, to one file rather than to the log. So the
       # shell retry_fetch runs holds the 404 rule above and nothing else. A ladder that made no
       # attempt leaves no file, and UNKNOWN then names no words.
-      # shellcheck disable=SC2016 # the shell retry_fetch runs expands $1, $response and the rest
       attempt_dir=$(mktemp -d "$work/release-read.XXXXXX")
+      # shellcheck disable=SC2016 # the shell retry_fetch runs expands $1, $response and the rest
       if ! CI_RETRY_ATTEMPT_DIR="$attempt_dir" gh_wait_reset retry_fetch "the release of $tag" 30 -- bash -c \
         'response=$(gh api "$1" -i); status=$?
          [ -z "$response" ] || printf "%s\n" "$response"

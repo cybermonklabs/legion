@@ -815,11 +815,7 @@ echo "case: the ladder made no attempt, so no attempt left a status on record"
 # The highest attempt number is then 0, and the line says attempt 0 left no exit status on record
 # and printed no HTTP status, in a ladder of 0 attempts.
 fixture 5 "HTTP 502"
-set +e
-out=$(PATH="$work/bin-no-ladder:$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
-  GITHUB_RUN_ATTEMPT=$run_attempt "$read_script" jobs "$work/out.json" "$caller" 2>&1)
-status=$?
-set -e
+PATH="$work/bin-no-ladder:$PATH" drive jobs "$work/out.json" "$caller"
 check "fails the step" "$(is "$status" 1)"
 check "writes no out-file" "$(is "$(wrote_out_file)" no)"
 check "runs gh on no attempt" "$(is "$(calls)" 0)"

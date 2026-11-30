@@ -291,9 +291,9 @@ jobs:
       # which the arm's fault refuses: in run 46461010141 (job 142014972887, at 7743e0c9),
       # which ran this job without this step, the proxy refused one CONNECT github.com:443 at
       # +9 s, the arm's install built from source and passed in 89 s, and its report failed it.
-      # This install fills that cache, as the base's earlier installs did, and the arm's
-      # emptying leaves it, so the arm proves what it proved at the base: that the workspace's
-      # install asks none of proof-sdk's old hosts.
+      # This install fills that cache, as this job's earlier installs did before
+      # dispatch://INFRA-2037 (at 7b611710), and the arm's emptying leaves it, so the arm proves
+      # what it proved then: that the workspace's install asks none of proof-sdk's old hosts.
       - name: bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
         timeout-minutes: 18

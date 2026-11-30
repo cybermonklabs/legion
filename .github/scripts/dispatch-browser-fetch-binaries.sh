@@ -143,6 +143,11 @@ echo "artifact $name, id $id, the highest of the $held the run holds under that 
 # last_attempt <directory>: the highest <n> among the stderr.<n> and status.<n> retry_fetch kept in
 # that directory, which is the last attempt the ladder made; 0 where it holds none, a ladder
 # retry_fetch refused before its first attempt.
+# Its scan mirrors retry_fetch's own numbering in .github/scripts/ci-retry.sh (the names
+# stderr.<n> and status.<n>, a suffix with a leading zero or a non-digit skipped), so a change of
+# that rule changes each copy, this one and those in check-pr-text.sh, cancel-started-act.sh
+# (attempt_words) and dispatch-browser-run-reads.sh; ci-retry.sh may define no second function
+# (its header, which ci-retry.test.sh holds it to), which is why each script carries its own copy.
 last_attempt() {
   local entry n=0
   for entry in "$1"/stderr.* "$1"/status.*; do

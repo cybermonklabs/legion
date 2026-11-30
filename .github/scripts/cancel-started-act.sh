@@ -118,6 +118,12 @@ read_refused() {
 # its stop-commands blocks (ci-retry.sh's header). The file with the highest <n> is the last
 # attempt the ladder made, and after gh-read.sh's wait for a spent budget the last attempt of the
 # run gh_wait_reset ended on, since both of its runs of the ladder number into the one directory.
+# Its scan for the highest <n> mirrors retry_fetch's own numbering in .github/scripts/ci-retry.sh
+# (the names stderr.<n> and status.<n>, a suffix with a leading zero or a non-digit skipped), so a
+# change of that rule changes each copy, this one and the last_attempt of check-pr-text.sh,
+# dispatch-browser-fetch-binaries.sh and dispatch-browser-run-reads.sh; ci-retry.sh may define no
+# second function (its header, which ci-retry.test.sh holds it to), which is why each script
+# carries its own copy.
 attempt_words() {
   local entry n=0
   for entry in "$1"/stderr.* "$1"/status.*; do
@@ -185,8 +191,9 @@ removal_act() {
     # Logged before the call, so the log names every run the act tried to cancel; `cancelled
     # <id>`, after GitHub accepted it, is the line the report attributes this act's cancels by.
     echo "cancel $id"
-    # gh's words reach the log as the call makes them, and retry_fetch keeps each attempt's apart
-    # in a directory of this cancel's own, which attempt_words reads once the call has ended.
+    # gh's words reach the log, in order, when gh_wait_reset's run of the ladder ends (gh-read.sh's
+    # stated limit), and retry_fetch keeps each attempt's apart in a directory of this cancel's
+    # own, which attempt_words reads once the call has ended.
     attempt_dir=$(mktemp -d)
     refused=0
     CI_RETRY_ATTEMPT_DIR="$attempt_dir" gh_wait_reset retry_fetch "the force-cancel of run $id" 30 -- \
@@ -283,9 +290,10 @@ report_unknown() {
 
 # report_read <what it reads> <file> <bound> <command>...: the command as retry_fetch's ladder,
 # each attempt bounded at <bound> seconds, run through gh_wait_reset, its stdout in the file and
-# its stderr in the log as it comes. A command GitHub still refused after the ladder ends the
-# report UNKNOWN, naming the read and the last line of gh's words in the last attempt
-# (attempt_words), which retry_fetch keeps in a directory of this call's own under $report_dir.
+# its stderr in the log, in order, when gh_wait_reset's run of the ladder ends (gh-read.sh's stated
+# limit). A command GitHub still refused after the ladder ends the report UNKNOWN, naming the read
+# and the last line of gh's words in the last attempt (attempt_words), which retry_fetch keeps in
+# a directory of this call's own under $report_dir.
 report_read() {
   local what=$1 file=$2 bound=$3 attempt_dir words
   shift 3
