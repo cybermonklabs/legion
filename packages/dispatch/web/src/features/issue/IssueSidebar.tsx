@@ -1,10 +1,16 @@
+import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useState } from "react";
+import { Link } from "react-router-dom";
 
+import { issueCollaboratorsQuery } from "../../api/queries";
 import { ChevronDownIcon } from "../../components/design-controls";
 import {
   borderDefault,
+  dangerText,
   dsGhostHoverOnHead,
   focusVisibleRing,
+  linkHoverText,
+  linkText,
   textMutedOnSurface,
   textPrimaryOnSurface,
   textSecondaryOnSurface,
@@ -68,6 +74,41 @@ export function SidebarRow({ children, label }: { children: ReactNode; label: st
 /** An empty value, said in words ("None", "No one"), as the design language's field form says. */
 export function EmptyValue({ children }: { children: string }): ReactNode {
   return <span className={textMutedOnSurface}>{children}</span>;
+}
+
+/**
+ * The People group's Collaborators (the design's Part 2, 11.2): a control that reads who worked
+ * the issue only when it is pressed, through today's Collaborators route, so the page reads
+ * nothing more on load; then how many people and agents worked it, linked to the Collaborators
+ * tab that lists them (dispatch://INFRA-6758).
+ */
+export function CollaboratorsValue({ issueKey }: { issueKey: string }): ReactNode {
+  const [asked, setAsked] = useState(false);
+  const query = useQuery({ ...issueCollaboratorsQuery(issueKey), enabled: asked });
+  if (!asked) {
+    return (
+      <button
+        className={`ds-control -ml-2 inline-flex h-7 items-center rounded-md px-2 text-sm outline-none focus-visible:ring-2 max-md:h-9 ${textSecondaryOnSurface} ${dsGhostHoverOnHead} ${focusVisibleRing}`}
+        data-sidebar-collaborators=""
+        onClick={() => setAsked(true)}
+        type="button"
+      >
+        Count them
+      </button>
+    );
+  }
+  if (query.isPending) return <EmptyValue>Counting…</EmptyValue>;
+  if (query.isError) return <span className={dangerText}>Could not read who worked it.</span>;
+  const count = (query.data.people ?? []).length + (query.data.agents ?? []).length;
+  return (
+    <Link
+      className={`${linkText} ${linkHoverText}`}
+      data-sidebar-collaborators=""
+      to={`/issues/${issueKey}/collaborators`}
+    >
+      {count}
+    </Link>
+  );
 }
 
 /**

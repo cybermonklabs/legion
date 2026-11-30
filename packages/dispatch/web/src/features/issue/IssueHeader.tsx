@@ -80,7 +80,7 @@ import { HeaderTree } from "./HeaderTree";
 import { IssueComponentsLine } from "./IssueComponentsLine";
 import { IssueParentDetails, IssueRouteDetails } from "./IssueHeaderForms";
 import { IssueLabels } from "./IssueLabels";
-import { EmptyValue, SidebarGroup, SidebarRow } from "./IssueSidebar";
+import { CollaboratorsValue, EmptyValue, SidebarGroup, SidebarRow } from "./IssueSidebar";
 import { PriorityEditor } from "./PriorityControl";
 import { ProgressChips } from "./ProgressChips";
 import { IssueStatusNotes } from "./parent-status/IssueStatusNotes";
@@ -548,6 +548,9 @@ export function IssueHeader({
             saving={updateIssue.isPending}
           />
           {quietRouteMarkers}
+        </SidebarRow>
+        <SidebarRow label="Collaborators">
+          <CollaboratorsValue issueKey={issue.key} />
         </SidebarRow>
         <SidebarRow label="Agents following">
           <button
