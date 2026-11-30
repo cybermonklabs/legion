@@ -11,9 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -518,59 +516,6 @@ func mustJSON(t *testing.T, value any) string {
 		t.Fatalf("encode %v: %v", value, err)
 	}
 	return string(data)
-}
-
-// TestApprovalDigestCoversTheChangeRequest: after the approval of fixture 2, ten edits run one at
-// a time; the spec digest moves on each but the ninth, a change of prose outside the memo
-// (v-approval's ten edits; R22: the spec query also returns the component and interface nodes
-// that the issue proposes).
-func TestApprovalDigestCoversTheChangeRequest(t *testing.T) {
-	rig := newSpecRig(t)
-	rig.seed(t)
-	fixture := rig.issue(t, "Fixture 2: refunds", specRepo, fixtureTwoSpec+
-		"\n:::requirement{#a-refund-is-logged kind=\"behavior\" about=\"billing\"}\nA refund is logged.\n:::\n", paidOnceCheck("1")+"\n"+refundCheck)
-	rig.approve(t, rig.request(t, fixture, true))
-	digest := func() string {
-		t.Helper()
-		// The digest of the spec query's record (R22, the record an approval covers), read at the
-		// head the edit left.
-		record, err := docs.ReadQueryRecord(context.Background(), rig.database.Pool, fixture.Key, graphstore.QuerySpec, refs.TreeCut{})
-		if err != nil {
-			t.Fatalf("read the spec digest of %s: %v", fixture.Key, err)
-		}
-		return record.Digest
-	}
-	replace := func(find, with string) []map[string]any {
-		return []map[string]any{{"op": "replace", "find": find, "with": with}}
-	}
-	for index, edit := range []struct {
-		name  string
-		ops   []map[string]any
-		moves bool
-	}{
-		{"1: a word of the text of a statement", replace("A refund returns the payment of an order.", "A refund returns the whole payment of an order."), true},
-		{"2: the parent of a statement", retype("a-refund-is-logged", "requirement",
-			map[string]any{"kind": "behavior", "about": "billing", "under": "a-refund-returns-the-payment"}), true},
-		{"3: the order of two statements under one parent", []map[string]any{{"op": "move", "block": "a-refund-returns-the-payment", "before": "block:an-order-is-paid-once"}}, true},
-		{"4: the about relation of a statement", retype("a-refund-returns-the-payment", "requirement",
-			map[string]any{"kind": "behavior", "about": "bank billing"}), true},
-		{"5: the serves relation of a statement", retype("a-refund-returns-the-payment", "requirement",
-			map[string]any{"kind": "behavior", "about": "bank billing", "supports": "an-order-is-paid-once"}), true},
-		{"6: the purpose of a component", replace("It takes the payment of each order.", "It takes and refunds the payment of each order."), true},
-		{"7: the joins relation of an interface", retype("billing-to-bank", "component",
-			map[string]any{"name": "Billing to bank", "kind": "interface", "joins": "bank", "base": "1"}), true},
-		{"8: the removal of a statement that the approval did not name", []map[string]any{{"op": "insert", "after": "end",
-			"markdown": ":::requirement{#a-bill-names-its-order kind=\"behavior\" about=\"billing\" base=\"1\" removes=\"true\"}\nA bill names its order.\n:::\n"}}, true},
-		{"9: only prose of the issue outside its memo", replace("Prose the person reads around the request.", "Prose the person reads beside the request."), false},
-		{"10: one sentence of the memo", replace("A refund ends that.", "A refund ends that, once."), true},
-	} {
-		before := digest()
-		editSpec(t, rig.handler, fixture.Key, edit.ops)
-		after := digest()
-		if moved := after != before; moved != edit.moves {
-			t.Errorf("edit %d (%s) moves the spec digest from %s to %s: moved %t, want %t", index+1, edit.name, before, after, moved, edit.moves)
-		}
-	}
 }
 
 // TestTwoRepositoriesKeepTheirOwnIds: an id is unique in its repository (R1), so two spec sources

@@ -144,6 +144,7 @@ POST /api/v1/issues/{key}/results
 POST /api/v1/issues/{key}/results/dry-run # #4517, the pull-request body line a result prints keeps only plain words, with no issue key or private host
 GET /api/v1/issues/{key}/role-holders # #4228, merged after c8a44f97
 PUT /api/v1/issues/{key}/role-holders # #4228, merged after c8a44f97
+POST /api/v1/issues/{key}/spec-import-level # #6380, an approval of a change request writes the approved spec (post-freeze, awaiting /api/v2)
 POST /api/v1/issues/{key}/status-change # #4631, change a status with related issue moves that keep the parent-status rule
 GET /api/v1/issues/{key}/steps # #4400, record each phase of an issue as a step
 PUT /api/v1/issues/{key}/steps/{id} # #4400, record each phase of an issue as a step
@@ -219,6 +220,10 @@ GET /api/v1/projects/{key}/related
 POST /api/v1/projects/{key}/related
 GET /api/v1/projects/{key}/results # #4184, a CI run's token writes its project's results and nothing else (post-freeze, awaiting /api/v2)
 POST /api/v1/projects/{key}/results # #4184, a CI run's token writes its project's results and nothing else (post-freeze, awaiting /api/v2)
+GET /api/v1/projects/{key}/spec-sources # #6380, an approval of a change request writes the approved spec (post-freeze, awaiting /api/v2)
+DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo} # #6380, an approval of a change request writes the approved spec (post-freeze, awaiting /api/v2)
+PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo} # #6380, an approval of a change request writes the approved spec (post-freeze, awaiting /api/v2)
+GET /api/v1/projects/{key}/spec/{owner}/{repo}/nodes/{id} # #6380, an approval of a change request writes the approved spec (post-freeze, awaiting /api/v2)
 GET /api/v1/reference-targets # #4178, the reads the new issue page needs
 GET /api/v1/references
 GET /api/v1/references/questions

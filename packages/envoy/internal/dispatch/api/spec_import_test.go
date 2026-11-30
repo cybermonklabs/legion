@@ -31,6 +31,16 @@ import (
 // to the level's assignee, repairs. These tests drive POST /api/v1/issues/{key}/spec-import-level
 // and read the approved spec through the node route and specstore.
 
+// artifactTextOf reads GET /api/v1/artifacts/{id}/text's markdown.
+func artifactTextOf(t *testing.T, handler http.Handler, id string) string {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+id+"/text", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read the text of %s: status=%d body=%s", id, response.Code, response.Body.String())
+	}
+	return decodeBody[artifactText](t, response).Markdown
+}
+
 // levelFixture is a level document in the form of level one: statements with ids and no
 // attributes, under headings, one under a `### Under <id>` heading, and its components table.
 const levelFixture = "# Level one of the fixture\n\n" +

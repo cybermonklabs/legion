@@ -277,6 +277,7 @@ UNKNOWN_CHECK 400
 WAIT_INPUT 400
 
 # Added on main after c8a44f97.
+APPROVAL_REQUEST_REQUIRED 409 # #6380, an approval of a change request writes the approved spec
 APPROVE_ONLY_TOKEN 403 # #5239, an approve-only token calls only the routes the approve list names, and answers only an approval request
 ASK_THREAD 409 # #6102, dispatch follow and dispatch unfollow, and a session can leave a comment thread
 AS_OF_NOT_SERVED 400 # #4639, read routes answer as they stood at a past time
@@ -305,6 +306,8 @@ INVALID_ROLE_HOLDER 400 # #4228, the Legion daemon publishes the session of each
 LEGION_NOT_CONFIGURED 404 # #2731, a project's Legion board from its daemon's recorded state
 LEGION_SETTING_INPUT 400 # #2731, the Legion daemon a project's state is read from
 LEGION_STATUS_SCOPE_REQUIRED 403 # #4601, only the Legion daemon and a person write a Legion issue's status (R26)
+LEVEL_INPUT 400 # #6380, an approval of a change request writes the approved spec
+LEVEL_NOT_APPROVED 409 # #6380, an approval of a change request writes the approved spec
 NEAR_COPY_CHECK_ID_INPUT 400 # #4103, record every answer of the near-copy gate
 NEAR_COPY_CHECK_NOT_FOUND 404 # #4103, record every answer of the near-copy gate
 NOT_AN_ISSUE_MESSAGE 409 # #3512, the author of a comment or an issue message can correct or delete it
@@ -317,6 +320,8 @@ QUEUED_ON_BUS 404 # #4088, a message to a session the listener knows nothing abo
 READ_ONLY_TOKEN 403 # #4113, mint a read-only Dispatch token and serve it on the read list alone
 REFERENCES_TIMEOUT 503 # #4554, an issue's reference closure walk runs under a 2 s statement_timeout
 REPLACE_FIELDS 400 # #4610, a doc-edit replace with no with, or a member it does not take, is refused
+REPAIR_ISSUE_NOT_OPENED 502 # #6380, an approval of a change request writes the approved spec
+REPAIR_ISSUE_RACED 409 # #6380, an approval of a change request writes the approved spec
 REPOSITORY_NOT_THE_PROJECTS 403 # #4184, a CI run's token writes its project's results and nothing else
 RESULTS_ONLY_TOKEN 403 # #4184, a CI run's token writes its project's results and nothing else
 RESULTS_SCOPE_REQUIRED 403 # #4184, a CI run's token writes its project's results and nothing else
@@ -326,8 +331,15 @@ SEARCH_COVERAGE_FOLD_BEHIND 503 # #5293, the coverage route reads kept counts
 SEARCH_COVERAGE_NOT_FILLED 503 # #5293, the coverage route reads kept counts
 SEARCH_COVERAGE_TIMEOUT 503 # #4378, the search coverage route reads two indexes under a 10 s bound
 SEARCH_TIMEOUT 503 # #5293, search bounds each statement at 15 s
+SPEC_CHECKS_NOT_INCLUDED 409 # #6380, an approval of a change request writes the approved spec
 SPEC_FILES_REFUSED 409 # #4184, a CI run's token writes its project's results and nothing else
 SPEC_FORM 409 # #4179, refuse an approval request that breaks the form of The Spec
+SPEC_LOOP 409 # #6380, an approval of a change request writes the approved spec
+SPEC_NODE_INVALID 409 # #6380, an approval of a change request writes the approved spec
+SPEC_NODE_NOT_FOUND 404 # #6380, an approval of a change request writes the approved spec
+SPEC_PARENT_MISSING 409 # #6380, an approval of a change request writes the approved spec
+SPEC_REQUEST_STALE 409 # #6380, an approval of a change request writes the approved spec
+SPEC_SOURCE_REQUIRED 409 # #6380, an approval of a change request writes the approved spec
 STATUS_CHANGE_INPUT 400 # #4631, an invalid status-change request
 STEP_INPUT 400 # #4400, record each phase of an issue as a step
 STEP_OTHER_ISSUE 409 # #4400, record each phase of an issue as a step

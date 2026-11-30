@@ -134,4 +134,31 @@ var storeWriteCallSites = map[string]string{
 	// recorded the version (the sites of QueueCaused above), driven inside the tick and the
 	// settlement that run it.
 	"refs/blocks.go#Queue": "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
+	// The approved spec of each spec source of a project (the work-units plan's D3 and D9): a
+	// spec_node for each statement, check, component and interface, and a spec_import_hold for each
+	// statement a level's import could not resolve, every fact of either a value at the sentinel.
+	// Each writer of those nodes takes the lock of its repository's approved spec first
+	// (specstore.Lock), before it reads the spec it writes against, and then writes every node in
+	// one node write in ascending (kind, id), so the holds it clears come before the spec's nodes:
+	// an approval of a change request (Apply), queued on the approval's write phase after its
+	// reviews, under the owner lock that approval took before the spec's lock, and the import of an
+	// approved level (Import), in a transaction of its own that takes no owner lock. Every writer of
+	// a spec_node or a spec_import_hold row holds that one lock, so none of them holds such a row
+	// while it waits on a row an approval took before it. specstore's
+	// TestAnApprovalOfAChangeRequestTakesTheStoreLockOrder and
+	// TestTheLevelImportTakesTheStoreLockOrder hold each to those steps.
+	"specstore/apply.go#Apply":   "specstore#TestAnApprovalOfAChangeRequestTakesTheStoreLockOrder",
+	"specstore/import.go#Import": "specstore#TestTheLevelImportTakesTheStoreLockOrder",
+	// The repair issue of the holds a level's import kept: the child issue the import opens through
+	// the issue route's own create (createIssueWith), whose hook names it on each hold it lists. In
+	// the create's read phase, right after the project's owner lock the create takes first, the hook
+	// takes the lock of the repository's approved spec (specstore.Lock), which every writer of the
+	// holds takes, and reads the holds again under both; after the create's own writes it appends one
+	// repair_issue value on each hold's node at the sentinel: tuples and no node row, which lock no
+	// row. Its two owner steps are taken in ascending owner key, the project's before the spec's, and
+	// no writer of the spec takes a project's owner lock after the spec's: an approval takes its
+	// issue's owner lock before it, and the import takes none. api's
+	// TestTheRepairIssueTakesTheStoreLockOrder holds the hook to those two steps, and to reading
+	// nothing of the store before them.
+	"api/spec_import.go#repairIssueHook": "api#TestTheRepairIssueTakesTheStoreLockOrder",
 }
