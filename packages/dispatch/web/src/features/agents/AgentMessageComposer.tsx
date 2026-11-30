@@ -139,11 +139,9 @@ export function AgentMessageComposer({
   // rather than guessed at with a frame or timer.
   const refocusWatcher = useRef<MutationObserver | null>(null);
   /** Starts the watch of a send from this composer (`sentHere`) as it goes out - by Ctrl+Enter in
-   *  the field, Send or Retry, all of which the row's hold reads as the send going out - and ends
-   *  the watch of any send before it. A send never goes out while another is out, since the held
-   *  fieldset refuses every such press, so the watch that fires is always the one `sentHere`
-   *  holds. Read in an effect, from the render that draws the send out: no move of the focus
-   *  comes between the press and that render. */
+   *  the field, Send or Retry, all of which the row's hold reads as the send going out. Read in an
+   *  effect, from the render that draws the send out: no move of the focus comes between the press
+   *  and that render. */
   const wasSending = useRef(sending);
   useEffect(() => {
     const wentOut = sending && !wasSending.current;

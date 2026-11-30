@@ -213,14 +213,14 @@ export function useAgentsKeymap(
       id: "issue-picker",
       keys: "i",
       label: "Pick an issue for the message",
-      // The Issue list takes focus itself once its issues land (`AgentMessageComposer.tsx`'s
-      // `pickerTookFocus`), so the key that opens it leaves the reader in its text box, where the
-      // arrows choose an issue and Escape is the list's own way back to the row. It opens rather
-      // than toggles: a list the reader left open - opened before its issues came, and roved
-      // away from - is still open, so the key goes into its text box instead of clicking it
-      // shut. A row not yet opened has no picker at all and a collapsed one's is hidden, so the
-      // row says whether one can open; an open row's picker is disabled while its message is in
-      // flight.
+      // The Issue list takes focus itself once its issues land (`opened`, the open's
+      // `useLeavingWatch` in `AgentMessageComposer.tsx`), so the key that opens it leaves the
+      // reader in its text box, where the arrows choose an issue and Escape is the list's own
+      // way back to the row. It opens rather than toggles: a list the reader left open - opened
+      // before its issues came, and roved away from - is still open, so the key goes into its
+      // text box instead of clicking it shut. A row not yet opened has no picker at all and a
+      // collapsed one's is hidden, so the row says whether one can open; an open row's picker is
+      // disabled while its message is in flight.
       run: () =>
         inOpenRow((row) => {
           const toggle = row.querySelector<HTMLElement>(ISSUE_PICKER_SELECTOR);

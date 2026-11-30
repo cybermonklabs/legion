@@ -551,8 +551,7 @@ export function ApprovalChip({
   // ends it.
   const [sentReview, setSentReview] = useState<CreateArtifactReviewInput["state"] | null>(null);
   const sentWatch = useLeavingWatch();
-  /** Remembers `state` as the review sent, and starts its watch, ending the watch of any review
-   *  before it. */
+  /** Remembers `state` as the review sent, and starts its watch. */
   const sendWatched = (state: CreateArtifactReviewInput["state"]) => {
     setSentReview(state);
     sentWatch.start(
