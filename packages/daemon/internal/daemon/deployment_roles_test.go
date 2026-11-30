@@ -231,9 +231,10 @@ func (r *deploymentRolesRig) walkImplementerChecker() error {
 //
 // The fault: this release's walk keys its rows by place (Walk.row matches row.FromPlace ==
 // w.Place), so an issue whose place the release before stored is not read would stop at its next
-// report. The control is a mutation of the release's code, run by hand: Engine.walk answering the
-// zero place in place of plan_tasks.position, as a store that lost the place the release before
-// stored would answer; the tester's pass then moves nothing, and the assertion of step 3 fails.
+// report. The control is a mutation of the release's code, run by hand: walkOfTask (through
+// scopeOn) answering the zero place in place of plan_tasks.position, as a store that lost the place
+// the release before stored would answer; the tester's pass then moves nothing, and the assertion
+// of step 3 fails.
 func TestAnIssueOfTheEarlierReleaseGoesOnUnderThisRelease(t *testing.T) {
 	t.Parallel()
 	r := newEarlierReleaseRig(t)

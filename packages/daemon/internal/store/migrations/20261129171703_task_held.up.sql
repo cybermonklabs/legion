@@ -42,7 +42,7 @@
 -- column of issues, so the issue's one wait stands as it stood: an issue in awaiting_children keeps
 -- the start its wait holds, which for a plan of several tasks is that of its first task, in task id
 -- order, that held one. Each statement runs again with no error, where the columns are gone and
--- where plan_tasks itself is (the way back of 20261117034837 drops it), so it runs in each
+-- where plan_tasks itself is gone (the way back of 20261117034837 drops it), so it runs in each
 -- project's session of a rollback past that migration too.
 --
 -- The release before this one names each column of plan_tasks in every statement it runs (its

@@ -769,8 +769,8 @@ func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
 			engine := definingAgents(deploymentEngine())
 			root := stepRoot(t, pool, phase.Step)
 			seedTasks(t, pool, root.Key, root.Generation,
-				planTask{id: "a", steps: []string{"checker"}, agents: []claim.Agent{"checker"}, state: record.TaskRunning, place: atStep(1)},
-				planTask{id: "b", steps: []string{"linter"}, agents: []claim.Agent{"linter"}, state: record.TaskHeld, place: atStep(1)},
+				planTask{id: "a", steps: []string{"checker"}, agents: []claim.Agent{"checker"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "b", steps: []string{"linter"}, agents: []claim.Agent{"linter"}, state: record.TaskHeld, place: stepPlace(1)},
 				planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 			for task, role := range map[string]claim.Role{"a": "checker", "b": "linter"} {
 				row := record.PhaseRow{Issue: root.Key, Role: role, Claim: agentClaim(t, root.Key, claim.Agent(role)), StepTask: task, StepPlace: 1, Entry: 1}
@@ -781,7 +781,7 @@ func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
 			}
 			mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 
-			mustSpend(t, "the architect's retry of b", applyFacts(t, pool, engine)("retry-b",
+			mustTake(t, "the architect's retry of b", applyFacts(t, pool, engine)("retry-b",
 				intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "try b again"}))
 
 			issue := issueOf(t, pool, engine, root.Key)
@@ -833,8 +833,8 @@ func TestTheStopForChildrenEndsTheStepOfTheTaskItHolds(t *testing.T) {
 			engine := definingAgents(deploymentEngine())
 			root := stepRoot(t, pool, phase.Step)
 			seedTasks(t, pool, root.Key, root.Generation,
-				planTask{id: "a", steps: []string{"linter"}, agents: []claim.Agent{"linter"}, state: record.TaskHeld, place: atStep(1)},
-				planTask{id: "b", steps: []string{"checker"}, agents: []claim.Agent{"checker"}, state: record.TaskRunning, place: atStep(1)},
+				planTask{id: "a", steps: []string{"linter"}, agents: []claim.Agent{"linter"}, state: record.TaskHeld, place: stepPlace(1)},
+				planTask{id: "b", steps: []string{"checker"}, agents: []claim.Agent{"checker"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 			for task, role := range map[string]claim.Role{"a": "linter", "b": "checker"} {
 				seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: role, Claim: agentClaim(t, root.Key, claim.Agent(role)), StepTask: task, StepPlace: 1,
@@ -871,7 +871,7 @@ func TestTheStopForChildrenEndsTheStepOfTheTaskItHolds(t *testing.T) {
 				t.Fatalf("%s after the stop stands in %s holding %+v, want awaiting_children holding step", root.Key, issue.Phase, issue.ChildrenWait)
 			}
 			tasks := tasksOf(t, pool, engine, root.Key)
-			assertHeld(t, tasks, "a", atStep(1), "")
+			assertHeld(t, tasks, "a", stepPlace(1), "")
 			if held := tasks["a"].HeldStart; held != (record.HeldStart{}) {
 				t.Fatalf("task a after the stop holds the start %+v, want none: the stop is b's", held)
 			}
@@ -919,8 +919,8 @@ func TestAParentOfTwoTasksAtTwoPhasesWaitsHoldingTheStartOfOne(t *testing.T) {
 	engine := definingAgents(returnEngine())
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: atStep(1)},
-		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: atStep(1)},
+		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 
@@ -931,8 +931,8 @@ func TestAParentOfTwoTasksAtTwoPhasesWaitsHoldingTheStartOfOne(t *testing.T) {
 		t.Fatalf("%s after b's implementation stands in %s holding %+v, want awaiting_children holding reviewing", root.Key, waiting.Phase, waiting.ChildrenWait)
 	}
 	tasks := tasksOf(t, pool, engine, root.Key)
-	assertRuns(t, tasks, "a", atStep(1))
-	assertRuns(t, tasks, "b", atStep(2))
+	assertRuns(t, tasks, "a", stepPlace(1))
+	assertRuns(t, tasks, "b", stepPlace(2))
 	if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 0 {
 		t.Fatalf("the reviewer's starts during the wait = %+v, want none", starts)
 	}
@@ -944,8 +944,8 @@ func TestAParentOfTwoTasksAtTwoPhasesWaitsHoldingTheStartOfOne(t *testing.T) {
 		t.Fatalf("%s after the return stands in %s holding %+v, want implementing, where its tasks stand, holding nothing", root.Key, back.Phase, back.ChildrenWait)
 	}
 	tasks = tasksOf(t, pool, engine, root.Key)
-	assertRuns(t, tasks, "a", atStep(1))
-	assertRuns(t, tasks, "b", atStep(2))
+	assertRuns(t, tasks, "a", stepPlace(1))
+	assertRuns(t, tasks, "b", stepPlace(2))
 	starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer)
 	if len(starts) != 1 || starts[0].Claim != agentClaim(t, root.Key, "reviewer-2") || starts[0].Phase != phase.Reviewing {
 		t.Fatalf("the reviewer's starts after the return = %+v, want one of reviewing, by b's reviewer-2", starts)
@@ -985,8 +985,8 @@ func TestAMoveOfATaskWritesTheOneStatusWhereItsTasksPutTheIssue(t *testing.T) {
 			engine := definingAgents(returnEngine())
 			root := stepRoot(t, pool, phase.Implementing)
 			seedTasks(t, pool, root.Key, root.Generation,
-				planTask{id: "a", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, state: record.TaskRunning, place: atStep(1)},
-				planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: atStep(1)},
+				planTask{id: "a", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 			if tc.waits {
 				mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
@@ -1002,7 +1002,7 @@ func TestAMoveOfATaskWritesTheOneStatusWhereItsTasksPutTheIssue(t *testing.T) {
 
 			taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 
-			assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", atStep(2))
+			assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2))
 			if issue := issueOf(t, pool, engine, root.Key); issue.Phase != tc.at {
 				t.Fatalf("%s after a's implementation stands in %s, want %s", root.Key, issue.Phase, tc.at)
 			}
@@ -1011,6 +1011,15 @@ func TestAMoveOfATaskWritesTheOneStatusWhereItsTasksPutTheIssue(t *testing.T) {
 			}
 		})
 	}
+}
+
+// planOf is a plan of tasks, each of which has the steps `implementer reviewer`.
+func planOf(tasks ...record.PlanTask) *record.StoredPlan {
+	stored := &record.StoredPlan{Tasks: tasks, Steps: map[string][]record.PlanStep{}}
+	for _, task := range tasks {
+		stored.Steps[task.Task] = []record.PlanStep{{Task: task.Task, Position: 1, Role: "implementer"}, {Task: task.Task, Position: 2, Role: "reviewer"}}
+	}
+	return stored
 }
 
 // The standing of a parent that waits on its open Dispatch children is awaiting_children over the
@@ -1026,18 +1035,11 @@ func TestAMoveOfATaskWritesTheOneStatusWhereItsTasksPutTheIssue(t *testing.T) {
 // which the wait holding b's reviewing stands in implementing).
 func TestAWaitOnChildrenStandsOverTheStartOfAnyRunningTask(t *testing.T) {
 	t.Parallel()
-	planOf := func(tasks ...record.PlanTask) *record.StoredPlan {
-		stored := &record.StoredPlan{Tasks: tasks, Steps: map[string][]record.PlanStep{}}
-		for _, task := range tasks {
-			stored.Steps[task.Task] = []record.PlanStep{{Task: task.Task, Position: 1, Role: "implementer"}, {Task: task.Task, Position: 2, Role: "reviewer"}}
-		}
-		return stored
-	}
-	a := record.PlanTask{Task: "a", State: record.TaskRunning, Place: atStep(1)}
-	b := record.PlanTask{Task: "b", State: record.TaskRunning, Place: atStep(2)}
+	a := record.PlanTask{Task: "a", State: record.TaskRunning, Place: stepPlace(1)}
+	b := record.PlanTask{Task: "b", State: record.TaskRunning, Place: stepPlace(2)}
 	c := record.PlanTask{Task: "c", Needs: []string{"a", "b"}, State: record.TaskWaiting}
-	alone := record.PlanTask{Task: "a", State: record.TaskRunning, Place: atStep(2)}
-	held := record.PlanTask{Task: "a", State: record.TaskHeld, Place: atStep(2)}
+	alone := record.PlanTask{Task: "a", State: record.TaskRunning, Place: stepPlace(2)}
+	held := record.PlanTask{Task: "a", State: record.TaskHeld, Place: stepPlace(2)}
 	for _, tc := range []struct {
 		name   string
 		stored *record.StoredPlan
@@ -1078,16 +1080,9 @@ func TestAWaitOnChildrenStandsOverTheStartOfAnyRunningTask(t *testing.T) {
 // of a parent in the wait).
 func TestEachTaskOfAWaitingParentStandsAtTheStartItHolds(t *testing.T) {
 	t.Parallel()
-	planOf := func(tasks ...record.PlanTask) *record.StoredPlan {
-		stored := &record.StoredPlan{Tasks: tasks, Steps: map[string][]record.PlanStep{}}
-		for _, task := range tasks {
-			stored.Steps[task.Task] = []record.PlanStep{{Task: task.Task, Position: 1, Role: "implementer"}, {Task: task.Task, Position: 2, Role: "reviewer"}}
-		}
-		return stored
-	}
 	reason := "the implementer completed implementing, while these Dispatch children of " + cwParent + " were open: " + cwChild + " (todo)"
-	a := record.PlanTask{Task: "a", State: record.TaskRunning, Place: atStep(2)}
-	b := record.PlanTask{Task: "b", State: record.TaskRunning, Place: atStep(2)}
+	a := record.PlanTask{Task: "a", State: record.TaskRunning, Place: stepPlace(2)}
+	b := record.PlanTask{Task: "b", State: record.TaskRunning, Place: stepPlace(2)}
 	holding := b
 	holding.HeldStart = record.HeldStart{Start: phase.Reviewing, Task: "Review b.", Reason: reason}
 	issue := record.Issue{Key: cwParent, Phase: phase.AwaitingChildren, Generation: 1,
@@ -1136,8 +1131,8 @@ func TestEachTaskOfAParentGetsTheStartItsChildrenHeld(t *testing.T) {
 	engine := definingAgents(returnEngine())
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: atStep(1)},
-		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: atStep(1)},
+		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 
@@ -1167,7 +1162,7 @@ func TestEachTaskOfAParentGetsTheStartItsChildrenHeld(t *testing.T) {
 	}
 	tasks := tasksOf(t, pool, engine, root.Key)
 	for _, id := range []string{"a", "b"} {
-		assertRuns(t, tasks, id, atStep(2))
+		assertRuns(t, tasks, id, stepPlace(2))
 		if held := tasks[id].HeldStart; held != (record.HeldStart{}) {
 			t.Fatalf("task %s after the return holds the start %+v, want none: the return clears each start it sends", id, held)
 		}
@@ -1196,8 +1191,8 @@ func TestTheReturnFromChildrenStartsNoTaskThatHoldsNoStart(t *testing.T) {
 	engine := definingAgents(returnEngine())
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: atStep(1)},
-		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: atStep(1)},
+		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 	startsOfA := func() int {
@@ -1227,8 +1222,8 @@ func TestTheReturnFromChildrenStartsNoTaskThatHoldsNoStart(t *testing.T) {
 		t.Fatalf("the reviewer's starts after the return = %+v, want one, b's, by b's reviewer-2", starts)
 	}
 	tasks := tasksOf(t, pool, engine, root.Key)
-	assertRuns(t, tasks, "a", atStep(1))
-	assertRuns(t, tasks, "b", atStep(2))
+	assertRuns(t, tasks, "a", stepPlace(1))
+	assertRuns(t, tasks, "b", stepPlace(2))
 	for _, id := range []string{"a", "b"} {
 		if held := tasks[id].HeldStart; held != (record.HeldStart{}) {
 			t.Fatalf("task %s after the return holds the start %+v, want none", id, held)
@@ -1266,10 +1261,10 @@ func TestTheReturnFromChildrenWritesTheStatusOfWhereItsTasksStandOnce(t *testing
 		writes []string
 	}{
 		{name: "a at its implementer's step", stands: phase.Implementing, writes: []string{},
-			a: planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: atStep(1)}},
+			a: planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)}},
 		{name: "a at its tester's step", stands: phase.Testing, writes: []string{"testing"},
 			a: planTask{id: "a", steps: []string{"implementer", "tester", "reviewer"}, agents: []claim.Agent{"implementer", "tester", "reviewer"},
-				state: record.TaskRunning, place: atStep(2)}},
+				state: record.TaskRunning, place: stepPlace(2)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1277,7 +1272,7 @@ func TestTheReturnFromChildrenWritesTheStatusOfWhereItsTasksStandOnce(t *testing
 			engine := definingAgents(returnEngine())
 			root := stepRoot(t, pool, phase.Implementing)
 			seedTasks(t, pool, root.Key, root.Generation, tc.a,
-				planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: atStep(1)},
+				planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 			mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 

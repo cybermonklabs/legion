@@ -117,9 +117,9 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 		return nil, nil
 	}
 	// The root is the issue as recorded where the issue is its own root; the worker's step is read
-	// on the scope of its step's task, at the phase it runs as (ScopeOfStep).
+	// on the scope of its step's task, at the phase it runs as (scopeOfStep).
 	root := issue
-	scope, err := ScopeOfStep(ctx, e.store, tx, *issue, step)
+	scope, err := e.scopeOfStep(ctx, tx, *issue, step)
 	if err != nil {
 		return nil, err
 	}

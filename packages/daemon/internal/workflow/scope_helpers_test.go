@@ -67,14 +67,6 @@ func (e *Engine) ownerOn(ctx context.Context, tx pgx.Tx, issue record.Issue, rol
 	return suspendedOwner{scope: s, root: issue, role: role, run: run}, err
 }
 
-// mustSpend fails the test unless result, what fact applied, is spent with no refusal.
-func mustSpend(t *testing.T, fact string, result intake.Result) {
-	t.Helper()
-	if result.Refusal != nil || result.Unspent {
-		t.Fatalf("%s = %+v (refusal %+v), want it spent with no refusal", fact, result, result.Refusal)
-	}
-}
-
 // agentClaim is the claim token of agent on key, in the project the workflow's tests run.
 func agentClaim(t *testing.T, key string, agent claim.Agent) claim.Token {
 	t.Helper()

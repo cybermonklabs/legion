@@ -1617,7 +1617,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		// A merge owed to the role whose claim failed is asked again at the ready of that role's
 		// next launch (askAgainAtLaunch), and the notice its failure sends says so (owedAskClause),
 		// after the role's own clauses, so the "it" of noStartOfItsOwn still names the role.
-		owed, err := e.owedAskClause(ctx, tx, view, s.plan, fact.Role, fact.Claim)
+		owed, err := e.owedAskClause(ctx, tx, s, fact.Role, fact.Claim)
 		if err != nil {
 			return intake.Result{}, err
 		}
@@ -1659,7 +1659,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	// tree nowhere. It matters for the measure rather than for the record: a tree stops at the
 	// moment its worker dies, and marking the movement here is what makes the quiet time run
 	// from that moment instead of from whatever last touched the issue before it. The hold of
-	// one task of several is a movement of the same kind: that task stopped where it stood.
+	// one task of several is a movement of the same kind: that task held where it stood.
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return intake.Result{}, err
 	}
@@ -2374,9 +2374,9 @@ func (e *Engine) queueRefusedStart(ctx context.Context, tx pgx.Tx, issue record.
 		return nil
 	}
 	// The worker of one of the issue's steps that take work (OpenStepsOf) is sent its step's entry,
-	// on the scope of its step's task, at the phase its step runs as (ScopeOfStep).
+	// on the scope of its step's task, at the phase its step runs as (scopeOfStep).
 	if step, ok := readyStep(issue, fact.Role); ok {
-		standing, err := ScopeOfStep(ctx, e.store, tx, issue, step)
+		standing, err := e.scopeOfStep(ctx, tx, issue, step)
 		if err != nil {
 			return err
 		}
@@ -3832,8 +3832,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		return e.leave(ctx, tx, written, "done")
 	}
 	if w.State == record.TaskDone {
-		_, err := e.startReady(ctx, tx, written, s.plan, trigger)
-		return err
+		return e.startReady(ctx, tx, written, s.plan, trigger)
 	}
 	return nil
 }
@@ -4154,8 +4153,7 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase != phase.Admitted {
 		return err
 	}
-	_, err = e.startReady(ctx, tx, issue, stored, TriggerGateOpened)
-	return err
+	return e.startReady(ctx, tx, issue, stored, TriggerGateOpened)
 }
 
 // stopLostRole stops s's task, whose step at lost names a role the engine's deployment no longer

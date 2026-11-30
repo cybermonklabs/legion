@@ -173,7 +173,7 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, hold
 	if err := e.status(ctx, tx, issue, status, ""); err != nil {
 		return err
 	}
-	wait, err := e.heldWait(ctx, tx, &s, record.HeldStart{Start: hold.Start, Task: hold.Task, Reason: reason}, hold.Open, now)
+	wait, stored, err := e.heldWait(ctx, tx, &s, record.HeldStart{Start: hold.Start, Task: hold.Task, Reason: reason}, hold.Open, now)
 	if err != nil {
 		return err
 	}
@@ -181,7 +181,15 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, hold
 		s.issue.ChildrenWaitedAt = &now
 	}
 	s.issue.Phase, s.issue.Hold, s.issue.Status, s.issue.ChildrenWait = phase.AwaitingChildren, nil, status, &wait
-	if _, err := e.putScope(ctx, tx, &s); err != nil {
+	// Where heldWait read the plan after it wrote the task's start, no write of a task comes
+	// between, so the issue is written where its tasks put it on that plan (tasksStandingOn).
+	if stored == nil {
+		_, err = e.putScope(ctx, tx, &s)
+	} else {
+		at, held := tasksStandingOn(s, stored)
+		_, err = e.putStanding(ctx, tx, &s, at, held, stored)
+	}
+	if err != nil {
 		return err
 	}
 	issue = s.issue
@@ -250,32 +258,33 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, hold
 
 // heldWait is the wait on children the move of s's task into awaiting_children writes on its issue
 // (record.Issue.ChildrenWait), held being the start the move holds, with its task and its reason,
-// open the open children that hold it and now the moment of the move. Where s's run keeps the start
-// on the issue alone (waitsByTask: a plan of one task, a run with no plan rows), it is held with
-// the moment of the move and the key of each of open, as before tasks held starts of their own.
-// Where the run keeps a start on each task, it first writes held on s's task
-// (record.Store.SetHeldStart, Walk.HeldStart), in the transaction of the move, and the wait is
-// written from the tasks' starts as the store holds them then, so no read sees the two disagree:
-// the start, the task and the reason of the first task, in task id order, that holds one; the
-// moment the wait began, which the move of a later task leaves as it is; and the children the
-// issue's wait is on, with each of open it does not hold yet added.
-func (e *Engine) heldWait(ctx context.Context, tx pgx.Tx, s *TaskScope, held record.HeldStart, open []record.OpenChild, now time.Time) (record.ChildrenWait, error) {
+// open the open children that hold it and now the moment of the move, with the plan it read, nil
+// where it read none. Where s's run keeps the start on the issue alone (waitsByTask: a plan of one
+// task, a run with no plan rows), it is held with the moment of the move and the key of each of
+// open, as before tasks held starts of their own, and no plan is read. Where the run keeps a start
+// on each task, it first writes held on s's task (record.Store.SetHeldStart, Walk.HeldStart), in
+// the transaction of the move, and the wait is written from the tasks' starts as the store holds
+// them then, read once, so no read sees the two disagree: the start, the task and the reason of
+// the first task, in task id order, that holds one; the moment the wait began, which the move of a
+// later task leaves as it is; and the children the issue's wait is on, with each of open it does
+// not hold yet added (addOpenChildren).
+func (e *Engine) heldWait(ctx context.Context, tx pgx.Tx, s *TaskScope, held record.HeldStart, open []record.OpenChild, now time.Time) (record.ChildrenWait, *record.StoredPlan, error) {
 	wait := record.ChildrenWait{Start: held.Start, Task: held.Task, Reason: held.Reason, Since: now}
 	if !waitsByTask(*s) {
 		wait.Children = make([]string, len(open))
 		for i, child := range open {
 			wait.Children[i] = child.Key
 		}
-		return wait, nil
+		return wait, nil, nil
 	}
 	issue := s.issue
 	if err := e.store.SetHeldStart(ctx, tx, issue.Key, issue.Generation, s.walk.Task, held); err != nil {
-		return record.ChildrenWait{}, err
+		return record.ChildrenWait{}, nil, err
 	}
 	s.walk.HeldStart = held
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
-		return record.ChildrenWait{}, err
+		return record.ChildrenWait{}, nil, err
 	}
 	var tasks []record.PlanTask
 	if stored != nil {
@@ -283,19 +292,27 @@ func (e *Engine) heldWait(ctx context.Context, tx pgx.Tx, s *TaskScope, held rec
 	}
 	first := slices.IndexFunc(tasks, func(task record.PlanTask) bool { return task.HeldStart.Start != "" })
 	if first < 0 {
-		return record.ChildrenWait{}, fmt.Errorf("move %s into awaiting_children at generation %d: its plan holds no held start after task %s's was written",
+		return record.ChildrenWait{}, nil, fmt.Errorf("move %s into awaiting_children at generation %d: its plan holds no held start after task %s's was written",
 			issue.Key, issue.Generation, s.walk.Task)
 	}
 	wait = tasks[first].HeldStart.Wait(wait)
 	if issue.ChildrenWait != nil {
 		wait.Since, wait.Children = issue.ChildrenWait.Since, slices.Clone(issue.ChildrenWait.Children)
 	}
+	wait.Children = addOpenChildren(wait.Children, open)
+	return wait, stored, nil
+}
+
+// addOpenChildren is children with the key of each of open it does not hold yet appended, in
+// open's order: the children a wait is on once each open child under its parent holds it
+// (heldWait, KeepWaitChildren). It appends to children, so each caller hands it a slice of its own.
+func addOpenChildren(children []string, open []record.OpenChild) []string {
 	for _, child := range open {
-		if !slices.Contains(wait.Children, child.Key) {
-			wait.Children = append(wait.Children, child.Key)
+		if !slices.Contains(children, child.Key) {
+			children = append(children, child.Key)
 		}
 	}
-	return wait, nil
+	return children
 }
 
 // endsAcceptedBases ends, before awaitChildren's status write to status, every step of another
@@ -754,12 +771,13 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 		}
 	}
 	// The issue is written once, after every task the return sends is moved and holds no start,
-	// through the scope of the first: where its tasks put it (putScope), with the one status of the
-	// phase they put it in (tasksStanding), so Dispatch is written that status alone, and none of
-	// the phase a sent task goes back to where the tasks put the issue elsewhere. For a parent of one
-	// task and a run with no plan rows that phase is the one the task goes back to, as before.
+	// through the scope of the first: where its tasks put it (putStanding), with the one status of
+	// the phase they put it in (tasksStanding, read once for both), so Dispatch is written that
+	// status alone, and none of the phase a sent task goes back to where the tasks put the issue
+	// elsewhere. For a parent of one task and a run with no plan rows that phase is the one the task
+	// goes back to, as before.
 	first := &backs[0].back
-	at, _, _, err := e.tasksStanding(ctx, tx, *first)
+	at, hold, stored, err := e.tasksStanding(ctx, tx, *first)
 	if err != nil {
 		return err
 	}
@@ -770,7 +788,7 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	if status != "" {
 		first.issue.Status = status
 	}
-	if _, err := e.putScope(ctx, tx, first); err != nil {
+	if _, err := e.putStanding(ctx, tx, first, at, hold, stored); err != nil {
 		return err
 	}
 	for i := range backs[1:] {
@@ -840,11 +858,9 @@ func (e *Engine) waitingStarts(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return nil, err
 	}
 	if !stored.HoldsStarts() {
-		s := noPlanScope(issue)
-		if stored != nil {
-			if s, err = standingScopeOn(issue, stored); err != nil {
-				return nil, err
-			}
+		s, err := standingScopeOn(issue, stored)
+		if err != nil {
+			return nil, err
 		}
 		return []childrenBack{{back: s, held: *issue.ChildrenWait}}, nil
 	}
@@ -1008,12 +1024,7 @@ func (e *Engine) KeepWaitChildren(ctx context.Context, tx pgx.Tx, issue record.I
 		return false, nil
 	}
 	wait := *issue.ChildrenWait
-	wait.Children = slices.Clip(wait.Children)
-	for _, child := range open {
-		if !slices.Contains(wait.Children, child.Key) {
-			wait.Children = append(wait.Children, child.Key)
-		}
-	}
+	wait.Children = addOpenChildren(slices.Clip(wait.Children), open)
 	if len(wait.Children) == len(issue.ChildrenWait.Children) {
 		return false, nil
 	}

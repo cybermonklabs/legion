@@ -47,11 +47,11 @@ func TestAStoppedTaskLeavesTheOtherTasksRunning(t *testing.T) {
 	written := len(stepWrites(t, pool, root.Key))
 
 	stop := ownersStop(t, root, "a")
-	mustSpend(t, "the owner's stop of a", apply("stop-a", stop))
+	mustTake(t, "the owner's stop of a", apply("stop-a", stop))
 
 	tasks := tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "a", record.TaskStopped, atStep(1))
-	assertTask(t, tasks, "b", record.TaskRunning, atStep(1))
+	assertTask(t, tasks, "a", record.TaskStopped, stepPlace(1))
+	assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
 	assertTask(t, tasks, "c", record.TaskWaiting, record.TaskPlace{})
 	if got := tasks["a"].StoppedReason; got != stopsBy {
 		t.Fatalf("task a is stopped for %q, want %q", got, stopsBy)
@@ -84,8 +84,8 @@ func TestAStoppedTaskLeavesTheOtherTasksRunning(t *testing.T) {
 	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 
 	tasks = tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "a", record.TaskStopped, atStep(1))
-	assertTask(t, tasks, "b", record.TaskRunning, atStep(2))
+	assertTask(t, tasks, "a", record.TaskStopped, stepPlace(1))
+	assertTask(t, tasks, "b", record.TaskRunning, stepPlace(2))
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Reviewing || issue.Hold != nil {
 		t.Fatalf("%s after b's implementation passed stands in %s (hold %+v), want reviewing, where b runs, and no hold", root.Key, issue.Phase, issue.Hold)
 	}
@@ -99,7 +99,7 @@ func TestAStoppedTaskLeavesTheOtherTasksRunning(t *testing.T) {
 	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, block("a", " Again."), bBlock, block("c", "", "a", "b"))))
 
 	tasks = tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "a", record.TaskRunning, atStep(1))
+	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
 	if a := tasks["a"]; a.Counts.Pass != 1 || a.StoppedReason != "" {
 		t.Fatalf("task a after version 2 counts pass %d and is stopped for %q, want pass 1 and no stop's reason", a.Counts.Pass, a.StoppedReason)
 	}
@@ -155,12 +155,12 @@ func TestAStoppedTaskHoldsOnlyTheTasksThatNeedIt(t *testing.T) {
 	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 
 	stop := ownersStop(t, root, "c")
-	mustSpend(t, "the owner's stop of c", applyFacts(t, pool, engine)("stop-c", stop))
+	mustTake(t, "the owner's stop of c", applyFacts(t, pool, engine)("stop-c", stop))
 
 	tasks := tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "a", record.TaskRunning, atStep(1))
-	assertTask(t, tasks, "b", record.TaskDone, atStep(1))
-	assertTask(t, tasks, "c", record.TaskStopped, atStep(1))
+	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
+	assertTask(t, tasks, "b", record.TaskDone, stepPlace(1))
+	assertTask(t, tasks, "c", record.TaskStopped, stepPlace(1))
 	assertTask(t, tasks, "d", record.TaskWaiting, record.TaskPlace{})
 	assertTask(t, tasks, "e", record.TaskWaiting, record.TaskPlace{})
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
@@ -179,7 +179,7 @@ func TestAStoppedTaskHoldsOnlyTheTasksThatNeedIt(t *testing.T) {
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 
 	tasks = tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "a", record.TaskDone, atStep(1))
+	assertTask(t, tasks, "a", record.TaskDone, stepPlace(1))
 	assertTask(t, tasks, "d", record.TaskWaiting, record.TaskPlace{})
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil ||
 		*issue.Hold != (record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}) {
@@ -229,7 +229,7 @@ func TestALaterVersionAddsChangesAndRemovesTasks(t *testing.T) {
 	engine := definingAgents(returnEngine())
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer:a", "reviewer:ar"}, agents: []claim.Agent{"impl-a", "rev-x"}, state: record.TaskRunning, place: atStep(1)},
+		planTask{id: "a", steps: []string{"implementer:a", "reviewer:ar"}, agents: []claim.Agent{"impl-a", "rev-x"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "g", steps: []string{"implementer:g"}, agents: []claim.Agent{"impl-b"}, needs: []string{"a"}, state: record.TaskWaiting},
 		planTask{id: "k", steps: []string{"tester:k"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskWaiting},
 		planTask{id: "z", steps: []string{"implementer:z"}, agents: []claim.Agent{"impl-c"}, needs: []string{"g", "k"}, state: record.TaskWaiting})
@@ -242,8 +242,8 @@ func TestALaterVersionAddsChangesAndRemovesTasks(t *testing.T) {
 	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, aBlock, fBlock, gChanged, zBlock)))
 
 	tasks := tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "a", record.TaskRunning, atStep(1))
-	assertTask(t, tasks, "f", record.TaskRunning, atStep(1))
+	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
+	assertTask(t, tasks, "f", record.TaskRunning, stepPlace(1))
 	assertTask(t, tasks, "g", record.TaskWaiting, record.TaskPlace{})
 	assertTask(t, tasks, "z", record.TaskWaiting, record.TaskPlace{})
 	if _, ok := tasks["k"]; ok {
@@ -266,12 +266,12 @@ func TestALaterVersionAddsChangesAndRemovesTasks(t *testing.T) {
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewApproved, "")
 	tasks = tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "a", record.TaskDone, atStep(2))
-	assertTask(t, tasks, "g", record.TaskRunning, atStep(1))
+	assertTask(t, tasks, "a", record.TaskDone, stepPlace(2))
+	assertTask(t, tasks, "g", record.TaskRunning, stepPlace(1))
 	taskMoves(t, pool, engine, root.Key, "g", TriggerImplementationReady, "")
 
 	tasks = tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "g", record.TaskRunning, atStep(2))
+	assertTask(t, tasks, "g", record.TaskRunning, stepPlace(2))
 	if _, ok := tasks["k"]; ok {
 		t.Fatalf("the plan of %s holds k once a is done", root.Key)
 	}
@@ -302,7 +302,7 @@ func TestAVersionThatChangesTheStoppedTaskStartsItAgain(t *testing.T) {
 	firstStep(t, pool, engine, root.Key)
 	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 	apply := applyFacts(t, pool, engine)
-	mustSpend(t, "the owner's stop of c", apply("stop-c", ownersStop(t, root, "c")))
+	mustTake(t, "the owner's stop of c", apply("stop-c", ownersStop(t, root, "c")))
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil {
 		t.Fatalf("premise: %s once a is done stands in %s (hold %+v), want held for the stopped c", root.Key, issue.Phase, issue.Hold)
@@ -313,7 +313,7 @@ func TestAVersionThatChangesTheStoppedTaskStartsItAgain(t *testing.T) {
 		block("a", ""), block("b", ""), block("c", " Again.", "b"), block("d", "", "a", "c"), keyed(t, "e", "", []string{"tester"}, "d"))))
 
 	tasks := tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "c", record.TaskRunning, atStep(1))
+	assertTask(t, tasks, "c", record.TaskRunning, stepPlace(1))
 	assertTask(t, tasks, "d", record.TaskWaiting, record.TaskPlace{})
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
 		t.Fatalf("%s after version 2 changed the stopped c stands in %s (hold %+v), want implementing with no hold", root.Key, issue.Phase, issue.Hold)
@@ -343,8 +343,8 @@ func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused(t *testing.T) {
 			engine := definingAgents(returnEngine())
 			root := stepRoot(t, pool, phase.Implementing)
 			seedTasks(t, pool, root.Key, root.Generation,
-				planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: atStep(1)},
-				planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskRunning, place: atStep(1)})
+				planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+				planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
 			if held {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					return record.NewStore().HoldTask(t.Context(), tx, root.Key, root.Generation, "c", "")
@@ -371,13 +371,13 @@ func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused(t *testing.T) {
 		engine := definingAgents(returnEngine())
 		root := stepRoot(t, pool, phase.Implementing)
 		seedTasks(t, pool, root.Key, root.Generation,
-			planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: atStep(1)},
+			planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
 			planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskWaiting})
 
 		mustTake(t, "the version that adds d while c waits", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2, blocks...)))
 
 		tasks := tasksOf(t, pool, engine, root.Key)
-		assertTask(t, tasks, "a", record.TaskRunning, atStep(1))
+		assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
 		assertTask(t, tasks, "c", record.TaskWaiting, record.TaskPlace{})
 		assertTask(t, tasks, "d", record.TaskWaiting, record.TaskPlace{})
 	})

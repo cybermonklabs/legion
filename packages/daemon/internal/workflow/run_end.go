@@ -252,6 +252,13 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 	if err != nil {
 		return err
 	}
+	// The plan of each run's own generation is read once for its issue and generation, for the end
+	// rule (runOver) and the step the end is written for: nothing in the loop writes plan rows.
+	type runOf struct {
+		issue      string
+		generation uint64
+	}
+	plans := map[runOf]*record.StoredPlan{}
 	for _, row := range stored {
 		if row.Run != record.RunOpen {
 			continue
@@ -261,11 +268,12 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 		if err != nil {
 			return err
 		}
-		// The plan of the run's own generation is read once, for the end rule (runOver) and the
-		// step the end is written for.
-		ranPlan, err := e.store.Plan(ctx, tx, row.Issue, row.Generation)
-		if err != nil {
-			return err
+		ranPlan, ok := plans[runOf{row.Issue, row.Generation}]
+		if !ok {
+			if ranPlan, err = e.store.Plan(ctx, tx, row.Issue, row.Generation); err != nil {
+				return err
+			}
+			plans[runOf{row.Issue, row.Generation}] = ranPlan
 		}
 		restarted := starting != nil && starting.issue == row.Issue && starting.place == row.Place
 		ended, err := e.runOver(ctx, tx, runs, run, now, ranPlan, restarted, read)
@@ -282,7 +290,7 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 		// The run's own walk, at its generation, names the phase its place is the step of, so the
 		// end is written for the step of that run's plan, whichever run the issue stands in now:
 		// the walk of the run's task, read on its scope (scopeOrNoPlan).
-		stood.Generation, stood.Hold = row.Generation, nil
+		stood.Generation = row.Generation
 		ran, onPlan := scopeOrNoPlan(stood, ranPlan, row.Place.Task)
 		stood, w := ran.issue, ran.walk
 		stood.Hold = nil

@@ -34,7 +34,7 @@ func mergingTasks(t *testing.T) mergingIssue {
 	stepRoot(t, pool, phase.Implementing)
 	child := stepChild(t, pool, "LEGION-209", phase.Merging, nil)
 	seedTasks(t, pool, child.Key, child.Generation,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskDone, place: atStep(1)},
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, needs: []string{"a"}, state: record.TaskRunning,
 			place: record.TaskPlace{Kind: record.PlaceMerge}})
 	branches := map[string]string{}
@@ -326,7 +326,7 @@ func cutoverStopped(t *testing.T, m mergingIssue) bool {
 	t.Helper()
 	var stopped bool
 	m.on(t, func(ctx context.Context, tx pgx.Tx, root, child record.Issue) error {
-		s, err := m.engine.ScopeOf(ctx, tx, child, "b")
+		s, err := m.engine.scopeOf(ctx, tx, child, "b")
 		if err != nil {
 			return err
 		}

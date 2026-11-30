@@ -559,7 +559,7 @@ func TestAStepsTaskPlacesTheOwnersTextLastInsideAFence(t *testing.T) {
 }
 
 // A start's task a store keeps takes a later version's text of its task in place of the owner's
-// part it ends with, and nothing else of it moves (WithTaskText): the daemon's lines before it, a
+// part it ends with, and nothing else of it moves (withTaskText): the daemon's lines before it, a
 // reason that quotes the sentence that opens the owner's part and a fence as long as the owner's,
 // and a reviewer's round after it stay as they were, so the task is the one the start would compose
 // with the later text. A start, a resume and the retro's task each take it. A task that holds the
@@ -608,11 +608,11 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 			if tc.retold == (before == after) {
 				t.Fatalf("the task composed with each text = %q and %q, want them to differ %v", before, after, tc.retold)
 			}
-			if got := WithTaskText(before, now); got != after || HoldsTaskText(before) != tc.retold {
-				t.Fatalf("WithTaskText(%q) = %q, holding an owner's part %v,\nwant the task composed with the later text %q, %v", before, got, HoldsTaskText(before), after, tc.retold)
+			if got := withTaskText(before, now); got != after || HoldsTaskText(before) != tc.retold {
+				t.Fatalf("withTaskText(%q) = %q, holding an owner's part %v,\nwant the task composed with the later text %q, %v", before, got, HoldsTaskText(before), after, tc.retold)
 			}
-			if got := WithTaskText(after, now); got != after {
-				t.Fatalf("WithTaskText of the task that holds the later text = %q, want it as it is", got)
+			if got := withTaskText(after, now); got != after {
+				t.Fatalf("withTaskText of the task that holds the later text = %q, want it as it is", got)
 			}
 		})
 	}
@@ -624,19 +624,19 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 	at := strings.LastIndex(reviewing, ownersSentence)
 	const earlier = " " + taskTextLabel + ": the text of the task's block, in words a release before wrote, between the two fence lines below.\n"
 	stored := reviewing[:at] + earlier + reviewing[at+len(ownersSentence):]
-	if got, want := WithTaskText(stored, now), composed(phase.Reviewing, now, start); !HoldsTaskText(stored) || got != want {
-		t.Fatalf("WithTaskText of a task stored with an earlier opening = %q, holding an owner's part %v,\nwant %q, true", got, HoldsTaskText(stored), want)
+	if got, want := withTaskText(stored, now), composed(phase.Reviewing, now, start); !HoldsTaskText(stored) || got != want {
+		t.Fatalf("withTaskText of a task stored with an earlier opening = %q, holding an owner's part %v,\nwant %q, true", got, HoldsTaskText(stored), want)
 	}
 	// An operator's task that ends with a fenced text of its own, with no label on the line before
 	// it, holds no owner's part: the label, not the fence alone, says where the part starts.
 	unlabelled := reviewing[:at] + " Here is the log.\n" + reviewing[at+len(ownersSentence):]
-	if got := WithTaskText(unlabelled, now); got != unlabelled || HoldsTaskText(unlabelled) {
-		t.Fatalf("WithTaskText of a task whose fenced text has no label = %q, holding an owner's part %v, want it whole, false", got, HoldsTaskText(unlabelled))
+	if got := withTaskText(unlabelled, now); got != unlabelled || HoldsTaskText(unlabelled) {
+		t.Fatalf("withTaskText of a task whose fenced text has no label = %q, holding an owner's part %v, want it whole, false", got, HoldsTaskText(unlabelled))
 	}
 	unplanned := record.Issue{Key: "LEGION-208", Title: "root", Phase: phase.Implementing}
 	today := task(unplanned, WorkingCopy(unplanned, dir), handoff, nil, reason)
-	if got := WithTaskText(today, now); got != today || HoldsTaskText(today) {
-		t.Fatalf("WithTaskText of the task of an issue with no plan rows = %q, holding an owner's part %v, want it whole, false", got, HoldsTaskText(today))
+	if got := withTaskText(today, now); got != today || HoldsTaskText(today) {
+		t.Fatalf("withTaskText of the task of an issue with no plan rows = %q, holding an owner's part %v, want it whole, false", got, HoldsTaskText(today))
 	}
 }
 
@@ -644,7 +644,7 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 // task goes on at its step on its steps with its counts, the issue does not move, the one row
 // queued is the run's plan node, which sends the running agent nothing, and nothing else is
 // written for the running task: the stored start task of the implementer's entry is as it was, and
-// its send rewrites it with the new text (WithTaskText). The plan in force names step 1, the
+// its send rewrites it with the new text (withTaskText). The plan in force names step 1, the
 // implementer, as the act that runs (record.StoredPlan.Running), and the log of the version names
 // a as a task whose text alone it changed.
 func TestALaterVersionChangesTheTextOfARunningTaskAlone(t *testing.T) {
@@ -683,13 +683,13 @@ func TestALaterVersionChangesTheTextOfARunningTaskAlone(t *testing.T) {
 		t.Fatalf("version 2 moved %s or queued %d outbox rows, want no move and one row, the plan node", key, kept.outbox-before.outbox)
 	}
 	// Nothing is written for the running task: its stored start task is the one version 1's start
-	// wrote. WithTaskText, the rewrite the send-time read of a held task makes (supervise's
+	// wrote. withTaskText, the rewrite the send-time read of a held task makes (supervise's
 	// Deps.TaskText), gives that task version 2's text and not version 1's; the send itself is
 	// tested through the whole daemon (running_task_text_test.go, the sent stored implementer).
 	if kept := roleRowOf(t, pool, engine, key, claim.RoleImplementer); kept.Entry != started.Entry || kept.EntryTask != started.EntryTask {
 		t.Fatalf("the implementer's stored start task after version 2 = entry %d %q, want entry %d as version 1's start wrote it", kept.Entry, kept.EntryTask, started.Entry)
 	}
-	if sent := WithTaskText(started.EntryTask, manual.Text); !strings.Contains(sent, "\nBuild the widget, and its manual.\n") || strings.Contains(sent, "\nBuild the widget.\n") {
+	if sent := withTaskText(started.EntryTask, manual.Text); !strings.Contains(sent, "\nBuild the widget, and its manual.\n") || strings.Contains(sent, "\nBuild the widget.\n") {
 		t.Fatalf("the send's rewrite of the implementer's stored start task = %q, want version 2's text and not version 1's", sent)
 	}
 }

@@ -107,7 +107,7 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, _ intake.DaemonBooted) (
 
 // suspendedOwner is a claim that owns its issue's unfinished phase in a running tree and stands
 // suspended (suspendedPhaseOwners), with what a start of it is weighed against and built from:
-// the scope of the owner's step's task (ScopeOfStep), whose copy of the issue is the issue every
+// the scope of the owner's step's task (scopeOfStepOn), whose copy of the issue is the issue every
 // reader of the owner reads, and on which the start the boot gives the claim is built; its tree
 // root, which StartFor and OwedEntry read; the role that works the phase; the claim of the agent
 // that works that role's step (Engine.workerClaim), which is the role's own token on an issue with
@@ -205,12 +205,15 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 			continue
 		}
 		// Each running step's worker is an owner of its own, read at the phase its step runs as
-		// (IssueAtStep), and one claim that works two of them is answered once.
+		// (IssueAtStep), and one claim that works two of them is answered once. The plan of the
+		// issue's run is read once, at its first suspended owner, for the scope of each.
 		project, rows, err := e.workerRows(ctx, tx, issue)
 		if err != nil {
 			return phaseOwners{}, err
 		}
 		seen := map[claim.Token]bool{}
+		var stored *record.StoredPlan
+		planRead := false
 		for _, step := range steps {
 			token, err := record.WorkerClaim(project, issue.Key, step.Role, rows)
 			if err != nil {
@@ -227,7 +230,13 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 			if held := run.Claim; held == nil || held.State != supervise.StateSuspended {
 				continue
 			}
-			standing, err := ScopeOfStep(ctx, e.store, tx, issue, step)
+			if !planRead {
+				if stored, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
+					return phaseOwners{}, err
+				}
+				planRead = true
+			}
+			standing, err := scopeOfStepOn(issue, stored, step)
 			if err != nil {
 				return phaseOwners{}, err
 			}

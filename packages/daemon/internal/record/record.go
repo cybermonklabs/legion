@@ -351,10 +351,11 @@ type Issue struct {
 	// PutIssue writes nothing of it, and workflow's moveTask reads it again on the issue it moves.
 	Running []RunningStep
 	// ViewTask is the task of the issue's plan this copy of the issue is read for, "" for the
-	// issue itself: a copy read for one task of a plan that holds several stands in that task's
-	// phase and hold (TaskStanding), not the issue's (the workflow's walk of the task it names). It
-	// has no column, and PutIssue refuses a copy that names one, which the workflow writes as the
-	// issue, in the phase each of its tasks derives (workflow's putScope).
+	// issue itself: a copy read for one task of a plan with rows, whatever its count of tasks,
+	// stands where the workflow's scopeStanding puts it, which starts from that task's phase and
+	// hold (TaskStanding) and keeps the issue's own standing in three cases (the workflow's walk of
+	// the task it names). It has no column, and PutIssue refuses a copy that names one, which the
+	// workflow writes as the issue, in the phase each of its tasks derives (workflow's putScope).
 	ViewTask string
 	// ClaimLeft is why the newest claim release that judged the issue's Dispatch holder left that
 	// holder's claim (ClaimRelease, which the outbox's releaseClaim runs), nil for none: a release
@@ -607,8 +608,9 @@ const HoldForChildren HoldReason = "children"
 // and whose state is state: at itself, and for a held task held from at for its hold's reason
 // (reason, PlanTask.HoldReason), or for a stopped task held from at for its stop
 // (HoldTaskStopped). It is the one reading of a task's standing: the workflow's copy of an issue
-// read for one task (Issue.ViewTask) stands in it, and the derivation of an issue's phase from its
-// tasks ranks it (workflow's issuePhaseOfTasks).
+// read for one task (Issue.ViewTask) starts from it, and stands where the workflow's scopeStanding
+// puts it, which keeps the issue's own standing in three cases; and the derivation of an issue's
+// phase from its tasks ranks it (workflow's issuePhaseOfTasks).
 func TaskStanding(at phase.Phase, state TaskState, reason HoldReason) (phase.Phase, *Hold) {
 	switch state {
 	case TaskHeld:

@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -674,11 +675,9 @@ func (e *Engine) StartStepRecord(ctx context.Context, tx pgx.Tx, issue record.Is
 			}
 			read = true
 		}
-		open := false
-		for _, run := range runs {
-			open = open || run.Place == step.place && run.Run == record.RunOpen && run.Generation == issue.Generation
-		}
-		if open {
+		if slices.ContainsFunc(runs, func(run record.IssueStepRun) bool {
+			return run.Place == step.place && run.Run == record.RunOpen && run.Generation == issue.Generation
+		}) {
 			continue
 		}
 		if err := e.startNamedStep(ctx, tx, s, step); err != nil {

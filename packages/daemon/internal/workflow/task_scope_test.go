@@ -21,11 +21,11 @@ var claimPlans = []struct {
 	tasks []planTask
 }{
 	{"a plan of one task", []planTask{
-		{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: atStep(1)},
+		{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
 	}},
 	{"a plan of two tasks", []planTask{
-		{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: atStep(1)},
-		{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: atStep(1)},
+		{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
+		{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(1)},
 	}},
 }
 
@@ -35,7 +35,7 @@ func stopEveryTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record
 	t.Helper()
 	apply := applyFacts(t, pool, engine)
 	for _, task := range plan {
-		mustSpend(t, "the owner's stop of "+task.id, apply("stop-"+task.id, ownersStop(t, root, task.id)))
+		mustTake(t, "the owner's stop of "+task.id, apply("stop-"+task.id, ownersStop(t, root, task.id)))
 	}
 }
 
@@ -80,12 +80,12 @@ func TestEveryPlannedStartNamesItsStepsClaim(t *testing.T) {
 			promotedStart(t, pool, engine, root.Key, task)
 			apply := applyFacts(t, pool, engine)
 			failed := intake.ClaimFailed{Issue: root.Key, Role: claim.RoleImplementer, Claim: agentClaim(t, root.Key, task.agents[0]), Reason: "the budget ran out"}
-			mustSpend(t, "the failure of the implementer", apply("implementer-failed", failed))
-			mustSpend(t, "the retry", apply("retry", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision}))
+			mustTake(t, "the failure of the implementer", apply("implementer-failed", failed))
+			mustTake(t, "the retry", apply("retry", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision}))
 		}},
 		{"the restart at the first step", claim.RoleImplementer, phase.Implementing, 0, func(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue, plan []planTask, _ planTask) {
 			stopEveryTask(t, pool, engine, root, plan)
-			mustSpend(t, "the todo", applyFacts(t, pool, engine)("todo", personsTodo(root.Key)))
+			mustTake(t, "the todo", applyFacts(t, pool, engine)("todo", personsTodo(root.Key)))
 		}},
 		{"the promoted start", claim.RoleImplementer, phase.Implementing, 0, func(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue, _ []planTask, task planTask) {
 			promotedStart(t, pool, engine, root.Key, task)
@@ -137,8 +137,8 @@ func TestEveryPlannedStartNamesItsStepsClaim(t *testing.T) {
 // held at its retro for the issues beneath, and the issue is held from retro for them. The child's
 // done, whose settle releases the parent, takes a out of its hold to run at its retro (StartHeldRetro
 // and its scope's release), writes the issue in retro and starts a's implementer there once.
-// Before, a plan of one task held the issue alone and left its task running, so the task row said
-// running while the issue said held.
+// The task row and the issue say the same: the task is held while the issue is held for it, and
+// runs again once the issue leaves its hold.
 //
 // The fault it catches is a hold written on the issue alone for a plan of one task (its control:
 // arrive holding the task only where the plan holds several), and a release that leaves the task
@@ -150,7 +150,7 @@ func TestAOneTaskParentHeldForItsChildrenHoldsItsTask(t *testing.T) {
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Reviewing)
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: atStep(2)})
+		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)})
 	stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 	retro := record.TaskPlace{Kind: record.PlaceRetro}
 	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewApproved, "")

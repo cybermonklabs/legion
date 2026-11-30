@@ -61,7 +61,7 @@ func ownTaskIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask record.M
 				return err
 			}
 		}
-		return records.MoveTask(t.Context(), tx, root.Key, root.Generation, "b", atStep(step), record.TaskRunning)
+		return records.MoveTask(t.Context(), tx, root.Key, root.Generation, "b", stepPlace(step), record.TaskRunning)
 	})
 	for i, agent := range []claim.Agent{"implementer-2", "test-c"}[:step] {
 		role := []claim.Role{claim.RoleImplementer, claim.RoleTester}[i]
@@ -222,7 +222,7 @@ func TestAConflictOfATaskThatDoesNotMergeIsAskedForItsOwnPullRequest(t *testing.
 
 		taskMoves(t, pool, engine, "LEGION-208", "b", TriggerTesterFailed, "the widget breaks")
 
-		assertTask(t, tasksOf(t, pool, engine, "LEGION-208"), "b", record.TaskRunning, atStep(1))
+		assertTask(t, tasksOf(t, pool, engine, "LEGION-208"), "b", record.TaskRunning, stepPlace(1))
 		if mf := ownTaskPullRequest(t, pool, "b").MergeForward; mf != nil {
 			t.Fatalf("b's #45 after b's move into implementing holds the ask %+v, want none", mf)
 		}

@@ -85,7 +85,7 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 			return intake.Result{}, nil
 		}
 		// The plan of the run is read once, for the ask's and the hold's task (agentTask) and the
-		// scope of the ready's step (ScopeOfStepOn).
+		// scope of the ready's step (scopeOfStepOn).
 		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
 			return intake.Result{}, err
@@ -318,9 +318,9 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		return nil
 	}
 	role := step.Role
-	// The step's worker is given its task on the scope of its step's task (ScopeOfStepOn), at the
+	// The step's worker is given its task on the scope of its step's task (scopeOfStepOn), at the
 	// phase its step runs as.
-	scope, err := ScopeOfStepOn(issue, stored, step)
+	scope, err := scopeOfStepOn(issue, stored, step)
 	if err != nil {
 		return err
 	}

@@ -77,11 +77,8 @@ func definingAgents(engine *Engine) *Engine {
 	return engine
 }
 
-// atStep is the place of step n of a task.
-func atStep(n int) record.TaskPlace { return record.TaskPlace{Kind: record.PlaceStep, Position: n} }
-
 // onTask runs act in one transaction, as a fact applies it (applyInTx), on the scope of task of key
-// (Engine.ScopeOf).
+// (Engine.scopeOf).
 func onTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, act func(ctx context.Context, tx pgx.Tx, s TaskScope) error) {
 	t.Helper()
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -89,7 +86,7 @@ func onTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, 
 		if err != nil {
 			return err
 		}
-		s, err := engine.ScopeOf(ctx, tx, *issue, task)
+		s, err := engine.scopeOf(ctx, tx, *issue, task)
 		if err != nil {
 			return err
 		}
@@ -128,11 +125,7 @@ func tasksOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) map[s
 	if stored == nil {
 		t.Fatalf("%s has no plan at generation %d", key, issue.Generation)
 	}
-	tasks := make(map[string]record.PlanTask, len(stored.Tasks))
-	for _, task := range stored.Tasks {
-		tasks[task.Task] = task
-	}
-	return tasks
+	return tasksIn(stored)
 }
 
 // assertTask fails unless task of tasks stands in state at place.
@@ -160,20 +153,20 @@ func TestATaskThatPassesItsLastStepIsDoneAndTheIssueGoesOn(t *testing.T) {
 	engine := definingAgents(returnEngine())
 	root := stepRoot(t, pool, phase.Reviewing)
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: atStep(2)},
+		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
 		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, needs: []string{"a"}, state: record.TaskWaiting})
 
 	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewApproved, "")
 
 	tasks := tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "a", record.TaskDone, atStep(2))
+	assertTask(t, tasks, "a", record.TaskDone, stepPlace(2))
 	if starts, rows := retroStarts(t, pool, root.Key); starts != 0 || rows != 0 {
 		t.Fatalf("the retro of %s counts %d starts on %d rows, want none: task a does not merge", root.Key, starts, rows)
 	}
 	if retro := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Retro); len(retro) != 0 {
 		t.Fatalf("the starts of the implementer in retro = %+v, want none: task a does not merge", retro)
 	}
-	assertTask(t, tasks, "b", record.TaskRunning, atStep(1))
+	assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
 	issue := issueOf(t, pool, engine, root.Key)
 	if issue.Phase != phase.Implementing || issue.Hold != nil || issue.Status == "done" || issue.Lingers() {
 		t.Fatalf("%s after task a is done stands in %s (hold %+v), status %q, lingering %t; want implementing, where task b starts, with no done and no linger",
@@ -204,15 +197,15 @@ func TestAWriteOfAViewWritesTheIssuesDerivedPhase(t *testing.T) {
 	root.Status = "needs_review"
 	seedIssue(t, pool, root)
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: atStep(1)},
-		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: atStep(2)},
+		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(2)},
 		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 
 	taskMoves(t, pool, engine, root.Key, "b", TriggerReviewRejected, changesBody)
 
 	tasks := tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "a", record.TaskRunning, atStep(1))
-	assertTask(t, tasks, "b", record.TaskRunning, atStep(1))
+	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
+	assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil || issue.Status != "in_progress" {
 		t.Fatalf("%s after b's review requested changes stands in %s (hold %+v) with status %q, want implementing with in_progress", root.Key, issue.Phase, issue.Hold, issue.Status)
 	}
@@ -223,8 +216,8 @@ func TestAWriteOfAViewWritesTheIssuesDerivedPhase(t *testing.T) {
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 
 	tasks = tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "a", record.TaskRunning, atStep(2))
-	assertTask(t, tasks, "b", record.TaskRunning, atStep(1))
+	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(2))
+	assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil || issue.Status != "in_progress" {
 		t.Fatalf("%s after a's implementation passed stands in %s (hold %+v) with status %q, want implementing, where b stands, with in_progress",
 			root.Key, issue.Phase, issue.Hold, issue.Status)
@@ -251,11 +244,11 @@ func TestAMoveOfThePlansOneTaskWritesTheIssueInItsTasksPhase(t *testing.T) {
 	root.Status = "needs_review"
 	seedIssue(t, pool, root)
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: atStep(2)})
+		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)})
 
 	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)
 
-	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, atStep(1))
+	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(1))
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil || issue.Status != "in_progress" {
 		t.Fatalf("%s after a's review requested changes stands in %s (hold %+v) with status %q, want implementing with in_progress", root.Key, issue.Phase, issue.Hold, issue.Status)
 	}
@@ -265,7 +258,7 @@ func TestAMoveOfThePlansOneTaskWritesTheIssueInItsTasksPhase(t *testing.T) {
 
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 
-	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, atStep(2))
+	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(2))
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Reviewing || issue.Hold != nil || issue.Status != "needs_review" {
 		t.Fatalf("%s after a's implementation passed stands in %s (hold %+v) with status %q, want reviewing with needs_review", root.Key, issue.Phase, issue.Hold, issue.Status)
 	}

@@ -50,7 +50,7 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 		}
 		// The scope of the stopped task of the plan the first step settled.
 		var err error
-		if s, err = e.ScopeOf(ctx, tx, s.issue, s.walk.Task); err != nil {
+		if s, err = e.scopeOf(ctx, tx, s.issue, s.walk.Task); err != nil {
 			return nil, err
 		}
 	}
@@ -309,7 +309,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	// task's first step.
 	notice := record.Notice{Kind: "task-stopped", Role: RoleFor(from), Phase: from, StoppedBy: fact.By, Reason: why + ", the architect " + string(fact.By)}
 	for _, step := range target.issue.RunningAt(from) {
-		if !target.Planned() || step.Task == w.Task {
+		if target.plan == nil || step.Task == w.Task {
 			notice.Role = step.Role
 			break
 		}
@@ -327,13 +327,15 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 
 // startAtFirstStep starts s's task again at its first step, in the caller's transaction, for
 // reason, which that step's worker is told, whatever the plan's count of tasks: the one restart of
-// a stopped task. It runs on a person's todo on a root held for the stopped task
-// (releaseHeldRoot), and for a later version of the plan that changes the stopped task or replaces
-// it with a task of another id, where the work of the stopped task ran: it stood at an act of its
-// line (record.TaskPlace.Started). A task stopped before its first step went out takes the way into
-// that step instead (waitForFirstStep). s is the scope the caller read, its copy carrying any
-// observation the caller keeps: the stopped task, or the new task of a later version, waiting at no
-// act.
+// a stopped task. It runs on a person's todo on a root held for the stopped task, where the work
+// of that task ran: it stood at an act of its line (releaseHeldRoot, record.TaskPlace.Started); a
+// task stopped there before its first step went out takes the way into that step instead
+// (waitForFirstStep). It runs too for a later version of the plan that changes the stopped task or
+// replaces it with a task of another id, once the run's work started: a task of the version before
+// stood at an act of its line (afterVersion, writtenVersion.started), whatever the stopped task's
+// own place; before the work started the task takes the way into its first step instead. s is the
+// scope the caller read, its copy carrying any observation the caller keeps: the stopped task, or
+// the new task of a later version, waiting at no act.
 //
 // Where its work ran (record.TaskPlace.Started) its pass is raised, so a completion of this run
 // takes a key of its own (the completion key names the task and its pass), and no pair, round or
@@ -389,14 +391,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 		}
 	}
 	if !needsDone(s.plan, row) {
-		if err := e.moveTask(ctx, tx, &s, phase.Admitted, record.TaskPlace{}, record.TaskWaiting); err != nil {
-			return err
-		}
-		s.issue.Hold = nil
-		if _, err := e.putScope(ctx, tx, &s); err != nil {
-			return err
-		}
-		if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
+		if _, err := e.waitAtNoAct(ctx, tx, &s); err != nil {
 			return err
 		}
 		e.logOnCommit(ctx, "workflow: a stopped task waits for the tasks it needs", "issue", issue.Key, "tree", issue.Tree, "task", s.walk.Task,
@@ -480,18 +475,28 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 // (PhaseStatus), so none is written. The issue leaves held, which is a movement (the rule in
 // dispatchIssue). The act is task_released, which the log line names.
 func (e *Engine) waitForFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, reason string) error {
-	if err := e.moveTask(ctx, tx, &s, phase.Admitted, record.TaskPlace{}, record.TaskWaiting); err != nil {
-		return err
-	}
-	s.issue.Hold = nil
-	written, err := e.putScope(ctx, tx, &s)
+	written, err := e.waitAtNoAct(ctx, tx, &s)
 	if err != nil {
-		return err
-	}
-	if err := e.store.MarkIssueMoved(ctx, tx, written.Key, e.now()); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a task stopped before its first step waits for that step again", "issue", written.Key, "tree", written.Tree,
 		"task", s.walk.Task, "act", "task_released", "to", s.issue.Phase, "reason", reason)
 	return nil
+}
+
+// waitAtNoAct ends the stop of s's task into a wait at no act, in the caller's transaction, and
+// answers the issue as written: the task waits again with its stop's reason gone (moveTask), the
+// hold is cleared, the issue is written where its tasks put it (putScope), and its leaving held is
+// marked as a movement (the rule in dispatchIssue). Its callers each log their own act:
+// waitForFirstStep, and startAtFirstStep for a task a need of which is not done.
+func (e *Engine) waitAtNoAct(ctx context.Context, tx pgx.Tx, s *TaskScope) (record.Issue, error) {
+	if err := e.moveTask(ctx, tx, s, phase.Admitted, record.TaskPlace{}, record.TaskWaiting); err != nil {
+		return record.Issue{}, err
+	}
+	s.issue.Hold = nil
+	written, err := e.putScope(ctx, tx, s)
+	if err != nil {
+		return record.Issue{}, err
+	}
+	return written, e.store.MarkIssueMoved(ctx, tx, written.Key, e.now())
 }

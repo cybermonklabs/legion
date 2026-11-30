@@ -862,20 +862,20 @@ func TestABootStopsEachLostTaskOnWhatTheStopsBeforeItWrote(t *testing.T) {
 		{
 			name: "b needs a",
 			tasks: []planTask{
-				{id: "a", steps: []string{"implementer:a", "checker"}, agents: []claim.Agent{"impl-a", "checker"}, state: record.TaskRunning, place: atStep(1)},
+				{id: "a", steps: []string{"implementer:a", "checker"}, agents: []claim.Agent{"impl-a", "checker"}, state: record.TaskRunning, place: stepPlace(1)},
 				{id: "b", steps: []string{"checker"}, agents: []claim.Agent{"checker"}, needs: []string{"a"}, state: record.TaskWaiting},
 			},
-			stops: []stop{{task: "a", place: atStep(1), why: lost(2)}, {task: "b", why: lost(1)}},
+			stops: []stop{{task: "a", place: stepPlace(1), why: lost(2)}, {task: "b", why: lost(1)}},
 		},
 		{
 			name: "a and b both run",
 			tasks: []planTask{
 				{id: "a", steps: []string{"implementer:a", "reviewer:r", "checker"}, agents: []claim.Agent{"impl-a", "rev-x", "checker"},
-					state: record.TaskRunning, place: atStep(1)},
-				{id: "b", steps: []string{"tester:b", "checker"}, agents: []claim.Agent{"test-c", "checker"}, state: record.TaskRunning, place: atStep(1)},
+					state: record.TaskRunning, place: stepPlace(1)},
+				{id: "b", steps: []string{"tester:b", "checker"}, agents: []claim.Agent{"test-c", "checker"}, state: record.TaskRunning, place: stepPlace(1)},
 				{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting},
 			},
-			stops: []stop{{task: "a", place: atStep(1), why: lost(3)}, {task: "b", place: atStep(1), why: lost(2)}},
+			stops: []stop{{task: "a", place: stepPlace(1), why: lost(3)}, {task: "b", place: stepPlace(1), why: lost(2)}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

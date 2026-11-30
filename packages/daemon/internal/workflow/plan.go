@@ -547,7 +547,7 @@ func planHold(issue record.Issue, stored bool) bool {
 // for its children why it still waits (heldParentWait's refusal).
 func (e *Engine) planHoldRefusal(ctx context.Context, tx pgx.Tx, s TaskScope) (*intake.Refusal, error) {
 	issue, w := s.issue, s.walk
-	if issue.Phase != phase.Held || issue.Hold == nil || !planHold(issue, w.Stored) {
+	if !planHold(issue, w.Stored) {
 		return nil, nil
 	}
 	if record.HeldForChildren(issue) {

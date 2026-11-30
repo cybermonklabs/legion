@@ -248,12 +248,7 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	if err != nil {
 		return false, err
 	}
-	at := -1
-	for i := range scopes {
-		if at < 0 && record.HeldForChildren(scopes[i].issue) {
-			at = i
-		}
-	}
+	at := slices.IndexFunc(scopes, func(s TaskScope) bool { return record.HeldForChildren(s.issue) })
 	if at < 0 {
 		return false, fmt.Errorf("start the held retro of %s: no task of its plan is held for the issues beneath it", parent.Key)
 	}

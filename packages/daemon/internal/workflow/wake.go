@@ -1101,10 +1101,10 @@ func OpenWorkers(ctx context.Context, phases record.PhaseReader, tx pgx.Tx, proj
 // statement of "the steps that take work" each path that brings a worker back to its work reads:
 // each loops over every step it answers — which ready claim is sent its step's task (readyStep),
 // which suspended claims the boot resumes (suspendedPhaseOwners), which claim the silence repair
-// prompts (unpromptedPhaseWorker), which claims a CI settlement wakes (settlementWaker, which wakes
-// the architect that owns an acceptance in accepting where no step takes work), which claims a
-// release and a pause's stop may arm a backstop for (OpenWorkers), which claims an idle
-// release keeps (idleOpenSteps), and which roles the promotion brings back on their work
+// prompts (unpromptedPhaseWorker), which claims a CI settlement wakes (settlementWaker, which also
+// wakes the architect that owns an acceptance in accepting, whatever the other tasks' steps do),
+// which claims a release and a pause's stop may arm a backstop for (OpenWorkers), which claims an
+// idle release keeps (idleOpenSteps), and which roles the promotion brings back on their work
 // (PromotedOwners) — and which role's start the pod start gate puts first, the first open step's
 // (internal/daemon's workflowRuntime.phaseRole).
 func OpenStepsOf(issue record.Issue) []record.RunningStep {

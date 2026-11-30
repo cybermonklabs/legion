@@ -265,8 +265,8 @@ func TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker(t *tes
 	t.Parallel()
 	rig := newWakeRig(t)
 	seedTasks(t, rig.pool, "LEGION-208", wakeIssueGeneration,
-		planTask{id: "a", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"implementer-2", ""}, state: record.TaskRunning, place: atStep(2)},
-		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: atStep(1)},
+		planTask{id: "a", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"implementer-2", ""}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 
 	var woke []claim.Token

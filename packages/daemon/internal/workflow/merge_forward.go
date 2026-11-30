@@ -227,7 +227,7 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope
 	asked, open := record.OpenMergeForward(*pr)
 	if open && record.MergeForwardOwedAt(asked, record.StandsAt(issue)) {
 		if asked.Asked() == claim.RoleMerger {
-			if err := e.askMergerAtEntry(ctx, tx, issue, s.plan); err != nil {
+			if err := e.askMergerAtEntry(ctx, tx, s); err != nil {
 				return err
 			}
 		}
@@ -397,9 +397,10 @@ const mergerAskedAtEntryLine = "workflow: a merge forward still owed is asked ag
 // each later send at the launch it reached tells that launch again: the row's end
 // (MergeForwardAskEnded), and, where the row that end queued itself ends while the issue stands
 // outside merging, this send at the move back. So a launch can be told twice, never zero times, as
-// with every row of a merge-forward ask (the daemon's deliverHeld). stored is the plan of the
-// scope of the move (mergeForwardOnEntry), which the ask's task is read on (agentTask).
-func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan) error {
+// with every row of a merge-forward ask (the daemon's deliverHeld). s is the scope of the move
+// (mergeForwardOnEntry), whose plan the ask's task is read on (agentTask).
+func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+	issue := s.issue
 	token, err := e.workerClaim(ctx, tx, issue, claim.RoleMerger)
 	if err != nil {
 		return err
@@ -412,7 +413,7 @@ func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, issue record.I
 	if merger := held[token]; merger != nil && !supervise.FailedOrRetired(merger.State) {
 		launch = merger.Launch
 	}
-	pr, err := askAgain(ctx, e.store, tx, e.cfg.Deployment, issue, stored, claim.RoleMerger, token, launch, e.now())
+	pr, err := askAgain(ctx, e.store, tx, e.cfg.Deployment, issue, s.plan, claim.RoleMerger, token, launch, e.now())
 	if err != nil || pr == nil {
 		return err
 	}
@@ -452,9 +453,14 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if worker, reaches := e.mergeForwardWorker(issue, record.StandsAt(issue), record.MergeForwardHold); !reaches || worker != role {
 		return nil
 	}
-	token, err := e.workerClaim(ctx, tx, issue, role)
-	if err != nil {
-		return err
+	// A run with no plan rows reads the issue's own pull request whatever claim works role's step
+	// (agentTask), so the claim is read only for a run with plan rows.
+	var token claim.Token
+	if stored != nil {
+		var err error
+		if token, err = e.workerClaim(ctx, tx, issue, role); err != nil {
+			return err
+		}
 	}
 	task, err := agentTask(ctx, e.store, tx, issue, stored, role, token)
 	if err != nil {
@@ -622,10 +628,11 @@ func recordAskEnd(ctx context.Context, store record.Store, tx pgx.Tx, key string
 // held (holdStartedWorker), and the clause says the merge is that agent's own to make
 // (dispatch://INFRA-4112). token is the failed claim (intake.ClaimFailed.Claim, "" for a fact
 // built without it), and the pull request is that of the task whose running step its agent holds
-// (agentTask, on stored, the plan of the scope the failure is read on), not that of the task that
+// (agentTask, on the plan of s, the scope the failure is read on), not that of the task that
 // merges (R8 of dispatch://INFRA-6524).
-func (e *Engine) owedAskClause(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token) (string, error) {
-	task, err := agentTask(ctx, e.store, tx, issue, stored, role, token)
+func (e *Engine) owedAskClause(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, token claim.Token) (string, error) {
+	issue := s.issue
+	task, err := agentTask(ctx, e.store, tx, issue, s.plan, role, token)
 	if err != nil {
 		return "", err
 	}

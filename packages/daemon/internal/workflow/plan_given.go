@@ -264,9 +264,9 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		if refusal := intake.FinishedTask(fact.Issue, id, state, intake.ChangeOfTask); refusal != nil {
 			return refusal, nil
 		}
-		// A held task is read as a running one: it stands at its place, as the running task of a
-		// held issue did before the hold became the task's (store migration 20261129171703_task_held).
-		if state != record.TaskRunning && state != record.TaskHeld {
+		// A held task is read as a running one (record.TaskState.RunningOrHeld): it stands at its
+		// place, as a running task of a held issue does.
+		if !state.RunningOrHeld() {
 			given.changed = append(given.changed, id)
 			continue
 		}
@@ -300,7 +300,7 @@ func mergeMovedFromRunning(stored *record.StoredPlan, next plan.Plan, refused []
 	if !ok || slices.ContainsFunc(refused, func(reason plan.Refusal) bool { return reason.Task == merging }) {
 		return nil
 	}
-	if task, _ := stored.TaskOf(merging); task.State != record.TaskRunning && task.State != record.TaskHeld {
+	if task, _ := stored.TaskOf(merging); !task.State.RunningOrHeld() {
 		return nil
 	}
 	var needers []string
@@ -390,14 +390,19 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	if !written.started && len(ended) == 0 {
 		return nil
 	}
-	if written.started && recordsSteps(issue) {
-		// The node is read on the plan's first task, on its scope (scopes).
-		scopes, err := e.scopes(ctx, tx, issue)
-		if err != nil {
+	// The plan is read once here, and again after the stops only where a stopped task was
+	// restarted, which writes its rows.
+	var stored *record.StoredPlan
+	if written.started {
+		var err error
+		if stored, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
 			return err
 		}
-		if err := e.enqueue(ctx, tx, issue.Key, planNode(issue, scopes[0].walk)); err != nil {
-			return err
+		if recordsSteps(issue) {
+			// The node is read on the plan's first task, on its scope (scopesOn).
+			if err := e.writePlanOn(ctx, tx, issue, scopesOn(issue, stored)[0].walk); err != nil {
+				return err
+			}
 		}
 	}
 	for _, end := range ended {
@@ -405,7 +410,7 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		if err != nil {
 			return err
 		}
-		s, err := e.ScopeOf(ctx, tx, *now, end.task)
+		s, err := e.scopeOf(ctx, tx, *now, end.task)
 		if err != nil {
 			return err
 		}
@@ -426,17 +431,17 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	if err != nil {
 		return err
 	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return err
+	if len(ended) > 0 {
+		if stored, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
+			return err
+		}
 	}
-	_, err = e.startReady(ctx, tx, *now, stored, "")
-	return err
+	return e.startReady(ctx, tx, *now, stored, "")
 }
 
 // SentTask is held, a start's task that a claim holds, as its send gives it on stored, the plan in
 // force of its run: with the text of the block of its own task as stored gives it now, in place of
-// the text it was composed with (WithTaskText), the one rewrite of a start's task for a later text
+// the text it was composed with (withTaskText), the one rewrite of a start's task for a later text
 // (the daemon's send-time read of a held task, supervise's Deps.TaskText). Its own task is the
 // task held names (heldTask), the task of the step it was made for, whatever the plan's count of
 // tasks: a version that changes the text of another task, or that replaces its task with a task of
@@ -452,7 +457,7 @@ func SentTask(held string, stored *record.StoredPlan) string {
 	if !ok {
 		return held
 	}
-	return WithTaskText(held, task.BlockText)
+	return withTaskText(held, task.BlockText)
 }
 
 // heldTask is the id of the task that held, a start's task of a step, the retro or the merge of

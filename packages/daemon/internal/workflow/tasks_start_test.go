@@ -53,8 +53,8 @@ func TestEachTaskStartsWhenItsNeedsAreDone(t *testing.T) {
 	firstStep(t, pool, engine, root.Key)
 
 	tasks := tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "a", record.TaskRunning, atStep(1))
-	assertTask(t, tasks, "b", record.TaskRunning, atStep(1))
+	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
+	assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
 	assertTask(t, tasks, "c", record.TaskWaiting, noAct)
 	assertTask(t, tasks, "d", record.TaskWaiting, noAct)
 	assertTask(t, tasks, "e", record.TaskWaiting, noAct)
@@ -68,8 +68,8 @@ func TestEachTaskStartsWhenItsNeedsAreDone(t *testing.T) {
 
 	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 	tasks = tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "b", record.TaskDone, atStep(1))
-	assertTask(t, tasks, "c", record.TaskRunning, atStep(1))
+	assertTask(t, tasks, "b", record.TaskDone, stepPlace(1))
+	assertTask(t, tasks, "c", record.TaskRunning, stepPlace(1))
 	assertTask(t, tasks, "d", record.TaskWaiting, noAct)
 	if got := startClaims(t, pool, root.Key, claim.RoleImplementer); !slices.Contains(got, agentClaim(t, root.Key, "implementer-3")) {
 		t.Fatalf("the implementer's starts of %s name the claims %v, want one of c's agent implementer-3", root.Key, got)
@@ -77,19 +77,19 @@ func TestEachTaskStartsWhenItsNeedsAreDone(t *testing.T) {
 
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 	tasks = tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "a", record.TaskDone, atStep(1))
+	assertTask(t, tasks, "a", record.TaskDone, stepPlace(1))
 	assertTask(t, tasks, "d", record.TaskWaiting, noAct)
 
 	taskMoves(t, pool, engine, root.Key, "c", TriggerImplementationReady, "")
 	tasks = tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "c", record.TaskDone, atStep(1))
-	assertTask(t, tasks, "d", record.TaskRunning, atStep(1))
+	assertTask(t, tasks, "c", record.TaskDone, stepPlace(1))
+	assertTask(t, tasks, "d", record.TaskRunning, stepPlace(1))
 	assertTask(t, tasks, "e", record.TaskWaiting, noAct)
 
 	taskMoves(t, pool, engine, root.Key, "d", TriggerImplementationReady, "")
 	tasks = tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "d", record.TaskDone, atStep(1))
-	assertTask(t, tasks, "e", record.TaskRunning, atStep(1))
+	assertTask(t, tasks, "d", record.TaskDone, stepPlace(1))
+	assertTask(t, tasks, "e", record.TaskRunning, stepPlace(1))
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Testing {
 		t.Fatalf("%s while e tests stands in %s, want testing", root.Key, issue.Phase)
 	}
@@ -145,18 +145,18 @@ func TestAStoppedTaskStartsAgainOnlyWhereItsNeedsAreDone(t *testing.T) {
 	engine := definingAgents(returnEngine())
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: atStep(1)},
-		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskRunning, place: atStep(1)},
+		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b", "d"}, state: record.TaskWaiting},
-		planTask{id: "d", steps: []string{"implementer:d"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a"}, state: record.TaskRunning, place: atStep(1)})
+		planTask{id: "d", steps: []string{"implementer:d"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
 	stopTasks(t, pool, root.Key, root.Generation, "b", "d")
 
 	given := laterVersion(t, root.Key, root.Generation, 2, block("a", ""), block("b", " Again."), block("c", "", "a", "b", "d"), block("d", " Again.", "a"))
 	mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", given))
 
 	tasks := tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "a", record.TaskRunning, atStep(1))
-	assertTask(t, tasks, "b", record.TaskRunning, atStep(1))
+	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
+	assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
 	assertTask(t, tasks, "c", record.TaskWaiting, record.TaskPlace{})
 	assertTask(t, tasks, "d", record.TaskWaiting, record.TaskPlace{})
 	if b, d := tasks["b"], tasks["d"]; b.Counts.Pass != 1 || d.Counts.Pass != 1 || d.StoppedReason != "" {
@@ -184,14 +184,14 @@ func TestAStoppedTaskAtNoActKeepsItsPassWhenItStartsAgain(t *testing.T) {
 	engine := definingAgents(returnEngine())
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: atStep(1)},
+		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, needs: []string{"a"}, state: record.TaskWaiting})
 	stopTasks(t, pool, root.Key, root.Generation, "b")
 
 	mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2, block("a", ""), block("b", " Again.", "a"))))
 
 	tasks := tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "a", record.TaskRunning, atStep(1))
+	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
 	assertTask(t, tasks, "b", record.TaskWaiting, record.TaskPlace{})
 	if b := tasks["b"]; b.Counts.Pass != 0 || b.StoppedReason != "" {
 		t.Fatalf("task b after version 2 counts pass %d and is stopped for %q, want pass 0 and no stop's reason: no run of it ended", b.Counts.Pass, b.StoppedReason)
@@ -213,7 +213,7 @@ func TestATodoOnARootHeldForAStoppedTaskOfSeveralWritesItsStatusOverTheTodo(t *t
 	engine := definingAgents(returnEngine())
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: atStep(1)},
+		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, needs: []string{"a"}, state: record.TaskWaiting})
 	apply := applyFacts(t, pool, engine)
 	if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
@@ -229,7 +229,7 @@ func TestATodoOnARootHeldForAStoppedTaskOfSeveralWritesItsStatusOverTheTodo(t *t
 		t.Fatalf("the todo was refused: %+v", result.Refusal)
 	}
 
-	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, atStep(1))
+	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(1))
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil || issue.DispatchStatus != "todo" {
 		t.Fatalf("%s after the todo stands in %s (hold %+v), Dispatch at %q, want implementing with no hold, Dispatch at todo", root.Key, issue.Phase, issue.Hold, issue.DispatchStatus)
 	}
@@ -270,7 +270,7 @@ func TestTheGatesOpeningWritesItsRowsInOneOrderForEveryPlan(t *testing.T) {
 			firstStep(t, pool, engine, root.Key)
 
 			assertOutboxKinds(t, pool, []string{"issue_branch", "dispatch_status", "plan_record", "supervise", "notice"})
-			assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, atStep(1))
+			assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(1))
 			if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Status != "in_progress" {
 				t.Fatalf("%s after its gate opened stands in %s with status %q, want implementing with in_progress", root.Key, issue.Phase, issue.Status)
 			}
@@ -294,16 +294,16 @@ func TestALostRoleAtTheFirstStepOfATaskOfSeveralStopsIt(t *testing.T) {
 	engine := definingAgents(lostChecker())
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: atStep(1)},
+		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"checker"}, agents: []claim.Agent{"checker"}, needs: []string{"x"}, state: record.TaskWaiting},
 		planTask{id: "c", steps: []string{"tester:c"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting},
-		planTask{id: "x", steps: []string{"reviewer:x"}, agents: []claim.Agent{"rev-x"}, state: record.TaskRunning, place: atStep(1)})
+		planTask{id: "x", steps: []string{"reviewer:x"}, agents: []claim.Agent{"rev-x"}, state: record.TaskRunning, place: stepPlace(1)})
 
 	taskMoves(t, pool, engine, root.Key, "x", TriggerReviewApproved, "")
 
 	tasks := tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "x", record.TaskDone, atStep(1))
-	assertTask(t, tasks, "a", record.TaskRunning, atStep(1))
+	assertTask(t, tasks, "x", record.TaskDone, stepPlace(1))
+	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
 	const why = "step 1 names the role checker, which the deployment no longer defines"
 	if b := tasks["b"]; b.State != record.TaskStopped || b.StoppedReason != why {
 		t.Fatalf("task b = %s stopped for %q, want stopped for %q", b.State, b.StoppedReason, why)
@@ -337,7 +337,7 @@ func (s *planReads) Plan(ctx context.Context, tx pgx.Tx, issue string, generatio
 // a plan of one, waiting at admitted, starts at its first step under its agent's claim.
 //
 // The fault it catches is a start that reads the plan again for each part of it (its control: the
-// ready start reading the task's scope from the store, Engine.ScopeOf, in place of the plan the
+// ready start reading the task's scope from the store, Engine.scopeOf, in place of the plan the
 // caller read, which counts three).
 func TestAReadyStartReadsThePlanTwice(t *testing.T) {
 	t.Parallel()
@@ -357,7 +357,7 @@ func TestAReadyStartReadsThePlanTwice(t *testing.T) {
 			return err
 		}
 		counting.reads = 0
-		if _, err := engine.startReady(ctx, tx, issue, stored, ""); err != nil {
+		if err := engine.startReady(ctx, tx, issue, stored, ""); err != nil {
 			return err
 		}
 		reads = counting.reads
@@ -367,7 +367,7 @@ func TestAReadyStartReadsThePlanTwice(t *testing.T) {
 	if reads != 2 {
 		t.Fatalf("the ready start of task a read the plan %d times, want 2", reads)
 	}
-	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, atStep(1))
+	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(1))
 	if claims := startClaims(t, pool, root.Key, claim.RoleImplementer); !slices.Equal(claims, []claim.Token{agentClaim(t, root.Key, "impl-a")}) {
 		t.Fatalf("the implementer's starts of %s name %v, want a's agent impl-a alone", root.Key, claims)
 	}

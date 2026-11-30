@@ -616,7 +616,7 @@ func TestALateFailNamingAStepOnALineThatLostItsPhaseIsRefused(t *testing.T) {
 	}
 }
 
-// The scope takes the task its read names (Engine.ScopeOf), and for a read that names none the
+// The scope takes the task its read names (Engine.scopeOf), and for a read that names none the
 // plan's one task (firstScope). Read for one task of a plan of two it is that task's walk, whose
 // line holds Legion's retro and merge only where the task is the one that no task needs
 // (Walk.Merges). A read for a task the plan does not hold is no scope. The control is the same
@@ -637,7 +637,7 @@ func TestTheWalkTakesTheTaskItsReadNames(t *testing.T) {
 			if task == "" {
 				s, walked = firstScope(t.Context(), tx, engine, read)
 			} else {
-				s, walked = engine.ScopeOf(t.Context(), tx, read, task)
+				s, walked = engine.scopeOf(t.Context(), tx, read, task)
 			}
 			w = s.walk
 			return nil

@@ -53,6 +53,9 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 		if err != nil {
 			return 0, err
 		}
+		// The issue's experiment variant is read once, at the first run of it opened here.
+		var drawn *record.StepExperiment
+		drawnRead := false
 		for _, s := range scopes {
 			view := s.issue
 			step, ok := standingStep(s.walk, view)
@@ -70,9 +73,11 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 			if err != nil {
 				return 0, err
 			}
-			drawn, err := e.variantOf(ctx, tx, issue.Key)
-			if err != nil {
-				return 0, err
+			if !drawnRead {
+				if drawn, err = e.variantOf(ctx, tx, issue.Key); err != nil {
+					return 0, err
+				}
+				drawnRead = true
 			}
 			first, err := e.store.OpenUncountedStep(ctx, tx, issue.Key, step.place, func(starts int64) record.StepRecord {
 				write := stepWrite(view, drawn, step.place, step.role, step.typ, string(agent), starts)

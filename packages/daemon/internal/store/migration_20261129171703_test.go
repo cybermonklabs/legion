@@ -34,7 +34,7 @@ const taskHeldRelease = "the release that holds a task where it stands"
 // and leaves the issue's one wait as it stood: LEGION-213 reads the wait the release before wrote.
 // Migrate then holds the task of each held issue again, and no task holds a start. The way back
 // runs again with no error, as each project's session of a rollback runs it: where the columns are
-// gone, and where plan_tasks is, which the way back of 20261117034837 drops.
+// gone, and where plan_tasks is gone, which the way back of 20261117034837 drops.
 //
 // The fault it catches is an upgrade that leaves the running task of a held issue running (its
 // control: the migration without its update, where the task of each held issue reads running), and a

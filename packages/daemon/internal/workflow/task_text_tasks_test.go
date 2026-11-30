@@ -38,8 +38,8 @@ func twoRunning(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Is
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	firstStep(t, pool, engine, root.Key)
 	tasks := tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "a", record.TaskRunning, atStep(1))
-	assertTask(t, tasks, "b", record.TaskRunning, atStep(1))
+	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
+	assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
 	assertTask(t, tasks, "c", record.TaskWaiting, record.TaskPlace{})
 }
 
@@ -155,8 +155,8 @@ func TestALaterVersionChangesTheTextOfOneOfTwoRunningTasks(t *testing.T) {
 	taskMoves(t, pool, engine, root.Key, "b", TriggerPlannerCompleted, "")
 
 	tasks := tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "a", record.TaskRunning, atStep(2))
-	assertTask(t, tasks, "b", record.TaskRunning, atStep(2))
+	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(2))
+	assertTask(t, tasks, "b", record.TaskRunning, stepPlace(2))
 	holdsText(t, "reviewer of a", lastStart(t, pool, root.Key, claim.RoleReviewer), aNow, aWas)
 	holdsText(t, "implementer of b", lastStart(t, pool, root.Key, claim.RoleImplementer), "Do b.", aNow)
 }
@@ -187,7 +187,7 @@ func TestTheNewTextOfOneOfTwoTasksReachesItsNextStep(t *testing.T) {
 
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 
-	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, atStep(2))
+	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(2))
 	holdsText(t, "reviewer of a", lastStart(t, pool, root.Key, claim.RoleReviewer), aNow, aWas)
 }
 
@@ -207,15 +207,15 @@ func TestTheNewTextOfOneOfTwoTasksReachesTheRetryOfItsFailedClaim(t *testing.T) 
 	twoRunning(t, pool, engine, root)
 	retextA(t, pool, engine, root, 2)
 	apply := applyFacts(t, pool, engine)
-	mustSpend(t, "the failure of a's implementer", apply("implementer-failed", failedClaimOf(t, root.Key, claim.RoleImplementer, "implementer")))
+	mustTake(t, "the failure of a's implementer", apply("implementer-failed", failedClaimOf(t, root.Key, claim.RoleImplementer, "implementer")))
 	tasks := tasksOf(t, pool, engine, root.Key)
-	assertHeld(t, tasks, "a", atStep(1), "")
-	assertRuns(t, tasks, "b", atStep(1))
+	assertHeld(t, tasks, "a", stepPlace(1), "")
+	assertRuns(t, tasks, "b", stepPlace(1))
 
-	mustSpend(t, "the operator's retry of a's implementer", apply("retry-implementer",
+	mustTake(t, "the operator's retry of a's implementer", apply("retry-implementer",
 		intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Claim: agentClaim(t, root.Key, "implementer"), Reason: "try a again"}))
 
-	assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", atStep(1))
+	assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(1))
 	starts := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Implementing)
 	at := slices.IndexFunc(starts, func(start record.SuperviseRequest) bool { return start.ResendEntry })
 	if at < 0 {
@@ -302,8 +302,8 @@ func TestTheNewTextOfOneOfTwoTasksReachesItsMoveBack(t *testing.T) {
 	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)
 
 	tasks := tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "a", record.TaskRunning, atStep(1))
-	assertTask(t, tasks, "b", record.TaskRunning, atStep(1))
+	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
+	assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
 	holdsText(t, "returned implementer of a", lastStart(t, pool, root.Key, claim.RoleImplementer), aNow, aWas)
 }
 

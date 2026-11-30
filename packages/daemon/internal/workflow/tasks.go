@@ -50,11 +50,11 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 // startReady is the one place a task of a plan starts at its first step, whatever the plan's count
 // of tasks, in the caller's transaction, on stored, the plan of issue's run as the caller read it
 // (nil for none, which starts nothing). It starts each task that waits and each of whose needs is
-// done, in task id order, and answers the issue as written. It runs at the gate's opening
-// (gateOpened, trigger TriggerGateOpened), at each move of a task to done (transition, on that
-// move's trigger), and after each version of the plan taken once the work started (afterVersion,
-// on none). No setting bounds how many tasks run at one time: the plan bounds it with each task's
-// needs, so tasks that need nothing of each other start in one transaction.
+// done, in task id order. It runs at the gate's opening (gateOpened, trigger TriggerGateOpened), at
+// each move of a task to done (transition, on that move's trigger), and after each version of the
+// plan taken once the work started (afterVersion, on none). No setting bounds how many tasks run at
+// one time: the plan bounds it with each task's needs, so tasks that need nothing of each other
+// start in one transaction.
 //
 // Each start gives its task its branch first (startTaskCopy), as the first step of a plan of one
 // always gave it before its move, and then does what the move out of admitted does (transition): a
@@ -75,9 +75,9 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 // it left it (TaskScope.plan), so a ready start reads the plan twice: where the start gives the
 // task its branch (startTaskCopy) and where it writes the issue and its status (arrive's
 // tasksStanding).
-func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, trigger TriggerKind) (record.Issue, error) {
+func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, trigger TriggerKind) error {
 	if stored == nil {
-		return issue, nil
+		return nil
 	}
 	var ready []string
 	for _, row := range stored.Tasks {
@@ -85,21 +85,22 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			ready = append(ready, row.Task)
 		}
 	}
-	gate := trigger == TriggerGateOpened
-	node, told := gate, !gate
+	// opening holds until the first task the gate's opening starts has written the plan node and
+	// the notice, each once.
+	opening := trigger == TriggerGateOpened
 	first := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 	written := issue
 	for _, id := range ready {
 		s, ok := scopeOn(written, stored, id)
 		if !ok {
-			return record.Issue{}, fmt.Errorf("start task %s of %s: its plan holds no such task", id, issue.Key)
+			return fmt.Errorf("start task %s of %s: its plan holds no such task", id, issue.Key)
 		}
 		if err := e.startTaskCopy(ctx, tx, &s); err != nil {
-			return record.Issue{}, err
+			return err
 		}
 		steps := s.walk.steps()
 		if len(steps) == 0 {
-			return record.Issue{}, fmt.Errorf("start task %s of %s: its line %v holds no first step", id, issue.Key, s.walk.Line)
+			return fmt.Errorf("start task %s of %s: its line %v holds no first step", id, issue.Key, s.walk.Line)
 		}
 		if lost, ok := s.walk.lostAt(first, e.cfg.Deployment); ok {
 			refusal, err := e.stopLostRole(ctx, tx, s, lost, stepStopped)
@@ -107,55 +108,54 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 				err = fmt.Errorf("stop task %s of %s at its lost role: %s", id, issue.Key, refusal.Message)
 			}
 			if err != nil {
-				return record.Issue{}, err
+				return err
 			}
 			// The stop wrote the issue and the task: the next task reads both again.
 			now, err := e.store.Issue(ctx, tx, issue.Key)
 			if err != nil {
-				return record.Issue{}, err
+				return err
 			}
 			if now == nil {
-				return record.Issue{}, fmt.Errorf("start the tasks of %s: the issue is no longer recorded", issue.Key)
+				return fmt.Errorf("start the tasks of %s: the issue is no longer recorded", issue.Key)
 			}
 			if stored, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
-				return record.Issue{}, err
+				return err
 			}
 			written = *now
 			continue
 		}
 		from, moved, err := e.arrive(ctx, tx, &s, trigger, steps[0], first, nil, record.PhaseRow{}, nil, "")
 		if err != nil {
-			return record.Issue{}, err
+			return err
 		}
 		written, stored = moved, s.plan
 		role := s.walk.RoleAt(first)
 		if err := e.clearHandoff(ctx, tx, issue.Key, role); err != nil {
-			return record.Issue{}, err
+			return err
 		}
-		if node {
+		if opening {
 			if err := e.writePlanOn(ctx, tx, s.issue, s.walk); err != nil {
-				return record.Issue{}, err
+				return err
 			}
-			node = false
 		}
 		view := s.issue
 		if err := e.start(ctx, tx, s, role, func(at Standing) string {
 			return task(view, at, record.PhaseRow{}, nil, "")
 		}, from, false); err != nil {
-			return record.Issue{}, err
+			return err
 		}
 		if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {
-			return record.Issue{}, err
+			return err
 		}
-		if !told {
+		if opening {
 			if err := e.notice(ctx, tx, issue.Key, noticeFor(TriggerGateOpened, s.issue, from, steps[0], record.PhaseRow{}, "", "")); err != nil {
-				return record.Issue{}, err
+				return err
 			}
-			told = true
+			opening = false
 		}
 		if err := e.mergeForwardOnEntry(ctx, tx, s); err != nil {
-			return record.Issue{}, err
+			return err
 		}
 	}
-	return written, nil
+	return nil
 }

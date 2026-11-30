@@ -47,8 +47,9 @@ const (
 // the task is done is left: it keeps its place, and the reason it was stopped for where it was
 // stopped, and nothing starts it again, since a todo opens a new run with rows of its own. A held
 // task stands where it stood, for the reason its hold reads (PlanTask.HoldReason), until its
-// release writes it running at the same place (HoldTask, ReleaseTask): each reader of a running
-// task reads a held task as it reads a running task of a held issue.
+// release writes it running at the same place (HoldTask, ReleaseTask), a move writes its state and
+// place (MoveTask), or a stop writes it stopped (StopTask), each of which ends the hold: each
+// reader of a running task reads a held task as it reads a running task of a held issue.
 type TaskState string
 
 // The states of a task, each the word plan_tasks.state stores.
@@ -60,6 +61,11 @@ const (
 	TaskStopped TaskState = "stopped"
 	TaskLeft    TaskState = "left"
 )
+
+// RunningOrHeld says whether state is running (TaskRunning) or held (TaskHeld): a held task stands
+// at its place as a running task of a held issue does, so each reader of a running task reads it as
+// one.
+func (state TaskState) RunningOrHeld() bool { return state == TaskRunning || state == TaskHeld }
 
 // The kinds of act a task stands at (TaskPlace.Kind), which are the kinds the count of starts keys
 // a place by (StepPlace.Kind) and a step record names: a step of the task, from place 1, and the
@@ -477,7 +483,7 @@ func PhaseAt(line []phase.Phase, place TaskPlace, state TaskState) phase.Phase {
 
 // Running is each running task of p (TaskRunning), each held task among them (TaskHeld), and where
 // it stands, in the order of p's tasks, which is the order of their ids; nil where no task runs. A
-// held task stands at its place as the running task of a held issue does, so it is read as one.
+// held task is read as a running one (TaskState.RunningOrHeld).
 // Each RunningStep holds the task, its place and the role that works the phase its act runs as
 // (PhaseAt on the task's Line, phase.RoleFor), and at step the role its step names, as an issue's
 // own read of its running steps reads it (RunningOf): register_plan's answer names those three,
@@ -490,7 +496,7 @@ func (p *StoredPlan) Running() ([]RunningStep, error) {
 	var running []RunningStep
 	merging, merges := p.MergingTask()
 	for _, task := range p.Tasks {
-		if task.State != TaskRunning && task.State != TaskHeld {
+		if !task.State.RunningOrHeld() {
 			continue
 		}
 		var role claim.Role

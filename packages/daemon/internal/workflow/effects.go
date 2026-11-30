@@ -968,8 +968,8 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 // start name one claim; a run with no plan rows names none, and its start reaches the claim of the
 // worker on its role's step when it runs. It names the plan task whose step it starts
 // (record.SuperviseRequest.PlanTask) for every start of a run with plan rows, and none for a run
-// with none, which is what Store.EnqueueStart matches a pending start by. It carries the session
-// the step's agent leaves (leaveSession).
+// with none (the task pullRequestTask answers), which is what Store.EnqueueStart matches a pending
+// start by. It carries the session the step's agent leaves (leaveSession).
 func (e *Engine) startRequest(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, task string, entry int64,
 	marks startMarks,
 ) (record.SuperviseRequest, error) {
@@ -978,11 +978,7 @@ func (e *Engine) startRequest(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 		return record.SuperviseRequest{}, err
 	}
 	issue := s.issue
-	var planTask string
-	if s.plan != nil {
-		planTask = s.walk.Task
-	}
-	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Claim: agent, Task: task, PlanTask: planTask,
+	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Claim: agent, Task: task, PlanTask: s.pullRequestTask(),
 		Generation: issue.Generation, Phase: issue.Phase, Entry: entry, ResendEntry: marks.resend, Decided: marks.decided,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.stored && NamesTheRound(role), RuleResume: marks.ruleResume,
 		FreshSession: marks.freshSession, RefusedPod: marks.refusedPod, LeaveSession: leaveSession(issue, s.walk, role)}, nil

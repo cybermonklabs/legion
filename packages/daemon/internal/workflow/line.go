@@ -218,10 +218,11 @@ func (w Walk) passedStep(at, p phase.Phase) bool {
 }
 
 // taskStanding is where an issue stands for w's task alone (record.TaskStanding) at the phase its
-// place derives (record.PhaseAt): the phase and the hold of a copy of the issue read for that task
-// (record.Issue.ViewTask), and the one reading of each task that issuePhaseOfTasks ranks. A held
-// task is read by its own state (record.TaskHeld) and its own hold reason (Walk.HoldReason), not
-// from the issue's hold.
+// place derives (record.PhaseAt): the phase and the hold a copy of the issue read for that task
+// (record.Issue.ViewTask) starts from, which stands where scopeStanding puts it, keeping the
+// issue's own standing in three cases; and the one reading of each task that issuePhaseOfTasks
+// ranks. A held task is read by its own state (record.TaskHeld) and its own hold reason
+// (Walk.HoldReason), not from the issue's hold.
 func taskStanding(w Walk) (phase.Phase, *record.Hold) {
 	return record.TaskStanding(record.PhaseAt(w.Line, w.Place, w.State), w.State, w.HoldReason)
 }
@@ -339,24 +340,16 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 }
 
 // ReleaseHeldTasks writes each held task of issue's run (record.TaskHeld) running again at its
-// place, with no hold reason (record.Store.ReleaseTask). Each write that ends issue's hold with no
-// task of its own and without a move of its task makes it, in its transaction and before the write
-// of the issue: the adoption into another tree (moveIntoTree) and admission's re-admission at a new
-// generation. The two writes that end the hold of one task release that task alone, on its scope
-// (releaseTask): the retry (retryPhase) and the start of a retro held for children
-// (StartHeldRetro). A move of the task (moveTask) needs none, since a move of a held task ends its
-// hold (record.Store.MoveTask). So a task held with its issue, as store migration
-// 20261129171703_task_held holds the running task of each issue held at the upgrade, does not stay
-// held once the issue's hold has ended.
+// place, with no hold reason (record.Store.ReleaseTask), in task id order; a run with no plan rows
+// holds none. Each write that ends issue's hold with no task of its own and without a move of its
+// task makes it, in its transaction and before the write of the issue: the adoption into another
+// tree (moveIntoTree) and admission's re-admission at a new generation. The two writes that end the
+// hold of one task release that task alone, on its scope (releaseTask): the retry (retryPhase) and
+// the start of a retro held for children (StartHeldRetro). A move of the task (moveTask) needs
+// none, since a move of a held task ends its hold (record.Store.MoveTask). So a task held with its
+// issue, as store migration 20261129171703_task_held holds the running task of each issue held at
+// the upgrade, does not stay held once the issue's hold has ended.
 func (e *Engine) ReleaseHeldTasks(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	return e.eachHeldTask(ctx, tx, issue, func(task string) error {
-		return e.store.ReleaseTask(ctx, tx, issue.Key, issue.Generation, task)
-	})
-}
-
-// eachHeldTask runs write for each held task (record.TaskHeld) of the plan of issue's run, in task
-// id order. A run with no plan rows holds none.
-func (e *Engine) eachHeldTask(ctx context.Context, tx pgx.Tx, issue record.Issue, write func(task string) error) error {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
 		return err
@@ -365,7 +358,7 @@ func (e *Engine) eachHeldTask(ctx context.Context, tx pgx.Tx, issue record.Issue
 		if task.State != record.TaskHeld {
 			continue
 		}
-		if err := write(task.Task); err != nil {
+		if err := e.store.ReleaseTask(ctx, tx, issue.Key, issue.Generation, task.Task); err != nil {
 			return err
 		}
 	}
@@ -583,10 +576,10 @@ func (w Walk) lostAt(place record.TaskPlace, d plan.Deployment) (record.TaskPlac
 // lostStep is the first work w's task still has to do that d lost (lostAt): the step it stands at
 // and each after it, then the retro, or all of them for a task at no act; the retro alone for a
 // task at its retro; none for a task at its merge, done, left or stopped. A held task is read as a
-// running one: it stands at its place, as the running task of a held issue did before the hold
-// became the task's (store migration 20261129171703_task_held).
+// running one (record.TaskState.RunningOrHeld): it stands at its place, as a running task of a held
+// issue does.
 func (w Walk) lostStep(d plan.Deployment) (record.TaskPlace, bool) {
-	if !w.Stored || w.State != record.TaskRunning && w.State != record.TaskHeld && w.State != record.TaskWaiting {
+	if !w.Stored || !w.State.RunningOrHeld() && w.State != record.TaskWaiting {
 		return record.TaskPlace{}, false
 	}
 	first := 1
