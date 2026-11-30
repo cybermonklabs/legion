@@ -7,9 +7,10 @@ body: |-
   no Legion issue owns, the check concludes `success` from the CI reviewer's last review of that
   head, from a person's approval of it, or, where the entry sets `side_reviews`, from the verdict
   the controller relays from the side reviewer it named; an approval GitHub dismissed counts for
-  nothing. On every head, a Legion issue's included, it concludes `failure` where a refusal
-  stands: a person's or the CI reviewer's request for changes at that head, or the side reviewer's
-  `changes`. This release writes no `success` on a Legion issue's head. A pull request from a fork
+  nothing, and where the dismissal's webhook event is lost, the sweep below records it from the
+  dismissed reviews it lists. On every head, a Legion issue's included, it concludes `failure`
+  where a refusal stands: a person's or the CI reviewer's request for changes at that head, or the
+  side reviewer's `changes`. This release writes no `success` on a Legion issue's head. A pull request from a fork
   is no Legion issue's, whatever its branch is named. A check run belongs to a commit, so the open
   pull requests at one head decide it together, and a refusal of any of them beats every approval:
   the pull requests of the repository's own branches where one stands there, and every fork's

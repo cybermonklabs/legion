@@ -46,28 +46,32 @@ const verdictSweptPageRefused = "verdict: GitHub answered a page of the open pul
 const verdictSweptNull = "verdict: GitHub answered a pull request of the open list as null, so the sweep passes it over"
 
 // The page sizes of openPullRequestsQuery, written into its text once each: the pull requests of
-// a page, the check suites of the implement App on a head, and the legion-verdict runs of a suite.
-// GitHub makes one check suite of an App for each commit it makes check runs on, and a run that is
-// rerun counts as another, so a head that fills either page is read over REST
-// (sweptPullRequest.view). A page is 50 pull requests, not 100: GitHub fails a read of a page of 100
-// with the head checks on its own side often enough (a timeout, or an error page) to fail passes,
-// since a failed page fails the repository's pass, and pages of 50 answer. GitHub charges by the
-// nodes a query could answer, so 50 a page costs about what 100 does: 2 points a page without
-// reviews and 3 with them, against 4 and 5.
+// a page, the reviews GitHub dismissed of a pull request, the check suites of the implement App on
+// a head, and the legion-verdict runs of a suite. GitHub makes one check suite of an App for each
+// commit it makes check runs on, and a run that is rerun counts as another, so a head that fills
+// either page is read over REST (sweptPullRequest.view); of a pull request with more dismissed
+// reviews than a page holds, the newest are listed. A page is 50 pull requests, not 100: GitHub
+// fails a read of a page of 100 with the head checks on its own side often enough (a timeout, or
+// an error page) to fail passes, since a failed page fails the repository's pass, and pages of 50
+// answer. GitHub charges by the nodes a query could answer, so 50 a page costs about what 100
+// does: 3 points a page with reviews or without, against 5 and 6.
 const (
-	sweptPullsPerPage  = 50
-	sweptSuitesPerHead = 2
-	sweptRunsPerSuite  = 20
+	sweptPullsPerPage     = 50
+	sweptDismissedPerPull = 100
+	sweptSuitesPerHead    = 2
+	sweptRunsPerSuite     = 20
 )
 
 // openPullRequestsQuery reads one page of a repository's open pull requests, sweptPullsPerPage at
-// most: each one's number, head branch, head commit and GitHub's clock of its last change and, where
-// $reviews asks for them, each author's last opinionated review - an approval or a request for
-// changes - with its id, author, state, body and submission time. That is the review
+// most: each one's number, head branch, head commit and GitHub's clock of its last change, the id
+// of each of its reviews GitHub dismissed (recordSwept records the dismissal a webhook lost), and,
+// where $reviews asks for them, each author's last opinionated review - an approval or a request
+// for changes - with its id, author, state, body and submission time. That is the review
 // verdict.Decide reads as an author's word: a comment left after it decides nothing and hides
-// nothing, where latestReviews would list the comment in its place. A review's id is
-// fullDatabaseId, a string, which GitHub's schema gives in place of the deprecated databaseId.
-// GraphQL names a bot by its login without the [bot] REST ends it with, and by its type.
+// nothing, where latestReviews would list the comment in its place; GitHub lists no review of an
+// author whose last such review it dismissed. A review's id is fullDatabaseId, a string, which
+// GitHub's schema gives in place of the deprecated databaseId. GraphQL names a bot by its login
+// without the [bot] REST ends it with, and by its type.
 //
 // It also reads what each writer lists at each open head: the head commit (the last of
 // the pull request's commits, as Dispatch's reconcile pass reads it) with the check runs named
@@ -76,18 +80,20 @@ const (
 // status holds one for each name, with its node id, its state and the id of its creator where that
 // is a bot. So a head needs a REST call only where that shows a write is owed (sweptHeadOwed).
 // GitHub charges the query by its documented rule: one request for the pull requests, one for each
-// pull request's commits and reviews, one for each commit's suites, and one for each suite's runs,
-// 251 at most, so 3 points. rateLimit's cost reads what GitHub charged each page.
+// pull request's commits, dismissed reviews and reviews, one for each commit's suites, and one for
+// each suite's runs, 301 at most, so 3 points. rateLimit's cost reads what GitHub charged each page.
 var openPullRequestsQuery = fmt.Sprintf(`query($owner:String!,$name:String!,$after:String,$reviews:Boolean!,$app:Int!,$check:String!){
 rateLimit{cost}
 repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:%d,after:$after){
 pageInfo{hasNextPage endCursor}
-nodes{number headRefName headRefOid isCrossRepository updatedAt latestOpinionatedReviews(first:100)@include(if:$reviews){
+nodes{number headRefName headRefOid isCrossRepository updatedAt dismissedReviews:reviews(states:DISMISSED,last:%d){nodes{fullDatabaseId}}
+latestOpinionatedReviews(first:100)@include(if:$reviews){
 nodes{fullDatabaseId author{__typename login}state body submittedAt}}
 commits(last:1){nodes{commit{oid
 checkSuites(first:%d,filterBy:{appId:$app}){pageInfo{hasNextPage}nodes{
 checkRuns(first:%d,filterBy:{checkName:$check,checkType:ALL}){pageInfo{hasNextPage}nodes{databaseId conclusion title summary}}}}
-status{context(name:$check){id state creator{...on Bot{databaseId}}}}}}}}}}}`, sweptPullsPerPage, sweptSuitesPerHead, sweptRunsPerSuite)
+status{context(name:$check){id state creator{...on Bot{databaseId}}}}}}}}}}}`, sweptPullsPerPage, sweptDismissedPerPull, sweptSuitesPerHead,
+	sweptRunsPerSuite)
 
 // ciReviewHead is the line a CI reviewer's review body names the head it read with:
 // `<!-- ci-review-head <commit> -->`.
@@ -97,11 +103,16 @@ var ciReviewHead = regexp.MustCompile(`<!--\s*ci-review-head\s+(\S+)\s*-->`)
 // whether its head lives in a fork. unread is the sweep's mark of a pull request on a page GitHub
 // answered with errors, whose head it reads over REST.
 type sweptPullRequest struct {
-	Number                   int       `json:"number"`
-	HeadRefName              string    `json:"headRefName"`
-	HeadRefOid               string    `json:"headRefOid"`
-	IsCrossRepository        bool      `json:"isCrossRepository"`
-	UpdatedAt                time.Time `json:"updatedAt"`
+	Number            int       `json:"number"`
+	HeadRefName       string    `json:"headRefName"`
+	HeadRefOid        string    `json:"headRefOid"`
+	IsCrossRepository bool      `json:"isCrossRepository"`
+	UpdatedAt         time.Time `json:"updatedAt"`
+	DismissedReviews  struct {
+		Nodes []struct {
+			FullDatabaseID string `json:"fullDatabaseId"`
+		} `json:"nodes"`
+	} `json:"dismissedReviews"`
 	LatestOpinionatedReviews struct {
 		Nodes []opinionatedReview `json:"nodes"`
 	} `json:"latestOpinionatedReviews"`
@@ -332,13 +343,13 @@ func (w *workflowRuntime) verdictLimit(owner string, budget githubrest.Budget) e
 	return nil
 }
 
-// sweepRepository sweeps one verdict repository. It reads the
-// repository's open pull requests with one GraphQL query for each 50, with each author's last
+// sweepRepository sweeps one verdict repository. It reads the repository's open pull requests with
+// one GraphQL query for each 50, with the id of each review GitHub dismissed, each author's last
 // opinionated review where the entry names a ci_reviewer and each head's legion-verdict runs of the
 // App and newest legion-verdict status, and records what a webhook may have lost of a pull request
-// that is no Legion head (recordSwept): its head, whether it is a fork's, and the CI reviewer's
-// review of that head; and the closing of each outside pull request the record holds open that the
-// listing no longer shows (recordClosed).
+// that is no Legion head (recordSwept): its head, whether it is a fork's, the dismissal of each of
+// its reviews, and the CI reviewer's review of that head; and the closing of each outside pull
+// request the record holds open that the listing no longer shows (recordClosed).
 // It then decides each open head from the record (decideListed over every pull request the list
 // shows there) and queues for the writer a write on each head the listing shows a write is owed at
 // (sweptHeadOwed), one that puts the daemon's own conclusion over another writer's run or status
@@ -674,17 +685,28 @@ func refusedNode(path []any) (int, bool) {
 // recordSwept records what the sweep read of an open pull request that is no Legion head
 // (claim.LegionHead), where the record lacks it: the head GitHub lists, whether it lives in a
 // fork, and GitHub's clock of the pull request, as a sighting of the outside pull request when its
-// newest sighting stands at another head, says otherwise of a fork, is of its closing, or there is none;
-// and the CI reviewer's listed review of that head (ciReviewerReview), once. A listed review whose
-// id does not read is logged and counts for nothing. A person's listed review is recorded nowhere:
-// GitHub lists a review at the pull request's current head whatever head it read, so only a
-// webhook's delivery tells which head a person approved.
+// newest sighting stands at another head, says otherwise of a fork, is of its closing, or there is
+// none; the dismissal of each recorded review GitHub lists as dismissed (lostDismissals), whose
+// webhook event was lost; and the CI reviewer's listed review of that head (ciReviewerReview),
+// once. A listed review whose id does not read is logged and counts for nothing. A person's listed
+// review is recorded nowhere: GitHub lists a review at the pull request's current head whatever
+// head it read, so only a webhook's delivery tells which head a person approved.
 func (w *workflowRuntime) recordSwept(ctx context.Context, entry config.VerdictRepository, pull sweptPullRequest) error {
 	now := w.clockNow().UTC()
 	review, counted, err := ciReviewerReview(entry, pull)
 	if err != nil {
 		w.log.Warn("verdict: the sweep could not read the id of the CI reviewer's listed review, so that review counts for nothing",
 			"repository", entry.Repository.String(), "pull_request", pull.Number, "error", err)
+	}
+	var dismissed []int64
+	for _, node := range pull.DismissedReviews.Nodes {
+		id, err := strconv.ParseInt(node.FullDatabaseID, 10, 64)
+		if err != nil {
+			w.log.Warn("verdict: the sweep could not read the id of a review GitHub lists as dismissed, so no dismissal of it is recorded",
+				"repository", entry.Repository.String(), "pull_request", pull.Number, "full_database_id", node.FullDatabaseID, "error", err)
+			continue
+		}
+		dismissed = append(dismissed, id)
 	}
 	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		sighted, found, err := store.OutsidePullRequestTx(ctx, tx, entry.Repository, pull.Number)
@@ -697,22 +719,47 @@ func (w *workflowRuntime) recordSwept(ctx context.Context, entry config.VerdictR
 				return err
 			}
 		}
-		if !counted {
+		if !counted && len(dismissed) == 0 {
 			return nil
 		}
 		recorded, err := store.VerdictReviewsTx(ctx, tx, entry.Repository, pull.Number)
 		if err != nil {
 			return err
 		}
-		for _, r := range recorded {
-			if r.GitHubID == review.GitHubID && r.Head == review.Head && r.State == review.State {
-				return nil
+		for _, lost := range lostDismissals(recorded, dismissed, now) {
+			if _, err := store.RecordVerdictReviewTx(ctx, tx, lost); err != nil {
+				return err
 			}
+		}
+		if !counted || slices.ContainsFunc(recorded, func(r store.VerdictReview) bool {
+			return r.GitHubID == review.GitHubID && r.Head == review.Head && r.State == review.State
+		}) {
+			return nil
 		}
 		review.RecordedAt = now
 		_, err = store.RecordVerdictReviewTx(ctx, tx, review)
 		return err
 	})
+}
+
+// lostDismissals is a dismissal (verdict.StateDismissed) of each review of recorded, a pull
+// request's recorded reviews, whose id GitHub lists as dismissed (dismissed) and of which recorded
+// holds no dismissal, at the head the review read and under its author, as recordDismissal records
+// one a webhook delivers, recorded at now. A dismissed review the record does not hold dismisses
+// nothing the record counts.
+func lostDismissals(recorded []store.VerdictReview, dismissed []int64, now time.Time) []store.VerdictReview {
+	var lost []store.VerdictReview
+	for _, id := range dismissed {
+		if id == 0 || slices.ContainsFunc(recorded, func(r store.VerdictReview) bool { return r.GitHubID == id && r.State == verdict.StateDismissed }) {
+			continue
+		}
+		if at := slices.IndexFunc(recorded, func(r store.VerdictReview) bool { return r.GitHubID == id }); at >= 0 {
+			reviewed := recorded[at]
+			lost = append(lost, store.VerdictReview{Repository: reviewed.Repository, Number: reviewed.Number, GitHubID: id, Head: reviewed.Head,
+				Author: reviewed.Author, State: verdict.StateDismissed, RecordedAt: now})
+		}
+	}
+	return lost
 }
 
 // recordClosed records the closing of each outside pull request of entry's repository that the

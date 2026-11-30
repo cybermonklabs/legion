@@ -40,7 +40,8 @@ type sweptPull struct {
 
 // sweptReview is one review of a pull request: GitHub's id, which orders an author's reviews, the
 // author's login as REST spells it (a bot's ends in [bot], which GraphQL leaves off and marks by
-// its type), GraphQL's state (APPROVED, CHANGES_REQUESTED, COMMENTED) and the body.
+// its type), GraphQL's state (APPROVED, CHANGES_REQUESTED, COMMENTED, or DISMISSED for an approval
+// or a request for changes GitHub dismissed) and the body.
 type sweptReview struct {
 	id     int64
 	author string
@@ -49,11 +50,13 @@ type sweptReview struct {
 }
 
 // latestOpinionated is each author's last approval or request for changes of reviews, as GitHub's
-// latestOpinionatedReviews lists them.
+// latestOpinionatedReviews lists them: an author whose last such review GitHub dismissed is not
+// listed at all (grafana/grafana#139020 read 2026-11-30: an author's approval and its dismissal
+// after it, and no row of that author's).
 func latestOpinionated(reviews []sweptReview) []sweptReview {
 	var latest []sweptReview
 	for _, review := range reviews {
-		if review.state != "APPROVED" && review.state != "CHANGES_REQUESTED" {
+		if review.state != "APPROVED" && review.state != "CHANGES_REQUESTED" && review.state != "DISMISSED" {
 			continue
 		}
 		if at := slices.IndexFunc(latest, func(kept sweptReview) bool { return kept.author == review.author }); at >= 0 {
@@ -62,7 +65,19 @@ func latestOpinionated(reviews []sweptReview) []sweptReview {
 			latest = append(latest, review)
 		}
 	}
-	return latest
+	return slices.DeleteFunc(latest, func(review sweptReview) bool { return review.state == "DISMISSED" })
+}
+
+// dismissedOf is the id of each review of reviews GitHub dismissed, as the sweep's query lists
+// them (reviews(states:DISMISSED)).
+func dismissedOf(reviews []sweptReview) []map[string]any {
+	dismissed := []map[string]any{}
+	for _, review := range reviews {
+		if review.state == "DISMISSED" {
+			dismissed = append(dismissed, map[string]any{"fullDatabaseId": strconv.FormatInt(review.id, 10)})
+		}
+	}
+	return dismissed
 }
 
 // sweepGitHub is verdictGitHub with what the writers' sweep reads besides: the open pull requests of
@@ -213,8 +228,9 @@ func (g *sweepGitHub) listOpen(t *testing.T, w http.ResponseWriter, r *http.Requ
 				"path": []any{"repository", "pullRequests", "nodes", i, "commits", "nodes", 0, "commit", g.refuse}})
 		}
 		node := map[string]any{"number": pull.number, "headRefName": pull.ref, "headRefOid": pull.head, "isCrossRepository": pull.fork,
-			"updatedAt": time.Date(2026, 11, 21, 7, 0, 0, 0, time.UTC),
-			"commits":   map[string]any{"nodes": []any{map[string]any{"commit": commit}}}}
+			"updatedAt":        time.Date(2026, 11, 21, 7, 0, 0, 0, time.UTC),
+			"dismissedReviews": map[string]any{"nodes": dismissedOf(pull.reviews)},
+			"commits":          map[string]any{"nodes": []any{map[string]any{"commit": commit}}}}
 		if sent.Variables["reviews"] == true {
 			reviews := []map[string]any{}
 			for _, review := range latestOpinionated(pull.reviews) {
@@ -292,10 +308,10 @@ func (g *sweepGitHub) headChecks(head string) map[string]any {
 // rule ("Calculating a rate limit score", https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api):
 // each connection counts one request for each node its parents' first or last arguments could
 // answer, and the sum, divided by 100 and rounded, is the cost, one at least. The pull requests are
-// one request; each of them asks for its last commit, and its reviews where reviews is set; each
-// commit for its check suites; and each suite for its runs.
+// one request; each of them asks for its last commit, its dismissed reviews, and its reviews where
+// reviews is set; each commit for its check suites; and each suite for its runs.
 func sweepCost(reviews bool) int {
-	requests := 1 + sweptPullsPerPage + sweptPullsPerPage + sweptPullsPerPage*sweptSuitesPerHead
+	requests := 1 + sweptPullsPerPage + sweptPullsPerPage + sweptPullsPerPage + sweptPullsPerPage*sweptSuitesPerHead
 	if reviews {
 		requests += sweptPullsPerPage
 	}
@@ -1021,6 +1037,39 @@ func TestLegionVerdictAClosedForkDecidesNothingAtItsHead(t *testing.T) {
 				t.Fatalf("legion-verdict runs on fork-h = %+v, want the one run at success: 98 closed, and its refusal decides nothing there", runs)
 			}
 		})
+	}
+}
+
+// A dismissal whose webhook event was lost is repaired by the sweep: its listing names the id of
+// each review of a pull request GitHub dismissed, and a pass records the dismissal of each such
+// review the record holds with no dismissal, so the approval it was counts for nothing and the
+// success it gave turns to failure. A person's approval of the outside pull request 90 at out-1,
+// delivered by webhook, wrote success there; GitHub dismissed it, and the dismissal's event never
+// came. A later pass records no second dismissal.
+func TestTheSweepRecordsADismissalWhoseWebhookWasLost(t *testing.T) {
+	t.Parallel()
+	dismissed := openOutside
+	dismissed.reviews = []sweptReview{{id: 1, author: "a-writer", state: "DISMISSED"}}
+	rig := newSweepRig(t, nil, []config.VerdictRepository{widgetsEntry}, nothingSeeded, dismissed)
+	rig.apply(t, outsideOpened)
+	rig.review(t, outsideReview(1, "a-writer", "approved"))
+	rig.written(t)
+	if runs := rig.github.legionRuns("out-1"); len(runs) != 1 || runs[0].Conclusion != "success" {
+		t.Fatalf("legion-verdict runs on out-1 = %+v, want one at success from the approval", runs)
+	}
+	rig.swept(t)
+	if runs := rig.github.legionRuns("out-1"); len(runs) != 1 || runs[0].Conclusion != "failure" {
+		t.Fatalf("legion-verdict runs on out-1 after a pass = %+v, want the run at failure: GitHub dismissed the approval", runs)
+	}
+	rig.swept(t)
+	var dismissals []store.VerdictReview
+	for _, review := range verdictReviews(t, rig.pool, 90) {
+		if review.State == verdict.StateDismissed {
+			dismissals = append(dismissals, review)
+		}
+	}
+	if len(dismissals) != 1 || dismissals[0].GitHubID != 1 || dismissals[0].Head != "out-1" || dismissals[0].Author != "a-writer" {
+		t.Fatalf("the dismissals recorded of pull request 90 = %+v, want one of review 1, a-writer's at out-1", dismissals)
 	}
 }
 
