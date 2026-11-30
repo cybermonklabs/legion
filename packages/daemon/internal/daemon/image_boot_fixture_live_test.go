@@ -676,7 +676,6 @@ func (f *imageBootFixture) operatorStatus(bearer string) int {
 // observeServing reads a serving process: its state, the operator route, the restoration and the
 // task, into observed.
 func (f *imageBootFixture) observeServing(ctx context.Context, admin *pgx.Conn, observed map[string]any) {
-	t := f.t
 	ready := observed["ready"].(map[string]any)
 	ready["operatorAuthorized"] = f.operatorStatus(f.operatorToken)
 	ready["operatorStranger"] = f.operatorStatus("")
@@ -684,33 +683,39 @@ func (f *imageBootFixture) observeServing(ctx context.Context, admin *pgx.Conn, 
 	client := http.Client{Timeout: 10 * time.Second}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/legion/v1/state", imageBootDaemonPort), nil)
 	if err != nil {
-		t.Fatal(err)
+		ready["stateReadError"] = err.Error()
+		return
 	}
 	request.Header.Set("Authorization", "Bearer "+f.operatorToken)
 	response, err := client.Do(request)
 	if err != nil {
-		t.Fatalf("read the subject's state: %v", err)
+		ready["stateStatus"], ready["stateReadError"] = 0, err.Error()
+		return
+	}
+	ready["stateStatus"] = response.StatusCode
+	if response.StatusCode != http.StatusOK {
+		_ = response.Body.Close()
+		return
 	}
 	body, err := io.ReadAll(response.Body)
 	_ = response.Body.Close()
 	if err != nil {
-		t.Fatalf("read the subject's state body: %v", err)
+		ready["stateReadError"] = err.Error()
+		return
 	}
 	if err := os.WriteFile(f.path("out", "state.json"), body, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("read the subject's state: HTTP %d", response.StatusCode)
+		ready["stateReadError"] = err.Error()
+		return
 	}
 	if err := json.Unmarshal(body, &state); err != nil {
-		t.Fatalf("decode the subject's state: %v", err)
+		ready["stateReadError"] = err.Error()
+		return
 	}
-	if state.Daemon.Project != f.project || state.Daemon.SchemaVersion <= 0 {
-		t.Fatalf("state describes project %q at schema %d, want %q with its schema version",
-			state.Daemon.Project, state.Daemon.SchemaVersion, f.project)
-	}
-	ready["stateStatus"], ready["project"] = response.StatusCode, state.Daemon.Project
+	ready["project"] = state.Daemon.Project
 	ready["boots"], ready["schemaVersion"] = state.Daemon.Boots, state.Daemon.SchemaVersion
+	if state.Daemon.Project != f.project || state.Daemon.SchemaVersion <= 0 {
+		return
+	}
 
 	// Restoration: each seeded held row is let out (no longer held) or holds a place the state
 	// names with the pacer's estimate; a held row with neither was never restored.
@@ -721,6 +726,7 @@ func (f *imageBootFixture) observeServing(ctx context.Context, admin *pgx.Conn, 
 		}
 	}
 	restoration := map[string]any{"gateInstalled": f.spec.gate}
+	observed["restoration"] = restoration
 	released, stillHeld, placedCount := 0, 0, 0
 	for i, id := range f.heldIDs {
 		var nextAt time.Time
@@ -730,7 +736,8 @@ func (f *imageBootFixture) observeServing(ctx context.Context, admin *pgx.Conn, 
 			continue
 		}
 		if err != nil {
-			t.Fatalf("read held outbox row %d: %v", id, err)
+			restoration["readError"] = fmt.Sprintf("read held outbox row %d: %v", id, err)
+			return
 		}
 		switch {
 		case !record.CatchUpIsHeld(nextAt.UTC()):
@@ -742,7 +749,6 @@ func (f *imageBootFixture) observeServing(ctx context.Context, admin *pgx.Conn, 
 		}
 	}
 	restoration["released"], restoration["placed"], restoration["stillHeldUnplaced"] = released, placedCount, stillHeld
-	observed["restoration"] = restoration
 	observed["task"] = f.observeTask(ctx, admin)
 }
 

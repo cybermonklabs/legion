@@ -266,10 +266,10 @@ select_at "$unrelated_commit"
 check "a result of another workflow's run: qualifies" "$(is "$rc|$(value_of qualify)" "0|true")"
 run_file 101 .github/workflows/release.yaml success pull_request
 select_at "$unrelated_commit"
-check "a successful pull-request run does not qualify a release" "$(is "$rc|$(value_of qualify)" "0|true")"
+check "a pull-request result does not suppress qualification" "$(is "$rc|$(value_of qualify)" "0|true")"
 run_file 101 .github/workflows/release.yaml success push example/other
 select_at "$unrelated_commit"
-check "a run from a different head repository does not qualify a release" "$(is "$rc|$(value_of qualify)" "0|true")"
+check "a result from a different head repository does not suppress qualification" "$(is "$rc|$(value_of qualify)" "0|true")"
 run_file 101 .github/workflows/release.yaml failure
 select_at "$unrelated_commit"
 check "a result whose boot job failed: qualifies" "$(is "$rc|$(value_of qualify)" "0|true")"

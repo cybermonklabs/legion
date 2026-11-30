@@ -173,6 +173,15 @@ describe("image boot verdict", () => {
     }
   });
 
+  test("the verdict reports state and restoration read errors at their own stages", () => {
+    const state = judge(withPath(healthy(), ["ready", "stateReadError"], "unexpected EOF"));
+    expect(state).toMatchObject({ verdict: "fail", stage: "auth", held: false });
+    expect(state.reasons).toContain("auth: read authenticated state: unexpected EOF");
+    const rows = judge(withPath(healthy(), ["restoration", "readError"], "outbox query timed out"));
+    expect(rows).toMatchObject({ verdict: "fail", stage: "restoration", held: false });
+    expect(rows.reasons).toContain("restoration: outbox query timed out");
+  });
+
   test("an empty seeded store fails restoration: nothing was there to restore", () => {
     let run = withPath(healthy(), ["seed", "heldRows"], 0);
     run = withPath(run, ["restoration", "placed"], 0);

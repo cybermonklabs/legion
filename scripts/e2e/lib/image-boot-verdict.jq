@@ -16,10 +16,9 @@
 # returns without the restore label, names held-restore only with the recorded fixture lock
 # and blocked outbox query. Admission has its own error label.
 #
-# `expected` is the case's expectation: `pass`, `fail:<stage>`, or `fail:boot:<bootStage>`. `held` is
-# whether the run met it. An expected boot failure holds only where the obstruction was installed and
-# the database showed it reached (evidence >= 1), and, for held-restore, where the blocked query was
-# read off the database: a failure the instrument cannot tie to its obstruction is no control.
+# `held` means the run met its expectation. An expected failure needs a working fixture and
+# observations of its specific case: the obstruction reached the boot, a task was acknowledged
+# but not confirmed, or the seeded store was empty.
 def observed: . != null;
 def why($stage; $text): {stage: $stage, text: $text};
 def missing($stage; $what): why($stage; "\($what) not observed");
@@ -84,7 +83,8 @@ def missing($stage; $what): why($stage; "\($what) not observed");
      else
        (if $ready.operatorAuthorized != 200 then why("auth"; "the operator route answered the operator \($ready.operatorAuthorized // "nothing"), not 200") else empty end),
        (if ([401, 403] | index($ready.operatorStranger)) == null then why("auth"; "the operator route answered a caller with no bearer \($ready.operatorStranger // "nothing"), not 401 or 403") else empty end),
-       (if $ready.stateStatus != 200 then why("auth"; "the authenticated state read answered \($ready.stateStatus // "nothing"), not 200")
+       (if ($ready.stateReadError // "") != "" then why("auth"; "read authenticated state: \($ready.stateReadError)")
+          elif $ready.stateStatus != 200 then why("auth"; "the authenticated state read answered \($ready.stateStatus // "nothing"), not 200")
           elif ($seed.project // "") == "" or $ready.project != $seed.project
           then why("auth"; "state does not identify the seeded project")
           elif ($ready.schemaVersion | type) != "number" or $ready.schemaVersion <= 0
@@ -94,6 +94,7 @@ def missing($stage; $what): why($stage; "\($what) not observed");
     # restoration
     (if ($seed | observed | not) then missing("restoration"; "the seed")
      elif ($restoration | observed | not) then missing("restoration"; "the restoration")
+     elif ($restoration.readError // "") != "" then why("restoration"; $restoration.readError)
      else
        (if ($seed.heldRows // 0) < 1 then why("restoration"; "the store held no held catch-up to restore") else empty end),
        (if (($restoration.placed // 0) + ($restoration.released // 0)) < 1 then why("restoration"; "no held catch-up was given a place or let out") else empty end),
