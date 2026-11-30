@@ -1174,10 +1174,25 @@ func TestGraphEdgesKeepsEveryRelationAcrossARollback(t *testing.T) {
 			err  error
 		}
 		var buffer bytes.Buffer
+		// keptLine is a line of ViewArmsKeptLine the step logged, as its record and as the line it reads.
+		type keptLine struct {
+			record slog.Record
+			line   string
+		}
+		var kept []keptLine
+		keep := func(r slog.Record) {
+			if !strings.HasPrefix(r.Message, graphcensus.ViewArmsKeptLine) {
+				return
+			}
+			var line bytes.Buffer
+			_ = slog.NewTextHandler(&line, nil).Handle(ctx, r)
+			kept = append(kept, keptLine{record: r.Clone(), line: strings.TrimSuffix(line.String(), "\n")})
+		}
 		done := make(chan stepped, 1)
 		started := time.Now()
 		go func() {
-			gone, err := graphcensus.RunViewArmsStep(ctx, scratch, rollbackBootCommit, true, slog.New(slog.NewTextHandler(&buffer, nil)))
+			gone, err := graphcensus.RunViewArmsStep(ctx, scratch, rollbackBootCommit, true,
+				slog.New(logHook{next: slog.NewTextHandler(&buffer, nil), hook: keep}))
 			done <- stepped{gone, err}
 		}()
 		bound := pgmigrate.LockTimeout + 20*time.Second
@@ -1196,9 +1211,29 @@ func TestGraphEdgesKeepsEveryRelationAcrossARollback(t *testing.T) {
 		if result.err != nil {
 			t.Fatalf("the step failed while a transaction that read graph_edges stayed open: %v\nlog:\n%s", result.err, logged)
 		}
-		if result.gone || !strings.Contains(logged, graphcensus.ViewArmsKeptLine) || !strings.Contains(logged, "lock") {
-			t.Errorf("the step answers gone=%t and logs %q after %s, want the arms left and a line of %q naming the lock it waited for",
-				result.gone, logged, waited, graphcensus.ViewArmsKeptLine)
+		if result.gone {
+			t.Errorf("the step answers gone=%t after %s, want the arms left:\n%s", result.gone, waited, logged)
+		}
+		// The step gets past its guard and its proof here, so the one line of ViewArmsKeptLine it logs
+		// is its lock timeout's, and that line names the lock: in the words of its reason, and as its
+		// lock_timeout, the bound it waited for. The log as a whole will not do: every kept line lists
+		// what stands, and block_refs holds the letters of "lock" whatever the line's reason says.
+		if len(kept) != 1 {
+			t.Errorf("the step logs %d lines of %q after %s, want one, the line of the lock it waited for:\n%s",
+				len(kept), graphcensus.ViewArmsKeptLine, waited, logged)
+		} else {
+			reason := strings.TrimPrefix(kept[0].record.Message, graphcensus.ViewArmsKeptLine)
+			var lockTimeout slog.Value
+			kept[0].record.Attrs(func(attr slog.Attr) bool {
+				if attr.Key == "lock_timeout" {
+					lockTimeout = attr.Value.Resolve()
+				}
+				return true
+			})
+			if !regexp.MustCompile(`\block\b`).MatchString(reason) || lockTimeout.Kind() != slog.KindDuration || lockTimeout.Duration() != pgmigrate.LockTimeout {
+				t.Errorf("the step's line of its lock timeout reads %s: want its reason to name the lock it waited for, and its lock_timeout to be %s, that lock's bound",
+					kept[0].line, pgmigrate.LockTimeout)
+			}
 		}
 		if waited < pgmigrate.LockTimeout {
 			t.Errorf("the step returned after %s, before its lock bound of %s: it gave up on something other than the view's lock:\n%s", waited, pgmigrate.LockTimeout, logged)
