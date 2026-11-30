@@ -8,14 +8,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// checkerRole is a role of the deployment, `checker`, with its prompt file beside the
-// configuration (rolesFile writes it).
+// checkerRole is a role of the deployment, `checker`, whose prompt file no one writes: the loader
+// reads none.
 const checkerRole = "roles: {checker: {type: testing, prompt_file: checker.md, model: checker-model}}\n"
 
 // worker_backends takes a role the deployment defines as a key, and Claude Code runs it; a file
 // that defines no such role is refused with the text of any other name that is no issue role.
 func TestWorkerBackendsTakesARoleOfTheDeployment(t *testing.T) {
-	cfg, err := Load(rolesFile(t, checkerRole+"worker_backends: {checker: claude}\n", "checker.md"), noEnv)
+	cfg, err := Load(rolesFile(t, checkerRole+"worker_backends: {checker: claude}\n"), noEnv)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -32,21 +32,24 @@ func TestWorkerBackendsTakesARoleOfTheDeployment(t *testing.T) {
 
 // The check across keys runs once every key it judges is set, so a name no role holds is refused
 // through the daemon's load and through the check's load alike, with a list that names the roles
-// of the deployment beside Legion's; a name outside the role grammar is refused when the key is
-// read, before any other key is, and one with no key's shape, such as one holding an upper-case
-// letter, is named by its line alone (unknownKeyAt).
+// of the deployment beside Legion's; it is the one refusal of such a name, so the sub-owner and
+// the controller, names of the grammar that are no issue role, are refused with that list too. A
+// name with neither a key's shape nor the role grammar's, such as one holding an upper-case
+// letter, is refused when the key is read, by its line alone (unknownKeyAt).
 func TestTheCheckAcrossKeysSeesEveryKeyItJudges(t *testing.T) {
-	want := `worker_backends names "ghost", which is not an issue role (architect, planner, implementer, tester, reviewer, merger, checker)`
-	path := rolesFile(t, checkerRole+"worker_backends: {ghost: omp}\n", "checker.md")
-	for name, load := range map[string]func(string, func(string) string) (Config, error){"Load": Load, "LoadForValidation": LoadForValidation} {
-		if _, err := load(path, noEnv); err == nil || err.Error() != want {
-			t.Errorf("%s = %v, want %q", name, err, want)
+	for _, name := range []string{"ghost", "sub-owner", "controller"} {
+		want := `worker_backends names "` + name + `", which is not an issue role (architect, planner, implementer, tester, reviewer, merger, checker)`
+		path := rolesFile(t, checkerRole+"worker_backends: {"+name+": omp}\n")
+		for loader, load := range map[string]func(string, func(string) string) (Config, error){"Load": Load, "LoadForValidation": LoadForValidation} {
+			if _, err := load(path, noEnv); err == nil || err.Error() != want {
+				t.Errorf("%s of %s = %v, want %q", loader, name, err, want)
+			}
 		}
 	}
 
-	_, err := Load(rolesFile(t, "worker_backends: {Checker: omp}\n"), noEnv)
-	want = "unknown key at line 18 under worker_backends, whose name has no key's shape (" + keyShapeWords +
-		"): it must be an issue role (architect, planner, implementer, tester, reviewer, merger)"
+	_, err := Load(rolesFile(t, checkerRole+"worker_backends: {Checker: omp}\n"), noEnv)
+	want := "unknown key at line 19 under worker_backends, whose name has no key's shape (" + keyShapeWords +
+		"): it must be an issue role (architect, planner, implementer, tester, reviewer, merger) or a role of the deployment"
 	if err == nil || err.Error() != want {
 		t.Fatalf("Load of a name outside the grammar = %v, want %q", err, want)
 	}
@@ -57,7 +60,7 @@ func TestTheCheckAcrossKeysSeesEveryKeyItJudges(t *testing.T) {
 // defines no such role is refused with the text of any other name that is no Legion role, and a
 // name no role holds with a list that names the roles of the deployment beside Legion's.
 func TestTheStallBackstopTakesARoleOfTheDeployment(t *testing.T) {
-	cfg, err := Load(rolesFile(t, checkerRole+"worker_stall_backstop_hours: {checker: 2}\n", "checker.md"), noEnv)
+	cfg, err := Load(rolesFile(t, checkerRole+"worker_stall_backstop_hours: {checker: 2}\n"), noEnv)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -71,12 +74,15 @@ func TestTheStallBackstopTakesARoleOfTheDeployment(t *testing.T) {
 		{"a backstop of a name no role holds", checkerRole + "worker_stall_backstop_hours: {ghost: 2}\n",
 			`worker_stall_backstop_hours names "ghost", which is not a Legion role (architect, planner, implementer, tester, reviewer, merger, controller, checker)`},
 		{"a backstop of the sub-owner", checkerRole + "worker_stall_backstop_hours: {sub-owner: 2}\n",
-			`worker_stall_backstop_hours names "sub-owner", which is not a Legion role (architect, planner, implementer, tester, reviewer, merger, controller)`},
+			`worker_stall_backstop_hours names "sub-owner", which is not a Legion role (architect, planner, implementer, tester, reviewer, merger, controller, checker)`},
+		{"a backstop of a name outside the grammar", checkerRole + "worker_stall_backstop_hours: {Checker: 2}\n",
+			"unknown key at line 19 under worker_stall_backstop_hours, whose name has no key's shape (" + keyShapeWords +
+				"): it must be a Legion role (architect, planner, implementer, tester, reviewer, merger, controller) or a role of the deployment"},
 		{"a backstop below the role's own ladder", checkerRole + "worker_stall_backstop_hours: {checker: 1}\n",
 			"worker_stall_backstop_hours.checker (1h0m0s) is below the whole stall ladder the checker's own plugin runs"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := Load(rolesFile(t, tc.body, "checker.md"), noEnv)
+			_, err := Load(rolesFile(t, tc.body), noEnv)
 			if err == nil || !strings.HasPrefix(err.Error(), tc.want) {
 				t.Fatalf("Load = %v, want %q", err, tc.want)
 			}

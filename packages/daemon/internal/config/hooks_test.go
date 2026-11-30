@@ -16,7 +16,7 @@ import (
 // A file that names `hooks:` runs the hooks it names and no default beside them, read whole and
 // in file order: the first over every move back (`moves: any`) with its words in the key, the
 // second over two named moves with the file they are read from. The file the second names is
-// never written here, because this loader reads no hook's file: the path is resolved against
+// never written here, because this loader reads no file it names: the path is resolved against
 // the configuration's directory and kept (boot reads the words, ReadHookPrompt).
 func TestLoadReadsTheHooks(t *testing.T) {
 	path := writeConfigFile(t, minimalFile+`hooks:

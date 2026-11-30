@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -42,14 +41,13 @@ var updateGolden = flag.Bool("update", false, "rewrite the golden fixtures this 
 // (apiSettings) for state.json and the other fixtures whose seeds load it, and
 // state-narrowed-repositories.json (TestStateNarrowedRepositoriesGolden) is written from
 // populatedState, which reads state.json back. Every key the loader models is set but `roles` and
-// `role_types`, which `internal/api/settings_test.go` pins with a prompt file of its own, and
-// every value a credential, its source or its file could be is a planted fixture a test can look
-// for in the wire bytes (a PEM that is no key, a DSN password that opens nothing, `*_file` paths,
-// the kubeconfig, the session DSN secret's key, each provider key's store key, the pod's env
-// values, volume, Secret and ServiceAccount names, userinfo on `envoy_url` and the first
-// `nats_urls` entry, which the settings mask, and userinfo and a query on `plugins.pi_envoy`'s
-// tarball URL, which the settings mask and drop while `pi_legion` pins the version form). Every
-// path the settings emit
+// `role_types`, which settings_test.go appends to this file where it pins them, and every value
+// a credential, its source or its file could be is a planted fixture a test can look for in the
+// wire bytes (a PEM that is no key, a DSN password that opens nothing, `*_file` paths, the
+// kubeconfig, the session DSN secret's key, each provider key's store key, the pod's env values,
+// volume, Secret and ServiceAccount names, userinfo on `envoy_url` and the first `nats_urls` entry,
+// which the settings mask, and userinfo and a query on `plugins.pi_envoy`'s tarball URL, which the
+// settings mask and drop while `pi_legion` pins the version form). Every path the settings emit
 // (`state_dir`, `instructions`, `private_name_rules_file`, the hook's `prompt_file`) is a fixed
 // absolute literal, so the fixtures do not churn with the temporary directory the file is written
 // under.
@@ -198,27 +196,6 @@ const minimalSettingsFile = `project: LEGION
 postgres_dsn: postgres://legion:fixture-dsn-password@127.0.0.1:5432/legion
 state_dir: /var/lib/legion
 `
-
-// loadSettingsFileWith is apifixture.LoadSettings with each of files, by name, written first in
-// the directory of the legion.yaml, where a relative path the file names resolves.
-func loadSettingsFileWith(t *testing.T, body string, files map[string]string) config.Config {
-	t.Helper()
-	dir := t.TempDir()
-	for name, contents := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0o600); err != nil {
-			t.Fatalf("write %s: %v", name, err)
-		}
-	}
-	path := filepath.Join(dir, "legion.yaml")
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatalf("write legion.yaml: %v", err)
-	}
-	cfg, err := config.Load(path, func(string) string { return "" })
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
-	}
-	return cfg
-}
 
 // settingsFixtureConfig is settingsFixtureFile loaded.
 func settingsFixtureConfig(t *testing.T) config.Config {
