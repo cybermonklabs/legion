@@ -40,7 +40,7 @@ var shapeUnsetWords = []string{"null", "nil", "unset", "empty", "unassigned", "u
 // shapeBooleanSpellings are the values of a two-valued filter that is a boolean spelled as a string.
 var shapeBooleanSpellings = []string{"true", "false", "yes", "no", "on", "off", "0", "1"}
 
-// shapeR13Rows are the rows the shape's R1.3 names as the exemptions from rule 2: the
+// shapeR13Rows are the rows the shape's R1.3 names as the exemptions from R1.2: the
 // cross-project issue list, which lists the rows /projects/{key}/issues lists for several
 // projects, and the issue create, whose project comes from its body: a create names its
 // project there, an import by an external reference included, since Dispatch finds no project

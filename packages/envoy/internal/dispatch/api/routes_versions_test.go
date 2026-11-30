@@ -364,9 +364,6 @@ func TestEveryV1RowNamesItsV2Route(t *testing.T) {
 		t.Logf("routes /api/v1 serves: %d; routes /api/v2 serves: %d", len(servedAt(apiV1, routes)), len(servedAt(apiV2, routes)))
 		t.Logf("distinct /api/v2 routes the %d rows of c8a44f97 name: %d (R2's bound: %d); the routes every v1 row that names one names: %d",
 			ofC8a44f97, len(successorsOfC8a44f97(rows, frozen)), v2RouteBound, len(every))
-		// c8a44f97Rows rows of c8a44f97 are mapped to /api/v2, and main took the ones
-		// v1RowsMainRemoved names out of /api/v1: no route file and no line of the frozen list holds
-		// them, and every other row of c8a44f97 is still a route file.
 		for _, row := range rows {
 			if why, removed := v1RowsMainRemoved[row.Method+" "+row.Pattern]; removed {
 				t.Errorf("a route file declares %s %s, which main removed from /api/v1 (%s)", row.Method, row.Pattern, why)
@@ -378,7 +375,7 @@ func TestEveryV1RowNamesItsV2Route(t *testing.T) {
 			}
 		}
 		if want := c8a44f97Rows - len(v1RowsMainRemoved); ofC8a44f97 != want {
-			t.Errorf("the route files declare %d rows of c8a44f97, and the parent maps %d, less the %d main removed (v1RowsMainRemoved): %d",
+			t.Errorf("the route files declare %d rows of c8a44f97, and %d are mapped to /api/v2, less the %d main removed (v1RowsMainRemoved): %d",
 				ofC8a44f97, c8a44f97Rows, len(v1RowsMainRemoved), want)
 		}
 		if err := successorBoundFault(rows, frozen); err != nil {
