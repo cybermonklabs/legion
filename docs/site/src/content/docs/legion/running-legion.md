@@ -223,8 +223,9 @@ the next of them:
   may change code.
 - **A mergeability and a merge state.** GitHub's own answer for the head is recorded. It is what
   a head conflicting with its base is read from, and what an approval waits on in `reviewing`.
-- **A review.** A deciding review whose webhook never arrived is applied, whatever phase the issue
-  is in.
+- **No review.** The read lists no pull request's reviews: a review GitHub lists decides nothing on
+  a Legion head, whose review steps send their verdicts to the daemon, and GitHub's list gives
+  every review the pull request's current head as its commit.
 - **A missing pull request.** An issue in `implementing` whose implementer completed, with no open
   or merged pull request recorded and none GitHub lists on its branch, is told to its architect as
   `pull-request-missing`, once per handoff commit
@@ -261,7 +262,7 @@ none, the ones the reading holds from before (`before_reset`), GitHub's used cou
 and reset of the installation's REST core counter (`core_used`, `core_limit`, `core_reset`) and of
 its GraphQL counter (`graphql_used`, `graphql_limit`, `graphql_reset`), and the daemon's own calls
 on each counter since its reset, by the code path that made them (`core_own`, `graphql_own`:
-`pull_request_reads`, `merge_state_reads`, `outbox`, `review_body`, `review_permission`,
+`pull_request_reads`, `merge_state_reads`, `outbox`, `review_permission`,
 `default_branch`, `handoff_pull_request`, `token_identity`, `leak_check`, `rate_reading`, and
 `other` for every other call). An App on `token_command` is not read (below), so `token_identity`,
 the kind of the checks a released token is held to, shows on no line today.

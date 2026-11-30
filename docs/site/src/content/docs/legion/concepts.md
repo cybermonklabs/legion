@@ -539,10 +539,10 @@ only for what people write:
   reviewer's step record names. It also posts its findings on GitHub as the review App, which
   decides nothing. A completion with no verdict decides nothing either, and the architect is told
   the round is stuck. On a pull request Legion owns, no GitHub review decides the round but a
-  person's request for changes, delivered by its webhook from an account with write access, which
-  refuses that head and sends the work back: a person's approval, a review the review App
-  submitted and a review the daemon read from GitHub's list of the pull request's reviews decide
-  nothing, since GitHub rewrites a listed review's `commit_id` to the current head. A request for
+  person's request for changes, delivered by its webhook from an account of type `User` with write
+  access, which refuses that head and sends the work back: a person's approval and a review the
+  review App submitted decide nothing, and the daemon reads no list of a pull request's reviews,
+  since GitHub rewrites a listed review's `commit_id` to the current head. A request for
   changes submitted while no round is open (the work is being implemented or tested) decides no
   later round. An approval counts for the head it names and no other, since any push may change
   code, and a push on its way from that head leaves the approval undecided until the new head

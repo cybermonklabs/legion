@@ -1928,11 +1928,10 @@ These arrive as messages on the Dispatch issue:
   technical handoff: at a confirmed conflict it has the daemon ask the implementer to merge the
   base, and anywhere else it leaves the issue in `needs_review`, and the architect asks the
   reviewer for a verdict. No GitHub review
-  decides a round of a pull request Legion owns but a person's request for changes from an account
-  with write access, delivered by its webhook: a review of the review App, a person's approval and
-  a `COMMENT` decide nothing, logged as `workflow: a review decides nothing: …` with the reason, and
-  a person's review read from GitHub's list decides nothing either, since GitHub rewrites a listed
-  review's `commit_id` to the current head (`… a person's review read from the list`). The daemon
+  decides a round of a pull request Legion owns but a person's request for changes, delivered by
+  its webhook; a person is an account of type `User` with write access to the repository. A review
+  of the review App and a person's approval decide nothing, logged as `workflow: a review decides
+  nothing: …` with the reason, and a `COMMENT` decides nothing and is not logged. The daemon
   reads a request for changes' author's permission from GitHub before it applies it: an account
   GitHub answers `404` for, or a `403` that is not its rate limit, has no write access, and stands
   so for five minutes; an account GitHub names of another type than `User`, a bot or an
@@ -2272,7 +2271,7 @@ While a GitHub event waits, or was lost on its way, nothing comes round to make 
 timer. The daemon's read of an issue's pull request
 ([Running Legion](/legion/legion/running-legion/#the-github-apps)) is the backstop, and it runs
 at the daemon's start and after every handoff: it records the open pull request GitHub lists on
-the issue's branch, and applies a head, a review or an approval-carrying push GitHub shows. An
+the issue's branch, and applies a head or an approval-carrying push GitHub shows. An
 event that waits for a phase no handoff is coming for waits for the consumer to catch up. An event
 the daemon gave up waits for a replay ([A message the intake gave up](#a-message-the-intake-gave-up)).
 
@@ -2286,14 +2285,13 @@ minutes. When GitHub's rate limit names a longer wait, the daemon waits that lon
 writes one warning, which carries the failure's `error`, the wait (`retry_in`), JetStream's count
 of the message's deliveries (`delivered`), and the message's `subject` and `stream_seq`. Search for
 `retry_in` and `delivered` together to find every one of them, because the warning's message is
-the step that failed. Six name a step of the handling: the first five are the reads and
+the step that failed. Five name a step of the handling: the first four are the reads and
 preparations the daemon makes before the event's database transaction, and the last is that
 transaction:
 
 - `read whether the pull request is recorded`
 - `prepare the issue's repository`
 - `prepare the review's issue`
-- `restore the review's truncated body`
 - `read the reviewer's repository permission`
 - `retryable intake processing failure`
 
@@ -2302,7 +2300,7 @@ delivery rather than being given up: `record the give-up of a message that does 
 `a message that does not decode has no metadata to record it under` and `give up a message whose
 delivery did not end`. A record write that fails after a failed handling writes the warning
 `intake: the give-up record of a delivery was not written; the delivery goes on without it`, then
-that handling's own line from the six above.
+that handling's own line from the five above.
 
 From the first failure the daemon keeps the whole message in its database, with the error of the
 last failure.
