@@ -190,8 +190,8 @@ type CIObservation struct {
 // the CI store takes a check suite only once it completes, as Dispatch's CI reconcile records
 // only completed suites.
 //
-// A check suite the verdict App created (VerdictAppsOwnSuite) maps to nothing, in every action,
-// and the listener logs a line for each one left out, a requested suite's too.
+// The verdict App's own check suites and legion-verdict runs (VerdictAppsOwn) map to nothing, in
+// every action, and the listener logs a line for each one left out, a requested suite's too.
 func GithubCIObservations(event string, body map[string]any, verdictAppID string) []CIObservation {
 	numbers := githubCIPullRequests(event, body)
 	if len(numbers) == 0 {
@@ -211,9 +211,14 @@ func GithubCIObservations(event string, body map[string]any, verdictAppID string
 	if !ok {
 		return nil
 	}
-	if VerdictAppsOwnSuite(obs, verdictAppID) {
-		log.Printf("ci: left out the verdict App's own check suite suite=%s app_id=%s action=%s repo=%s/%s sha=%s pr=%s",
-			obs.SuiteID, obs.AppID, stringValue(body["action"]), owner, repo, obs.SHA, strings.Join(numbers, ","))
+	if VerdictAppsOwn(obs, verdictAppID) {
+		if obs.CheckName == "" {
+			log.Printf("ci: left out the verdict App's own check suite suite=%s app_id=%s action=%s repo=%s/%s sha=%s pr=%s",
+				obs.SuiteID, obs.AppID, stringValue(body["action"]), owner, repo, obs.SHA, strings.Join(numbers, ","))
+		} else {
+			log.Printf("ci: left out the verdict App's own legion-verdict run check_run=%d app_id=%s action=%s repo=%s/%s sha=%s pr=%s",
+				obs.CheckRunID, obs.AppID, stringValue(body["action"]), owner, repo, obs.SHA, strings.Join(numbers, ","))
+		}
 		return nil
 	}
 	if event == "check_suite" {
@@ -230,12 +235,19 @@ func GithubCIObservations(event string, body map[string]any, verdictAppID string
 	return out
 }
 
-// VerdictAppsOwnSuite reports whether an observation is a check suite the verdict App created,
-// in any state, which is no CI result: GitHub makes the App a check suite on every push, queued
-// until the App writes a run in it, and a head's record that kept it would never settle. With no
-// verdict App id nothing is the App's own.
-func VerdictAppsOwnSuite(observation CIObservation, verdictAppID string) bool {
-	return verdictAppID != "" && observation.CheckName == "" && observation.AppID == verdictAppID
+// VerdictAppsOwn reports whether an observation is the verdict App's own output rather than a CI
+// result, and so no part of a head's CI record: a check suite the verdict App created, in any
+// state, or a legion-verdict run it created. GitHub makes the App a check suite on every push,
+// queued until the App writes a run in it, which a record that kept it would never settle past;
+// and the legion-verdict run is the Legion daemon's own write, which a record that kept it would
+// wake a role on a second time. A legion-verdict run of any other App is no verdict
+// (ReviewerVerdictDecision), so no legion-verdict run reaches a record at all. With no verdict App
+// id nothing is the App's own.
+func VerdictAppsOwn(observation CIObservation, verdictAppID string) bool {
+	if verdictAppID == "" || observation.AppID != verdictAppID {
+		return false
+	}
+	return observation.CheckName == "" || observation.CheckName == LegionVerdictCheck
 }
 
 // IsGithubAppID reports whether id is a GitHub App's id as GitHub's JSON gives it and an
@@ -252,6 +264,22 @@ func IsGithubAppID(id string) bool {
 		}
 	}
 	return true
+}
+
+// VerdictAppSetting reads the verdict App's id from a program's settings, through get: the
+// setting named current, or, while that is unset or blank, the one named former, which a
+// deployment configured before the verdict App took its name still sets. It answers the trimmed
+// value and the name of the setting it was read from, current when neither holds one, so a
+// refusal of the value names the variable the operator set. The listener and Dispatch read their
+// verdict App through it, so one rule picks the setting in both.
+func VerdictAppSetting(get func(string) string, current, former string) (value, name string) {
+	if value = strings.TrimSpace(get(current)); value != "" {
+		return value, current
+	}
+	if value = strings.TrimSpace(get(former)); value != "" {
+		return value, former
+	}
+	return "", current
 }
 
 // GithubCIObservation maps one GitHub check-run or check-suite object (event is "check_run" or
@@ -387,35 +415,45 @@ func GithubStatusObservation(object map[string]any, owner, repo, number, sha str
 	}, true
 }
 
+// LegionVerdictCheck is the check run the Legion daemon writes on a head from its verdict.
+const LegionVerdictCheck = "legion-verdict"
+
 // ReviewerVerdict is what the shared rule says about one check run's name and the App that
-// created it, against the review App's id.
+// created it, against the verdict App's id.
 type ReviewerVerdict int
 
 const (
-	// VerdictNotAVerdict: the check is not a verdict check (`tester`, `architect`); record it.
+	// VerdictNotAVerdict: the check is not a verdict check (`legion-verdict`, `tester`,
+	// `architect`); record it.
 	VerdictNotAVerdict ReviewerVerdict = iota
-	// VerdictNoReviewerApp: a verdict check while the review App's id is unset; drop it.
-	VerdictNoReviewerApp
+	// VerdictNoVerdictApp: a verdict check while the verdict App's id is unset; drop it.
+	VerdictNoVerdictApp
 	// VerdictUntrusted: a verdict check another App created; drop it.
 	VerdictUntrusted
-	// VerdictTrusted: a verdict check the review App created; record it.
+	// VerdictTrusted: a verdict check the verdict App created. Its `tester` and `architect` runs
+	// are recorded; its `legion-verdict` run is its own output, which no record keeps
+	// (VerdictAppsOwn).
 	VerdictTrusted
 )
 
 // ReviewerVerdictDecision decides one check run: a verdict check says a review passed or failed,
-// so it is recorded only when the review App created it. The caller logs what it drops; the rule
+// so it counts only when the verdict App created it. The caller logs what it drops; the rule
 // itself logs nothing, so every caller of it decides alike.
 //
 // The rule is about check runs only. A check suite has no name, and its recorder runs before the
-// gate, so a suite never goes through it.
-func ReviewerVerdictDecision(checkName, appID, reviewerAppID string) ReviewerVerdict {
-	if checkName != "tester" && checkName != "architect" {
+// gate, so a suite never goes through it. A commit status carries no App, so a status named for a
+// verdict check never stands in for one: it is an entry of its own kind, and never goes through
+// the rule.
+func ReviewerVerdictDecision(checkName, appID, verdictAppID string) ReviewerVerdict {
+	switch checkName {
+	case LegionVerdictCheck, "tester", "architect":
+	default:
 		return VerdictNotAVerdict
 	}
-	if reviewerAppID == "" {
-		return VerdictNoReviewerApp
+	if verdictAppID == "" {
+		return VerdictNoVerdictApp
 	}
-	if appID != reviewerAppID {
+	if appID != verdictAppID {
 		return VerdictUntrusted
 	}
 	return VerdictTrusted

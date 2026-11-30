@@ -67,7 +67,7 @@ type batched struct {
 
 func newBatched(t *testing.T) *batched {
 	t.Helper()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.seedProjectDefault(refusedRow)
 	h.github.setRepository(refusedRow, refusedRepository, refusedRepositoryID)
@@ -271,7 +271,7 @@ func TestTheSecondPassReadsEveryOverflowHeadConditionally(t *testing.T) {
 // and a cycle whose heads were all read would still look short of one.
 func TestAListedPullRequestWithNoHeadCommitIsNoHeadKnown(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHeads(head(7), fakePull{number: 8, sha: ""})
 	// GitHub refuses the query for the repository's one page, so its heads are listed and read
@@ -305,7 +305,7 @@ func TestARefusedPullRequestWithNoHeadIsReadOverREST(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			h := newHarness(t, reviewerAppID)
+			h := newHarness(t, verdictAppID)
 			h.seedProjectDefault(rowRepository)
 			refused, answered := head(7), head(8)
 			h.listHeads(refused, answered)

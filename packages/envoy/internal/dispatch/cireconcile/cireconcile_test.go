@@ -24,7 +24,7 @@ import (
 // at the same head, which again no webhook carries, settles again.
 func TestAPassSettlesAHeadNoWebhookReached(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	h.github.setCheckRuns(gitHubRepository, headSHA,
@@ -75,7 +75,7 @@ func TestAPassSettlesAHeadNoWebhookReached(t *testing.T) {
 // running one, and the listener publishes the settlement the daemon was waiting for.
 func TestAPassSettlesAHeadWhoseCompletionWebhookNeverCame(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	settlements := h.subscribe()
@@ -154,7 +154,7 @@ func TestAPassSettlesAHeadWhoseCompletionWebhookNeverCame(t *testing.T) {
 // both names with one id.
 func TestAPassReadsEachCoveredRepositoryOnce(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.seedProjectDefault("acme/widgets-old")
 	h.listHead()
@@ -190,7 +190,7 @@ func TestAPassReadsEachCoveredRepositoryOnce(t *testing.T) {
 // not completed.
 func TestAQueuedSuiteIsNotRecordedAndTheHeadStillSettles(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	h.github.setCheckRuns(gitHubRepository, headSHA,
@@ -225,7 +225,7 @@ func TestAQueuedSuiteIsNotRecordedAndTheHeadStillSettles(t *testing.T) {
 // check would claim the head done while two of its checks still run.
 func TestARunningRunIsRecordedAndHoldsTheHead(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	h.github.setCheckRuns(gitHubRepository, headSHA,
@@ -258,7 +258,7 @@ func TestARunningRunIsRecordedAndHoldsTheHead(t *testing.T) {
 // published.
 func TestAPassOverRecordedChecksChangesNothing(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")
@@ -298,19 +298,19 @@ func TestAPassOverRecordedChecksChangesNothing(t *testing.T) {
 	}
 }
 
-// A verdict check says a review passed or failed, so it is recorded only when the review App
-// created it, and not at all when Dispatch holds no review App id.
-func TestOnlyTheReviewAppsVerdictIsRecorded(t *testing.T) {
+// A verdict check says a review passed or failed, so it is recorded only when the verdict App
+// created it, and not at all when Dispatch holds no verdict App id.
+func TestOnlyTheVerdictAppsVerdictIsRecorded(t *testing.T) {
 	t.Parallel()
 	runs := []object{
 		checkRun(1, "build", "completed", "success", otherApp, "2026-11-05T03:01:00Z"),
-		checkRun(2, "tester", "completed", "success", reviewerApp, "2026-11-05T03:01:01Z"),
+		checkRun(2, "tester", "completed", "success", verdictApp, "2026-11-05T03:01:01Z"),
 		checkRun(3, "tester", "completed", "failure", otherApp, "2026-11-05T03:01:02Z"),
 	}
 
-	t.Run("with the review App's id", func(t *testing.T) {
+	t.Run("with the verdict App's id", func(t *testing.T) {
 		t.Parallel()
-		h := newHarness(t, reviewerAppID)
+		h := newHarness(t, verdictAppID)
 		h.seedProjectDefault(rowRepository)
 		h.listHead()
 		h.github.setCheckRuns(gitHubRepository, headSHA, runs...)
@@ -323,7 +323,7 @@ func TestOnlyTheReviewAppsVerdictIsRecorded(t *testing.T) {
 		}
 		tester, held := state.Checks["tester"]
 		if !held {
-			t.Fatalf("the review App's verdict is not in the record: %+v", state.Checks)
+			t.Fatalf("the verdict App's verdict is not in the record: %+v", state.Checks)
 		}
 		if tester.CheckRunID != 2 || tester.Conclusion != "success" {
 			t.Fatalf("the recorded tester is run %d concluding %q, want run 2 concluding success: another App's verdict was recorded",
@@ -334,7 +334,7 @@ func TestOnlyTheReviewAppsVerdictIsRecorded(t *testing.T) {
 		}
 	})
 
-	t.Run("with no review App id", func(t *testing.T) {
+	t.Run("with no verdict App id", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t, "")
 		h.seedProjectDefault(rowRepository)
@@ -348,12 +348,12 @@ func TestOnlyTheReviewAppsVerdictIsRecorded(t *testing.T) {
 			t.Fatal("the head has no record")
 		}
 		if _, held := state.Checks["tester"]; held {
-			t.Fatalf("a verdict was recorded with no review App id: %+v", state.Checks)
+			t.Fatalf("a verdict was recorded with no verdict App id: %+v", state.Checks)
 		}
 		if _, held := state.Checks["build"]; !held {
 			t.Fatalf("the ordinary check was not recorded: %+v", state.Checks)
 		}
-		if !h.logged("DISPATCH_REVIEWER_APP_ID is not set") {
+		if !h.logged("DISPATCH_VERDICT_APP_ID is not set") {
 			t.Fatalf("the dropped verdicts were not warned about:\n%s", h.logs.String())
 		}
 	})
@@ -368,7 +368,7 @@ func TestOnlyTheReviewAppsVerdictIsRecorded(t *testing.T) {
 // REST, which is where the ETags and this rule live.
 func TestAHeadWhoseRecordIsGoneIsReadInFullAgain(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	h.github.refuseChecks(gitHubRepository, headSHA)
@@ -418,7 +418,7 @@ func TestAHeadWhoseRecordIsGoneIsReadInFullAgain(t *testing.T) {
 // the counts it has always carried, and the GraphQL and REST counts beside them.
 func TestThePassLineCountsWhatThePassDid(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	h.github.setCheckRuns(gitHubRepository, headSHA,
@@ -500,7 +500,7 @@ func TestThePassLineTellsItsPagesHeadsAndRecordsApart(t *testing.T) {
 		unchangedHeadSHA = "c0ffee1234567890abcdef1234567890abcdef12"
 		changedHeadSHA   = "b1c0ffee1234567890abcdef1234567890abcdef"
 	)
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.seedProjectDefault(otherRow)
 	h.github.setRepository(rowRepository, gitHubRepository, repositoryID)
@@ -594,7 +594,7 @@ func atHead(repository, sha string, item object) object {
 // line names the scope and when the limit ends.
 func TestALimitInForceEndsThePassBeforeItReadsGitHub(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	if err := h.reconciler.Limits.Record(h.ctx, "app", 10*time.Minute); err != nil {
@@ -626,7 +626,7 @@ func TestARateLimitedAnswerStopsThePass(t *testing.T) {
 	t.Parallel()
 	t.Run("at a head's REST read", func(t *testing.T) {
 		t.Parallel()
-		h := newHarness(t, reviewerAppID)
+		h := newHarness(t, verdictAppID)
 		h.seedProjectDefault(rowRepository)
 		h.listHead()
 		// The query cannot answer this head, so the pass reads it over REST, which is where
@@ -659,7 +659,7 @@ func TestARateLimitedAnswerStopsThePass(t *testing.T) {
 
 	t.Run("at the first request of all", func(t *testing.T) {
 		t.Parallel()
-		h := newHarness(t, reviewerAppID)
+		h := newHarness(t, verdictAppID)
 		h.seedProjectDefault(rowRepository)
 		h.listHead()
 		h.github.rateLimitEverything()
@@ -685,7 +685,7 @@ func TestARateLimitedAnswerStopsThePass(t *testing.T) {
 // send an alarm looking for a limit nobody recorded.
 func TestTheStopNamesTheScopeTheReadWasBudgetedUnder(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	h.github.rateLimitNext("/repos/" + rowRepository)
@@ -761,7 +761,7 @@ func (h *harness) recordReads() *readRecorder {
 // record writer, so it read nothing -- records nothing at all.
 func TestEachPassRecordsItsAttemptAtReadingGitHub(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	reads := h.recordReads()
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
@@ -949,7 +949,7 @@ func TestAPassRecordsAReadItGaveUpOnAsFailed(t *testing.T) {
 	}} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			h := newHarness(t, reviewerAppID)
+			h := newHarness(t, verdictAppID)
 			reads := h.recordReads()
 			row.arrange(h)
 

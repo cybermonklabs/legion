@@ -757,10 +757,10 @@ It runs under the lease `ci-reconcile` with that 5 minutes as its period, so one
   A head whose run write failed is written nothing more in that pass, no suite and no status: a completed suite written after it would re-arm a record that lacks the runs GitHub holds, and the store would settle the head again on what the record held before.
   A run GitHub leaves unfinished for ever holds its head for ever, as it does when its own webhook arrives.
   Only a completed suite is recorded: a suite that is not completed can hold the head as a queued run does (`suiteHolds`, `packages/envoy/internal/cistore/cistore.go`), so one left queued with no run of its own would hold it for ever; a running suite holds the head through its runs.
-  A `tester` or `architect` check run counts only from the App `DISPATCH_REVIEWER_APP_ID` names, by the rule the listener's webhook handler calls;
-  with that variable unset no verdict check is recorded, and the server says so once at start.
-  A suite of the App `DISPATCH_VERDICT_APP_ID` names, the one that writes `legion-verdict`, is not recorded, as the listener leaves it out under `ENVOY_VERDICT_APP_ID`: it is no CI result, and written into a settled record it would re-arm it, so the head would be published a second time once the App's run completes its suite.
-  Give the two variables one value; with `DISPATCH_VERDICT_APP_ID` unset every App's completed suite is recorded, and the server says so once at start.
+  A `legion-verdict`, `tester` or `architect` check run counts only from the verdict App, which `DISPATCH_VERDICT_APP_ID` names (or the former `DISPATCH_REVIEWER_APP_ID` while it is unset), by the rule the listener's webhook handler calls;
+  with neither set no verdict check is recorded, and the server says so once at start.
+  The verdict App's own check suites and `legion-verdict` runs are no CI result, so the pass leaves them out of the record as the listener does under `ENVOY_VERDICT_APP_ID` (`contracts.VerdictAppsOwn`): written into a settled record, the App's suite would re-arm it, so the head would be published a second time once the App's run completes its suite, and its `legion-verdict` run would wake a role on the daemon's own output.
+  Give the two variables one value; with neither Dispatch name set every App's completed suite is recorded.
 
 - With `ENVOY_CI_VERIFY=on` on the listener, a head's settlement is published only after a GitHub read that began after the listener asked for one (`packages/envoy/internal/cistore/verify.go`, `cireconcile.Reconciler.Verify`).
   A record cannot tell "no more checks" from "their webhooks never reached me": on 2026-11-22 the listener answered GitHub 503 for about a minute while NATS moved, a pass then wrote the runs that had finished in that minute, and the store announced `checks settled` on heads whose CI GitHub was still running.
@@ -2006,8 +2006,8 @@ A process that finds it held tries again
 - The CI reconcile pass (`cireconcile.Interval`, lease `ci-reconcile`) runs every 5 minutes through `duty.RunLeased`, its first pass one interval after the start, and reads each open pull request's head of every project's default repository and every repository an issue names as its own, recording every check run, finished or not, and every completed check suite Envoy's listener record of that head lacks, and the head's commit statuses where the App's token holds Commit statuses (CI reconcile, above).
   A webhook GitHub never delivered leaves the head's record behind GitHub: the head never settles, or settles while GitHub still runs a check, and no notification announces either.
   It needs NATS, whose `envoy_ci_state` bucket it binds and never creates, and the App private key; without either it is off and says so at start.
-  The pass compares a `tester` or `architect` check run's `app.id` against `DISPATCH_REVIEWER_APP_ID`, and with that variable unset records no verdict check at all.
-  It leaves out the check suites of the App `DISPATCH_VERDICT_APP_ID` names, and with that variable unset records every App's completed suite.
+  The pass compares a `legion-verdict`, `tester` or `architect` check run's `app.id` against `DISPATCH_VERDICT_APP_ID` (or `DISPATCH_REVIEWER_APP_ID` while that is unset), and with neither set records no verdict check at all.
+  It leaves out that App's check suites and `legion-verdict` runs, and with neither set records every App's completed suite.
   Its tick records its period in `duty_passes`, so one process serves each period however many run, and `DISPATCH_TEST_CI_RECONCILE_INTERVAL` replaces the 5 minutes for an end-to-end test.
   That interval is the pass's own bound too: a pass that cannot cover every head within it ends there, logs its line and leaves the cursor for the pass after it, so the lease is free when the next pass is due (CI reconcile, above).
 

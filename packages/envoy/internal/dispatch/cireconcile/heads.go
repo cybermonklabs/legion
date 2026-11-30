@@ -415,10 +415,10 @@ func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, r
 // recordStatuses writes each commit status of the pages GitHub answered 200 with whose state the
 // record keeps, and answers what record answers for the head. A pending status maps to
 // no observation (contracts.GithubStatusObservation) and is not recorded, so a context that stays
-// pending holds no head back. A status goes through no review App rule: a status named for a
-// verdict check is an entry of its own and never stands for that check. cistore answers a status
-// its bounds refuse as no change and no error, so every failed write here is one a later pass
-// might make land.
+// pending holds no head back. A status goes through no verdict App rule: a status named for a
+// verdict check, legion-verdict among them, is an entry of its own and never stands for that
+// check. cistore answers a status its bounds refuse as no change and no error, so every failed
+// write here is one a later pass might make land.
 func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pullHead, pages []pageOf[object]) (wanted int, changedRecord, ok bool) {
 	ok = true
 	for _, page := range pages {
@@ -465,6 +465,11 @@ func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pul
 // settle as a head greener, or further along, than GitHub holds it. A write past the record's
 // bound is refused whole, and cistore writes the record marked Overflowed, so the head never
 // settles (refused).
+//
+// The verdict App's own legion-verdict run is no CI result, and the listener leaves it out of the
+// record (contracts.VerdictAppsOwn): it is the Legion daemon's own write, and a record that kept a
+// failure written after a reviewer's changes would wake the implementer a second time. Another
+// App's legion-verdict run is no verdict (recordVerdict), so no legion-verdict run is written.
 func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHead, pages []pageOf[object]) (wanted int, changedRecord, ok bool) {
 	listed := 0
 	for _, page := range pages {
@@ -482,7 +487,16 @@ func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHea
 		}
 		for _, raw := range page.items {
 			observation, mapped := contracts.GithubCIObservation("check_run", raw, head.owner, head.repo, head.number)
-			if !mapped || !r.recordVerdict(observation, head) {
+			if !mapped {
+				continue
+			}
+			if contracts.VerdictAppsOwn(observation, r.VerdictAppID) {
+				r.Logger.Debug("ci: left out the verdict App's own legion-verdict run",
+					"check_run", observation.CheckRunID, "app_id", observation.AppID,
+					"repository", head.repository(), "pr", head.number, "sha", head.sha)
+				continue
+			}
+			if !r.recordVerdict(observation, head) {
 				continue
 			}
 			runs = append(runs, observation)
@@ -520,10 +534,10 @@ func (r *Reconciler) recordSuites(ctx context.Context, writer Writer, head pullH
 				continue
 			}
 			// The verdict App's suite is no CI result, and the listener leaves it out of the
-			// record (contracts.VerdictAppsOwnSuite). Written here, a change to a settled record
+			// record (contracts.VerdictAppsOwn). Written here, a change to a settled record
 			// re-arms it (cistore's rearm), and the head would be published a second time once
 			// the App's run completes its suite.
-			if contracts.VerdictAppsOwnSuite(observation, r.VerdictAppID) {
+			if contracts.VerdictAppsOwn(observation, r.VerdictAppID) {
 				continue
 			}
 			wanted++
@@ -545,22 +559,23 @@ func (r *Reconciler) recordSuites(ctx context.Context, writer Writer, head pullH
 	return wanted, changedRecord, ok
 }
 
-// recordVerdict reports whether a check run is one to record under the review App's rule, which
-// every run but a verdict check is: a verdict check (`tester`, `architect`) is recorded only
-// when the review App created it, and none at all while DISPATCH_REVIEWER_APP_ID is unset
-// (contracts.ReviewerVerdictDecision). A run the rule drops is named at WARN, since a verdict a
-// person can see on the pull request reaching no record is a thing to be able to read.
+// recordVerdict reports whether a check run is one to record under the verdict App's rule, which
+// every run but a verdict check is: a verdict check (`legion-verdict`, `tester`, `architect`) is
+// recorded only when the verdict App created it, and none at all while DISPATCH_VERDICT_APP_ID (or
+// the former DISPATCH_REVIEWER_APP_ID) is unset (contracts.ReviewerVerdictDecision). A run the
+// rule drops is named at WARN, since a verdict a person can see on the pull request reaching no
+// record is a thing to be able to read.
 func (r *Reconciler) recordVerdict(observation contracts.CIObservation, head pullHead) bool {
-	switch contracts.ReviewerVerdictDecision(observation.CheckName, observation.AppID, r.ReviewerAppID) {
-	case contracts.VerdictNoReviewerApp:
-		r.Logger.Warn("ci reconcile dropped a verdict check: DISPATCH_REVIEWER_APP_ID is not set",
+	switch contracts.ReviewerVerdictDecision(observation.CheckName, observation.AppID, r.VerdictAppID) {
+	case contracts.VerdictNoVerdictApp:
+		r.Logger.Warn("ci reconcile dropped a verdict check: DISPATCH_VERDICT_APP_ID is not set",
 			"check", observation.CheckName, "app_id", observation.AppID,
 			"repository", head.repository(), "pr", head.number)
 		return false
 	case contracts.VerdictUntrusted:
 		r.Logger.Warn("ci reconcile ignored a verdict check another App created",
 			"check", observation.CheckName, "app_id", observation.AppID,
-			"expected_app_id", r.ReviewerAppID, "repository", head.repository(), "pr", head.number)
+			"expected_app_id", r.VerdictAppID, "repository", head.repository(), "pr", head.number)
 		return false
 	}
 	return true

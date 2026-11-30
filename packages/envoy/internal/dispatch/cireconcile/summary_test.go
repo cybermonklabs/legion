@@ -157,7 +157,7 @@ func (h *harness) queuedSettlementError(sub *nats.Subscription, why string) erro
 
 func TestTheAbsenceWitnessRejectsAnotherSHAOnTheSamePullRequestSubject(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	settlements := h.subscribe()
 	first := checkRun(1, "first-ci", "completed", "success", otherApp, "2026-11-05T03:01:00Z")
 	h.post("check_run", webhookFor("check_run", first, 7), "subject-first")

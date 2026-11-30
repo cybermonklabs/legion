@@ -53,9 +53,11 @@ type ListenerEnv struct {
 	NatsReplicas  int
 	Webhooks      []string
 	ReviewerAppId *string // written only with github
-	// VerdictAppId is the verdict App's id, ENVOY_VERDICT_APP_ID, whose own check suites the
-	// listener leaves out of the CI record. It is optional, and written only with github and only
-	// when given.
+	// VerdictAppId is the verdict App's id, ENVOY_VERDICT_APP_ID: the listener records a
+	// legion-verdict, tester or architect check run only from that App, and leaves its own check
+	// suites and legion-verdict runs out of the CI record. It is optional, and written only with
+	// github and only when given; without it the listener reads ReviewerAppId's
+	// ENVOY_REVIEWER_APP_ID in its place.
 	VerdictAppId   *string
 	MentionTrigger *string // written only with github
 	// The sender limit as the component's inputs give it, nil for an input left unset; Check
@@ -74,16 +76,18 @@ func (e ListenerEnv) Check() error {
 	set := func(v *string) bool { return v != nil && strings.TrimSpace(*v) != "" }
 	github := WebhookOwner(e.Webhooks, "github")
 	if err := CheckOwnedInputs([]OwnedInput{
-		// The listener refuses to start without it.
+		// The listener reads it as the verdict App's id while VerdictAppId is not given, and
+		// refuses to start without either.
 		{Owner: github, Field: "reviewerAppId", Given: e.ReviewerAppId != nil, Set: set(e.ReviewerAppId)},
 		// The listener would fall back to a trigger of its own without it.
 		{Owner: github, Field: "mentionTrigger", Given: e.MentionTrigger != nil, Set: set(e.MentionTrigger)},
 	}); err != nil {
 		return err
 	}
-	// The verdict App's id is optional: without it the listener leaves no App's suites out. Given,
-	// it is github's like the two above, a blank one would write an empty variable, and one that is
-	// not a GitHub App's id would stop the listener at start (webhook.LoadWebhookConfig).
+	// The verdict App's id is optional: without it the listener reads reviewerAppId's
+	// ENVOY_REVIEWER_APP_ID in its place. Given, it is github's like the two above, a blank one
+	// would write an empty variable, and one that is not a GitHub App's id would stop the listener
+	// at start (webhook.LoadWebhookConfig).
 	if e.VerdictAppId != nil {
 		if !github.Present {
 			return core.InputErrorf("verdictAppId", "verdictAppId is given for %s, %s", github.Name, github.Absent)

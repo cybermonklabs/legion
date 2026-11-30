@@ -17,7 +17,7 @@ import (
 // App's budget.
 func TestOneProcessServesEachPeriod(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	h.github.setCheckRuns(gitHubRepository, headSHA,
@@ -62,7 +62,7 @@ func TestOneProcessServesEachPeriod(t *testing.T) {
 // integration banned.
 func TestARecordedLimitStopsEveryProcess(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	// GitHub refuses the head's Checks fields to a query, so the pass reads it over REST, which
@@ -112,7 +112,7 @@ func TestARecordedLimitStopsEveryProcess(t *testing.T) {
 // An alarm reads the pass by that line alone.
 func TestTheStopIsInThePassLine(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
 	h.github.refuseChecks(gitHubRepository, headSHA)

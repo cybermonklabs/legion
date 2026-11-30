@@ -89,7 +89,7 @@ func verdictListenerOn(t *testing.T, client *bus.Client, verdictAppID string) *v
 		t.Fatalf("subscribe: %v", err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	handler := webhook.GitHubHandler(verdictSecret, "@legion", "", verdictAppID, client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler := webhook.GitHubHandler(verdictSecret, "@legion", verdictAppID, client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 	deliveries := 0
 	return &verdictListener{t: t, store: store, sub: sub, logged: &logged, handler: func(event, body string) {
 		t.Helper()
@@ -216,6 +216,30 @@ func TestVerdictAppSuiteLeavesTheHeadToSettle(t *testing.T) {
 				t.Fatalf("settlement = %+v, want the head settled on its one passing check", settled)
 			}
 		})
+	}
+}
+
+// The legion-verdict run is the Legion daemon's own output, not a CI result, so the listener's CI
+// store leaves it out of the head's settlement, whichever App created it: the verdict App's run is
+// its own, and another App's is an untrusted verdict. A failure written after a reviewer's changes
+// therefore wakes no implementer a second time.
+func TestLegionVerdictRunIsLeftOutOfTheSettlement(t *testing.T) {
+	l := newVerdictListener(t)
+	l.run(2, contracts.LegionVerdictCheck, "failure", verdictApp)
+	l.run(3, contracts.LegionVerdictCheck, "failure", otherApp)
+	l.run(1, "build", "success", actionsApp)
+	settled, ok := l.settlement(3 * time.Second)
+	if !ok {
+		t.Fatal("no settlement was published for the head's one CI check")
+	}
+	if len(settled.CheckRuns) != 1 || settled.CheckRuns[0].Name != "build" {
+		t.Fatalf("the settlement names %+v, want build alone", settled.CheckRuns)
+	}
+	if settled.Passed.Count != 1 || settled.Failed.Count != 0 {
+		t.Fatalf("settlement = %+v, want build passing and nothing failing", settled)
+	}
+	if want := fmt.Sprintf("ci: left out the verdict App's own legion-verdict run check_run=2 app_id=%d", verdictApp); !strings.Contains(l.logged.String(), want) {
+		t.Fatalf("the listener logged\n%s\nwant the line %q", l.logged.String(), want)
 	}
 }
 

@@ -2,6 +2,7 @@ package webhook
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"slices"
 	"strconv"
@@ -29,9 +30,11 @@ type WebhookConfig struct {
 type GitHubWebhook struct {
 	Secret         string
 	MentionTrigger string
-	ReviewerAppID  string
-	// VerdictAppID is ENVOY_VERDICT_APP_ID, trimmed: the App whose own check suites the listener
-	// leaves out of the CI record. It is optional; empty leaves no suite out.
+	// VerdictAppID is the verdict App's id, trimmed, from ENVOY_VERDICT_APP_ID or, while that is
+	// unset or blank, the former ENVOY_REVIEWER_APP_ID (contracts.VerdictAppSetting): the App
+	// whose verdict check runs the CI record takes (contracts.ReviewerVerdictDecision) and whose
+	// own check suites it leaves out. It is never empty: the github provider refuses a start
+	// that sets neither.
 	VerdictAppID string
 	// RepositoryRenames is each repository GitHub renamed, as ENVOY_GITHUB_REPOSITORY_RENAMES
 	// configures it: the listener publishes a copy of every envelope of the current repository
@@ -47,7 +50,8 @@ type SlackWebhook struct {
 }
 
 // Provider is one webhook provider ENVOY_WEBHOOKS can name: its name, the variables a start that
-// names it must set, each to a value that is not blank, and how its configuration is read.
+// names it must set, each to a value that is not blank, and how its configuration is read. A
+// requirement one of two variables meets is its load's own (loadGitHub's verdict App).
 type Provider struct {
 	Name     string
 	Required []string
@@ -57,7 +61,7 @@ type Provider struct {
 // providers is every webhook provider ENVOY_WEBHOOKS takes. LoadWebhookConfig refuses any other
 // name, so a provider is an entry here and nowhere else.
 var providers = []Provider{
-	{Name: "github", Required: []string{"ENVOY_GITHUB_WEBHOOK_SECRET", "ENVOY_REVIEWER_APP_ID"}, load: loadGitHub},
+	{Name: "github", Required: []string{"ENVOY_GITHUB_WEBHOOK_SECRET"}, load: loadGitHub},
 	{Name: "slack", Required: []string{"ENVOY_SLACK_SIGNING_SECRET"}, load: loadSlack},
 }
 
@@ -111,16 +115,25 @@ func loadGitHub(cfg *WebhookConfig) error {
 	if err != nil {
 		return fmt.Errorf("ENVOY_GITHUB_REPOSITORY_RENAMES: %w", err)
 	}
-	// A verdict App id that is not a GitHub App's would match no suite and leave the filter off
-	// without a word, so it refuses the start; unset or blank is no verdict App.
-	verdictAppID := strings.TrimSpace(os.Getenv("ENVOY_VERDICT_APP_ID"))
-	if verdictAppID != "" && !contracts.IsGithubAppID(verdictAppID) {
-		return fmt.Errorf("ENVOY_VERDICT_APP_ID %q is not a GitHub App id: a whole number above 0, with no leading zero; leave it unset for no verdict App", verdictAppID)
+	// The verdict App's id, from ENVOY_VERDICT_APP_ID or, while that is unset or blank, the
+	// former ENVOY_REVIEWER_APP_ID, which a deployment configured before the verdict App took its
+	// name still sets. A value of the new name that is not a GitHub App's id would match no App,
+	// so no verdict would be recorded and no suite left out without a word: it refuses the start.
+	// The former name refused no value, so one of its values that is no App id starts as it did
+	// before, matching no App, and is named at WARN.
+	verdictAppID, name := contracts.VerdictAppSetting(os.Getenv, "ENVOY_VERDICT_APP_ID", "ENVOY_REVIEWER_APP_ID")
+	if verdictAppID == "" {
+		return fmt.Errorf("ENVOY_VERDICT_APP_ID required when github enabled (the former ENVOY_REVIEWER_APP_ID is read while it is unset)")
+	}
+	if !contracts.IsGithubAppID(verdictAppID) {
+		if name == "ENVOY_VERDICT_APP_ID" {
+			return fmt.Errorf("%s %q is not a GitHub App id: a whole number above 0, with no leading zero", name, verdictAppID)
+		}
+		log.Printf("WARN %s %q is not a GitHub App id: it matches no App, so the listener records no verdict check run and leaves no App's check suites out; set ENVOY_VERDICT_APP_ID to the verdict App's id", name, verdictAppID)
 	}
 	cfg.GitHub = &GitHubWebhook{
 		Secret:            strings.TrimSpace(os.Getenv("ENVOY_GITHUB_WEBHOOK_SECRET")),
 		MentionTrigger:    trigger,
-		ReviewerAppID:     strings.TrimSpace(os.Getenv("ENVOY_REVIEWER_APP_ID")),
 		VerdictAppID:      verdictAppID,
 		RepositoryRenames: renames,
 	}

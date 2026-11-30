@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -21,18 +22,17 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// reviewerAppID is DISPATCH_REVIEWER_APP_ID as a reconcile pass takes it (appIDSetting), which the
-// pass compares a verdict check's App against (contracts.ReviewerVerdictDecision). Unset it is
-// empty, and the pass then records no `tester` or `architect` check run at all.
-func reviewerAppID(env settingValues) (string, error) {
-	return appIDSetting(env, "DISPATCH_REVIEWER_APP_ID", "the review App's numeric ID")
-}
-
-// verdictAppID is DISPATCH_VERDICT_APP_ID as a reconcile pass takes it (appIDSetting), the App
-// whose check suites the pass leaves out of the record (contracts.VerdictAppsOwnSuite). Unset it
-// is empty, and the pass records every App's completed suite.
+// verdictAppID is the verdict App's id as a reconcile pass takes it (appIDSetting), from
+// DISPATCH_VERDICT_APP_ID or, while that is unset or blank, the former DISPATCH_REVIEWER_APP_ID
+// (contracts.VerdictAppSetting), which a deployment configured before the verdict App took its
+// name still sets. The pass compares a verdict check's App against it
+// (contracts.ReviewerVerdictDecision) and leaves that App's own check suites and `legion-verdict`
+// runs out of the record (contracts.VerdictAppsOwn). Unset it is empty: the pass then records no
+// verdict check run and every App's completed suite. A refusal names the setting the value was
+// read from.
 func verdictAppID(env settingValues) (string, error) {
-	return appIDSetting(env, "DISPATCH_VERDICT_APP_ID", "the verdict App's numeric ID")
+	_, name := contracts.VerdictAppSetting(env.get, "DISPATCH_VERDICT_APP_ID", "DISPATCH_REVIEWER_APP_ID")
+	return appIDSetting(env, name, "the verdict App's numeric ID")
 }
 
 // appIDSetting is the GitHub App id the setting name holds, as the text of the number GitHub's
@@ -99,7 +99,7 @@ func (r *registeredInstance) get() string {
 // renames is the rename pairs the boot read, which each pass names its repositories by
 // (cireconcile.Reconciler.Renames). counted is the process's one count of its calls to GitHub,
 // which the pass's client counts on for the rate reading (nil counts none).
-func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, reviewer, verdict string,
+func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
 	interval time.Duration, instance *registeredInstance, renames refs.Renames, counted *githubrate.Counter) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {
 		return nil, nil
@@ -128,16 +128,15 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		return writer, nil
 	}
 	return &cireconcile.Reconciler{
-		Pool:          database.Pool,
-		Renames:       renames,
-		GitHub:        github,
-		Limits:        limits,
-		Open:          open,
-		ReviewerAppID: reviewer,
-		VerdictAppID:  verdict,
-		Logger:        slog.Default(),
-		Pace:          cireconcile.RequestPace,
-		PassTimeout:   interval,
-		Instance:      instance.get,
+		Pool:         database.Pool,
+		Renames:      renames,
+		GitHub:       github,
+		Limits:       limits,
+		Open:         open,
+		VerdictAppID: verdict,
+		Logger:       slog.Default(),
+		Pace:         cireconcile.RequestPace,
+		PassTimeout:  interval,
+		Instance:     instance.get,
 	}, nil
 }
