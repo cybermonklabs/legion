@@ -12,13 +12,13 @@ import (
 // lastStepRun is the run of the last step of w's task, the run issue walks: that step's whole key
 // in step_starts (its task, kind and place, placeOnWalk's key) and its count of starts there now,
 // 0 where no start of it is counted. ok is false for a task with no step.
-func (e *Engine) lastStepRun(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (record.StepPlace, int64, bool, error) {
+func (e *Engine) lastStepRun(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (record.StepEntry, bool, error) {
 	if len(w.Steps) == 0 {
-		return record.StepPlace{}, 0, false, nil
+		return record.StepEntry{}, false, nil
 	}
 	place := record.TaskPlace{Kind: record.PlaceStep, Position: len(w.Steps)}.StepPlace(w.Task)
 	start, err := e.store.StepStarts(ctx, tx, issue.Key, place)
-	return place, start.Starts, err == nil, err
+	return record.StepEntry{Place: place, Starts: start.Starts}, err == nil, err
 }
 
 // storeMergeDecision stores on issue's own record whether it has a pull request record, pr, in any
@@ -29,11 +29,11 @@ func (e *Engine) lastStepRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // retro writes it, so a merger's move back from merging and the start of a held retro find the
 // value that pass wrote.
 func (e *Engine) storeMergeDecision(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, pr *record.PullRequest) error {
-	run, starts, ok, err := e.lastStepRun(ctx, tx, issue, w)
+	run, ok, err := e.lastStepRun(ctx, tx, issue, w)
 	if err != nil || !ok {
 		return err
 	}
-	return e.store.MarkLastStepPassed(ctx, tx, issue.Key, record.LastStepPass{PullRequest: pr != nil, Run: run, Starts: starts})
+	return e.store.MarkLastStepPassed(ctx, tx, issue.Key, record.LastStepPass{PullRequest: pr != nil, Run: run})
 }
 
 // retroDecision is whether the end of issue's retro, on w, moves it to its merge: whether the
@@ -50,11 +50,11 @@ func (e *Engine) retroDecision(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil || stored == nil {
 		return pr != nil, err
 	}
-	run, starts, ok, err := e.lastStepRun(ctx, tx, issue, w)
+	run, ok, err := e.lastStepRun(ctx, tx, issue, w)
 	if err != nil {
 		return false, err
 	}
-	if !ok || stored.Run != run || stored.Starts != starts {
+	if !ok || stored.Run != run {
 		return pr != nil, nil
 	}
 	return stored.PullRequest, nil

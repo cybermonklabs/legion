@@ -21,6 +21,12 @@ type StepPlace struct {
 	Place int
 }
 
+// TaskPlace is the place of its task p names, by its kind and its place, with no task: the
+// inverse of TaskPlace.StepPlace.
+func (p StepPlace) TaskPlace() TaskPlace {
+	return TaskPlace{Kind: p.Kind, Position: p.Place}
+}
+
 // StepRun is where the latest run of one place of an issue stands in the store.
 type StepRun string
 

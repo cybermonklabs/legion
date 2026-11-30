@@ -43,11 +43,11 @@ func rollbackUnpublishedCount(t *testing.T, project string) string {
 
 // TestTheRollbacksUnpublishedCountReadsOnlyWhatTheOutboxPublishes runs the guide's unpublished
 // count, the drain read an operator makes on Dispatch's database before the daemon of a project
-// that rolls back stops, over three events of that project's issue as this store holds them: one
-// that waits to be published, one that awaits a retry of its publish, and one pending subscription
-// command, which the outbox never publishes (readBatchSQL reads none) and whose completion appends
-// an event of its own. The count is two: the events the outbox still publishes, and no more. An
-// event of another project, waiting too, is not counted.
+// that rolls back stops, over four events of that project's issue as this store holds them: one
+// that waits to be published, one that awaits a retry of its publish, one the outbox published,
+// and one pending subscription command, which the outbox never publishes (readBatchSQL reads none)
+// and whose completion appends an event of its own. The count is two: the events the outbox still
+// publishes, and no more. An event of another project, waiting too, is not counted.
 func TestTheRollbacksUnpublishedCountReadsOnlyWhatTheOutboxPublishes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -64,6 +64,8 @@ func TestTheRollbacksUnpublishedCountReadsOnlyWhatTheOutboxPublishes(t *testing.
 		insert into events (issue_key, seq, type, actor, payload, notify) values
 			('ACME-1', 3, 'subscription.remove_requested', '{"kind":"user","id":"alice"}', '{"session_id":"gone","pending":true}', true),
 			('DEMO-1', 1, 'issue.updated', '{"kind":"user","id":"alice"}', '{"status":"todo"}', true);
+		insert into events (issue_key, seq, type, actor, payload, notify, published_at) values
+			('ACME-1', 4, 'issue.updated', '{"kind":"user","id":"alice"}', '{"title":"Moved to backlog"}', true, now());
 	`); err != nil {
 		t.Fatalf("seed the events: %v", err)
 	}
@@ -72,6 +74,6 @@ func TestTheRollbacksUnpublishedCountReadsOnlyWhatTheOutboxPublishes(t *testing.
 		t.Fatalf("run the unpublished count: %v", err)
 	}
 	if count != 2 {
-		t.Fatalf("the unpublished count of ACME = %d, want 2: the event waiting to be published and the one awaiting a retry, and not the pending subscription command or DEMO's event", count)
+		t.Fatalf("the unpublished count of ACME = %d, want 2: the event waiting to be published and the one awaiting a retry, and not the published one, the pending subscription command or DEMO's event", count)
 	}
 }

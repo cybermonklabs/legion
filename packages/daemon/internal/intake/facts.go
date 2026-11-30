@@ -1351,7 +1351,7 @@ type HandoffComplete struct {
 	// none.
 	Step int
 	// Opened is the open pull request the route read from GitHub for the owner's report of an
-	// implementer step of its own (api's implementationPullRequest), as its webhook would have
+	// implementer step of its own (api's openPullRequestRead), as its webhook would have
 	// carried it (OpenedRead), where the record did not hold it open; nil otherwise, on every
 	// worker's completion, and on a fact recorded before the owner's report carried it. The
 	// workflow records it in the completion's own transaction, where it takes the completion and

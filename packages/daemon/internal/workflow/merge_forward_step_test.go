@@ -467,10 +467,10 @@ func TestAMoveIntoTheImplementationStepDropsTheMergeForward(t *testing.T) {
 }
 
 // The end of a row of an ask to a claim that runs in the slot of a role the deployment no longer
-// defines asks that claim nothing again (askAgain), as no other merge-forward message is sent to it
-// (tellRole): in `checker:a implementer:a tester` key a's agent is named checker
-// (record.NameAgents) and works the implementer's step in the checker's slot, and the ask made
-// while the deployment defined the checker is queued to that claim. A restart drops the checker,
+// defines asks that claim nothing again (askAgain), as sendToWorker queues no other merge-forward
+// message to a claim in such a slot: in `checker:a implementer:a tester` key a's agent is named
+// checker (record.NameAgents) and works the implementer's step in the checker's slot, and the ask
+// made while the deployment defined the checker is queued to that claim. A restart drops the checker,
 // and the executor ends the row undelivered (leftMergeForwardAt) with the claim's launch 1, the
 // launch a suspended claim reads as. The end queues no row: one would end undelivered the same
 // way, and its end queue the next, without end. The control is the same end under a deployment

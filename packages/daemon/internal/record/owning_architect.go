@@ -33,6 +33,33 @@ func OwnerClaim(issue Issue) (claim.Token, error) {
 	return token, nil
 }
 
+// IsOwnerClaim says whether token is the claim of the owner of issue's task (OwnerClaim): the one
+// test of the owner's claim. It is false for an issue whose key or project makes no claim token,
+// which has no owner's claim; OwnerClaim never answers "" without an error, so an empty token is
+// never the owner's.
+func IsOwnerClaim(issue Issue, token claim.Token) bool {
+	owner, err := OwnerClaim(issue)
+	return err == nil && owner == token
+}
+
+// OwnersOpenRetro is the open retro after issue's close (Store.OpenRetroOfIssue) where its agent,
+// the claim the close kept for it, is the owner of issue's task (OwnerClaim), read in tx: nil where
+// issue has no open retro after its close or another claim does it. err is the read's, or
+// OwnerClaim's for an issue whose key or project makes no claim token. It is the one rule of the
+// owner's open retro after the close, which the daemon's ActsAs reads the plan rows of that
+// retro's run by (internal/daemon's ownersRetroSteps).
+func OwnersOpenRetro(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (*RunRetro, error) {
+	open, err := store.OpenRetroOfIssue(ctx, tx, issue.Key)
+	if err != nil || open == nil {
+		return nil, err
+	}
+	owner, err := OwnerClaim(issue)
+	if err != nil || open.Agent != owner {
+		return nil, err
+	}
+	return open, nil
+}
+
 // NoticeStartsAtParent is whether the owner walk for a notice of kind, about role's claim, starts
 // at its issue's parent (OwningIssue's fromParent) rather than at the issue itself. Two notices do.
 // A child's close or status change: it tells of the child's own run starting, leaving, coming back

@@ -511,19 +511,20 @@ func TestRegisterPlanRefusesACycleOfNeedsNamingIt(t *testing.T) {
 // each other word of the plan a reason quotes is cut to plan.MostQuotedBytes and marked; and a
 // reason lists at most plan.MostReasons task ids. Three versions below are one `plan_task` block
 // whose one attribute holds 1 MiB of words, the most a Dispatch document holds as its server
-// writes it, each word a cause of its own: 262,144 `needs` words that name no task, 209,712 roles
-// nobody defines, and 80,659 steps `acceptance:k`, each with a key acceptance does not take (it
-// takes the key owner alone) and with no implementer before it. Each answer is within perKind
-// bytes for each kind it holds, and counts the rest of each kind past the bound, in its sentence
-// too. Three more quote or list long values, each within perLongKind for each kind, a bound
-// computed from those constants: a ring of 40,000 tasks, whose reasons list the plan's tasks and
-// the cycle through them; a task whose id is 900 KB; and a task whose one need is a word of 1 MiB,
-// each of the last two quoted with its mark. The faults are an answer with a reason for each cause
-// and one that quotes or lists a value whole; the controls take out plan's bound of the reasons,
-// under which the first two versions are answered in 34 and 44 MB and the third in tens of MB,
-// and the ring in 9.6 MB, and quoted's cut with listed's and chainOf's, under which the
-// ring, the long id and the long need are answered whole. It holds the counts and the size, and no
-// sentence.
+// writes it, each word or pair of words a cause of its own: 262,144 `needs` words that name no
+// task, 209,712 roles nobody defines, and 38,836 triples of steps, `tester:k<n> fast:k<n> u<n>`
+// beside a role block that puts fast on a model the deployment does not list, each key naming one
+// agent whose two steps run on two models and each `u<n>` a role nobody defines. Each answer is
+// within perKind bytes for each kind it holds, and counts the rest of each kind past the bound, in
+// its sentence too. Three more quote or list long values, each within perLongKind for each kind, a
+// bound computed from those constants: a ring of 40,000 tasks, whose reasons list the plan's tasks
+// and the cycle through them; a task whose id is 900 KB; and a task whose one need is a word of 1
+// MiB, each of the last two quoted with its mark. The faults are an answer with a reason for each
+// cause and one that quotes or lists a value whole; the controls take out plan's bound of the
+// reasons, under which the first two versions are answered in 34 and 44 MB and the third in
+// megabytes too, and the ring in 9.6 MB, and quoted's cut with listed's and chainOf's, under which
+// the ring, the long id and the long need are answered whole. It holds the counts and the size, and
+// no sentence.
 func TestRegisterPlanAnswersAPlanOfManyCausesWithinABound(t *testing.T) {
 	// perKind is plan.MostReasons reasons of one kind and its count, each written twice (in
 	// `error` and in `reasons`) at under 200 bytes with its JSON.
@@ -555,10 +556,19 @@ func TestRegisterPlanAnswersAPlanOfManyCausesWithinABound(t *testing.T) {
 	for i := range (mib - len("implementer ")) / len("abcd ") {
 		roles = append(roles, string(letters[i/(37*37*37)])+digits(i, rest, 3))
 	}
-	// A step of another role may name any key, and acceptance takes the key owner alone, so each
-	// step acceptance:k is refused for its key.
-	steps := mib / len("acceptance:k ")
-	keyed := strings.TrimSuffix(strings.Repeat("acceptance:k ", steps), " ")
+	// Each key k<n> names one agent at a step of the tester, on the default model, and at a step
+	// of fast, a role the plan defines on a model the deployment does not list, so each key's
+	// agent runs on two models; each u<n> is a role nobody defines. A key on any step is taken,
+	// so the plan's causes are its models and its roles.
+	steps := mib / len("tester:kabc fast:kabc uabc ")
+	var triples strings.Builder
+	for i := range steps {
+		n := digits(i, rest, 3)
+		fmt.Fprintf(&triples, "tester:k%s fast:k%s u%s ", n, n, n)
+	}
+	keyed := strings.TrimSuffix(triples.String(), " ")
+	fast := dispatch.DocumentBlock{ID: "fast", Type: plan.RoleBlockType,
+		Attributes: map[string]string{"type": string(plan.TypeTesting), "model": "m-fast"}, Text: "# fast\n\nTest the work."}
 	// The ring: t00000 to t39999, each needing the next and the last the first.
 	const ringSize = 40_000
 	ring := make([]dispatch.DocumentBlock, ringSize)
@@ -579,10 +589,10 @@ func TestRegisterPlanAnswersAPlanOfManyCausesWithinABound(t *testing.T) {
 			perKind, plan.MostReasons + 1, []int{len(words) - plan.MostReasons}, ""},
 		{"209,712 roles nobody defines", []dispatch.DocumentBlock{taskBlock("a", strings.Join(roles, " "))},
 			perKind, plan.MostReasons + 1, []int{len(roles) - 1 - plan.MostReasons}, ""},
-		// Three kinds: a key acceptance does not take at each step, no implementer, and no
-		// implementer before each step. The steps of key k are one agent, which stands at each step
-		// of the role acceptance, so no second agent starts with that role.
-		{"80,659 steps acceptance:k", []dispatch.DocumentBlock{taskBlock("a", keyed)},
+		// Three kinds: fast's model, which the deployment does not list, at the first step that
+		// names fast; the agent of each key, whose two roles run on two models; and each role
+		// nobody defines.
+		{"38,836 keys of two models and 38,836 roles nobody defines", []dispatch.DocumentBlock{fast, taskBlock("a", keyed)},
 			3 * perKind, 2*(plan.MostReasons+1) + 1, []int{steps - plan.MostReasons, steps - plan.MostReasons}, ""},
 		// Three kinds: the plan's tasks, the need of each task, and the one cycle.
 		{"a ring of 40,000 tasks", ring, 3 * perLongKind, 1 + plan.MostReasons + 1 + 1, []int{ringSize - plan.MostReasons}, ""},
@@ -941,8 +951,8 @@ func ownerKeyedSteps(role string, typ plan.Type) string {
 // deployment's and maker of the plan's, and (f) an acceptance with no step before it. A plan of two
 // tasks is still refused, and records nothing.
 //
-// The control: plan.stepReasons and its call put back as on the base, on a scratch copy, refuse
-// each row with the base's reasons.
+// The control: the release before's step checks (its plan.stepReasons and their call) put back on
+// a scratch copy refuse each row with that release's reasons.
 func TestEachPlanOfOneTaskTheOwnerWritesIsTaken(t *testing.T) {
 	t.Parallel()
 	h, facts, statuses := planHarness(t)

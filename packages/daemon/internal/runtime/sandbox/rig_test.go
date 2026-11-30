@@ -433,6 +433,19 @@ func (s *fakeStore) Claims(context.Context) ([]supervise.Claim, error) {
 	return slices.Clone(s.claims), nil
 }
 
+// ReadClaim is token's claim among the stored claims, a retired one included, as Claims gives
+// them, and false where none is token's, as the store answers.
+func (s *fakeStore) ReadClaim(_ context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range s.claims {
+		if c.Token == token {
+			return c, true, nil
+		}
+	}
+	return supervise.Claim{}, false, nil
+}
+
 // admit records token's claim as stored and unretired, as the supervisor writes it before its
 // launch begins (supervise.Machine.launchAfter).
 func (s *fakeStore) admit(token claim.Token) {

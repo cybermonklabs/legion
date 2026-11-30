@@ -125,7 +125,7 @@ func workerAt(t *testing.T, h *harness, key string, role claim.Role) liveClaim {
 
 // plannerReportsThroughTheRoute is the planner's report of step 1 of key with no commit, posted to
 // the completion route and taken: its task has a step of the type implementation, so the route
-// takes a planner's report with no commit, as on main.
+// takes a planner's report with no commit.
 func plannerReportsThroughTheRoute(t *testing.T, h *harness, key string) {
 	t.Helper()
 	seedEntry(t, h, key, claim.RolePlanner, 1)
@@ -144,17 +144,16 @@ func plannerReportsThroughTheRoute(t *testing.T, h *harness, key string) {
 // reviewer's move naming no commit is refused 409 OWNER_COMMIT_REQUIRED and changes nothing, and
 // naming X it is taken and the reviewer's next run names X. The fresh agent of acceptance on
 // `tester acceptance`: as the reviewer of `tester reviewer`. And the fresh agent after a merge
-// forward landed (round 53): on `implementer acceptance` with a pull request, the implementer
-// reports X and the merge forward lands at Y; the agent's move naming no commit is 409
-// OWNER_COMMIT_REQUIRED, naming X it is 409 HANDOFF_HEAD_MERGED_FORWARD and changes neither the
-// task's place nor the reviewed commit, and naming Y it is taken, and the acceptance's next run
-// names Y.
+// forward landed: on `implementer acceptance` with a pull request, the implementer reports X and
+// the merge forward lands at Y; the agent's move naming no commit is 409 OWNER_COMMIT_REQUIRED,
+// naming X it is 409 HANDOFF_HEAD_MERGED_FORWARD and changes neither the task's place nor the
+// reviewed commit, and naming Y it is taken, and the acceptance's next run names Y.
 //
-// The controls are p7-review-commit's: a backward move that records only an owner's review fails
-// the `tester reviewer` and `tester acceptance` rows (their next run names no commit), and the
-// fresh agent's direct move after a landing that records the nearest step's commit fails the
-// landing's row (its next run names X), as does one that takes any commit named and records the
-// landed head (the move naming X is taken).
+// The controls: a backward move that records only an owner's review fails the `tester reviewer`
+// and `tester acceptance` rows (their next run names no commit), and the fresh agent's direct move
+// after a landing that records the nearest step's commit fails the landing's row (its next run
+// names X), as does one that takes any commit named and records the landed head (the move naming X
+// is taken).
 func TestAReviewersMoveWithNoPullRequestRecordsTheCommitItRead(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -229,9 +228,9 @@ func TestAReviewersMoveWithNoPullRequestRecordsTheCommitItRead(t *testing.T) {
 // changes nothing (the issue stays in accepting, its phases rows as before); naming X it is taken,
 // and after the planner reports again the acceptance's next owner-step names X. On `acceptance:owner
 // tester`, the sign_off posted to /legion/v1/signoff with no commit is refused the same way, and
-// naming X it is taken and records X. The control is p7-review-commit's: a route that builds its
-// fact without the request's commit, the backward route's and the sign-off route's alike, fails the
-// rows naming X, each call then refused OWNER_COMMIT_REQUIRED.
+// naming X it is taken and records X. The control: a route that builds its fact without the
+// request's commit, the backward route's and the sign-off route's alike, fails the rows naming X,
+// each call then refused OWNER_COMMIT_REQUIRED.
 func TestTheOwnersMoveTakesTheCommitTheCallerNames(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

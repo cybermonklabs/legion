@@ -223,7 +223,7 @@ func TestAnOwnersStepWhoseAppTheSlotHoldsWaitsForNothing(t *testing.T) {
 		r := newOwnerHoldRig(t, phase.Accepting, record.TaskPlace{Kind: record.PlaceStep, Position: 4}, "implementer", "tester", "reviewer", "acceptance:owner")
 		r.started(t, "step", 4, false)
 		r.rt.ScriptSlotHolds(runtime.ErrAwaitsPodUpdate)
-		if err := r.told(t, record.Notice{Kind: record.OwnerStepNotice, Role: "acceptance", Phase: phase.Accepting, Reason: "Step 4 of 4: acceptance:owner.",
+		if err := r.told(t, record.Notice{Kind: record.OwnerStepNotice, Role: claim.RoleAcceptance, Phase: phase.Accepting, Reason: "Step 4 of 4: acceptance:owner.",
 			OwnerStep: &record.NoticeStep{Task: "a", Kind: "step", Place: 4, Starts: 1}}); err != nil {
 			t.Errorf("the acceptance's owner-step on a pod of the image before = %v, want it published", err)
 		}
@@ -265,7 +265,7 @@ func TestAnOwnersStepOfItsOwnAppWaitsForTheSlotToHoldIt(t *testing.T) {
 	r.started(t, "step", 1, true)
 	r.started(t, "step", 2, false)
 	r.rt.ScriptSlotHolds(runtime.ErrSlotCredentialPending)
-	notice := record.Notice{Kind: record.OwnerStepNotice, Role: "acceptance", Phase: phase.Accepting, Reason: "Step 2 of 2: acceptance:owner.",
+	notice := record.Notice{Kind: record.OwnerStepNotice, Role: claim.RoleAcceptance, Phase: phase.Accepting, Reason: "Step 2 of 2: acceptance:owner.",
 		OwnerStep: &record.NoticeStep{Task: "a", Kind: "step", Place: 2, Starts: 1}}
 	row := leasedOutboxRow(t, r.pool, r.records, mustOutboxRow(t, "LEGION-1", notice, r.now))
 	if err := r.runner.execute(context.Background(), row); !errors.Is(err, errNoticeWaits) || !errors.Is(err, runtime.ErrSlotCredentialPending) {
@@ -469,12 +469,7 @@ func TestTheOwnersRetroOfItsOwnImplementationIsDoneAsTheImplementApp(t *testing.
 	// step or retro then: complete_step refuses its report. So the retro's owner-step run during the
 	// hold finishes undelivered, writing and asking nothing, as a held step's does. Once the hold's
 	// retry puts the issue back in the retro, the retry tells the retro again (workflow's restart,
-	// an owner-step of the same run), which is told once the slot holds the implement App. While the
-	// executor compared the role of the owner's place with the retro's, this case finished undelivered
-	// by that comparison alone (the retro is done as the implementer, and the held issue's owner acts
-	// as nothing), so the acceptance:owner twin below, whose retro is done as the owner's own App, was
-	// the case that showed the hold check; with that comparison gone, both finish undelivered by the
-	// hold check alone.
+	// an owner-step of the same run), which is told once the slot holds the implement App.
 	t.Run("implementer:owner reviewer, its retro held, then retried", func(t *testing.T) {
 		r := newOwnerHoldRig(t, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, "implementer:owner", "reviewer")
 		r.started(t, "step", 1, true)

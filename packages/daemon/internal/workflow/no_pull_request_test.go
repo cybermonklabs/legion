@@ -19,9 +19,7 @@ import (
 func rootWithNoPullRequest(t *testing.T, pool *pgxpool.Pool, words ...string) record.Issue {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Admitted)
-	if _, err := pool.Exec(t.Context(), "delete from pull_requests where issue = $1", root.Key); err != nil {
-		t.Fatalf("delete the pull request of %s: %v", root.Key, err)
-	}
+	dropPullRequest(t, pool, root.Key)
 	seedStepsPlan(t, pool, root.Key, root.Generation, words...)
 	return root
 }
@@ -103,10 +101,10 @@ func assertMerging(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string,
 // also where a record, a merged one among them, is put during its retro. A task with a pull
 // request record then moves to its merge, also where the record is gone during the retro, after
 // the merger's move back out of merging, and for a parent whose pass entered the hold before its
-// retro. The controls are the mutations of p7-no-pull-request: the row from retro to done taken
-// out (row 1 waits at merging), the decision read from the record at the move (rows 2 and 3), a
-// writer at every move into the retro (row 5), a writer on the arrival in the retro alone (row 6),
-// and a close that opens a check from the record at the close (row 7).
+// retro. The controls are these mutations: the row from retro to done taken out (row 1 waits at
+// merging), the decision read from the record at the move (rows 2 and 3), a writer at every move
+// into the retro (row 5), a writer on the arrival in the retro alone (row 6), and a close that
+// opens a check from the record at the close (row 7).
 func TestATaskWithNoPullRequestIsDoneWhenItsRetroEnds(t *testing.T) {
 	t.Parallel()
 	t.Run("1 no pull request at the last step nor at the retro's end: done", func(t *testing.T) {

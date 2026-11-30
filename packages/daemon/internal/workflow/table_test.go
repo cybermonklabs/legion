@@ -62,15 +62,17 @@ func todaysTable() []Row {
 
 // An issue with no plan rows moves by the table its walk reads (todaysWalk, Walk.table), and that
 // table is today's, row for row and in today's order: the same phases, trigger, target and
-// effects, and a guard that answers every snapshot as today's does (the one guard that reads
-// anything reads the pull request).
+// effects, and a guard that answers every snapshot as today's does. The guards that read anything
+// read the pull request, the implementer's move HasOpenOrMergedPR and the retro's end
+// HasPullRequest, so one snapshot sets each of the two alone: a guard reading the other one fails.
 func TestAWalkWithNoPlanRowsMovesByTodaysTable(t *testing.T) {
 	t.Parallel()
 	want, got := todaysTable(), todaysWalk().table()
 	if len(got) != len(want) {
 		t.Fatalf("the table of a walk with no plan rows has %d rows, want today's %d", len(got), len(want))
 	}
-	snapshots := []Snapshot{{}, {HasOpenOrMergedPR: true, HasPullRequest: true}, {GateOpen: true}, {HasOpenOrMergedPR: true, HasPullRequest: true, GateOpen: true}}
+	snapshots := []Snapshot{{}, {HasOpenOrMergedPR: true, HasPullRequest: true}, {HasOpenOrMergedPR: true}, {HasPullRequest: true}, {GateOpen: true},
+		{HasOpenOrMergedPR: true, HasPullRequest: true, GateOpen: true}}
 	for i := range want {
 		g, w := got[i], want[i]
 		if g.From != w.From || g.Trigger != w.Trigger || g.To != w.To || !slices.Equal(g.Effects, w.Effects) {

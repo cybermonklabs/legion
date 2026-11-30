@@ -100,9 +100,9 @@ func TestTheOwnerDoesAStep(t *testing.T) {
 		t.Fatalf("the retro of %s was told with no write of the owner's slot since step 1, want the outbox to write it for the implementer's App: calls %+v", r.key, r.slotCalls())
 	}
 	asked := r.rt.CallsOf("SlotHoldsCredential")
-	if last := asked[len(asked)-1]; last.Claim != owner.token || last.Role != claim.RoleImplementer {
+	if last := asked[len(asked)-1]; last.Token != owner.token || last.Role != claim.RoleImplementer {
 		t.Fatalf("the retro of %s was told after the outbox asked whether %s's slot holds the App of %s, want the implementer's: calls %+v",
-			r.key, last.Claim, last.Role, r.slotCalls())
+			r.key, last.Token, last.Role, r.slotCalls())
 	}
 	written = r.slotWrites(owner.token)
 	if status, body := r.rateRetro(); status != http.StatusOK {
@@ -394,10 +394,10 @@ func TestAFreshAgentAccepts(t *testing.T) {
 	r.givePlan("implementer", "acceptance")
 	r.openGate(phase.Implementing)
 	r.runStep("implementer", answerPass, phase.Accepting)
-	acceptance := r.worker(claim.Role("acceptance"))
+	acceptance := r.worker(claim.RoleAcceptance)
 	spec := lastLaunch(t, r.rt, acceptance.token)
 	shared, own := filepath.Join(r.cfg.StateDir, "prompts", "shared", "acceptance.md"), filepath.Join(r.cfg.StateDir, "prompts", "go", "acceptance.md")
-	if spec.Role != "acceptance" || !slices.Contains(spec.Prompt.RolePromptPaths, shared) || !slices.Contains(spec.Prompt.RolePromptPaths, own) {
+	if spec.Role != claim.RoleAcceptance || !slices.Contains(spec.Prompt.RolePromptPaths, shared) || !slices.Contains(spec.Prompt.RolePromptPaths, own) {
 		t.Fatalf("%s's agent of acceptance launched as %s with the prompt paths %v, want the role acceptance with %s and %s", r.key, spec.Role,
 			spec.Prompt.RolePromptPaths, shared, own)
 	}
@@ -652,7 +652,7 @@ var failedTestCompletion = api.HandoffCompleteRequest{Summary: "a criterion fail
 // ownerReports is the owner of the walk's issue, its own architect, answering in a turn of its own
 // and reporting req, its report of the act at place of its task (complete_step), under a grant
 // minted for it now, with the task and the run of the newest owner-step it was told of that act
-// (P3's writers: the step 0 is the retro); it answers the daemon's status and body.
+// (the step 0 is the retro); it answers the daemon's status and body.
 func (r *ownerStepsRig) ownerReports(place int, req api.CompleteStepRequest) (int, string) {
 	r.t.Helper()
 	kind := "step"
@@ -724,7 +724,7 @@ func (r *ownerStepsRig) slotCalls() []string {
 	var calls []string
 	for _, call := range r.rt.Calls() {
 		if call.Method == "WriteSlotCredential" || call.Method == "SlotHoldsCredential" {
-			calls = append(calls, strings.TrimSpace(fmt.Sprintf("%s %s %s", call.Method, call.Claim, call.Role)))
+			calls = append(calls, strings.TrimSpace(fmt.Sprintf("%s %s %s", call.Method, call.Token, call.Role)))
 		}
 	}
 	return calls
@@ -741,7 +741,7 @@ func (r *ownerStepsRig) slotAsked(method string, token claim.Token, role claim.R
 func (r *ownerStepsRig) slotWrites(token claim.Token) int {
 	writes := 0
 	for _, call := range r.rt.CallsOf("WriteSlotCredential") {
-		if call.Claim == token {
+		if call.Token == token {
 			writes++
 		}
 	}

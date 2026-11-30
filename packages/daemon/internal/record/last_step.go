@@ -10,16 +10,15 @@ import (
 
 // LastStepPass is what the pass of the last step of an issue's task stored on the issue's own
 // record (the issues columns last_step_*): whether the issue then had a pull request record, in
-// any state, and the run of that step the value was written at, by that step's whole key in
-// step_starts (Run: its task, kind and place) and its count of starts there (Starts). The move out
-// of the retro reads the value only while the issue's current task and the current run of its last
-// step are the run it names (workflow's retroDecision): a run the release before started again,
-// or a task of another id standing in place of a stopped one, is another run, decided by the pull
+// any state, and the run of that step the value was written at (Run: that step's whole key in
+// step_starts, its task, kind and place, and its count of starts there). The move out of the
+// retro reads the value only while the issue's current task and the current run of its last step
+// are the run it names (workflow's retroDecision): a run the release before started again, or a
+// task of another id standing in place of a stopped one, is another run, decided by the pull
 // request record at the move.
 type LastStepPass struct {
 	PullRequest bool
-	Run         StepPlace
-	Starts      int64
+	Run         StepEntry
 }
 
 // MarkLastStepPassed writes pass onto issue's own record, over whatever an earlier pass wrote: the
@@ -30,13 +29,14 @@ type LastStepPass struct {
 func (s *Postgres) MarkLastStepPassed(ctx context.Context, tx pgx.Tx, issue string, pass LastStepPass) error {
 	tag, err := tx.Exec(ctx, `update issues set last_step_pull_request = $2, last_step_task = $3, last_step_kind = $4,
 		last_step_place = $5, last_step_starts = $6 where key = $1`,
-		issue, pass.PullRequest, pass.Run.Task, pass.Run.Kind, pass.Run.Place, pass.Starts)
+		issue, pass.PullRequest, pass.Run.Place.Task, pass.Run.Place.Kind, pass.Run.Place.Place, pass.Run.Starts)
 	if err != nil {
 		return fmt.Errorf("store whether %s had a pull request when its last step passed: %w", issue, err)
 	}
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("store whether %s had a pull request when its last step passed: no issue %s is recorded", issue, issue)
 	}
+	noteRowsWritten(ctx, tag)
 	return nil
 }
 
@@ -50,7 +50,7 @@ func (s *Postgres) LastStepPassed(ctx context.Context, tx pgx.Tx, issue string) 
 	)
 	err := tx.QueryRow(ctx, `select last_step_pull_request, coalesce(last_step_task, ''), coalesce(last_step_kind, ''),
 		coalesce(last_step_place, 0), coalesce(last_step_starts, 0) from issues where key = $1`, issue).
-		Scan(&pullRequest, &pass.Run.Task, &pass.Run.Kind, &pass.Run.Place, &pass.Starts)
+		Scan(&pullRequest, &pass.Run.Place.Task, &pass.Run.Place.Kind, &pass.Run.Place.Place, &pass.Run.Starts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

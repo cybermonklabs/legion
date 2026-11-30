@@ -170,8 +170,8 @@ const deploymentRolesBody = "roles: {checker: {type: testing, prompt_file: check
 // role a plan defines, so family (a) has no row of one. A list that names a role the loader does
 // not know is still refused.
 //
-// The control: plan.stepReasons and its call put back as on the base, on a scratch copy, refuse
-// each row with the base's reasons.
+// The control: the release before's step checks (its plan.stepReasons and their call) put back on
+// a scratch copy refuse each row with that release's reasons.
 func TestEachDefaultStepsOfOneTaskIsTaken(t *testing.T) {
 	t.Parallel()
 	load := func(t *testing.T, steps []string) (Config, error) {

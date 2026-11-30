@@ -828,12 +828,13 @@ type Issue struct {
 	StepRole string `json:"stepRole,omitempty"`
 	// PlaceRole is the role of the claim that works the place where the issue's task stands
 	// (record.Issue.PlaceRole), read from the issue's plan rows: the architect at a step or a
-	// retro the owner does, the step's own role at any other step, and the implementer at any
-	// other retro; held with the place while a hold stands. It says who works an issue where the
-	// phase alone names the wrong role: at an owner's step of the role implementer the phase names
-	// the implementer and the architect works it. Absent on an issue with no plan rows, whose phase
-	// names its role, at the merge, before the first step, and from every issue of the body served
-	// a caller below placeRoleContract (shaping.go's withoutPlaceRole).
+	// retro the owner does, the step's own role at any other step, and at any other retro the role
+	// of the task's last step of the type implementation; held with the place while a hold stands.
+	// It says who works an issue where the phase alone names the wrong role: at an owner's step of
+	// the role implementer the phase names the implementer and the architect works it. Absent on an
+	// issue with no plan rows, whose phase names its role, at the merge, before the first step, and
+	// from every issue of the body served a caller below placeRoleContract (shaping.go's
+	// withoutPlaceRole).
 	PlaceRole string `json:"placeRole,omitempty"`
 	// StartWaitsForPod are the starts that wait for the issue's live pod: the pod was built without
 	// the slot of the start's claim, which the deployment or the issue's plan names, such as the slot

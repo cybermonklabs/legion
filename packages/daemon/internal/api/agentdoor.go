@@ -237,5 +237,5 @@ func roleList() string {
 	for _, role := range claim.Roles {
 		names = append(names, string(role))
 	}
-	return strings.Join(names, ", ") + ", acceptance, or a role of this deployment or of an issue's plan"
+	return strings.Join(names, ", ") + ", " + string(claim.RoleAcceptance) + ", or a role of this deployment or of an issue's plan"
 }

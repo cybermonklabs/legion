@@ -1334,10 +1334,19 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 		{"the daemon's move of P into merging", []string{"Fountain pump controller", "Public square renewal"}, func(run pendingRun) string {
 			implementer := r.roleToken(run.parent.Key, claim.RoleImplementer)
 			r.moveRecord(run.parent.Key, phase.Retro)
+			// P's pull request, which its implementer's step opened: the end of its retro moves it
+			// into merging by the pull request it had when its task's last step passed, and one with
+			// none is done (workflow's retroDecision).
+			parent := r.record(run.parent.Key)
 			if err := store.Transact(t.Context(), r.pool, func(_ context.Context, tx pgx.Tx) error {
-				return record.NewStore().PutPhase(t.Context(), tx, record.PhaseRow{Issue: run.parent.Key, Role: claim.RoleImplementer, Claim: implementer})
+				records := record.NewStore()
+				if err := records.PutPhase(t.Context(), tx, record.PhaseRow{Issue: run.parent.Key, Role: claim.RoleImplementer, Claim: implementer}); err != nil {
+					return err
+				}
+				return records.PutPullRequest(t.Context(), tx, record.PullRequest{Issue: run.parent.Key, Repo: parent.Repo, Number: 42,
+					Branch: "legion/" + run.parent.Key, HeadSHA: "retro", State: record.PullRequestOpen})
 			}); err != nil {
-				t.Fatalf("record the implementer's retro phase of %s: %v", run.parent.Key, err)
+				t.Fatalf("record the implementer's retro phase and the pull request of %s: %v", run.parent.Key, err)
 			}
 			if done := r.applyAsTheDaemon("api", "retro-"+run.parent.Key, intake.HandoffComplete{Issue: run.parent.Key, Role: claim.RoleImplementer,
 				Claim: implementer, Generation: r.record(run.parent.Key).Generation, Summary: "Retro written.", Commit: "retro"}); done.Refusal != nil {

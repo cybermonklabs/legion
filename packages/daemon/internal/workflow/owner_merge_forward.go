@@ -96,12 +96,12 @@ func landsNow(before, after *record.PullRequest) bool {
 // replaces all the same. It answers false for an ask made at the implementation step
 // (record.MergeForward.Own), whose agent's own step and completion stand, for the owner's retro,
 // whose agent is the role asked and is held by nothing, and at every place the owner does not work.
-func waitingStep(issue record.Issue, w Walk, asked record.MergeForward) (standing, bool, error) {
+func waitingStep(issue record.Issue, w Walk, asked record.MergeForward) (standing, bool) {
 	step, ok := ownersStep(w, issue)
 	if !ok || asked.Own || asked.Phase != issue.Phase || step.place.Kind == record.PlaceRetro {
-		return standing{}, false, nil
+		return standing{}, false
 	}
-	return step, true, nil
+	return step, true
 }
 
 // tellWaitingStepAgain tells the owner's step that waited for asked, the merge forward the write of
@@ -134,17 +134,15 @@ func (e *Engine) tellWaitingStepAgain(ctx context.Context, tx pgx.Tx, issue reco
 	if err != nil {
 		return err
 	}
-	step, ok, err := waitingStep(issue, w, asked)
-	if err != nil || !ok {
-		return err
+	step, ok := waitingStep(issue, w, asked)
+	if !ok {
+		return nil
 	}
 	runs, err := e.store.StepRuns(ctx, tx, []string{issue.Key})
 	if err != nil {
 		return err
 	}
-	open := slices.IndexFunc(runs, func(run record.IssueStepRun) bool {
-		return run.Place == step.place && run.Run == record.RunOpen && run.Generation == issue.Generation
-	})
+	open := slices.IndexFunc(runs, openRunOf(step.place, issue.Generation))
 	if open < 0 {
 		return nil
 	}
@@ -222,19 +220,19 @@ func waitedSentences(issue record.Issue, asked record.MergeForward, pr record.Pu
 // and move the issue on as the App that authored the pull request; and an end of a step of the
 // owner's is its report alone, so no review on GitHub decides it meanwhile. nil where by is not the
 // owner, where the ask is another agent's, and where no step of the owner's waits for it.
-func ownersStepWaits(issue record.Issue, w Walk, pr *record.PullRequest, by claim.Token, act string) (*intake.Refusal, error) {
+func ownersStepWaits(issue record.Issue, w Walk, pr *record.PullRequest, by claim.Token, act string) *intake.Refusal {
 	if !record.OwnersMergeForward(issue, pr) || by != pr.MergeForward.Agent {
-		return nil, nil
+		return nil
 	}
 	asked := pr.MergeForward
-	step, waits, err := waitingStep(issue, w, *asked)
-	if err != nil || !waits {
-		return nil, err
+	step, waits := waitingStep(issue, w, *asked)
+	if !waits {
+		return nil
 	}
 	return &intake.Refusal{Status: 409, Code: "OWNER_STEP_WAITS_FOR_MERGE_FORWARD", Message: fmt.Sprintf(
 		"%s: the merge of %s forward onto head %s of pull request #%d is asked of you, as the %s, and has not landed, and your step of %s waits for it, so this %s changed nothing."+
 			" Merge %s forward and push it, as the ask says. Once the merge lands, or the ask ends, the daemon tells you this step again with the head to do it at, and you end it then.",
-		issue.Key, asked.Base, asked.Head, pr.Number, asked.Asked(), step.at, act, asked.Base)}, nil
+		issue.Key, asked.Base, asked.Head, pr.Number, asked.Asked(), step.at, act, asked.Base)}
 }
 
 // waitedLanding is the head a merge forward landed while the owner's review step issue stands at
@@ -242,14 +240,14 @@ func ownersStepWaits(issue record.Issue, w Walk, pr *record.PullRequest, by clai
 // was asked in the phase the issue stands in, and its hold reached that step, whoever pushed it,
 // the owner asked as the agent of the implementation step or another implementer. From that
 // landing on, the landed head is the step's one source (ownersCommitAt).
-func waitedLanding(issue record.Issue, w Walk, pr *record.PullRequest) (string, error) {
+func waitedLanding(issue record.Issue, w Walk, pr *record.PullRequest) string {
 	if pr == nil || pr.MergeForward == nil || pr.MergeForward.Landed == "" {
-		return "", nil
+		return ""
 	}
-	if _, waited, err := waitingStep(issue, w, *pr.MergeForward); err != nil || !waited {
-		return "", err
+	if _, waited := waitingStep(issue, w, *pr.MergeForward); !waited {
+		return ""
 	}
-	return pr.MergeForward.Landed, nil
+	return pr.MergeForward.Landed
 }
 
 // ownersCommitAt is the commit an end of the owner's review step issue stands at on w records as
@@ -261,7 +259,7 @@ func waitedLanding(issue record.Issue, w Walk, pr *record.PullRequest) (string, 
 // (intake.SignOff.CommitRequired).
 //
 //   - A commit that names the head a merge forward of the record replaced is refused as every
-//     completion at a replaced head is (mergedForwardRefusalFor, HANDOFF_HEAD_MERGED_FORWARD), its
+//     completion at a replaced head is (mergedForwardRefusal, HANDOFF_HEAD_MERGED_FORWARD), its
 //     message naming the head that merge landed and the head the pull request stands at now: the
 //     caller read code the issue no longer stands on.
 //   - Where a merge forward landed while the step waited (waitedLanding), the commit the end names
@@ -270,43 +268,55 @@ func waitedLanding(issue record.Issue, w Walk, pr *record.PullRequest) (string, 
 //     end that names none is refused OWNER_COMMIT_REQUIRED where required, and taken from a caller
 //     below the field's contract, which cannot send it, as the release before took it: recording
 //     the head the pull request stands at.
-//   - Elsewhere the report's commit is recorded as before, and a direct end's commit is read
-//     nowhere else in this release (dispatch://INFRA-4382, P6, "The commit a caller names").
-func ownersCommitAt(issue record.Issue, w Walk, pr *record.PullRequest, by claim.Token, commit string, direct, required bool, act string) (string, *intake.Refusal, error) {
+//   - Elsewhere the report's commit is the one recorded, and a direct end records the step's one
+//     source, the commit it names only where that source holds none (recordOwnersReview,
+//     reviewEnd.named).
+func ownersCommitAt(issue record.Issue, w Walk, pr *record.PullRequest, by claim.Token, commit string, direct, required bool, act string) (string, *intake.Refusal) {
 	step, ok := ownersStep(w, issue)
 	if !ok || step.typ != plan.TypeReview {
-		return commit, nil, nil
+		return commit, nil
 	}
 	if commit != "" {
-		if fence, fenced := mergedForwardRefusalFor(issue, claim.Role(step.role), by, issue.Phase, commit, pr); fenced {
+		if fence, fenced := mergedForwardRefusal(issue, claim.Role(step.role), by, issue.Phase, commit, pr); fenced {
 			if direct {
 				fence.Act = act
 			}
-			return "", fence.Result().Refusal, nil
+			return "", fence.Result().Refusal
 		}
 	}
-	landed, err := waitedLanding(issue, w, pr)
+	landed := waitedLanding(issue, w, pr)
 	switch {
-	case err != nil:
-		return "", nil, err
 	case landed == "" && direct:
-		return "", nil, nil
+		return "", nil
 	case landed == "" || commit != "":
-		return commit, nil, nil
+		return commit, nil
 	case direct && required:
 		return "", &intake.Refusal{Status: 409, Code: "OWNER_COMMIT_REQUIRED", Message: fmt.Sprintf(
 			"%s: a merge of %s forward landed on pull request #%d at head %s while your step of %s waited for it, and this %s names no commit, so it changed nothing."+
 				" Send it again naming in `commit` the head you read, head %s as the daemon told you this step again.",
-			issue.Key, pr.MergeForward.Base, pr.Number, landed, issue.Phase, act, landed)}, nil
+			issue.Key, pr.MergeForward.Base, pr.Number, landed, issue.Phase, act, landed)}
 	}
-	return pr.HeadSHA, nil, nil
+	return pr.HeadSHA, nil
+}
+
+// openAskAgent is the claim the merge forward pr holds open was asked of
+// (record.PullRequest.MergeForwardOpen, record.MergeForward.Agent), "" for no pull request and
+// for one that holds no open ask: the pull request's half of whether a merge forward asked of
+// the owner is open (record.OwnersMergeForward).
+func openAskAgent(pr *record.PullRequest) claim.Token {
+	if pr == nil || !pr.MergeForwardOpen() {
+		return ""
+	}
+	return pr.MergeForward.Agent
 }
 
 // pullRequestWritten is ownersMergeForwardWritten for a write of a pull request over before, the
-// row the record held (nil for none), with after, read against the issue the record holds. Where
-// neither row holds a merge forward, the predicate is false on both sides, and nothing more is read.
+// row the record held (nil for none), with after, read against the issue the record holds. A
+// write that leaves the open ask's claim as it found it (openAskAgent) and lands nothing
+// (landsNow) leaves the predicate as it found it whatever the issue, since the owner's claim is
+// never "", so nothing more is read.
 func (e *Engine) pullRequestWritten(ctx context.Context, tx pgx.Tx, before *record.PullRequest, after record.PullRequest) error {
-	if (before == nil || before.MergeForward == nil) && after.MergeForward == nil {
+	if openAskAgent(before) == openAskAgent(&after) && !landsNow(before, &after) {
 		return nil
 	}
 	issue, err := e.store.Issue(ctx, tx, after.Issue)
@@ -317,14 +327,16 @@ func (e *Engine) pullRequestWritten(ctx context.Context, tx pgx.Tx, before *reco
 }
 
 // issueWritten is ownersMergeForwardWritten for a write of after over the issue the record holds,
-// with the pull request the record holds. A write that leaves the issue's half of the predicate as
-// it found it (record.Issue.ActiveInWorkflow) reads nothing more.
+// with the pull request row the record holds. It reads the issue's standing alone first
+// (record.Store.IssueStanding), the fields the predicate reads of the issue, and a write that
+// leaves the issue's half of the predicate as it found it (record.Issue.ActiveInWorkflow) reads
+// nothing more.
 func (e *Engine) issueWritten(ctx context.Context, tx pgx.Tx, after record.Issue) error {
-	before, err := e.store.Issue(ctx, tx, after.Key)
+	before, err := e.store.IssueStanding(ctx, tx, after.Key)
 	if err != nil || before == nil || before.ActiveInWorkflow() == after.ActiveInWorkflow() {
 		return err
 	}
-	pr, err := e.store.PullRequest(ctx, tx, after.Key)
+	pr, err := e.store.PullRequestRow(ctx, tx, after.Key)
 	if err != nil || pr == nil {
 		return err
 	}
@@ -335,9 +347,14 @@ func (e *Engine) issueWritten(ctx context.Context, tx pgx.Tx, after record.Issue
 // takes its next generation: a re-entry of a child set back to todo (ReenterChild) and an adoption
 // into a tree (moveIntoTree). The clear drops the merge forward of the issue's pull request with
 // the run, so it is a write of that pull request (ownersMergeForwardWritten), which ends a merge
-// forward asked of the owner while the owner's architect may still run.
+// forward asked of the owner while the owner's architect may still run. An issue out of the
+// workflow or held (record.Issue.ActiveInWorkflow) has no such ask open before the clear or after
+// it, nor a step of the owner's to tell again, so its pull request is not read.
 func (e *Engine) clearGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	before, err := e.store.PullRequest(ctx, tx, issue.Key)
+	if !issue.ActiveInWorkflow() {
+		return e.ClearGeneration(ctx, tx, issue, e.now())
+	}
+	before, err := e.store.PullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
@@ -347,7 +364,7 @@ func (e *Engine) clearGeneration(ctx context.Context, tx pgx.Tx, issue record.Is
 	if before == nil {
 		return nil
 	}
-	after, err := e.store.PullRequest(ctx, tx, issue.Key)
+	after, err := e.store.PullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
@@ -368,7 +385,7 @@ func (e *Engine) clearGeneration(ctx context.Context, tx pgx.Tx, issue record.Is
 // named by the owner's own claim (record.Issue.StepWorker), and everywhere else by its role's phases
 // row, which names another agent, so the claim test the first ask's addressing made
 // (addressMergeForward) is made here on the hold's recipient alone, with nothing addressed. An ask
-// of the owner at that head still queued does both already (record.Store.MergeForwardAskPending),
+// of the owner at that head still queued does both already (record.Store.QueuedMergeForwardAsk),
 // so none is queued behind it; mergeForward relies on that, since it queues its ask before it
 // writes the record that opens the merge forward. A tree that lingers has every role suspended and
 // is asked nothing, as mergeForward asks it nothing.
@@ -377,7 +394,7 @@ func (e *Engine) askOwnerAgain(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return err
 	}
 	asked := pr.MergeForward
-	if pending, err := e.store.MergeForwardAskPending(ctx, tx, issue.Key, asked.Agent, asked.Head); err != nil || pending {
+	if pending, err := e.store.QueuedMergeForwardAsk(ctx, tx, issue.Key, "", asked.Agent, asked.Head); err != nil || pending {
 		return err
 	}
 	hold, held, err := mergeForwardHold(issue, *asked)

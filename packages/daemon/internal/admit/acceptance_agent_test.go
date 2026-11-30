@@ -18,8 +18,8 @@ import (
 // its phases row names, as the checker of a step is. Under `implementer acceptance:owner` the
 // place is the owner's, which no phase worker works, and the same row starts nothing.
 func TestTheEntryRepairResumesAFreshAcceptanceAgentThatLostItsTask(t *testing.T) {
-	// Not parallel: this package's tests run one at a time, as every file of it does but
-	// first_step_slot_test.go, so each migrated database is made while no other test of it runs.
+	// Not parallel, as most of this package's tests are not: a test that is not parallel runs while
+	// no other test of the package runs, so each migrated database is made alone.
 	for _, tc := range []struct {
 		name   string
 		words  []string

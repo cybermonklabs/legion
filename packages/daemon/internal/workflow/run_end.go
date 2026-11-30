@@ -287,7 +287,7 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 			}
 			continue
 		}
-		site := placeNamed(record.TaskPlace{Kind: row.Place.Kind, Position: row.Place.Place}, stood.Phase)
+		site := placeNamed(row.Place.TaskPlace(), stood.Phase)
 		if err := e.endStep(ctx, tx, stood, w, site, runs.endOf(run)); err != nil {
 			return err
 		}
@@ -321,11 +321,15 @@ func (e *Engine) endOffWalk(ctx context.Context, tx pgx.Tx, row record.IssueStep
 	e.logOnCommit(ctx, "workflow: a run on no step of the walk of its run is ended", "issue", row.Issue, "generation", row.Generation,
 		"task", row.Place.Task, "kind", row.Place.Kind, "place", row.Place.Place, "result", end.Result,
 		"reason", "no step of the walk of its run holds its place: the plan rows that named its step are gone")
+	agent := claim.Token(row.Agent)
+	if !agent.IsArchitect() {
+		return nil
+	}
 	issue, err := e.store.Issue(ctx, tx, row.Issue)
 	if err != nil || issue == nil {
 		return err
 	}
-	return e.ownerSlotCredential(ctx, tx, *issue, claim.Token(row.Agent))
+	return e.ownerSlotCredential(ctx, tx, *issue, agent)
 }
 
 // issueReader reads the record of an issue by key, nil for none: the settle's read of the store as

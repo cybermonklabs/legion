@@ -98,9 +98,12 @@ func TestSignOffIsRefusedOutsideAccepting(t *testing.T) {
 
 // The architect's sign_off in accepting moves the issue to retro, since the acceptance is the
 // last step of the default steps this issue walks, with the status retro and starts the
-// implementer there, its task naming the phase, the review's handoff record (the reviewer's
-// completion seeded here reported no commit) and the pull request; the architect that just acted
-// is told nothing.
+// implementer there, its task naming the phase, the review's handoff record, the commit the
+// acceptance read and the pull request; the architect that just acted is told nothing. The
+// acceptance read the commit its one source gives (ownersReadCommit): the reviewer's completion
+// seeded here reported none, so it is the commit of the nearest step before it that holds one, the
+// implementer's implement-1, and accept hands the review's record on with that commit in place of
+// its own (p7-review-commit), never the pull request's head or a commit no step reported.
 func TestSignOffInAcceptingStartsRetro(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -124,8 +127,8 @@ func TestSignOffInAcceptingStartsRetro(t *testing.T) {
 		}
 	}
 	assertNamesTheHandoff(t, task, "LEGION-208", "review", 1)
-	if strings.Contains(task, "Handoff commit:") || strings.Contains(task, "Where a later version") {
-		t.Fatalf("the implementer's retro task %q names a commit the seeded reviewer's completion never reported", task)
+	if !strings.Contains(task, "Handoff commit: implement-1.") || strings.Count(task, "Handoff commit:") != 1 {
+		t.Fatalf("the implementer's retro task %q names another handoff commit than implement-1, the implementer's, which the acceptance read", task)
 	}
 	if pass := implementerPass(t, pool); pass != 0 {
 		t.Fatalf("acceptance counted the implementer %d passes, want none: nothing went back", pass)

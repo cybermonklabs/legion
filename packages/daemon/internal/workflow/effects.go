@@ -374,13 +374,14 @@ func (e *Engine) notice(ctx context.Context, tx pgx.Tx, issue string, notice rec
 }
 
 // noticeWithController tells the architect that owns the issue and, in an outbox row of its own,
-// the project's controller: the two publishes retry apart, so a controller's role topic that keeps failing never sends
-// the architect the same notice again. Three notices are told this way, each one the controller acts
-// on: the architect's escalation of a hold, which hands the held issue to the controller, the
-// tree architect's own failed claim while its root is not done, since every notice of the tree
-// that no child's own architect takes reaches that architect, and a claim write the store refused,
-// which the controller files as a defect of the daemon (retryOrEscalate, claimFailed,
-// claimWriteRefused).
+// the project's controller: the two publishes retry apart, so a controller's role topic that keeps
+// failing never sends the architect the same notice again. Three notices are told this way, each
+// one the controller acts on: the architect's escalation of a hold, which hands the held issue to
+// the controller; the tree architect's own failed claim, while its root is not done and on a done
+// root whose retro after its close is its owner's, whose claim the close kept for it, since every
+// notice of the tree that no child's own architect takes reaches that architect; and a claim write
+// the store refused, which the controller files as a defect of the daemon (retryOrEscalate,
+// claimFailed, claimWriteRefused).
 func (e *Engine) noticeWithController(ctx context.Context, tx pgx.Tx, issue string, notice record.Notice) error {
 	if err := e.notice(ctx, tx, issue, notice); err != nil {
 		return err
@@ -1637,10 +1638,7 @@ func task(issue record.Issue, at Standing, handoff record.PhaseRow, pr *record.P
 	switch {
 	case handoff.Verdict == "" || slices.Contains(at.verdicts, handoff.StepPlace):
 	case handoff.Role != "" && handoff.Role != claim.RoleTester:
-		text += fmt.Sprintf(" Step %d (%s) %s: %s.", handoff.StepPlace, handoff.Role, reportedLabel, handoff.Verdict)
-		if summary := strings.TrimSpace(handoff.Summary); summary != "" {
-			text += " " + sentence(summary)
-		}
+		text += verdictReport(handoff.StepPlace, string(handoff.Role), handoff.Verdict, handoff.Summary)
 	default:
 		text += " " + testerVerdictLabel + ": " + handoff.Verdict + "."
 	}

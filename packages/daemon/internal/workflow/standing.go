@@ -427,12 +427,21 @@ func reportsBefore(rows []record.PhaseRow, w Walk, words []string, place int) (s
 		case row.HandoffRecord != "":
 			fmt.Fprintf(&text, " Step %d (%s) %s: %s version %d.", j, words[j-1], reportedLabel, handoffWord(role), row.HandoffVersion)
 		case row.Verdict != "":
-			fmt.Fprintf(&text, " Step %d (%s) %s: %s.", j, words[j-1], reportedLabel, row.Verdict)
-			if summary := strings.TrimSpace(row.Summary); summary != "" {
-				text.WriteString(" " + sentence(summary))
-			}
+			text.WriteString(verdictReport(j, words[j-1], row.Verdict, row.Summary))
 			verdicts = append(verdicts, j)
 		}
 	}
 	return text.String(), verdicts
+}
+
+// verdictReport is how a task names the report of step place (from 1), step its word, by its
+// verdict and summary: ` Step <place> (<step>) reported: <verdict>.`, with the summary after it as
+// a sentence where it holds one. The reports before a step (reportsBefore) and the report handed to
+// a step (task) both name a verdict so.
+func verdictReport(place int, step, verdict, summary string) string {
+	text := fmt.Sprintf(" Step %d (%s) %s: %s.", place, step, reportedLabel, verdict)
+	if summary := strings.TrimSpace(summary); summary != "" {
+		text += " " + sentence(summary)
+	}
+	return text
 }

@@ -315,21 +315,16 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 		}
 		return e.tellOwnersRetroAgain(ctx, tx, issue, stood, w, plan.starts, ownersTask)
 	}
-	rw := retroWalk(w)
-	at, err := e.standingPart(ctx, tx, stood, rw)
+	task, err := e.retroAfterCloseTaskOn(ctx, tx, issue, stood, w, pr, false)
 	if err != nil {
 		return err
 	}
-	to, err := e.claimReach(stood, rw, plan.role, plan.agent)
-	if err != nil {
-		return err
-	}
-	topic, err := rootArchitectTopic(issue)
+	to, err := e.claimReach(stood, retroWalk(w), plan.role, plan.agent)
 	if err != nil {
 		return err
 	}
 	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: plan.role, Claim: to.claim,
-		Generation: issue.Generation, RetroRun: plan.run, Task: retroAfterCloseTask(stood, at, pr, topic, false), Agent: to.agent})
+		Generation: issue.Generation, RetroRun: plan.run, Task: task, Agent: to.agent})
 }
 
 // tellOwnersRetroAgain tells the owner of issue, closed with the retro of stood's run open, that
@@ -690,17 +685,15 @@ func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue, root
 // RetroClaimRole is the role of the claim of the agent of the retro after the close of issue's run
 // (retroStood), read in tx on that run's walk (record.Worker.ClaimRole of the retro's place): the
 // architect where the owner does the retro, whose claim keeps its role, and the role of the retro's
-// agent otherwise (retroAgentRole). It is the role the close's own writes name for that claim, and
-// the role a cancelled release's resume of that claim names (the daemon's releaseResume).
+// agent otherwise (record.PlaceWorker). It is the role the close's own writes name for that claim,
+// and the role a cancelled release's resume of that claim names (the daemon's releaseResume).
 func (e *Engine) RetroClaimRole(ctx context.Context, tx pgx.Tx, issue record.Issue, run uint64) (claim.Role, error) {
 	w, err := e.walk(ctx, tx, retroStood(issue, run))
 	if err != nil {
 		return "", err
 	}
-	if w.OwnerAt(record.TaskPlace{Kind: record.PlaceRetro}) {
-		return claim.RoleArchitect, nil
-	}
-	return e.retroAgentRole(w), nil
+	worker, _ := w.workerAt(record.TaskPlace{Kind: record.PlaceRetro})
+	return worker.ClaimRole(), nil
 }
 
 // stopTreeAfterRetro stops what root's tree kept for its retros after a close, once one of them

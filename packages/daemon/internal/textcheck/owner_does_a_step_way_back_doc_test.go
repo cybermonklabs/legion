@@ -1,10 +1,9 @@
 package textcheck
 
-// This test reads the three committed copies of the guide's blocks of the owner's steps in
-// internal/store, whose tests run those copies and read no text outside their package, so the
-// guide is this one's one row of docs/kubernetes.md.
+// This test reads the two committed copies of the guide's blocks of the release whose owner does a
+// step of any role in internal/store, whose tests run those copies and read no text outside their
+// package, so the guide is this one's one row of docs/kubernetes.md.
 //ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for TestTheOwnerDoesAStepWayBackExtractIsTheGuidesBlock (through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
-//ci:reads packages/daemon/internal/store/owner_does_a_step_way_back_extract.txt quotedBody reads it as ../store/owner_does_a_step_way_back_extract.txt for TestTheOwnerDoesAStepWayBackExtractIsTheGuidesBlock, the committed copy it holds the guide's block to
 //ci:reads packages/daemon/internal/store/owner_steps_way_back_extract.txt quotedBody reads it as ../store/owner_steps_way_back_extract.txt for TestTheOwnerDoesAStepWayBackExtractIsTheGuidesBlock, the committed copy it holds the guide's block to
 //ci:reads packages/daemon/internal/store/owner_steps_refused_tasks_extract.txt quotedBody reads it as ../store/owner_steps_refused_tasks_extract.txt for TestTheOwnerDoesAStepWayBackExtractIsTheGuidesBlock, the committed copy it holds the guide's block to
 
@@ -21,9 +20,10 @@ import "testing"
 // migration header carries any of these blocks, so each stands in two files: a fenced block of
 // docs/kubernetes.md, in its section, which is where an operator reads it, and a copy in
 // internal/store beside the test that runs it. That test reads the copy and not the guide, so an
-// edit of the guide alone starts this run and not the daemon's Go lane, and this test holds each
-// copy to its section's block, line for line. A copy with nothing under its header fails too,
-// since a check of it would compare nothing.
+// edit of the guide alone starts this run and not the daemon's Go lane.
+// TestTheOwnerStepDeleteExtractIsTheGuidesBlock holds the first release's copy to its section's
+// block, and this test holds each of the second's two copies to its block, line for line. A copy
+// with nothing under its header fails too, since a check of it would compare nothing.
 func TestTheOwnerDoesAStepWayBackExtractIsTheGuidesBlock(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -32,11 +32,6 @@ func TestTheOwnerDoesAStepWayBackExtractIsTheGuidesBlock(t *testing.T) {
 		// other block of the guide carries.
 		extract, section, mark string
 	}{
-		{
-			extract: "../store/owner_does_a_step_way_back_extract.txt",
-			section: "Rolling back below the release whose owner does a step",
-			mark:    "delete from outbox where kind = 'notice' and payload->>'kind' = 'owner-step' and split_part(issue, '-', 1) = '<PROJECT>';",
-		},
 		{
 			extract: "../store/owner_steps_way_back_extract.txt",
 			section: "Rolling back the release whose owner does a step of any role",

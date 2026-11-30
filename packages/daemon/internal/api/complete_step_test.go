@@ -269,7 +269,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 		}
 	}
 	// report is the owner's report of step of task a, run 1, with fields.
-	report := func(owner liveClaim, step int, fields map[string]any) map[string]any {
+	report := func(t *testing.T, owner liveClaim, step int, fields map[string]any) map[string]any {
 		body := map[string]any{"grantId": owner.grant(t), "issue": owner.issue, "step": step, "task": "a", "run": 1}
 		for name, value := range fields {
 			body[name] = value
@@ -287,7 +287,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 		seedEntry(t, at.h, key, claim.RoleImplementer, 3)
 		owner := newLiveClaim(t, at.h, key, claim.RoleArchitect)
 		written := owner.writeHandoff("implement", 1)
-		answered(t, completeStep(at.h, report(owner, 1, map[string]any{"summary": "built it", "commit": headSHA, "handoffId": written, "handoffVersion": 1})))
+		answered(t, completeStep(at.h, report(t, owner, 1, map[string]any{"summary": "built it", "commit": headSHA, "handoffId": written, "handoffVersion": 1})))
 		completed, ok := oneFact(t, at).(intake.HandoffComplete)
 		if !ok || completed.Role != claim.RoleImplementer || completed.Claim != owner.token || completed.Step != 1 || completed.Entry != 3 ||
 			completed.Commit != headSHA || completed.HandoffRecord != written || completed.Issue != key || completed.Opened != nil {
@@ -303,7 +303,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 		startRuns(t, at.h, key, taskStep("a", 1), 1)
 		seedPullRequest(t, at.h, key, headSHA)
 		owner := newLiveClaim(t, at.h, key, claim.RoleArchitect)
-		refused(t, completeStep(at.h, report(owner, 2, map[string]any{"summary": "reviewed", "verdict": "pass", "commit": headSHA})),
+		refused(t, completeStep(at.h, report(t, owner, 2, map[string]any{"summary": "reviewed", "verdict": "pass", "commit": headSHA})),
 			http.StatusConflict, "OWNER_STEP_NOT_RUNNING")
 		noFact(t, at.facts)
 	})
@@ -315,7 +315,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 		seedOwnerPlan(t, at.h, key, "implementer reviewer", stepAt(1))
 		startRuns(t, at.h, key, taskStep("a", 1), 1)
 		owner := newLiveClaim(t, at.h, key, claim.RoleArchitect)
-		refused(t, completeStep(at.h, report(owner, 1, map[string]any{"summary": "built it", "commit": headSHA})), http.StatusConflict, "OWNER_STEP_NOT_RUNNING")
+		refused(t, completeStep(at.h, report(t, owner, 1, map[string]any{"summary": "built it", "commit": headSHA})), http.StatusConflict, "OWNER_STEP_NOT_RUNNING")
 		noFact(t, at.facts)
 	})
 
@@ -329,7 +329,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 		// `tester:owner` holds no step of the type implementation, so the tester's report carries
 		// the commit it tested (stepReportRefusal's MISSING_FIELD, a row of its own), and this row
 		// is the verdict's refusal alone.
-		refused(t, completeStep(at.h, report(owner, 1, map[string]any{"summary": "tested", "handoffId": owner.writeHandoff("test", 1), "handoffVersion": 1,
+		refused(t, completeStep(at.h, report(t, owner, 1, map[string]any{"summary": "tested", "handoffId": owner.writeHandoff("test", 1), "handoffVersion": 1,
 			"commit": headSHA})),
 			http.StatusBadRequest, "TESTER_VERDICT_REQUIRED")
 		noFact(t, at.facts)
@@ -344,10 +344,10 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 		seedPullRequest(t, at.h, key, headSHA)
 		owner := newLiveClaim(t, at.h, key, claim.RoleArchitect)
 		written := owner.writeHandoff("review", 1)
-		refused(t, completeStep(at.h, report(owner, 2, map[string]any{"summary": "reviewed", "commit": headSHA, "handoffId": written, "handoffVersion": 1})),
+		refused(t, completeStep(at.h, report(t, owner, 2, map[string]any{"summary": "reviewed", "commit": headSHA, "handoffId": written, "handoffVersion": 1})),
 			http.StatusBadRequest, "STEP_VERDICT_REQUIRED")
 		noFact(t, at.facts)
-		answered(t, completeStep(at.h, report(owner, 2, map[string]any{"summary": "the parser drops a field", "verdict": "fail", "returnTo": 1, "commit": headSHA,
+		answered(t, completeStep(at.h, report(t, owner, 2, map[string]any{"summary": "the parser drops a field", "verdict": "fail", "returnTo": 1, "commit": headSHA,
 			"handoffId": written, "handoffVersion": 1})))
 		completed, ok := oneFact(t, at).(intake.HandoffComplete)
 		if !ok || completed.Role != claim.RoleReviewer || completed.Claim != owner.token || completed.Step != 2 || completed.Verdict != "fail" ||
@@ -366,9 +366,9 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 		if got := pluginContractOf(t, h, owner.token); got < PlanRatingContract {
 			t.Fatalf("the owner's plugin declared contract %d, below PlanRatingContract %d: this case proves nothing", got, PlanRatingContract)
 		}
-		refused(t, completeStep(h, report(owner, 0, map[string]any{"summary": "retro done", "commit": headSHA})), http.StatusBadRequest, "PLAN_RATING_REQUIRED")
+		refused(t, completeStep(h, report(t, owner, 0, map[string]any{"summary": "retro done", "commit": headSHA})), http.StatusBadRequest, "PLAN_RATING_REQUIRED")
 		assertIssuePhase(t, h, phase.Retro)
-		answered(t, completeStep(h, report(owner, 0, map[string]any{"summary": "retro done", "commit": headSHA, "planRating": 4, "planReason": "The steps fit the work."})))
+		answered(t, completeStep(h, report(t, owner, 0, map[string]any{"summary": "retro done", "commit": headSHA, "planRating": 4, "planReason": "The steps fit the work."})))
 		got := facts.recorded()
 		completed, ok := got[len(got)-1].(intake.HandoffComplete)
 		if !ok || completed.Role != claim.RoleImplementer || completed.Claim != owner.token || completed.Step != 0 ||
@@ -385,7 +385,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 		seedOwnerPlan(t, at.h, key, "implementer acceptance:owner", stepAt(2))
 		startRuns(t, at.h, key, taskStep("a", 2), 1)
 		owner := newLiveClaim(t, at.h, key, claim.RoleArchitect)
-		answered(t, completeStep(at.h, report(owner, 2, map[string]any{"summary": "it does what the issue asks", "verdict": "pass", "commit": headSHA})))
+		answered(t, completeStep(at.h, report(t, owner, 2, map[string]any{"summary": "it does what the issue asks", "verdict": "pass", "commit": headSHA})))
 		signed, ok := oneFact(t, at).(intake.SignOff)
 		if !ok || signed.Issue != key || signed.By != owner.token || signed.Entry != (record.StepEntry{Place: taskStep("a", 2), Starts: 1}) || signed.Commit != headSHA {
 			t.Fatalf("the pass = %#v, want one sign-off of %s by %s of run 1 of step 2 of task a, naming %s", signed, key, owner.token, headSHA)
@@ -399,7 +399,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 		seedOwnerPlan(t, at.h, key, "implementer acceptance:owner", stepAt(2))
 		startRuns(t, at.h, key, taskStep("a", 2), 1)
 		owner := newLiveClaim(t, at.h, key, claim.RoleArchitect)
-		answered(t, completeStep(at.h, report(owner, 2, map[string]any{"summary": "the widget does not render", "verdict": "fail", "returnTo": 1, "commit": headSHA})))
+		answered(t, completeStep(at.h, report(t, owner, 2, map[string]any{"summary": "the widget does not render", "verdict": "fail", "returnTo": 1, "commit": headSHA})))
 		moved, ok := oneFact(t, at).(intake.BackwardMove)
 		if !ok || moved.Issue != key || moved.ReturnTo != 1 || moved.To != phase.Implementing || moved.By != owner.token ||
 			moved.Requester != claim.RoleArchitect || moved.Reason != "the widget does not render" || moved.Commit != headSHA ||
@@ -423,7 +423,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 			startRuns(t, at.h, key, taskStep("a", tc.step), 1)
 			seedEntry(t, at.h, key, claim.RoleAcceptance, 4)
 			owner := newLiveClaim(t, at.h, key, claim.RoleArchitect)
-			answered(t, completeStep(at.h, report(owner, tc.step, map[string]any{"summary": "the widget does not render", "verdict": "fail", "commit": headSHA})))
+			answered(t, completeStep(at.h, report(t, owner, tc.step, map[string]any{"summary": "the widget does not render", "verdict": "fail", "commit": headSHA})))
 			failed, ok := oneFact(t, at).(intake.HandoffComplete)
 			if !ok || failed.Issue != key || failed.Role != claim.RoleAcceptance || failed.Claim != owner.token || failed.Step != tc.step || failed.Verdict != "fail" ||
 				failed.ReturnTo != 0 || failed.Entry != 4 || failed.Commit != headSHA || failed.Summary != "the widget does not render" {
@@ -439,7 +439,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 		seedOwnerPlan(t, at.h, key, "acceptance:owner implementer", stepAt(1))
 		startRuns(t, at.h, key, taskStep("a", 1), 1)
 		owner := newLiveClaim(t, at.h, key, claim.RoleArchitect)
-		refused(t, completeStep(at.h, report(owner, 1, map[string]any{"summary": "the widget does not render", "verdict": "fail", "returnTo": 1, "commit": headSHA})),
+		refused(t, completeStep(at.h, report(t, owner, 1, map[string]any{"summary": "the widget does not render", "verdict": "fail", "returnTo": 1, "commit": headSHA})),
 			http.StatusBadRequest, "INVALID_RETURN_TO")
 		noFact(t, at.facts)
 	})
@@ -501,11 +501,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 		own := newLiveClaimIn(t, h, root, child, claim.RoleArchitect)
 		answered(t, completeStep(h, map[string]any{"grantId": own.grant(t), "issue": child, "step": 1, "task": "a", "run": 1, "summary": "built it",
 			"commit": headSHA, "handoffId": own.writeHandoff("implement", 1), "handoffVersion": 1}))
-		var at phase.Phase
-		if err := h.store.Pool().QueryRow(context.Background(), "select phase from issues where key = $1", child).Scan(&at); err != nil {
-			t.Fatalf("read the phase of %s: %v", child, err)
-		}
-		if at != phase.Reviewing {
+		if at := issuePhaseOf(t, h, child); at != phase.Reviewing {
 			t.Fatalf("%s stands at %s after its own architect's report, want reviewing, its step 2", child, at)
 		}
 		if run := runAt(t, h, child, taskStep("a", 1)); run.Run != record.RunEnded {
@@ -522,7 +518,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 		startRuns(t, h, key, taskStep(plan.DefaultTask, 5), 1)
 		return h, facts
 	}
-	defaultAcceptance := func(owner liveClaim, step int, fields map[string]any) map[string]any {
+	defaultAcceptance := func(t *testing.T, owner liveClaim, step int, fields map[string]any) map[string]any {
 		body := map[string]any{"grantId": owner.grant(t), "issue": key, "step": step, "task": plan.DefaultTask, "run": 1, "commit": headSHA}
 		for name, value := range fields {
 			body[name] = value
@@ -533,14 +529,14 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 		t.Parallel()
 		h, _ := unstored(t)
 		owner := newLiveClaim(t, h, key, claim.RoleArchitect)
-		answered(t, completeStep(h, defaultAcceptance(owner, 5, map[string]any{"summary": "it does what the issue asks", "verdict": "pass"})))
+		answered(t, completeStep(h, defaultAcceptance(t, owner, 5, map[string]any{"summary": "it does what the issue asks", "verdict": "pass"})))
 		assertIssuePhase(t, h, phase.Retro)
 	})
 	t.Run("10 no plan rows: the owner's fail moves back", func(t *testing.T) {
 		t.Parallel()
 		h, _ := unstored(t)
 		owner := newLiveClaim(t, h, key, claim.RoleArchitect)
-		answered(t, completeStep(h, defaultAcceptance(owner, 5, map[string]any{"summary": "the widget does not render", "verdict": "fail"})))
+		answered(t, completeStep(h, defaultAcceptance(t, owner, 5, map[string]any{"summary": "the widget does not render", "verdict": "fail"})))
 		assertIssuePhase(t, h, phase.Implementing)
 	})
 	t.Run("10 no plan rows: another claim's report", func(t *testing.T) {
@@ -548,7 +544,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 		h, facts := unstored(t)
 		seedIssueAt(t, h, "LEGION-900", phase.Implementing)
 		other := newLiveClaim(t, h, "LEGION-900", claim.RoleArchitect)
-		refused(t, completeStep(h, defaultAcceptance(other, 5, map[string]any{"summary": "accepted", "verdict": "pass"})), http.StatusForbidden, "NOT_THE_OWNER")
+		refused(t, completeStep(h, defaultAcceptance(t, other, 5, map[string]any{"summary": "accepted", "verdict": "pass"})), http.StatusForbidden, "NOT_THE_OWNER")
 		noFact(t, facts)
 		assertIssuePhase(t, h, phase.Accepting)
 		assertRunOpen(t, h, key, taskStep(plan.DefaultTask, 5), 1)
@@ -557,7 +553,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 		t.Parallel()
 		h, facts := unstored(t)
 		owner := newLiveClaim(t, h, key, claim.RoleArchitect)
-		refused(t, completeStep(h, defaultAcceptance(owner, 4, map[string]any{"summary": "accepted", "verdict": "pass"})), http.StatusConflict, "OWNER_STEP_NOT_RUNNING")
+		refused(t, completeStep(h, defaultAcceptance(t, owner, 4, map[string]any{"summary": "accepted", "verdict": "pass"})), http.StatusConflict, "OWNER_STEP_NOT_RUNNING")
 		noFact(t, facts)
 		assertIssuePhase(t, h, phase.Accepting)
 		assertRunOpen(t, h, key, taskStep(plan.DefaultTask, 5), 1)
@@ -569,7 +565,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 			h, engine, _ := workflowHarness(t)
 			atOwnersAcceptance(t, h, engine)
 			owner := newLiveClaim(t, h, key, claim.RoleArchitect)
-			body := report(owner, 2, map[string]any{"summary": "read at run 1", "verdict": verdict, "commit": headSHA})
+			body := report(t, owner, 2, map[string]any{"summary": "read at run 1", "verdict": verdict, "commit": headSHA})
 			afterTheRead(h, func() {
 				applyThrough(t, h, engine, "owner-fails-run-1", intake.BackwardMove{Issue: key, Requester: claim.RoleArchitect, To: phase.Implementing,
 					Reason: "the widget does not render", ReturnTo: 1, By: owner.token, Generation: issueGeneration(t, h, key),
@@ -594,7 +590,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 			if verdict == "fail" {
 				fields["returnTo"] = 1
 			}
-			refused(t, completeStep(at.h, report(owner, 2, fields)), http.StatusConflict, "OWNER_STEP_NOT_RUNNING")
+			refused(t, completeStep(at.h, report(t, owner, 2, fields)), http.StatusConflict, "OWNER_STEP_NOT_RUNNING")
 			noFact(t, at.facts)
 			assertRunOpen(t, at.h, key, taskStep("a", 2), 2)
 		})
@@ -607,7 +603,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 			startRuns(t, at.h, key, taskStep("a", 2), 1)
 			replaceTask(t, at.h, key, "implementer acceptance:owner")
 			owner := newLiveClaim(t, at.h, key, claim.RoleArchitect)
-			refused(t, completeStep(at.h, report(owner, 2, map[string]any{"summary": "of task a", "verdict": verdict, "commit": headSHA})),
+			refused(t, completeStep(at.h, report(t, owner, 2, map[string]any{"summary": "of task a", "verdict": verdict, "commit": headSHA})),
 				http.StatusConflict, "OWNER_STEP_NOT_RUNNING")
 			noFact(t, at.facts)
 			assertRunOpen(t, at.h, key, taskStep("b", 2), 1)
@@ -631,7 +627,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 			seedOwnerPlan(t, at.h, key, "implementer acceptance:owner", stepAt(2))
 			startRuns(t, at.h, key, taskStep("a", 2), 2)
 			owner := newLiveClaim(t, at.h, key, claim.RoleArchitect)
-			body := report(owner, 2, map[string]any{"run": 2, "summary": "accepted", "verdict": "pass", "commit": headSHA})
+			body := report(t, owner, 2, map[string]any{"run": 2, "summary": "accepted", "verdict": "pass", "commit": headSHA})
 			for _, field := range tc.drop {
 				delete(body, field)
 			}
@@ -664,7 +660,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 		t.Parallel()
 		h := uncounted(t)
 		owner := newLiveClaim(t, h, key, claim.RoleArchitect)
-		answered(t, completeStep(h, report(owner, 2, map[string]any{"run": 0, "summary": "accepted", "verdict": "pass", "commit": headSHA})))
+		answered(t, completeStep(h, report(t, owner, 2, map[string]any{"run": 0, "summary": "accepted", "verdict": "pass", "commit": headSHA})))
 		assertIssuePhase(t, h, phase.Retro)
 		if run := runAt(t, h, key, taskStep("a", 2)); run.Run != record.RunEnded || run.Starts != 0 {
 			t.Fatalf("the uncounted run after the report = %+v, want run 0 ended", run)
@@ -674,7 +670,7 @@ func TestCompleteStepIsTheOwnersReportOfItsOwnStep(t *testing.T) {
 		t.Parallel()
 		h := uncounted(t)
 		owner := newLiveClaim(t, h, key, claim.RoleArchitect)
-		body := report(owner, 2, map[string]any{"summary": "accepted", "verdict": "pass", "commit": headSHA})
+		body := report(t, owner, 2, map[string]any{"summary": "accepted", "verdict": "pass", "commit": headSHA})
 		delete(body, "run")
 		refused(t, completeStep(h, body), http.StatusBadRequest, "MISSING_FIELD")
 		assertIssuePhase(t, h, phase.Accepting)
@@ -742,14 +738,10 @@ func TestAStaleOwnersImplementationReportRecordsNoPullRequest(t *testing.T) {
 	}
 	counts := func(t *testing.T, h *harness) (facts, outbox int) {
 		t.Helper()
-		pool := h.store.Pool()
-		if err := pool.QueryRow(context.Background(), "select count(*) from processed_events where source = 'github'").Scan(&facts); err != nil {
+		if err := h.store.Pool().QueryRow(context.Background(), "select count(*) from processed_events where source = 'github'").Scan(&facts); err != nil {
 			t.Fatalf("count the facts: %v", err)
 		}
-		if err := pool.QueryRow(context.Background(), "select count(*) from outbox where issue = $1", key).Scan(&outbox); err != nil {
-			t.Fatalf("count the outbox rows: %v", err)
-		}
-		return facts, outbox
+		return facts, outboxRowsOf(t, h, key)
 	}
 	reportBody := func(t *testing.T, claimed liveClaim) map[string]any {
 		return map[string]any{"grantId": claimed.grant(t), "issue": key, "step": 1, "task": "a", "run": 1, "summary": "built it",

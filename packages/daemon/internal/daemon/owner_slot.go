@@ -49,11 +49,11 @@ func (r *outbox) ownerSlotHolds(ctx context.Context, row record.OutboxRow, paylo
 			return err
 		}
 	}
-	step, acts := record.OwnersPlaceActsAs(payload.Phase, payload.Role, steps)
+	role, acts := record.OwnersPlaceActsAs(payload.Phase, payload.Role, steps)
 	if !acts {
-		step = claim.RoleArchitect
+		role = claim.RoleArchitect
 	}
-	return r.ownerSlotFor(ctx, row, owner, step, errNoticeWaits, "notice row")
+	return r.ownerSlotFor(ctx, row, owner, role, errNoticeWaits, "notice row")
 }
 
 // ownerSlotFor is the one gate of an act told to owner, an issue's own architect, as role: an
@@ -81,8 +81,8 @@ func (r *outbox) ownerSlotFor(ctx context.Context, row record.OutboxRow, owner c
 // judges for the slot itself, in the serialization of the slot's writes, which is role's unless the
 // act ended since the record was read here (runtime.SlotCredentials.WriteSlotCredential), and for
 // every role it is asked whether the slot's gh files hold role's App (SlotHoldsCredential), so the
-// kubelet's sync of a write-back is waited for too. A write a launch into the slot is in flight
-// in waits in the runtime for that launch's own end, the runtime making no write of a slot whose
+// kubelet's sync of a write-back is waited for too. A write while a launch into the slot is in
+// flight waits in the runtime for that launch's own end, the runtime making no write of a slot whose
 // start waits for the token its launch wrote, and where the row's context ends first it is a wait
 // (runtime.ErrSlotCredentialPending). A wait holds the row on its backoff, wrapped in waits, the
 // wait of the row's kind (errNoticeWaits for a notice), and what names the row in it. A pod whose
@@ -92,11 +92,11 @@ func (r *outbox) ownerSlotFor(ctx context.Context, row record.OutboxRow, owner c
 // (runtime.ErrSlotCredentialPending) holds the row until they do. Any other failure is the row's
 // error. A runtime that holds no slots writes none and holds nothing.
 func (r *outbox) slotHoldsApp(ctx context.Context, row record.OutboxRow, owner claim.Token, role claim.Role, waits error, what string) error {
-	own := r.ownApp(ctx, row.Issue, role)
 	slots, ok := r.supervisor.deps.Runtime.(runtime.SlotCredentials)
 	if !ok {
 		return nil
 	}
+	own := r.ownApp(ctx, row.Issue, role)
 	if !own {
 		if err := slots.WriteSlotCredential(ctx, owner); errors.Is(err, wait.ErrWaiting) {
 			return fmt.Errorf("%w: %s's %s %d waits to write its slot for the App of %s: %w", waits, owner, what, row.ID, role, err)
@@ -192,11 +192,8 @@ func (r *outbox) slotCredential(ctx context.Context, issue string, payload recor
 // slotWritePending is whether the outbox still holds a write of owner's slot back to its own App
 // queued before row (record.Store.SlotWritePending), read in a read-only transaction of its own.
 func (r *outbox) slotWritePending(ctx context.Context, owner claim.Token, row int64) (bool, error) {
-	var pending bool
-	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		pending, err = r.records.SlotWritePending(ctx, tx, owner, row)
-		return err
-	})
-	return pending, err
+	return store.ReadOnly(ctx, r.pool, "read whether an owner's slot has a write pending",
+		func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			return r.records.SlotWritePending(ctx, tx, owner, row)
+		})
 }

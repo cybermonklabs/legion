@@ -11,8 +11,9 @@ package api
 // of another id at the same place. A request that lacks `step`, `task` or `run` answers `400
 // MISSING_FIELD` and records nothing; `step` and `run` are told present from absent, so `0` names
 // the retro and the uncounted run. It answers the empty object every fact route answers, so the
-// entry adds the route to that answer's row (answerRoutes). It refuses a grant of any claim but
-// the issue's own architect `403 NOT_THE_OWNER`, a step that does not run now or whose agent is
+// entry adds the route to that answer's row (answerRoutes). It refuses a grant that is not an
+// architect's `403 ARCHITECT_REQUIRED`, and an architect's grant of any claim but the issue's own
+// architect `403 NOT_THE_OWNER`, a step that does not run now or whose agent is
 // not the owner, and a run that is not the step's open run, `409 OWNER_STEP_NOT_RUNNING`, a step
 // or a run below 0 `400 INVALID_STEP` and `400 INVALID_RUN`, and otherwise as the completion route
 // refuses a report of that place: a review step the owner does reports the verdict `pass` or

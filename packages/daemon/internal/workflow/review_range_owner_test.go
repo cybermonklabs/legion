@@ -158,7 +158,7 @@ func signOffWith(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, b
 //     complete_step fail named, and the fail counts no review round.
 //   - tester:owner, a step of another type, names no commit read.
 //
-// In a task with no pull request, where no head of a pull request can stand in (p7-review-commit):
+// In a task with no pull request, where no head of a pull request can stand in:
 //
 //   - `tester acceptance:owner`, the owner's complete_step fail at X with returnTo 1: after the
 //     tester reports Y, the acceptance's next owner-step names X.
@@ -176,21 +176,20 @@ func signOffWith(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, b
 // above's, each on the contract that added `commit`, answer 409 OWNER_COMMIT_REQUIRED and record
 // nothing; the architect above's sign_off naming X, and the owner's complete_step pass at X, are
 // taken, and after the tester fails at Y with returnTo 1 the acceptance's next owner-step names X;
-// and the owner's sign_off naming no commit from an older caller is taken, as on main, recording
-// nothing.
+// and the owner's sign_off naming no commit from an older caller is taken, recording nothing.
 //
 // The controls: the reviewed commit cleared between the two runs fails each row that names one;
 // ownersAcceptance dropping the reported commit fails the plan row (the next owner-step names Y,
 // by the direct move's rule, or none); a record of the reviewed commit that returns where the run
 // has no plan rows fails the default acceptance's row; a direct move that records the pull
 // request's head fails the direct move's row (it names Y); a fail of critic:owner that counts a
-// round fails that row on the count. And p7-review-commit's: recordOwnersReview that writes
-// nothing with no pull request fails the direct move's row of `tester acceptance:owner`; an
-// owner's end that writes ReviewedHead alone, and accept that hands on the step before's own
-// commit, fail the `tester acceptance:owner reviewer:owner` row; accept that hands on the
-// acceptance's commit only with no pull request record fails the pull request's row; a sign_off
-// naming no commit that is taken where the one source is empty fails the two 409 rows; and the
-// refusal keyed on the empty source alone fails the older caller's row.
+// round fails that row on the count; recordOwnersReview that writes nothing with no pull request
+// fails the direct move's row of `tester acceptance:owner`; an owner's end that writes ReviewedHead
+// alone, and accept that hands on the step before's own commit, fail the `tester acceptance:owner
+// reviewer:owner` row; accept that hands on the acceptance's commit only with no pull request
+// record fails the pull request's row; a sign_off naming no commit that is taken where the one
+// source is empty fails the two 409 rows; and the refusal keyed on the empty source alone fails the
+// older caller's row.
 func TestAReviewStepOfTheOwnerGetsTheCommitItsRunBeforeRead(t *testing.T) {
 	t.Parallel()
 	t.Run("reviewer:owner", func(t *testing.T) {

@@ -34,7 +34,7 @@ type addressedRole struct {
 }
 
 // addressRoles is the one collection the daemon's role messages are addressed by (tellChecks,
-// tellGateMoved, mergeForward, sendToWorker for mergeForwardLanded and tellRole, awaitChildren):
+// tellGateMoved, mergeForward, sendToWorker for withdrawUnowed and holdStartedWorker, awaitChildren):
 // each recipient's claim where the sender named it (roleRecipient.claim), and otherwise the claim
 // of the worker on the recipient's role's step (record.WorkerClaim over the recipient issue's
 // phases rows, read in tx), in the order given and each token once, so a role named twice - the

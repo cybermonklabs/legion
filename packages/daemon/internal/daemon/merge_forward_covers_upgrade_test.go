@@ -40,7 +40,7 @@ import (
 // and LEGION-210's retro goes on, back to implementing.
 //
 // Its control is the boot that reads covers as required on a merge-forward row, which refuses the
-// queued ask the release before wrote with no covers (p6-way-back of dispatch://INFRA-4382).
+// queued ask the release before wrote with no covers.
 func TestAnUpgradeToTheMergeForwardCoversGoesOn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -152,13 +152,7 @@ func TestAnUpgradeToTheMergeForwardCoversGoesOn(t *testing.T) {
 
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 		Clock: time.Now, WorkerSilence: ownerBound}, quietLogger())
-	apply := func(id string, fact intake.Fact) {
-		t.Helper()
-		if result, err := intake.ApplyFact(ctx, pool, "api", id, fact, engine); err != nil || result.Refusal != nil {
-			t.Fatalf("apply %s = %+v, %v; want it taken", id, result.Refusal, err)
-		}
-	}
-	apply("implementer-ready", intake.ClaimReady{Issue: "LEGION-210", Role: claim.RoleImplementer, Launch: 1})
+	applyFact(t, pool, "api", "implementer-ready", intake.ClaimReady{Issue: "LEGION-210", Role: claim.RoleImplementer, Launch: 1}, engine)
 	var asks int
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = 'merge_forward' and payload->>'step' = 'ask'`).Scan(&asks); err != nil || asks != 0 {
 		t.Fatalf("after the ask reached launch 1 and that launch's ready, the outbox holds %d asks (%v), want none: the recorded ask reaches its agent once", asks, err)
@@ -172,9 +166,10 @@ func TestAnUpgradeToTheMergeForwardCoversGoesOn(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("read the open step of LEGION-208: %v", err)
 	}
-	apply("sign-off", intake.SignOff{Issue: "LEGION-208", By: mustClaimToken(t, "LEGION-208", claim.RoleArchitect), Generation: 1, Entry: entry})
-	apply("move-back", intake.BackwardMove{Issue: "LEGION-210", Requester: claim.RoleImplementer, To: phase.Implementing,
-		Reason: "the retro found a missing case"})
+	applyFact(t, pool, "api", "sign-off", intake.SignOff{Issue: "LEGION-208", By: mustClaimToken(t, "LEGION-208", claim.RoleArchitect), Generation: 1,
+		Entry: entry}, engine)
+	applyFact(t, pool, "api", "move-back", intake.BackwardMove{Issue: "LEGION-210", Requester: claim.RoleImplementer, To: phase.Implementing,
+		Reason: "the retro found a missing case"}, engine)
 	for key, want := range map[string]phase.Phase{"LEGION-208": phase.Retro, "LEGION-210": phase.Implementing} {
 		var at string
 		if err := pool.QueryRow(ctx, `select phase from issues where key = $1`, key).Scan(&at); err != nil || phase.Phase(at) != want {

@@ -224,14 +224,14 @@ func TestTheReleaseOfAPodAtStepArmsTheDeploymentRolesBackstop(t *testing.T) {
 // that step as a worker of its role would, and may wait on something no CI settlement reports, a
 // deploy say, so the backstop is what brings it back. On `implementer:owner tester` at step 1 the
 // released owner (record.OwnerClaim), matched by its token whatever run its claim served last,
-// gets the backstop, and the released implementer, which works no step there, gets none. P1's case
-// holds too: at the owner's own acceptance (`implementer acceptance:owner` at step 2) the release
-// arms the owner's backstop, and the released implementer gets none, since the general rule arms
-// the owner at every place of its own (workflow.BackstopTarget, record.Issue.OwnersPlace).
+// gets the backstop, and the released implementer, which works no step there, gets none. The
+// owner's acceptance holds too: at `implementer acceptance:owner` at step 2 the release arms the
+// owner's backstop, and the released implementer gets none, since the general rule arms the owner
+// at every place of its own (workflow.BackstopTarget, record.Issue.OwnersPlace).
 //
 // The control of the step is the release that armed the worker of the open phase alone, none at
 // the owner's place; the control of the acceptance is the release that armed the owner at a step
-// or a retro of its own and never at its acceptance, as at ed23d08a.
+// or a retro of its own and never at its acceptance.
 func TestTheReleaseOfAPodAtTheOwnersStepArmsTheOwnersBackstop(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

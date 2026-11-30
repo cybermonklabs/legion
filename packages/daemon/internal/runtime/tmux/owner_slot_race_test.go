@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -99,16 +98,13 @@ func TestAStepsWriteInARefreshsMintIsNotUndoneByTheRefresh(t *testing.T) {
 			}
 			var told error
 			var heldWhenTold string
-			var once sync.Once
 			g.hook = func() {
 				if !tc.starts {
 					return
 				}
-				once.Do(func() {
-					g.acting.Store(claim.RoleImplementer)
-					told = g.stepTold(ctx, t)
-					heldWhenTold = g.held(t)
-				})
+				g.acting.Store(claim.RoleImplementer)
+				told = g.stepTold(ctx, t)
+				heldWhenTold = g.held(t)
 			}
 			g.minting.Store(true)
 			g.refreshGitHubCredentials(ctx)

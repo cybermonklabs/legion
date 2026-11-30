@@ -124,6 +124,10 @@ var storedStepReturns = []stepRow{
 	{phase.Accepting, TriggerReviewRejected, allow, phase.Implementing},
 }
 
+// storedStepRows is stepRows and storedStepReturns, the step rows of a stored walk's table, built
+// once: the rows StoredTableOf reads at each place and failsIn reads for each trigger.
+var storedStepRows = slices.Concat(stepRows, storedStepReturns)
+
 // TableOf is the complete transition table of an issue whose task walks line: the phases of its
 // steps in the task's order, then retro and merging (plan.Line of a plan plan.Validate took). Rows,
 // not switch-case scheduling, define every phase change. Its rows, in this order: the gate's
@@ -204,7 +208,7 @@ func StoredTableOf(line []phase.Phase) []Row {
 		if fromPlace.Kind != record.PlaceStep {
 			continue
 		}
-		for _, step := range slices.Concat(stepRows, storedStepReturns) {
+		for _, step := range storedStepRows {
 			if step.from != from || step.to == "" {
 				continue
 			}

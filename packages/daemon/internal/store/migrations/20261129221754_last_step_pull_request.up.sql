@@ -27,12 +27,20 @@
 -- its own pass of the last step.
 --
 -- The release before names no such column: its writes of an issue leave them as they stand, and
--- its reads skip them. So this migration has no way back of its own: a rollback leaves the columns,
--- and the roll forward, which runs no migration twice, finds the value written before it. A value
--- whose run the release before started again, or whose task it replaced, names a run that is no
--- longer the current one, and is not read. A daemon left on the release before passes last steps
--- without writing the value, so every daemon of one database moves to this release, and back, in
--- one change (docs/kubernetes.md).
+-- its reads skip them. A value whose run the release before started again, or whose task it
+-- replaced, names a run that is no longer the current one, and is not read. A daemon left on the
+-- release before passes last steps without writing the value, so every daemon of one database
+-- moves to this release, and back, in one change (docs/kubernetes.md).
+--
+-- There is no down file. This directory keeps none, so the way back is the one transaction that
+-- closes this header, its last paragraph (migrations.WayBack), and it changes nothing: a rollback
+-- leaves the five columns, which the release before never names, and this migration's version
+-- row, so the roll forward, which runs no migration twice, does not run this file again and finds
+-- the value written before the rollback.
+--
+-- begin;
+-- -- Nothing to undo: the five columns and this migration's version row stay for the roll forward.
+-- commit;
 alter table issues add column last_step_pull_request boolean,
 	add column last_step_task text,
 	add column last_step_kind text,

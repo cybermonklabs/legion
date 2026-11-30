@@ -171,6 +171,28 @@ func (s *Postgres) Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, er
 	return issue, nil
 }
 
+// IssueStanding is Store.IssueStanding: one read of the issue's key, project, phase, status and
+// hold, by its key, as the record with no other field set. The hold is held_from alone, the column
+// whose null is no hold (scanIssue), so the hold it answers carries no reason.
+func (s *Postgres) IssueStanding(ctx context.Context, tx pgx.Tx, key string) (*Issue, error) {
+	var issue Issue
+	var phaseValue string
+	var heldFrom *string
+	err := tx.QueryRow(ctx, "select key, project, phase, status, held_from from issues where key = $1", key).
+		Scan(&issue.Key, &issue.Project, &phaseValue, &issue.Status, &heldFrom)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the standing of issue %s: %w", key, err)
+	}
+	issue.Phase = phase.Phase(phaseValue)
+	if heldFrom != nil {
+		issue.Hold = &Hold{From: phase.Phase(*heldFrom)}
+	}
+	return &issue, nil
+}
+
 func (s *Postgres) Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error) {
 	issues, err := queryIssues(ctx, tx, "select "+issueColumns+" from issues order by key")
 	if err != nil {
@@ -3482,16 +3504,26 @@ func (s *Postgres) ControllerNoticesPending(ctx context.Context, tx pgx.Tx, proj
 	return pending, nil
 }
 
+// ownerStepOfRun is the predicate of an owner-step notice row of an issue for the run a NoticeStep
+// names, over ownerStepOfRunArgs, which OwnerStepPending reads and DropOwnerSteps deletes.
+const ownerStepOfRun = `kind = $1 and issue = $2 and payload->>'kind' = $3
+	and payload->'ownerStep'->>'task' = $4 and payload->'ownerStep'->>'kind' = $5
+	and (payload->'ownerStep'->>'place')::int = $6 and (payload->'ownerStep'->>'starts')::bigint = $7`
+
+// ownerStepOfRunArgs is the arguments of ownerStepOfRun for issue's owner-step of the run step
+// names.
+func ownerStepOfRunArgs(issue string, step NoticeStep) []any {
+	return []any{string(OutboxKindNotice), issue, string(OwnerStepNotice), step.Task, step.Kind, step.Place, step.Starts}
+}
+
 // OwnerStepPending reads whether issue's outbox still holds an unpublished owner-step of the run
 // step names. A published row is finished and deleted, so any such row is one still to publish. An
 // owner-step of another run of the place, or of another place, is not that telling: the executor
 // finishes it undelivered when it runs (the daemon's ownerStepRuns).
 func (s *Postgres) OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (bool, error) {
 	var pending bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3
-		and payload->'ownerStep'->>'task' = $4 and payload->'ownerStep'->>'kind' = $5
-		and (payload->'ownerStep'->>'place')::int = $6 and (payload->'ownerStep'->>'starts')::bigint = $7)`,
-		string(OutboxKindNotice), issue, string(OwnerStepNotice), step.Task, step.Kind, step.Place, step.Starts).Scan(&pending); err != nil {
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where `+ownerStepOfRun+`)`,
+		ownerStepOfRunArgs(issue, step)...).Scan(&pending); err != nil {
 		return false, fmt.Errorf("read whether %s has an owner-step of %s/%s/%d run %d pending: %w", issue, step.Task, step.Kind, step.Place, step.Starts, err)
 	}
 	return pending, nil
@@ -3499,25 +3531,19 @@ func (s *Postgres) OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string
 
 // SlotWritePending reads whether the outbox still holds a supervise slot_credential row of token
 // with an id below before: a finished row is deleted, so any such row is a write still to run.
+// Every such row is queued under the issue token names (OwnerSlotWriteBack, whose claim is that
+// issue's OwnerClaim), so the read is narrowed to that issue's rows, which the outbox's issue index
+// serves; a token that names no issue has no row.
 func (s *Postgres) SlotWritePending(ctx context.Context, tx pgx.Tx, token claim.Token, before int64) (bool, error) {
-	var pending bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where kind = $1 and id < $2
-		and payload->>'op' = 'slot_credential' and payload->>'claim' = $3)`,
-		string(OutboxKindSupervise), before, string(token)).Scan(&pending); err != nil {
-		return false, fmt.Errorf("read whether %s's slot has a write pending before row %d: %w", token, before, err)
+	issue, ok := token.IssueKey()
+	if !ok {
+		return false, nil
 	}
-	return pending, nil
-}
-
-// MergeForwardAskPending reads whether issue's outbox still holds a merge-forward ask of head to
-// token: a delivered or finished row is deleted, so any such row is an ask still to tell, waiting
-// for its claim's session or its slot's App, or retrying.
-func (s *Postgres) MergeForwardAskPending(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, head string) (bool, error) {
 	var pending bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where kind = $1 and issue = $2
-		and payload->>'step' = $3 and payload->>'claim' = $4 and payload->>'head' = $5)`,
-		string(OutboxKindMergeForward), issue, string(MergeForwardAsk), string(token), head).Scan(&pending); err != nil {
-		return false, fmt.Errorf("read whether %s has a merge-forward ask of %s to %s pending: %w", issue, head, token, err)
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where kind = $1 and issue = $2 and id < $3
+		and payload->>'op' = 'slot_credential' and payload->>'claim' = $4)`,
+		string(OutboxKindSupervise), issue, before, string(token)).Scan(&pending); err != nil {
+		return false, fmt.Errorf("read whether %s's slot has a write pending before row %d: %w", token, before, err)
 	}
 	return pending, nil
 }
@@ -3549,10 +3575,7 @@ func (s *Postgres) MarkMergeForwardTold(ctx context.Context, tx pgx.Tx, issue, h
 // the owner's waited for tells that step again with the head it goes on at (workflow's
 // tellWaitingStepAgain), so the owner is told once.
 func (s *Postgres) DropOwnerSteps(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) error {
-	if _, err := tx.Exec(ctx, `delete from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3
-		and payload->'ownerStep'->>'task' = $4 and payload->'ownerStep'->>'kind' = $5
-		and (payload->'ownerStep'->>'place')::int = $6 and (payload->'ownerStep'->>'starts')::bigint = $7 and lease_token = ''`,
-		string(OutboxKindNotice), issue, string(OwnerStepNotice), step.Task, step.Kind, step.Place, step.Starts); err != nil {
+	if _, err := tx.Exec(ctx, `delete from outbox where `+ownerStepOfRun+` and lease_token = ''`, ownerStepOfRunArgs(issue, step)...); err != nil {
 		return fmt.Errorf("drop the queued owner-steps of %s's %s/%s/%d run %d: %w", issue, step.Task, step.Kind, step.Place, step.Starts, err)
 	}
 	return nil
@@ -3821,12 +3844,15 @@ func (s *Postgres) RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchPro
 }
 
 // QueuedMergeForwardAsk is Store.QueuedMergeForwardAsk: a delivered or ended row has left the
-// outbox, so any merge-forward row of the ask's step, role and head still there is queued.
-func (s *Postgres) QueuedMergeForwardAsk(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, head string) (bool, error) {
+// outbox, so any merge-forward row of the ask's step and head still there to the claim, or with no
+// claim named to the role, is queued. The claim and the role are one term, as in
+// ControllerNoticePending: an empty claim leaves the claim out, and an empty role then the role.
+func (s *Postgres) QueuedMergeForwardAsk(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, token claim.Token, head string) (bool, error) {
 	var queued bool
 	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2
-		and payload->>'step' = $3 and payload->>'role' = $4 and payload->>'head' = $5)`,
-		string(OutboxKindMergeForward), issue, string(MergeForwardAsk), string(role), head).Scan(&queued); err != nil {
+		and payload->>'step' = $3 and payload->>'head' = $4
+		and (($6 = '' and ($5 = '' or payload->>'role' = $5)) or ($6 <> '' and payload->>'claim' = $6)))`,
+		string(OutboxKindMergeForward), issue, string(MergeForwardAsk), head, string(role), string(token)).Scan(&queued); err != nil {
 		return false, fmt.Errorf("read the queued merge-forward asks of %s: %w", issue, err)
 	}
 	return queued, nil

@@ -118,7 +118,7 @@ type treeSnapshot struct {
 }
 
 // recomposedCatchUp is what the delivery's own read states of a catch-up in place of what the row
-// was written with: the record half (workflow.TreeCatchUp), the notice's reason, and Decided.
+// was written with: the record half and the notice's reason (workflow.CatchUpOf), and Decided.
 type recomposedCatchUp struct {
 	tree    record.CatchUpTree
 	reason  string
@@ -131,16 +131,16 @@ type recomposedCatchUp struct {
 // row deleted under its lease is errNoticeRowGone, a changes request the person's approval
 // followed is changesSuperseded, and a notice it cannot route is errNoticeUnroutable.
 // For a catch-up (payload.CatchUp) the same transaction composes again what the architect of
-// row's issue owns (workflow.TreeCatchUp, a pure read, for the issue the row is queued on, as
+// row's issue owns (workflow.CatchUpOf, a pure read, for the issue the row is queued on, as
 // workflow.QueueCatchUp composed it: a root's whole tree, a child's own issue and every issue
 // under it, so a child's architect is never told the whole tree), and what the architect is told
 // is the record at this read, the one the owner walk and the fence see, rather than at the moment
 // the row was queued: a gate registered between the two reached the architect at its old version
 // (dispatch://INFRA-2819). A child's catch-up claims no kept decision, so it carries no Kept and
 // Decided stays empty. The reason it composes keeps the sentence of what the architect's last
-// process ended that the row was queued with (record.CatchUp.Relaunch,
-// workflow.CatchUpReason): that sentence is of what ended before the launch, which this read does
-// not restate. It writes Decided again from the decisions the row claimed (Kept), each asked of the
+// process ended that the row was queued with (record.CatchUp.Relaunch), which workflow.CatchUpOf
+// puts in front of it: that sentence is of what ended before the launch, which this read does not
+// restate. It writes Decided again from the decisions the row claimed (Kept), each asked of the
 // gates this read holds (workflow.ReadKeptGates, workflow.KeptDecisionsTask), so a kept decision
 // that stopped being the person's word while the row waited (workflow.SupersedingApproval) drops
 // from the text. It deletes nothing: the row's queueing claimed those decisions, and its settling
@@ -165,16 +165,11 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		if payload.CatchUp == nil {
 			return nil
 		}
-		state, reason, err := workflow.TreeCatchUp(ctx, tx, r.records, r.gatedSteps, issue)
+		state, reason, err := workflow.CatchUpOf(ctx, tx, r.records, r.gatedSteps, issue, payload.CatchUp.Launch, payload.CatchUp.Relaunch)
 		if err != nil {
 			return err
 		}
-		untold, err := workflow.UntoldMergeForwardClause(ctx, tx, r.records, issue, payload.CatchUp.Launch)
-		if err != nil {
-			return err
-		}
-		recomposed = &recomposedCatchUp{tree: state, reason: workflow.CatchUpReason(payload.CatchUp.Relaunch, reason+untold),
-			decided: payload.CatchUp.Decided}
+		recomposed = &recomposedCatchUp{tree: state, reason: reason, decided: payload.CatchUp.Decided}
 		if kept := payload.CatchUp.Kept; kept != nil {
 			gates, err := workflow.ReadKeptGates(ctx, tx, r.records, tree.root.Key, *kept)
 			if err != nil {

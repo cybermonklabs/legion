@@ -383,7 +383,8 @@ func TestAPendingBasisOfAStepTheDeploymentDoesNotGateTakesNoEvent(t *testing.T) 
 
 // The daemon's own move of the ancestor into merging accepts it, which ends every step waiting on
 // its request as R1's first condition ends it. No registration on an ancestor in retro records a
-// basis (acceptedBasis), so the step's wait is written as it stands.
+// basis (acceptedBasis), so the step's wait is written as it stands. The ancestor has its pull
+// request, so the end of its retro moves it into merging (retroDecision).
 func TestTheAncestorsMoveIntoMergingEndsAPendingBasis(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -395,6 +396,7 @@ func TestTheAncestorsMoveIntoMergingEndsAPendingBasis(t *testing.T) {
 		HandedOver: true, LastDispatchSeq: 1})
 	seedTreeLifecycle(t, pool, basisAncestor)
 	seedPhase(t, pool, record.PhaseRow{Issue: basisAncestor, Role: claim.RoleImplementer, Claim: "claim"})
+	putPullRequest(t, pool, basisAncestor, record.PullRequestOpen)
 	waiting := pendingBasis()
 	waiting.RegisteredAt = basisEngineNow
 	seedGate(t, pool, record.PendOnBasis(record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 4}, *waiting, "ask-100"))

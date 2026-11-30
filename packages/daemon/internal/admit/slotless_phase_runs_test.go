@@ -116,10 +116,14 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 	seedSlotted(t, pool, "LEGION-110", "B")
 
 	// The issue the architect accepts. Its design gate stands open, so the READY its merger
-	// builds is held by nobody.
+	// builds is held by nobody. Its pull request is open, as the default steps' implementer's step
+	// opened it, so the retro the sign-off starts ends in merging: the end of a retro moves by
+	// whether the issue had a pull request when its task's last step passed (workflow's
+	// retroDecision), and one with none is done with no merge.
 	const accepted = "LEGION-200"
 	slotlessRoot(t, pool, accepted, phase.Accepting, "needs_review", "C")
 	seedGate(t, pool, record.DesignGate{Issue: accepted, ArtifactID: "spec-200", LatestVersion: 1, ApprovedVersion: new(1)})
+	seedPullRequest(t, pool, accepted, 200, record.PullRequestOpen)
 	// An issue at work that holds no row, whose start waits for one throughout.
 	const atWork = "LEGION-300"
 	slotlessRoot(t, pool, atWork, phase.Implementing, "in_progress", "D")

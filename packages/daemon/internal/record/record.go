@@ -354,11 +354,12 @@ type Issue struct {
 	// PlaceRole is the role of the claim that works the place where the issue's one task stands,
 	// running or stopped (plan_tasks.running_kind step or retro): the architect where the agent
 	// there is the owner of the task (a step of the key owner, or the retro of a task whose last step
-	// of the type implementation is the owner's), the step's role at any other step, and the
-	// implementer at any other retro: the claim's role of PlaceWorker (Worker.ClaimRole); "" with
-	// no plan rows, at the merge, and while no place runs. It is read with the issue from its plan
-	// rows, and only read: PutIssue writes nothing of it, and workflow's moveTask sets it on the
-	// issue it moves (Walk.PlaceRole, the same rule).
+	// of the type implementation is the owner's or that has no such step), the step's role at any
+	// other step, and at any other retro the role of the task's last step of the type
+	// implementation, a role of Legion's, of the deployment or of the plan: the claim's role of
+	// PlaceWorker (Worker.ClaimRole); "" with no plan rows, at the merge, and while no place runs.
+	// It is read with the issue from its plan rows, and only read: PutIssue writes nothing of it,
+	// and workflow's moveTask sets it on the issue it moves (Walk.PlaceRole, the same rule).
 	PlaceRole claim.Role
 	// ClaimLeft is why the newest claim release that judged the issue's Dispatch holder left that
 	// holder's claim (ClaimRelease, which the outbox's releaseClaim runs), nil for none: a release
@@ -914,18 +915,20 @@ func (i Issue) OwnersRowRole() claim.Role {
 // entry on, and the claim the message reaches where that is not the row's to name. At a place the
 // owner works the role is OwnersRowRole, the step's own role, and not RoleAt's architect, whose own
 // row counts the architect's own starts, and the claim is the owner's (OwnerClaim): the owner does
-// that step, since its owner-step is the owner's. The row can name the architect above, which the
-// start writes there while the issue's own architect holds no role (the workflow's ownerAgent), and
-// a message to the row's claim would reach an architect that does not do the step. So the owner at
-// its own step is that step's worker, and each message to that worker reaches it (the workflow's
+// that step, since its owner-step is the owner's. The row can name an architect above, which a
+// release before wrote there for a run it started under that architect while the issue's own
+// architect held no role (workflow's ownersAcceptanceRepair), and a message to the row's claim
+// would reach an architect that does not do the step. So the owner at its own step is that step's
+// worker, and each message to that worker reaches it (the workflow's
 // mergeForward, mergeForwardLanded and tellGateMoved). Everywhere
 // else the role is RoleAt(p) and the claim "", for the role's phases row to name (WorkerClaim).
 // err is OwnerClaim's, for an issue whose key makes no claim token.
 func (i Issue) StepWorker(p phase.Phase) (claim.Role, claim.Token, error) {
 	if role := i.OwnersRowRole(); role != "" && p == i.Phase {
-		return StepRecipient(i, role, true)
+		token, err := StepRecipient(i, true)
+		return role, token, err
 	}
-	return StepRecipient(i, i.RoleAt(p), false)
+	return i.RoleAt(p), "", nil
 }
 
 // MergeForwardWorker is the worker a hold or a landed of a merge forward (step) goes to where
@@ -1032,8 +1035,7 @@ func OwnersMergeForward(issue Issue, pr *PullRequest) bool {
 	if !issue.ActiveInWorkflow() || pr == nil || !pr.MergeForwardOpen() {
 		return false
 	}
-	owner, err := OwnerClaim(issue)
-	return err == nil && pr.MergeForward.Agent == owner
+	return IsOwnerClaim(issue, pr.MergeForward.Agent)
 }
 
 // OwnerSlotWriteBack is the supervise slot_credential that writes the slot of the owner of issue's
@@ -2830,6 +2832,12 @@ type Store interface {
 	// reads whether it published what it named before deciding to forget it or hand it over.
 	Processed(ctx context.Context, tx pgx.Tx, source, eventID string) (bool, error)
 	Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error)
+	// IssueStanding is the record of the issue key names with the fields alone that whether a merge
+	// forward asked of its owner is open reads of the issue (OwnersMergeForward: its key and project
+	// for OwnerClaim, its phase, status and hold for Issue.ActiveInWorkflow), nil for no record: the
+	// read before a write of the issue replaces the record (workflow's issueWritten). Its record is
+	// never one to write back (Postgres.IssueStanding).
+	IssueStanding(ctx context.Context, tx pgx.Tx, key string) (*Issue, error)
 	Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error)
 	// LiveIssues is every record of project that is not finished, by key: each not in phase done,
 	// each set back to todo, and each done one that still holds a slot. It is what admission and
@@ -2852,11 +2860,13 @@ type Store interface {
 	// waiting line may hold under a live root on a chain key is on (Waiting), whose Ancestry an
 	// event of key reads again.
 	QueuedRootsUnder(ctx context.Context, tx pgx.Tx, key string) ([]Issue, error)
-	// QueuedMergeForwardAsk says whether the outbox still holds a merge-forward ask of head to role
-	// on issue (MergeForwardMessage, MergeForwardAsk): a row whose end has not landed, which the
-	// ready of a launch leaves the ask to, since that end tells a later launch the row did not
-	// reach (workflow's MergeForwardAskEnded).
-	QueuedMergeForwardAsk(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, head string) (bool, error)
+	// QueuedMergeForwardAsk says whether the outbox still holds a merge-forward ask of head on issue
+	// (MergeForwardMessage, MergeForwardAsk) to the claim token, or, where token is "", to role: a
+	// row whose end has not landed, which the ready of a launch leaves the ask to, since that end
+	// tells a later launch the row did not reach (workflow's MergeForwardAskEnded), and an ask of the
+	// owner, so an ask told again is never queued behind the one it repeats (workflow's
+	// askOwnerAgain, untoldMergeForward; Postgres.QueuedMergeForwardAsk).
+	QueuedMergeForwardAsk(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, token claim.Token, head string) (bool, error)
 	// SlottedIssues is the record of each issue of project that holds an admission slot, in slot
 	// order, in one read: another project's slot in the shared table, and every issue holding no
 	// slot, are left out of the read rather than of the caller's loop.
@@ -3377,10 +3387,6 @@ type Store interface {
 	// mergeForwardWriteBack): the write of an owner's slot back to its own App, which a later notice
 	// to that claim waits for (the daemon's deliverNotice; Postgres.SlotWritePending).
 	SlotWritePending(ctx context.Context, tx pgx.Tx, token claim.Token, before int64) (bool, error)
-	// MergeForwardAskPending says whether the outbox still holds a merge-forward ask of issue's
-	// head head to the claim token, so an ask told again is never queued behind the one it repeats
-	// (workflow's askOwnerAgain; Postgres.MergeForwardAskPending).
-	MergeForwardAskPending(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, head string) (bool, error)
 	// MarkMergeForwardTold records told, whom a merge-forward ask of issue's head head to agent
 	// reached (OwnerTold), on the merge forward the record holds (MergeForward.Told), while the
 	// record's ask is still of that head and agent and has not landed (Postgres.MarkMergeForwardTold).
@@ -4138,7 +4144,7 @@ func ArchitectOfTreeIn(architect claim.Token, issue Issue, members []Issue) (boo
 // architectOfTree is the rule of ArchitectOfTree, with members the records of issue's tree, read
 // only where the architect is not the tree root's.
 func architectOfTree(architect claim.Token, issue Issue, members func() ([]Issue, error)) (bool, error) {
-	if _, agent, ok := architect.Cut(); !ok || agent != claim.Agent(claim.RoleArchitect) {
+	if !architect.IsArchitect() {
 		return false, nil
 	}
 	project, err := claim.ProjectToken(issue.Project)
@@ -4187,7 +4193,7 @@ const (
 // walk stays in that tree. The route judges it on its own read and the fact again under the lock,
 // so the two never judge different rules.
 func ArchitectAbove(ctx context.Context, store Store, tx pgx.Tx, architect claim.Token, issue Issue) (bool, error) {
-	if _, agent, ok := architect.Cut(); !ok || agent != claim.Agent(claim.RoleArchitect) {
+	if !architect.IsArchitect() {
 		return false, nil
 	}
 	project, err := claim.ProjectToken(issue.Project)

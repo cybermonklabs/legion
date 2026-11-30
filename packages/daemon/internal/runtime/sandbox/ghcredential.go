@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // gitHubRefreshInterval is how often refreshGitHubCredentials walks the pod store unless the
@@ -408,10 +409,12 @@ func (r *Runtime) namesApp(ctx context.Context, issue string, role claim.Role) (
 // answered func unmarks once, however often it is called.
 func (r *Runtime) markSlotLaunch(ctx context.Context, key slotKey) (func(), error) {
 	r.launchedMu.Lock()
-	if r.launching[key] == 0 {
-		r.launchEnded[key] = make(chan struct{})
+	in := r.launching[key]
+	if in == nil {
+		in = &slotLaunches{ended: make(chan struct{})}
+		r.launching[key] = in
 	}
-	r.launching[key]++
+	in.count++
 	updating := r.updating[key]
 	r.launchedMu.Unlock()
 	var once sync.Once
@@ -419,10 +422,9 @@ func (r *Runtime) markSlotLaunch(ctx context.Context, key slotKey) (func(), erro
 		once.Do(func() {
 			r.launchedMu.Lock()
 			defer r.launchedMu.Unlock()
-			if r.launching[key]--; r.launching[key] <= 0 {
+			if in.count--; in.count <= 0 {
 				delete(r.launching, key)
-				close(r.launchEnded[key])
-				delete(r.launchEnded, key)
+				close(in.ended)
 			}
 		})
 	}
@@ -437,12 +439,23 @@ func (r *Runtime) markSlotLaunch(ctx context.Context, key slotKey) (func(), erro
 	return unmark, nil
 }
 
+// slotLaunches is the launches in flight in one slot (markSlotLaunch): their count, and the channel
+// the last of them closes when its start ends (slotLaunchEnd). A slot holds one only while a launch
+// is in flight in it.
+type slotLaunches struct {
+	count int
+	ended chan struct{}
+}
+
 // slotLaunchEnd is the channel the launches in flight in key's slot close when the last of them
 // ends (markSlotLaunch), and nil where no launch is in flight in it.
 func (r *Runtime) slotLaunchEnd(key slotKey) <-chan struct{} {
 	r.launchedMu.Lock()
 	defer r.launchedMu.Unlock()
-	return r.launchEnded[key]
+	if in := r.launching[key]; in != nil {
+		return in.ended
+	}
+	return nil
 }
 
 // refreshUpdate makes update, the refresher's write of key's slot, unless a launch into the slot
@@ -453,7 +466,7 @@ func (r *Runtime) slotLaunchEnd(key slotKey) <-chan struct{} {
 // in the Secret already writes nothing that a resourceVersion could refuse a refresh's write over.
 func (r *Runtime) refreshUpdate(key slotKey, update func() error) error {
 	r.launchedMu.Lock()
-	if r.launching[key] > 0 {
+	if r.launching[key] != nil {
 		r.launchedMu.Unlock()
 		return errSlotLaunching
 	}
@@ -806,13 +819,39 @@ func (r *Runtime) slotHolders(ctx context.Context) (map[slotKey]slotHolder, erro
 	}
 	held := make(map[slotKey]slotHolder, len(claims))
 	for _, c := range claims {
-		// A claim the store holds no role for (a row written before claims recorded one) names no
-		// slot's App, so its slot keeps its own.
-		if slot, ok := c.Token.Slot(); ok && c.Role != "" {
-			held[slotKey{sandbox: SandboxName(c.Token), slot: slot}] = slotHolder{token: c.Token, role: c.Role, generation: c.Generation}
+		if key, h, ok := slotHeld(c); ok {
+			held[key] = h
 		}
 	}
 	return held, nil
+}
+
+// slotHolderOf is slotHolders for the slot of token alone: the entry token's stored claim makes
+// there, read by itself (Store.ReadClaim), a retired claim as well, and no entry where the store
+// holds no claim of token or one that names no slot's App (slotHeld). No other claim's entry is
+// under that key: the claims that share token's Sandbox are its issue's (SandboxName), and of
+// those only token's ends in its agent.
+func (r *Runtime) slotHolderOf(ctx context.Context, token claim.Token) (map[slotKey]slotHolder, error) {
+	c, found, err := r.store.ReadClaim(ctx, token)
+	if err != nil || !found {
+		return nil, err
+	}
+	key, h, ok := slotHeld(c)
+	if !ok {
+		return nil, nil
+	}
+	return map[slotKey]slotHolder{key: h}, nil
+}
+
+// slotHeld is the slot the stored claim c runs in and what it holds there, and false for a claim
+// that names no slot's App: one whose token names no slot, and one the store holds no role for (a
+// row written before claims recorded one), whose slot keeps its own.
+func slotHeld(c supervise.Claim) (slotKey, slotHolder, bool) {
+	slot, ok := c.Token.Slot()
+	if !ok || c.Role == "" {
+		return slotKey{}, slotHolder{}, false
+	}
+	return slotKey{sandbox: SandboxName(c.Token), slot: slot}, slotHolder{token: c.Token, role: c.Role, generation: c.Generation}, true
 }
 
 // slotAppRole is the role whose App slot of the pod of sandbox holds: runtime.SlotRole of the

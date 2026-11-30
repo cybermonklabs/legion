@@ -443,7 +443,7 @@ func (r *stepWaitRig) nextRunNames(t *testing.T, commit string) {
 // the merge (on `implementer reviewer:owner` the fresh implementer did); a sign_off with `commit` Y
 // records Y. A move or sign_off after the landing that names no commit, from a claim on the
 // contract that added `commit`, answers 409 OWNER_COMMIT_REQUIRED, one that names X 409
-// HANDOFF_HEAD_MERGED_FORWARD, each changing nothing; one from an older claim is taken as on main,
+// HANDOFF_HEAD_MERGED_FORWARD, each changing nothing; one from an older claim is taken,
 // recording the pull request's head. A report at X arriving after the landing, the acceptance's
 // pass among them, answers HANDOFF_HEAD_MERGED_FORWARD, with a message that names Y. An ask that
 // ends with the pull request closed unmerged tells the step once, naming X, where it goes on. The
@@ -453,8 +453,7 @@ func (r *stepWaitRig) nextRunNames(t *testing.T, commit string) {
 // On a run with no plan rows the default `acceptance:owner` is told once more at the landing of a
 // merge forward asked of the implementer.
 //
-// The controls are the check's mutations (dispatch://INFRA-4382, verification `p6-merge-forward`,
-// 6 to 18 and 21), each of which fails the row it names.
+// The controls are the check's mutations, each of which fails the row it names.
 func TestAnOwnersStepToldBeforeAMergeForwardWaitsForIt(t *testing.T) {
 	t.Parallel()
 	review := []string{"implementer:owner", "reviewer:owner"}
@@ -625,7 +624,7 @@ func TestAnOwnersStepToldBeforeAMergeForwardWaitsForIt(t *testing.T) {
 		r.changedNothing(t, entry, "the sign_off naming no commit from a claim on the contract")
 		return r
 	}
-	t.Run("the default steps: an older claim's sign_off naming no commit is taken as on main", func(t *testing.T) {
+	t.Run("the default steps: an older claim's sign_off naming no commit is taken", func(t *testing.T) {
 		t.Parallel()
 		r := landedOnTheDefaultSteps(t)
 		wasTaken(t, r.signsOff(t, "sign-off-of-an-older-claim", "", false), "the sign_off naming no commit from a claim below the contract")

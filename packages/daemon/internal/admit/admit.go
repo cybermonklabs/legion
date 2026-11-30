@@ -2897,8 +2897,13 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				// work ever stopped, so there is nothing to start again. What its phase needs
 				// next, a first phase at admitted among it, the line offers from the record this
 				// promotion leaves, the mark cleared, which is why this round is read again below
-				// (record.Waiting).
-				a.logOnCommit(ctx, "admission ends the wait of an issue whose wait ended", "issue", issue.Key, "phase", issue.Phase, "slot", takes)
+				// (record.Waiting). Its line says what the promotion wrote: the row given back, as
+				// the release before says it, or the wait's end alone where the phase keeps none.
+				if takes {
+					a.logOnCommit(ctx, "admission gives a slot back to an issue whose wait ended", "issue", issue.Key, "phase", issue.Phase)
+				} else {
+					a.logOnCommit(ctx, "admission ends the wait of an issue whose next phase keeps no slot", "issue", issue.Key, "phase", issue.Phase)
+				}
 				resumed = true
 			case record.LineAnswered:
 				awaiting := issue.Awaiting
@@ -3056,8 +3061,28 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 
 // reread takes this pass's shared reads again, after the pass has itself written something that
 // makes them stale: the project's live records, the slots, and the facts the line, the release
-// and the repair passes are all judged from.
+// and the repair passes are all judged from (readProject), with the one of them only a reader
+// holding the project's settings can read, the phase each issue whose promotion starts its first
+// step starts in (record.LineFacts.FirstPhases, over the project's default steps and the
+// experiment group each issue was drawn into). Every pass reads through reread, so the grant, its
+// count and the stall measure's free-slot term judge each entry by one fact (slotFor).
 func (a *Admission) reread(ctx context.Context, tx pgx.Tx) ([]record.Issue, []record.Slot, record.LineFacts, error) {
+	issues, slots, facts, err := a.readProject(ctx, tx)
+	if err != nil {
+		return nil, nil, record.LineFacts{}, err
+	}
+	if facts.FirstPhases, err = record.ReadFirstPhases(ctx, tx, a.store, issues, facts.Gates, a.engine.DefaultSteps(), workflow.TakesNoPlan); err != nil {
+		return nil, nil, record.LineFacts{}, fmt.Errorf("read the phase the first step of each issue starts in: %w", err)
+	}
+	return issues, slots, facts, nil
+}
+
+// readProject is the project's live records, the slots, and the project's line facts
+// (record.ReadLineFacts) with no FirstPhases: the reads of a reader that builds no line and grants
+// no slot, the only readers of FirstPhases (record.Waiting, slotFor), so it reads none of the
+// plans FirstPhases is judged from. The gate of entry work (OwesEntryWork) and the arms the state
+// route serves (ArchitectStallArms) read it; every pass reads reread.
+func (a *Admission) readProject(ctx context.Context, tx pgx.Tx) ([]record.Issue, []record.Slot, record.LineFacts, error) {
 	issues, err := a.store.LiveIssues(ctx, tx, a.project)
 	if err != nil {
 		return nil, nil, record.LineFacts{}, fmt.Errorf("list admission issues: %w", err)
@@ -3066,25 +3091,8 @@ func (a *Admission) reread(ctx context.Context, tx pgx.Tx) ([]record.Issue, []re
 	if err != nil {
 		return nil, nil, record.LineFacts{}, fmt.Errorf("list admission slots: %w", err)
 	}
-	facts, err := a.lineFacts(ctx, tx, issues)
-	return issues, slots, facts, err
-}
-
-// lineFacts is the facts every line admission grants a slot from is judged on: the project's
-// (record.ReadLineFacts) and the one of them only a reader holding the project's settings can
-// read, the phase each issue whose promotion starts its first step starts in
-// (record.LineFacts.FirstPhases, over the project's default steps and the experiment group each
-// issue was drawn into). Every pass reads through reread, so the grant, its count and the stall
-// measure's free-slot term judge each entry by one fact (slotFor).
-func (a *Admission) lineFacts(ctx context.Context, tx pgx.Tx, issues []record.Issue) (record.LineFacts, error) {
 	facts, err := record.ReadLineFacts(ctx, tx, a.store, a.project, issues, a.engine.GatedSteps())
-	if err != nil {
-		return record.LineFacts{}, err
-	}
-	if facts.FirstPhases, err = record.ReadFirstPhases(ctx, tx, a.store, issues, facts.Gates, a.engine.DefaultSteps(), workflow.TakesNoPlan); err != nil {
-		return record.LineFacts{}, fmt.Errorf("read the phase the first step of each issue starts in: %w", err)
-	}
-	return facts, nil
+	return issues, slots, facts, err
 }
 
 // slotFor says whether promoting this candidate must take one of the cap's slots for it: it
@@ -3981,7 +3989,8 @@ const (
 )
 
 // OwesEntryWork is whether the entry sweep's own pass would do anything for the project, read as
-// every admission pass reads the project (reread) and answered by the two selections that pass
+// every admission pass reads the project but its first phases, which only the line reads
+// (readProject), and answered by the two selections that pass
 // itself acts on: a role owed the work of the entry its phases row names (owedEntryRoles), and an
 // arm of the stall reading that holds for a root architect the selection holds (readSlotHolders
 // names the three kinds of root it holds), that no mark has told the controller yet, while a
@@ -4016,7 +4025,7 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 	if err != nil || paused {
 		return false, err
 	}
-	issues, slots, facts, err := a.reread(ctx, tx)
+	issues, slots, facts, err := a.readProject(ctx, tx)
 	if err != nil {
 		return false, err
 	}

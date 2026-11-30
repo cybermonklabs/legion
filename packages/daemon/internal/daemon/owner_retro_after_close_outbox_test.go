@@ -108,17 +108,7 @@ func (r *retroOutboxRig) rowsSince(issue, kind string, mark int64) []record.Outb
 // ownerStepsOf is every owner-step of issue the outbox holds, oldest first.
 func (r *retroOutboxRig) ownerStepsOf(issue string) []record.Notice {
 	r.t.Helper()
-	var got []record.Notice
-	for _, row := range r.rowsSince(issue, string(record.OutboxKindNotice), 0) {
-		var notice record.Notice
-		if err := json.Unmarshal(row.Payload, &notice); err != nil {
-			r.t.Fatalf("decode notice row %d of %s: %v", row.ID, issue, err)
-		}
-		if notice.Kind == record.OwnerStepNotice {
-			got = append(got, notice)
-		}
-	}
-	return got
+	return noticesOfKind(r.t, r.pool, issue, record.OwnerStepNotice)
 }
 
 // ready applies the ready of the launch of token's claim on issue, as the supervisor applies the
@@ -194,11 +184,10 @@ var retroOwnerCases = []struct {
 // id, its place and its run's count of starts, from which the owner's rated complete_step is taken
 // on the done issue.
 //
-// The controls: claimFailed as at ed23d08a, which returns for an architect's claim of an issue out
-// of the workflow (nothing starts the owner and nobody is told); a restart through
-// childArchitectStart, as restartFailedOwner at ed23d08a (the outbox finishes that start without
-// launching the claim); and a start of the kept owner that carries a task, as version 42 of the
-// plan had it (the owner gets a start-task delivery beside its owner-step).
+// The controls: claimFailed returning for an architect's claim of an issue out of the workflow
+// (nothing starts the owner and nobody is told); restartFailedOwner restarting through
+// childArchitectStart (the outbox finishes that start without launching the claim); and a start of
+// the kept owner that carries a task (the owner gets a start-task delivery beside its owner-step).
 func TestAFailedOwnerAtItsRetroAfterACloseIsStartedAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range retroOwnerCases {
@@ -283,10 +272,10 @@ func TestAFailedOwnerAtItsRetroAfterACloseIsStartedAgain(t *testing.T) {
 // its start, of y's claim with the retro's task, gives y that task, and x, the other agent of the
 // role, receives nothing.
 //
-// The controls: retroHolds as at bdc1d864, which builds the claim from the start's role alone (the
-// y row fails: the start of y's retro finishes without acting); and a start of the owner's retro
-// that carries openRetroAfterClose's worker task, as at bdc1d864 (the owner rows fail: the owner
-// gets a start-task delivery naming handoff_complete).
+// The controls: retroHolds building the claim from the start's role alone (the y row fails: the
+// start of y's retro finishes without acting); and a start of the owner's retro that carries
+// openRetroAfterClose's worker task (the owner rows fail: the owner gets a start-task delivery
+// naming handoff_complete).
 func TestTheRetroAfterACloseReachesTheAgentItsRunRecords(t *testing.T) {
 	t.Parallel()
 	for _, tc := range retroOwnerCases {

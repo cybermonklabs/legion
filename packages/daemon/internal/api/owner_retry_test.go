@@ -27,7 +27,7 @@ import (
 // failedOwner is the harness with the operator's server applying facts to the daemon's own
 // workflow engine, and LEGION-208's architect, the owner of its task, failed: the runtime refused
 // every launch of it. at seeds the issue the claim owns.
-func failedOwner(t *testing.T, at func(h *harness)) *harness {
+func failedOwner(t *testing.T, at func(t *testing.T, h *harness)) *harness {
 	t.Helper()
 	h := newHarness(t)
 	records := record.NewStore()
@@ -46,7 +46,7 @@ func failedOwner(t *testing.T, at func(h *harness)) *harness {
 	if got := h.stored(architectToken).State; got != supervise.StateFailed {
 		t.Fatalf("the owner is %s, want failed", got)
 	}
-	at(h)
+	at(t, h)
 	return h
 }
 
@@ -111,27 +111,27 @@ const retryTaskSays = "the operator retried this phase's worker"
 // The controls: the owner's retry where its issue stands at admitted, which is no step of its own:
 // the claim is relaunched through its machine alone, answered 202 once its start is written
 // launching (startUnderWay), and no owner-step is queued; and ownersOwnPlace reading the place role
-// alone (PlaceRole == claim.RoleArchitect), as at ed23d08a, which reads no owner's place at the
-// default acceptance, relaunches the claim through its machine alone and queues no owner-step there.
+// alone (PlaceRole == claim.RoleArchitect), which reads no owner's place at the default acceptance,
+// relaunches the claim through its machine alone and queues no owner-step there.
 func TestTheOperatorsRetryOfAFailedOwnerAtItsStepTellsItTheStepAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name       string
-		at         func(h *harness)
+		at         func(t *testing.T, h *harness)
 		status     int
 		ownerSteps int
 		run        *record.NoticeStep
 	}{
-		{name: "at its own step tester:owner", at: func(h *harness) {
+		{name: "at its own step tester:owner", at: func(t *testing.T, h *harness) {
 			seedIssueAt(t, h, "LEGION-208", phase.Testing)
 			seedOwnerPlan(t, h, "LEGION-208", "tester:owner", stepAt(1))
 		}, status: http.StatusAccepted, ownerSteps: 1},
-		{name: "at its default acceptance with no plan rows, at its uncounted run", at: func(h *harness) {
+		{name: "at its default acceptance with no plan rows, at its uncounted run", at: func(t *testing.T, h *harness) {
 			seedIssueAt(t, h, "LEGION-208", phase.Accepting)
 			openUncountedAcceptance(t, h, "LEGION-208")
 		}, status: http.StatusAccepted, ownerSteps: 1, run: &record.NoticeStep{Task: defaultAcceptance.Task, Kind: defaultAcceptance.Kind,
 			Place: defaultAcceptance.Place, Starts: 0}},
-		{name: "at admitted", at: func(h *harness) {
+		{name: "at admitted", at: func(t *testing.T, h *harness) {
 			seedIssueAt(t, h, "LEGION-208", phase.Admitted)
 		}, status: http.StatusAccepted},
 	} {

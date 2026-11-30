@@ -991,7 +991,7 @@ type SilentIssue struct {
 // ready that queued the row carried (intake.ClaimReady.Relaunch), and empty for every other
 // catch-up. It stays the row's, as Generation and Launch do: the delivery composes the notice's
 // reason again from the tree it reads and puts this sentence in front of it unchanged
-// (workflow.CatchUpReason), since what ended before the launch is no part of the tree a later
+// (workflow.CatchUpOf), since what ended before the launch is no part of the tree a later
 // read restates. It goes out with the publish, so a re-held copy, which carries only what the
 // publish carried (Published), keeps it for its own delivery.
 type CatchUp struct {
@@ -2782,12 +2782,15 @@ func MergeForwardReaches(step MergeForwardStep, role claim.Role) bool {
 // stands at - an ask of that head that has not landed (MergeForward.Landed), on a pull request
 // that is open - and whether it is. A close keeps the record's ask (workflow's Engine.closed), but
 // a closed pull request gets no push and no landing, so nothing it holds is owed and no worker
-// waits for it; a reopen drops the ask (workflow's pullRequestOpened). Every reader of the record's
-// ask reads this one rule, the workflow's drop of it on a move into awaiting_children among them.
-// Two checks of the state stand apart, on purpose, since neither reads the record's ask: the
-// workflow's mergeForward guards the writing of a new ask, so a closed pull request is asked
-// nothing, and its leftMergeForwardAt ends every queued row of a pull request that is not open,
-// the landed and the review among them.
+// waits for it; a reopen drops the ask (workflow's pullRequestOpened). The readers of what the ask
+// owes read this rule, the workflow's drop of it on a move into awaiting_children among them. One
+// rule stands beside it: whether the ask holds the owner's slot as the implementer
+// (OwnersMergeForward) reads PullRequest.MergeForwardOpen, which keeps an ask that has not landed
+// open on an open pull request whatever head that pull request stands at. Two checks of the state
+// stand apart too, on purpose, since neither reads the record's ask: the workflow's mergeForward
+// guards the writing of a new ask, so a closed pull request is asked nothing, and its
+// leftMergeForwardAt ends every queued row of a pull request that is not open, the landed and the
+// review among them.
 func OpenMergeForward(pr PullRequest) (MergeForward, bool) {
 	asked := pr.MergeForward
 	if pr.State != PullRequestOpen || asked == nil || asked.Head != pr.HeadSHA || asked.Landed != "" {
@@ -3116,8 +3119,7 @@ func (p MergeForwardMessage) Message(issue string, pr PullRequest) string {
 // toTheOwner says whether p goes to the claim of an issue's own architect (claim.RoleArchitect's
 // agent of the issue its token names, OwnerClaim), the owner, rather than a worker's claim.
 func (p MergeForwardMessage) toTheOwner() bool {
-	_, agent, ok := p.Claim.Cut()
-	return ok && agent == claim.Agent(claim.RoleArchitect)
+	return p.Claim.IsArchitect()
 }
 
 // OwnersStepWaits is the sentence of the merge forward asked of the owner that covers the hold of a

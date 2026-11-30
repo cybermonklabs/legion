@@ -21,9 +21,9 @@ func holdsOnce(t *testing.T, task string, lines ...string) {
 	}
 }
 
-// reportsRoot is LEGION-208 with no pull request record, its plan words seeded as rows (the plans
-// register_plan takes are P8's), its gate opened, under an engine that places its working copy
-// (textEngine) and whose deployment defines checker, of the type testing.
+// reportsRoot is LEGION-208 with no pull request record, its plan words seeded as rows, its gate
+// opened, under an engine that places its working copy (textEngine) and whose deployment defines
+// checker, of the type testing.
 func reportsRoot(t *testing.T, words ...string) (*pgxpool.Pool, *Engine, string) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -39,9 +39,9 @@ func reportsRoot(t *testing.T, words ...string) (*pgxpool.Pool, *Engine, string)
 // summary (`Step j (<step>) reported: pass.` and the summary), whether it is a step of a role the
 // deployment defines or the owner's report through complete_step, which writes its verdict and
 // summary on its step's row (recordOwnersReview). The report handed to the task is named once, by
-// the task's own line. The controls: reportsBefore that names only a step whose row holds a record,
-// as at ed23d08a, fails the `checker tester reviewer` row, and a pass of the owner's acceptance that
-// writes no verdict and summary on its row fails the `acceptance:owner tester reviewer` row.
+// the task's own line. The controls: reportsBefore that names only a step whose row holds a record
+// fails the `checker tester reviewer` row, and a pass of the owner's acceptance that writes no
+// verdict and summary on its row fails the `acceptance:owner tester reviewer` row.
 func TestALaterStepOfATaskWithNoPullRequestIsGivenTheReportsBeforeIt(t *testing.T) {
 	t.Parallel()
 	const checked = "The schema checks out."

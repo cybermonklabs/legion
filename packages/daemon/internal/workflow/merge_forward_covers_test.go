@@ -363,7 +363,7 @@ func TestARefusedCompletionWaitsForTheLandingOnlyWhereItsClaimWasSentTheHold(t *
 			pr := &record.PullRequest{Repo: "sjawhar/legion", Number: 42, State: record.PullRequestOpen, HeadSHA: "h2",
 				MergeForward: &record.MergeForward{Head: "h2", Base: "main", Phase: phase.Reviewing, Agent: tc.asked, Why: record.ConflictCheckNotGreen,
 					Earlier: []record.LandedMergeForward{{Head: "h1", Landed: "h2"}}}}
-			fence, fenced := mergedForwardRefusalFor(tc.issue, claim.RoleReviewer, tc.by, phase.Reviewing, "h1", pr)
+			fence, fenced := mergedForwardRefusal(tc.issue, claim.RoleReviewer, tc.by, phase.Reviewing, "h1", pr)
 			result := fence.Result()
 			if !fenced || result.Refusal == nil {
 				t.Fatalf("the completion at h1 was taken (%+v), want it refused: this case proves nothing", result)

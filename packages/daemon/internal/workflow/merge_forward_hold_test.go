@@ -388,7 +388,7 @@ func TestARefusalTellsATesterHeldAtItsStartToWaitForTheOpenMerge(t *testing.T) {
 	t.Parallel()
 	pool := testerStartedWhileTheSecondMergeIsAsked(t, "implementer", "reviewer", "tester")
 	issue, pr := storedIssue(t, pool, "LEGION-208"), recordedPR(t, pool, "LEGION-208")
-	fence, fenced := mergedForwardRefusal(issue, claim.RoleTester, phase.Testing, conflictHead, &pr)
+	fence, fenced := mergedForwardRefusal(issue, claim.RoleTester, "", phase.Testing, conflictHead, &pr)
 	if !fenced || fence.Role != claim.RoleTester || !fence.Wait || fence.Head != forwardHead || fence.Base != "main" ||
 		fence.Replaced != conflictHead || fence.Landed != forwardHead {
 		t.Errorf("the fence of the tester's completion at %s is %+v (fenced %t), want the tester told to wait for the open merge of main onto %s, the head that replaced %s",
@@ -494,10 +494,10 @@ func TestARefusalOnAClosedPullRequestTellsNoWorkerToWait(t *testing.T) {
 		t.Fatalf("after the close the pull request is %s with the ask %+v and the issue in %s, want it closed with the second ask kept, in testing",
 			pr.State, pr.MergeForward, issue.Phase)
 	}
-	if worker, held := heldWorker(issue, pr); held {
+	if worker, _, held := heldWorker(issue, pr); held {
 		t.Errorf("on the closed pull request the held rule names the %s, want nobody: no landing can come", worker)
 	}
-	fence, fenced := mergedForwardRefusal(issue, claim.RoleTester, phase.Testing, conflictHead, &pr)
+	fence, fenced := mergedForwardRefusal(issue, claim.RoleTester, "", phase.Testing, conflictHead, &pr)
 	if !fenced || fence.Wait || fence.Replaced != conflictHead || fence.Landed != forwardHead {
 		t.Errorf("the fence of the tester's completion at %s on the closed pull request is %+v (fenced %t), want it refused and told to work at %s, not to wait",
 			conflictHead, fence, fenced, forwardHead)

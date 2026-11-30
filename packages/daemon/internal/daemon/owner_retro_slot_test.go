@@ -47,8 +47,8 @@ func (r *retroOutboxRig) published() []string {
 	return topics
 }
 
-// R7 of dispatch://INFRA-4382 needs P5's slot (rule 17's fourth case): the owner's retro after a
-// close of a run whose last step of the type implementation was the owner's, the plan
+// R7 of dispatch://INFRA-4382 needs the owner's slot (rule 17's fourth case): the owner's retro
+// after a close of a run whose last step of the type implementation was the owner's, the plan
 // `implementer:owner reviewer`, is done as the implement App, the App that opened the pull request,
 // as the owner's retro inside the workflow is. The slot reads the steps of the run that owes that
 // retro (internal/daemon's ownersRetroSteps): the open retro after the close whose agent is the
@@ -66,12 +66,12 @@ func (r *retroOutboxRig) published() []string {
 // `implementer:owner reviewer` owes the retro. Each row seeds its plan rows, since no plan this
 // release takes through register_plan reaches the owner's retro of its own implementer step.
 //
-// The controls: the slot's lookup that reads the task's steps only while the issue stands in its
-// retro, as at ed23d08a (internal/daemon/acts_as.go:66-72), makes the owner act as itself on the
-// done issue, so the owner-step waits for ever while the slot acts as the owner's own App (both
-// rows); and the lookup and the notice's executor that read the plan of the issue's current
-// generation, as taskSteps at ed23d08a, read generation 4's `tester`, whose retro the owner does as
-// itself, so the owner-step is published while the slot holds the review App (the second row).
+// The controls: the slot's lookup (ownerSlotRole) reading the task's steps only while the issue
+// stands in its retro makes the owner act as itself on the done issue, so the owner-step waits for
+// ever while the slot acts as the owner's own App (both rows); and the lookup and the notice's
+// executor reading the plan of the issue's current generation (taskSteps given that generation)
+// read generation 4's `tester`, whose retro the owner does as itself, so the owner-step is
+// published while the slot holds the review App (the second row).
 func TestTheOwnersRetroAfterACloseIsToldOnceItsSlotHoldsTheImplementApp(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

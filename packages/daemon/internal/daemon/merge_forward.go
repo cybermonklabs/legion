@@ -120,12 +120,14 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 		r.log.Info("outbox merge-forward message finished undelivered: the workflow no longer delivers it", append(attributes, "why", left)...)
 		return nil
 	}
-	owner, err := record.OwnerClaim(*issue)
-	owners := err == nil && owner == token
-	delivered, err := r.deliverHeld(ctx, row, heldMessage{issue: *issue, token: token, role: payload.Role,
+	owners := record.IsOwnerClaim(*issue, token)
+	held := heldMessage{issue: *issue, token: token, role: payload.Role,
 		what: fmt.Sprintf("the merge-forward %s of %s", payload.Step, row.Issue), message: payload.Message(row.Issue, *pr),
-		attributes: attributes, delivered: "outbox merge-forward message delivered",
-		holds: func(ctx context.Context) error { return r.ownerSlotActs(ctx, row, token, owners, payload) }})
+		attributes: attributes, delivered: "outbox merge-forward message delivered"}
+	if owners {
+		held.holds = func(ctx context.Context) error { return r.ownerSlotActs(ctx, row, token, payload) }
+	}
+	delivered, err := r.deliverHeld(ctx, row, held)
 	switch {
 	case err != nil:
 		return err
@@ -137,12 +139,11 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 		return wait.Errorf("the merge-forward %s of %s waits for its %s's claim, which has %s, to be started again", payload.Step, row.Issue, payload.Role, delivered.ended)
 	case delivered.ended != "":
 		// An ask's end tells the architect where it finds that no launch gets the ask
-		// (endMergeForwardAsk). No ready sends a review again, so the claim's end loses it.
+		// (endMergeForwardAsk). No ready sends a review again, so the claim's end loses it, and the
+		// review's row ends with the notice that tells it (endLostReview).
 		if payload.Step == record.MergeForwardReview {
-			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-				return r.mergeForwardLost(ctx, tx, row, issue.Phase, token, payload, delivered.ended)
-			}); err != nil {
-				return err
+			end = func(ctx context.Context, _ bool, _ uint64, ended supervise.ClaimState) error {
+				return r.endLostReview(ctx, row, issue.Phase, token, payload, ended)
 			}
 		}
 		if err := r.endUndelivered(ctx, row, end, delivered.ended); err != nil {
@@ -156,7 +157,7 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 		}
 	}
 	if end != nil {
-		return end(ctx, true, delivered.launch, "")
+		return end(ctx, true, delivered.launch(), "")
 	}
 	return nil
 }
@@ -188,11 +189,12 @@ func (r *outbox) mergeForwardTold(ctx context.Context, issue, head string, agent
 }
 
 // ownerSlotActs is the hold of a merge-forward message that reaches token where token is the
-// owner of the row's issue (owners, record.OwnerClaim): the message asks the owner for an act as
-// the message's role, so the owner's slot holds the App of that role first (ownerSlotFor, the gate
-// an owner-step passes too). The ask is an act as the agent of the task's implementation step, the
-// merge forward the record holds asked of the owner, for which the slot acts as the implementer
-// (record.OwnersMergeForward), so the runtime writes the slot and the ask waits until its gh files
+// owner of the row's issue (record.IsOwnerClaim), the one message mergeForwardMessage sets it on:
+// the message asks the owner for an act as the message's role, so the owner's slot holds the App
+// of that role first (ownerSlotFor, the gate an owner-step passes too). The ask is an act as the
+// agent of the task's implementation step, the merge forward the record holds asked of the owner,
+// for which the slot acts as the implementer (record.OwnersMergeForward), so the runtime writes the
+// slot and the ask waits until its gh files
 // hold the implement App. The review a landing asks of the reviewer is an act as the reviewer, an
 // approval GitHub refuses from the pull request's author, the implement App, so it waits while the
 // owner's slot acts as an App of another role, through the owner's retro of its own implementation
@@ -200,10 +202,9 @@ func (r *outbox) mergeForwardTold(ctx context.Context, issue, head string, agent
 // App has reached its gh files: it reaches the owner once, after that write-back. The landed told to
 // the owner at its own step (record.Issue.StepWorker) says to go on with that step at the new
 // head, so it waits the same way for that step's App. The hold asks no act, only that the worker
-// stop writing the workspace, and goes at once. A message to another agent's claim waits for
-// nothing here.
-func (r *outbox) ownerSlotActs(ctx context.Context, row record.OutboxRow, token claim.Token, owners bool, payload record.MergeForwardMessage) error {
-	if !owners || payload.Step == record.MergeForwardHold {
+// stop writing the workspace, and goes at once.
+func (r *outbox) ownerSlotActs(ctx context.Context, row record.OutboxRow, token claim.Token, payload record.MergeForwardMessage) error {
+	if payload.Step == record.MergeForwardHold {
 		return nil
 	}
 	return r.ownerSlotFor(ctx, row, token, payload.Role, errMergeForwardWaits, "merge-forward "+string(payload.Step)+" row")
@@ -216,8 +217,9 @@ func (r *outbox) ownerSlotActs(ctx context.Context, row record.OutboxRow, token 
 // stands in. The issue keeps that phase, and nobody merges or reviews for that message until the
 // claim starts again. The notice's role is the role not reached, and its reason names what starts
 // that claim again: a move back into its step, or an operator's retry of it. A review's attempt
-// queues it where it reads the claim's end, and an ask's end where it finds that no launch gets
-// the ask (mergeForwardMessage, endMergeForwardAsk); a hold or a landed tells nobody more.
+// queues it where it reads the claim's end, in the transaction that ends the review's row
+// (endLostReview), and an ask's end where it finds that no launch gets the ask (endMergeForwardAsk);
+// a hold or a landed tells nobody more.
 func (r *outbox) mergeForwardLost(ctx context.Context, tx pgx.Tx, row record.OutboxRow, at phase.Phase, token claim.Token, payload record.MergeForwardMessage,
 	state supervise.ClaimState) error {
 	var lost string
@@ -236,6 +238,26 @@ func (r *outbox) mergeForwardLost(ctx context.Context, tx pgx.Tx, row record.Out
 		return fmt.Errorf("queue the merge-forward-lost notice of %s: %w", row.Issue, err)
 	}
 	return r.records.Enqueue(ctx, tx, notice)
+}
+
+// endLostReview ends row, a row of payload's review whose claim token had failed or retired when
+// deliverHeld read it (state), undelivered, and queues the merge-forward-lost notice of it
+// (mergeForwardLost, at at, the phase the issue stood in at this attempt's read) in the same
+// transaction, as an ask's end queues its own (endMergeForwardAsk): the row is deleted under the
+// lease this attempt holds (record.Store.FinishLeasedOutbox), so a daemon that stops between the
+// two never runs the row again to queue a second notice. A lease another attempt took since is
+// record.ErrOutboxLeaseLost, which commits nothing, and that attempt ends the row.
+func (r *outbox) endLostReview(ctx context.Context, row record.OutboxRow, at phase.Phase, token claim.Token, payload record.MergeForwardMessage,
+	state supervise.ClaimState) error {
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
+			return err
+		}
+		return r.mergeForwardLost(ctx, tx, row, at, token, payload, state)
+	}); err != nil {
+		return fmt.Errorf("end the merge-forward review of %s to its %s: %w", row.Issue, payload.Role, err)
+	}
+	return nil
 }
 
 // endMergeForwardAsk ends row, a row of payload's ask, in one transaction that holds the fact lock

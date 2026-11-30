@@ -105,8 +105,14 @@ func (v PlanVersion) Givers() []claim.Token {
 // PlansOfOwners), so the workflow, which hands its own store, judges a give of a plan and the first
 // step of a run by the one tree the routes read too.
 func GivenByOwner(ctx context.Context, store Store, tx pgx.Tx, version PlanVersion, issue Issue) (bool, error) {
+	return givenByOwner(version, issue, func() ([]Issue, error) { return store.TreeIssues(ctx, tx, issue.Tree) })
+}
+
+// givenByOwner is the rule of GivenByOwner, with members the records of issue's tree, read only
+// where a giver is not the tree root's architect (architectOfTree).
+func givenByOwner(version PlanVersion, issue Issue, members func() ([]Issue, error)) (bool, error) {
 	for _, giver := range version.Givers() {
-		owner, err := ArchitectOfTree(ctx, store, tx, giver, issue)
+		owner, err := architectOfTree(giver, issue, members)
 		if err != nil || owner {
 			return owner, err
 		}
@@ -896,7 +902,7 @@ func (s *Postgres) FirstStepsInForce(ctx context.Context, tx pgx.Tx, keys []stri
 	}
 	plans, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (PlanInForce, error) {
 		var inForce PlanInForce
-		version, err := scanPlanVersion(withColumn{row, &inForce.FirstRole})
+		version, err := scanPlanVersion(scanThen{row: row, after: []any{&inForce.FirstRole}})
 		inForce.Version = version
 		return inForce, err
 	})
@@ -905,15 +911,6 @@ func (s *Postgres) FirstStepsInForce(ctx context.Context, tx pgx.Tx, keys []stri
 	}
 	return plans, nil
 }
-
-// withColumn is row read as a scanner of the columns before its last, whose last column goes to
-// last: a read that adds one column to the columns of another scan reuses that scan whole.
-type withColumn struct {
-	row  scanner
-	last any
-}
-
-func (w withColumn) Scan(dest ...any) error { return w.row.Scan(append(dest, w.last)...) }
 
 // ReadFirstPhases is the phase the run of each issue of issues starts in, by key, for each issue
 // whose promotion moves it into the first step of its plan: one standing at admitted in the
@@ -935,7 +932,10 @@ func (w withColumn) Scan(dest ...any) error { return w.row.Scan(append(dest, w.l
 // It is one read for every issue (Store.FirstStepsInForce), with one read of their assignments,
 // and none where no issue stands so: the line is judged on every fact, and three reads for each
 // child waiting for a slot would cost a round trip apiece on each of them. Each giver is judged as
-// the first step judges it (GivenByOwner).
+// the first step judges it (GivenByOwner), over one read of each tree's members (Store.TreeIssues),
+// and only for an owner's version that can change the answer: none of an issue that takes no plan
+// an owner gave, whose owners' versions the answer never reads, and, once the newest version an
+// owner gave is found, none of a generation other than the issue's own.
 func ReadFirstPhases(ctx context.Context, tx pgx.Tx, store Store, issues []Issue, gates map[string]TreeGate, defaults []plan.Step,
 	takesNoPlan func([]Assignment) bool,
 ) (map[string]phase.Phase, error) {
@@ -957,22 +957,34 @@ func ReadFirstPhases(ctx context.Context, tx pgx.Tx, store Store, issues []Issue
 	if err != nil {
 		return nil, err
 	}
+	trees := make(map[string][]Issue)
+	members := func(tree string) ([]Issue, error) {
+		if read, ok := trees[tree]; ok {
+			return read, nil
+		}
+		read, err := store.TreeIssues(ctx, tx, tree)
+		if err == nil {
+			trees[tree] = read
+		}
+		return read, err
+	}
 	own, owners := make(map[string]PlanInForce), make(map[string]PlanInForce)
 	for _, inForce := range plans {
 		issue := starting[inForce.Version.Issue]
 		if inForce.Version.Source == PlanSourceOwner {
-			owner, err := GivenByOwner(ctx, store, tx, inForce.Version, issue)
+			_, seen := owners[issue.Key]
+			if takesNoPlan(groups[issue.Key]) || seen && inForce.Version.Generation != issue.Generation {
+				continue
+			}
+			owner, err := givenByOwner(inForce.Version, issue, func() ([]Issue, error) { return members(issue.Tree) })
 			if err != nil {
 				return nil, fmt.Errorf("judge the giver of the plan of %s at generation %d: %w", issue.Key, inForce.Version.Generation, err)
 			}
 			if !owner {
 				continue
 			}
-			if _, seen := owners[issue.Key]; !seen {
+			if !seen {
 				owners[issue.Key] = inForce
-			}
-			if takesNoPlan(groups[issue.Key]) {
-				continue
 			}
 		}
 		if inForce.Version.Generation == issue.Generation {

@@ -257,9 +257,9 @@ type outbox struct {
 	// controllerLaunched is `controller: daemon`: the daemon launches the project's controller, so
 	// its claim holds the controller's role topic back (heldTopic). False is `controller: operator`.
 	controllerLaunched bool
-	// beforeUndeliveredEnd, where a test sets it, runs on a held message's row between the read
-	// that ends the row undelivered - the workflow's rule of a merge-forward message
-	// (mergeForwardMessage), or a claim that failed or retired (deliverHeld) - and the end
+	// beforeUndeliveredEnd, where a test sets it, runs on a merge-forward message's row between the
+	// read that ends the row undelivered - the workflow's rule of the message, or the failed or
+	// retired claim of an agent other than the issue's owner (mergeForwardMessage) - and the end
 	// (endUndelivered), so the test can make something come in between. nil runs nothing, and no
 	// production path sets it.
 	beforeUndeliveredEnd func(record.OutboxRow)
@@ -2992,7 +2992,8 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, topic,
 // each arm and run of its tree); a person's decision on a tree Legion is not running
 // (`parked-decision`, the outbox's parkDecision and workflow's relayParkedDecision); a hold the
 // tree's architect escalated (`held` with reason `escalated`, workflow's retryOrEscalate); a tree
-// architect's own failed claim while its root is not done (`worker-died`, workflow's claimFailed),
+// architect's own failed claim while its root is not done, or on a done root whose retro after its
+// close is its owner's, whose claim the close kept for it (`worker-died`, workflow's claimFailed),
 // and the stall of that architect whose replacement failed its claim over a stop the runtime did
 // not confirm (`worker-stalled`, the daemon's enqueueStallNotice), both because every other
 // notice of the tree reaches that architect; a notice of an issue pod's disk whose owning
@@ -6193,16 +6194,15 @@ func podWaitWithNoReleaseWords(issue, pod, start, made string) string {
 		"The disk of that pod can hold work that a role did not push.", start, issue, pod, issue, made, start)
 }
 
-// enqueueNotice writes one notice of issue, a controller's (record.ControllerNotice) or one its
-// architect is told (record.Notice), in a transaction of its own on the pool, as designGateClosed
-// reads its gates, waking its lane as it commits.
-func (r *outbox) enqueueNotice(ctx context.Context, issue string, notice record.OutboxPayload) error {
+// enqueueNotice writes one controller notice of issue in a transaction of its own on the pool, as
+// designGateClosed reads its gates, waking its lane as it commits.
+func (r *outbox) enqueueNotice(ctx context.Context, issue string, notice record.ControllerNotice) error {
 	row, err := record.NewOutboxRow(issue, notice, time.Now().UTC())
 	if err != nil {
-		return fmt.Errorf("queue a notice of %s: %w", issue, err)
+		return fmt.Errorf("queue the %s notice of %s: %w", notice.Kind, issue, err)
 	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error { return r.records.Enqueue(ctx, tx, row) }); err != nil {
-		return fmt.Errorf("queue a notice of %s: %w", issue, err)
+		return fmt.Errorf("queue the %s notice of %s: %w", notice.Kind, issue, err)
 	}
 	return nil
 }

@@ -201,14 +201,14 @@ func (w Walk) implementationPlace(place record.TaskPlace) (record.TaskPlace, boo
 
 // workPlace is the place of the step whose agent does the work of role, one of Legion's roles of a
 // step, in w's task where it stands at place, the one rule of that agent whatever its step's role
-// is called: a step of role's type (plan.BuiltinRole) whose role is role itself or a role the
-// deployment or the plan defines, and never another of Legion's roles, so the reviewer's work is
-// never the acceptance's, whose type is review too. It is the last such step at or before place, so
-// a step of that work is its own, and every step stands before the retro and the merge; where none
-// stands there, it is the task's last such step. ok is false for a task with no such step, and for
-// a role that is none of Legion's roles of a step.
+// is called: a step of role's type (record.BuiltinDeployment) whose role is role itself or a role
+// the deployment or the plan defines, and never another of Legion's roles, so the reviewer's work
+// is never the acceptance's, whose type is review too. It is the last such step at or before
+// place, so a step of that work is its own, and every step stands before the retro and the merge;
+// where none stands there, it is the task's last such step. ok is false for a task with no such
+// step, and for a role that is none of Legion's roles of a step.
 func (w Walk) workPlace(place record.TaskPlace, role claim.Role) (record.TaskPlace, bool) {
-	def, ok := plan.BuiltinRole(string(role))
+	def, ok := record.BuiltinDeployment.Roles[string(role)]
 	if !ok {
 		return record.TaskPlace{}, false
 	}
@@ -222,7 +222,7 @@ func (w Walk) workPlace(place record.TaskPlace, role claim.Role) (record.TaskPla
 		if step.Type != def.Type {
 			continue
 		}
-		if _, legion := plan.BuiltinRole(step.Role); legion && step.Role != def.Name {
+		if _, legion := record.BuiltinDeployment.Roles[step.Role]; legion && step.Role != def.Name {
 			continue
 		}
 		if i < reached {
@@ -435,11 +435,12 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, issue *record.Issue, w
 
 // PlaceRole is the role of the claim that works place on w, a stored walk (record.Worker.ClaimRole):
 // the architect where the agent there is the owner of the task (OwnerAt: a step of the key owner,
-// or the retro of a task whose last step of the type implementation is the owner's), the step's
-// own role at any other step (a role the deployment or the plan defines as itself), and the
-// implementer at any other retro (record.PlaceWorker); "" for the merge, for no act, and for a walk
-// with no plan rows. It is the rule the store's read of the issue states again in SQL
-// (record.Issue.PlaceRole), which a test holds to this one.
+// or the retro of a task whose last step of the type implementation is the owner's or that has no
+// such step), the step's own role at any other step (a role the deployment or the plan defines as
+// itself), and at any other retro the role of the task's last step of the type implementation, a
+// role of Legion's, of the deployment or of the plan (record.PlaceWorker); "" for the merge, for no
+// act, and for a walk with no plan rows. It is the rule the store's read of the issue states again
+// in SQL (record.Issue.PlaceRole), which a test holds to this one.
 func (w Walk) PlaceRole(place record.TaskPlace) claim.Role {
 	if !w.Stored {
 		return ""
@@ -539,7 +540,7 @@ func returnsWork(trigger TriggerKind) bool {
 // failsIn says whether trigger is the return of a step that runs as p (stepRows, and the returns
 // only a stored walk's table carries, storedStepReturns): the one fail a worker of p reports.
 func failsIn(p phase.Phase, trigger TriggerKind) bool {
-	for _, step := range slices.Concat(stepRows, storedStepReturns) {
+	for _, step := range storedStepRows {
 		if step.from == p && step.trigger == trigger && step.to != "" {
 			return true
 		}

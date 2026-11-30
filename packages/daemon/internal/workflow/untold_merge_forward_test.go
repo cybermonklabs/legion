@@ -34,7 +34,7 @@ func seedOwnerAtLaunch(t *testing.T, pool *pgxpool.Pool, key, tree string, gener
 // (untoldAskWords), where the ask was told nobody, was told in an older session, or was told with
 // no session at launch 3 and the ready is of launch 4. It does not where the ask was told in ses,
 // or with no session at launch 3 and the ready is of launch 3, or where the ask's own row is still
-// queued, whose delivery tells it (record.Store.MergeForwardAskPending). The merge-forward
+// queued, whose delivery tells it (record.Store.QueuedMergeForwardAsk). The merge-forward
 // messages the outbox holds after the ready are the ones it held before: none, or that queued ask
 // alone. The control: the ask of a fresh implementer, whose message no catch-up of the owner
 // names. A catch-up that names no ask, as QueueCatchUp's did before it asked untoldMergeForward,

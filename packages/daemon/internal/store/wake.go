@@ -295,10 +295,11 @@ func (s *Store) ClaimStatesIn(ctx context.Context, project, issue string) (Claim
 	return states, nil
 }
 
-// PodWakeBackstop is one armed backstop: the phase worker or the owner of an acceptance it wakes,
-// when it was armed and when it comes due. Claim is the token of that claim
-// (pod_wake_backstops.claim): the claim record.WorkerClaim gave the open role's step when it was
-// armed, or the issue's own architect (record.OwnerClaim) while the issue stands in accepting;
+// PodWakeBackstop is one armed backstop: the phase worker or the owner of a step it wakes, when it
+// was armed and when it comes due. Claim is the token of that claim (pod_wake_backstops.claim): the
+// claim record.WorkerClaim gave the open role's step when it was armed, or the issue's own
+// architect (record.OwnerClaim) while the issue stands at a place the owner works or the owner's
+// retro after its close is open (workflow.BackstopTarget, workflow.RetroBackstopTarget);
 // Role is the role that claim held then. ArmedAt is the instant the release that armed it computed
 // DueAt from (internal/daemon's armBackstops). The backstop of an issue the daemon records as
 // waiting on another issue is measured from it in place of DueAt (workflow.WaitSilenceBound).

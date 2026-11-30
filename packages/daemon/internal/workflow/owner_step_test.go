@@ -41,14 +41,14 @@ func stepStartsAt(t *testing.T, pool *pgxpool.Pool, key, kind string, place int)
 // started again after its stop (restartTask), the retro of a parent held for its child
 // (startHeldRetro) and the move into the owner's acceptance of the default steps. Each writes the
 // run's one start record under the owner's claim and the entry on the step's phases row, and
-// starts no claim. An issue with no plan rows at the move into accepting writes today's start record
-// under the architect alone, raises no entry and tells no owner-step: the reviewer's phase-finished
-// tells it, as today. The operator's retry of the owner's claim at its step (restartPhase) tells the
-// owner its step again with the retry's reason once the owner-step it was told is published, and
-// starts no second run, as a worker's retry hands it its entry again; while an owner-step of the
-// step still waits in the outbox, which names the same run, the retry tells nothing more, so the
-// owner hears its step once. (A re-admission's promotion is admit's
-// TestATreeAdmittedAgainTellsTheOwnerItsStep.)
+// starts no claim. An issue with no plan rows at the move into accepting writes the start record of
+// its default steps' acceptance under the architect, raises no entry, and tells one owner-step of
+// that acceptance beside the reviewer's phase-finished. The operator's retry of the owner's claim
+// at its step (restartPhase) tells the owner its step again with the retry's reason once the
+// owner-step it was told is published, and starts no second run, as a worker's retry hands it its
+// entry again; while an owner-step of the step still waits in the outbox, which names the same run,
+// the retry tells nothing more, so the owner hears its step once. (A re-admission's promotion is
+// admit's TestATreeAdmittedAgainTellsTheOwnerItsStep.)
 //
 // The controls: start as it was (the caller's role decides; the architect starts nothing) starts the
 // implementer and tells no owner-step in the first three paths, and writes no start record at the
@@ -290,7 +290,7 @@ func TestTheEngineTakesTheOwnersReportOnlyForTheStepThatRuns(t *testing.T) {
 
 		ownerReportsStep1(t, pool, engine, root.Key)
 		assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(2))
-		outbox := outboxCount(t, pool, root.Key)
+		outbox := outboxRowsOf(t, pool, root.Key)
 
 		result := apply("step-1-again", ownersReport(root.Key, owner, claim.RoleImplementer, 1, "implement-LEGION-208-again"))
 		if result.Refusal == nil || result.Refusal.Code != "OWNER_STEP_NOT_RUNNING" {
@@ -299,7 +299,7 @@ func TestTheEngineTakesTheOwnersReportOnlyForTheStepThatRuns(t *testing.T) {
 		if row := roleRowOf(t, pool, engine, root.Key, claim.RoleImplementer); row.LastHandoff != "implement-LEGION-208" {
 			t.Fatalf("the implementer's row after the refused report = %+v, want the first report's handoff kept", row)
 		}
-		if after := outboxCount(t, pool, root.Key); after != outbox {
+		if after := outboxRowsOf(t, pool, root.Key); after != outbox {
 			t.Fatalf("the refused report queued %d outbox rows, want none", after-outbox)
 		}
 		assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(2))
@@ -320,14 +320,4 @@ func TestTheEngineTakesTheOwnersReportOnlyForTheStepThatRuns(t *testing.T) {
 			t.Fatalf("the implementer's row after the fresh claim's report = %+v, want the owner's claim on it and no handoff", row)
 		}
 	})
-}
-
-// outboxCount is how many rows of every kind key's outbox holds.
-func outboxCount(t *testing.T, pool *pgxpool.Pool, key string) int {
-	t.Helper()
-	var count int
-	if err := pool.QueryRow(t.Context(), "select count(*) from outbox where issue = $1", key).Scan(&count); err != nil {
-		t.Fatalf("count the outbox rows of %s: %v", key, err)
-	}
-	return count
 }

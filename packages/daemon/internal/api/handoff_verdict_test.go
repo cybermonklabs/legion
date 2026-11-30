@@ -25,17 +25,17 @@ import (
 // after it has one to read: the tester's report of `tester acceptance:owner` and the planner's of
 // `planner reviewer` with no commit are each refused 400 MISSING_FIELD and record no fact. A planner
 // of the default steps, on an issue with no pull request record, reports with no commit and is
-// taken, as on main. A reviewer's fail at X on `planner reviewer` with no pull request returns the
-// work to the planner, and after the planner reports Y the reviewer's next run names X. And a
-// tester's record that names no head on `tester acceptance:owner`: its report is refused 400
-// MISSING_FIELD and records no fact, its report of the record written again with head X is taken,
-// and after the owner's direct move back the acceptance's next owner-step names X.
+// taken. A reviewer's fail at X on `planner reviewer` with no pull request returns the work to the
+// planner, and after the planner reports Y the reviewer's next run names X. And a tester's record
+// that names no head on `tester acceptance:owner`: its report is refused 400 MISSING_FIELD and
+// records no fact, its report of the record written again with head X is taken, and after the
+// owner's direct move back the acceptance's next owner-step names X.
 //
-// The controls are p7-review-commit's: stepReportRefusal that takes a tester's or a planner's
-// report with no commit in a task with no step of the type implementation fails the two 400 rows
-// and the row of the record that names no head; the refusal keyed on the issue's pull request
-// record in place of its plan fails the default planner's row; and the reviewed commit cleared
-// between the two runs fails the row of the reviewer's fail.
+// The controls: stepReportRefusal that takes a tester's or a planner's report with no commit in a
+// task with no step of the type implementation fails the two 400 rows and the row of the record
+// that names no head; the refusal keyed on the issue's pull request record in place of its plan
+// fails the default planner's row; and the reviewed commit cleared between the two runs fails the
+// row of the reviewer's fail.
 func TestAReviewerReportsAVerdictWhereNoReviewOfGitHubDecides(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

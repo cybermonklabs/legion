@@ -52,14 +52,13 @@ type Call struct {
 	Tree string
 	// Issue is IssuePod's, WorkspaceWork's and ReplaceIssuePod's issue.
 	Issue string
-	// Claim is WriteSlotCredential's and SlotHoldsCredential's: the claim whose slot is written or
-	// read. Role is SlotHoldsCredential's: the role whose App the slot is asked to hold.
-	Claim claim.Token
-	Role  claim.Role
+	// Role is SlotHoldsCredential's: the role whose App the slot is asked to hold.
+	Role claim.Role
 	// PodUID is ReplaceIssuePod's pod, and the pod a launch replaced as its round's own
 	// replacement (ReplaceRoundPodAtLaunch, whose Spec is the launch's).
 	PodUID string
-	// Token is WorkspaceWork's claim.
+	// Token is WorkspaceWork's claim, and WriteSlotCredential's and SlotHoldsCredential's: the
+	// claim whose slot is written or read.
 	Token claim.Token
 }
 
@@ -505,7 +504,7 @@ func (r *Runtime) ScriptSlotHoldsRole(holds func(claim.Role) error) {
 func (r *Runtime) WriteSlotCredential(_ context.Context, token claim.Token) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "WriteSlotCredential", Claim: token})
+	r.calls = append(r.calls, Call{Method: "WriteSlotCredential", Token: token})
 	return nil
 }
 
@@ -514,7 +513,7 @@ func (r *Runtime) WriteSlotCredential(_ context.Context, token claim.Token) erro
 func (r *Runtime) SlotHoldsCredential(_ context.Context, token claim.Token, role claim.Role) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "SlotHoldsCredential", Claim: token, Role: role})
+	r.calls = append(r.calls, Call{Method: "SlotHoldsCredential", Token: token, Role: role})
 	if r.slotHolds == nil {
 		return nil
 	}

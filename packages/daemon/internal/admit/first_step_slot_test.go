@@ -33,9 +33,7 @@ func quietRunningByDefault(t *testing.T, cap int, defaults []plan.Step) *Admissi
 
 // seedPlanOf records version 1 of an owner's plan of key at generation, given by givenBy, its one
 // task a waiting at no act with the steps roles, each with the type of its role among Legion's
-// own: a plan the store holds before key's first step. The plans of these tests start with a step
-// `acceptance`, which register_plan refuses until the release that takes such a plan, so the
-// test writes the rows that release's give would write.
+// own: a plan the store holds before key's first step, as the rows register_plan's give writes.
 func seedPlanOf(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, givenBy claim.Token, roles ...string) {
 	t.Helper()
 	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: pathsArtifact, Source: record.PlanSourceOwner,

@@ -164,14 +164,18 @@ func TestTheOwnersStepRunsOnlyWhereTheOwnerDoesThePlaceTheTaskRunsAt(t *testing.
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			issue := Issue{Key: "LEGION-1", Tree: "LEGION-1", Phase: tc.phase, Hold: tc.hold}
-			if got := OwnerStepRuns(issue, "a", tc.stored, tc.state, tc.step, tc.place, tc.steps); got != tc.runs {
-				t.Fatalf("OwnerStepRuns = %t, want %t", got, tc.runs)
+			refusal, runs := OwnerStepRuns(issue, "a", tc.stored, tc.state, tc.step, tc.place, tc.steps)
+			if runs != tc.runs {
+				t.Fatalf("OwnerStepRuns = %t, want %t", runs, tc.runs)
 			}
 			if tc.runs {
+				if refusal != "" {
+					t.Errorf("OwnerStepRuns wrote the refusal %q for a step that runs", refusal)
+				}
 				return
 			}
-			if says := OwnerStepNotRunning(issue, "a", tc.stored, tc.state, tc.step, tc.place, tc.steps); says == "" {
-				t.Errorf("OwnerStepNotRunning wrote no refusal for a step that does not run")
+			if refusal == "" {
+				t.Errorf("OwnerStepRuns wrote no refusal for a step that does not run")
 			}
 		})
 	}

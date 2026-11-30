@@ -41,14 +41,11 @@ func ownerActsAs(pool *store.Pool, records record.Store) runtime.ActsAs {
 // (ownerSlotFor). The key is the token's own (claim.Token.IssueKey), and the owner check then
 // holds the token to the issue's own project as well.
 func ownerSlotRole(ctx context.Context, pool *store.Pool, records record.Store, token claim.Token) (claim.Role, bool, error) {
-	_, agent, ok := token.Cut()
-	if !ok || agent != claim.Agent(claim.RoleArchitect) {
+	if !token.IsArchitect() {
 		return "", false, nil
 	}
-	key, ok := token.IssueKey()
-	if !ok {
-		return "", false, nil
-	}
+	// IsArchitect matched the token as a claim of an issue's agent, so it names an issue.
+	key, _ := token.IssueKey()
 	var role claim.Role
 	var acts bool
 	err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -88,7 +85,10 @@ func ownerSlotRole(ctx context.Context, pool *store.Pool, records record.Store, 
 // launch writes its own App, so the linger is the daemon's to read beside the one predicate, which
 // reads none.
 func ownersMergeForward(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) (bool, error) {
-	pr, err := records.PullRequest(ctx, tx, issue.Key)
+	if !issue.ActiveInWorkflow() {
+		return false, nil
+	}
+	pr, err := records.PullRequestRow(ctx, tx, issue.Key)
 	if err != nil || !record.OwnersMergeForward(issue, pr) {
 		return false, err
 	}
@@ -112,12 +112,8 @@ func ownersRetroSteps(ctx context.Context, tx pgx.Tx, records record.Store, issu
 		steps, err = taskSteps(ctx, tx, records, issue.Key, issue.Generation)
 		return steps, false, err
 	}
-	open, err := records.OpenRetroOfIssue(ctx, tx, issue.Key)
+	open, err := record.OwnersOpenRetro(ctx, records, tx, issue)
 	if err != nil || open == nil {
-		return nil, false, err
-	}
-	owner, err := record.OwnerClaim(issue)
-	if err != nil || open.Agent != owner {
 		return nil, false, err
 	}
 	steps, err = taskSteps(ctx, tx, records, issue.Key, open.Generation)

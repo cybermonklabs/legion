@@ -116,15 +116,15 @@ func TestTheFreshAgentOfAcceptanceLaunchesWithLegionsComposedPrompt(t *testing.T
 		t.Fatal(err)
 	}
 	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer}
-	token, err := claim.AgentToken("s1", "S1-2", "acceptance")
+	token, err := claim.AgentToken("s1", "S1-2", claim.Agent(claim.RoleAcceptance))
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: "S1-2", Tree: "S1-1", Role: "acceptance"})
+	spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: "S1-2", Tree: "S1-1", Role: claim.RoleAcceptance})
 	if err != nil {
 		t.Fatalf("the fresh acceptance agent's spawn spec: %v", err)
 	}
-	want, err := composer.Compose("acceptance", false)
+	want, err := composer.Compose(claim.RoleAcceptance, false)
 	if err != nil {
 		t.Fatal(err)
 	}

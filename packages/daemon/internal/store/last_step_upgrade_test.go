@@ -34,7 +34,7 @@ func (servedRepository) ResolveRepository(resolved string) (workflow.Resolution,
 	return workflow.Resolution{Repo: resolved, DefaultBranch: "main", GitHubRepo: resolved}, nil
 }
 
-// lastStepRig is a database the release before P7's migration wrote, every migration below it
+// lastStepRig is a database the release before lastStepMigration wrote, every migration below it
 // applied, and the engine of this release that runs on it once it boots (boot). Production
 // checks are on, so a close that opened one would show it.
 type lastStepRig struct {
@@ -260,7 +260,7 @@ func (r *lastStepRig) assertDoneWithNoMerge(key string) {
 	}
 }
 
-// An issue whose task's last step had passed when P7's migration ran keeps whether it had a pull
+// An issue whose task's last step had passed when lastStepMigration ran keeps whether it had a pull
 // request record then, for the run of that step the migration read: the migration fills the value
 // from the record and the current run of the last step of the issue's current task, and the move
 // out of the retro reads it, whatever happens to the record after the boot. Each row seeds, by
@@ -272,7 +272,7 @@ func (r *lastStepRig) assertDoneWithNoMerge(key string) {
 // holds one) with a record moves to merging once its child leaves and its retro ends, its record
 // removed. An issue standing in merging, and one held from merging that the operator's retry
 // releases, move back to the retro by their merger and to merging again at its end, their record
-// removed. The controls are p7-no-pull-request's migrations: one that fills nothing (the first row
+// removed. The controls are three mutations of the migration: one that fills nothing (the first row
 // ends done), one that fills the issues in retro and held from it alone (the fourth row ends done),
 // and one that skips the issues held from merging (the fifth row ends done).
 func TestATaskInItsRetroAtTheUpgradeKeepsWhetherItHadAPullRequest(t *testing.T) {
@@ -356,21 +356,20 @@ func TestATaskInItsRetroAtTheUpgradeKeepsWhetherItHadAPullRequest(t *testing.T) 
 // rollback. Each row runs over a database the release before wrote, which that release, by plain
 // SQL in its own columns, changes between the way back and the boot that follows.
 //
-// Round 21: the last step passes under this release with no record (the value is no pull request
-// for run 1); after the way back the release before puts a record and starts and passes the last
-// step again (run 2); the boot applies nothing; the retro ends at merging, by the record. Round 22:
-// the last step passes with a record (run 1); after the way back the boot finds the same run; the
-// record is removed; the retro ends at merging, by the value. Round 23: the last step is open with
-// no record when the migration runs, which writes no value for it; after the way back the release
-// before puts a record and passes that run into the retro; the retro ends at merging. Round 27: task
+// Row 1: the last step passes under this release with no record (the value is no pull request for
+// run 1); after the way back the release before puts a record and starts and passes the last step
+// again (run 2); the boot applies nothing; the retro ends at merging, by the record. Row 2: the
+// last step passes with a record (run 1); after the way back the boot finds the same run; the
+// record is removed; the retro ends at merging, by the value. Row 3: the last step is open with no
+// record when the migration runs, which writes no value for it; after the way back the release
+// before puts a record and passes that run into the retro; the retro ends at merging. Row 4: task
 // a's last step passes with no record (task a's run 1); after the way back the release before
 // replaces task a with task b, of the same steps, puts a record and passes task b's last step, run
 // 1 of the same kind and place; the retro ends at merging, by the record. And an issue with no
 // value and no record at the move out of the retro is done, with no merger and no production check.
-// The controls are p7-no-pull-request's: a reader that ignores the run (round 21 ends done), a
-// reader that compares the place and the count but not the task id (round 27 ends done), a way back
-// that clears the columns (round 22 ends done), and a migration that fills every issue row (round
-// 23 ends done).
+// The controls: a reader that ignores the run (row 1 ends done), a reader that compares the place
+// and the count but not the task id (row 4 ends done), a way back that clears the columns (row 2
+// ends done), and a migration that fills every issue row (row 3 ends done).
 func TestAValueIsReadOnlyForTheRunThatWroteIt(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -389,7 +388,7 @@ func TestAValueIsReadOnlyForTheRunThatWroteIt(t *testing.T) {
 		}
 	}
 
-	t.Run("round 21: the release before started the last step again", func(t *testing.T) {
+	t.Run("1 the release before started the last step again", func(t *testing.T) {
 		t.Parallel()
 		r := accepting(t)
 		r.boot()
@@ -402,7 +401,7 @@ func TestAValueIsReadOnlyForTheRunThatWroteIt(t *testing.T) {
 		r.assertMerging(key)
 	})
 
-	t.Run("round 22: the same run after the roll forward", func(t *testing.T) {
+	t.Run("2 the same run after the roll forward", func(t *testing.T) {
 		t.Parallel()
 		r := accepting(t)
 		r.boot()
@@ -415,7 +414,7 @@ func TestAValueIsReadOnlyForTheRunThatWroteIt(t *testing.T) {
 		r.assertMerging(key)
 	})
 
-	t.Run("round 23: the last step open at the migration", func(t *testing.T) {
+	t.Run("3 the last step open at the migration", func(t *testing.T) {
 		t.Parallel()
 		r := accepting(t)
 		r.boot()
@@ -429,7 +428,7 @@ func TestAValueIsReadOnlyForTheRunThatWroteIt(t *testing.T) {
 		r.assertMerging(key)
 	})
 
-	t.Run("round 27: a task of another id in place of the stopped one", func(t *testing.T) {
+	t.Run("4 a task of another id in place of the stopped one", func(t *testing.T) {
 		t.Parallel()
 		r := releaseBeforeLastStep(t)
 		r.issue(key, "", phase.Accepting, nil)

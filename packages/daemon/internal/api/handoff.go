@@ -560,11 +560,10 @@ func completionWho(grant credential.Grant) string {
 }
 
 // returnToRefusal holds a completion's returnTo to its rule, and is nil when the completion
-// names none or names one it may. failsAStep is whether the completion fails a step (the verdict
-// fail of a tester or of a role of the deployment or of the issue's plan, the roles
-// VERDICT_ROLE_FORBIDDEN leaves a verdict to), and what names the completion in a refusal. Every
-// refusal is a 400 its caller
-// writes before anything is recorded, so the same completion sent again, corrected, is taken:
+// names none or names one it may. failsAStep is whether the completion fails a step: a report of a
+// step whose verdict is fail, which only a place whose role gives a verdict reports
+// (stepReportRefusal), and what names the completion in a refusal. Every refusal is a 400 its
+// caller writes before anything is recorded, so the same completion sent again, corrected, is taken:
 //
 //   - INVALID_RETURN_TO: returnTo below 1, which names no step of a task.
 //   - RETURN_TO_NEEDS_FAIL: a completion that fails no step names returnTo: a pass, another role's
@@ -809,7 +808,16 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 // (workflow's HANDOFF_NOT_NEW). It returns false when it wrote the answer. Its mint and its read
 // count as handoffPullRequestCaller's (githubrate.WithCaller).
 func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Request, issue *record.Issue, recorded *record.PullRequest, eventID string) bool {
-	opened, read, ok := s.openPullRequestRead(w, r, issue, recorded, eventID)
+	applied, err := intake.Applied(githubrate.WithCaller(r.Context(), handoffPullRequestCaller), s.pool, "api", []string{eventID})
+	if err != nil {
+		s.logRequestFailure(r, err, "api: read whether a completion is already applied", "issue", issue.Key)
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
+		return false
+	}
+	if applied[eventID] {
+		return true
+	}
+	opened, read, ok := s.openPullRequestRead(w, r, issue, recorded)
 	if !ok || opened == nil {
 		return ok
 	}
@@ -825,22 +833,13 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 // not apply: the intake.PullRequestOpened its webhook would have carried and the id it is applied
 // under (intake.OpenedRead), nil where nothing is to be recorded (the record holds that pull
 // request open, the read failed, or none is open and a merge recorded lets the completion go on),
-// and ok false where it wrote the answer (HANDOFF_NO_PULL_REQUEST, a failed read of the record).
+// and ok false where it wrote the answer (HANDOFF_NO_PULL_REQUEST, no GitHub token source).
 // A worker's completion applies the opened fact before the completion (implementationPullRequest);
 // the owner's report carries it on its completion (intake.HandoffComplete.Opened), which the
 // workflow records in the completion's own transaction, where it takes the completion and never
 // where it refuses it (completeStep).
-func (s *server) openPullRequestRead(w http.ResponseWriter, r *http.Request, issue *record.Issue, recorded *record.PullRequest, eventID string) (*intake.PullRequestOpened, string, bool) {
+func (s *server) openPullRequestRead(w http.ResponseWriter, r *http.Request, issue *record.Issue, recorded *record.PullRequest) (*intake.PullRequestOpened, string, bool) {
 	ctx := githubrate.WithCaller(r.Context(), handoffPullRequestCaller)
-	applied, err := intake.Applied(ctx, s.pool, "api", []string{eventID})
-	if err != nil {
-		s.logRequestFailure(r, err, "api: read whether a completion is already applied", "issue", issue.Key)
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
-		return nil, "", false
-	}
-	if applied[eventID] {
-		return nil, "", true
-	}
 	if s.tokens == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", "GitHub token source is unavailable")
 		return nil, "", false
@@ -1117,10 +1116,8 @@ func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant crede
 		return
 	}
 	what := fmt.Sprintf("this report of the retro after the close of %s run %d", grant.Issue, run)
-	if req.Verdict != "" {
-		s.writeFailure(w, r, http.StatusBadRequest, "RETRO_VERDICT_UNEXPECTED", fmt.Sprintf(
-			"%s names verdict %q, and a retro gives none: it rates the plan in planRating and planReason; send it again without the verdict, and nothing was recorded",
-			what, req.Verdict))
+	if refusal := retroVerdictRefusal(what, req.Verdict); refusal != nil {
+		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
 	if req.WakeAt != nil {
@@ -1128,14 +1125,7 @@ func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant crede
 			"%s names wakeAt, which belongs to the pending report of a production check's look and to nothing else; send it again without a time, and nothing was recorded", what))
 		return
 	}
-	if refusal := returnToRefusal(req, false, what); refusal != nil {
-		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
-		return
-	}
-	rating, refusal := planRatingOf(req)
-	if refusal == nil && rating == nil {
-		refusal = intake.PlanRatingRequired(what)
-	}
+	rating, refusal := retroRatingOf(req, what)
 	if refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
@@ -1150,7 +1140,7 @@ func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant crede
 			"%s names a handoff record, and a retro ends with none: send it again without handoffId and handoffVersion; this completion changed nothing", what))
 		return
 	}
-	result, err := s.apply(r.Context(), "api", fmt.Sprintf("retro-after-close:%s:%d", grant.Issue, run), intake.RetroReport{Issue: grant.Issue,
+	result, err := s.apply(r.Context(), "api", retroAfterCloseEvent(grant.Issue, run), intake.RetroReport{Issue: grant.Issue,
 		Claim: grant.Claim, Generation: run, PlanRating: *rating})
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply handoff fact")
@@ -1166,6 +1156,38 @@ func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant crede
 		return
 	}
 	s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
+}
+
+// retroAfterCloseEvent is the event the report of the retro after the close of key's run is
+// applied under, the worker's (retroReport) and the owner's (ownersRetroReport) alike, so a report
+// of that retro sent again by either is answered HANDOFF_ALREADY_RECORDED.
+func retroAfterCloseEvent(key string, run uint64) string {
+	return fmt.Sprintf("retro-after-close:%s:%d", key, run)
+}
+
+// retroVerdictRefusal is RETRO_VERDICT_UNEXPECTED for a report of the retro after a close (what)
+// that names a verdict, which no retro gives, and nil for one that names none.
+func retroVerdictRefusal(what, verdict string) *intake.Refusal {
+	if verdict == "" {
+		return nil
+	}
+	return &intake.Refusal{Status: http.StatusBadRequest, Code: "RETRO_VERDICT_UNEXPECTED", Message: fmt.Sprintf(
+		"%s names verdict %q, and a retro gives none: it rates the plan in planRating and planReason; send it again without the verdict, and nothing was recorded",
+		what, verdict)}
+}
+
+// retroRatingOf is the rating a report of the retro after a close (what) carries, or its refusal: a
+// returnTo, since that retro moves the issue nowhere (returnToRefusal), a rating or a reason of the
+// wrong form (planRatingOf), or no rating, which that report requires (PLAN_RATING_REQUIRED).
+func retroRatingOf(req HandoffCompleteRequest, what string) (*record.PlanRating, *intake.Refusal) {
+	if refusal := returnToRefusal(req, false, what); refusal != nil {
+		return nil, refusal
+	}
+	rating, refusal := planRatingOf(req)
+	if refusal == nil && rating == nil {
+		refusal = intake.PlanRatingRequired(what)
+	}
+	return rating, refusal
 }
 
 // retroNotOpen is why a report of the retro after the close of key's run is refused, retro being

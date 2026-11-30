@@ -1264,13 +1264,13 @@ func (id GitIdentity) Env() map[string]string {
 // other work than its stored role's, and false where it gives none. The daemon's owner function
 // decides it (internal/daemon's ownerActsAs, which lists the owner's acts): a step of the owner's
 // own plan, and the owner's retro of a task whose last implementation step was its own. A runtime
-// is given one in its options (nil by default). Acting is the one ask of it, and SlotRoles, the one
+// is given one in its options (nil by default). Acting is the one ask of it, and SlotRole, the one
 // function that answers a slot's App role, answers from that ask.
 type ActsAs func(ctx context.Context, token claim.Token) (claim.Role, bool, error)
 
 // Acting is the one ask of actsAs for token: the role actsAs gives the token and true, and false
 // where actsAs is nil or gives none. A failed ask is its error, which names the slot whose App role
-// was asked. SlotRoles answers from it, and so does a reader that needs only whether actsAs gives
+// was asked. SlotRole answers from it, and so does a reader that needs only whether actsAs gives
 // the token a role (the sandbox runtime's slotAppChanges).
 func Acting(ctx context.Context, actsAs ActsAs, token claim.Token) (claim.Role, bool, error) {
 	if actsAs == nil {
@@ -1283,35 +1283,24 @@ func Acting(ctx context.Context, actsAs ActsAs, token claim.Token) (claim.Role, 
 	return acting, ok, nil
 }
 
-// SlotRoles asks actsAs once for token (Acting) and answers the one rule of the role whose App the
+// SlotRole asks actsAs once for token (Acting) and answers the one rule of the role whose App the
 // slot of token holds: the role actsAs gives the token where actsAs is set and gives one, whatever
-// role it is asked of, and else the role it is asked of. A caller reads that role at a launch as
-// the role of the step the claim is launched for; at a refresh as the role the slot's process was
-// launched as where the slot records that launch for the stored claim's generation or a later one,
-// and otherwise the claim's stored role (the sandbox runtime's slotAppRole, the tmux runtime's
-// paneRole); and the sandbox runtime's slotAppChanges reads it of several roles of one claim,
-// which is why the ask and the rule are parted. It is never the slot's name: a slot is named by
-// its agent (claim.Token.Slot), not by its step's role. Each write of a slot's gh credential asks
-// it, so a re-roled claim's slot holds the App of the role its process was launched as.
-func SlotRoles(ctx context.Context, actsAs ActsAs, token claim.Token) (func(claim.Role) claim.Role, error) {
-	acting, ok, err := Acting(ctx, actsAs, token)
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		return func(role claim.Role) claim.Role { return role }, nil
-	}
-	return func(claim.Role) claim.Role { return acting }, nil
-}
-
-// SlotRole is SlotRoles of one role: the role whose App the slot of token holds, where its caller
-// reads role for that slot.
+// role it is asked of, and else role, the role its caller reads for that slot. A caller reads that
+// role at a launch as the role of the step the claim is launched for; at a refresh as the role the
+// slot's process was launched as where the slot records that launch for the stored claim's
+// generation or a later one, and otherwise the claim's stored role (the sandbox runtime's
+// slotAppRole, the tmux runtime's paneRole). It is never the slot's name: a slot is named by its
+// agent (claim.Token.Slot), not by its step's role. Each write of a slot's gh credential asks it,
+// so a re-roled claim's slot holds the App of the role its process was launched as.
 func SlotRole(ctx context.Context, actsAs ActsAs, token claim.Token, role claim.Role) (claim.Role, error) {
-	roles, err := SlotRoles(ctx, actsAs, token)
+	acting, ok, err := Acting(ctx, actsAs, token)
 	if err != nil {
 		return "", err
 	}
-	return roles(role), nil
+	if ok {
+		return acting, nil
+	}
+	return role, nil
 }
 
 // SlotCredentials writes and reads the gh credential of a slot, which the daemon asks of a runtime
