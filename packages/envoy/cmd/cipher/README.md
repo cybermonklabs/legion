@@ -478,7 +478,7 @@ A new `agent-secrets login --approve` uses a new box key and leaves the earlier 
 On a broker that serves no approve capability, a box sign-in approves only after its person confirms it as Dispatch's human caller.
 Only that caller decides whether to give a box sign-in `approve`.
 
-On a broker that serves the approve capability, every person's box sign-in can approve, whether or not its person confirmed `approve`.
+On a broker that serves the approve capability, every person's box sign-in can approve, whatever its `approve` column holds.
 A sign-in whose person confirmed `approve` sends its reviews and answers straight to Dispatch.
 Every other sign-in approves through Cipher's proxy (`grantApprove`), as before.
 A broker serves the capability when its profiles file holds a `dpop` block named `DISPATCH_APPROVE_TOKEN` (`approveCapabilityOf` in `cmd/cipherd/approve.go`).
