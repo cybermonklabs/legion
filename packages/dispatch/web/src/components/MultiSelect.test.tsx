@@ -1560,6 +1560,28 @@ test("a disabled option is listed first and held: no press, arrow or Enter picks
   }
 });
 
+test("the empty message is shown only when the search leaves no option, including the disabled option", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <SingleHost disabledOption={{ label: "Nobody", value: "" }} options={["api", "docs"]} />
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "Epic" }));
+    const search = screen.getByRole("combobox", { name: "Search epics" });
+
+    await user.paste("nob");
+    expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual(["Nobody"]);
+    expect(screen.queryByText("Nothing here.")).toBeNull();
+
+    await user.clear(search);
+    await user.paste("xyz");
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
+    expect(screen.getByText("Nothing here.")).toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
 // A single pick whose host takes values its options lack - the issue header's Repository takes
 // any `owner/name` - offers a typed text no option holds as a row of its own, in the host's words,
 // and hands the text over trimmed. A text that names an option offers no such row; one an option

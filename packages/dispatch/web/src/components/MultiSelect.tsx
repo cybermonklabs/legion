@@ -352,6 +352,10 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const visibleOptions = open
     ? options.filter((option) => fold(labelOf(option)).includes(needle))
     : [];
+  const visibleDisabledOption =
+    open && disabledOption !== undefined && fold(disabledOption.label).includes(needle)
+      ? disabledOption
+      : undefined;
   // A search that names an option, by its value or by the text its row shows, creates nothing.
   const createValue =
     open &&
@@ -367,10 +371,13 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       : activeValue !== undefined && rows.includes(activeValue)
         ? activeValue
         : rows[0];
-  // The empty message stands where no option is left. A multi-select's create row stands in its
-  // place, since it adds an option; a single pick's row takes the typed value as it is, so the
-  // message stays over it.
-  const showsEmpty = visibleOptions.length === 0 && (single || createValue === undefined);
+  // The empty message stays out while any option is drawn, even one no pick takes. A
+  // multi-select's create row stands in its place, since it adds an option; a single pick's row
+  // takes the typed value as it is, so the message stays over it.
+  const showsEmpty =
+    visibleOptions.length === 0 &&
+    visibleDisabledOption === undefined &&
+    (single || createValue === undefined);
 
   // What the reader picked, compared as the server compares a label: a URL that lower-cased
   // `Epic` still ticks the option the project spells `Epic`, and ticking it again removes it
@@ -725,14 +732,13 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     }
   };
 
+  const rowBaseClassName = `flex min-h-11 w-full items-center gap-2 border-b px-3 py-2 text-left text-sm last:border-b-0 ${tooltips ? borderDefault : pageLineBorder}`;
   const rowClassName = (active: boolean) =>
     tooltips
-      ? `flex min-h-11 w-full items-center gap-2 border-b px-3 py-2 text-left text-sm last:border-b-0 ${borderDefault} ${textSecondaryOnSurface} ${cardHoverBorder} ${
+      ? `${rowBaseClassName} ${textSecondaryOnSurface} ${cardHoverBorder} ${
           active ? `${selectedCardBg} ${selectedCardBorder}` : ""
         }`
-      : `flex min-h-11 w-full items-center gap-2 border-b px-3 py-2 text-left text-sm last:border-b-0 ${pageLineBorder} ${pageInkText} ${pageRowHoverBg} ${
-          active ? pageMarkBg : ""
-        }`;
+      : `${rowBaseClassName} ${pageInkText} ${pageRowHoverBg} ${active ? pageMarkBg : ""}`;
   // What a row draws: a single pick's mark of the picked value, or a multi-select's checkbox,
   // ticked where its value is picked, and then its words.
   const rowWords = (picked: boolean, words: string) => (
@@ -890,19 +896,19 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
             id={listboxId}
             role="listbox"
           >
-            {disabledOption === undefined || !fold(disabledOption.label).includes(needle) ? null : (
+            {visibleDisabledOption === undefined ? null : (
               // The row no pick takes (`disabledOption`) presses nothing, and it stands outside
               // the rows the arrows and Enter walk (`rows`), so it is never active. A pointer's
               // press of it keeps the focus where it is, as a row's does.
               <button
                 aria-disabled="true"
-                aria-selected={isPicked(disabledOption.value)}
-                className={`flex min-h-11 w-full items-center gap-2 border-b px-3 py-2 text-left text-sm last:border-b-0 ${tooltips ? `${borderDefault} ${textMutedOnSurface}` : `${pageLineBorder} ${ON_PAGE.empty}`}`}
+                aria-selected={isPicked(visibleDisabledOption.value)}
+                className={`${rowBaseClassName} ${tooltips ? textMutedOnSurface : ON_PAGE.empty}`}
                 onMouseDown={(event) => event.preventDefault()}
                 role="option"
                 type="button"
               >
-                {rowWords(isPicked(disabledOption.value), disabledOption.label)}
+                {rowWords(isPicked(visibleDisabledOption.value), visibleDisabledOption.label)}
               </button>
             )}
             {visibleOptions.map((option) => {
