@@ -104,8 +104,9 @@ function QuestionCard({
 
 /** An anchored question, and a question in no document: the card, whose frame's head carries
  *  the issue and the Inbox's controls (dispatch://INFRA-6758), so the column draws no head line
- *  of its own above it. In a phone's reading view the head's controls go into the view's More
- *  panel (`ReadingPaneHead`), and the strip carries the kind and the urgency. */
+ *  of its own above it. In a phone's reading view the strip carries the kind, the urgency and
+ *  the title, the card its own actions under its question, and the view's More panel Open page
+ *  and the copy handles alone (`ReadingPaneHead`'s `actionsInCard`). */
 function CardBody({
   ask,
   onAnswered,
@@ -119,6 +120,7 @@ function CardBody({
       head={
         phone ? (
           <ReadingPaneHead
+            actionsInCard
             artifact={undefined}
             ask={ask}
             key={ask.id}

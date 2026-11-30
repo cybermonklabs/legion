@@ -118,6 +118,11 @@ export function openPagePath(
 }
 
 export interface ReadingPaneHeadProps {
+  /** The card under the head draws the question's own actions, its priority, Assign to me and
+   *  Snooze, and a phone's strip draws its title (`AskFrameHead`'s `actionsOnly`): this head then
+   *  holds Open page and the copy handles alone, and repeats neither (dispatch://INFRA-6758; the
+   *  owner's finding of 2026-11-30 01:39Z, item 4). */
+  actionsInCard?: boolean;
   /** The document the column shows, once it is read; undefined for a question in no document and
    *  while the read is out. The approval chip and Request changes are this document's; Approve is
    *  the request's own (`ApprovalRequestReview`). */
@@ -161,6 +166,7 @@ export interface ReadingPaneHeadProps {
  * them here.
  */
 export function ReadingPaneHead({
+  actionsInCard = false,
   artifact,
   ask,
   onAnswered,
@@ -207,27 +213,35 @@ export function ReadingPaneHead({
         )
       }
     >
-      <InboxOwnerLink ask={ask} rowOwner />
+      {actionsInCard ? null : <InboxOwnerLink ask={ask} rowOwner />}
       {page === undefined ? null : (
-        <Link className={`text-sm ${linkText} ${linkHoverText}`} to={page}>
+        <Link
+          className={`text-sm ${linkText} ${linkHoverText}`}
+          // `o` follows the owner link the head draws, or Open page where it draws none.
+          data-inbox-owner={actionsInCard ? "" : undefined}
+          to={page}
+        >
           Open page
         </Link>
       )}
-      {ask.issue_key === null ? null : (
+      {actionsInCard || ask.issue_key === null ? null : (
         <PriorityControl issueKey={ask.issue_key} priority={issuePriority(ask)} />
       )}
-      {ask.issue_key !== null &&
+      {!actionsInCard &&
+      ask.issue_key !== null &&
       viewer !== undefined &&
       (isUnassigned({ ask, kind: "ask" }) || assignLive) ? (
         <AssignToMe askId={ask.id} issueKey={ask.issue_key} onLive={onAssignLive} viewer={viewer} />
       ) : null}
       {reads}
-      <SnoozeControl
-        askId={ask.id}
-        label={name}
-        onLive={onSnoozeLive}
-        snoozedUntil={isSnoozed(ask) ? ask.snoozed_until : null}
-      />
+      {actionsInCard ? null : (
+        <SnoozeControl
+          askId={ask.id}
+          label={name}
+          onLive={onSnoozeLive}
+          snoozedUntil={isSnoozed(ask) ? ask.snoozed_until : null}
+        />
+      )}
       {reference === undefined ? null : <CopyRefButton route={reference} />}
       {onSkipToAnswer === undefined ? null : (
         <button

@@ -215,12 +215,28 @@ export function AskCard({
         uploadOwner={uploadOwner}
       />
     );
+  // In a phone's reading view the card's own actions stand in the card, under the question and
+  // above its thread, rather than behind the view's More (the owner's finding of 2026-11-30
+  // 01:39Z, item 4): the strip holds the kind and the title, so the card draws no head line, and
+  // the space above the question stays within main's (row 1).
+  const phoneActions = dense ? (
+    <AskFrameHead actionsOnly ask={ask} head={head} reference={reference} />
+  ) : null;
   const body = (
     <AskBody
       agentNames="live"
       artifactSlug={artifactSlug}
       ask={ask}
-      beforeForm={completed === null ? threadNode : undefined}
+      beforeForm={
+        completed === null ? (
+          <>
+            {phoneActions}
+            {threadNode}
+          </>
+        ) : (
+          (phoneActions ?? undefined)
+        )
+      }
       decline={decline}
       documentLink={documentLink}
       form={form}

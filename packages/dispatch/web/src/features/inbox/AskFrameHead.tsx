@@ -241,10 +241,16 @@ function MoreMenu({
  * tab over the card's edge, so nothing is drawn twice.
  */
 export function AskFrameHead({
+  actionsOnly = false,
   ask,
   head,
   reference,
 }: {
+  /** The card's own actions alone, on a line inside the card: a phone's reading view, whose
+   *  strip carries the kind, the urgency and the title, and whose More holds Open page and the
+   *  copy handles (dispatch://INFRA-6758; the owner's finding of 2026-11-30 01:39Z, item 4: the
+   *  card's actions stand in the card, not all behind More). */
+  actionsOnly?: boolean;
   ask: OwnedAsk;
   head: AskCardHead;
   reference: DispatchReferenceRoute | undefined;
@@ -272,6 +278,48 @@ export function AskFrameHead({
         };
   const [assignLive, setAssignLive] = useState(false);
   const label = issueKey ?? ask.document?.name ?? "this ask";
+  const priorityControl =
+    priority === undefined || issueKey === null ? null : (
+      <span className="inline-flex shrink-0" data-ask-priority="">
+        <PriorityControl issueKey={issueKey} priority={priority} variant="design" />
+      </span>
+    );
+  const acts = (
+    <>
+      {issueKey !== null &&
+      head.viewer !== undefined &&
+      head.onAssignWrite !== undefined &&
+      (isUnassigned({ ask: row as InboxRow, kind: "ask" }) || assignLive || head.assignLive) ? (
+        <AssignToMe
+          askId={ask.id}
+          issueKey={issueKey}
+          look="design"
+          onLive={(askId, live) => {
+            head.onAssignWrite?.(askId, live);
+            setAssignLive(live);
+          }}
+          viewer={head.viewer}
+        />
+      ) : null}
+      {head.onSnoozeLive === undefined ? null : (
+        <SnoozeControl
+          askId={ask.id}
+          label={label}
+          look="design"
+          onLive={head.onSnoozeLive}
+          snoozedUntil={isSnoozed(row) ? (row.snoozed_until ?? null) : null}
+        />
+      )}
+    </>
+  );
+  if (actionsOnly) {
+    return (
+      <div className="mb-3 flex flex-wrap items-center gap-2" data-ask-card-actions="">
+        {priorityControl}
+        {acts}
+      </div>
+    );
+  }
   return (
     // In a head narrower than 28rem (the Inbox drawer's), the issue and what the host draws
     // after it take a second line of their own, under the kind and the controls, so the head is
@@ -290,11 +338,7 @@ export function AskFrameHead({
         {KIND_WORDS[kind]}
       </span>
       <UrgencyWord urgency={askUrgency(ask.urgency)} />
-      {priority === undefined || issueKey === null ? null : (
-        <span className="inline-flex shrink-0" data-ask-priority="">
-          <PriorityControl issueKey={issueKey} priority={priority} variant="design" />
-        </span>
-      )}
+      {priorityControl}
       {!head.issueLine && head.trail === undefined ? null : (
         <span className="flex min-w-0 flex-1 basis-40 items-center gap-2 @max-[28rem]/askhead:order-last @max-[28rem]/askhead:basis-full">
           {!head.issueLine ? null : issueKey !== null ? (
@@ -314,30 +358,7 @@ export function AskFrameHead({
         </span>
       )}
       <span className="ml-auto flex shrink-0 items-center gap-2">
-        {issueKey !== null &&
-        head.viewer !== undefined &&
-        head.onAssignWrite !== undefined &&
-        (isUnassigned({ ask: row as InboxRow, kind: "ask" }) || assignLive || head.assignLive) ? (
-          <AssignToMe
-            askId={ask.id}
-            issueKey={issueKey}
-            look="design"
-            onLive={(askId, live) => {
-              head.onAssignWrite?.(askId, live);
-              setAssignLive(live);
-            }}
-            viewer={head.viewer}
-          />
-        ) : null}
-        {head.onSnoozeLive === undefined ? null : (
-          <SnoozeControl
-            askId={ask.id}
-            label={label}
-            look="design"
-            onLive={head.onSnoozeLive}
-            snoozedUntil={isSnoozed(row) ? (row.snoozed_until ?? null) : null}
-          />
-        )}
+        {acts}
         <MoreMenu openPage={head.openPage} reference={reference} sessionAuthor={sessionAuthor} />
       </span>
     </div>

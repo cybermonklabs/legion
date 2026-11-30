@@ -297,7 +297,9 @@ export function DeclineControl({
   });
 
   return (
-    <div className="mt-3">
+    // 16 px under the answer controls: with 28 px controls their centres then stand 44 px apart,
+    // so each control's 44 px target is its own under a finger (`ds-control`).
+    <div className="mt-4">
       {question.reads}
       {/* A ghost control at the one control height: Decline is no answer, so it takes neither
           Answer's fill nor Ask back's outline (dispatch://INFRA-6758; the design's Part 5, 21.2

@@ -347,6 +347,113 @@ test("row 6: at 1024 px the header and the card fit @pr", async ({ browser }) =>
   }
 });
 
+// The owner's finding of 2026-11-30 01:39Z, item 4 (plan v10): on a phone the card's own actions
+// stand in the card, and the reading view's More neither holds them all nor repeats the title.
+test("on a phone the card holds its own actions and More repeats no title @pr @phone", async ({
+  page,
+}) => {
+  const title = "The mirror waits a week behind the ledger";
+  const seed = await seedOpenAsk({ replies: 2, title });
+  await at(page, 390);
+  await openInboxItem(page, seed.askId, 390);
+  const card = page.locator(`[data-ask-card="${seed.askId}"]`);
+  const actions = card.locator("[data-ask-card-actions]");
+  await expect(actions, "the card's own actions stand in the card").toBeVisible();
+  await expect(actions.locator("[data-ask-priority]")).toBeVisible();
+  await expect(actions.locator("[data-inbox-snooze]")).toBeVisible();
+  await page.locator("[data-inbox-more]").click();
+  const menu = page.locator("[data-inbox-more-menu]");
+  await expect(menu).toBeVisible();
+  await expect(menu, "More repeats the title").not.toContainText(title);
+  await expect(menu.locator("[data-inbox-snooze]"), "More holds the card's Snooze").toHaveCount(0);
+  await expect(menu.locator("[data-ask-priority]"), "More holds the card's priority").toHaveCount(
+    0
+  );
+});
+
+/** The head's badges that overlap its title: each drawn element of `head` that is neither the
+ *  title, nor inside it, nor around it, whose box shares more than a pixel with the title's drawn
+ *  words. The words are read where they are drawn, cut to the boxes that clip them on their way
+ *  up to the head, so a title that runs past its own box under a badge is read there too. */
+async function overTheTitle(page: Page, head: string, title: string): Promise<string[]> {
+  return page.evaluate(
+    ({ headSelector, titleSelector }) => {
+      const root = document.querySelector(headSelector);
+      const titleNode = root?.querySelector(titleSelector);
+      if (root === null || root === undefined || titleNode === null || titleNode === undefined) {
+        return [`no ${titleSelector} in ${headSelector}`];
+      }
+      const clips: DOMRect[] = [];
+      for (let up: Element | null = titleNode; up !== null && up !== root; up = up.parentElement) {
+        if (getComputedStyle(up).overflowX !== "visible") clips.push(up.getBoundingClientRect());
+      }
+      const words = document.createRange();
+      words.selectNodeContents(titleNode);
+      const drawn = [...words.getClientRects()].map((rect) => {
+        let { bottom, left, right, top } = rect;
+        for (const clip of clips) {
+          left = Math.max(left, clip.left);
+          right = Math.min(right, clip.right);
+          top = Math.max(top, clip.top);
+          bottom = Math.min(bottom, clip.bottom);
+        }
+        return { bottom, left, right, top };
+      });
+      const found: string[] = [];
+      for (const element of root.querySelectorAll<HTMLElement>("*")) {
+        if (element === titleNode || titleNode.contains(element) || element.contains(titleNode)) {
+          continue;
+        }
+        if (element.getClientRects().length === 0) continue;
+        const box = element.getBoundingClientRect();
+        const over = drawn.some(
+          (part) =>
+            Math.min(box.right, part.right) - Math.max(box.left, part.left) > 1 &&
+            Math.min(box.bottom, part.bottom) - Math.max(box.top, part.top) > 1
+        );
+        if (over)
+          found.push(`${element.tagName} "${element.textContent?.trim().slice(0, 30) ?? ""}"`);
+      }
+      return found;
+    },
+    { headSelector: head, titleSelector: title }
+  );
+}
+
+// The owner's finding of 2026-11-30 01:39Z, item 5 (plan v10): at every width no badge of the
+// head, the approval's state among them, stands over the title.
+test("no badge of the head overlaps the title @pr @phone", async ({ page }) => {
+  const question = await seedOpenAsk({ priority: 1, urgency: "high" });
+  const approval = await seedApprovalWithReplies(1);
+  for (const width of widths()) {
+    await at(page, width);
+    for (const seed of [question, approval]) {
+      const isApproval = seed === approval;
+      await page.goto(
+        width >= 1280 ? `/?item=${seed.askId}&assignee=everyone` : "/?assignee=everyone"
+      );
+      await expect(page.locator(`[data-inbox-row="${seed.askId}"]`).first()).toBeVisible();
+      if (width < 1280) {
+        await page.locator(`[data-inbox-row="${seed.askId}"] time`).first().click();
+      }
+      // A phone's strip holds the title and the marks; on a wider screen the card's head holds
+      // a question's, and the column's head an approval's.
+      const [head, title] =
+        width < 768
+          ? ["[data-inbox-reading-bar]", "[data-inbox-reading-title]"]
+          : isApproval
+            ? ['[data-testid="inbox-pane"] header', "[data-inbox-owner]"]
+            : [`[data-ask-card="${seed.askId}"] [data-ask-card-head]`, "[data-issue-unit]"];
+      await expect(page.locator(`${head} ${title}`).first()).toBeVisible();
+      await page.waitForLoadState("networkidle");
+      expect(
+        await overTheTitle(page, head, title),
+        `${isApproval ? "the approval" : "the question"} at ${width}`
+      ).toEqual([]);
+    }
+  }
+});
+
 const SCALE = new Set([0, 2, 4, 8, 12, 16, 24, 32]);
 const SIZES = new Set(["12px", "14px", "20px"]);
 
