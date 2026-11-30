@@ -1,7 +1,6 @@
 /** The eight surfaces of INFRA-3135's R2, as a browser row drives them, and the readings R1,
- *  R2 and R4 are made with. Shared by `table-controls.e2e.ts` and the rows of that family which
- *  run against a recording (`table-controls.stub.e2e.ts`), so the two files name one page, one
- *  first row and one narrowing each, and a page whose controls move is edited here once.
+ *  R2 and R4 are made with. The real-stack table-controls specs and `table-controls.stub.e2e.ts`
+ *  use them, so a page whose controls move is edited here once.
  *
  *  Nothing here asserts; each function hands back what a row reads, and the row says what it
  *  expects of it. The one exception is the waiting each opener does, which is how it knows the

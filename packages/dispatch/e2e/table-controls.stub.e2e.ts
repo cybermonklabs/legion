@@ -9,8 +9,8 @@
  *  than against a harness (packages/dispatch/README.md, "The stubbed layer"). The Agents page
  *  and the Delivery page are read in `table-controls.e2e.ts` instead: a recording freezes a
  *  session's last-seen time and the delivery window's dates, so neither has a first row to
- *  measure to ten minutes after a re-recording. Everything that needs seeded counts, a write or
- *  a reload is in that file too.
+ *  measure to ten minutes after a re-recording. Rows that need seeded counts, a write or a reload
+ *  are in that file and `table-controls-interactions.e2e.ts`.
  */
 import { expect, type Locator } from "@playwright/test";
 

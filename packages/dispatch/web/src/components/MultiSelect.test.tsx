@@ -1258,7 +1258,7 @@ test("a single pick's trigger is named for its list and then for what it shows",
 // opens a list. In both modes the trigger's text is an element of its own that truncates - a
 // single pick's carries its whole value as its title and is still what the trigger's name ends
 // in - with a hidden chevron after it; a host whose children are a look of their own, a badge,
-// draws them alone. `e2e/table-controls.e2e.ts` reads the ellipsis and the chevron in a browser.
+// draws them alone. `e2e/table-controls-interactions.e2e.ts` reads the ellipsis and the chevron in a browser.
 test("a trigger's text truncates in its own element before a hidden chevron, unless its host draws a look of its own", () => {
   const view = render(
     <>
