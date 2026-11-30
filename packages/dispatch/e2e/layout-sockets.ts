@@ -10,9 +10,11 @@
  *    that followed the page's frame of the same position in the recording. The frames name the
  *    document by the artifact id the scene replays, and the page's own frames (its state vector,
  *    its awareness) change no frame the server answered with that the page reads.
- *  - `/ws/live`: each subscription's frames, keyed by its view. A subscription carries an id the
- *    page picks (`sub`), so a replayed frame takes the id of the page's own subscription to that
- *    view, and a heartbeat is answered as the server answers it.
+ *  - `/ws/live`: each subscription's own frames, listed under its view in the order the page
+ *    subscribed. On replay the n-th subscription to a view is answered with the n-th recorded
+ *    one's frames. A subscription carries an id the page picks (`sub`), so a replayed frame takes
+ *    the id of the page's own subscription to that view, and a heartbeat is answered as the server
+ *    answers it.
  *
  *  Registered on the page before its first load and after the stub fixture's own `/ws/live`
  *  answer, which it replaces for these rows: Playwright reads the last route registered first
@@ -35,7 +37,8 @@ interface DocConnection {
 
 interface Recorded {
   readonly doc: Record<string, DocConnection>;
-  readonly live: Record<string, readonly string[]>;
+  /** Each view's subscriptions in the order the page made them, each with its own frames. */
+  readonly live: Record<string, readonly (readonly string[])[]>;
 }
 
 const DOC = /\/ws\/doc\//;
@@ -56,7 +59,7 @@ function viewKey(view: unknown): string {
 }
 
 async function record(page: Page, testInfo: TestInfo): Promise<() => void> {
-  const recorded: { doc: Record<string, DocConnection>; live: Record<string, string[]> } = {
+  const recorded: { doc: Record<string, DocConnection>; live: Record<string, string[][]> } = {
     doc: {},
     live: {},
   };
@@ -76,13 +79,20 @@ async function record(page: Page, testInfo: TestInfo): Promise<() => void> {
     });
   });
   await page.routeWebSocket(LIVE, (socket: WebSocketRoute) => {
-    const views = new Map<string, string>();
+    // Each subscription's own frames, in the order the page subscribed to its view: the server
+    // sends a subscription the events after the head its page resumed from, and pages of one row
+    // resume from different heads, so one subscription's events are no other's.
+    const frames = new Map<string, string[]>();
     const server = socket.connectToServer();
     socket.onMessage((message) => {
       if (typeof message === "string") {
         const sent = JSON.parse(message) as LiveClientFrame;
         if (sent.type === "subscribe" && sent.sub !== undefined) {
-          views.set(sent.sub, viewKey(sent.view));
+          const view = viewKey(sent.view);
+          const own: string[] = [];
+          frames.set(sent.sub, own);
+          recorded.live[view] ??= [];
+          recorded.live[view].push(own);
         }
       }
       server.send(message);
@@ -90,11 +100,7 @@ async function record(page: Page, testInfo: TestInfo): Promise<() => void> {
     server.onMessage((message) => {
       if (typeof message === "string") {
         const answered = JSON.parse(message) as LiveClientFrame;
-        const view = answered.sub === undefined ? undefined : views.get(answered.sub);
-        if (view !== undefined) {
-          recorded.live[view] ??= [];
-          recorded.live[view].push(message);
-        }
+        if (answered.sub !== undefined) frames.get(answered.sub)?.push(message);
       }
       socket.send(message);
     });
@@ -125,6 +131,12 @@ async function replay(page: Page, testInfo: TestInfo): Promise<void> {
       }
     });
   });
+  // The n-th subscription the page makes to a view, over every load of the row, is answered with
+  // the frames the n-th recorded subscription to it got, and one past the last with the last's:
+  // a subscription is sent the events after the head its page resumed from, so the frames of
+  // another load's subscription would deliver an event this page's answers already hold, or one
+  // its recording never answered the refresh of.
+  const subscriptions = new Map<string, number>();
   await page.routeWebSocket(LIVE, (socket: WebSocketRoute) => {
     socket.onMessage((message) => {
       if (typeof message !== "string") return;
@@ -134,7 +146,11 @@ async function replay(page: Page, testInfo: TestInfo): Promise<void> {
         return;
       }
       if (sent.type !== "subscribe" || sent.sub === undefined) return;
-      for (const frame of recorded.live[viewKey(sent.view)] ?? []) {
+      const view = viewKey(sent.view);
+      const made = recorded.live[view] ?? [];
+      const index = subscriptions.get(view) ?? 0;
+      subscriptions.set(view, index + 1);
+      for (const frame of made[Math.min(index, made.length - 1)] ?? []) {
         socket.send(JSON.stringify({ ...(JSON.parse(frame) as LiveClientFrame), sub: sent.sub }));
       }
     });
