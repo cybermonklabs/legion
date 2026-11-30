@@ -27,7 +27,10 @@ import (
 // b moves to its review, whose reviewer starts, and the issue stands in reviewing, where b runs.
 // A later version that changes a's text starts a again at its first step, under impl-a's claim,
 // its pass raised and its stop's reason gone, and leaves b as it stood: no row of b changes and
-// no agent of b starts.
+// no agent of b starts. No delivery runs here, so each start stays queued until a later start of
+// its task takes its place (record.Postgres.EnqueueStart): b's review's start takes b's first
+// start's, and a's start again takes a's first start's, so a's start again is read as the one
+// start the version queues (startsSince).
 //
 // The fault it catches is a stop that halts every task of the issue (its control: the stop of a
 // task holding the whole issue, as the stop of a plan of one task does, so b stops too), and a
@@ -43,6 +46,10 @@ func TestAStoppedTaskLeavesTheOtherTasksRunning(t *testing.T) {
 		planTask{id: "b", steps: []string{"implementer:b", "reviewer"}, agents: []claim.Agent{"impl-b", "reviewer"}, state: record.TaskWaiting},
 		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	firstStep(t, pool, engine, root.Key)
+	firsts := []claim.Token{agentClaim(t, root.Key, "impl-a"), agentClaim(t, root.Key, "impl-b")}
+	if got := startClaims(t, pool, root.Key, claim.RoleImplementer); !slices.Equal(got, firsts) {
+		t.Fatalf("the implementer's starts of %s after the first step name the claims %v, want %v: a's and b's first starts", root.Key, got, firsts)
+	}
 	apply := applyFacts(t, pool, engine)
 	written := len(stepWrites(t, pool, root.Key))
 
@@ -93,7 +100,7 @@ func TestAStoppedTaskLeavesTheOtherTasksRunning(t *testing.T) {
 	if want := []claim.Token{agentClaim(t, root.Key, "reviewer")}; !slices.Equal(reviews, want) {
 		t.Fatalf("the reviewer's starts of %s name the claims %v, want %v: the one of b's review", root.Key, reviews, want)
 	}
-	b := tasks["b"]
+	b, mark := tasks["b"], lastOutboxID(t, pool)
 
 	bBlock := plan.Task{ID: "b", Text: "Do b.", Steps: []plan.Step{{Role: "implementer", Key: "b"}, {Role: "reviewer"}}}
 	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, block("a", " Again."), bBlock, block("c", "", "a", "b"))))
@@ -108,9 +115,9 @@ func TestAStoppedTaskLeavesTheOtherTasksRunning(t *testing.T) {
 	if !reflect.DeepEqual(after, b) {
 		t.Fatalf("task b after version 2 is %+v, want it as it stood, %+v", after, b)
 	}
-	want := []claim.Token{agentClaim(t, root.Key, "impl-a"), agentClaim(t, root.Key, "impl-b"), agentClaim(t, root.Key, "impl-a")}
-	if got := startClaims(t, pool, root.Key, claim.RoleImplementer); !slices.Equal(got, want) {
-		t.Fatalf("the implementer's starts of %s name the claims %v, want %v: a's and b's first starts, then a's again", root.Key, got, want)
+	if starts := startsSince(t, pool, root.Key, mark); len(starts) != 1 || starts[0].Role != claim.RoleImplementer ||
+		starts[0].Claim != agentClaim(t, root.Key, "impl-a") || starts[0].PlanTask != "a" {
+		t.Fatalf("version 2 queued the starts %+v on %s, want the one of a's first step, under a's agent impl-a's claim, and none of b's", starts, root.Key)
 	}
 	if got := startClaims(t, pool, root.Key, claim.RoleReviewer); !slices.Equal(got, reviews) {
 		t.Fatalf("the reviewer's starts of %s after version 2 name the claims %v, want %v: no agent of b starts", root.Key, got, reviews)
@@ -118,6 +125,21 @@ func TestAStoppedTaskLeavesTheOtherTasksRunning(t *testing.T) {
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
 		t.Fatalf("%s after version 2 stands in %s (hold %+v), want implementing, where a runs again, and no hold", root.Key, issue.Phase, issue.Hold)
 	}
+}
+
+// startsSince is every start of key's outbox newer than mark (lastOutboxID), oldest first: the
+// starts a write after mark queued. A start written over its task's start that no delivery ran is
+// among them, since it is a row of its own (record.Postgres.EnqueueStart), while the starts of its
+// role (startClaims) name its agent no more often than before.
+func startsSince(t *testing.T, pool *pgxpool.Pool, key string, mark int64) []record.SuperviseRequest {
+	t.Helper()
+	var starts []record.SuperviseRequest
+	for _, request := range supervisesSince(t, pool, key, mark) {
+		if request.Op == "start" {
+			starts = append(starts, request)
+		}
+	}
+	return starts
 }
 
 // seedAToE writes the plan of root, standing at admitted with its admission slot: tasks a to e of
@@ -289,7 +311,8 @@ func TestALaterVersionAddsChangesAndRemovesTasks(t *testing.T) {
 // and c stopped by its owner, a's implementation leaves a done and nothing running, so the issue
 // is held from implementing for the stopped task. A version that changes c's text starts c again
 // at its step, under its own agent, d waits for it, and the issue stands in implementing with no
-// hold.
+// hold. c's start again is the one start the version queues (startsSince), written over c's first
+// start, which no delivery ran (record.Postgres.EnqueueStart).
 //
 // The fault it catches is a held issue that a change of its stopped task leaves held (its control:
 // afterVersion ending no stop of a held issue, under which c stays stopped and the issue held).
@@ -307,7 +330,7 @@ func TestAVersionThatChangesTheStoppedTaskStartsItAgain(t *testing.T) {
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil {
 		t.Fatalf("premise: %s once a is done stands in %s (hold %+v), want held for the stopped c", root.Key, issue.Phase, issue.Hold)
 	}
-	starts := len(startClaims(t, pool, root.Key, claim.RoleImplementer))
+	mark := lastOutboxID(t, pool)
 
 	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
 		block("a", ""), block("b", ""), block("c", " Again.", "b"), block("d", "", "a", "c"), keyed(t, "e", "", []string{"tester"}, "d"))))
@@ -318,8 +341,9 @@ func TestAVersionThatChangesTheStoppedTaskStartsItAgain(t *testing.T) {
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
 		t.Fatalf("%s after version 2 changed the stopped c stands in %s (hold %+v), want implementing with no hold", root.Key, issue.Phase, issue.Hold)
 	}
-	if got := startClaims(t, pool, root.Key, claim.RoleImplementer); len(got) != starts+1 || got[starts] != agentClaim(t, root.Key, "impl-c") {
-		t.Fatalf("the implementer's starts of %s after version 2 name the claims %v, want one more than %d, c's agent impl-c's", root.Key, got, starts)
+	if starts := startsSince(t, pool, root.Key, mark); len(starts) != 1 || starts[0].Role != claim.RoleImplementer ||
+		starts[0].Claim != agentClaim(t, root.Key, "impl-c") || starts[0].PlanTask != "c" {
+		t.Fatalf("version 2 queued the starts %+v on %s, want the one of c's step, under c's agent impl-c's claim", starts, root.Key)
 	}
 }
 
