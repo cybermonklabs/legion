@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/specstore"
 )
 
 // How a handler's error becomes a response: one function, writeHandlerError, that every route's
@@ -159,6 +160,14 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	if errors.As(err, &formRefusal) {
 		code, status := refusalPair(r, apicode.SpecForm)
 		WriteJSON(w, status, formRefusal.body(code))
+		return
+	}
+	// A refusal of the approved spec carries its stale nodes or its faults beside its words, at 409
+	// of its own code (spec_change.go), under the name r's version answers that code with.
+	var changeRefusal *specstore.Refusal
+	if errors.As(err, &changeRefusal) {
+		code, status := refusalPair(r, specChangeCode(changeRefusal))
+		WriteJSON(w, status, specChangeBody(code, changeRefusal))
 		return
 	}
 	var apiErr *apiError

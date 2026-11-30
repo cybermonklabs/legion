@@ -73,7 +73,29 @@ type createIssueInput struct {
 	Actor      *model.Actor    `json:"actor"`
 }
 
+// issueCreateHook is what a caller of createIssueWith does in the create's own transaction, in two
+// steps, so the create and the hook's write commit together or not at all. An error from either
+// step refuses the create, which then writes nothing.
+type issueCreateHook struct {
+	// locked runs in the create's read phase, right after the project's owner lock, which every
+	// create of the project takes, and before the create reads the node and tuple store: a lock it
+	// takes comes after that owner lock and before every row the create takes, and both hold until
+	// the create commits, so no other create of the project, and no writer that takes the hook's
+	// lock, runs between locked's reads and that commit.
+	locked func(ctx context.Context, tx pgx.Tx) error
+	// beforeCommit runs with the new issue's key after every write the create queued, just before
+	// the create commits.
+	beforeCommit func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, key string) error
+}
+
 func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
+	s.createIssueWith(w, r, nil)
+}
+
+// createIssueWith is POST /api/v1/issues, running hook's steps in the create's transaction where
+// hook is not nil (issueCreateHook): locked right after the project's owner lock, and beforeCommit
+// just before the create commits.
+func (s *server) createIssueWith(w http.ResponseWriter, r *http.Request, hook *issueCreateHook) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -82,11 +104,12 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.createIssueFrom(w, r, input)
+	s.createIssueFrom(w, r, input, hook)
 }
 
-// createIssueFrom is the create both versions of POST issues make of the body each has read.
-func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input createIssueInput) {
+// createIssueFrom is the create both versions of POST issues make of the body each has read,
+// running hook's steps in the create's transaction where hook is not nil (issueCreateHook).
+func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input createIssueInput, hook *issueCreateHook) {
 	// The caller's credential rides with the actor the create records, which carries none
 	// (model.Actor.Recorded), for the p0 check below. The one project the credential names rides
 	// with the writer too (callerProject), for the project checks, as the PATCH reads it.
@@ -422,6 +445,14 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// A caller's hook takes its own locks and makes its reads here, right after the project's
+	// owner lock and before the create reads the node and tuple store (issueCreateHook).
+	if hook != nil {
+		if err := hook.locked(r.Context(), tx); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	key := fmt.Sprintf("%s-%d", input.Project, number)
 	actorJSON, err := encodeJSON(actor)
 	if err != nil {
@@ -674,6 +705,12 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// create's transaction id. Every other row is written after the commit.
 	if recordInTx {
 		if err := s.writeNearCopyCheck(r.Context(), tx, nearCopyRecord, outcome.Check); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	if hook != nil {
+		if err := hook.beforeCommit(documentCtx, tx, ledger, key); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

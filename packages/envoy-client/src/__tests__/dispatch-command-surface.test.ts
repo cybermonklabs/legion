@@ -31,6 +31,8 @@ import {
   projectBody,
   reviewBody,
   SESSION,
+  specLevelImportBody,
+  specSourceBody,
   stepsBody,
   UUID,
   versionBody,
@@ -232,6 +234,9 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
     if (segments[4] === "handoffs" && method === "POST") return response(handoffBody(), 201);
     if (segments[4] === "handoffs") return response(handoffBody());
     if (rest === "steps") return response(stepsBody());
+    if (rest === "spec-import-level" && method === "POST") {
+      return response(specLevelImportBody(decodeURIComponent(segments[3])));
+    }
   }
   if (segments[2] === "artifacts" && segments.length >= 4) {
     if (rest === "" && method === "GET") return response(artifactBody("spec.md"));
@@ -308,6 +313,18 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
     }
     if (rest === "architecture-sources") return response([architectureSource()]);
     if (rest.startsWith("architecture-sources/")) return response(architectureSource());
+    // `dispatch spec-source --action add`: the repository named a spec source on the branch the
+    // call sent.
+    if (rest.startsWith("spec-sources/") && method === "PUT") {
+      const sent = typeof body === "string" ? (JSON.parse(body) as { branch?: unknown }) : {};
+      return response(
+        specSourceBody(
+          segments[3],
+          segments.slice(5).join("/"),
+          typeof sent.branch === "string" ? sent.branch : ""
+        )
+      );
+    }
     if (rest === "artifacts") return response([]);
     if (rest === "plans") return response(plansBody());
     if (rest === "proven-sessions") return response(projectBody(method === "PUT"));

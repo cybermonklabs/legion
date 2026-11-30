@@ -296,6 +296,8 @@ describe("dispatchToolSpecs", () => {
       "dispatch_project_update",
       "dispatch_priorities",
       "dispatch_architecture_sync",
+      "dispatch_spec_source",
+      "dispatch_spec_import_level",
       "dispatch_open_asks",
       "dispatch_answers",
       "dispatch_whoami",

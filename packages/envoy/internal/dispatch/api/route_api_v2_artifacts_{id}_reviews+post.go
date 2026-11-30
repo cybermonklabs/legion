@@ -22,23 +22,23 @@ var _ = declareRow(func(s *server) routeRow {
 			"its rule, changes_reason the " +
 			"text that a request for changes sends to the author; the form check does not refuse a request for " +
 			"changes. 409 NO_VERSION, 409 ISSUE_CLOSED, 400 NOT_DOCUMENT, 400 " +
-			"CAP_EXCEEDED for a reason past the bound, 404 ARTIFACT_NOT_FOUND.",
+			"CAP_EXCEEDED for a reason past the bound, 404 ARTIFACT_NOT_FOUND. " + specChangeRouteWords,
 		Handler:  s.createArtifactReviewV2,
 		Resource: "reviews", Kind: kindCollection, Key: "{id}",
 		Body: requestBody{Kind: bodyJSON, Type: artifactReviewV2Input{}},
 		Shape: routeShape{
 			Status: http.StatusCreated, Response: model.ArtifactReview{},
-			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: specFormError{}}},
+			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: specFormError{}}, {Status: http.StatusConflict, Body: specChangeError{}}},
 		},
 		OAuthScopes: routeScopeSet{model.ScopePerson, model.ScopeApprove},
 		Scope:       scopeProject, ProjectOf: projectPathArtifact,
 		IDs: v2DocumentIDs(),
-		Refusals: []apicode.Refusal{
+		Refusals: append([]apicode.Refusal{
 			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, artifactNotDocumentRefusal,
 			valuePastBoundRefusal, noSettledVersionRefusal, reviewInvalidRefusal,
 			reasonMissingRefusal,
 			{Condition: apicode.ReviewedVersionMoved, Code: apicode.ReviewVersionMoved},
 			specFormBrokenRefusal,
-		},
+		}, specChangeRefusals...),
 	}
 })

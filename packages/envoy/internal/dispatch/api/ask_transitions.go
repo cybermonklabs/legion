@@ -337,6 +337,8 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	}
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, transition, readBack)
 	if err != nil {
+		// closeAsk's transaction has rolled back: a stale change request's owner is told now.
+		s.recordStaleRequest(r.Context(), err, actor)
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}

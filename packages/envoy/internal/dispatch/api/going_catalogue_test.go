@@ -45,6 +45,7 @@ var goingMutatingRoutesWithNoTool = []string{
 	// and the loop that proposes operations on Dispatch's graph must never propose that. Keep
 	// both here; never give either a row.
 	"DELETE /api/v1/projects/{key}/proven-sessions",
+	"DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}",
 	"PATCH /api/v1/artifacts/{id}",
 	"PATCH /api/v1/delivery/session-groups/{id}",
 	"PATCH /api/v1/me/agent-tokens/{id}",
@@ -77,6 +78,10 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/issues/{key}/artifacts/{slug}/versions",
 	// A result's dry run, which writes nothing: dispatch_result's record row is the write.
 	"POST /api/v1/issues/{key}/results/dry-run",
+	// The import of an approved level writes the approved spec under a person's approval, which
+	// the person gave; the loop that proposes operations on the graph does not write the approved
+	// spec, as it records no approval, so goingToolRoutes gives it no row.
+	"POST /api/v1/issues/{key}/spec-import-level",
 	"POST /api/v1/machine-logins/{id}/revoke",
 	"POST /api/v1/markdown/file-round-trip",
 	"POST /api/v1/markdown/round-trip",
@@ -113,6 +118,7 @@ var goingMutatingRoutesWithNoTool = []string{
 	"PUT /api/v1/projects/{key}/legion/daemon",
 	// The proven-sessions setting's other route, kept here for the reason its DELETE above is.
 	"PUT /api/v1/projects/{key}/proven-sessions",
+	"PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}",
 	"PUT /api/v1/settings/delivery",
 }
 

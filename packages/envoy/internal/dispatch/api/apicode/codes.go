@@ -142,6 +142,10 @@ var (
 	AmbiguousIssueRef                  = both("AMBIGUOUS_ISSUE_REF", http.StatusBadRequest)
 	AnchorMissing                      = both("ANCHOR_MISSING", http.StatusConflict)
 	AnchorOrphaned                     = both("ANCHOR_ORPHANED", http.StatusConflict)
+	// ApprovalRequestRequired refuses an approval in a person's name of an issue's spec whose
+	// repository is a spec source of its project when it answers no open approval request, or names
+	// a text that moved after the request named it (spec_change.go).
+	ApprovalRequestRequired = both("APPROVAL_REQUEST_REQUIRED", http.StatusConflict)
 	ApprovalWaitsOnHuman               = both("APPROVAL_WAITS_ON_HUMAN", http.StatusConflict)
 	ApproverMeOnly                     = both("APPROVER_ME_ONLY", http.StatusBadRequest)
 	ArtifactAgentOwned                 = both("ARTIFACT_AGENT_OWNED", http.StatusBadRequest)
@@ -414,6 +418,18 @@ var (
 	// SpecForm is an approval request or an approval whose document breaks the form of The Spec
 	// (spec_form.go), written whole with its findings (writeHandlerError).
 	SpecForm           = both("SPEC_FORM", http.StatusConflict)
+	// The refusals of an approval of a change request of the approved spec (spec_change.go,
+	// specstore.Apply), written whole with the nodes they name (writeHandlerError): a node whose
+	// base is not the current approved version (SpecRequestStale), a node the approved spec cannot
+	// hold (SpecNodeInvalid), a check change whose approval request names no Verification document
+	// (SpecChecksNotIncluded), a statement under a parent neither the approved spec nor the request
+	// holds (SpecParentMissing), and a loop across parent and supports (SpecLoop). The import of an
+	// approved level answers the last three too (spec_import.go).
+	SpecChecksNotIncluded = both("SPEC_CHECKS_NOT_INCLUDED", http.StatusConflict)
+	SpecLoop              = both("SPEC_LOOP", http.StatusConflict)
+	SpecNodeInvalid       = both("SPEC_NODE_INVALID", http.StatusConflict)
+	SpecParentMissing     = both("SPEC_PARENT_MISSING", http.StatusConflict)
+	SpecRequestStale      = both("SPEC_REQUEST_STALE", http.StatusConflict)
 	StateStale         = both("STATE_STALE", http.StatusConflict)
 	StreamUnavailable  = both("STREAM_UNAVAILABLE", http.StatusServiceUnavailable)
 	SubscriberNotFound = both("SUBSCRIBER_NOT_FOUND", http.StatusNotFound)
@@ -756,4 +772,22 @@ var (
 	// ThreadRootless refuses a comment whose thread reaches no root comment within the replies the
 	// outbox walks up (maxThreadFollowDepth), which /api/v1 answers under the comment's code at 409.
 	ThreadRootless = v1Only("INVALID_COMMENT", http.StatusConflict)
+
+	// The refusals of the routes of the approved spec (spec_change.go, spec_import.go): routes a
+	// merge on main added after /api/v2's freeze, which await their /api/v2 routes
+	// (testdata/v1-awaiting-v2-routes.txt), so only /api/v1 answers them until those routes land.
+	//
+	// SpecNodeNotFound is an id the approved spec of the repository never held.
+	SpecNodeNotFound = v1Only("SPEC_NODE_NOT_FOUND", http.StatusNotFound)
+	// SpecSourceRequired is an import of a level into an issue whose repository is no enabled spec
+	// source of its project.
+	SpecSourceRequired = v1Only("SPEC_SOURCE_REQUIRED", http.StatusConflict)
+	// LevelNotApproved is an import of a level whose spec no person approved.
+	LevelNotApproved = v1Only("LEVEL_NOT_APPROVED", http.StatusConflict)
+	// LevelInput is an import whose body names no notes document.
+	LevelInput = v1Only("LEVEL_INPUT", http.StatusBadRequest)
+	// RepairIssueRaced is an import whose repair issue other writers raced three times.
+	RepairIssueRaced = v1Only("REPAIR_ISSUE_RACED", http.StatusConflict)
+	// RepairIssueNotOpened is an import whose repair issue's create failed.
+	RepairIssueNotOpened = v1Only("REPAIR_ISSUE_NOT_OPENED", http.StatusBadGateway)
 )

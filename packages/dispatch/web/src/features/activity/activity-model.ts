@@ -123,6 +123,8 @@ function describe(
         : `gave the roles to ${event.payload.holders.map((holder) => `${holder.role} ${holder.session}`).join(", ")}`;
     case "deploy.recorded":
       return `recorded a deploy of ${event.payload.program} in ${event.payload.repo} at ${event.payload.commit}, deployed ${event.payload.deployed_at}.`;
+    case "spec.request_stale":
+      return `could not approve the change request: the approved spec changed ${event.payload.statements.map((node) => node.id).join(", ")} after it was written`;
     case "handoff.recorded":
       return `recorded the ${event.payload.phase} handoff, version ${event.payload.version}`;
     case "artifact.created":

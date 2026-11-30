@@ -51,6 +51,18 @@ var (
 	// shared judgment answer (requestApproval, queueApprovalReviews).
 	// Its body carries the findings (specFormError).
 	specFormBrokenRefusal = apicode.Refusal{Condition: apicode.SpecFormBroken, Code: apicode.SpecForm}
+	// specChangeRefusals are the 409s of an approval of the spec of an issue whose repository is a
+	// spec source of its project, which the /api/v2 routes that write a person's approval answer
+	// (queueApprovalReviews, applySpecChange). All but APPROVAL_REQUEST_REQUIRED carry the nodes
+	// they name (specChangeError).
+	specChangeRefusals = []apicode.Refusal{
+		{Condition: apicode.ChangeApprovalUnrequested, Code: apicode.ApprovalRequestRequired},
+		{Condition: apicode.ChangeRequestStale, Code: apicode.SpecRequestStale},
+		{Condition: apicode.ChangeRequestNodeInvalid, Code: apicode.SpecNodeInvalid},
+		{Condition: apicode.ChangeRequestChecksExcluded, Code: apicode.SpecChecksNotIncluded},
+		{Condition: apicode.ChangeRequestParentMissing, Code: apicode.SpecParentMissing},
+		{Condition: apicode.ChangeRequestLoop, Code: apicode.SpecLoop},
+	}
 )
 
 // artifactRowText is what the descriptions say of the row.

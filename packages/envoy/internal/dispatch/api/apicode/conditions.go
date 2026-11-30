@@ -119,6 +119,21 @@ var (
 	// SpecFormBroken is an approval request, or an approval, of a document a root of The Spec
 	// covers whose text breaks the form of The Spec (refuseSpecForm).
 	SpecFormBroken = Condition{"text breaks the form of The Spec"}
+	// The conditions of an approval of the spec of an issue whose repository is a spec source of its
+	// project (spec_change.go, specstore.Apply): it answers no open approval request, or names a text
+	// that moved after the request named it (ChangeApprovalUnrequested); a node of the change request
+	// was written against an approved version that is not the current one (ChangeRequestStale); the
+	// approved spec cannot hold a node of it (ChangeRequestNodeInvalid); it changes a check and its
+	// approval request names no Verification document (ChangeRequestChecksExcluded); a statement of
+	// it stands under a parent neither the approved spec nor the request holds
+	// (ChangeRequestParentMissing); its parent and supports relations make a loop with the approved
+	// spec's (ChangeRequestLoop).
+	ChangeApprovalUnrequested   = Condition{"approval of a change request that answers no open approval request for its text"}
+	ChangeRequestStale          = Condition{"change request written against an approved version that is no longer current"}
+	ChangeRequestNodeInvalid    = Condition{"node of a change request that the approved spec cannot hold"}
+	ChangeRequestChecksExcluded = Condition{"check change whose approval request names no Verification document"}
+	ChangeRequestParentMissing  = Condition{"statement under a parent neither the approved spec nor the change request holds"}
+	ChangeRequestLoop           = Condition{"loop across the parent and supports relations of the approved spec and the change request"}
 	// DocumentOpenInRoom is the rebuild of a document a room holds open.
 	DocumentOpenInRoom = Condition{"document open in a room"}
 	// DocumentHistoryLoads is the rebuild of a document whose history loads.

@@ -688,7 +688,7 @@ func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	s.createIssueFrom(w, r, v2Body[createIssueInput](r))
+	s.createIssueFrom(w, r, v2Body[createIssueInput](r), nil)
 }
 
 // getIssueV2 answers GET /api/v2/issues/{key}: the issue's row and artifacts, read as GET

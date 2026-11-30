@@ -30,7 +30,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"and its rule; " +
 			"400 STATE_INVALID for a state it does not declare, 400 INVALID_ANSWER, REASON_REQUIRED (an approval's Request " +
 			"changes with no text), INVALID_RESOLUTION or CAP_EXCEEDED for a body its " +
-			"state refuses, 409 ISSUE_CLOSED on a closed issue, 404 ASK_NOT_FOUND. " +
+			"state refuses, 409 ISSUE_CLOSED on a closed issue, 404 ASK_NOT_FOUND. " + specChangeRouteWords + " " +
 			specWriterDocumentText("a retraction or a resolution of a block ask whose block, or a copy of it, is in its "+
 				"spec or Verification document,"),
 		Handler:  s.putAskStateV2,
@@ -43,13 +43,13 @@ var _ = declareRow(func(s *server) routeRow {
 		}},
 		Shape: routeShape{
 			Status: http.StatusOK, Response: askWriteV2{},
-			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: specFormError{}}},
+			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: specFormError{}}, {Status: http.StatusConflict, Body: specChangeError{}}},
 		},
 		Authorities: []authorityRule{askAnsweredAuthority, askDeclinedAuthority},
 		Scope:       scopeProject, ProjectOf: projectPathAsk,
 		IDs: v2AskIDs(),
 		// A block ask's state is written into its block (docs.SetBlockAttributes, docs.SettleCopiesOf).
-		Refusals: documentRefusals(
+		Refusals: documentRefusals(append([]apicode.Refusal{
 			undeclaredKeyRefusal, askMissingRefusal, issueClosedRefusal, valuePastBoundRefusal, askBlockMissingRefusal,
 			apicode.Refusal{Condition: apicode.AskAnsweredBefore, Code: apicode.AskAnswered},
 			apicode.Refusal{Condition: apicode.AnsweredFirstByAnother, Code: apicode.AskClosed},
@@ -65,6 +65,6 @@ var _ = declareRow(func(s *server) routeRow {
 			reasonMissingRefusal,
 			specWriterNotArchitectRefusal,
 			specFormBrokenRefusal,
-		),
+		}, specChangeRefusals...)...),
 	}
 })

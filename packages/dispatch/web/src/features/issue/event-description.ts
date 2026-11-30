@@ -235,6 +235,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
         : `Roles given: ${event.payload.holders.map((holder) => `${holder.role} ${holder.session}`).join(", ")}`;
     case "deploy.recorded":
       return `Recorded a deploy of ${event.payload.program} in ${event.payload.repo} at ${event.payload.commit}, deployed ${event.payload.deployed_at}.`;
+    case "spec.request_stale":
+      return `Approval refused: the approved spec changed ${event.payload.statements.map((node) => node.id).join(", ")} after the change request was written; write it again and request approval`;
     case "handoff.recorded":
       return `Recorded the ${event.payload.phase} handoff, version ${event.payload.version}`;
     case "artifact.created":
